@@ -196,6 +196,16 @@ export const GUARDS = Object.freeze({
                   "assignments, and save the rest of the label list"
                 : "replace the label list (no label is removed)",
     },
+    "label.delete": {
+        cli: "label delete",
+        mcp: "zalo_label delete",
+        irreversible: true,
+        what: (t) =>
+            `delete label ${t.labelId ?? t.labelText ?? "(unnamed)"}` +
+            (t.labelId !== undefined && t.labelText ? ` (${t.labelText})` : "") +
+            (t.conversations ? ` and untag its ${count(new Array(t.conversations), "conversation")}` : "") +
+            "; the conversations themselves stay",
+    },
     "catalog.delete": {
         cli: "catalog delete",
         mcp: "zalo_catalog delete",

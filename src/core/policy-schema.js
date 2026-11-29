@@ -301,6 +301,8 @@ export const POLICY_KEYS = Object.freeze({
     "routing.claims": { check: bool },
     "routing.isolation": { check: bool },
     "routing.owners": { check: routingPart("owners"), scopes: ["account"] },
+    // The phone numbers of the owner's other Zalo accounts, looked up through this account (owner, 2026-11-30).
+    "routing.ownerPhones": { check: routingPart("ownerPhones"), scopes: ["account"] },
     "routing.routes": { check: routingPart("routes"), scopes: ["account"] },
     "routing.default": { check: routingPart("default"), scopes: ["account"] },
     "routing.staff": { check: routingPart("staff"), scopes: ["account"] },

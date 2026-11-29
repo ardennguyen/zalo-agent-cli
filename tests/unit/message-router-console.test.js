@@ -104,29 +104,13 @@ describe("routing events", () => {
 });
 
 describe("the claims card", () => {
-    it("lists claims and pauses, releases, reassigns and pauses for the owner, each one an event", async () => {
+    it("is gone: claims, assigns, releases and pauses by hand are refused, events still answer", async () => {
         const { runtime } = rig();
         await runtime.onIncoming(msg({ threadId: OTHER, senderId: OTHER, msgId: "m2" }));
-        assert.deepEqual(
-            (await runtime.serve({ action: "claims" })).claims.map((c) => [c.threadId, c.holder, c.state]),
-            [[OTHER, "ai", "assigned"]],
-        );
-        const moved = await runtime.serve({ action: "assign", threadId: OTHER, to: "staff:lan" });
-        assert.equal(moved.claim.holder, "staff:lan");
-        await assert.rejects(runtime.serve({ action: "assign", threadId: OTHER, to: "ghost" }), /not an agent/);
-        assert.equal((await runtime.serve({ action: "release", threadId: OTHER })).released, true);
-        assert.equal((await runtime.serve({ action: "release", threadId: OTHER })).released, false);
-        const paused = await runtime.serve({ action: "human", threadId: OTHER, minutes: 5 });
-        assert.match(paused.humanUntil, /T10:05:00/);
-        assert.deepEqual(
-            (await runtime.serve({ action: "claims" })).human.map((h) => h.threadId),
-            [OTHER],
-        );
-        await runtime.serve({ action: "endHuman", threadId: OTHER });
-        assert.deepEqual((await runtime.serve({ action: "claims" })).human, []);
-        const kinds = (await runtime.serve({ action: "events" })).events.map((e) => e.kind);
-        assert.deepEqual(kinds, ["routed", "handoff", "released", "humanPause", "humanEnd"]);
-        await assert.rejects(runtime.serve({ action: "release", threadId: "not-a-thread" }), /threadId/);
+        // No claims, pauses or manual handoffs (owner, 2026-11-30).
+        for (const action of ["claims", "assign", "release", "human", "endHuman"])
+            await assert.rejects(runtime.serve({ action, threadId: OTHER, to: "ai" }), /unknown routing action/);
+        assert.ok(Array.isArray((await runtime.serve({ action: "events" })).events));
     });
 
     it("refuses everything but events while routing is off", async () => {
@@ -180,8 +164,9 @@ describe("the staff inbox (option A)", () => {
             thread.messages.map((m) => [m.msgId, m.text, m.isSelf]),
             [["m1", "#ticket my order", false]],
         );
-        // A trigger hands the message over without a claim; answering makes the conversation his.
-        assert.equal(thread.claim, null);
+        // Routing holds no conversation (owner, 2026-11-30): the thread names no claim or pause.
+        assert.equal("claim" in thread, false);
+        assert.equal("humanUntil" in thread, false);
 
         const r = await runtime.serve({ action: "send", staff: "lan", threadId: CUSTOMER, text: "  On its way  " });
         assert.deepEqual([r.sent, r.msgId], [true, "s1"]);
@@ -190,30 +175,23 @@ describe("the staff inbox (option A)", () => {
             [sentBy.lookup({ msgId: "s1" }).agent, sentBy.lookup({ msgId: "s1" }).name],
             ["staff:lan", "Lan"],
         );
-        const held = (await runtime.serve({ action: "claims" })).claims.find((c) => c.threadId === CUSTOMER);
-        assert.deepEqual([held.holder, held.state], ["staff:lan", "held"]);
-
-        // Minh cannot take Lan's conversation; once it is handed to him, he answers with his own mark.
-        assert.equal((await runtime.serve({ action: "claim", staff: "minh", threadId: CUSTOMER })).code, "NOT_ROUTED");
-        assert.equal((await runtime.serve({ action: "unclaim", staff: "lan", threadId: CUSTOMER })).released, true);
-        await runtime.serve({ action: "assign", threadId: CUSTOMER, to: "staff:minh" });
-        const took = await runtime.serve({ action: "claim", staff: "minh", threadId: CUSTOMER });
-        assert.equal(took.claim.holder, "staff:minh");
-        await runtime.serve({ action: "send", staff: "minh", threadId: CUSTOMER, text: "Hi" });
-        assert.equal(sent.at(-1).text, "👤 M: Hi");
-        // Lan still sees the conversation (it was routed to him) but cannot answer over Minh's claim.
-        const refused = await runtime.serve({ action: "send", staff: "lan", threadId: CUSTOMER, text: "me too" });
-        assert.deepEqual([refused.code, refused.holder], ["CLAIMED", "staff:minh"]);
-        assert.equal(sent.length, 2);
+        // Minh was not routed this conversation: he can neither answer it nor take it (there are no claims).
+        const refused = await runtime.serve({ action: "send", staff: "minh", threadId: CUSTOMER, text: "me too" });
+        assert.equal(refused.code, "NOT_ROUTED");
+        await assert.rejects(
+            runtime.serve({ action: "claim", staff: "lan", threadId: CUSTOMER }),
+            /unknown routing action/,
+        );
+        assert.equal(sent.length, 1);
     });
 
-    it("stops a staff send while the owner answers himself", async () => {
+    it("the owner writing himself stops no staff send (owner, 2026-11-30)", async () => {
         const { runtime, sent } = rig();
         await runtime.onIncoming(msg({ text: "#ticket my order", msgId: "m1" }));
         await runtime.onOwn(msg({ isSelf: true, senderId: "1001", text: "I have it" }), { byAgent: false });
         const r = await runtime.serve({ action: "send", staff: "lan", threadId: CUSTOMER, text: "hello" });
-        assert.equal(r.code, "HUMAN_ACTIVE");
-        assert.equal(sent.length, 0);
+        assert.equal(r.sent, true);
+        assert.equal(sent.length, 1);
         await assert.rejects(runtime.serve({ action: "send", staff: "lan", threadId: CUSTOMER, text: "  " }), /empty/);
     });
 });
@@ -253,10 +231,12 @@ describe("the admin API's routing route", () => {
         assert.deepEqual(r.body, { threads: [] });
         assert.deepEqual(seen, [[ACCOUNT, "/routing", { action: "inbox", staff: "lan" }]]);
         assert.equal((await call(relay, { action: "rm -rf" })).body.code, "INVALID_ROUTING_ACTION");
-        assert.equal((await call(relay, { action: "claims" }, "GET")).status, 405);
-        assert.equal((await call(async () => null, { action: "claims" })).body.code, "DAEMON_NOT_RUNNING");
+        // The removed claim actions are refused here, before any daemon is asked (owner, 2026-11-30).
+        assert.equal((await call(relay, { action: "claims" })).body.code, "INVALID_ROUTING_ACTION");
+        assert.equal((await call(relay, { action: "events" }, "GET")).status, 405);
+        assert.equal((await call(async () => null, { action: "events" })).body.code, "DAEMON_NOT_RUNNING");
         const off = await call(async () => ({ ok: false, error: "routing is off on this account" }), {
-            action: "claims",
+            action: "inbox",
         });
         assert.deepEqual(
             [off.status, off.body.code, off.body.error],

@@ -10,6 +10,7 @@ import { createHmac } from "crypto";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { getApi, clearSession, renewLoginWithQR } from "../core/zalo-client.js";
+import { withoutMentions } from "../core/message-router.js";
 import { liveApi } from "../core/live-api.js";
 import { cachedReplyTo, quotedReply, resolveReplyTo } from "../core/cached-message.js";
 import { parseAccountId, selectDaemonAccount, loginDaemonAccount } from "../core/daemon-account.js";
@@ -767,7 +768,9 @@ export function registerMCPCommands(program) {
                 accountDir,
                 log: (m) => console.error(`[mcp] ${m}`),
             });
-            if (!acquireLock(accountDir)) {
+            // With the lease held, a lock another machine left in the shared folder is replaced: that machine's daemon
+            // stops on the newer lease fence (src/core/lock.js).
+            if (!acquireLock(accountDir, { takeRemote: Boolean(daemonLease) })) {
                 console.error(
                     `[mcp] Another listener (listen daemon or MCP server) is already running for account ${activeAcc.ownId}.`,
                 );
@@ -1494,16 +1497,20 @@ export function registerMCPCommands(program) {
                 history: (threadId, limit) =>
                     getMessages(threadId, limit).map((m) => staffInboxRow(m, activeAcc.ownId)),
                 threadNames: () => getThreadNames(),
+                // A companion rule's hand-off passes a message still in the buffer (and the one it quotes) to an agent.
+                findBuffered: (threadId, msgId) =>
+                    buffer.read(String(threadId), 0).messages.find((m) => String(m?.msgId) === String(msgId)) ?? null,
+                deliver: ({ _cursor, ...m }) => buffer.push(m.threadId, m),
             });
             health.setSource("routing", () => buffer.router.eventsHead());
-            const deliverToAgents = (n, { notify = true, mentionsMe = false } = {}) => {
+            const deliverToAgents = (n, { notify = true, mentionsMe = false, bareText = null } = {}) => {
                 const isHidden = hiddenPolicy.mode !== "include" && hidden.isHidden(n.threadId);
                 if (isHidden && hiddenPolicy.mode === "exclude") return;
                 // Hidden chats are never routed, logged or forwarded (routing runs after the hidden-chat policy).
                 const routed =
                     isHidden || !buffer.router.enabled()
                         ? Promise.resolve(n)
-                        : buffer.router.onIncoming(n, { mentionsMe });
+                        : buffer.router.onIncoming(n, { mentionsMe, bareText });
                 routed
                     .then((m) => {
                         if (!m) return;
@@ -1810,7 +1817,11 @@ export function registerMCPCommands(program) {
                     // buffered as one for an agent to read.
                     if (stored.removal) {
                         const r = stored.removal;
-                        if (r.stored) console.error(`[mcp] deleted for me: ${r.msgId}`);
+                        if (r.stored && r.conversation)
+                            console.error(
+                                `[mcp] conversation deleted: ${r.threadId} (${r.deleted} message(s) removed)`,
+                            );
+                        else if (r.stored) console.error(`[mcp] deleted for me: ${r.msgId}`);
                         else console.error(`[mcp] delete-for-me not applied: ${r.reason}`);
                         return;
                     }
@@ -1852,10 +1863,13 @@ export function registerMCPCommands(program) {
                     if (!filter.shouldKeep(normalized)) return;
 
                     // Whether a group message mentions the account (or @All): a route condition, never stored.
-                    const mentionsMe = (Array.isArray(msg.data?.mentions) ? msg.data.mentions : []).some(
+                    const mine = (Array.isArray(msg.data?.mentions) ? msg.data.mentions : []).filter(
                         (x) => String(x?.uid) === String(activeAcc.ownId) || String(x?.uid) === "-1",
                     );
-                    deliverToAgents(normalized, { mentionsMe });
+                    deliverToAgents(normalized, {
+                        mentionsMe: mine.length > 0,
+                        bareText: mine.length ? withoutMentions(normalized.text, mine) : null,
+                    });
                     console.error(
                         `${DEBUG_MARK}[mcp] Buffered ${normalized.threadType} msg from ${normalized.threadId}`,
                     );

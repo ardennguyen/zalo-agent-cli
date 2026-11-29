@@ -15,6 +15,7 @@ import { existsSync } from "node:fs";
 import { getAccountDbPath, getAccountDir } from "./credentials.js";
 import { callViaDaemon, getDaemonStatus } from "./daemon-channel.js";
 import { closeDb, initDb } from "./db.js";
+import { leaseHeldHere } from "./fleet-lease.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { readQuotaState, resolveRetention, runStoragePass } from "./storage-quota.js";
 import { purgeDeadDeliveries } from "./webhook-outbox.js";
@@ -63,7 +64,21 @@ export async function fleetPurge({ accounts, dryRun = false, now = Date.now(), l
     const results = [];
     for (const ownId of accounts) {
         const accountDir = getAccountDir(ownId);
+        // Another engine of the pool runs it: its daemon purges there (owner, 2026-11-30).
+        if (!leaseHeldHere(ownId)) {
+            results.push({ accountId: ownId, action: "skipped", via: null, detail: "another engine holds its lease" });
+            continue;
+        }
         const daemon = getDaemonStatus(accountDir);
+        if (daemon.remote) {
+            results.push({
+                accountId: ownId,
+                action: "skipped",
+                via: null,
+                detail: `its daemon runs on ${daemon.host ?? "another machine"}`,
+            });
+            continue;
+        }
         if (daemon.running) {
             const s = daemonPassStale(ownId, now);
             if (!s.stale) {

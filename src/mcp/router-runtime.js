@@ -12,6 +12,9 @@ import { join } from "node:path";
 import { connectionState, presenceState } from "./agents.js";
 import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/index.js";
 
+/** No time limit (owner, 2026-11-30): a conversation an agent was given, and a reply's way back to it, never expire. */
+const FOREVER = 100 * 365 * 24 * 3600_000;
+
 /** Claims, the human pause and sticky focus, kept across a restart (sealed, in the account folder). */
 export const ROUTING_STATE_FILE = "routing-state.json";
 const STATE_SPEC = Object.freeze({ kind: "routing-state", use: "boot" });
@@ -73,6 +76,8 @@ export function fallbackNoticeText(d, threadId, lang = "vi") {
  *   first (the staff inbox reads a conversation through it)
  * @param {() => Map<string, {name: string}>} [deps.threadNames] - the cached conversations' names (the staff inbox
  *   shows them; nothing else leaves the daemon about a conversation)
+ * @param {(threadId: string, msgId: string) => object|null} [deps.findBuffered] - a message still in the agents' buffer
+ * @param {(message: object) => void} [deps.deliver] - put a message in the agents' buffer (a rule's `pass`)
  */
 export function createRouterRuntime({
     routingNow,
@@ -88,6 +93,8 @@ export function createRouterRuntime({
     accountDir = null,
     history = null,
     threadNames = null,
+    findBuffered = null,
+    deliver = null,
 }) {
     // Saved a moment after each change, read back at start with what expired meanwhile left out (owner, 2026-11-20).
     const stateFile = accountDir ? join(accountDir, ROUTING_STATE_FILE) : null;
@@ -175,6 +182,56 @@ export function createRouterRuntime({
         return [ownId, send2meId].some((x) => x && String(x) === String(threadId));
     };
 
+    // The owner's other accounts, by phone (routing.ownerPhones): the id this account sees for each, looked up through it
+    // and kept; a number found is asked again after 6 hours, one not found after 10 minutes (as the companion does).
+    const ownerPhoneIds = new Map(); // phone -> {id, at}
+    let ownersLoading = false;
+    function refreshOwners() {
+        const phones = cfgNow()?.ownerPhones ?? [];
+        const due = phones.filter((p) => {
+            const k = ownerPhoneIds.get(p);
+            return !k || now() - k.at >= (k.id ? 6 * 3600_000 : 600_000);
+        });
+        const api = getApi();
+        if (ownersLoading || !due.length || typeof api?.findUser !== "function") return;
+        ownersLoading = true;
+        Promise.all(
+            due.map((p) =>
+                Promise.resolve(api.findUser(p))
+                    .then((u) => {
+                        const id = String(u?.uid ?? u?.userId ?? "");
+                        ownerPhoneIds.set(p, { id: /^\d+$/.test(id) ? id : null, at: now() });
+                    })
+                    .catch((e) => {
+                        ownerPhoneIds.set(p, { id: null, at: now() });
+                        log(`[router] the owner's phone not looked up: ${e.message}`);
+                    }),
+            ),
+        ).finally(() => {
+            ownersLoading = false;
+        });
+    }
+    const ownerIds = () => {
+        const phones = new Set(cfgNow()?.ownerPhones ?? []);
+        return new Set([...ownerPhoneIds].filter(([p, k]) => phones.has(p) && k.id).map(([, k]) => k.id));
+    };
+
+    // An agent that left the account (deleted, or renamed: its short name is gone from routing.agents) keeps nothing
+    // here: what was routed to it, held by it or focused on it is forgotten, also when it left while this daemon was
+    // down (owner, 2026-11-30). Staff, `human` and `nobody` are not agents and are kept.
+    let agentsSeen = "";
+    function forgetGoneAgents() {
+        const now = routingNow().agents.map((a) => a.slug);
+        const key = now.join(",");
+        if (key === agentsSeen) return;
+        agentsSeen = key;
+        const live = new Set(now);
+        for (const slug of claims.agentsHeld())
+            if (slug && !live.has(slug) && !slug.startsWith("staff:") && !["human", "nobody", "system"].includes(slug))
+                if (claims.forgetAgent(slug))
+                    log(`[router] agent ${slug} left the account: its routed conversations are forgotten`);
+    }
+
     /** A conversation's Zalo labels, as last read (refreshLabels). */
     const labelOf = (t) => labels.byThread.get(String(t)) ?? [];
 
@@ -241,13 +298,22 @@ export function createRouterRuntime({
     /** The decision for one message, with no side effect (the console's test box and `route_test`). */
     function test(
         msg,
-        { cfg = cfgNow(), agents = routingNow().agents, at = now(), labelsOf = null, mentionsMe = false } = {},
+        {
+            cfg = cfgNow(),
+            agents = routingNow().agents,
+            at = now(),
+            labelsOf = null,
+            mentionsMe = false,
+            bareText = null,
+        } = {},
     ) {
         return decide(msg, {
             cfg,
             agents,
             now: at,
             mentionsMe,
+            bareText,
+            ownerIds: ownerIds(),
             myDocuments: isMyDocuments(msg.threadId),
             labelsOf: labelsOf ?? labelOf,
             sentByOf: (id) => sentBy?.lookup({ msgId: id }) ?? null,
@@ -288,7 +354,7 @@ export function createRouterRuntime({
      * @param {object} n - a normalized message
      * @returns {Promise<object|null>}
      */
-    async function onIncoming(n, { mentionsMe = false } = {}) {
+    async function onIncoming(n, { mentionsMe = false, bareText = null } = {}) {
         const cfg = cfgNow();
         if (!cfg?.enabled) return n;
         // A staff member answering on his own Zalo (option B): relayed to the customer, never shown to the agents.
@@ -310,7 +376,6 @@ export function createRouterRuntime({
                         { agent: { slug: `staff:${staff.id}`, name: staff.name }, sub: null, credential: "staff" },
                         to.threadId,
                     );
-                    claims.assign(to.threadId, `staff:${staff.id}`, { ms: settingOf(cfg, "claimTtl"), held: true });
                     emit("staffReply", {
                         threadId: to.threadId,
                         threadType: to.threadType,
@@ -324,7 +389,9 @@ export function createRouterRuntime({
             }
         }
         refreshLabels();
-        const d = test(n, { cfg, mentionsMe });
+        refreshOwners();
+        forgetGoneAgents();
+        const d = test(n, { cfg, mentionsMe, bareText });
         apply(d, n, cfg);
         const routed = {
             ...n,
@@ -397,16 +464,12 @@ ${n.threadId}`,
     function apply(d, n, cfg) {
         if (d.effects.sticky === "clear") claims.setSticky(n.threadId, null);
         else if (d.effects.sticky) claims.setSticky(n.threadId, d.effects.sticky, settingOf(cfg, "stickyTtl"));
-        // A message that fell back assigns nothing: the next one is routed afresh, by the same route and chain.
-        if (d.effects.claim && cfg.claims && d.by !== "fallback")
-            claims.assign(n.threadId, d.effects.claim.holder, {
-                ms: settingOf(cfg, "claimTtl"),
-                ownership: d.ownership,
-                msgId: n.msgId ?? null,
-            });
+        // Routing holds no conversation (owner, 2026-11-30): it remembers which agent got this message, so a reply
+        // quoting it goes to the same agent; the next message is routed afresh.
+        if (n.msgId && cfg.claims && d.by !== "fallback" && !["human", "nobody", "system"].includes(d.to))
+            claims.noteMessage(n.msgId, d.to, FOREVER);
         for (const a of [d.to, ...(d.observers ?? [])])
-            if (a && !["human", "nobody", "system"].includes(a))
-                claims.noteRouted(a, n.threadId, settingOf(cfg, "affinityTtl"));
+            if (a && !["human", "nobody", "system"].includes(a)) claims.noteRouted(a, n.threadId, FOREVER);
     }
 
     async function notice(d, n) {
@@ -440,22 +503,65 @@ ${n.threadId}`,
             );
             return "answered";
         }
-        if (cfg.claims && !isMyDocuments(n.threadId)) {
-            const was = claims.humanUntil(n.threadId);
-            claims.startHuman(n.threadId, settingOf(cfg, "humanPause"));
-            if (!was) emit("humanPause", { threadId: String(n.threadId), by: "owner" });
-        }
+        // The owner's own send pauses nothing: agents and routes stay ready whenever he needs them (owner, 2026-11-30).
         return null;
     }
 
-    /** After an agent's send: its claim on the conversation is held. */
+    /**
+     * A companion rule's hand-off (owner, 2026-11-30): one message, and the message it quotes, go to an agent as its
+     * `#tag` would send them; the agent may read the conversation, and replies quoting either come back to it. Nothing
+     * is held. `human` tells the owner in My Documents instead.
+     */
+    async function pass(cfg, p) {
+        const threadId = threadOf(p);
+        const msgId = String(p.msgId ?? "");
+        if (!msgId) throw new Error("pass needs msgId");
+        const to = String(p.to ?? "");
+        const isAgent = routingNow().agents.some((a) => a.slug === to && a.enabled);
+        const isStaff = to.startsWith("staff:") && cfg.staff.some((s) => `staff:${s.id}` === to);
+        if (to === "human") {
+            const { send2meId, ownId } = ids();
+            const text =
+                lang === "en"
+                    ? `📌 A rule passed a message to you (conversation ${threadId}).`
+                    : `📌 Một quy tắc chuyển cho bạn một tin (cuộc trò chuyện ${threadId}).`;
+            await send(text, send2meId || ownId, "dm");
+            emit("passed", { threadId, msgId, to });
+            return { passed: true, to };
+        }
+        if (!isAgent && !isStaff) throw new Error("to is not an agent of this account or a staff member");
+        const message = typeof findBuffered === "function" ? findBuffered(threadId, msgId) : null;
+        const quotedId = message?.replyTo?.msgId ? String(message.replyTo.msgId) : null;
+        const quoted = quotedId && typeof findBuffered === "function" ? findBuffered(threadId, quotedId) : null;
+        const route = {
+            to,
+            by: "pass",
+            ruleId: p.ruleId ? String(p.ruleId) : null,
+            observers: [],
+            ownership: "thread",
+        };
+        for (const [id, m] of [
+            [quotedId, quoted],
+            [msgId, message],
+        ]) {
+            if (!id) continue;
+            claims.noteMessage(id, to, FOREVER);
+            if (m && typeof deliver === "function")
+                deliver({ ...m, route: { ...route, ...(id === quotedId ? { quotedBy: msgId } : {}) } });
+        }
+        claims.noteRouted(to, threadId, FOREVER);
+        emit("passed", { threadId, msgId, to });
+        return { passed: true, to, delivered: Boolean(message), quoted: quotedId, quotedDelivered: Boolean(quoted) };
+    }
+
+    /** After an agent's send: under per-agent privacy the conversation is the agent's to read. */
     function onAgentSend(slug, threadId) {
         const cfg = cfgNow();
         if (!cfg?.enabled || !slug || isMyDocuments(threadId)) return;
         // Under per-agent privacy the conversation is this agent's to read now (the replies to its send come back to it).
-        if (cfg.isolation) claims.noteRouted(slug, threadId, settingOf(cfg, "affinityTtl"));
-        if (!cfg.claims) return;
-        claims.assign(threadId, slug, { ms: settingOf(cfg, "claimTtl"), held: true });
+        if (cfg.isolation) claims.noteRouted(slug, threadId, FOREVER);
+        // Sending takes nothing: the conversation is held by no agent (owner, 2026-11-30); replies quoting this send
+        // come back to it by reply affinity (sentBy).
     }
 
     /**
@@ -482,20 +588,13 @@ ${n.threadId}`,
     function mayRead(who, threadId) {
         const cfg = cfgNow();
         if (!cfg?.enabled || !cfg.isolation || !who.agent) return true;
+        forgetGoneAgents();
         if (claims.allowedThreads(who.agent.slug).has(String(threadId))) return true;
         refreshLabels();
         if (routeGrants(cfg, who.agent.slug, threadId, labelOf)) return true;
         // A service and the default route's agent read any conversation not routed to another agent (as they may write).
         const open = who.agent.type === "service" || cfg.default?.target === who.agent.slug;
         return open && !claims.routedElsewhere(who.agent.slug, threadId);
-    }
-
-    /** A handler the console may name: an agent slug, a staff member of the routing, or the owner. */
-    function knownTarget(cfg, to) {
-        if (to === "human") return true;
-        if (typeof to !== "string") return false;
-        if (to.startsWith("staff:")) return cfg.staff.some((s) => `staff:${s.id}` === to);
-        return routingNow().agents.some((a) => a.slug === to);
     }
 
     function staffOf(cfg, p) {
@@ -513,13 +612,11 @@ ${n.threadId}`,
         return t;
     }
 
-    const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
-
     /**
      * The console's requests, through the daemon channel (`/routing`) and the admin API (`/access/<ownId>/routing/...`):
-     * the routing events, the claims card (release, reassign, human pause) and the staff inbox (a staff member's routed
-     * conversations, reading one, answering from the account with his mark, claiming and releasing). A staff member
-     * reaches only what was routed to him or what he holds; the console checks who he is, this checks what he may see.
+     * the routing events and the staff inbox (a staff member's routed conversations, reading one, answering from the
+     * account with his mark). A staff member reaches only what was routed to him; the console checks who he is, this
+     * checks what he may see.
      *
      * @param {object} p - `{action, ...}`
      * @returns {Promise<object>}
@@ -532,40 +629,10 @@ ${n.threadId}`,
             return { bootId, seq, events: events.filter((e) => e.seq > since) };
         }
         if (!cfg?.enabled) throw new Error("routing is off on this account");
-        if (action === "claims") return { claims: claims.list(), human: claims.humanList() };
-        if (action === "release") {
-            const threadId = threadOf(p);
-            const cur = claims.claimOf(threadId);
-            const released = claims.release(threadId);
-            if (released) emit("released", { threadId, by: "console", holder: cur?.holder ?? null });
-            return { released };
-        }
-        if (action === "assign") {
-            const threadId = threadOf(p);
-            if (!knownTarget(cfg, p.to)) throw new Error("to is not an agent, a staff member or human");
-            claims.release(threadId);
-            if (p.to === "human") claims.startHuman(threadId, settingOf(cfg, "humanPause"));
-            else claims.assign(threadId, p.to, { ms: settingOf(cfg, "claimTtl") });
-            emit("handoff", { threadId, by: "console", to: p.to });
-            return { claim: claims.claimOf(threadId) ?? null, humanUntil: iso(claims.humanUntil(threadId)) };
-        }
-        if (action === "human") {
-            const threadId = threadOf(p);
-            const minutes = Number(p.minutes);
-            const ms =
-                Number.isFinite(minutes) && minutes > 0
-                    ? Math.min(minutes, 7 * 24 * 60) * 60_000
-                    : settingOf(cfg, "humanPause");
-            claims.startHuman(threadId, ms);
-            emit("humanPause", { threadId, by: "console" });
-            return { humanUntil: iso(claims.humanUntil(threadId)) };
-        }
-        if (action === "endHuman") {
-            const threadId = threadOf(p);
-            claims.endHuman(threadId);
-            emit("humanEnd", { threadId, by: "console" });
-            return { ended: true };
-        }
+        // No claims, pauses or handoffs any more (owner, 2026-11-30): routing holds no conversation.
+        // A companion rule's hand-off passes one message (and the message it quotes) to an agent, as its #tag would.
+        if (action === "pass") return pass(cfg, p);
+        if (!["inbox", "thread", "send"].includes(action)) throw new Error(`unknown routing action "${action}"`);
         // ── The staff inbox (option A) ──
         const staff = staffOf(cfg, p);
         const me = `staff:${staff.id}`;
@@ -595,27 +662,7 @@ ${n.threadId}`,
                 threadId,
                 name: nameOf()(threadId),
                 messages: rows,
-                claim: claims.claimOf(threadId) ?? null,
-                humanUntil: iso(claims.humanUntil(threadId)),
             };
-        }
-        if (action === "claim") {
-            const cur = claims.claimOf(threadId);
-            if (cur && cur.holder !== me)
-                return {
-                    refused: true,
-                    code: "CLAIMED",
-                    holder: cur.holder,
-                    message: `${cur.holder} handles this conversation.`,
-                };
-            claims.assign(threadId, me, { ms: settingOf(cfg, "claimTtl"), held: true });
-            emit("claimed", { threadId, by: me });
-            return { claim: claims.claimOf(threadId) };
-        }
-        if (action === "unclaim") {
-            const released = claims.release(threadId, me);
-            if (released) emit("released", { threadId, by: me, holder: me });
-            return { released };
         }
         if (action === "send") {
             const text = typeof p.text === "string" ? p.text.trim() : "";
@@ -636,7 +683,6 @@ ${n.threadId}`,
                 { agent: { slug: me, name: staff.name }, sub: null, credential: "staff" },
                 threadId,
             );
-            claims.assign(threadId, me, { ms: settingOf(cfg, "claimTtl"), held: true });
             emit("staffReply", { threadId, threadType, by: me, channel: "console" });
             return {
                 sent: true,
@@ -663,6 +709,7 @@ ${n.threadId}`,
         enabled: on,
         guard: (who, threadId, quoteMsgId) => {
             refreshLabels();
+            forgetGoneAgents();
             const g = guardSend({
                 cfg: cfgNow(),
                 claims,
@@ -685,19 +732,6 @@ ${threadId}`;
         },
         presenceOf,
         connectionOf,
-        /** Hand a claim to another agent, the owner or a staff member. */
-        handoff(who, threadId, to, note = null) {
-            const cfg = cfgNow();
-            if (!cfg?.enabled) return { ok: false, message: "Routing is off on this account." };
-            const cur = claims.claimOf(threadId);
-            if (cur && cur.holder !== who.agent?.slug)
-                return { ok: false, message: `${cur.holder} holds this conversation.` };
-            if (to === "human") claims.startHuman(threadId, settingOf(cfg, "humanPause"));
-            claims.release(threadId);
-            if (to !== "human") claims.assign(threadId, to, { ms: settingOf(cfg, "claimTtl"), note });
-            emit("handoff", { threadId: String(threadId), by: who.agent?.slug ?? null, to });
-            return { ok: true };
-        },
         /** Note a refused send (the guard's answer) in the routing events. */
         noteRefused(who, threadId, code) {
             emit("refusedSend", { threadId: String(threadId), by: who.agent?.slug ?? null, code });

@@ -30,6 +30,25 @@ export class ThreadNameCache {
         /** @type {Map<string, { name: string, type: "group"|"dm", memberCount?: number }>} */
         this._cache = new Map();
         this._ready = false;
+        // The groups the account is in, as Zalo's group list said at the last read (null: never read), and when.
+        this._memberOf = null;
+        this._memberAt = 0;
+    }
+
+    /**
+     * Whether Zalo's own group list says the account is not in a group: the list was read, the group is not in it,
+     * and nothing came from the group after that read (a group joined since then is not judged). A group the account
+     * left, was removed from or saw disbanded while no listener watched is never marked gone by an event; this is
+     * how it is known (owner, 2026-11-30).
+     *
+     * @param {string} threadId
+     * @param {number|null} [lastActivityMs]
+     * @returns {boolean}
+     */
+    notMember(threadId, lastActivityMs = null) {
+        if (!this._memberOf) return false;
+        if (this._memberOf.has(String(threadId))) return false;
+        return !(Number(lastActivityMs) > this._memberAt);
     }
 
     /**
@@ -48,6 +67,10 @@ export class ThreadNameCache {
         try {
             const groupsResult = await api.getAllGroups();
             const groupIds = Object.keys(groupsResult?.gridVerMap || {});
+            if (groupsResult?.gridVerMap) {
+                this._memberOf = new Set(groupIds.map(String));
+                this._memberAt = Date.now();
+            }
             const batchSize = 50;
 
             for (let i = 0; i < groupIds.length; i += batchSize) {
@@ -198,6 +221,10 @@ export class ThreadNameCache {
      * @param {object} info - Partial update: { name?, type?, memberCount? }
      */
     set(threadId, info) {
+        // A group seen since the list was read (joined, renamed) is one the account is in, unless it is marked gone.
+        if (this._memberOf && (info?.type ?? this._cache.get(threadId)?.type ?? "group") === "group")
+            if (info?.gone) this._memberOf.delete(String(threadId));
+            else if (info?.name || info?.memberCount !== undefined) this._memberOf.add(String(threadId));
         const existing = this._cache.get(threadId);
         if (existing) {
             this._cache.set(threadId, { ...existing, ...info });

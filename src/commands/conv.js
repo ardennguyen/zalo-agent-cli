@@ -9,7 +9,16 @@ import { recordGroupInfoMembers } from "../core/known-ids.js";
 import { success, error, info, output, warning } from "../utils/output.js";
 import { getActive } from "../core/accounts.js";
 import { getAccountDbPath } from "../core/credentials.js";
-import { initDb, getMessages, getReadStates, markThreadGone, getOrphanThreads, getThreadNames } from "../core/db.js";
+import {
+    initDb,
+    getMessages,
+    getMessageById,
+    getReadStates,
+    markThreadGone,
+    clearThreadUpTo,
+    getOrphanThreads,
+    getThreadNames,
+} from "../core/db.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { describeReadState, readStateLabel } from "../core/read-state.js";
 import { pinnedConversations } from "../core/sync-v2/conv-state.js";
@@ -861,6 +870,10 @@ export function registerConvCommands(program, deps = {}) {
                 // sitting there with nothing that would ever revisit them.
                 try {
                     markThreadGone(String(threadId));
+                    // And remove what Zalo removed: every message up to the anchor (owner, 2026-11-30). The marker
+                    // alone left them all readable. A running daemon also applies Zalo's echo of this delete.
+                    const anchorRow = globalMsgId ? getMessageById(String(globalMsgId)) : null;
+                    clearThreadUpTo(String(threadId), Number(anchorRow?.timestamp) || Date.now());
                 } catch {
                     /* no local cache for this thread is fine */
                 }

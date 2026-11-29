@@ -25,8 +25,9 @@
  *     GET    /access/<ownId>/agents                       the account's agents (routing.agents), their presence and
  *                                                  marks, and its credentials with the agent each is bound to
  *     POST   /access/<ownId>/routing                      {action, ...}: the running daemon's routing for the console:
- *                                                  events, claims (release, assign, human, endHuman), the staff
- *                                                  inbox (inbox, thread, claim, unclaim, send); 409 when no daemon
+ *                                                  events, a companion rule's hand-off (pass: one message and
+ *                                                  the one it quotes), the staff inbox (inbox, thread, send);
+ *                                                  409 when no daemon
  *     POST   /access/<ownId>/route-test                   {message, routing?, agents?}: who would get the message and
  *                                                  why (the routes as saved, or the unsaved ones given); changes nothing
  *     GET    /access/<ownId>/cloud-key                    whether a zCloud key is stored (never the key)
@@ -70,19 +71,7 @@ import {
 const ACCOUNT_ID = /^[1-9][0-9]{0,30}$/;
 const ID = /^[A-Za-z0-9_.-]{1,128}$/;
 /** What the console may ask a daemon's Companion Router (src/mcp/router-runtime.js `serve`). */
-const ROUTING_ACTIONS = Object.freeze([
-    "events",
-    "claims",
-    "release",
-    "assign",
-    "human",
-    "endHuman",
-    "inbox",
-    "thread",
-    "claim",
-    "unclaim",
-    "send",
-]);
+const ROUTING_ACTIONS = Object.freeze(["events", "pass", "inbox", "thread", "send"]);
 /** A client id the owner chooses for a client made here. */
 const NEW_CLIENT_ID = /^[A-Za-z0-9._-]{3,64}$/;
 
@@ -389,9 +378,9 @@ export function createAccessApi({
                 if (!ROUTING_ACTIONS.includes(action))
                     return fail(res, 400, "INVALID_ROUTING_ACTION", `action is one of ${ROUTING_ACTIONS.join(", ")}`);
                 const params = { action };
-                for (const k of ["threadId", "to", "staff", "text", "threadType", "bootId"])
+                for (const k of ["threadId", "msgId", "ruleId", "to", "staff", "text", "threadType", "bootId"])
                     if (typeof body[k] === "string") params[k] = body[k];
-                for (const k of ["since", "limit", "minutes"]) if (Number.isInteger(body[k])) params[k] = body[k];
+                for (const k of ["since", "limit"]) if (Number.isInteger(body[k])) params[k] = body[k];
                 const r = await relay(ownId, "/routing", params);
                 if (!r) return fail(res, 409, "DAEMON_NOT_RUNNING", "the account's daemon is not running");
                 if (!r.ok) return fail(res, 409, "ROUTING_REFUSED", r.error || "the daemon refused the request");

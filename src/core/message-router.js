@@ -10,6 +10,8 @@
  *     claims             claims, human pause, reply affinity, sticky focus and fallback (the Companion Router add-on)
  *     isolation          per-agent privacy: read tools limited to routed conversations (Companion Router Pro)
  *     owners             other Zalo user ids of the owner (his own messages count as the owner's anyway)
+ *     ownerPhones        the phone numbers of the owner's other Zalo accounts: the daemon looks each up through this
+ *                        account (the id it sees for him) and counts it as the owner's (owner, 2026-11-30)
  *     routes             the ordered table, first match wins
  *     default            {target, fallback}: when no route matches
  *     staff              [{id, name, mark?, zaloUserId?, channels: ["console"|"zalo"]}]
@@ -100,12 +102,24 @@ function checkRoute(r, i) {
         const t = isObj(m.trigger) ? m.trigger : {};
         const word = String(t.word ?? "").trim();
         const who = t.who ?? "owner";
-        // Customers may use a trigger only in its hashtag form (owner, 2026-11-20); `@`, `-` and plain words stay owner-only.
+        // `anyone` may use any form (`#tag`, `@word`): in a group a trigger counts only after the account is tagged, so
+        // it cannot be taken for a person's mention (owner, 2026-11-30; until then customers had hashtags only).
         if (!/^[@#/]?[\p{L}\p{N}_-]{1,32}:?$/u.test(word)) return { error: `${at}.match.trigger.word is not one word` };
         if (!["owner", "anyone"].includes(who)) return { error: `${at}.match.trigger.who is not owner or anyone` };
-        if (who === "anyone" && !word.startsWith("#"))
-            return { error: `${at}.match.trigger: a trigger customers may use is a hashtag (#word)` };
-        match.trigger = { word: word.toLowerCase(), who, sticky: t.sticky === true, strip: t.strip !== false };
+        // The forms the word works in (owner, 2026-11-30): `@word` at the start, `#word` anywhere, or both, chosen in
+        // the console; a word saved with its sign keeps that one form, and a bare word without forms is a plain word.
+        const sign = /^[@#/]/.test(word) ? word[0] : "";
+        const bare = sign ? word.slice(1) : word;
+        let forms = Array.isArray(t.forms) ? [...new Set(t.forms.filter((f) => f === "@" || f === "#"))] : null;
+        if (!forms || !forms.length) forms = [sign];
+        // `sticky` (keep the focus) is no more: a trigger routes its own message only (owner, 2026-11-30).
+        match.trigger = {
+            word: (forms.length === 1 && forms[0] === sign ? word : bare).toLowerCase(),
+            forms,
+            bare: bare.toLowerCase().replace(/:$/, ""),
+            who,
+            strip: t.strip !== false,
+        };
     }
     if (m.window !== undefined) {
         const w = isObj(m.window) ? m.window : {};
@@ -202,6 +216,10 @@ export function checkRouting(value) {
             claims: v.claims === true,
             isolation: v.isolation === true,
             owners: words(v.owners).filter((x) => UID.test(x)),
+            ownerPhones: words(v.ownerPhones)
+                .map((x) => x.replace(/[\s.()-]/g, ""))
+                .filter((x) => /^\+?\d{8,15}$/.test(x))
+                .slice(0, 20),
             routes,
             default: { target: defTarget, fallback: defFb.value },
             staff,
@@ -250,6 +268,23 @@ export function leadingWord(text) {
     return m ? { word: m[1].toLowerCase(), rest: m[2] } : { word: "", rest: "" };
 }
 
+/**
+ * A text without some of its mentions (Zalo's `{pos, len}` spans), so the words after `@Account` can be read as a
+ * trigger. Spans that do not fit the text are left alone.
+ *
+ * @param {string} text
+ * @param {Array<{pos?: number, len?: number}>} mentions
+ * @returns {string}
+ */
+export function withoutMentions(text, mentions) {
+    let out = String(text ?? "");
+    const spans = mentions
+        .filter((m) => Number.isInteger(m?.pos) && Number.isInteger(m?.len) && m.pos >= 0 && m.len > 0)
+        .sort((a, b) => b.pos - a.pos);
+    for (const m of spans) if (m.pos + m.len <= out.length) out = out.slice(0, m.pos) + out.slice(m.pos + m.len);
+    return out.trim();
+}
+
 /** The hashtags in a text, lowercase. */
 export const hashtags = (text) =>
     [...String(text ?? "").matchAll(/(^|\s)(#[\p{L}\p{N}_-]{1,32})/gu)].map((m) => m[2].toLowerCase());
@@ -263,6 +298,7 @@ export const hashtags = (text) =>
  * @param {Array<object>} ctx.agents - checked agents (src/core/routing-policy.js)
  * @param {boolean} [ctx.myDocuments] - the message is in the account's own My Documents
  * @param {boolean} [ctx.mentionsMe] - the message mentions the account (or @All) in a group
+ * @param {string|null} [ctx.bareText] - a group message's text without the account's tag (its triggers are read there)
  * @param {number} [ctx.now]
  * @param {(threadId: string) => string[]} [ctx.labelsOf] - the conversation's Zalo labels
  * @param {(msgId: string) => {agent: string|null, at: string}|null} [ctx.sentByOf] - who sent a message (affinity)
@@ -276,7 +312,11 @@ export const hashtags = (text) =>
 export function decide(msg, ctx) {
     const { cfg, agents = [], now = Date.now(), labelsOf = () => [], sentByOf = () => null, state = {} } = ctx;
     const trace = [];
-    const fromOwner = Boolean(msg.isSelf) || (msg.senderId && cfg.owners.includes(String(msg.senderId)));
+    // The owner: the account itself, an id the settings name, or one found from his other accounts' phones (ctx.ownerIds).
+    const fromOwner =
+        Boolean(msg.isSelf) ||
+        (msg.senderId &&
+            (cfg.owners.includes(String(msg.senderId)) || (ctx.ownerIds?.has?.(String(msg.senderId)) ?? false)));
     const thread = String(msg.threadId);
     const effects = {};
     const ownershipOf = (r) =>
@@ -284,7 +324,6 @@ export function decide(msg, ctx) {
     const result = (to, by, extra = {}) =>
         withFallback({ to, by, ruleId: null, observers: [], ownership: ownershipOf(null), ...extra });
     const agentOf = (slug) => agents.find((a) => a.slug === slug) ?? null;
-    const targetKnown = (t) => t === "human" || t === "nobody" || t.startsWith("staff:") || Boolean(agentOf(t));
 
     // Whether an agent is turned off (by the owner, or past the plan's allowance): the only thing that stops a message
     // reaching it. Presence never does (owner, 2026-11-27).
@@ -342,14 +381,12 @@ export function decide(msg, ctx) {
         return fell("human");
     }
 
-    // 1. The owner is answering this conversation himself.
-    if (cfg.claims && !fromOwner && (state.humanUntil?.(thread) ?? 0) > now) {
-        trace.push("human pause");
-        return { ...result("human", "human"), ownership: "thread" };
-    }
+    // (1. The owner's pause is no more: agents stay ready whenever he needs them; owner, 2026-11-30.)
 
-    // 2. An explicit trigger.
-    const { word, rest } = leadingWord(msg.text);
+    // 2. An explicit trigger. In a group it counts only after the account is tagged (`@Account #dev …`, `@Account @dev
+    // …`; owner, 2026-11-30): `ctx.bareText` is the text without that tag. A direct message needs no tag.
+    const triggerText = msg.threadType !== "group" ? msg.text : ctx.mentionsMe ? (ctx.bareText ?? msg.text) : null;
+    const { word, rest } = leadingWord(triggerText ?? "");
     if (fromOwner && word === "@agents") {
         trace.push("@agents");
         return { ...result("system", "agents"), text: rest };
@@ -358,46 +395,46 @@ export function decide(msg, ctx) {
         effects.sticky = "clear";
         trace.push("@end: focus cleared");
     }
-    const tags = hashtags(msg.text);
+    const tags = triggerText === null ? [] : hashtags(triggerText);
     for (const r of cfg.routes) {
         if (!r.enabled || !r.match.trigger) continue;
         const t = r.match.trigger;
         const mayUse = t.who === "anyone" || fromOwner;
-        const hit = t.word.startsWith("#") ? tags.includes(t.word) : word === t.word || word === `${t.word}:`;
+        const w = t.bare ?? t.word.replace(/^[@#/]/, "");
+        const lead = (x) => word === x || word === `${x}:`;
+        const viaTag = t.forms?.includes("#") && tags.includes(`#${w}`);
+        const viaAt = t.forms?.includes("@") && lead(`@${w}`);
+        const viaWord = !t.forms?.some((f) => f === "@" || f === "#") && lead(t.word);
+        const hit = viaTag || viaAt || viaWord;
         if (!hit || !mayUse || !otherConditions(r, { skipTrigger: true })) continue;
         trace.push(`trigger ${t.word} (${r.id})`);
-        if (t.sticky && fromOwner && agentOf(r.target)) effects.sticky = r.target;
-        if (cfg.claims && agentOf(r.target)) effects.claim = { holder: r.target, state: "assigned", handoff: true };
         const out = result(r.target, "trigger", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) });
-        return t.strip && !t.word.startsWith("#") ? { ...out, text: rest } : out;
+        return t.strip && !viaTag ? { ...out, text: rest } : out;
     }
-    // The agent's own slug as a trigger, from the owner: `@dev …`.
-    if (fromOwner && word.startsWith("@") && agentOf(word.slice(1))) {
+    // The agent's own slug as a trigger: `@dev …`, from the owner, or from anyone when a route to that agent lets anyone
+    // use its trigger (owner, 2026-11-30).
+    const openTo = (slug) =>
+        cfg.routes.some((r) => r.enabled && r.target === slug && r.match.trigger?.who === "anyone");
+    if (word.startsWith("@") && agentOf(word.slice(1)) && (fromOwner || openTo(word.slice(1)))) {
         const slug = word.slice(1);
         trace.push(`trigger @${slug}`);
-        if (cfg.claims) effects.claim = { holder: slug, state: "assigned", handoff: true };
         return { ...result(slug, "trigger"), text: rest };
     }
 
     if (cfg.claims) {
-        // 3. Sticky focus (the owner's channel to one agent).
-        const sticky = effects.sticky === "clear" ? null : state.sticky?.(thread);
-        if (fromOwner && sticky && agentOf(sticky)) {
-            trace.push(`sticky ${sticky}`);
-            return result(sticky, "sticky");
-        }
-        // 4. Reply affinity: a reply to an agent's message goes back to it.
-        const quoted = msg.replyTo?.msgId ? sentByOf(String(msg.replyTo.msgId)) : null;
-        if (quoted?.agent && agentOf(quoted.agent) && now - Date.parse(quoted.at) <= settingOf(cfg, "affinityTtl")) {
+        // 3. (Sticky focus was removed: no conversation is held for an agent; owner, 2026-11-30.)
+        // 4. Reply affinity: a reply to an agent's message, or to a message routed to an agent (the one carrying its
+        // `#tag`), goes to that agent. Routing never holds a conversation: each message is routed on its own (owner,
+        // 2026-11-30); only a claim made by hand (the console, `zalo_inbox claim`/`handoff`) holds one.
+        const qid = msg.replyTo?.msgId ? String(msg.replyTo.msgId) : null;
+        const quoted = qid ? (sentByOf(qid) ?? state.routedMessage?.(qid) ?? null) : null;
+        // No time limit on the way back (owner, 2026-11-30).
+        const quotedAgent = quoted?.agent ? agentOf(quoted.agent) : null;
+        if (quotedAgent && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since)) {
             trace.push(`reply to ${quoted.agent}`);
             return result(quoted.agent, "reply");
         }
-        // 5. An active claim.
-        const holder = state.holder?.(thread, msg.replyTo?.msgId ?? null);
-        if (holder && targetKnown(holder)) {
-            trace.push(`claim ${holder}`);
-            return result(holder, "claim");
-        }
+        // (5. Claims are no more: routing holds no conversation; owner, 2026-11-30.)
     }
 
     // 6. The routes table.
@@ -425,13 +462,11 @@ export function decide(msg, ctx) {
     for (const r of cfg.routes) {
         if (!r.enabled || r.match.trigger || !otherConditions(r)) continue;
         trace.push(`rule ${r.id}`);
-        if (cfg.claims && agentOf(r.target)) effects.claim = { holder: r.target, state: "assigned" };
         return result(r.target, "rule", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) });
     }
 
     // 7. The default route.
     trace.push("default");
-    if (cfg.claims && agentOf(cfg.default.target)) effects.claim = { holder: cfg.default.target, state: "assigned" };
     return result(cfg.default.target, "default");
 }
 
@@ -458,6 +493,7 @@ export function createClaims({ now = Date.now, onChange = () => {} } = {}) {
     const human = new Map(); // threadId -> until
     const sticky = new Map(); // threadId -> {agent, until}
     const routed = new Map(); // agent -> Map(threadId -> until), for isolation
+    const routedMsgs = new Map(); // msgId -> {agent, at, until}: the agent a message was routed to (reply affinity)
     const live = (m, k) => {
         const e = m.get(k);
         if (e && (e.until ?? e) <= now()) {
@@ -502,6 +538,43 @@ export function createClaims({ now = Date.now, onChange = () => {} } = {}) {
             onChange();
             return true;
         },
+        /**
+         * Forget everything routed to or held by an agent that left the account (owner, 2026-11-30): its readable
+         * conversations, the messages routed to it, its claims and focus. A later agent with the same short name starts
+         * with none of them.
+         *
+         * @param {string} agent
+         * @returns {boolean} whether anything was forgotten
+         */
+        forgetAgent(agent) {
+            let changed = routed.delete(agent);
+            for (const [k, e] of routedMsgs) if (e.agent === agent && routedMsgs.delete(k)) changed = true;
+            for (const [k, e] of threads) if (e.holder === agent && threads.delete(k)) changed = true;
+            for (const [k, e] of messages) if (e.holder === agent && messages.delete(k)) changed = true;
+            for (const [k, e] of sticky) if (e.agent === agent && sticky.delete(k)) changed = true;
+            if (changed) onChange();
+            return changed;
+        },
+        /** Every agent short name something is kept for (routed conversations or messages, claims, focus). */
+        agentsHeld() {
+            const out = new Set(routed.keys());
+            for (const e of routedMsgs.values()) out.add(e.agent);
+            for (const e of threads.values()) out.add(e.holder);
+            for (const e of messages.values()) out.add(e.holder);
+            for (const e of sticky.values()) out.add(e.agent);
+            return out;
+        },
+        /** Remember the agent a message was routed to, so a reply quoting it goes there too. */
+        noteMessage(msgId, agent, ms) {
+            onChange();
+            routedMsgs.set(String(msgId), { agent, at: new Date(now()).toISOString(), until: now() + ms });
+            if (routedMsgs.size > 50_000) routedMsgs.delete(routedMsgs.keys().next().value);
+        },
+        /** The agent a message was routed to ({agent, at}), or null. */
+        routedMessage(msgId) {
+            const e = live(routedMsgs, String(msgId));
+            return e ? { agent: e.agent, at: e.at } : null;
+        },
         noteRouted(agent, thread, ms) {
             onChange();
             if (!routed.has(agent)) routed.set(agent, new Map());
@@ -532,6 +605,7 @@ export function createClaims({ now = Date.now, onChange = () => {} } = {}) {
                 messages: keep(messages),
                 human: keep(human),
                 sticky: keep(sticky),
+                routedMsgs: keep(routedMsgs),
                 routed: [...routed.entries()].map(([a, m]) => [a, keep(m)]),
             };
         },
@@ -546,6 +620,7 @@ export function createClaims({ now = Date.now, onChange = () => {} } = {}) {
             put(messages, snap.messages);
             put(human, snap.human);
             put(sticky, snap.sticky);
+            put(routedMsgs, snap.routedMsgs);
             for (const [a, list] of Array.isArray(snap.routed) ? snap.routed : []) {
                 const m = new Map();
                 put(m, list);
@@ -627,26 +702,8 @@ export function routeGrants(cfg, slug, threadId, labelsOf = () => []) {
  * @param {(threadId: string) => string[]} [p.labelsOf] - the conversation's Zalo labels (routes naming a label)
  * @returns {{ok: true} | {ok: false, code: string, message: string, holder?: string, until?: string}}
  */
-export function guardSend({ cfg, claims, agent, threadId, quoteMsgId = null, ownerChat = false, labelsOf = () => [] }) {
+export function guardSend({ cfg, claims, agent, threadId, ownerChat = false, labelsOf = () => [] }) {
     if (!cfg?.enabled || !agent || ownerChat) return { ok: true };
-    if (cfg.claims) {
-        const until = claims.humanUntil(threadId);
-        if (until)
-            return {
-                ok: false,
-                code: "HUMAN_ACTIVE",
-                until: new Date(until).toISOString(),
-                message: `The owner is answering this conversation himself until ${new Date(until).toISOString()}; nothing was sent.`,
-            };
-        const holder = claims.holder(threadId, quoteMsgId);
-        if (holder && holder !== agent.slug)
-            return {
-                ok: false,
-                code: "CLAIMED",
-                holder,
-                message: `${holder} handles this ${quoteMsgId ? "message" : "conversation"}; nothing was sent. Use zalo_inbox handoff or ask the owner.`,
-            };
-    }
     // Per-agent privacy keeps an agent out of conversations routed to other agents. A service (the companion) and the
     // default route's agent are refused only there: a conversation nobody else holds is theirs to write to, as the owner
     // asks them (owner, 2026-11-27: the companion told to message a friend was refused), and the send claims it for them.

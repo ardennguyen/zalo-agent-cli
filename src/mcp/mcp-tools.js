@@ -114,6 +114,7 @@ import {
     memberChangeFrom,
 } from "../core/group-admin.js";
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
+import { createLabel, deleteLabel, renameLabel } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
 import { INBOX_META, inboxHandler } from "./inbox-tool.js";
@@ -596,7 +597,25 @@ function cachedHistoryRow(m) {
         hasAttachment: m.has_attachment ? true : undefined,
         msgStatus: m.msgStatus ?? undefined,
         replyTo: cachedReplyTo(m),
+        // A removed message: `recall` (withdrawn, as Zalo shows "message recalled") or `delete-for-me` (gone from this
+        // account's view, as Zalo hides it). A reader shows or hides it by this, never the stored "[deleted]".
+        ...(m.type === "deleted" && { removed: removedAsOf(m) }),
     };
+}
+
+/**
+ * How a removed message was removed, from its tombstone (src/core/db.js); `recall` when the record does not say.
+ *
+ * @param {object} m - a cached row
+ * @returns {"recall"|"delete-for-me"}
+ */
+function removedAsOf(m) {
+    try {
+        const raw = typeof m.raw_data === "string" ? JSON.parse(m.raw_data) : m.raw_data;
+        return raw?.removedAs === "delete-for-me" ? "delete-for-me" : "recall";
+    } catch {
+        return "recall";
+    }
 }
 
 /** The largest sticker picture zalo_view_media fetches. */
@@ -2506,6 +2525,11 @@ export function registerTools(
                         readState: describeReadState(reads.get(String(t.threadId))),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
+                        // A group Zalo's own group list no longer has (left, removed or disbanded while no listener
+                        // watched): gone too, with no time of leaving known.
+                        ...(isGroup &&
+                            !t.gone &&
+                            nameCache?.notMember?.(id, ts) && { gone: true, leftAt: null, goneReason: "notMember" }),
                     };
                 });
                 return ok({
@@ -3884,8 +3908,15 @@ export function registerTools(
         {
             title: "Manage Zalo Conversation Labels",
             description:
-                "List, assign, unassign, or update Zalo conversation/contact labels (tags such as 'Nội bộ', 'Khách hàng', 'Đối tác'). " +
+                "List, create, rename, delete, assign, unassign, or update Zalo conversation/contact labels (tags such as 'Nội bộ', 'Khách hàng', 'Đối tác'). " +
                 "Actions: 'list' (returns all labels with their IDs, text, colors, conversations array, and version), " +
+                "'create' (a new label named labelText, optional color (a hex such as #0068FF; default: the first " +
+                "palette color no label uses) and emoji; a name another label has, ignoring case and diacritics, is " +
+                "refused), 'rename' (the label given by labelId or labelText gets the name newText), 'delete' (the " +
+                "label given by labelId or labelText is deleted, its conversations stay untagged; asked about first: " +
+                "`confirm`, `dryRun`). create/rename/delete change only that one label and reply with " +
+                "{labelId, text, color, emoji} and the new version; when the list changed meanwhile they read it " +
+                "again and retry once. " +
                 "'assign' (adds threadId or threadIds to a label identified by labelId or labelText), " +
                 "'unassign' (removes threadId or threadIds from a label identified by labelId or labelText), " +
                 "'update' (raw update with full labelData array and version, matching 'label update'; the list " +
@@ -3893,20 +3924,35 @@ export function registerTools(
                 "`confirm`, `dryRun`).",
             inputSchema: z.object({
                 action: z
-                    .enum(["list", "assign", "unassign", "update"])
-                    .describe("Label operation to perform: 'list', 'assign', 'unassign', or 'update'"),
+                    .enum(["list", "create", "rename", "delete", "assign", "unassign", "update"])
+                    .describe(
+                        "Label operation to perform: 'list', 'create', 'rename', 'delete', 'assign', 'unassign', or 'update'",
+                    ),
                 labelId: z
                     .number()
                     .int()
                     .optional()
-                    .describe("Numeric label ID (for 'assign' or 'unassign'; optional if labelText is provided)"),
+                    .describe(
+                        "Numeric label ID (for 'rename', 'delete', 'assign' or 'unassign'; optional if labelText is provided)",
+                    ),
                 labelText: z
                     .string()
                     .min(1)
                     .optional()
                     .describe(
-                        "Label name/text, e.g. 'Nội bộ', 'Khách hàng', 'Đối tác' (case-insensitive match for 'assign' or 'unassign')",
+                        "Label name/text, e.g. 'Nội bộ', 'Khách hàng', 'Đối tác': the new label's name for 'create' (1 to 30 characters); the label to act on for 'rename', 'delete', 'assign' or 'unassign' (matched ignoring case, and diacritics for 'rename'/'delete')",
                     ),
+                newText: z
+                    .string()
+                    .min(1)
+                    .optional()
+                    .describe("The label's new name for 'rename' (1 to 30 characters)"),
+                color: z
+                    .string()
+                    .min(1)
+                    .optional()
+                    .describe("The new label's color for 'create', a hex such as #0068FF"),
+                emoji: z.string().min(1).optional().describe("An emoji for the new label ('create')"),
                 threadId: z
                     .string()
                     .min(1)
@@ -3931,9 +3977,9 @@ export function registerTools(
                     .int()
                     .optional()
                     .describe("Label version integer from action='list' (required for raw action='update')"),
-                confirm: confirmInput("an 'update' that removes labels"),
+                confirm: confirmInput("'delete', or an 'update' that removes labels"),
                 ticket: ticketInput(),
-                dryRun: dryRunInput("'update'"),
+                dryRun: dryRunInput("'delete' and 'update'"),
             }),
         },
         async (
@@ -3941,6 +3987,9 @@ export function registerTools(
                 action,
                 labelId,
                 labelText,
+                newText,
+                color,
+                emoji,
                 threadId,
                 threadIds,
                 threadType: threadTypeIn,
@@ -3961,6 +4010,37 @@ export function registerTools(
                         version: res?.version ?? 0,
                         lastUpdateTime: res?.lastUpdateTime ?? null,
                     });
+                }
+
+                if (action === "create") {
+                    if (!labelText || !labelText.trim()) {
+                        return err("labelText (the new label's name) is required for action='create'.");
+                    }
+                    const made = await createLabel(api, labelText, { color, emoji });
+                    return ok({ action: "create", success: true, ...made });
+                }
+
+                if (action === "rename" || action === "delete") {
+                    const ref = labelId !== undefined ? labelId : labelText?.trim();
+                    if (ref === undefined || ref === "") {
+                        return err(`labelId or labelText is required for action='${action}'.`);
+                    }
+                    if (action === "rename") {
+                        if (!newText || !newText.trim()) return err("newText is required for action='rename'.");
+                        const renamed = await renameLabel(api, ref, newText);
+                        return ok({ action: "rename", success: true, ...renamed });
+                    }
+                    const done = await deleteLabel(api, ref, {
+                        guard: (found, conversations) =>
+                            gate(
+                                "label.delete",
+                                { labelId: found.labelId, labelText: found.text, conversations },
+                                { confirm, dryRun, ticket },
+                                extra,
+                            ),
+                    });
+                    if (done.held !== undefined) return done.held;
+                    return ok({ action: "delete", success: true, deleted: true, ...done });
                 }
 
                 if (action === "update") {

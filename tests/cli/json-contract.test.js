@@ -125,7 +125,8 @@ export const FAILS_OFFLINE = {
 };
 
 /** Run after every other command, in this order: they change the registry and credentials the others read. */
-const LAST = ["logout", "account remove"];
+// `conv delete` clears the conversation's cached messages, so it runs after every command that reads them.
+const LAST = ["conv delete", "logout", "account remove"];
 
 // ---------------------------------------------------------------------------------------------------------------
 // The tree
@@ -181,6 +182,9 @@ function argValue(name, path) {
 /** Copies `db backup` / `db export` have written: each run names a new file. */
 let dbCopies = 0;
 
+/** A label list with one label, for the label commands that act on an existing one. */
+const FAKE_LABELS = { labelData: [{ id: 1, text: "Fake", color: "#0068FF", conversations: [] }], version: 1 };
+
 /** Per-command argv where the name-based guess is not valid input. Values follow the command path. */
 const argvTable = () => ({
     "msg react": [msgs.main, FAKE_PEER_ID, "like"],
@@ -231,6 +235,9 @@ const argvTable = () => ({
     "auto-reply create": ["Fake reply"],
     "auto-reply update": ["1", "Fake reply"],
     "label update": ['[{"id":1,"text":"Fake","color":"#ff0000","conversations":[]}]'],
+    // Label 1 is in the list repliesTable gives these two (by id; the rename's new name is free).
+    "label rename": ["1", "Fake renamed"],
+    "label delete": ["1"],
     "read run": ["aliases"],
     "write run": [
         "blocksharing-update",
@@ -258,6 +265,9 @@ const argvTable = () => ({
 const repliesTable = () => ({
     // No hidden-chat PIN set: with one, `conv hidden` asks for it even when nothing is hidden (exit 2 here).
     "conv hidden": { getHiddenConversations: { threads: [], pin: "" } },
+    // A label to rename or delete: they find it in the list before they change it (src/core/label-edit.js).
+    "label rename": { getLabels: FAKE_LABELS },
+    "label delete": { getLabels: FAKE_LABELS },
     // The conversation's pin list holds the message, so there is a pin to take off.
     "msg unpin": {
         getFriendBoardList: {
@@ -435,7 +445,8 @@ function seedMessages(walk) {
     initDb(getAccountDbPath(FAKE_OWN_ID));
     const id = (k) => String(1000000000000000100n + BigInt(walk * 10 + k));
     msgs = { main: id(0), del: id(1), undo: id(2) };
-    const ts = Date.now() - 60_000;
+    // After the delete marker the walk before left with `conv delete`: rows at or below it are never written back.
+    const ts = Date.now();
     // Known to be a 1-1, as `listen` or `sync` would have recorded it: `msg forward` will not guess.
     upsertThread({ threadId: FAKE_PEER_ID, type: "dm", name: "Fake Friend", lastUpdate: ts });
     for (const [k, msgId] of Object.values(msgs).entries()) {

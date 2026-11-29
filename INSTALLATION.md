@@ -311,7 +311,7 @@ This engine source registers **39 MCP tools** in `src/mcp/mcp-tools.js`: 38 for 
 | `zalo_note` | Create/edit group notes, list group board items, or pin/unpin a cached text message |
 | `zalo_poll` | Create, inspect, vote, unvote, add options, lock, or share a group poll |
 | `zalo_wait_for_message` | Long-poll the live message buffer for the next incoming watched message without manual polling (mirrors `GET /events/wait` for remote HTTPS/OAuth2 MCP clients) |
-| `zalo_label` | List, assign, unassign, or update conversation/contact labels (e.g. `"Nội bộ"`, `"Khách hàng"`, `"Đối tác"`) |
+| `zalo_label` | List, create, rename, delete, assign, unassign, or update conversation/contact labels (e.g. `"Nội bộ"`, `"Khách hàng"`, `"Đối tác"`) |
 | `zalo_group` | Every `group` command: inspect, create, rename, members, admins, owner, blocked members, settings, join requests, invite links and invitations, leave, disperse |
 | `zalo_friend` | Friend requests, the friend list, nicknames, online and last-seen, remove, block / unblock, hide a feed, find by phones, QR codes, shared groups, business details |
 | `zalo_read` | Run one of Zalo's read-only endpoints that no other tool covers (sticker and GIF catalogs and search, profile rank, block list, nicknames, status…), or list them |
@@ -409,7 +409,7 @@ Official Account credentials are stored separately at `~/.zalo-agent/oa-credenti
 
 ## CLI Command Reference (via `npx zalo-agent <command>`)
 
-Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 331 commands is [skill/references/command-reference.md](skill/references/command-reference.md).
+Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 334 commands is [skill/references/command-reference.md](skill/references/command-reference.md).
 
 ### Session & maintenance
 | Command | Description |

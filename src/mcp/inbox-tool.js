@@ -6,6 +6,7 @@
  * | `whoami` | the caller's agent, sub-name, mark, delivery; whether routing is on; the other agents and their presence |
  * | `status` | set the caller's presence: `listening` or `away`, with an optional note |
  * | `agents` | every agent of the account with its presence, and the connections seen that no agent is bound to |
+ * | `route_test` | who would get a message and why (routing on), changing nothing |
  *
  * Nothing here changes a setting: agents, credentials and marks are set by the owner (console or policy), never by a
  * tool, so an agent cannot raise its own rights.
@@ -14,16 +15,7 @@ import { z } from "zod";
 import { agentView } from "./agents.js";
 import { markFor } from "../core/routing-policy.js";
 
-export const INBOX_ACTIONS = Object.freeze([
-    "whoami",
-    "status",
-    "agents",
-    "claim",
-    "release",
-    "handoff",
-    "claims",
-    "route_test",
-]);
+export const INBOX_ACTIONS = Object.freeze(["whoami", "status", "agents", "route_test"]);
 
 const ok = (result) => ({ content: [{ type: "text", text: JSON.stringify(result) }] });
 const err = (message) => ({ content: [{ type: "text", text: `Error: ${message}` }], isError: true });
@@ -72,16 +64,12 @@ export const INBOX_META = {
         "`note`). `agents`: every agent of the account with its presence (listening, away, onDemand, idle, " +
         "disabled). The owner sets agents, routes and marks in the console; no tool changes them. Every text you send " +
         "with zalo_send_message starts with your mark when the account shows marks, so do not add it yourself. " +
-        "With the account's Companion Router on: `claim` takes a conversation (`threadId`), `release` gives it back, " +
-        "`handoff` moves it to another agent, `human` (the owner) or `staff:<id>` with a `note`, `claims` lists the " +
-        "open ones, and `route_test` says who would get a message (`threadId`, `text`, `senderId`) and why, changing " +
-        "nothing. A send into a conversation the owner is answering himself is refused (HUMAN_ACTIVE), as is one " +
-        "another agent holds (CLAIMED).",
+        "With the account's Companion Router on, `route_test` says who would get a message (`threadId`, `text`, " +
+        "`senderId`) and why, changing nothing. Routing holds no conversation: each message goes to the agent its " +
+        "route, trigger or quoted message names.",
     inputSchema: z
         .object({
-            action: z
-                .enum(INBOX_ACTIONS)
-                .describe("whoami, status, agents, claim, release, handoff, claims or route_test"),
+            action: z.enum(INBOX_ACTIONS).describe("whoami, status, agents or route_test"),
             status: z
                 .enum(["listening", "away"])
                 .optional()
@@ -90,18 +78,8 @@ export const INBOX_META = {
                 .string()
                 .max(200)
                 .optional()
-                .describe("For `status` and `handoff`: a short note the others see (e.g. back at 14:00)"),
-            threadId: z
-                .string()
-                .min(1)
-                .optional()
-                .describe("For claim, release, handoff and route_test: the conversation"),
-            to: z
-                .string()
-                .min(1)
-                .max(80)
-                .optional()
-                .describe("For handoff: an agent's slug, human (the owner) or staff:<id>"),
+                .describe("For `status`: a short note the others see (e.g. back at 14:00)"),
+            threadId: z.string().min(1).optional().describe("For route_test: the conversation"),
             text: z
                 .string()
                 .max(4000)
@@ -134,7 +112,7 @@ export const INBOX_META = {
  * @returns {(args: object) => Promise<object>}
  */
 export function inboxHandler({ callerOf, routingNow, presence, router = null }) {
-    return async ({ action, status, note, consumer, threadId, to, text, senderId }) => {
+    return async ({ action, status, note, consumer, threadId, text, senderId }) => {
         const routing = routingNow();
         const who = callerOf(consumer ?? null);
         if (action === "status") {
@@ -143,36 +121,18 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null }) 
             const state = presence.setStatus(who, status, note ?? null);
             return ok({ action, agent: who.agent?.slug ?? null, sub: who.sub, presence: state });
         }
-        if (["claim", "release", "handoff", "claims", "route_test"].includes(action)) {
+        if (action === "route_test") {
             if (!router || !routing.cfg?.enabled)
-                return err("The Companion Router is off on this account: nothing is routed or claimed.");
-            if (action === "claims") {
-                const all = router.claims.list();
-                return ok({ action, claims: who.agent ? all.filter((c) => c.holder === who.agent.slug) : all });
-            }
+                return err("The Companion Router is off on this account: nothing is routed.");
             if (!threadId) return err(`${action} needs threadId.`);
-            if (action === "route_test") {
-                const d = router.test({
-                    threadId,
-                    threadType: "dm",
-                    senderId: senderId ?? null,
-                    isSelf: !senderId,
-                    text: text ?? "",
-                });
-                return ok({ action, to: d.to, by: d.by, ruleId: d.ruleId, before: d.before ?? null, trace: d.trace });
-            }
-            if (!who.agent) return err("Your connection is not bound to an agent: it cannot hold conversations.");
-            if (action === "claim") {
-                const g = router.guard(who, threadId, null);
-                if (!g.ok) return err(`${g.code}: ${g.message}`);
-                router.onAgentSend(who.agent.slug, threadId);
-                return ok({ action, threadId, holder: who.agent.slug });
-            }
-            if (action === "release")
-                return ok({ action, threadId, released: router.claims.release(threadId, who.agent.slug) });
-            if (!to) return err("handoff needs `to`: an agent's slug, human or staff:<id>.");
-            const r = router.handoff(who, threadId, to, note ?? null);
-            return r.ok ? ok({ action, threadId, to }) : err(r.message);
+            const d = router.test({
+                threadId,
+                threadType: "dm",
+                senderId: senderId ?? null,
+                isSelf: !senderId,
+                text: text ?? "",
+            });
+            return ok({ action, to: d.to, by: d.by, ruleId: d.ruleId, before: d.before ?? null, trace: d.trace });
         }
         const all = agentsWithPresence(routing, presence);
         if (action === "agents") {

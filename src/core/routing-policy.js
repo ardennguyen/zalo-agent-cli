@@ -70,7 +70,18 @@ export function checkAgents(value) {
     for (const [i, a] of value.entries()) {
         const at = `[${i}]`;
         if (!a || typeof a !== "object" || Array.isArray(a)) return { error: `${at} is not an object` };
-        const known = ["slug", "name", "kind", "type", "credential", "mark", "markDisplay", "delivery", "enabled"];
+        const known = [
+            "slug",
+            "name",
+            "kind",
+            "type",
+            "credential",
+            "mark",
+            "markDisplay",
+            "delivery",
+            "enabled",
+            "since",
+        ];
         const extra = Object.keys(a).find((k) => !known.includes(k));
         if (extra) return { error: `${at} has an unknown field "${extra}"` };
         const slug = String(a.slug ?? "").trim();
@@ -105,9 +116,27 @@ export function checkAgents(value) {
         if (!AGENT_TYPES.includes(type)) return { error: `${at}.type is not one of ${AGENT_TYPES.join(", ")}` };
         if (a.enabled !== undefined && typeof a.enabled !== "boolean")
             return { error: `${at}.enabled is not true or false` };
+        // When the agent was made (ISO or epoch ms): it owns no sign-in, reply or conversation from before then, so an
+        // agent made later under a deleted agent's short name inherits nothing of the old one (owner, 2026-11-30).
+        let since = null;
+        if (a.since !== undefined && a.since !== null) {
+            since = typeof a.since === "number" ? a.since : Date.parse(String(a.since));
+            if (!Number.isFinite(since) || since <= 0) return { error: `${at}.since is not a time` };
+        }
         slugs.add(slug);
         credentials.add(credential);
-        out.push({ slug, name, kind, type, credential, mark, markDisplay, delivery, enabled: a.enabled !== false });
+        out.push({
+            slug,
+            name,
+            kind,
+            type,
+            credential,
+            mark,
+            markDisplay,
+            delivery,
+            enabled: a.enabled !== false,
+            ...(since ? { since } : {}),
+        });
     }
     return { value: out };
 }
@@ -133,15 +162,18 @@ export function defaultMark(agent) {
  * @param {string|null} [agentHint] - the agent the OAuth grant was made for
  * @returns {object|null}
  */
-export function agentForCredential(agents, credential, agentHint = null) {
+export function agentForCredential(agents, credential, agentHint = null, issuedAt = null) {
     if (!credential) return null;
-    if (agentHint)
-        return (
+    if (agentHint) {
+        const agent =
             agents.find((a) => a.credential === `connector:${agentHint}`) ??
             // The owner picked this agent on the approve page (or approved its address): it is that agent's.
             agents.find((a) => a.slug === agentHint) ??
-            null
-        );
+            null;
+        // A grant made before this agent existed was another agent's (a deleted one with the same short name).
+        if (agent?.since && Number(issuedAt) > 0 && Number(issuedAt) < agent.since) return null;
+        return agent;
+    }
     const exact = agents.find((a) => a.credential === credential);
     if (exact) return exact;
     const slash = credential.indexOf("/");

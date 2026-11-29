@@ -9,10 +9,32 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.6.3] — 2026-11-30
+
+#### Added
+
+- **Labels can be created, renamed and deleted.** `label create <text> [--color] [--emoji]`, `label rename <idOrText> <newText>` and `label delete <idOrText>` (asked about first: `--yes`, `--dry-run`), and the same as `zalo_label` `create` (`labelText`, `color`, `emoji`), `rename` (`labelId` or `labelText`, `newText`) and `delete` (`labelId` or `labelText`; `confirm`, `dryRun`). Each changes one label: it reads the list and its version, changes that entry and sends the list back with that version, and when the list changed meanwhile it reads again and retries once, then fails plainly. A new label takes the next id and, unless one is given, the first palette color no label uses; a name another label already has (ignoring case and diacritics) is refused. Replies carry the label `{labelId, text, color, emoji}` and the new version. 334 CLI commands.
+- **A code beside every sync stage's reason.** `sync --json` stages, the job progress events and the fleet's job view carry `code` (`DB_BUSY`, `ACCOUNT_HELD`, `NOT_SIGNED_IN`, `PHONE_NOT_CONFIRMED`, `RATE_LIMITED`, `CONNECTION_LOST`, `TIMED_OUT`, `NOT_A_MEMBER`, `NO_ZCLOUD`, `NOTHING_TO_DO`, `NOT_NEEDED`, `STAGE_FAILED`; `src/core/reason-codes.js`), and a failed job `errorCode`, so a console can show its own words and keep the sentence as a detail.
+
 #### Fixed
 
+- **A new agent never inherits a deleted agent's access.** Everything was keyed by the agent's short name, so an agent made later under a deleted one's name took over its sign-ins, the replies to its messages and the conversations routed to it. `routing.agents[].since` (when the agent was made) now bars a sign-in granted, or a reply to a message sent or routed, before that time; and the daemon forgets what was routed to, held by or focused on a short name once it leaves `routing.agents`, also when it left while the daemon was down.
+- **Engines sharing account folders no longer act on each other's daemons.** A lock and a daemon's channel record now name their machine; a record written on another machine is never judged by its PID, deleted or stopped from here, and only the engine holding the account's lease replaces it. In leased mode the purge, the account jobs (sync, attachments, purge) and the check skip an account another engine holds, and `sync` refuses to run beside a daemon whose channel does not answer instead of logging in a second time (which signed the daemon out).
+- **"Delete for me" removes the message, as Zalo does.** Zalo deletes such a message outright (its row, file, reactions and search entry); the cache kept a content-free row with its sender, time and type. It is now removed, its reactions with it, and only its id is kept (`removed_messages`) so a sync or a history fetch cannot write it back. A recall still keeps its content-free placeholder, as Zalo does.
+- **A whole conversation deleted on another device is deleted here too.** Zalo's delete entries carry a type (1 one DM message, 2 the whole DM up to its anchor, 3 one group message, 4 the whole group); the listener read only the first entry and treated every one as a single "delete for me", so a phone's "delete conversation" removed only its newest message. Types 2 and 4 now remove every message at or before the anchor and raise the conversation's delete marker, every entry of a frame is applied, and `conv delete` removes the messages too instead of only marking the conversation.
+- **A deleted conversation leaves the conversation lists.** `conv recent` and `zalo_list_conversations` leave out a conversation deleted here or on another device (its delete marker at or after its last message), and a DM Zalo's conversation list no longer has, until a newer message arrives, as Zalo shows it. A group the account left stays listed and marked gone when its history is kept.
+- **`zalo_get_history` says how a removed message was removed.** A cached message of type `deleted` carries `removed`: `recall` or `delete-for-me`, so a reader shows a recalled one as Zalo does and hides one deleted for this account, instead of the stored `[deleted]`.
+- **A message from an end-to-end encrypted chat is marked unreadable, not stored as text.** Zalo no longer offers encrypted chats, but conversations upgraded before still carry them: such a message keeps its ordinary type and carries an `e2ee` field. It is now announced `undecryptable` with an empty text, instead of its ciphertext being kept as the message.
+- **A group the account is no longer in is listed as gone.** `zalo_list_conversations` marks a stored group that Zalo's own group list no longer has (left, removed or disbanded while no listener watched) `gone` with `goneReason: "notMember"`; a group with activity after that list was read is not judged.
 - **An on-demand agent (a Claude app's connector) is never offline.** A message routed to an agent whose `delivery` is `onDemand` is no longer queued as for an absent client, and no absence notice goes to the sender: the message is there when the agent next calls. A `live` client with no open wait is still queued and its absence told.
-- **The absence notice no longer takes the conversation.** The default route's agent sends its one notice for an absent client without claiming the conversation, so the client may still answer there (it was refused `CLAIMED`).
+- **Routing holds no conversation.** A route, a trigger, the default route and an agent's send no longer claim the conversation: each message is routed on its own, and a reply quoting a message goes to the agent that message was routed to (or that sent it). A `#tag` message to an agent no longer captures the rest of a direct message or group for 30 minutes, and the absence notice no longer blocks the client's answer with `CLAIMED`. Only a claim made by hand (the console, `zalo_inbox claim`/`handoff`) holds a conversation.
+- **In a group, a trigger counts only after the account is tagged.** `@Account #tag …` or `@Account @agent …` routes the message; a `#tag` alone in a group goes to the default route. A direct message needs no tag. The daemon reads the trigger in the text without the account's mention.
+- **A trigger names its forms.** `trigger.forms` lists `@` (the word at the start, `@word`) and `#` (a hashtag anywhere), either or both, with a bare `word`; a word saved with its sign keeps that one form.
+- **`who: anyone` triggers may be any word, not only a hashtag**, and the agent's own `@name` works for anyone when a route to it lets anyone use its trigger.
+- **No claims, pauses or handoffs.** `zalo_inbox` loses `claim`, `release`, `handoff` and `claims` (`route_test` stays); the console's routing API loses `claims`, `release`, `assign`, `human` and `endHuman`, and the staff inbox its `claim` and `unclaim`. No send is refused `CLAIMED` or `HUMAN_ACTIVE` any more.
+- **The owner is found by phone.** `routing.ownerPhones` names the phone numbers of the owner's other Zalo accounts; the daemon looks each up through this account and counts the id it sees as the owner's.
+- **No pause and no time limit.** The owner's own send no longer pauses the agents in that conversation and a reply quoting an agent's or a tagged message goes back to that agent however old it is; a conversation an agent was given stays readable by it. `sent-by.json` keeps the newest 50,000 sends with no age limit.
+- **Keep the focus (`trigger.sticky`) is removed.** A trigger routes its own message only; a saved `sticky` is dropped and a focus left from before routes nothing.
 - **A conversation a route names is the agent's own under per-agent privacy.** A route's target and observers may read and write in the conversations its `match.threads` lists, or that carry one of its `match.labels` Zalo labels, before any message was routed there, so an agent can post its scheduled reports to its group. A route turned off, or naming neither, grants nothing.
 
 ## [3.6.2] — 2026-11-29
@@ -1144,7 +1166,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.6.2...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.6.3...v3.0-dev
+[3.6.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.3
 [3.6.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.2
 [3.6.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.1
 [3.6.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.0

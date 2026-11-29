@@ -105,6 +105,7 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
                 credential: `oauth:${grant.clientId}${grant.grantId ? `/${grant.grantId}` : ""}`,
                 label: null,
                 ...(grant.agent ? { agent: grant.agent } : {}),
+                ...(grant.issuedAt ? { issuedAt: grant.issuedAt } : {}),
             };
         return null;
     };

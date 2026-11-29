@@ -311,7 +311,7 @@ Engine này đăng ký **39 MCP tools** trong `src/mcp/mcp-tools.js`: 38 tool ch
 | `zalo_note` | Tạo/sửa ghi chú nhóm, liệt kê bảng tin nhóm, hoặc ghim/bỏ ghim tin nhắn văn bản trong cache |
 | `zalo_poll` | Tạo, xem chi tiết, bình chọn, rút bình chọn, thêm phương án, khóa hoặc chia sẻ bình chọn nhóm |
 | `zalo_wait_for_message` | Chờ tin nhắn mới tiếp theo trong buffer theo cơ chế long-poll (0% CPU, không cần vòng lặp polling; tương đương `GET /events/wait`) |
-| `zalo_label` | Liệt kê, gắn, gỡ hoặc cập nhật nhãn hội thoại (ví dụ `"Nội bộ"`, `"Khách hàng"`, `"Đối tác"`) |
+| `zalo_label` | Liệt kê, tạo, đổi tên, xoá, gắn, gỡ hoặc cập nhật nhãn hội thoại (ví dụ `"Nội bộ"`, `"Khách hàng"`, `"Đối tác"`) |
 | `zalo_group` | Mọi lệnh `group`: xem, tạo, đổi tên, thành viên, phó nhóm, trưởng nhóm, chặn thành viên, cài đặt, yêu cầu tham gia, link mời và lời mời, rời nhóm, giải tán nhóm |
 | `zalo_friend` | Lời mời kết bạn, danh sách bạn bè, biệt danh, trực tuyến và lần cuối online, xóa bạn, chặn / bỏ chặn, ẩn nhật ký, tìm theo nhiều số điện thoại, mã QR, nhóm chung, thông tin doanh nghiệp |
 | `zalo_read` | Chạy một endpoint chỉ-đọc của Zalo mà không tool nào khác phủ tới (danh mục sticker và GIF, tìm GIF, hạng hồ sơ, danh sách chặn, biệt danh, trạng thái…), hoặc liệt kê chúng |

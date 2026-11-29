@@ -13,9 +13,25 @@
  * was written. Where there is no /proc (Windows, macOS), the PID alone decides, as before.
  *
  * The first line stays a bare PID so older versions reading the file still find the owner.
+ *
+ * A record also names its machine (`host`, the hostname). Account folders can be on storage several engines share
+ * (leased mode, src/core/fleet-lease.js), and a PID means nothing on another machine: a record written elsewhere is
+ * never judged here by its PID, never deleted, and counts as held (owner, 2026-11-30: another engine took a live
+ * daemon's channel for dead and deleted it, and the next sync signed the account out). Only a taker that holds the
+ * account's lease may replace it (`takeRemote`).
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+
+/** This machine's name, as records name it. */
+export function hostName() {
+    try {
+        return os.hostname() || null;
+    } catch {
+        return null;
+    }
+}
 
 const LOCK_FILE_NAME = "daemon.lock";
 
@@ -102,7 +118,7 @@ function bootTimeMs(procRoot = "/proc") {
 /**
  * Parses a lock file's text.
  * @param {string} text
- * @returns {{pid: number, start: string|null, boot: string|null}}
+ * @returns {{pid: number, start: string|null, boot: string|null, host: string|null}}
  */
 export function parseLockText(text) {
     const lines = String(text).trim().split(/\r?\n/);
@@ -112,7 +128,7 @@ export function parseLockText(text) {
         const eq = line.indexOf("=");
         if (eq > 0) fields[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
     }
-    return { pid, start: fields.start || null, boot: fields.boot || null };
+    return { pid, start: fields.start || null, boot: fields.boot || null, host: fields.host || null };
 }
 
 /**
@@ -121,8 +137,9 @@ export function parseLockText(text) {
  * @param {{procRoot?: string}} [opts]
  * @returns {string}
  */
-export function lockTextFor(pid, { procRoot = "/proc" } = {}) {
+export function lockTextFor(pid, { procRoot = "/proc", host = hostName() } = {}) {
     const lines = [String(pid)];
+    if (host) lines.push(`host=${host}`);
     const start = processStartTicks(pid, procRoot);
     if (start) lines.push(`start=${start}`);
     const boot = bootId(procRoot);
@@ -143,7 +160,12 @@ export function lockTextFor(pid, { procRoot = "/proc" } = {}) {
  * @param {{writtenAtMs?: number|null, procRoot?: string, alive?: (pid: number) => boolean}} [opts]
  * @returns {boolean}
  */
-export function isRecordedProcessAlive(rec, { writtenAtMs = null, procRoot = "/proc", alive = isProcessAlive } = {}) {
+export function isRecordedProcessAlive(
+    rec,
+    { writtenAtMs = null, procRoot = "/proc", alive = isProcessAlive, host = hostName() } = {},
+) {
+    // Written on another machine: its PID cannot be checked here, so it stands (see the top of this file).
+    if (isRemoteRecord(rec, host)) return true;
     const pid = Number(rec?.pid);
     if (!Number.isInteger(pid) || pid <= 0) return false;
     if (!alive(pid)) return false;
@@ -162,6 +184,16 @@ export function isRecordedProcessAlive(rec, { writtenAtMs = null, procRoot = "/p
         }
     }
     return true;
+}
+
+/**
+ * Whether a record was written on another machine (it names a host, and not this one).
+ * @param {{host?: string|null}|null} rec
+ * @param {string|null} [host] - this machine's name
+ * @returns {boolean}
+ */
+export function isRemoteRecord(rec, host = hostName()) {
+    return Boolean(rec?.host && host && rec.host !== host);
 }
 
 /**
@@ -191,6 +223,7 @@ export function checkLock(accountDir, opts = {}) {
         } catch {
             /* removed meanwhile: judged on the PID */
         }
+        if (isRemoteRecord(rec, opts.host ?? hostName())) return { locked: true, pid, remote: true, host: rec.host };
         if (isRecordedProcessAlive(rec, { ...opts, writtenAtMs })) {
             return { locked: true, pid };
         } else {
@@ -205,7 +238,9 @@ export function checkLock(accountDir, opts = {}) {
 /**
  * Acquires a lock for the given account directory.
  * @param {string} accountDir
- * @param {{procRoot?: string, alive?: (pid: number) => boolean}} [opts] - test seams
+ * @param {{procRoot?: string, alive?: (pid: number) => boolean, host?: string, takeRemote?: boolean}} [opts] - test
+ *   seams; `takeRemote`: this process holds the account's lease (leased mode), so a lock another machine wrote is
+ *   replaced (that machine's daemon stops on the newer lease fence)
  * @returns {boolean} True if lock was successfully acquired, false otherwise.
  */
 export function acquireLock(accountDir, opts = {}) {
@@ -217,7 +252,8 @@ export function acquireLock(accountDir, opts = {}) {
     }
 
     // Check for existing lock and handle stale locks
-    const status = checkLock(accountDir, opts);
+    let status = checkLock(accountDir, opts);
+    if (status.locked && status.remote && opts.takeRemote) status = { locked: false, stale: true, pid: status.pid };
     if (status.locked) {
         return false;
     }
@@ -259,10 +295,10 @@ export function releaseLock(accountDir) {
     try {
         if (!fs.existsSync(lockPath)) return true;
 
-        const pid = parseLockText(fs.readFileSync(lockPath, "utf8")).pid;
+        const rec = parseLockText(fs.readFileSync(lockPath, "utf8"));
 
-        // Only remove the lock if it belongs to the current process
-        if (pid === process.pid) {
+        // Only remove the lock if it belongs to the current process (on this machine: the same PID elsewhere is not us)
+        if (rec.pid === process.pid && !isRemoteRecord(rec)) {
             fs.unlinkSync(lockPath);
             return true;
         }

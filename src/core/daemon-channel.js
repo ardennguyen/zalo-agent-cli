@@ -79,7 +79,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { checkLock, isRecordedProcessAlive, processStartTicks } from "./lock.js";
+import { checkLock, hostName, isRecordedProcessAlive, isRemoteRecord, processStartTicks } from "./lock.js";
 import { spawn, spawnSync } from "node:child_process";
 import { createLogSink, createRotatingFile, resolveLogSettings } from "./log-sink.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -209,6 +209,9 @@ export function getDaemonChannel(accountDir) {
         if (!fs.existsSync(file)) return null;
         const info = JSON.parse(fs.readFileSync(file, "utf8"));
         if (!info?.port || !info?.token || !info?.pid) return null;
+        // Another machine's daemon (shared account folders): not reachable on this loopback, and not ours to judge or
+        // delete (owner, 2026-11-30).
+        if (isRemoteRecord(info)) return null;
         // The PID alone is not enough: after a container restart or a reboot it can name another process.
         let writtenAtMs = null;
         try {
@@ -216,7 +219,12 @@ export function getDaemonChannel(accountDir) {
         } catch {
             /* judged on the PID */
         }
-        if (!isRecordedProcessAlive({ pid: Number(info.pid), start: info.start || null }, { writtenAtMs })) {
+        if (
+            !isRecordedProcessAlive(
+                { pid: Number(info.pid), start: info.start || null, host: info.host ?? null },
+                { writtenAtMs },
+            )
+        ) {
             try {
                 fs.unlinkSync(file);
             } catch {
@@ -690,7 +698,14 @@ export function startDaemonChannel({
             try {
                 fs.writeFileSync(
                     channelPath(accountDir),
-                    JSON.stringify({ pid: process.pid, start: processStartTicks(process.pid), port, token, stages }),
+                    JSON.stringify({
+                        pid: process.pid,
+                        start: processStartTicks(process.pid),
+                        host: hostName(),
+                        port,
+                        token,
+                        stages,
+                    }),
                     {
                         mode: 0o600,
                     },
@@ -1007,6 +1022,8 @@ export function getDaemonStatus(accountDir) {
             channelPort: null,
             stages: [],
             logPath,
+            // Another machine's daemon (shared account folders): running, and out of this machine's reach.
+            ...(lock.remote ? { remote: true, host: lock.host } : {}),
         };
     }
 
@@ -1233,6 +1250,9 @@ export async function stopDaemon(accountDir, { timeoutMs = 5000 } = {}) {
     const status = getDaemonStatus(accountDir);
     const lockFile = path.join(accountDir, LOCK_FILE);
     const chanFile = channelPath(accountDir);
+    // Another machine runs it: its PID means nothing here (it could name an unrelated local process), and its files
+    // are not ours to remove (owner, 2026-11-30).
+    if (status.remote) return { stopped: false, pid: null, graceful: false, remote: true, host: status.host ?? null };
 
     if (!status.running || !status.pid) {
         for (const f of [lockFile, chanFile]) {

@@ -477,6 +477,12 @@ export function initDb(dbPath) {
     try {
         db.exec("ALTER TABLE conv_state ADD COLUMN reactSeenId TEXT");
     } catch {}
+    // Messages deleted for this account ("delete for me"), by id only (owner, 2026-11-30): Zalo removes such a message
+    // outright, so the row goes too; this guard keeps a sync or a history fetch from writing it back. No content, sender
+    // or time of the message is kept.
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS removed_messages (msgId TEXT PRIMARY KEY, threadId TEXT, cliMsgId TEXT, removedAt INTEGER)",
+    );
     // When each user was last online, as the listener hears it (602 online_status) (./last-online.js). Read by
     // `friend last-online --cached` and zalo_friend `last_online` with `cached`, without a request.
     db.exec(
@@ -915,6 +921,17 @@ export function fillBlankSenderName(uid, name) {
         .run({ uid: String(uid), name: String(name) }).changes;
 }
 
+/**
+ * Whether a message was deleted for this account ("delete for me"): its id is in the guard table.
+ *
+ * @param {string|number|null|undefined} msgId
+ * @returns {boolean}
+ */
+export function removedForMe(msgId) {
+    if (!db || msgId === undefined || msgId === null || msgId === "") return false;
+    return Boolean(db.prepare("SELECT 1 FROM removed_messages WHERE msgId = ?").get(String(msgId)));
+}
+
 export function insertMessage(msg) {
     if (!db) throw new Error("Database not initialized");
     // Leased mode (src/core/fleet-lease.js): a holder whose pool lease ended stores nothing more.
@@ -923,6 +940,8 @@ export function insertMessage(msg) {
     if (belowFloor(msg)) return { changes: 0, belowRetentionFloor: true };
     // Deleted or left: nothing up to the conversation's delete marker comes back.
     if (belowDeleteMarker(msg?.threadId, msg?.timestamp)) return { changes: 0, belowDeleteMarker: true };
+    // Deleted for this account: never written back.
+    if (removedForMe(msg?.msgId)) return { changes: 0, removedForMe: true };
 
     // A replay may resolve an opaque sender from an older sync. Never let an
     // unresolved replay replace a canonical live UID, or a different numeric
@@ -1054,6 +1073,7 @@ export function insertMessageIfAbsent(msg) {
     assertLeaseCurrent();
     if (belowFloor(msg)) return { changes: 0, belowRetentionFloor: true };
     if (belowDeleteMarker(msg?.threadId, msg?.timestamp)) return { changes: 0, belowDeleteMarker: true };
+    if (removedForMe(msg?.msgId)) return { changes: 0, removedForMe: true };
 
     const stmt = db.prepare(`
     INSERT INTO messages (msgId, threadId, senderId, senderName, text, text_norm, timestamp, type, raw_data, localPath, has_attachment, msgStatus)
@@ -2047,6 +2067,36 @@ export function raiseDeleteMarker(threadId, at) {
         .run(Number(at), String(threadId));
 }
 
+/**
+ * Delete a conversation up to a moment, as Zalo's "delete conversation" does (owner, 2026-11-30): every cached message
+ * at or before `at` is removed (the full-text rows go with them, by trigger), and the delete marker is raised so none
+ * comes back from a sync or a history fetch. A message after `at` stays, and a later one is stored as usual: the
+ * conversation shows again with it alone. Safe to run twice.
+ *
+ * @param {string} threadId
+ * @param {number} at - epoch ms: the anchor message's time
+ * @returns {{deleted: number, localPaths: string[]}} the media files of the removed messages, for the caller to drop
+ */
+export function clearThreadUpTo(threadId, at) {
+    if (!db) throw new Error("Database not initialized");
+    const id = String(threadId);
+    const cut = Number(at);
+    if (!Number.isFinite(cut) || cut <= 0) return { deleted: 0, localPaths: [] };
+    return db.transaction(() => {
+        db.prepare("INSERT OR IGNORE INTO threads (threadId) VALUES (?)").run(id);
+        raiseDeleteMarker(id, cut);
+        const localPaths = db
+            .prepare("SELECT localPath FROM messages WHERE threadId = ? AND timestamp <= ? AND localPath IS NOT NULL")
+            .all(id, cut)
+            .map((r) => r.localPath);
+        db.prepare(
+            "DELETE FROM reactions WHERE msgId IN (SELECT msgId FROM messages WHERE threadId = ? AND timestamp <= ?)",
+        ).run(id, cut);
+        const deleted = db.prepare("DELETE FROM messages WHERE threadId = ? AND timestamp <= ?").run(id, cut).changes;
+        return { deleted, localPaths };
+    })();
+}
+
 /** A group is gone while leftAt is set and no chat message is newer (the rule {@link getOrphanThreads} reads). */
 const STILL_GONE =
     "t.leftAt IS NOT NULL AND t.goneReason IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages m " +
@@ -2732,6 +2782,23 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
         cliMsgId: cliMsgId === undefined || cliMsgId === null ? undefined : String(cliMsgId),
     });
     const hadMedia = row.has_attachment === 1 || !!row.localPath;
+
+    // Deleted for this account: Zalo removes the message outright (its row, file, reactions and search entry), so the
+    // cache does too, keeping only the id guard against a write-back (owner, 2026-11-30). A recall keeps the
+    // content-free placeholder below, as Zalo does.
+    if (opts.reason === "delete-for-me") {
+        const at2 = Number(at) || Date.now();
+        const thread = db.prepare("SELECT threadId FROM messages WHERE msgId = ?").get(String(msgId))?.threadId ?? null;
+        const changes = db.transaction(() => {
+            db.prepare(
+                "INSERT INTO removed_messages (msgId, threadId, cliMsgId, removedAt) VALUES (?, ?, ?, ?) " +
+                    "ON CONFLICT(msgId) DO UPDATE SET removedAt = excluded.removedAt",
+            ).run(String(msgId), thread, cliMsgId === undefined || cliMsgId === null ? null : String(cliMsgId), at2);
+            db.prepare("DELETE FROM reactions WHERE msgId = ?").run(String(msgId));
+            return db.prepare("DELETE FROM messages WHERE msgId = ?").run(String(msgId)).changes;
+        })();
+        return { changes, localPath: row.localPath || null, originalType: row.type, missing: false, removed: true };
+    }
 
     const res = db
         .prepare(

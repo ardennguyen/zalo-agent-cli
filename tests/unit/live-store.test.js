@@ -582,11 +582,14 @@ describe("removal — delete for me only", () => {
         assert.equal(isRemovalMessage({ msgType: "webchat" }), false);
     });
 
-    it("applies to the target named by globalDelMsgId", () => {
+    it("applies to the target named by globalDelMsgId, removing it outright as Zalo does (owner, 2026-11-30)", () => {
         storeLiveMessage(liveMsg({}, { msgId: "m1", cliMsgId: 11, msgType: "webchat", content: "bye" }));
         const r = storeLiveDelete(deleteEvent({ globalDelMsgId: "m1", clientDelMsgId: 11 }));
         assert.equal(r.stored, true);
-        assert.equal(getMessages("t1")[0].type, "deleted");
+        assert.deepEqual(getMessages("t1"), [], "no placeholder: the row is gone");
+        // A sync or a history fetch cannot write it back.
+        storeLiveMessage(liveMsg({}, { msgId: "m1", cliMsgId: 11, msgType: "webchat", content: "bye" }));
+        assert.deepEqual(getMessages("t1"), [], "kept out by the id guard");
     });
 
     it("resolves by clientDelMsgId when globalDelMsgId is 0 — both shapes were captured live", () => {
@@ -599,10 +602,8 @@ describe("removal — delete for me only", () => {
     it("creates no phantom row for the deletion notification itself", () => {
         storeLiveMessage(liveMsg({}, { msgId: "m1", cliMsgId: 11, msgType: "webchat", content: "bye" }));
         storeLiveMessage(deleteEvent({ globalDelMsgId: "m1", clientDelMsgId: 11 }));
-        const rows = getMessages("t1");
-        assert.equal(rows.length, 1, "the delete frame must not become a message row");
-        assert.equal(rows[0].msgId, "m1");
-        assert.equal(rows[0].type, "deleted");
+        // Deleted for this account, the message itself goes too (owner, 2026-11-30).
+        assert.equal(getMessages("t1").length, 0, "the delete frame must not become a message row");
     });
 
     it("routes through storeLiveMessage without ever inserting", () => {
@@ -612,12 +613,18 @@ describe("removal — delete for me only", () => {
         assert.equal(out.info, null, "there is no message to classify");
     });
 
-    it("is distinguished from a recall in the stored row", () => {
+    it("is distinguished from a recall: the row goes, while a recall keeps its placeholder", () => {
         storeLiveMessage(liveMsg({}, { msgId: "m1", cliMsgId: 11, msgType: "webchat", content: "bye" }));
+        storeLiveMessage(liveMsg({}, { msgId: "m2", cliMsgId: 12, msgType: "webchat", content: "hi" }));
         storeLiveDelete(deleteEvent({ globalDelMsgId: "m1", clientDelMsgId: 11 }));
-        // The phone ships one representation for both (msgType 36), so the
-        // distinction only survives if we record it.
-        assert.equal(JSON.parse(getMessages("t1")[0].raw_data).removedAs, "delete-for-me");
+        markMessageRecalled("m2");
+        // Deleted for this account: Zalo removes it outright (owner, 2026-11-30); a recall stays a placeholder.
+        const rows = getMessages("t1");
+        assert.deepEqual(
+            rows.map((r) => r.msgId),
+            ["m2"],
+        );
+        assert.equal(JSON.parse(rows[0].raw_data).removedAs, "recall");
     });
 
     it("says so when the frame carries no usable target", () => {
@@ -1117,5 +1124,79 @@ describe("group events become the system line a sync would restore", () => {
         assert.equal(storeGroupEventRow({ type: "remind_topic", threadId: G, data: { time: "1" } }).stored, false);
         assert.equal(storeGroupEventRow({ type: "update_board", threadId: G, data: { time: "1" } }).stored, false);
         assert.equal(groupRows().length, 0);
+    });
+});
+
+describe("removal — delete conversation (owner, 2026-11-30)", () => {
+    // Zalo's delete entry types: 1 one DM message, 2 the whole DM up to the anchor, 3 one group message, 4 the whole
+    // group up to the anchor. A phone's "delete conversation" used to remove only the anchor.
+    const frame = (entries, over = {}) => ({
+        threadId: "t1",
+        type: 0,
+        isSelf: true,
+        data: {
+            msgId: "880001",
+            cliMsgId: "880002",
+            msgType: "chat.delete",
+            uidFrom: "u9",
+            ts: 1_750_000_090_000,
+            content: entries,
+        },
+        ...over,
+    });
+    const put = (msgId, ts, cliMsgId) =>
+        storeLiveMessage(liveMsg({}, { msgId, cliMsgId, ts, msgType: "webchat", content: `text ${msgId}` }));
+
+    it("type 2 removes every message up to the anchor, not the anchor alone", () => {
+        put("m1", 1_750_000_001_000, 1);
+        put("m2", 1_750_000_002_000, 2);
+        put("m3", 1_750_000_003_000, 3);
+        const r = storeLiveDelete(
+            frame([{ type: 2, uidFrom: "u9", uidTo: "t1", globalDelMsgId: "m2", clientDelMsgId: 2 }]),
+        );
+        assert.equal(r.stored, true);
+        assert.equal(r.conversation, true);
+        assert.deepEqual(
+            getMessages("t1").map((m) => m.msgId),
+            ["m3"],
+            "everything at or before the anchor is gone; a later message stays",
+        );
+        assert.equal(
+            getMessages("t1").some((m) => m.type === "deleted"),
+            false,
+            "no [deleted] tombstones left",
+        );
+    });
+
+    it("an older message arriving afterwards does not come back; a new one is stored", () => {
+        put("m1", 1_750_000_001_000, 1);
+        storeLiveDelete(frame([{ type: 2, uidFrom: "u9", uidTo: "t1", globalDelMsgId: "m1", clientDelMsgId: 1 }]));
+        put("m0", 1_750_000_000_500, 9);
+        put("m4", 1_750_000_004_000, 4);
+        assert.deepEqual(
+            getMessages("t1").map((m) => m.msgId),
+            ["m4"],
+        );
+    });
+
+    it("type 1 still deletes one message for me, and a frame's every entry is applied", () => {
+        put("m1", 1_750_000_001_000, 1);
+        put("m2", 1_750_000_002_000, 2);
+        storeLiveDelete(
+            frame([
+                { type: 1, uidFrom: "u9", uidTo: "t1", globalDelMsgId: "m1", clientDelMsgId: 1 },
+                { type: 1, uidFrom: "u9", uidTo: "t1", globalDelMsgId: "m2", clientDelMsgId: 2 },
+            ]),
+        );
+        assert.deepEqual(getMessages("t1"), [], "both removed outright");
+    });
+
+    it("an unknown anchor cuts at the frame's own time", () => {
+        put("m1", 1_750_000_001_000, 1);
+        const r = storeLiveDelete(
+            frame([{ type: 2, uidFrom: "u9", uidTo: "t1", globalDelMsgId: "zz", clientDelMsgId: 77 }]),
+        );
+        assert.equal(r.stored, true);
+        assert.deepEqual(getMessages("t1"), []);
     });
 });

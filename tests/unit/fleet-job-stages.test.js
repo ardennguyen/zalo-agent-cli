@@ -72,6 +72,7 @@ describe("account job stages", () => {
             state: "ok",
             reason: "complete",
             counts: { saved: 1742 },
+            code: null,
         });
         assert.equal(r.job().stages[1].state, "running");
         r.child().progress({ type: "stage", stage: "reactions", status: "ok" });
@@ -89,6 +90,7 @@ describe("account job stages", () => {
             state: "partial",
             reason: "3 pending",
             counts: { downloaded: 40 },
+            code: null,
         });
         // Every change went out as a job event, the end last.
         assert.ok(r.events.length >= 7);

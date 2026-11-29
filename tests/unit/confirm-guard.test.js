@@ -306,6 +306,18 @@ describe("every guarded CLI command", () => {
         assert.equal(r.code, null);
         assert.deepEqual(ran, ["update"]);
     });
+
+    it("label delete settles itself after finding the label, and takes --yes and --dry-run", async () => {
+        const ran = [];
+        const r = await captured(() => guardedProgram(ran).parseAsync(["label", "delete", "Work"], { from: "user" }));
+        assert.equal(r.code, null);
+        assert.deepEqual(ran, ["delete"]);
+        const longs = guardedProgram([])
+            .commands.find((c) => c.name() === "label")
+            .commands.find((c) => c.name() === "delete")
+            .options.map((o) => o.long);
+        assert.ok(longs.includes("--yes") && longs.includes("--dry-run"), longs.join(","));
+    });
 });
 
 describe("the MCP confirm mode", () => {

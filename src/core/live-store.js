@@ -28,6 +28,8 @@ import {
     setSyncState,
     setMessageStatus,
     findMessageByClientId,
+    getMessageById,
+    clearThreadUpTo,
     hasSyncedGroupEventNear,
     LIVE_GROUP_EVENT_PREFIX,
 } from "./db.js";
@@ -508,17 +510,60 @@ export function storeLiveUndo(undo) {
  */
 export function storeLiveDelete(msg) {
     const d = msg?.data || {};
-    const entry = Array.isArray(d.content) ? d.content[0] : d.content;
-    if (!entry || typeof entry !== "object") return { stored: false, reason: "delete frame carried no target" };
-    try {
-        return applyRemoval(
-            { msgId: entry.globalDelMsgId, cliMsgId: entry.clientDelMsgId },
-            "delete-for-me",
-            Number(d.ts) || Date.now(),
-        );
-    } catch (e) {
-        return { stored: false, reason: e.message };
+    const entries = (Array.isArray(d.content) ? d.content : [d.content]).filter((e) => e && typeof e === "object");
+    if (!entries.length) return { stored: false, reason: "delete frame carried no target" };
+    const at = Number(d.ts) || Date.now();
+    // The account's own id, when the frame is its own (its uidFrom): a DM entry names the other side in uidTo.
+    const ownId = msg?.isSelf && d.uidFrom ? String(d.uidFrom) : null;
+    let first = null;
+    for (const entry of entries) {
+        let r;
+        try {
+            r = CONVERSATION_DELETE_TYPES.has(Number(entry.type))
+                ? applyConversationDelete(entry, { msg, ownId, at })
+                : applyRemoval({ msgId: entry.globalDelMsgId, cliMsgId: entry.clientDelMsgId }, "delete-for-me", at);
+        } catch (e) {
+            r = { stored: false, reason: e.message };
+        }
+        if (!first || (r.stored && !first.stored)) first = r;
     }
+    return first;
+}
+
+/**
+ * Zalo's delete entry types (owner, 2026-11-30): 1 one DM message, 2 the whole DM up to the anchor, 3 one group
+ * message, 4 the whole group up to the anchor. The whole-conversation ones are "delete conversation" done on
+ * another device (or this account's own, echoed).
+ */
+const CONVERSATION_DELETE_TYPES = new Set([2, 4]);
+
+/**
+ * Apply a "delete conversation": every message at or before the anchor goes, as Zalo removes them, and the delete
+ * marker keeps them from coming back (src/core/db.js clearThreadUpTo). The anchor is the newest message the deleting
+ * device had; its time is the cut, else the frame's own time.
+ *
+ * @param {object} entry - `{type, uidFrom, uidTo, destId?, globalDelMsgId, clientDelMsgId}`
+ * @param {{msg: object, ownId: string|null, at: number}} ctx
+ * @returns {{stored: boolean, threadId?: string, conversation?: true, deleted?: number, reason?: string}}
+ */
+function applyConversationDelete(entry, { msg, ownId, at }) {
+    const group = Number(entry.type) === 4;
+    const peer = group
+        ? (entry.destId ?? entry.uidTo)
+        : ownId && String(entry.uidTo) === ownId
+          ? entry.uidFrom
+          : (entry.uidTo ?? entry.uidFrom);
+    const threadId = String(peer ?? msg?.threadId ?? "");
+    if (!threadId) return { stored: false, reason: "conversation delete names no conversation" };
+    let msgId = entry.globalDelMsgId ? String(entry.globalDelMsgId) : null;
+    if (msgId === "0") msgId = null;
+    const anchor =
+        (msgId && getMessageById(msgId)) ||
+        (entry.clientDelMsgId ? findMessageByClientId(entry.clientDelMsgId, threadId) : null);
+    const cut = Number(anchor?.timestamp) || at;
+    const res = clearThreadUpTo(threadId, cut);
+    for (const f of res.localPaths) dropMediaFile(f);
+    return { stored: true, threadId, conversation: true, deleted: res.deleted, msgId: msgId ?? undefined };
 }
 
 /**

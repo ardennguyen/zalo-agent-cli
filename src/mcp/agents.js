@@ -11,7 +11,7 @@
  *   reads, is its open waits only, never the time since its last call. A snapshot (`agents-presence.json` in the account folder, agent names and
  *   times only) is written a few seconds after a change so that the access API (the console) can read it.
  * - **sentBy** ({@link createSentByStore}): the ids of every send an agent makes, with the agent, kept sealed in
- *   `sent-by.json` in the account folder (30 days, the newest 5,000 sends). It is not a column of `zalo.db`, whose
+ *   `sent-by.json` in the account folder (the newest 50,000 sends, no age limit). It is not a column of `zalo.db`, whose
  *   rows only the listener, sync and the history fetch write. History and search replies name the agent on the
  *   account's own messages.
  */
@@ -46,8 +46,10 @@ export const ROUTING_KEYS = Object.freeze([
 export const PRESENCE_FILE = "agents-presence.json";
 export const SENT_BY_FILE = "sent-by.json";
 const SENT_BY_SPEC = Object.freeze({ kind: "sent-by", use: "boot" });
-const SENT_BY_MAX = 5000;
-const SENT_BY_TTL_MS = 30 * 24 * 3600_000;
+const SENT_BY_MAX = 50_000;
+// No age limit (owner, 2026-11-30: a reply quoting an agent's message goes back to it however old); the newest
+// SENT_BY_MAX sends are kept.
+const SENT_BY_TTL_MS = 100 * 365 * 24 * 3600_000;
 const NOTE_MAX = 200;
 
 /** How many days routing events are kept when the policy says nothing (`routing.logDays`). */
@@ -121,7 +123,7 @@ function warnOnce(line, log) {
  */
 export function resolveCaller(caller, routing, consumer = null) {
     const credential = caller?.credential || "open";
-    const agent = agentForCredential(routing.agents, credential, caller?.agent ?? null);
+    const agent = agentForCredential(routing.agents, credential, caller?.agent ?? null, caller?.issuedAt ?? null);
     const sub = typeof consumer === "string" && consumer ? consumer : null;
     const base = agent ? agent.slug : credential;
     return { credential, label: caller?.label ?? null, agent, sub, key: sub ? `${base}/${sub}` : base };

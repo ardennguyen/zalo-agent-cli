@@ -1,0 +1,57 @@
+/**
+ * A short, stable code for why a sync stage ended as it did, beside its sentence (`reason`). A console shows the code's
+ * own words in the user's language and keeps the sentence (English, with ids and internal names) for its details only
+ * (owner, 2026-11-30: raw engine text in the console).
+ *
+ * | code                | when |
+ * |---------------------|------|
+ * | `DB_BUSY`           | the account's message database was busy (another writer held it) |
+ * | `ACCOUNT_HELD`      | another process or machine holds the account (its daemon, another sync) |
+ * | `NOT_SIGNED_IN`     | the account has no usable login |
+ * | `PHONE_NOT_CONFIRMED` | the phone did not confirm the restore |
+ * | `RATE_LIMITED`      | Zalo asked to slow down |
+ * | `CONNECTION_LOST`   | the connection closed before the stage finished |
+ * | `TIMED_OUT`         | the stage ran out of time |
+ * | `NOT_A_MEMBER`      | a group the account is no longer in |
+ * | `NO_ZCLOUD`         | the account has no zCloud plan |
+ * | `NOTHING_TO_DO`     | nothing was waiting |
+ * | `NOT_NEEDED`        | skipped on purpose (fresh enough, switched off) |
+ * | `STAGE_FAILED`      | any other failure |
+ */
+
+const PATTERNS = [
+    ["DB_BUSY", /database is locked|SQLITE_BUSY|database is busy/i],
+    [
+        "ACCOUNT_HELD",
+        /another process holds|holds this account|daemon\.lock is held|already running for account|another (listener|zalo session)|held by another/i,
+    ],
+    [
+        "NOT_SIGNED_IN",
+        /not logged in|no active account|no saved (login|session)|session (expired|is gone)|signed out|login (required|expired)/i,
+    ],
+    [
+        "PHONE_NOT_CONFIRMED",
+        /phone (did not|didn't|never) confirm|declined on the phone|no confirmation from the phone/i,
+    ],
+    ["RATE_LIMITED", /\b221\b|rate.?limit|too many requests|slow down/i],
+    ["CONNECTION_LOST", /socket closed|connection (closed|reset|lost)|ECONNRESET|socket hang up/i],
+    ["TIMED_OUT", /timed? ?out|timeout/i],
+    ["NOT_A_MEMBER", /not in it|does not include group|not a member|no longer in the group/i],
+    ["NO_ZCLOUD", /no zcloud plan/i],
+    ["NOTHING_TO_DO", /nothing (waiting|to do|new)|0 waiting/i],
+];
+
+/**
+ * The code of one stage's outcome.
+ *
+ * @param {string} status - ok, partial, skipped, unavailable, failed, …
+ * @param {string|null|undefined} reason - the stage's sentence
+ * @returns {string|null} null for a plain success with nothing to say
+ */
+export function reasonCode(status, reason) {
+    const text = String(reason ?? "");
+    for (const [code, re] of PATTERNS) if (re.test(text)) return code;
+    if (status === "failed") return "STAGE_FAILED";
+    if (status === "skipped" || status === "unavailable") return "NOT_NEEDED";
+    return null;
+}

@@ -34,12 +34,20 @@ export function recentConversations(limit, kind = "all", { excludeThreadIds } = 
     const excluded = new Set([...(excludeThreadIds ?? [])].map(String));
     for (const [id, g] of gone) if (!g.messages) excluded.add(id);
     const capped = Number(limit) > 0;
+    // A deleted conversation is left out until a message comes after the delete, as Zalo shows it (owner,
+    // 2026-11-30): its delete marker is at or after its last activity.
+    // A 1-1 a complete conversation list from Zalo no longer had (a full sync's gone marker, db.js
+    // recordConversationList) is left out the same way: deleted on another device while this server did not see it.
+    // A group this account left keeps its row (flagged gone) when the history is kept: its marker is the leave.
+    const leftGroup = (t) => t.type === "group" && Number(t.leftAt) > 0 && Number(t.leftAt) >= Number(t.deleteMarkerAt);
+    const deleted = (t) =>
+        (Number(t.deleteMarkerAt) > 0 && !leftGroup(t) && (Number(t.lastUpdate) || 0) <= Number(t.deleteMarkerAt)) ||
+        (t.type === "dm" && Number(t.leftAt) > 0 && (Number(t.lastUpdate) || 0) <= Number(t.leftAt));
+    const keep = (t) => !excluded.has(String(t.threadId)) && !deleted(t);
     const of = (k) => {
-        if (!capped) return getRecentThreads(null, k).filter((t) => !excluded.has(String(t.threadId)));
-        if (!excluded.size) return getRecentThreads(limit, k);
-        return getRecentThreads(limit + excluded.size, k)
-            .filter((t) => !excluded.has(String(t.threadId)))
-            .slice(0, limit);
+        if (!capped) return getRecentThreads(null, k).filter(keep);
+        // Read them all and cut after the filter: how many deleted ones sit in the first `limit` is unknown.
+        return getRecentThreads(null, k).filter(keep).slice(0, limit);
     };
     // A 1-1 is titled by the owner's alias, as it is now (the stored title can be from before an alias change).
     const titled = (rows) =>

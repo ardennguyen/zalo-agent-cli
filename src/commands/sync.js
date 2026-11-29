@@ -3,6 +3,7 @@ import { getApi } from "../core/zalo-client.js";
 import { getActive, updateAccountName } from "../core/accounts.js";
 import { getAccountDir } from "../core/credentials.js";
 import { acquireLock, releaseLock, checkLock } from "../core/lock.js";
+import { reasonCode } from "../core/reason-codes.js";
 import { error, info, success, warning, output } from "../utils/output.js";
 import { parseIntAtLeast, parseIntOption } from "../utils/parse-options.js";
 import { whileInterruptible } from "../utils/interrupt.js";
@@ -2102,6 +2103,19 @@ async function runUnifiedSync(activeAcc, opts, jsonMode) {
     // again) is no longer the way to close a gap: the stop/start itself opened
     // a fresh ~70s hole with no repair path. See src/core/daemon-channel.js.
     const chan = getSyncChannel(accountDir);
+    // A daemon holds the account but its channel did not answer (or it runs on another engine of the pool): any stage
+    // here would log in a second time, and Zalo signs the daemon out for it (owner, 2026-11-30). Nothing runs.
+    if (!chan && !opts.plan) {
+        const held = checkLock(accountDir);
+        if (held.locked) {
+            error(
+                `The account's daemon (pid ${held.pid}${held.host ? ` on ${held.host}` : ""}) holds it, but its sync ` +
+                    "channel did not answer: nothing was synced, since a second login would sign the daemon out. " +
+                    "Run the sync where the daemon runs, or restart the daemon and sync again.",
+            );
+            process.exit(1);
+        }
+    }
 
     if (opts.plan) {
         printPlan(
@@ -2135,9 +2149,11 @@ async function runUnifiedSync(activeAcc, opts, jsonMode) {
     const runs = (name) => plan.stages.find((s) => s.name === name)?.run;
 
     const results = [];
+    // Each result carries a code beside its sentence: a console shows the code's own words (src/core/reason-codes.js).
     const record = (stage, status, reason = "", stats = undefined) => {
-        results.push({ stage, status, reason, stats });
-        jobProgress({ type: "stage", stage, status, reason, stats });
+        const code = reasonCode(status, reason);
+        results.push({ stage, status, reason, code, stats });
+        jobProgress({ type: "stage", stage, status, reason, code, stats });
     };
     jobProgress({
         type: "plan",

@@ -195,6 +195,21 @@ export function claimFence(accountDir, token, holder, { now = Date.now } = {}) {
  * @param {{env?: NodeJS.ProcessEnv, now?: () => number, accountDir?: string|null, readFile?: Function}} [o]
  * @returns {{token: number, deadlineMs: number, holder: string|null}|null}
  */
+/**
+ * Whether this engine may work on an account: always outside leased mode; in leased mode only with a valid lease of
+ * it here (a job, a purge or a check on an account another engine runs would act beside its daemon on the shared
+ * folder; owner, 2026-11-30).
+ *
+ * @param {string} ownId
+ * @param {{env?: object, now?: () => number}} [opts]
+ * @returns {boolean}
+ */
+export function leaseHeldHere(ownId, { env = process.env, now = Date.now } = {}) {
+    const file = leaseFileOf(env);
+    if (!file) return true;
+    return Boolean(validLease(readLeases(file), ownId, now()));
+}
+
 export function assertLeaseHeld(ownId, { env = process.env, now = Date.now, accountDir = null, readFile } = {}) {
     const file = leaseFileOf(env);
     if (!file) return null;

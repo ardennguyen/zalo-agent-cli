@@ -219,7 +219,7 @@ Mọi tool dùng chung một bộ tên cho id và loại hội thoại, ở cả
 
 ## Thao tác được bảo vệ
 
-Những thao tác mà Zalo hỏi lại trước khi làm được bảo vệ: `zalo_undo`, `zalo_delete_message`, `zalo_group` `leave`/`remove_member`/`remove_admin`/`transfer_owner`/`block_member`/`disperse`/`disable_link` (và `settings` khi tắt duyệt thành viên), `zalo_friend` `reject`/`undo`/`remove`/`block`, `zalo_conversation` `unhide`/`hidden_pin_reset`/`delete`/`forget`, `zalo_reminder` `remove`, `zalo_poll` `lock`, `zalo_label` `update` (chỉ khi danh sách mới bỏ bớt một nhãn), `zalo_catalog` `delete`/`delete_product`, `zalo_bank` `remove`, `zalo_auto_reply` `delete`, `zalo_quick_message` `remove`, `zalo_profile` `delete_avatar`/`presence_resume`, `zalo_cloud` `apply` và mọi `zalo_write`. Chúng nhận `dryRun` và `confirm`; `dryRun` ở một thao tác không được bảo vệ bị từ chối:
+Những thao tác mà Zalo hỏi lại trước khi làm được bảo vệ: `zalo_undo`, `zalo_delete_message`, `zalo_group` `leave`/`remove_member`/`remove_admin`/`transfer_owner`/`block_member`/`disperse`/`disable_link` (và `settings` khi tắt duyệt thành viên), `zalo_friend` `reject`/`undo`/`remove`/`block`, `zalo_conversation` `unhide`/`hidden_pin_reset`/`delete`/`forget`, `zalo_reminder` `remove`, `zalo_poll` `lock`, `zalo_label` `delete` và `update` (chỉ khi danh sách mới bỏ bớt một nhãn), `zalo_catalog` `delete`/`delete_product`, `zalo_bank` `remove`, `zalo_auto_reply` `delete`, `zalo_quick_message` `remove`, `zalo_profile` `delete_avatar`/`presence_resume`, `zalo_cloud` `apply` và mọi `zalo_write`. Chúng nhận `dryRun` và `confirm`; `dryRun` ở một thao tác không được bảo vệ bị từ chối:
 
 - `dryRun: true` trả về `{dryRun: true, sent: false, action, wouldDo, target, irreversible}` và không gửi gì.
 - `confirm: true` thực hiện, tùy **chế độ xác nhận** của server (`confirmMode` trong `mcp-config.json`, hoặc `ZALO_MCP_CONFIRM_MODE[_<ownId>]`, được ưu tiên):
@@ -730,14 +730,19 @@ zalo-agent mcp mark-read <cursor> -c my-bot --json
 ---
 
 ### `zalo_label`
-Liệt kê, gắn nhãn (`assign`), gỡ nhãn (`unassign`), hoặc cập nhật toàn bộ danh sách nhãn hội thoại (`update` — ví dụ `"Nội bộ"`, `"Khách hàng"`, `"Đối tác"`), tương đương nhóm lệnh `label`.
+Liệt kê, tạo (`create`), đổi tên (`rename`), xoá (`delete`), gắn nhãn (`assign`), gỡ nhãn (`unassign`), hoặc cập nhật toàn bộ danh sách nhãn hội thoại (`update` — ví dụ `"Nội bộ"`, `"Khách hàng"`, `"Đối tác"`), tương đương nhóm lệnh `label`.
+
+`create`, `rename` và `delete` chỉ đổi MỘT nhãn: đọc danh sách và `version`, sửa đúng nhãn đó rồi gửi lại cả danh sách với `version` vừa đọc; nếu danh sách đã đổi trong lúc đó (lỗi 230 của Zalo) thì đọc lại và thử thêm một lần, rồi báo lỗi rõ ràng. Kết quả: `{action, success, label: {labelId, text, color, emoji}, version}` (`rename` thêm `previousText`, `delete` thêm `deleted: true`). `create` từ chối tên đã có (không phân biệt hoa/thường và dấu), id mới là id lớn nhất cộng một, màu mặc định là màu đầu tiên trong bảng màu chưa nhãn nào dùng. `delete` được bảo vệ: `dryRun: true` để xem trước, `confirm: true` để xoá; các hội thoại vẫn còn, chỉ không còn gắn nhãn.
 
 **Tham số:**
 | Tên | Kiểu | Mô tả |
 |-----|------|--------|
-| `action` | enum `"list"\|"assign"\|"unassign"\|"update"` | Thao tác cần thực hiện |
+| `action` | enum `"list"\|"create"\|"rename"\|"delete"\|"assign"\|"unassign"\|"update"` | Thao tác cần thực hiện |
 | `labelId` | number (tuỳ chọn) | ID của nhãn (tự tra theo `labelText` nếu bỏ trống) |
-| `labelText` | string (tuỳ chọn) | Tên nhãn (không phân biệt hoa/thường khi `assign`/`unassign`) |
+| `labelText` | string (tuỳ chọn) | Tên nhãn mới với `create` (1–30 ký tự); với các thao tác khác là tên nhãn cần tìm (không phân biệt hoa/thường; `rename`/`delete` bỏ qua cả dấu) |
+| `newText` | string (tuỳ chọn) | Tên mới với `rename` |
+| `color`, `emoji` | string (tuỳ chọn) | Màu (mã hex, ví dụ `#0068FF`) và emoji của nhãn mới với `create` |
+| `confirm`, `dryRun` | boolean (tuỳ chọn) | Với `delete`, và `update` khi bỏ bớt nhãn: `dryRun: true` xem trước, `confirm: true` thực hiện |
 | `threadId` | string (tuỳ chọn) | Một hội thoại cần gắn/gỡ nhãn |
 | `threadIds` | string[] (tuỳ chọn) | Nhiều hội thoại cần gắn/gỡ nhãn cùng lúc |
 | `threadType` | `"dm"` hoặc `"group"` (tuỳ chọn) | Loại của mọi `threadId`/`threadIds` đưa vào. Bỏ trống thì dùng loại đã lưu của từng hội thoại. Nhãn lưu một nhóm dưới dạng `g<groupId>`, như Zalo; gỡ nhãn một nhóm cũng xoá id nhóm trần mà các bản trước đã lưu |

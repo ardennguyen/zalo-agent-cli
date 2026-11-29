@@ -1197,7 +1197,9 @@ export function mountOAuth(app, ctx) {
         const f = store.family(at.fam);
         // The agent the owner picked on the approve page for a grant on /mcp (kept with the grant).
         if (!agent && f?.agt && AGENT_SLUG.test(f.agt)) agent = f.agt;
-        return f && f.cid === at.cid ? { clientId: at.cid, grantId: at.fam, scope: at.scp ?? null, agent } : null;
+        return f && f.cid === at.cid
+            ? { clientId: at.cid, grantId: at.fam, scope: at.scp ?? null, agent, issuedAt: f.iat ? f.iat * 1000 : null }
+            : null;
     };
     /**
      * Which OAuth client (and grant) a bearer token belongs to, or null when it opens nothing: the caller's identity

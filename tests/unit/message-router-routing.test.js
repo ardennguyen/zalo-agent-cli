@@ -13,6 +13,7 @@ import {
     guardSend,
     inWindow,
     agentsListText,
+    withoutMentions,
 } from "../../src/core/message-router.js";
 import { checkAgents } from "../../src/core/routing-policy.js";
 import { validatePolicy } from "../../src/core/policy-schema.js";
@@ -65,12 +66,13 @@ const msg = (o) => ({ threadId: CUSTOMER, threadType: "dm", senderId: CUSTOMER, 
 const listening = () => ({ state: "listening" });
 
 describe("routing settings", () => {
-    it("checks routes, and lets customers use only a hashtag trigger", () => {
+    it("checks routes, and lets anyone use either trigger form", () => {
         assert.equal(cfg().routes.length, 6);
-        assert.match(
+        // Anyone may use the @ form as well as the # form (owner, 2026-11-30).
+        assert.equal(
             checkRouting({ routes: [{ id: "x", target: "dev", match: { trigger: { word: "@dev", who: "anyone" } } }] })
                 .error,
-            /hashtag/,
+            undefined,
         );
         assert.match(checkRouting({ routes: [{ id: "x", target: "Bad Target" }] }).error, /target/);
         assert.match(
@@ -110,12 +112,43 @@ describe("routing settings", () => {
 describe("decide: one handler per message, with the reason", () => {
     const base = { agents: AGENTS, now: DAY, presenceOf: listening };
 
-    it("the owner's @dev goes to Dev without the trigger, and sets the focus", () => {
+    it("the owner's @dev goes to Dev without the trigger, and holds no focus (owner, 2026-11-30)", () => {
         const d = decide(msg({ senderId: OWNER, text: "@dev fix the export" }), { ...base, cfg: cfg() });
         assert.deepEqual(
             [d.to, d.by, d.ruleId, d.text, d.effects.sticky],
-            ["dev", "trigger", "dev", "fix the export", "dev"],
+            ["dev", "trigger", "dev", "fix the export", undefined],
         );
+        assert.equal(cfg().routes[0].match.trigger.sticky, undefined, "a saved sticky is dropped");
+    });
+
+    it("in a group a trigger counts only after the account is tagged (owner, 2026-11-30)", () => {
+        const c = cfg({ routes: [{ id: "pm", target: "dev", match: { trigger: { word: "#pm", who: "anyone" } } }] });
+        const g = msg({ threadType: "group", threadId: "g1", text: "@Shop #pm the report" });
+        assert.deepEqual([decide(g, { ...base, cfg: c }).to, decide(g, { ...base, cfg: c }).by], ["human", "default"]);
+        const tagged = decide(g, { ...base, cfg: c, mentionsMe: true, bareText: "#pm the report" });
+        assert.deepEqual([tagged.to, tagged.by], ["dev", "trigger"]);
+        // The owner's @agent word, right after the tag.
+        const own = decide(msg({ threadType: "group", threadId: "g1", senderId: OWNER, text: "@Shop @dev look" }), {
+            ...base,
+            cfg: cfg(),
+            mentionsMe: true,
+            bareText: "@dev look",
+        });
+        assert.deepEqual([own.to, own.text], ["dev", "look"]);
+        // A direct message needs no tag.
+        assert.equal(decide(msg({ text: "#pm now" }), { ...base, cfg: c }).to, "dev");
+    });
+
+    it("withoutMentions drops the tag's span and keeps the rest", () => {
+        assert.equal(withoutMentions("@Shop Two #pm go", [{ pos: 0, len: 9 }]), "#pm go");
+        assert.equal(
+            withoutMentions("hi @Shop #pm", [
+                { pos: 3, len: 5 },
+                { pos: 99, len: 2 },
+            ]),
+            "hi  #pm",
+        );
+        assert.equal(withoutMentions("x", [{}]), "x");
     });
 
     it("a customer typing @dev is not routed by it; a customer's #ticket is, the hashtag kept", () => {
@@ -132,16 +165,21 @@ describe("decide: one handler per message, with the reason", () => {
         assert.equal(decide(msg({ threadType: "group" }), { ...base, cfg: cfg({ routes: [] }) }).by, "default");
     });
 
-    it("the owner's human pause, sticky focus, reply affinity and claims come before the table", () => {
+    it("only triggers and reply affinity come before the table: no pause, focus or claim routes (owner, 2026-11-30)", () => {
         const c = cfg();
         const claims = createClaims({ now: () => DAY });
         claims.startHuman(CUSTOMER, 60_000);
-        assert.equal(decide(msg({}), { ...base, cfg: c, state: claims }).to, "human");
+        assert.equal(
+            decide(msg({}), { ...base, cfg: c, state: claims }).to,
+            "ai",
+            "a pause left from before routes nothing",
+        );
         claims.endHuman(CUSTOMER);
         claims.setSticky(CUSTOMER, "dev", 60_000);
-        assert.equal(
+        assert.notEqual(
             decide(msg({ senderId: OWNER, text: "and also this" }), { ...base, cfg: c, state: claims }).by,
             "sticky",
+            "a focus left from before routes nothing",
         );
         const ended = decide(msg({ senderId: OWNER, text: "@end" }), { ...base, cfg: c, state: claims });
         assert.equal(ended.effects.sticky, "clear");
@@ -153,7 +191,11 @@ describe("decide: one handler per message, with the reason", () => {
         assert.deepEqual([reply.to, reply.by], ["dev", "reply"]);
         claims.setSticky(CUSTOMER, null);
         claims.assign(CUSTOMER, "night", { ms: 60_000 });
-        assert.deepEqual([decide(msg({}), { ...base, cfg: c, state: claims }).to], ["night"]);
+        assert.equal(
+            decide(msg({}), { ...base, cfg: c, state: claims }).to,
+            "ai",
+            "a claim made by hand routes nothing",
+        );
     });
 
     it("without the claims feature, only triggers and the table apply", () => {
@@ -166,6 +208,27 @@ describe("decide: one handler per message, with the reason", () => {
     const awayAll = () => ({ state: "away", since: longAgo });
     const offline = (slugs) => (slug) =>
         slugs.includes(slug) ? { online: false, since: 0 } : { online: true, since: 0 };
+
+    it("an on-demand client (a Claude app's connector) is never offline: no queue, no notice (owner, 2026-11-30)", () => {
+        const agents = checkAgents([
+            { slug: "ai", name: "AI", credential: "apikey:0123456789ab", kind: "companion" },
+            { slug: "pm", name: "PM", credential: "connector:pm", delivery: "onDemand" },
+            { slug: "live", name: "Live", credential: "connector:live", delivery: "live" },
+        ]).value;
+        const c = cfg({
+            routes: [
+                { id: "pm", target: "pm", match: { trigger: { word: "#pm", who: "anyone" } } },
+                { id: "live", target: "live", match: {} },
+            ],
+            default: { target: "ai" },
+        });
+        const ctx = { ...base, agents, cfg: c, connectionOf: offline(["pm", "live"]) };
+        const d = decide(msg({ text: "#pm report" }), ctx);
+        assert.deepEqual([d.to, d.by, d.queued, d.notice], ["pm", "trigger", undefined, undefined]);
+        // A live client with no open wait is still offline: queued, and the sender told.
+        const l = decide(msg({}), ctx);
+        assert.deepEqual([l.to, l.queued, l.notice.away.agent], ["live", true, "live"]);
+    });
 
     it("a service (the companion) is always routed: never away, never queued, whatever its presence", () => {
         assert.equal(AGENTS[0].type, "service");
@@ -185,7 +248,7 @@ describe("decide: one handler per message, with the reason", () => {
         const d = decide(msg({}), { ...base, cfg: c, labelsOf: () => ["vip"], connectionOf: offline(["dev"]) });
         assert.deepEqual([d.to, d.by, d.ruleId, d.queued, d.before], ["dev", "rule", "vip", true, undefined]);
         assert.deepEqual(d.notice, { away: { agent: "dev", name: "Dev", since: 0 } });
-        assert.deepEqual(d.effects.claim, { holder: "dev", state: "assigned" }, "the conversation stays the client's");
+        assert.equal(d.effects.claim, undefined, "routing holds no conversation (owner, 2026-11-30)");
         // Its presence says nothing: a client with an open wait is there even after `status away`; one without is not,
         // however recently it called.
         const there = decide(msg({}), { ...base, cfg: c, labelsOf: () => ["vip"], presenceOf: awayAll });
@@ -244,17 +307,21 @@ describe("decide: one handler per message, with the reason", () => {
 });
 
 describe("the send guard", () => {
-    it("refuses during the human pause, into another agent's conversation or message, and outside privacy", () => {
+    it("refuses only outside per-agent privacy: no pause or claim refusal any more (owner, 2026-11-30)", () => {
         const c = cfg({ isolation: true });
         const claims = createClaims();
         const [ai, dev] = AGENTS;
         assert.equal(guardSend({ cfg: cfg({ enabled: false }), claims, agent: ai, threadId: CUSTOMER }).ok, true);
         claims.startHuman(CUSTOMER, 60_000);
-        assert.equal(guardSend({ cfg: c, claims, agent: ai, threadId: CUSTOMER }).code, "HUMAN_ACTIVE");
+        assert.equal(
+            guardSend({ cfg: c, claims, agent: ai, threadId: CUSTOMER }).ok,
+            true,
+            "the owner writing stops no one",
+        );
         claims.endHuman(CUSTOMER);
+        // A conversation another agent has (here by a claim left from before) keeps the companion out under privacy.
         claims.assign(CUSTOMER, "dev", { ms: 60_000, held: true });
-        const g = guardSend({ cfg: c, claims, agent: ai, threadId: CUSTOMER });
-        assert.deepEqual([g.code, g.holder], ["CLAIMED", "dev"]);
+        assert.equal(guardSend({ cfg: c, claims, agent: ai, threadId: CUSTOMER }).code, "NOT_ROUTED");
         assert.equal(guardSend({ cfg: c, claims, agent: dev, threadId: CUSTOMER }).ok, true);
         // A client stays out of a conversation never routed to it; the companion (a service) is refused only where
         // another agent has the conversation.
@@ -265,9 +332,37 @@ describe("the send guard", () => {
         // The default route's agent is open the same way, whatever its type.
         const devDefault = cfg({ isolation: true, default: { target: "dev" } });
         assert.equal(guardSend({ cfg: devDefault, claims, agent: dev, threadId: "other" }).ok, true);
+        // Without privacy nothing is refused: a quoted message held by another agent no longer blocks a send.
         claims.assign("g1", "ai", { ms: 60_000, ownership: "message", msgId: "q1" });
-        assert.equal(guardSend({ cfg: cfg(), claims, agent: dev, threadId: "g1", quoteMsgId: "q1" }).code, "CLAIMED");
+        assert.equal(guardSend({ cfg: cfg(), claims, agent: dev, threadId: "g1", quoteMsgId: "q1" }).ok, true);
         assert.equal(guardSend({ cfg: c, claims, agent: ai, threadId: MYDOCS, ownerChat: true }).ok, true);
+    });
+
+    it("a conversation a route names is the agent's own under privacy, before any message (owner, 2026-11-30)", () => {
+        const route = { id: "pm", target: "dev", match: { threads: ["g7"], trigger: { word: "#pm", who: "anyone" } } };
+        const c = cfg({
+            isolation: true,
+            routes: [route, { id: "obs", target: "ai", observers: ["night"], match: { threads: ["g8"] } }],
+        });
+        const claims = createClaims();
+        const [, dev, night] = AGENTS;
+        assert.equal(guardSend({ cfg: c, claims, agent: dev, threadId: "g7" }).ok, true, "its scheduled post goes out");
+        assert.equal(guardSend({ cfg: c, claims, agent: dev, threadId: "g8" }).code, "NOT_ROUTED");
+        assert.equal(guardSend({ cfg: c, claims, agent: night, threadId: "g8" }).ok, true, "an observer too");
+        const off = cfg({ isolation: true, routes: [{ ...route, enabled: false }] });
+        assert.equal(guardSend({ cfg: off, claims, agent: dev, threadId: "g7" }).code, "NOT_ROUTED", "not when off");
+        // A route naming a Zalo label grants the conversations carrying it; a catch-all route grants nothing.
+        const byLabel = cfg({
+            isolation: true,
+            routes: [
+                { id: "pm", target: "dev", match: { labels: ["PM"], trigger: { word: "#pm", who: "anyone" } } },
+                { id: "all", target: "night", match: {} },
+            ],
+        });
+        const labelsOf = (t) => (t === "g9" ? ["pm"] : []);
+        assert.equal(guardSend({ cfg: byLabel, claims, agent: dev, threadId: "g9", labelsOf }).ok, true);
+        assert.equal(guardSend({ cfg: byLabel, claims, agent: dev, threadId: "g8", labelsOf }).code, "NOT_ROUTED");
+        assert.equal(guardSend({ cfg: byLabel, claims, agent: night, threadId: "g8", labelsOf }).code, "NOT_ROUTED");
     });
 });
 
@@ -313,20 +408,20 @@ function rig(routing = ROUTING, presenceOf = null, connectionOf = null) {
 }
 
 describe("the runtime in the daemon", () => {
-    it("routes a message, strips the owner's trigger, keeps the raw text and the focus", async () => {
+    it("routes a message, strips the owner's trigger, keeps the raw text and no focus", async () => {
         const { runtime } = rig();
         const m = await runtime.onIncoming(msg({ senderId: OWNER, threadId: OWNER, text: "@dev look" }));
         assert.deepEqual([m.route.to, m.text, m.rawText], ["dev", "look", "@dev look"]);
         const next = await runtime.onIncoming(msg({ senderId: OWNER, threadId: OWNER, text: "more" }));
-        assert.deepEqual([next.route.to, next.route.by], ["dev", "sticky"]);
+        assert.notEqual(next.route.to, "dev", "the next message is routed afresh");
     });
 
-    it("the owner's own send from his phone pauses the agents; @agents is answered in My Documents only", async () => {
+    it("the owner's own send from his phone pauses nothing (owner, 2026-11-30); @agents is answered in My Documents only", async () => {
         const { runtime, sent } = rig();
         assert.equal(await runtime.onOwn(msg({ isSelf: true, text: "I'll take this" }), { byAgent: false }), null);
         const g = runtime.guard({ agent: AGENTS[0] }, CUSTOMER, null);
-        assert.equal(g.code, "HUMAN_ACTIVE");
-        assert.equal((await runtime.onIncoming(msg({}))).route.to, "human");
+        assert.equal(g.ok, true, "agents stay ready while the owner writes");
+        assert.notEqual((await runtime.onIncoming(msg({}))).route.to, "human", "routed as usual, not to the owner");
         // An agent's own echo starts nothing.
         await runtime.onOwn(msg({ threadId: "other", isSelf: true }), { byAgent: true });
         assert.equal(runtime.guard({ agent: AGENTS[0] }, "other", null).ok, true);
@@ -364,6 +459,24 @@ describe("the runtime in the daemon", () => {
         assert.deepEqual(runtime.viewFilter([a, g], { agent: null }), []);
         assert.equal(runtime.mayRead(ai, CUSTOMER), true);
         assert.equal(runtime.mayRead(dev, CUSTOMER), false);
+        const named = rig({
+            ...ROUTING,
+            isolation: true,
+            routes: [{ id: "pm", target: "dev", match: { threads: ["g7"], trigger: { word: "#pm", who: "anyone" } } }],
+        }).runtime;
+        assert.equal(named.mayRead(dev, "g7"), true, "a conversation its route names, before any message");
+        assert.equal(named.mayRead(dev, "g8"), false);
+        // By label: the rig's account labels conversation vip1 "VIP".
+        const labelled = rig({
+            ...ROUTING,
+            isolation: true,
+            routes: [{ id: "pm", target: "dev", match: { labels: ["vip"], trigger: { word: "#pm", who: "anyone" } } }],
+        }).runtime;
+        labelled.mayRead(dev, "vip1");
+        await new Promise((r) => setTimeout(r, 5));
+        assert.equal(labelled.mayRead(dev, "vip1"), true, "a conversation with the route's label");
+        assert.equal(labelled.guard(dev, "vip1", null).ok, true);
+        assert.equal(labelled.mayRead(dev, "g8"), false);
     });
 
     it("under privacy the companion may write to a friend the owner names, and the conversation is then its own", async () => {
@@ -371,21 +484,19 @@ describe("the runtime in the daemon", () => {
         const { runtime } = rig({ ...ROUTING, isolation: true });
         const ai = { agent: AGENTS[0] };
         const dev = { agent: AGENTS[1] };
-        // Never routed to anyone (2026-11-27: refused NOT_ROUTED): the companion's send goes out and claims it.
+        // Never routed to anyone (2026-11-27: refused NOT_ROUTED): the companion's send goes out, and the conversation
+        // is then the companion's to read (it holds nothing: owner, 2026-11-30).
         assert.equal(runtime.guard(ai, FRIEND, null).ok, true);
         assert.equal(runtime.mayRead(ai, FRIEND), true);
         runtime.onAgentSend("ai", FRIEND);
         // Another agent is kept out, and the friend's reply comes back to the companion.
-        assert.deepEqual(
-            [runtime.guard(dev, FRIEND, null).code, runtime.guard(dev, FRIEND, null).holder],
-            ["CLAIMED", "ai"],
-        );
+        assert.equal(runtime.guard(dev, FRIEND, null).code, "NOT_ROUTED");
         assert.equal(runtime.mayRead(dev, FRIEND), false);
         const reply = await runtime.onIncoming(msg({ threadId: FRIEND, senderId: FRIEND, text: "ok" }));
-        assert.deepEqual([reply.route.to, reply.route.by], ["ai", "claim"]);
-        // A conversation another agent holds still refuses the companion.
+        assert.deepEqual([reply.route.to, reply.route.by], ["ai", "rule"]);
+        // A conversation another agent has still refuses the companion under privacy.
         runtime.claims.assign("5010", "dev", { ms: 60_000, held: true });
-        assert.equal(runtime.guard(ai, "5010", null).code, "CLAIMED");
+        assert.equal(runtime.guard(ai, "5010", null).code, "NOT_ROUTED");
         assert.equal(runtime.mayRead(ai, "5010"), false);
         // A client is not opened that way.
         assert.equal(runtime.guard(dev, "5011", null).code, "NOT_ROUTED");
@@ -449,7 +560,7 @@ describe("the runtime in the daemon", () => {
             ["m1"],
         );
         assert.equal(runtime.guard(ai, CUSTOMER, null).ok, true);
-        assert.equal(runtime.guard(ai, CUSTOMER, null).code, "CLAIMED", "one notice, then the client's again");
+        assert.equal(runtime.guard(ai, CUSTOMER, null).ok, true, "nothing holds the conversation");
         // Dev comes back: it gets what was queued, in order.
         conn = { online: true, since: 0 };
         const dev = { agent: AGENTS[1] };
@@ -523,8 +634,8 @@ describe("a client's connection (owner, 2026-11-27)", () => {
 });
 
 describe("the tools with routing on", () => {
-    function tools(caller) {
-        const { runtime, api } = rig();
+    function tools(caller, routing = ROUTING, connectionOf = null) {
+        const { runtime, api } = rig(routing, null, connectionOf);
         const registered = new Map();
         const server = { caller, registerTool: (n, meta, h) => registered.set(n, h) };
         const buffer = {
@@ -540,7 +651,7 @@ describe("the tools with routing on", () => {
             api,
             buffer,
             { isWatched: () => true },
-            { routing: { ...ROUTING, agents: AGENTS } },
+            { routing: { ...routing, agents: AGENTS } },
             { ready: true, get: () => null, search: () => [] },
             undefined,
         );
@@ -551,36 +662,52 @@ describe("the tools with routing on", () => {
         return { call, runtime };
     }
 
-    it("refuses an agent's send while the owner answers, and route_test says who would get a message", async () => {
+    it("the owner's own send pauses nothing (owner, 2026-11-30), and route_test says who would get a message", async () => {
         const { call, runtime } = tools({ credential: "apikey:0123456789ab" });
         await runtime.onOwn(msg({ isSelf: true }), { byAgent: false });
         const r = await call("zalo_send_message", { threadId: CUSTOMER, threadType: 0, text: "hi", format: "plain" });
-        assert.match(r.error, /HUMAN_ACTIVE/);
+        assert.equal(r.error, undefined, "agents stay ready while the owner writes");
         const t = await call("zalo_inbox", {
             action: "route_test",
             threadId: CUSTOMER,
             text: "#ticket",
             senderId: CUSTOMER,
         });
-        assert.deepEqual([t.to, t.by], ["human", "human"]);
+        assert.deepEqual([t.to, t.by], ["staff:lan", "trigger"]);
         const who = await call("zalo_inbox", { action: "whoami" });
         assert.deepEqual(who.routing, { enabled: true, claims: true, isolation: false });
     });
 
-    it("claim, handoff and claims", async () => {
-        const { call } = tools({ credential: "apikey:ba9876543210" });
-        assert.equal((await call("zalo_inbox", { action: "claim", threadId: "t1" })).holder, "dev");
-        assert.equal((await call("zalo_inbox", { action: "claims" })).claims.length, 1);
-        assert.equal(
-            (await call("zalo_inbox", { action: "handoff", threadId: "t1", to: "ai", note: "yours" })).to,
-            "ai",
-        );
-        assert.equal((await call("zalo_inbox", { action: "claims" })).claims.length, 0);
+    it("routing holds no conversation: the tagged message and replies quoting it, nothing more (owner, 2026-11-30)", async () => {
+        const routing = {
+            ...ROUTING,
+            routes: [{ id: "pm", target: "dev", match: { trigger: { word: "#pm", who: "anyone" } } }],
+            default: { target: "ai" },
+        };
+        const { call, runtime } = tools({ credential: "apikey:ba9876543210" }, routing);
+        const tagged = await runtime.onIncoming(msg({ msgId: "m1", text: "#pm the report" }));
+        assert.deepEqual([tagged.route.to, tagged.route.by], ["dev", "trigger"]);
+        assert.equal(runtime.claims.holder(CUSTOMER), null, "the conversation is held by no one");
+        const next = await runtime.onIncoming(msg({ msgId: "m2", text: "and hello" }));
+        assert.deepEqual([next.route.to, next.route.by], ["ai", "default"], "the next message is routed afresh");
+        const reply = await runtime.onIncoming(msg({ msgId: "m3", text: "more on that", replyTo: { msgId: "m1" } }));
+        assert.deepEqual([reply.route.to, reply.route.by], ["dev", "reply"], "a reply quoting the tagged message");
+        // The agent answers there, and its send takes nothing either.
+        const r = await call("zalo_send_message", { threadId: CUSTOMER, threadType: 0, text: "done", format: "plain" });
+        assert.equal(r.error, undefined);
+        assert.equal(runtime.claims.holder(CUSTOMER), null);
+        assert.equal((await runtime.onIncoming(msg({ msgId: "m4", text: "thanks" }))).route.to, "ai");
+    });
+
+    it("has no claim, release, handoff or claims actions any more (owner, 2026-11-30)", async () => {
+        const { INBOX_ACTIONS } = await import("../../src/mcp/inbox-tool.js");
+        for (const a of ["claim", "release", "handoff", "claims"]) assert.equal(INBOX_ACTIONS.includes(a), false, a);
+        assert.equal(INBOX_ACTIONS.includes("route_test"), true);
     });
 });
 
 describe("routing state survives a restart (owner, 2026-11-20)", () => {
-    it("claims, the human pause and sticky focus are saved sealed and read back; expired ones are dropped", async () => {
+    it("routed conversations and messages are saved sealed and read back; expired ones are dropped", async () => {
         const { mkdirSync, mkdtempSync, existsSync, readFileSync } = await import("node:fs");
         const { join } = await import("node:path");
         mkdirSync(SANDBOX_CONFIG_DIR, { recursive: true });
@@ -595,17 +722,17 @@ describe("routing state survives a restart (owner, 2026-11-20)", () => {
                 now: () => t,
             });
         const first = make();
-        first.claims.startHuman(CUSTOMER, 15 * 60_000);
-        first.claims.setSticky(OWNER, "dev", 60_000);
-        first.claims.assign("t9", "dev", { ms: 60 * 60_000, held: true });
+        first.claims.noteRouted("dev", "t9", 60 * 60_000);
+        first.claims.noteMessage("m9", "dev", 60 * 60_000);
+        first.claims.noteMessage("m8", "dev", 60_000);
         first.flush();
         assert.ok(existsSync(join(dir, "routing-state.json")));
         assert.doesNotMatch(readFileSync(join(dir, "routing-state.json"), "utf8"), /"dev"/, "sealed");
         t += 5 * 60_000;
         const again = make();
-        assert.equal(again.guard({ agent: AGENTS[0] }, CUSTOMER, null).code, "HUMAN_ACTIVE");
-        assert.equal(again.claims.holder("t9"), "dev");
-        assert.equal(again.claims.sticky(OWNER), null, "the 1-minute focus expired while down");
+        assert.equal(again.claims.allowedThreads("dev").has("t9"), true);
+        assert.equal(again.claims.routedMessage("m9")?.agent, "dev");
+        assert.equal(again.claims.routedMessage("m8"), null, "the 1-minute entry expired while down");
     });
 });
 

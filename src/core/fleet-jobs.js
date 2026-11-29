@@ -27,6 +27,8 @@
  * own `--json` result and, on failure, the end of its error output: ids and counts, never message text.
  */
 import { randomBytes } from "node:crypto";
+import { leaseHeldHere } from "./fleet-lease.js";
+import { reasonCode } from "./reason-codes.js";
 
 /** Kind -> the CLI arguments after `--json --account <id>`. */
 export const JOB_KINDS = Object.freeze({
@@ -105,6 +107,8 @@ export function applyProgress(job, e) {
         if (!s) job.stages.push((s = { name: e.stage, state: "queued", reason: null, counts: {} }));
         s.state = STAGE_STATES.includes(e.status) ? e.status : "failed";
         s.reason = typeof e.reason === "string" && e.reason ? e.reason.slice(0, 200) : null;
+        // The stage's code (src/core/reason-codes.js): what a console shows; the reason is its detail.
+        s.code = typeof e.code === "string" && /^[A-Z_]{2,40}$/.test(e.code) ? e.code : reasonCode(s.state, s.reason);
         s.counts = counts(e.stats);
         markRunning(job);
         return true;
@@ -255,6 +259,7 @@ export function createFleetJobs({
         if (job.state !== "succeeded") {
             const tail = String(r.stderr ?? "").trim();
             job.error = tail ? tail.slice(-500) : null;
+            job.errorCode = reasonCode("failed", job.error);
         }
         log(`[fleet] job ${job.id} ${job.kind} ${job.accountId} ${job.state} (exit ${r.code})`);
         publish({ event: "job", accountId: job.accountId, job: view(job) });
@@ -299,6 +304,15 @@ export function createFleetJobs({
             }
             if (days !== null && kind !== "sync") {
                 send(res, 400, { error: "days applies to a sync only", code: "INVALID_DAYS" });
+                return true;
+            }
+            // Another engine of the pool runs this account: a job here would act beside its daemon on the shared
+            // folder, and a sync would sign it out (owner, 2026-11-30).
+            if (!leaseHeldHere(ownId)) {
+                send(res, 409, {
+                    error: "another engine of the pool holds this account's lease; run the job there",
+                    code: "LEASE_NOT_HELD",
+                });
                 return true;
             }
             const running = (byAccount.get(ownId) ?? []).find((j) => j.state === "running");

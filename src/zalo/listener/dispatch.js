@@ -77,14 +77,12 @@ export function isDispatched(cmd, subCmd) {
 /** An array field of a payload, or an empty list. */
 const listOf = (data, key) => (Array.isArray(data?.[key]) ? data[key] : []);
 
-/**
- * True for a message of an end-to-end encrypted type (`chat.e2ee.*`): its content is ciphertext this client, which
- * has no Signal stack, cannot open.
- *
- * @param {object} msg
- * @returns {boolean}
- */
-export function isE2eeMessage(msg) {
+export function isE2eeMessage(msg, cmd = null) {
+    // The push it came on is not proof: a plain message on a Signal push keeps its text (blanking a real message would
+    // lose it). `cmd` is kept for callers and logs.
+    void cmd;
+    const e = msg?.e2ee;
+    if ((typeof e === "string" && e.length > 0) || (e && typeof e === "object")) return true;
     return typeof msg?.msgType === "string" && /(^|\.)e2ee(\.|$)/i.test(msg.msgType);
 }
 
@@ -107,8 +105,8 @@ function markUndecryptable(msg) {
  * @param {boolean} isGroup
  * @returns {{emit: string, args: unknown[]}}
  */
-function pushedMessage(uid, msg, isGroup) {
-    if (isE2eeMessage(msg)) markUndecryptable(msg);
+function pushedMessage(uid, msg, isGroup, cmd = null) {
+    if (isE2eeMessage(msg, cmd)) markUndecryptable(msg);
     if (isRecall(msg)) return { emit: "undo", args: [new Undo(uid, msg, isGroup)] };
     return { emit: "message", args: [isGroup ? new GroupMessage(uid, msg) : new UserMessage(uid, msg)] };
 }
@@ -144,7 +142,8 @@ export function dispatchChat(uid, cmd, data) {
         ["pageMsgs", false],
     ];
     for (const [key, isGroup] of lists) {
-        for (const msg of listOf(data, key)) guarded(out, `cmd ${cmd} ${key}`, () => pushedMessage(uid, msg, isGroup));
+        for (const msg of listOf(data, key))
+            guarded(out, `cmd ${cmd} ${key}`, () => pushedMessage(uid, msg, isGroup, cmd));
     }
 
     // 502 is the 1-1 receipt push and 522 the group one; in a mixed push an entry with a group id is a group's.

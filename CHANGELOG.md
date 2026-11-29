@@ -9,6 +9,19 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.6.2] — 2026-11-29
+
+#### Fixed
+
+- **The companion is never taken for away.** An agent record carries an explicit `type`: `service` (the companion's default: woken when a message comes, always `ready`, stopped only when turned off) or `client` (every other kind's default: an interactive client). Presence no longer moves a message, so a companion woken on demand no longer loses the owner's messages to `human` a few minutes after each run.
+- **A message for an offline client waits for it.** A client is online while one of its `zalo_wait_for_message` calls is open (and 10 s after the last one ended); its messages are routed to it with `route.queued: true` and read in order when it connects again, and no other agent answers in its place. The first one of each absence in a conversation carries `route.absence`, naming the default route's agent that tells the sender in its own words (`routing.awayNotice` is the owner's guidance; the engine sends no text of its own); that agent may send its one notice into the client's conversation.
+- **Per-agent privacy no longer blocks the companion from a conversation nobody else has.** A service and the default route's agent are refused (`NOT_ROUTED`) only where the conversation was routed to, or is held by, another agent; a send into one nobody has goes out and makes the conversation theirs (its replies come back to them). A conversation another agent holds still refuses (`CLAIMED`); a client agent stays limited to what was routed to it.
+- **Only an agent turned off hands its message on**: down its route's own `fallback` list as the owner wrote it, to the default route's target, down the default route's list, and only then to the owner. Every fallback is logged, kept as a routing event with its `reason`, and told to the owner in My Documents, an automatic-reply step included.
+
+#### Changed
+
+- **Node 26 (the current LTS line) is the recommended runtime.** CI runs the suite on Node 26 as well as Node 22, and releases are built and tested on Node 26. `engines` still accepts Node 22.19 or later.
+
 ## [3.6.1] — 2026-11-27
 
 #### Fixed
@@ -1125,7 +1138,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.6.1...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.6.2...v3.0-dev
+[3.6.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.2
 [3.6.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.1
 [3.6.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.0
 [3.5.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.5.1

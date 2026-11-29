@@ -131,7 +131,7 @@ Enforced by Prettier + ESLint — do not hand-format.
 | Setting | Value |
 |---|---|
 | Module system | ESM (`"type": "module"`), `.js` extensions required in imports |
-| Node | `>=22.19.0` |
+| Node | `>=22.19.0` for users (`engines`); we run, test and release on **Node 26** (LTS) |
 | Indent / width | 4 spaces / 120 columns |
 | Quotes / semicolons | Double quotes, semicolons on, trailing commas everywhere |
 | Lint | `no-var`, `no-debugger`, `no-duplicate-imports` = error; `prefer-const`, `eqeqeq`, `no-unused-vars` (ignore `^_`) = warn |
@@ -168,7 +168,7 @@ npm run format:check  # must exit 0
 npm test              # must exit 0
 ```
 
-Do **not** commit if any fail. CI runs exactly these on Node 22 plus `--version` and `--help`. **Run them on the owner's test server** (tmpfs copy, one background call through the test queue, never polled; commands in `agent/docs/test-server.md`), never on this PC.
+Do **not** commit if any fail. CI runs exactly these on Node 22 and Node 26 plus `--version` and `--help`. **Run them on the owner's test server** (tmpfs copy, one background call through the test queue, never polled; commands in `agent/docs/test-server.md`), never on this PC.
 
 While iterating, narrow the loop (`npm run test:unit`, `npm run test:cli`, `node --test <file>`, `--test-name-pattern=`) — but run the full gate before the commit.
 
@@ -238,7 +238,7 @@ Full checklist, including the wrapper and wiki steps after an engine release: **
 
 ### Numbers quoted across many docs
 
-CLI commands (**331**), command groups (**43** containers), MCP tools (**39**), OA/ZBS/Social commands (**94**), offline tests (**6068** as of 2026-11-27). Changing one means updating every doc that quotes it. **Re-measure with `node scripts/count-surface.mjs`; never trust a written number** (method: `docs/agent-notes.md`).
+CLI commands (**331**), command groups (**43** containers), MCP tools (**39**), OA/ZBS/Social commands (**94**), offline tests (**6078** as of 2026-11-28). Changing one means updating every doc that quotes it. **Re-measure with `node scripts/count-surface.mjs`; never trust a written number** (method: `docs/agent-notes.md`).
 
 **Every MCP tool list must match `src/mcp/mcp-tools.js`**: `zalo_get_messages`, `zalo_send_message`, `zalo_list_threads`, `zalo_search_threads`, `zalo_mark_read`, `zalo_get_history`, `zalo_view_media`, `zalo_react`, `zalo_undo`, `zalo_get_group_members`, `zalo_list_conversations`, `zalo_coverage`, `zalo_sync`, `zalo_sync_status`, `zalo_search_messages`, `zalo_lookup_user`, `zalo_forward_message`, `zalo_delete_message`, `zalo_reminder`, `zalo_note`, `zalo_poll`, `zalo_wait_for_message`, `zalo_label`, `zalo_friend`, `zalo_group`, `zalo_read`, `zalo_write`, `zalo_conversation`, `zalo_profile`, `zalo_auto_reply`, `zalo_quick_message`, `zalo_catalog`, `zalo_bank`, `zalo_cloud`, `zalo_sticker`, `zalo_link`, `zalo_official`, `zalo_file`, `zalo_inbox`.
 

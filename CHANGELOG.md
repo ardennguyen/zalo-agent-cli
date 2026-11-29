@@ -9,6 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **An on-demand agent (a Claude app's connector) is never offline.** A message routed to an agent whose `delivery` is `onDemand` is no longer queued as for an absent client, and no absence notice goes to the sender: the message is there when the agent next calls. A `live` client with no open wait is still queued and its absence told.
+- **The absence notice no longer takes the conversation.** The default route's agent sends its one notice for an absent client without claiming the conversation, so the client may still answer there (it was refused `CLAIMED`).
+- **A conversation a route names is the agent's own under per-agent privacy.** A route's target and observers may read and write in the conversations its `match.threads` lists, or that carry one of its `match.labels` Zalo labels, before any message was routed there, so an agent can post its scheduled reports to its group. A route turned off, or naming neither, grants nothing.
+
 ## [3.6.2] — 2026-11-29
 
 #### Fixed

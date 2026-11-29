@@ -304,7 +304,10 @@ export function decide(msg, ctx) {
         const a = agentOf(r.to);
         if (!a) return r;
         if (!turnedOff(a)) {
-            const conn = a.type === "client" && ctx.connectionOf ? ctx.connectionOf(a.slug) : null;
+            // An on-demand client (a Claude app's connector) never waits for messages: it is never offline, and what
+            // is routed to it is there when it next calls (owner, 2026-11-30).
+            const conn =
+                a.type === "client" && a.delivery !== "onDemand" && ctx.connectionOf ? ctx.connectionOf(a.slug) : null;
             if (conn && !conn.online) {
                 trace.push(`${a.slug} is offline: queued for it`);
                 return { ...r, queued: true, notice: { away: { agent: a.slug, name: a.name, since: conn.since } } };
@@ -583,6 +586,32 @@ export function createClaims({ now = Date.now, onChange = () => {} } = {}) {
 }
 
 /**
+ * Whether an enabled route names a conversation for an agent (its target or an observer): the route lists the
+ * conversation (`match.threads`) or one of its Zalo labels (`match.labels`). Under per-agent privacy such a
+ * conversation is the agent's own: it reads and writes there before any message was routed to it, as an agent posting
+ * its scheduled reports to a group must (owner, 2026-11-30). A route naming neither grants nothing.
+ *
+ * @param {object} cfg - the checked routing
+ * @param {string} slug
+ * @param {string} threadId
+ * @param {(threadId: string) => string[]} [labelsOf] - the conversation's Zalo labels
+ * @returns {boolean}
+ */
+export function routeGrants(cfg, slug, threadId, labelsOf = () => []) {
+    const id = String(threadId);
+    let have = null;
+    for (const r of cfg?.routes ?? []) {
+        if (r.enabled === false || (r.target !== slug && !(r.observers ?? []).includes(slug))) continue;
+        if ((r.match?.threads ?? []).map(String).includes(id)) return true;
+        if (r.match?.labels?.length) {
+            have ??= labelsOf(id).map((l) => String(l).toLowerCase());
+            if (r.match.labels.some((l) => have.includes(String(l).toLowerCase()))) return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Whether a send by an agent may go out (docs/agent-routing.md §3.4): refused while the owner answers himself
  * (HUMAN_ACTIVE), when another agent holds the conversation or the quoted message (CLAIMED), or, under per-agent privacy,
  * when the conversation was never routed to it (NOT_ROUTED; a service or the default route's agent only when it was
@@ -595,9 +624,10 @@ export function createClaims({ now = Date.now, onChange = () => {} } = {}) {
  * @param {string} p.threadId
  * @param {string|null} [p.quoteMsgId]
  * @param {boolean} [p.ownerChat] - My Documents: never guarded
+ * @param {(threadId: string) => string[]} [p.labelsOf] - the conversation's Zalo labels (routes naming a label)
  * @returns {{ok: true} | {ok: false, code: string, message: string, holder?: string, until?: string}}
  */
-export function guardSend({ cfg, claims, agent, threadId, quoteMsgId = null, ownerChat = false }) {
+export function guardSend({ cfg, claims, agent, threadId, quoteMsgId = null, ownerChat = false, labelsOf = () => [] }) {
     if (!cfg?.enabled || !agent || ownerChat) return { ok: true };
     if (cfg.claims) {
         const until = claims.humanUntil(threadId);
@@ -620,7 +650,11 @@ export function guardSend({ cfg, claims, agent, threadId, quoteMsgId = null, own
     // Per-agent privacy keeps an agent out of conversations routed to other agents. A service (the companion) and the
     // default route's agent are refused only there: a conversation nobody else holds is theirs to write to, as the owner
     // asks them (owner, 2026-11-27: the companion told to message a friend was refused), and the send claims it for them.
-    if (cfg.isolation && !claims.allowedThreads(agent.slug).has(String(threadId))) {
+    if (
+        cfg.isolation &&
+        !claims.allowedThreads(agent.slug).has(String(threadId)) &&
+        !routeGrants(cfg, agent.slug, threadId, labelsOf)
+    ) {
         const open = agent.type === "service" || cfg.default?.target === agent.slug;
         if (!open || claims.routedElsewhere(agent.slug, threadId))
             return {

@@ -5,7 +5,7 @@
  * per-caller view of messages, the send guard and the per-agent privacy filter. Off (`routing.enabled` false), it does
  * nothing and every caller sees every message, as before.
  */
-import { agentsListText, createClaims, decide, guardSend, settingOf } from "../core/message-router.js";
+import { agentsListText, createClaims, decide, guardSend, routeGrants, settingOf } from "../core/message-router.js";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -175,6 +175,9 @@ export function createRouterRuntime({
         return [ownId, send2meId].some((x) => x && String(x) === String(threadId));
     };
 
+    /** A conversation's Zalo labels, as last read (refreshLabels). */
+    const labelOf = (t) => labels.byThread.get(String(t)) ?? [];
+
     function refreshLabels() {
         if (labels.loading || now() - labels.at < LABELS_TTL_MS) return;
         const api = getApi();
@@ -246,7 +249,7 @@ export function createRouterRuntime({
             now: at,
             mentionsMe,
             myDocuments: isMyDocuments(msg.threadId),
-            labelsOf: labelsOf ?? ((t) => labels.byThread.get(String(t)) ?? []),
+            labelsOf: labelsOf ?? labelOf,
             sentByOf: (id) => sentBy?.lookup({ msgId: id }) ?? null,
             state: claims,
             presenceOf,
@@ -480,6 +483,8 @@ ${n.threadId}`,
         const cfg = cfgNow();
         if (!cfg?.enabled || !cfg.isolation || !who.agent) return true;
         if (claims.allowedThreads(who.agent.slug).has(String(threadId))) return true;
+        refreshLabels();
+        if (routeGrants(cfg, who.agent.slug, threadId, labelOf)) return true;
         // A service and the default route's agent read any conversation not routed to another agent (as they may write).
         const open = who.agent.type === "service" || cfg.default?.target === who.agent.slug;
         return open && !claims.routedElsewhere(who.agent.slug, threadId);
@@ -657,6 +662,7 @@ ${n.threadId}`,
         mayRead,
         enabled: on,
         guard: (who, threadId, quoteMsgId) => {
+            refreshLabels();
             const g = guardSend({
                 cfg: cfgNow(),
                 claims,
@@ -664,14 +670,16 @@ ${n.threadId}`,
                 threadId,
                 quoteMsgId,
                 ownerChat: isMyDocuments(threadId),
+                labelsOf: labelOf,
             });
             // The agent telling a sender of a client's absence may send there once, though the client holds the
             // conversation (or it was never routed to it); the owner answering himself still stops it.
             const pass = `${who.agent?.slug}
 ${threadId}`;
+            // That one notice takes nothing: the conversation stays the client's (`pass`: the caller claims nothing).
             if (!g.ok && g.code !== "HUMAN_ACTIVE" && (absencePass.get(pass) ?? 0) > now()) {
                 absencePass.delete(pass);
-                return { ok: true };
+                return { ok: true, pass: true };
             }
             return g;
         },

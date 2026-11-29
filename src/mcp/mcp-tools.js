@@ -790,18 +790,21 @@ export function registerTools(
                 // The Companion Router's send guard (src/core/message-router.js guardSend): the owner's human pause,
                 // another agent's claim, or (Pro) a conversation never routed to this agent refuse the send.
                 const target = args[0]?.threadId;
+                // An absence notice's one send (`pass`) claims nothing: the conversation stays the queued client's.
+                let pass = false;
                 if (router?.enabled() && target && String(target).toLowerCase() !== "me") {
                     const g = router.guard(who, String(target), args[0]?.quoteMsgId ?? null);
                     if (!g.ok) {
                         router.noteRefused?.(who, String(target), g.code);
                         return err(`${g.code}: ${g.message}`);
                     }
+                    pass = g.pass === true;
                 }
                 const result = await handler(...args, who);
                 if (buffer?.sentBy && !result?.isError) {
                     const ids = idsOfResult(result);
                     if (ids.ids.length) buffer.sentBy.record(ids.ids, who, ids.threadId ?? args[0]?.threadId ?? null);
-                    if (router && who.agent) router.onAgentSend(who.agent.slug, ids.threadId ?? target);
+                    if (router && who.agent && !pass) router.onAgentSend(who.agent.slug, ids.threadId ?? target);
                 }
                 return result;
             };

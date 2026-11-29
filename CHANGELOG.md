@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.6.2] — 2026-11-29
+
 #### Fixed
 
 - **The companion is never taken for away.** An agent record carries an explicit `type`: `service` (the companion's default: woken when a message comes, always `ready`, stopped only when turned off) or `client` (every other kind's default: an interactive client). Presence no longer moves a message, so a companion woken on demand no longer loses the owner's messages to `human` a few minutes after each run.
@@ -1136,7 +1138,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.6.1...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.6.2...v3.0-dev
+[3.6.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.2
 [3.6.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.1
 [3.6.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.0
 [3.5.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.5.1

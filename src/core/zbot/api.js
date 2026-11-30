@@ -274,13 +274,33 @@ export function newWebhookSecret() {
  * Where a media send's file comes from: an https URL (Zalo fetches it), or a local file (uploaded as multipart).
  *
  * @param {string} method - sendPhoto, sendVoice or sendFile
- * @param {unknown} source - an https URL or a file path
+ * @param {unknown} source - an https URL, a file path, or `{path, name}` (a file checked and uploaded by `name`)
  * @param {{fileName?: string}} [opts]
  * @returns {{kind: "url", url: string, name: string|null} | {kind: "upload", path: string, name: string, size: number}}
  */
 export function mediaSource(method, source, { fileName } = {}) {
     const rule = MEDIA_RULES[method];
     if (!rule) throw bad(`${method} takes no file`);
+    // A file this machine holds under another name (an upload the engine kept): `{path, name}`, checked by its name.
+    if (source && typeof source === "object" && typeof source.path === "string") {
+        const name = basename(String(source.name ?? source.path));
+        const ext = extname(name).toLowerCase();
+        if (!rule.extensions.includes(ext))
+            throw bad(`${method} takes ${rule.what} (${rule.extensions.join(", ")}); '${name}' is not one`);
+        let st;
+        try {
+            st = fs.statSync(source.path);
+        } catch {
+            throw bad(`No such file: ${name}`);
+        }
+        if (!st.isFile() || st.size === 0) throw bad(`'${name}' is empty or not a file`);
+        if (st.size > rule.maxUpload) {
+            throw bad(
+                `${method} uploads at most ${rule.maxUpload / MB} MB; '${name}' is ${(st.size / MB).toFixed(1)} MB`,
+            );
+        }
+        return { kind: "upload", path: source.path, name, size: st.size };
+    }
     const s = String(source ?? "").trim();
     if (!s) throw bad("No file or URL given");
     const checkExt = (name) => {

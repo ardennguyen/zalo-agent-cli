@@ -1,0 +1,617 @@
+/**
+ * The bot channel of one account's daemon (`mcp start`): the account's Zalo Bots, beside its personal session.
+ *
+ * - **Only with a `bots` block** (./settings.js): without one nothing here starts and no path changes.
+ * - **Its own process.** The receiving loops (getUpdates, or the edge's event stream in webhook mode) run in a child
+ *   process forked from this daemon (./zbot-worker.js), which ends with it. The daemon keeps what must be one writer:
+ *   the store, the agents' buffer, the routing and the webhook.
+ * - **Tied to the account's login.** The account's state (src/core/account-state.js) is the gate: connected, parked
+ *   (on-demand) or reconnecting after a healthy state, the bots run; with the login broken (`login_needed`), signed
+ *   out, yielded to another session or kicked, they do nothing — no polling, no event pulled, no send — and the status
+ *   says why, until the login is healthy again ({@link gateOfAccountState}).
+ * - **Ingest** ({@link createBotChannel} `handleUpdate`): the lease is checked, the update normalized (./ingest.js:
+ *   `zb:<bot>:<chat>` threads, a `channel` block), deduplicated (in memory, then the store's insert-if-absent), stored
+ *   with its conversation, its media fetched at once by the one downloader (Zalo's file URLs may not stay valid), the
+ *   sender remembered as a contact, and the message handed to the agents with the bot's handler.
+ * - **Sends** ({@link createBotChannel} `send`): `zalo_send_message` to a `zb:` thread. Refused while the gate is closed
+ *   (BOT_IDLE), to a conversation nobody wrote to the bot from (BOT_NO_CONTACT), over the month's quota (BOT_QUOTA);
+ *   paced per chat and per bot; Zalo's 401/422/423/429 mapped to BOT_TOKEN_INVALID, BOT_NOT_ALLOWED,
+ *   BOT_CONTENT_REFUSED, BOT_QUOTA; a 403, 503 or no answer is tried again twice, then BOT_UNAVAILABLE. A sent message
+ *   is stored (the Bot API keeps no history and sends no echo).
+ */
+import { fork } from "node:child_process";
+import { extname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BotApiError, MAX_TEXT, createBotClient, redactBotToken } from "./api.js";
+import { accountBots, publicAccountBot } from "./account-bots.js";
+import { BOT_DEFAULTS, resolveBots } from "./settings.js";
+import { botSentRow, createSeenIds, normalizeBotUpdate, parseBotThreadId } from "./ingest.js";
+import { createBotState, createPacer } from "./send-state.js";
+
+/** The account states the bots run in (the login is healthy, connected or parked). */
+const HEALTHY = new Set(["connected", "idle"]);
+/** The account states that stop the bots, and the reason each one shows. */
+const UNHEALTHY = Object.freeze({
+    login_needed: "login_broken",
+    signed_out: "signed_out",
+    yielded: "yielded",
+    kicked: "kicked",
+    stopped: "stopped",
+});
+
+/**
+ * The login-health gate after an account state: open on a healthy state, closed with a reason on an unhealthy one,
+ * and unchanged on one that says nothing yet (connecting, maintenance).
+ *
+ * @param {string|null} state
+ * @param {{open: boolean, reason: string|null}} previous
+ * @returns {{open: boolean, reason: string|null}}
+ */
+export function gateOfAccountState(state, previous) {
+    if (HEALTHY.has(state)) return { open: true, reason: null };
+    if (UNHEALTHY[state]) return { open: false, reason: UNHEALTHY[state] };
+    return previous;
+}
+
+/** A refused or failed bot send: `code` is one of the BOT_* codes. */
+export class BotSendError extends Error {
+    /**
+     * @param {string} code
+     * @param {string} message
+     * @param {object} [extra]
+     */
+    constructor(code, message, extra = {}) {
+        super(message);
+        this.name = "BotSendError";
+        this.code = code;
+        Object.assign(this, extra);
+    }
+}
+
+/**
+ * Split a text into parts of at most `max` characters, at a paragraph, a line, a sentence or a word when one is near.
+ *
+ * @param {string} text
+ * @param {number} [max]
+ * @returns {string[]}
+ */
+export function splitBotText(text, max = MAX_TEXT) {
+    const parts = [];
+    let rest = Array.from(String(text ?? ""));
+    while (rest.length > max) {
+        const head = rest.slice(0, max).join("");
+        let cut = -1;
+        for (const sep of ["\n\n", "\n", ". ", "! ", "? ", " "]) {
+            const i = head.lastIndexOf(sep);
+            if (i >= max / 2) {
+                cut = Array.from(head.slice(0, i + sep.length)).length;
+                break;
+            }
+        }
+        if (cut < 1) cut = max;
+        parts.push(rest.slice(0, cut).join("").trimEnd());
+        rest = rest.slice(cut);
+        while (rest.length && /\s/.test(rest[0])) rest.shift();
+    }
+    if (rest.length) parts.push(rest.join(""));
+    return parts.filter((p) => p.length > 0);
+}
+
+/** The Bot API method a file goes out by, from its name: an image, AAC voice, or a file. */
+export function botMethodForFile(name) {
+    const ext = extname(String(name ?? "")).toLowerCase();
+    if ([".jpg", ".jpeg", ".png", ".webp"].includes(ext)) return "sendPhoto";
+    if (ext === ".aac") return "sendVoice";
+    return "sendFile";
+}
+
+const SEND_ERRORS = Object.freeze({
+    401: ["BOT_TOKEN_INVALID", "the bot's token is invalid or was reset: link it again with the new token"],
+    410: ["BOT_NOT_ALLOWED", "Zalo says this chat id is invalid"],
+    422: ["BOT_NOT_ALLOWED", "the bot may not message this person (Zalo refused it); nothing was sent"],
+    423: ["BOT_CONTENT_REFUSED", "Zalo refused the wording (sensitive or forbidden words); nothing was sent"],
+    429: ["BOT_QUOTA", "the bot's monthly message quota is used up: no sends until the month turns"],
+});
+
+/**
+ * @param {object} deps
+ * @param {string} deps.accountId
+ * @param {string} deps.accountDir
+ * @param {object} [deps.config] - the merged MCP config (`bots`, `botEvents`)
+ * @param {(n: object, opts: object) => void} deps.deliver - hand a message to the agents (router, buffer, webhook)
+ * @param {() => {agents: object[], cfg: object}} [deps.routing] - the account's routing (agents: the handler's target)
+ * @param {{insert: (row: object) => {changes: number}, upsertThread: (t: object) => void}} [deps.store]
+ * @param {(threadId: string, msgId: string) => void} [deps.fetchMedia]
+ * @param {() => string|null} [deps.eventSecret] - the account's webhook signing secret (signs the stream's requests)
+ * @param {() => boolean} [deps.leaseCurrent] - false once the pool lease ended
+ * @param {(event: object) => void} [deps.onEvent] - a bot's status changed (`bot` events)
+ * @param {(line: string) => void} [deps.log]
+ * @param {() => number} [deps.now]
+ * @param {(ms: number) => Promise<void>} [deps.sleep]
+ * @param {(token: string) => object} [deps.createClient]
+ * @param {() => object} [deps.spawnWorker] - fork the worker process (tests pass an in-process stand-in)
+ * @param {object} [deps.settings] - stands in for resolveBots (tests)
+ */
+export function createBotChannel({
+    accountId,
+    accountDir,
+    config = {},
+    deliver,
+    routing = () => ({ agents: [], cfg: null }),
+    store = null,
+    fetchMedia = () => {},
+    eventSecret = () => null,
+    leaseCurrent = () => true,
+    onEvent = () => {},
+    log = () => {},
+    now = Date.now,
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+    createClient = (token) => createBotClient({ token }),
+    spawnWorker = null,
+    settings = null,
+}) {
+    const state = createBotState({ accountDir, now, log });
+    const seen = createSeenIds();
+    const pacers = new Map();
+    const clients = new Map(); // slug -> {tokenKey, client}
+    let gate = { open: false, reason: "starting" };
+    let child = null;
+    let workerStatus = null;
+    let stopping = false;
+    let restartDelay = 1000;
+    const lastEvents = new Map(); // slug -> the last `bot` event's key
+
+    const settingsNow = () => (settings ? settings() : resolveBots({ config, accountId, log }));
+    const linked = () => {
+        try {
+            return accountBots(accountDir);
+        } catch (e) {
+            log(`[bots] the account's bots cannot be read: ${e.message}`);
+            return {};
+        }
+    };
+
+    /** The bots that run: in the block, enabled, and linked with a token. */
+    function running() {
+        const s = settingsNow();
+        if (!s.present) return [];
+        const recs = linked();
+        return s.bots.filter((b) => recs[b.slug]?.token).map((b) => ({ ...b, rec: recs[b.slug] }));
+    }
+
+    function clientOf(slug, rec) {
+        const key = rec.tokenAt ?? rec.linkedAt ?? "";
+        const c = clients.get(slug);
+        if (c && c.key === key) return c.client;
+        const client = createClient(rec.token);
+        clients.set(slug, { key, client });
+        return client;
+    }
+
+    function pacerOf(b) {
+        if (!pacers.has(b.slug)) pacers.set(b.slug, createPacer({ now, sleep }));
+        const p = pacers.get(b.slug);
+        p.configure({ perChatMs: b.perChatMs, perBot: b.perBot });
+        return p;
+    }
+
+    // ── The worker process ──
+
+    function workerConfig() {
+        const s = settingsNow();
+        const recs = linked();
+        const secret = s.events ? eventSecret() : null;
+        return {
+            type: "config",
+            bots: s.bots
+                .filter((b) => recs[b.slug]?.token)
+                .map((b) => ({
+                    slug: b.slug,
+                    token: recs[b.slug].token,
+                    tokenKey: String(recs[b.slug].tokenAt ?? recs[b.slug].linkedAt ?? ""),
+                    mode: b.mode,
+                    enabled: b.enabled,
+                    pollTimeout: b.pollTimeout,
+                    webhookUrl: b.webhookUrl,
+                    webhookSecret: recs[b.slug].webhookSecret ?? null,
+                    secretKey: recs[b.slug].webhookSecret ? String(recs[b.slug].updatedAt ?? "") : null,
+                })),
+            events: s.events ? { url: s.events.url, secret } : null,
+        };
+    }
+
+    function defaultSpawn() {
+        const path = fileURLToPath(new URL("./zbot-worker.js", import.meta.url));
+        return fork(path, [], {
+            env: { ...process.env, ZALO_ZBOT_WORKER: "1", ZALO_ZBOT_ACCOUNT: String(accountId) },
+            stdio: ["ignore", "ignore", "inherit", "ipc"],
+            serialization: "json",
+        });
+    }
+
+    function startWorker() {
+        if (child || stopping) return;
+        const c = (spawnWorker ?? defaultSpawn)();
+        child = c;
+        c.on("message", (m) => onWorkerMessage(m).catch((e) => log(`[bots] worker message: ${e.message}`)));
+        c.on("exit", (code) => {
+            if (child === c) child = null;
+            workerStatus = null;
+            if (stopping) return;
+            log(`[bots] the bot worker exited (${code}); starting it again in ${restartDelay / 1000}s`);
+            const t = setTimeout(() => {
+                if (!stopping && running().length) startWorker();
+            }, restartDelay);
+            t.unref?.();
+            restartDelay = Math.min(restartDelay * 2, 60_000);
+        });
+        c.send({ type: "gate", open: gate.open, reason: gate.reason });
+        c.send(workerConfig());
+        log(`[bots] bot worker started (${running().length} bot(s))`);
+    }
+
+    function stopWorker() {
+        const c = child;
+        child = null;
+        workerStatus = null;
+        if (!c) return;
+        try {
+            c.send({ type: "stop" });
+        } catch {
+            /* already gone */
+        }
+        const t = setTimeout(() => {
+            try {
+                c.kill();
+            } catch {
+                /* gone */
+            }
+        }, 2000);
+        t.unref?.();
+    }
+
+    async function onWorkerMessage(m) {
+        if (!m || typeof m !== "object") return;
+        if (m.type === "ready") restartDelay = 1000;
+        else if (m.type === "log") log(redactBotToken(String(m.line ?? "")));
+        else if (m.type === "status") {
+            workerStatus = m.status ?? null;
+            publishChanges();
+        } else if (m.type === "update") {
+            const r = await handleUpdate({ slug: m.slug, update: m.update, source: m.source, eventId: m.eventId });
+            child?.send({ type: "delivered", id: m.id, stored: r.stored, leaseLost: r.leaseLost === true });
+        }
+    }
+
+    // ── Ingest ──
+
+    /**
+     * One update from the worker (or a test): stored, then handed to the agents.
+     *
+     * @param {{slug: string, update: object, source?: string, eventId?: string}} item
+     * @returns {Promise<{stored: boolean, duplicate?: boolean, leaseLost?: boolean, skipped?: string}>}
+     */
+    async function handleUpdate({ slug, update, source = "poll" }) {
+        if (!leaseCurrent()) return { stored: false, leaseLost: true };
+        // A pulled event waits at the edge while the login is unhealthy (never acknowledged here).
+        if (source === "webhook" && !gate.open) return { stored: false, skipped: `bots idle: ${gate.reason}` };
+        const b = settingsNow().bots.find((x) => x.slug === slug);
+        const rec = linked()[slug];
+        if (!b || !rec) return { stored: true, skipped: "the bot is not run here" };
+        const n = normalizeBotUpdate({ bot: slug, botId: rec.botId ?? null, update, now: now() });
+        if (n.skip) {
+            log(`[bots] ${slug}: update skipped (${n.skip})`);
+            return { stored: true, skipped: n.skip };
+        }
+        if (seen.seen(n.message.msgId)) return { stored: true, duplicate: true };
+        let fresh = true;
+        if (store) {
+            try {
+                const r = store.insert(n.row);
+                if (r?.changes === 0) fresh = false;
+                if (fresh) store.upsertThread({ ...n.thread, lastUpdate: n.message.timestamp });
+            } catch (e) {
+                if (e?.code === "LEASE_LOST") return { stored: false, leaseLost: true };
+                log(`[bots] ${slug}: update not stored (${e.message})`);
+                return { stored: false };
+            }
+        }
+        seen.add(n.message.msgId);
+        if (!fresh) return { stored: true, duplicate: true };
+        state.noteContact(slug, parseBotThreadId(n.message.threadId).chatId, n.message.senderId);
+        if (n.row.has_attachment) {
+            try {
+                fetchMedia(n.message.threadId, n.message.msgId);
+            } catch (e) {
+                log(`[bots] ${slug}: media not fetched (${e.message})`);
+            }
+        }
+        const users = state.users(slug);
+        if (users === 45) log(`[bots] ${slug}: 45 people wrote to this bot (Zalo's free plan: 50 a bot)`);
+        try {
+            deliver(n.message, {
+                // In a group a bot hears only mentions of it and replies to it: each one is addressed to the bot.
+                mentionsMe: n.message.threadType === "group",
+                bareText: null,
+                botTarget: handlerTarget(b),
+            });
+        } catch (e) {
+            log(`[bots] ${slug}: message not handed to the agents (${e.message})`);
+        }
+        return { stored: true };
+    }
+
+    /**
+     * The agent a bot's messages go to by its handler, or null for the routes table: `agent:<slug>`, or `companion`
+     * (the account's companion agent; none: the routes decide).
+     */
+    function handlerTarget(b) {
+        const agents = routing()?.agents ?? [];
+        if (b.handler.startsWith("agent:")) {
+            const slug = b.handler.slice(6);
+            return agents.some((a) => a.slug === slug) ? slug : null;
+        }
+        if (b.handler === "companion") return agents.find((a) => a.kind === "companion")?.slug ?? null;
+        return null;
+    }
+
+    // ── Sends ──
+
+    /**
+     * Send to a bot conversation.
+     *
+     * @param {object} p
+     * @param {string} p.threadId - `zb:<bot>:<chat>`
+     * @param {string} [p.text]
+     * @param {"markdown"|"plain"} [p.format]
+     * @param {Array<{path: string, name: string}>} [p.files]
+     * @param {string} [p.voiceUrl]
+     * @param {string} [p.sticker] - a sticker id
+     * @param {{agent: string, name: string}|null} [p.sentBy]
+     * @returns {Promise<{msgId: string, msgIds: string[], parts: number, threadId: string, threadType: string,
+     *   channel: object, quota: object}>}
+     */
+    async function send({ threadId, text, format = "markdown", files = [], voiceUrl, sticker, sentBy = null }) {
+        const t = parseBotThreadId(threadId);
+        if (!t) throw new BotSendError("BOT_UNKNOWN", `${threadId} is not a bot conversation id (zb:<bot>:<chat>)`);
+        const b = running().find((x) => x.slug === t.bot);
+        if (!b || !b.enabled)
+            throw new BotSendError(
+                "BOT_UNKNOWN",
+                `no bot "${t.bot}" runs on this account (linked and in its bots block)`,
+            );
+        if (!gate.open)
+            throw new BotSendError(
+                "BOT_IDLE",
+                `the account's bots are idle (${gate.reason}): the Zalo login must be healthy`,
+                {
+                    reason: gate.reason,
+                },
+            );
+        if (!leaseCurrent()) throw new BotSendError("LEASE_LOST", "this engine's pool lease of the account ended");
+        if (!state.hasContact(t.bot, t.chatId))
+            throw new BotSendError(
+                "BOT_NO_CONTACT",
+                "nobody in this conversation has written to the bot: Zalo lets a bot message only people who wrote to it",
+            );
+        const limits = { monthly: b.monthly, warnAt: b.warnAt };
+        if (state.quota(t.bot, limits).state === "reached")
+            throw new BotSendError("BOT_QUOTA", SEND_ERRORS[429][1], { quota: state.quota(t.bot, limits) });
+        const client = clientOf(t.bot, b.rec);
+        const pacer = pacerOf(b);
+        const items = files.map((f) => ({ method: botMethodForFile(f.name), file: f, caption: null }));
+        // A text with files is the first photo's or file's caption when it fits; else it goes as its own messages.
+        const captioned = items.find((i) => i.method !== "sendVoice");
+        if (text && captioned && Array.from(text).length <= MAX_TEXT) captioned.caption = text;
+        else if (text) for (const part of splitBotText(text)) items.push({ method: "sendMessage", text: part });
+        if (voiceUrl) items.push({ method: "sendVoice", url: voiceUrl });
+        if (sticker) items.push({ method: "sendSticker", sticker });
+        if (!items.length) throw new BotSendError("BOT_BAD_INPUT", "nothing to send");
+        const msgIds = [];
+        for (const it of items) {
+            await pacer.take(t.chatId);
+            const r = await callWithRetry(t.bot, () => sendOne(client, t.chatId, it, format), limits);
+            const id = r?.message_id ? String(r.message_id) : null;
+            state.noteSent(t.bot, limits);
+            if (!id) continue;
+            const row = botSentRow({
+                bot: t.bot,
+                botId: b.rec.botId ?? null,
+                chatId: t.chatId,
+                messageId: id,
+                type: it.method === "sendMessage" ? "text" : it.method.replace(/^send/, "").toLowerCase(),
+                text: it.text ?? it.caption ?? "",
+                timestamp: Number(r.date) > 0 ? Number(r.date) : now(),
+                sentBy,
+            });
+            msgIds.push(row.msgId);
+            try {
+                store?.insert(row);
+            } catch (e) {
+                log(`[bots] ${t.bot}: a sent message was not stored (${e.message})`);
+            }
+        }
+        publishChanges();
+        return {
+            msgId: msgIds.at(-1) ?? null,
+            msgIds,
+            parts: items.length,
+            threadId,
+            threadType: "dm",
+            channel: { kind: "bot", bot: t.bot },
+            quota: state.quota(t.bot, limits),
+        };
+    }
+
+    function sendOne(botClient, chatId, it, format) {
+        const parseMode = format === "plain" ? undefined : "markdown";
+        if (it.method === "sendMessage") return botClient.sendMessage({ chatId, text: it.text, parseMode });
+        if (it.method === "sendSticker") return botClient.sendSticker({ chatId, sticker: it.sticker });
+        if (it.url) return botClient.sendVoice({ chatId, voice: it.url });
+        const upload = { path: it.file.path, name: it.file.name };
+        if (it.method === "sendPhoto")
+            return botClient.sendPhoto({ chatId, photo: upload, caption: it.caption ?? undefined });
+        if (it.method === "sendVoice") return botClient.sendVoice({ chatId, voice: upload });
+        return botClient.sendFile({ chatId, file: upload, fileName: it.file.name, caption: it.caption ?? undefined });
+    }
+
+    async function callWithRetry(slug, fn, limits) {
+        let wait = 1000;
+        for (let attempt = 1; ; attempt++) {
+            try {
+                return await fn();
+            } catch (e) {
+                if (!(e instanceof BotApiError)) throw e;
+                const mapped = SEND_ERRORS[e.code];
+                if (e.code === 429) {
+                    state.markReached(slug);
+                    publishChanges();
+                    throw new BotSendError("BOT_QUOTA", mapped[1], { quota: state.quota(slug, limits) });
+                }
+                if (mapped) throw new BotSendError(mapped[0], `${mapped[1]} (Zalo ${e.code})`, { zaloCode: e.code });
+                if (e.kind === "bad_input" || !e.retryable) throw new BotSendError("BOT_BAD_INPUT", e.message);
+                if (attempt >= 3) throw new BotSendError("BOT_UNAVAILABLE", `${e.message}; tried 3 times`);
+                await sleep(wait);
+                wait *= 2;
+            }
+        }
+    }
+
+    // ── Status ──
+
+    function status() {
+        const s = settingsNow();
+        const recs = linked();
+        const ws = new Map((workerStatus?.bots ?? []).map((b) => [b.bot, b]));
+        const names = [...new Set([...s.bots.map((b) => b.slug), ...Object.keys(recs)])].sort();
+        return {
+            present: s.present,
+            source: s.source,
+            ...(s.error ? { error: s.error } : {}),
+            gate: { open: gate.open, reason: gate.open ? null : gate.reason },
+            worker: child ? "running" : running().length ? "starting" : "off",
+            stream: workerStatus?.stream ?? null,
+            defaults: { ...BOT_DEFAULTS },
+            bots: names.map((slug) => {
+                const b = s.bots.find((x) => x.slug === slug) ?? null;
+                const rec = recs[slug] ?? null;
+                const w = ws.get(slug) ?? null;
+                const st = !rec
+                    ? "not_linked"
+                    : !b
+                      ? "not_configured"
+                      : !b.enabled
+                        ? "disabled"
+                        : !gate.open
+                          ? "idle"
+                          : (w?.state ?? "starting");
+                return {
+                    ...(rec ? publicAccountBot(slug, rec) : { bot: slug }),
+                    state: st,
+                    ...(st === "idle" ? { reason: gate.reason } : w?.reason ? { reason: w.reason } : {}),
+                    mode: b?.mode ?? null,
+                    handler: b?.handler ?? null,
+                    tokenState: w?.tokenState ?? (rec ? "ok" : null),
+                    lastEventAt: w?.lastEventAt ?? null,
+                    ...(w?.error ? { error: w.error } : {}),
+                    ...(w?.webhook ? { webhook: w.webhook } : {}),
+                    ...(b ? { quota: state.quota(slug, { monthly: b.monthly, warnAt: b.warnAt }) } : {}),
+                    users: state.users(slug),
+                    ...(b ? { pacing: { perChatMs: b.perChatMs, perBot: b.perBot } } : {}),
+                };
+            }),
+        };
+    }
+
+    /** Publish a `bot` event per bot whose state, reason, token or quota state changed. */
+    function publishChanges() {
+        let st;
+        try {
+            st = status();
+        } catch {
+            return;
+        }
+        for (const b of st.bots) {
+            const key = [b.state, b.reason ?? "", b.tokenState ?? "", b.quota?.state ?? ""].join("|");
+            const prev = lastEvents.get(b.bot);
+            if (prev === key) continue;
+            lastEvents.set(b.bot, key);
+            try {
+                onEvent({
+                    event: "bot",
+                    accountId: String(accountId),
+                    bot: b.bot,
+                    state: b.state,
+                    previous: prev ? prev.split("|")[0] : null,
+                    ...(b.reason ? { reason: b.reason } : {}),
+                    mode: b.mode,
+                    tokenState: b.tokenState,
+                    ...(b.quota ? { quota: b.quota } : {}),
+                    at: new Date(now()).toISOString(),
+                });
+            } catch {
+                /* a failing receiver never stops the channel */
+            }
+        }
+    }
+
+    /** Start (or stop) the worker for the bots configured and linked now; call again after any change. */
+    function reload() {
+        if (stopping) return;
+        const s = settingsNow();
+        const bots = running();
+        if (!s.present || !bots.length) {
+            if (child) log("[bots] no bot to run: the bot worker stops");
+            stopWorker();
+        } else if (!child) startWorker();
+        else child.send(workerConfig());
+        const live = new Set(Object.keys(linked()));
+        for (const slug of clients.keys()) if (!live.has(slug)) clients.delete(slug);
+        publishChanges();
+    }
+
+    return {
+        reload,
+        /** The account's state changed (src/core/account-state.js): the login-health gate follows it. */
+        noteAccountState(accountState) {
+            const next = gateOfAccountState(accountState, gate);
+            if (next.open === gate.open && next.reason === gate.reason) return;
+            gate = next;
+            child?.send({ type: "gate", open: gate.open, reason: gate.reason });
+            publishChanges();
+        },
+        handleUpdate,
+        send,
+        status,
+        /** Whether the channel runs any bot (a `bots` block with a linked bot). */
+        active: () => running().length > 0,
+        /** The slugs of the bots that run (for the agents' instructions). */
+        botSlugs: () => running().map((b) => b.slug),
+        /** `POST /bots` on the daemon channel: status, reload (after a link or unlink), nudge (an event waits). */
+        serve(p = {}) {
+            const action = String(p.action ?? "status");
+            if (action === "status") return status();
+            if (action === "reload") {
+                reload();
+                return status();
+            }
+            if (action === "nudge") {
+                child?.send({ type: "nudge" });
+                return { nudged: Boolean(child), gate: { open: gate.open, reason: gate.open ? null : gate.reason } };
+            }
+            if (action === "forget") {
+                if (typeof p.bot === "string") state.forget(p.bot);
+                reload();
+                return status();
+            }
+            throw new Error(`unknown bots action "${action}" (status, reload, nudge, forget)`);
+        },
+        stop() {
+            stopping = true;
+            stopWorker();
+            state.flush();
+        },
+        /** The gate as it stands (tests). */
+        gate: () => ({ ...gate }),
+    };
+}

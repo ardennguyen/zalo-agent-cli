@@ -305,6 +305,7 @@ export function createRouterRuntime({
             labelsOf = null,
             mentionsMe = false,
             bareText = null,
+            botTarget = null,
         } = {},
     ) {
         return decide(msg, {
@@ -313,6 +314,7 @@ export function createRouterRuntime({
             now: at,
             mentionsMe,
             bareText,
+            botTarget,
             ownerIds: ownerIds(),
             myDocuments: isMyDocuments(msg.threadId),
             labelsOf: labelsOf ?? labelOf,
@@ -354,13 +356,15 @@ export function createRouterRuntime({
      * @param {object} n - a normalized message
      * @returns {Promise<object|null>}
      */
-    async function onIncoming(n, { mentionsMe = false, bareText = null } = {}) {
+    async function onIncoming(n, { mentionsMe = false, bareText = null, botTarget = null } = {}) {
         const cfg = cfgNow();
         if (!cfg?.enabled) return n;
-        // A staff member answering on his own Zalo (option B): relayed to the customer, never shown to the agents.
-        const staff = cfg.staff.find(
-            (s) => s.zaloUserId && s.zaloUserId === String(n.senderId) && n.threadType === "dm",
-        );
+        // A staff member answering on his own Zalo (option B): relayed to the customer, never shown to the agents. A
+        // Zalo Bot's sender is never one (its ids are the bot's own).
+        const staff =
+            n.channel?.kind === "bot"
+                ? null
+                : cfg.staff.find((s) => s.zaloUserId && s.zaloUserId === String(n.senderId) && n.threadType === "dm");
         if (staff && String(n.threadId) === staff.zaloUserId) {
             const quoted = n.replyTo?.msgId ? staffForwards.get(String(n.replyTo.msgId)) : null;
             const open = staffOpen.get(staff.zaloUserId);
@@ -391,7 +395,7 @@ export function createRouterRuntime({
         refreshLabels();
         refreshOwners();
         forgetGoneAgents();
-        const d = test(n, { cfg, mentionsMe, bareText });
+        const d = test(n, { cfg, mentionsMe, bareText, botTarget });
         apply(d, n, cfg);
         const routed = {
             ...n,
@@ -419,6 +423,7 @@ export function createRouterRuntime({
             to: d.to,
             by: d.by,
             ruleId: d.ruleId ?? null,
+            ...(n.channel?.kind === "bot" ? { channel: `bot:${n.channel.bot}` } : {}),
             ...(d.before ? { before: d.before } : {}),
             ...(d.reason ? { reason: d.reason } : {}),
             ...(routed.route.absence ? { notifier: routed.route.absence.notifier } : {}),

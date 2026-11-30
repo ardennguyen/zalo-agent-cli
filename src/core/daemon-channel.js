@@ -357,6 +357,8 @@ function readJsonBody(req, reply) {
  * @param {(params: {action: string}) => Promise<object>} [args.onRouting] - the Companion Router's console requests
  *   (`POST /routing`: routing events, claims, human pause, the staff inbox; src/mcp/router-runtime.js `serve`).
  *   Without it the route answers 503.
+ * @param {(params: {action: string}) => object|Promise<object>} [args.onBots] - the account's Zalo Bots (`POST /bots`:
+ *   status, reload after a link or an unlink, nudge; src/core/zbot/channel.js `serve`). Without it the route answers 503.
  * @param {(o: {kind: string, cls: "socket"|"wait"}) => Promise<{release: () => void}>} [args.presenceGate] - the
  *   daemon's presence door (src/core/daemon-presence.js `admit`): an upload, a sync stage and a wait each hold the
  *   socket for their duration; a refusal (`code` YIELDED, SIGNED_OUT or WARMING) is answered with that code
@@ -380,6 +382,7 @@ export function startDaemonChannel({
     onPresence = null,
     onSession = null,
     onRouting = null,
+    onBots = null,
     presenceGate = null,
     leaseLost = () => false,
 }) {
@@ -681,6 +684,7 @@ export function startDaemonChannel({
         if (req.url === "/presence") return serveCall(onPresence, "presence", body, reply);
         if (req.url === "/session") return serveCall(onSession, "session", body, reply);
         if (req.url === "/routing") return serveCall(onRouting, "routing", body, reply);
+        if (req.url === "/bots") return serveCall(onBots, "bots", body, reply);
         return stage ? serveStage(stage, body, res, reply) : serveAttachments(body, reply);
     });
 

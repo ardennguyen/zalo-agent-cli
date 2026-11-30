@@ -332,6 +332,19 @@ function classifyResponse(status, contentType, head, contentDisposition) {
     return { verdict: "unknown", code: "unreadable-body" };
 }
 
+/**
+ * A conversation's media folder name: its thread id. A personal thread id is digits and is used as it is; a Zalo Bot
+ * conversation's (`zb:<bot>:<chat>`) has characters a file system may refuse (`:` on Windows), percent-encoded.
+ *
+ * @param {string|number} threadId
+ * @returns {string}
+ */
+export function threadFolder(threadId) {
+    return String(threadId).replace(/[^A-Za-z0-9_.-]/g, (c) =>
+        [...Buffer.from(c, "utf8")].map((b) => `%${b.toString(16).toUpperCase().padStart(2, "0")}`).join(""),
+    );
+}
+
 /** Per-attachment destination path. */
 function destPath(baseDir, row, att, ext, index) {
     const d = new Date(Number(row.timestamp) || 0);
@@ -999,7 +1012,7 @@ export async function downloadSyncedMedia(opts = {}) {
             // digits, stable for the life of the conversation, and needs no
             // sanitising. `_conversations.json` at the media root carries the
             // id -> name mapping a human needs to find anything.
-            const dir = join(mediaRoot, String(row.threadId));
+            const dir = join(mediaRoot, threadFolder(row.threadId));
 
             const primary = !att.isThumb && job.index === 0;
             const myCloud = String(row.threadId) === String(ownId);

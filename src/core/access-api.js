@@ -30,6 +30,14 @@
  *                                                  409 when no daemon
  *     POST   /access/<ownId>/route-test                   {message, routing?, agents?}: who would get the message and
  *                                                  why (the routes as saved, or the unsaved ones given); changes nothing
+ *     GET    /access/<ownId>/bots                         the account's Zalo Bots: linked, configured, and how each runs
+ *                                                  (the daemon's status; `running: false` and the stored view when
+ *                                                  no daemon runs). Never a token or a webhook secret.
+ *     POST   /access/<ownId>/bots                         {bot, token, webhookSecret?, check?}: link a bot to the account
+ *                                                  (or replace its token after a reset in Zalo): checked with getMe
+ *                                                  unless check is false, sealed in the account folder; 201 new,
+ *                                                  200 replaced. How it runs is the `bots` policy block.
+ *     DELETE /access/<ownId>/bots/<bot>                   unlink it (its webhook removed at Zalo first, best effort)
  *     GET    /access/<ownId>/cloud-key                    whether a zCloud key is stored (never the key)
  *     DELETE /access/<ownId>/cloud-key                    delete it
  *
@@ -51,6 +59,10 @@ import { resolvePublicUrl } from "./deploy-policy.js";
 import { agentsReport, resolveRouting } from "../mcp/agents.js";
 import { checkRouting, decide } from "./message-router.js";
 import { checkAgents } from "./routing-policy.js";
+import { BotApiError, checkBotToken, checkWebhookSecret, createBotClient } from "./zbot/api.js";
+import { accountBots, linkAccountBot, publicAccountBot, unlinkAccountBot } from "./zbot/account-bots.js";
+import { checkBotSlug } from "./zbot/credentials.js";
+import { resolveBots } from "./zbot/settings.js";
 import { callViaDaemon } from "./daemon-channel.js";
 import {
     MAX_ACCOUNT_CLIENTS,
@@ -85,6 +97,7 @@ const NEW_CLIENT_ID = /^[A-Za-z0-9._-]{3,64}$/;
  * @param {typeof fetch} [args.fetchFn]
  * @param {(ownId: string, path: string, params: object) => Promise<object|null>} [args.relay] - the account's running
  *   daemon (its channel); null answer: no daemon runs
+ * @param {(token: string) => object} [args.botClient] - a Zalo Bot API client (src/core/zbot/api.js; tests: a fake)
  * @param {(line: string) => void} [args.log]
  * @returns {{handle: (req: object, res: object, ctx: {who: string, ip: string, path: string}) => Promise<boolean>}}
  */
@@ -94,6 +107,7 @@ export function createAccessApi({
     publicUrlOf = () => undefined,
     fetchFn = fetch,
     relay = (ownId, path, params) => callViaDaemon(getAccountDir(ownId), path, params),
+    botClient = (token) => createBotClient({ token }),
     log = () => {},
 } = {}) {
     const send = (res, code, body) => {
@@ -271,6 +285,81 @@ export function createAccessApi({
         }
     }
 
+    /** The account's bots as stored and configured, when no daemon answers (`running: false`). */
+    function botsOffline(ownId, dir) {
+        const settings = resolveBots({ config, accountId: ownId });
+        const recs = accountBots(dir);
+        const names = [...new Set([...settings.bots.map((b) => b.slug), ...Object.keys(recs)])].sort();
+        return {
+            accountId: ownId,
+            running: false,
+            present: settings.present,
+            ...(settings.error ? { error: settings.error } : {}),
+            bots: names.map((slug) => {
+                const b = settings.bots.find((x) => x.slug === slug) ?? null;
+                return {
+                    ...(recs[slug] ? publicAccountBot(slug, recs[slug]) : { bot: slug }),
+                    state: !recs[slug] ? "not_linked" : !b ? "not_configured" : "stopped",
+                    mode: b?.mode ?? null,
+                    handler: b?.handler ?? null,
+                };
+            }),
+        };
+    }
+
+    /** Link (or re-link) a bot: its token checked with getMe, then sealed in the account folder. */
+    async function linkBot(dir, body) {
+        let slug;
+        try {
+            slug = checkBotSlug(body.bot);
+        } catch (e) {
+            return { error: [400, "INVALID_BOT", e.message] };
+        }
+        const had = accountBots(dir)[slug] ?? null;
+        const fields = {};
+        if (body.token !== undefined && body.token !== null) {
+            try {
+                fields.token = checkBotToken(body.token);
+            } catch (e) {
+                return { error: [400, "INVALID_BOT_TOKEN", e.message] };
+            }
+        } else if (!had) return { error: [400, "INVALID_BOT_TOKEN", "token is required to link a new bot"] };
+        if (body.webhookSecret !== undefined) {
+            if (body.webhookSecret === null) fields.webhookSecret = null;
+            else {
+                try {
+                    fields.webhookSecret = checkWebhookSecret(body.webhookSecret);
+                } catch (e) {
+                    return { error: [400, "INVALID_WEBHOOK_SECRET", e.message] };
+                }
+            }
+        }
+        let me = null;
+        if (fields.token && body.check !== false) {
+            try {
+                me = await botClient(fields.token).getMe();
+            } catch (e) {
+                if (e instanceof BotApiError && e.code === 401)
+                    return { error: [400, "BOT_TOKEN_INVALID", "Zalo refused the token (401): check it, or reset it"] };
+                return { error: [502, "BOT_CHECK_FAILED", e.message] };
+            }
+            Object.assign(fields, {
+                botId: me?.id !== undefined && me?.id !== null ? String(me.id) : null,
+                name: me?.account_name ?? null,
+                accountType: me?.account_type ?? null,
+                canJoinGroups: typeof me?.can_join_groups === "boolean" ? me.can_join_groups : null,
+            });
+        }
+        let out;
+        try {
+            out = linkAccountBot(dir, slug, fields);
+        } catch (e) {
+            if (e instanceof BotApiError) return { error: [e.kind === "limit" ? 409 : 400, "BOT_LIMIT", e.message] };
+            throw e;
+        }
+        return { slug, replaced: out.replaced, checked: Boolean(me), view: publicAccountBot(slug, out.record) };
+    }
+
     /**
      * Serve `/access/...` (already authorized). False for any other path.
      *
@@ -418,6 +507,10 @@ export function createAccessApi({
                         text: typeof m.text === "string" ? m.text.slice(0, 4000) : "",
                         type: typeof m.kind === "string" ? m.kind : "text",
                         replyTo: null,
+                        // `channel: "bot:<name>"`: as a message to that Zalo Bot (the routes' channel condition).
+                        ...(typeof m.channel === "string" && /^bot:[a-z0-9][a-z0-9_-]{0,31}$/.test(m.channel)
+                            ? { channel: { kind: "bot", bot: m.channel.slice(4) } }
+                            : {}),
                     },
                     {
                         cfg,
@@ -528,6 +621,58 @@ export function createAccessApi({
                     return fail(res, 404, "APPROVER_NOT_SET", "this account has no approver password");
                 note(ctx, ownId, "approver.clear");
                 return send(res, 200, { cleared: true });
+            }
+
+            // ── Zalo Bots ──
+            if (rest === "/bots") {
+                if (only("GET", "POST")) return true;
+                if (method === "GET") {
+                    const st = await relay(ownId, "/bots", { action: "status" });
+                    if (st?.ok) {
+                        const out = { accountId: ownId, running: true, ...st };
+                        delete out.ok;
+                        return send(res, 200, out);
+                    }
+                    return send(res, 200, botsOffline(ownId, dir));
+                }
+                const out = await linkBot(dir, body);
+                if (out.error) return fail(res, ...out.error);
+                note(ctx, ownId, out.replaced ? "bot.relink" : "bot.link", out.slug);
+                log(
+                    `[admin] bot ${out.slug} ${out.replaced ? "re-linked" : "linked"} to ${ownId} (${ctx.who} ${ctx.ip})`,
+                );
+                const daemon = await relay(ownId, "/bots", { action: "reload" });
+                return send(res, out.replaced ? 200 : 201, {
+                    ...out.view,
+                    replaced: out.replaced,
+                    checked: out.checked,
+                    applied: Boolean(daemon?.ok),
+                });
+            }
+            r = /^\/bots\/([^/]+)$/.exec(rest);
+            if (r) {
+                if (only("DELETE")) return true;
+                let slug;
+                try {
+                    slug = checkBotSlug(decodeURIComponent(r[1]));
+                } catch (e) {
+                    return fail(res, 400, "INVALID_BOT", e.message);
+                }
+                const rec = accountBots(dir)[slug];
+                if (!rec) return fail(res, 404, "BOT_NOT_FOUND", `no bot ${slug} is linked to this account`);
+                // A webhook left at Zalo would keep sending to the edge for a bot nobody runs: removed first.
+                let webhookRemoved = null;
+                try {
+                    await botClient(rec.token).deleteWebhook();
+                    webhookRemoved = true;
+                } catch (e) {
+                    webhookRemoved = false;
+                    log(`[admin] bot ${slug}: the webhook was not removed at Zalo (${e.message})`);
+                }
+                unlinkAccountBot(dir, slug);
+                note(ctx, ownId, "bot.unlink", slug);
+                const daemon = await relay(ownId, "/bots", { action: "forget", bot: slug });
+                return send(res, 200, { bot: slug, removed: true, webhookRemoved, applied: Boolean(daemon?.ok) });
             }
 
             // ── zCloud key ──

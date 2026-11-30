@@ -69,6 +69,11 @@ export function getDefaultConfig() {
         // type?: "service"|"client", delivery?, enabled?}], marks: "shown"|"hidden", presenceWindow: "90s"}. Unset: no agents, marks shown, 90 s.
         // The account's live policy (`routing.*`) wins over this block, read on every call.
         routing: null,
+        // The account's Zalo Bots (src/core/zbot/settings.js): {<bot>: {mode, handler, enabled, pollTimeout,
+        // webhookUrl, pacing, quota}}. Unset: no bot runs and nothing changes. The live policy's `bots` wins.
+        bots: null,
+        // The edge's bot event stream for webhook-mode bots: {url}. Unset: webhook-mode bots get no events.
+        botEvents: null,
         // Reverse proxies whose X-Forwarded-For is believed (e.g. ["127.0.0.1"]). Unset (null) means
         // ZALO_MCP_TRUSTED_PROXIES, else none: the client address is the socket's peer.
         trustedProxies: null,

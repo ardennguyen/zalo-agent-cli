@@ -232,6 +232,14 @@ Những thao tác mà Zalo hỏi lại trước khi làm được bảo vệ: `z
 
 **Với agent:** lần đầu gặp một thao tác được bảo vệ, hãy dừng lại và hỏi người dùng muốn xử lý các thao tác này thế nào (luôn hỏi trước, cho phép agent tự xác nhận với một số loại thao tác, hay không bao giờ làm), rồi ghi nhớ lựa chọn theo cách đã thống nhất với người dùng (bộ nhớ của agent, quy tắc dự án, `CLAUDE.md`/`AGENTS.md` của dự án) để không phải hỏi lại. Chỉ gửi `confirm: true` khi người dùng đã cho phép.
 
+## Cuộc trò chuyện của Zalo Bot (`zb:`)
+
+Khi tài khoản có khối `bots` và một bot đã gắn (xem `docs/zalo-bot.vi.md`), tin người ta gửi cho bot đến agent như mọi tin: `threadId` là `zb:<bot>:<chat>`, `msgId` là `zb:<bot>:<message_id>`, và tin có `channel: {kind: "bot", bot, botId, event}`. `senderId` là mã Zalo cấp riêng cho bot, không phải mã của người đó trên tài khoản.
+
+- Trả lời bằng `zalo_send_message` với threadId `zb:`: `text` (markdown; quá 2000 ký tự thì tách nhiều tin), `files`/`filePath` (ảnh JPEG/PNG/WebP, giọng nói `.aac`, các loại tệp Zalo cho phép), `voiceUrl`, `sticker` (mã sticker). Không có trích dẫn, nhắc tên, thẻ, video, thẻ ngân hàng, QR, mức khẩn: `BOT_UNSUPPORTED`.
+- Đọc: `zalo_get_messages`, `zalo_wait_for_message`, `zalo_mark_read`, `zalo_search_messages`, `zalo_view_media`, các danh sách; `zalo_get_history` chỉ đọc kho (Bot API không có lịch sử). Mọi tool khác với mã `zb:`: `BOT_UNSUPPORTED`.
+- Bot chỉ nhắn người đã nhắn nó (`BOT_NO_CONTACT`), trong hạn mức tháng (`BOT_QUOTA`); khi phiên đăng nhập Zalo của tài khoản không ổn, bot nghỉ (`BOT_IDLE`). Lỗi của Zalo: 401 `BOT_TOKEN_INVALID`, 422 `BOT_NOT_ALLOWED`, 423 `BOT_CONTENT_REFUSED`.
+
 ## Tham chiếu Tools (39 tools)
 
 ### `zalo_get_messages`

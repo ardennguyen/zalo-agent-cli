@@ -128,6 +128,78 @@ The message names the method, the code, the meaning and Zalo's description, e.g.
 | `ZALO_BOT_API_BASE` | another API base (Default: `https://bot-api.zaloplatforms.com`); `https`, or `http` on a loopback host for a local test server |
 | `ZALO_OA_DIR` / `--oa-dir` | the official folder the bots live in (Default: `~/.zalo-agent`) |
 
+## In an account's daemon: the bot channel
+
+An account's MCP daemon (`mcp start`) can run Zalo Bots for that account, beside its personal session: what people send a bot reaches the account's agents like any message, and an agent answers in the bot's conversation with `zalo_send_message`. A bot belongs to an account: there is no bot without one, and the account's own login decides whether its bots run.
+
+**Nothing changes without a `bots` block.** With none (in the account's policy or `mcp-config.json`), no worker starts and every path is as before.
+
+### 1. Link the bot to the account (admin API)
+
+The token goes to the account through the admin API (the admin credential, never an agent's), in the body only:
+
+```
+POST   /zalo/admin/access/<ownId>/bots        {"bot": "shop", "token": "<token>", "webhookSecret": "<8-256 chars>"?, "check": true?}
+GET    /zalo/admin/access/<ownId>/bots        the bots and how each runs (the daemon's status; `running: false` when none runs)
+DELETE /zalo/admin/access/<ownId>/bots/shop   unlink it (its webhook removed at Zalo first, best effort)
+```
+
+`POST` checks the token with `getMe` (unless `check` is `false`; Zalo's 401 is `400 BOT_TOKEN_INVALID`), seals it in the account folder (`accounts/<ownId>/bots.json`, beside the account's other secrets; the `bot login` store is separate) and tells the running daemon. It answers `201` for a new bot, `200` for a new token under the same name (after a reset in Zalo Bot Creator), with `{bot, botId, name, accountType, canJoinGroups, tokenHint, webhookSecretHint, linkedAt, tokenAt, updatedAt, replaced, checked, applied}`. No reply, log line, event or audit entry holds a token or a secret. An account links at most 10 bots (Zalo's free plan allows 3 per Zalo account).
+
+### 2. Say how it runs (the `bots` block)
+
+```json
+"bots": {
+  "shop": {
+    "mode": "poll",
+    "handler": "companion",
+    "enabled": true,
+    "pollTimeout": 30,
+    "webhookUrl": "https://edge.example.com/hooks/zbot/<ref>",
+    "pacing": { "perChat": "1s", "perBot": 10 },
+    "quota": { "monthly": 3000, "warnAt": 0.8 }
+  }
+},
+"botEvents": { "url": "https://edge.example.com/engine/bot-events" }
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `poll` | `poll`: the engine calls `getUpdates` (Zalo's webhook is removed first). `webhook`: Zalo posts to `webhookUrl` (an edge you run), which queues the events; the engine pulls them from `botEvents.url` |
+| `handler` | `companion` | who gets the bot's messages: `companion` (the account's companion agent; without one the routes decide), `agent:<slug>`, or `routes` (the routes table, with the `channel` condition). With routing off every agent sees them, as every message |
+| `enabled` | `true` | `false` keeps the bot linked but idle |
+| `pollTimeout` | `30` | seconds Zalo holds a `getUpdates` call (Zalo's own default), 1-600 |
+| `webhookUrl` | none | the https URL `setWebhook` registers (needed in webhook mode) with the bot's `webhookSecret` |
+| `pacing.perChat` | `1s` | at least this long between two sends in one conversation (`0`: none) |
+| `pacing.perBot` | `10` | at most this many sends a second per bot |
+| `quota.monthly` | `3000` | the bot's sends a month (Zalo Basic); set your Zalo plan's figure |
+| `quota.warnAt` | `0.8` | the share of the quota that turns its state to `warning` |
+
+It is the live policy's `bots` key (an account's own policy; the whole block is one key) or `mcp-config.json`'s `bots` (or `accounts.<ownId>.bots`); `botEvents` likewise. A change applies at once. A block with a mistake runs no bot and says why in `GET …/bots` (`error`).
+
+### 3. What the daemon does
+
+- **Its own process.** The receiving loops run in a child process the daemon forks (`zbot-worker.js`), so a slow Bot API never holds the personal listener. It ends with the daemon. The daemon keeps the store, the agents' buffer, routing and the webhook.
+- **Tied to a working login.** While the account's login is healthy (connected, or parked on demand) the bots run. When it is broken (`login_needed`), signed out, yielded to another session or kicked, they do nothing: no `getUpdates`, no event pulled from the edge (it keeps them), no send (`BOT_IDLE`). The status says why (`reason`: `login_broken`, `signed_out`, `yielded`, `kicked`); they resume when the login is healthy again. A parked on-demand account does not wake its Zalo socket for a bot: a bot needs none.
+- **The lease.** In leased mode only the engine holding the account's lease runs its bots; an update fetched as the lease ends is not stored (the next holder takes over).
+- **Back-off.** A failed call waits 1 s, doubling to 60 s. A 401 stops that bot (`tokenState: "invalid"`) until a new token is linked.
+- **Ingest.** Each update becomes a message in a `zb:<bot>:<chat>` conversation (message ids `zb:<bot>:<message_id>`), with `channel: {kind: "bot", bot, botId, event}`; `senderId` is the bot-scoped id Zalo gives (not the person's id on the account). It is deduplicated, stored with its conversation (the Bot API keeps no history: this is the only copy), its photo, voice or file downloaded at once (Zalo's file URLs may not stay valid) into the conversation's media folder, and handed to the agents by the bot's handler; the account's webhook gets it like any message. A group message (beta: Zalo delivers only mentions of the bot and replies to it) counts as one that mentions the account. `message.unsupported.received` (a protected sender) arrives with `unsupported: true` and no content.
+- **Sends.** `zalo_send_message` with a `zb:` threadId goes to the bot: `text` (markdown unless `format: "plain"`; over 2000 characters it is split into several messages), `files`/`filePath` (JPEG/PNG/WebP by `sendPhoto` with the text as caption, `.aac` by `sendVoice`, other accepted types by `sendFile`), `voiceUrl`, and `sticker` as a sticker id. Each send waits for its pacing turn, counts toward the month's quota and is stored with the agent that sent it. Refused before Zalo is asked: `BOT_UNSUPPORTED` (a quote, a mention, a link or contact card, a video, a bank card, a QR transfer, an urgency; any tool but the sends and reads), `BOT_NO_CONTACT` (nobody in that conversation wrote to the bot: Zalo lets a bot write only to people who wrote to it), `BOT_IDLE`, `BOT_QUOTA` (the month's quota is used up). From Zalo: 401 `BOT_TOKEN_INVALID`, 422 `BOT_NOT_ALLOWED`, 423 `BOT_CONTENT_REFUSED` (none retried), 429 `BOT_QUOTA` (no sends until the month turns), 403, 503 or no answer tried three times, then `BOT_UNAVAILABLE`.
+- **Reads.** `zalo_get_messages`, `zalo_wait_for_message`, `zalo_mark_read`, `zalo_search_messages`, `zalo_view_media` and the conversation lists work on bot conversations; `zalo_get_history` reads the store only.
+- **Status and events.** `GET …/bots` gives each bot's `state` (`polling`, `webhook`, `idle` with its `reason`, `token_invalid`, `backoff`, `error`, `disabled`, `not_linked`, `not_configured`), `mode`, `handler`, `tokenState`, `lastEventAt`, `webhook` (Zalo's verification outcome), `quota {month, used, limit, state}`, `users` (people who wrote to it; Zalo's free plan: 50 a bot) and the effective `pacing`, with `defaults`. Each change of a bot's state is a `bot` event `{event: "bot", accountId, bot, state, previous, reason?, mode, tokenState, quota?, at}` on the account's webhook and the fleet controller's stream (`GET /zalo/admin/events`).
+
+### 4. Webhook mode: the edge's event stream
+
+Zalo posts each update to `webhookUrl` with `X-Bot-Api-Secret-Token`; your edge checks it, answers 2xx at once and queues the event per account. The engine pulls from `botEvents.url` with signed JSON POSTs (`Authorization: Bearer <secret>`, `X-Zalo-Signature: sha256=<HMAC of the body>`, the account's webhook signing secret, as its own webhook):
+
+```
+{"op": "pull", "accountId": "<ownId>", "after": "<event id>"|null, "waitSec": 25, "bots": ["shop"]}
+   -> {"events": [{"id": "<event id>", "bot": "shop", "update": {event_name, message}}]}
+{"op": "ack", "accountId": "<ownId>", "upTo": "<event id>"}
+```
+
+An event is acknowledged only once it is stored; one that was not (the login went unhealthy, the store failed) stays queued at the edge. To have an event handled at once, the edge calls the fleet controller's `POST /zalo/admin/accounts/<ownId>/bots/wake` after queuing it: a running daemon pulls now (`200`); a stopped one is started (`202`); `409 BOT_IDLE {reason}` when its login is unhealthy or it was kicked (the event waits; a bot event never takes an account back from another session).
+
 ## Limits of the Bot API
 
-No message history, recall, edit, reactions, read receipts, quotes or buttons; groups are in beta (a bot added to a group receives only mentions of it and replies to its own messages). The engine stores nothing of what a bot sends or receives: `bot poll` prints the updates and that is all.
+No message history, recall, edit, reactions, read receipts, quotes or buttons; groups are in beta (a bot added to a group receives only mentions of it and replies to its own messages). The `bot` commands store nothing of what a bot sends or receives (`bot poll` prints the updates and that is all); an account's daemon running the bot stores both (above).

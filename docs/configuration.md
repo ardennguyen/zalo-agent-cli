@@ -57,7 +57,7 @@ Files and the environment are read once at start; the policy is read again on ev
 The policy takes `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `routing.*`, `approval.*`, `media.deliver`, `media.inlineMaxBytes`,
 `media.allowDeliver`, `media.linkTtl`, `media.tempfileTtl`, `media.linkAuth`, `media.linkRateLimit`,
 `media.capability.*`, `media.autoOpen`, `webhook`, `webhookBatchSize`, `webhookMaxAge`, `quota.*`, `retention.*`,
-`groups.onLeave`, `presence.*`, `session.renew.*` and the `uploads.*` caps (not `uploads.localPaths`, `localPathRoots` or `allowPrivateUrls`) (`presence.alwaysOn.*` only in a tenant's or a user's policy; `quota.tenant.*` only
+`groups.onLeave`, `presence.*`, `session.renew.*`, `bots` and `botEvents` (an account's own policy only) and the `uploads.*` caps (not `uploads.localPaths`, `localPathRoots` or `allowPrivateUrls`) (`presence.alwaysOn.*` only in a tenant's or a user's policy; `quota.tenant.*` only
 in a tenant's).
 A key read only at start (`httpPort`, `host`, `publicUrl`, `tls`, `oauth`, `trustedProxies`, `admin`,
 `media.downloadDir`, the key provider and its options, `accounts`) and every secret (`webhookSecret`) is refused with
@@ -592,6 +592,8 @@ The official APIs take no `mcp-config.json` key; their only environment variable
 | `hiddenChats` | unset (= `exclude`) | `exclude`, `contentless` or `include`: what agents see of hidden chats (see the variable above) |
 | `ownMyDocuments` | unset (= `false`) | `true` passes the owner's own My Documents messages to the agents, marked `isSelf: true` (see the variable above) |
 | `routing` | unset (no agents, marks shown, `90s`) | `{agents, marks, presenceWindow}`: the agents sharing the account, bound to credentials, and their marks (§1 "Agents sharing one account") |
+| `bots` | unset (no bot runs, nothing changes) | `{<bot>: {mode, handler, enabled, pollTimeout, webhookUrl, pacing, quota}}`: the account's Zalo Bots its daemon runs (defaults `poll`, `companion`, `30`, `1s` per chat, `10` a second per bot, `3000` a month); tokens come through the admin API, never here ([zalo-bot.md](zalo-bot.md#in-an-accounts-daemon-the-bot-channel)) |
+| `botEvents` | unset | `{url}`: the edge's event stream webhook-mode bots are pulled from ([zalo-bot.md](zalo-bot.md#4-webhook-mode-the-edges-event-stream)) |
 | `allowPinArgument` | unset (= `false`) | `true` lets the hidden-chat tools take the PIN as an input; it then sits in the client's logs |
 | `approval.secret` | unset (= `auto`) | `auto`, `pin`, `password` or `none`: what an approve page asks besides a click (see the variable above) |
 | `approval.deliver` | unset (= `result`) | `result`, `webhook` or `both`: where a one-time page's link goes |

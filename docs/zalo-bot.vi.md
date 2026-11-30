@@ -128,6 +128,78 @@ Thông báo lỗi ghi phương thức, mã, ý nghĩa và mô tả của Zalo, v
 | `ZALO_BOT_API_BASE` | địa chỉ API khác (Mặc định: `https://bot-api.zaloplatforms.com`); `https`, hoặc `http` trên host loopback cho máy chủ thử nghiệm cục bộ |
 | `ZALO_OA_DIR` / `--oa-dir` | thư mục chính thức chứa các bot (Mặc định: `~/.zalo-agent`) |
 
+## Trong daemon của tài khoản: kênh bot
+
+Daemon MCP của một tài khoản (`mcp start`) có thể chạy các Zalo Bot của tài khoản đó, bên cạnh phiên cá nhân: tin người ta gửi cho bot đến các agent của tài khoản như mọi tin khác, và agent trả lời trong cuộc trò chuyện của bot bằng `zalo_send_message`. Bot thuộc về một tài khoản: không có bot nào không có tài khoản, và phiên đăng nhập của chính tài khoản quyết định bot có chạy hay không.
+
+**Không có khối `bots` thì không gì thay đổi.** Khi không có (trong chính sách của tài khoản hay `mcp-config.json`), không worker nào khởi động và mọi đường đi như trước.
+
+### 1. Gắn bot vào tài khoản (admin API)
+
+Token đến tài khoản qua admin API (thông tin xác thực admin, không bao giờ của agent), chỉ trong body:
+
+```
+POST   /zalo/admin/access/<ownId>/bots        {"bot": "shop", "token": "<token>", "webhookSecret": "<8-256 ký tự>"?, "check": true?}
+GET    /zalo/admin/access/<ownId>/bots        các bot và cách mỗi bot chạy (trạng thái của daemon; `running: false` khi không có daemon)
+DELETE /zalo/admin/access/<ownId>/bots/shop   gỡ bot (webhook ở Zalo được xóa trước, cố gắng hết mức)
+```
+
+`POST` kiểm tra token bằng `getMe` (trừ khi `check` là `false`; lỗi 401 của Zalo thành `400 BOT_TOKEN_INVALID`), niêm phong nó trong thư mục tài khoản (`accounts/<ownId>/bots.json`, cạnh các bí mật khác của tài khoản; kho của `bot login` là riêng) và báo cho daemon đang chạy. Trả `201` cho bot mới, `200` cho token mới cùng tên (sau khi đặt lại trong Zalo Bot Creator), với `{bot, botId, name, accountType, canJoinGroups, tokenHint, webhookSecretHint, linkedAt, tokenAt, updatedAt, replaced, checked, applied}`. Không phản hồi, dòng log, sự kiện hay mục nhật ký nào chứa token hay secret. Một tài khoản gắn tối đa 10 bot (gói miễn phí của Zalo cho 3 bot mỗi tài khoản Zalo).
+
+### 2. Cách bot chạy (khối `bots`)
+
+```json
+"bots": {
+  "shop": {
+    "mode": "poll",
+    "handler": "companion",
+    "enabled": true,
+    "pollTimeout": 30,
+    "webhookUrl": "https://edge.example.com/hooks/zbot/<ref>",
+    "pacing": { "perChat": "1s", "perBot": 10 },
+    "quota": { "monthly": 3000, "warnAt": 0.8 }
+  }
+},
+"botEvents": { "url": "https://edge.example.com/engine/bot-events" }
+```
+
+| Khóa | Mặc định | Ý nghĩa |
+|---|---|---|
+| `mode` | `poll` | `poll`: engine gọi `getUpdates` (webhook ở Zalo được xóa trước). `webhook`: Zalo gửi tới `webhookUrl` (một edge bạn chạy), nơi xếp hàng các sự kiện; engine kéo chúng từ `botEvents.url` |
+| `handler` | `companion` | ai nhận tin của bot: `companion` (agent companion của tài khoản; không có thì bảng tuyến quyết định), `agent:<slug>`, hoặc `routes` (bảng tuyến, với điều kiện `channel`). Khi tắt định tuyến, mọi agent đều thấy chúng, như mọi tin |
+| `enabled` | `true` | `false` giữ bot đã gắn nhưng không chạy |
+| `pollTimeout` | `30` | số giây Zalo giữ một lần gọi `getUpdates` (mặc định của chính Zalo), 1-600 |
+| `webhookUrl` | không có | URL https mà `setWebhook` đăng ký (cần ở chế độ webhook) cùng `webhookSecret` của bot |
+| `pacing.perChat` | `1s` | tối thiểu khoảng này giữa hai lần gửi trong một cuộc trò chuyện (`0`: không) |
+| `pacing.perBot` | `10` | tối đa số lần gửi mỗi giây cho mỗi bot |
+| `quota.monthly` | `3000` | số lần gửi mỗi tháng của bot (Zalo Basic); đặt theo gói Zalo của bạn |
+| `quota.warnAt` | `0.8` | tỷ lệ hạn mức chuyển trạng thái sang `warning` |
+
+Đó là khóa `bots` của chính sách chạy (chính sách riêng của tài khoản; cả khối là một khóa) hoặc `bots` của `mcp-config.json` (hoặc `accounts.<ownId>.bots`); `botEvents` cũng vậy. Thay đổi có hiệu lực ngay. Khối có lỗi thì không bot nào chạy và `GET …/bots` nói lý do (`error`).
+
+### 3. Daemon làm gì
+
+- **Tiến trình riêng.** Các vòng nhận tin chạy trong một tiến trình con do daemon tạo (`zbot-worker.js`), nên Bot API chậm không bao giờ giữ listener cá nhân. Nó kết thúc cùng daemon. Daemon giữ kho, bộ đệm của agent, định tuyến và webhook.
+- **Gắn với phiên đăng nhập còn tốt.** Khi phiên của tài khoản ổn (đang kết nối, hoặc đỗ theo nhu cầu), các bot chạy. Khi phiên hỏng (`login_needed`), bị đăng xuất, nhường cho phiên khác hoặc bị đá ra, chúng không làm gì: không `getUpdates`, không kéo sự kiện từ edge (edge giữ chúng), không gửi (`BOT_IDLE`). Trạng thái nói lý do (`reason`: `login_broken`, `signed_out`, `yielded`, `kicked`); chúng chạy lại khi phiên ổn trở lại. Tài khoản theo nhu cầu đang đỗ không đánh thức socket Zalo vì bot: bot không cần socket.
+- **Lease.** Ở chế độ lease, chỉ engine giữ lease của tài khoản chạy bot của nó; cập nhật lấy về đúng lúc lease hết thì không được lưu (người giữ tiếp theo tiếp quản).
+- **Chờ lại.** Lần gọi lỗi chờ 1 giây, gấp đôi tới 60 giây. Lỗi 401 dừng bot đó (`tokenState: "invalid"`) cho tới khi gắn token mới.
+- **Nhận tin.** Mỗi cập nhật thành một tin trong cuộc trò chuyện `zb:<bot>:<chat>` (mã tin `zb:<bot>:<message_id>`), với `channel: {kind: "bot", bot, botId, event}`; `senderId` là mã Zalo cấp riêng cho bot (không phải mã của người đó trên tài khoản). Tin được chống trùng, lưu cùng cuộc trò chuyện (Bot API không giữ lịch sử: đây là bản duy nhất), ảnh, giọng nói hay tệp được tải ngay (URL tệp của Zalo có thể hết hạn) vào thư mục media của cuộc trò chuyện, rồi giao cho agent theo `handler` của bot; webhook của tài khoản nhận nó như mọi tin. Tin nhóm (beta: Zalo chỉ gửi tin nhắc tới bot và tin trả lời bot) được tính là tin nhắc tới tài khoản. `message.unsupported.received` (người gửi được bảo vệ) đến với `unsupported: true` và không có nội dung.
+- **Gửi.** `zalo_send_message` với threadId `zb:` đi qua bot: `text` (markdown trừ khi `format: "plain"`; quá 2000 ký tự thì tách thành nhiều tin), `files`/`filePath` (JPEG/PNG/WebP qua `sendPhoto` với text làm chú thích, `.aac` qua `sendVoice`, các loại khác được chấp nhận qua `sendFile`), `voiceUrl`, và `sticker` là mã sticker. Mỗi lần gửi chờ tới lượt theo nhịp gửi, được tính vào hạn mức tháng và được lưu cùng agent đã gửi. Bị từ chối trước khi hỏi Zalo: `BOT_UNSUPPORTED` (trích dẫn, nhắc tên, thẻ liên kết hay danh thiếp, video, thẻ ngân hàng, chuyển khoản QR, mức khẩn; mọi công cụ trừ gửi và đọc), `BOT_NO_CONTACT` (chưa ai trong cuộc trò chuyện đó nhắn cho bot: Zalo chỉ cho bot nhắn người đã nhắn nó), `BOT_IDLE`, `BOT_QUOTA` (đã dùng hết hạn mức tháng). Từ Zalo: 401 `BOT_TOKEN_INVALID`, 422 `BOT_NOT_ALLOWED`, 423 `BOT_CONTENT_REFUSED` (không thử lại), 429 `BOT_QUOTA` (không gửi cho tới tháng sau), 403, 503 hay không trả lời thì thử ba lần, rồi `BOT_UNAVAILABLE`.
+- **Đọc.** `zalo_get_messages`, `zalo_wait_for_message`, `zalo_mark_read`, `zalo_search_messages`, `zalo_view_media` và các danh sách cuộc trò chuyện dùng được cho cuộc trò chuyện của bot; `zalo_get_history` chỉ đọc kho.
+- **Trạng thái và sự kiện.** `GET …/bots` cho `state` của mỗi bot (`polling`, `webhook`, `idle` kèm `reason`, `token_invalid`, `backoff`, `error`, `disabled`, `not_linked`, `not_configured`), `mode`, `handler`, `tokenState`, `lastEventAt`, `webhook` (kết quả kiểm tra của Zalo), `quota {month, used, limit, state}`, `users` (số người đã nhắn bot; gói miễn phí của Zalo: 50 mỗi bot) và `pacing` đang áp dụng, kèm `defaults`. Mỗi thay đổi trạng thái của bot là một sự kiện `bot` `{event: "bot", accountId, bot, state, previous, reason?, mode, tokenState, quota?, at}` trên webhook của tài khoản và luồng của fleet controller (`GET /zalo/admin/events`).
+
+### 4. Chế độ webhook: luồng sự kiện của edge
+
+Zalo gửi mỗi cập nhật tới `webhookUrl` kèm `X-Bot-Api-Secret-Token`; edge của bạn kiểm tra nó, trả 2xx ngay và xếp hàng sự kiện theo tài khoản. Engine kéo từ `botEvents.url` bằng các POST JSON có ký (`Authorization: Bearer <secret>`, `X-Zalo-Signature: sha256=<HMAC của body>`, secret ký webhook của tài khoản, như webhook của nó):
+
+```
+{"op": "pull", "accountId": "<ownId>", "after": "<event id>"|null, "waitSec": 25, "bots": ["shop"]}
+   -> {"events": [{"id": "<event id>", "bot": "shop", "update": {event_name, message}}]}
+{"op": "ack", "accountId": "<ownId>", "upTo": "<event id>"}
+```
+
+Sự kiện chỉ được xác nhận khi đã lưu; sự kiện chưa lưu (phiên đăng nhập hỏng, kho lỗi) vẫn nằm trong hàng đợi của edge. Để sự kiện được xử lý ngay, edge gọi `POST /zalo/admin/accounts/<ownId>/bots/wake` của fleet controller sau khi xếp hàng: daemon đang chạy kéo ngay (`200`); daemon đã dừng được khởi động (`202`); `409 BOT_IDLE {reason}` khi phiên đăng nhập không ổn hoặc tài khoản bị đá ra (sự kiện chờ; sự kiện bot không bao giờ giành lại tài khoản từ phiên khác).
+
 ## Giới hạn của Bot API
 
-Không có lịch sử tin nhắn, thu hồi, sửa, thả cảm xúc, xác nhận đã đọc, trích dẫn hay nút bấm; nhóm đang ở giai đoạn beta (bot được thêm vào nhóm chỉ nhận tin nhắc tới bot và tin trả lời tin của bot). Engine không lưu gì về tin bot gửi hay nhận: `bot poll` in các cập nhật và chỉ có vậy.
+Không có lịch sử tin nhắn, thu hồi, sửa, thả cảm xúc, xác nhận đã đọc, trích dẫn hay nút bấm; nhóm đang ở giai đoạn beta (bot được thêm vào nhóm chỉ nhận tin nhắc tới bot và tin trả lời tin của bot). Các lệnh `bot` không lưu gì về tin bot gửi hay nhận (`bot poll` in các cập nhật và chỉ có vậy); daemon của tài khoản chạy bot thì lưu cả hai (ở trên).

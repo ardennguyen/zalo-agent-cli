@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.7.0] — 2026-11-30
+
 #### Added
 
 - **Zalo Bot: a fourth official surface, `bot …`** (Zalo's Bot API, bot.zapps.me). `bot login|list|logout|me|send|send-photo|send-file|send-voice|send-sticker|typing|poll` and `bot webhook set|delete|info|test`: send as a Zalo Bot (text with markdown/html or style runs, photos, files, AAC voice, stickers, typing), read its updates by long polling (`getUpdates`, `--timeout` 1-50 s; a wait with no event, or the 504 Zalo's gateway answers at the end of a long one, is `[]`), and set, test, inspect or delete its webhook (the secret Zalo sends in `X-Bot-Api-Secret-Token` comes from `ZALO_BOT_WEBHOOK_SECRET`, `--secret-stdin`, or is made and shown once). Several bots are kept by name (`--bot <name>`; with one stored it is used). `bot webhook info` and `bot webhook delete` on a bot with no webhook answer `url: null` and `removed: false` (Zalo's 404 and 400 there mean "none set"). Zalo's documented limits (text and caption length, counted in UTF-16 code units as Zalo counts them, file types and sizes, https URLs, a public webhook URL, the secret's length) are checked before anything is sent, and Zalo's error codes are named (401 token invalid, 422 not allowed to message this chat, 423 forbidden words, 429 monthly quota used up, 503 maintenance). Every reply is one JSON object with `--json`. Guide: `docs/zalo-bot.md`.

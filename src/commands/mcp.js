@@ -79,8 +79,11 @@ import {
     getPendingSyncGaps,
     getSyncState,
     getThreadNames,
+    insertMessageIfAbsent,
     setSyncState,
+    upsertThread,
 } from "../core/db.js";
+import { createBotChannel } from "../core/zbot/channel.js";
 import { SyncManager } from "../core/sync.js";
 import {
     alarmingGapCount,
@@ -1149,7 +1152,11 @@ export function registerMCPCommands(program) {
                         // What each caller is told about itself on connect: its agent, the others (src/mcp/agents.js).
                         instructionsFor: (caller) => {
                             const routing = resolveRouting({ config, accountId: activeAcc.ownId });
-                            return inboxInstructions(resolveCaller(caller, routing), routing);
+                            return inboxInstructions(
+                                resolveCaller(caller, routing),
+                                routing,
+                                buffer.bots?.botSlugs() ?? [],
+                            );
                         },
                         admin,
                         api: sessionApi,
@@ -1271,7 +1278,11 @@ export function registerMCPCommands(program) {
                             presence: presenceDoor,
                             instructionsFor: (caller) => {
                                 const routing = resolveRouting({ config, accountId: activeAcc.ownId });
-                                return inboxInstructions(resolveCaller(caller, routing), routing);
+                                return inboxInstructions(
+                                    resolveCaller(caller, routing),
+                                    routing,
+                                    buffer.bots?.botSlugs() ?? [],
+                                );
                             },
                         },
                     );
@@ -1381,6 +1392,8 @@ export function registerMCPCommands(program) {
                     console.error(`[mcp] ${describeAccountState(event)}`);
                     webhookDelivery?.enqueue(null, event);
                     if (intoBuffer(event)) buffer.pushSystem(accountStateSystemEvent(event));
+                    // The account's Zalo Bots run only while its login is healthy (src/core/zbot/channel.js).
+                    buffer.bots?.noteAccountState(event.state);
                 },
                 detail: () => daemonPresence?.detail() ?? { presence: presenceCheck.settings.mode },
             });
@@ -1440,6 +1453,9 @@ export function registerMCPCommands(program) {
                 }
                 // A lower limit or a new rule is checked at once; a new interval counts from now.
                 if (touches(changed, ["quota", "retention"])) storageJobs.reschedule();
+                // bots, botEvents: the bot worker follows at once (a new bot, a mode switch, a handler); the webhook
+                // secret signs the bot event stream's requests.
+                if (touches(changed, ["bots", "botEvents", "webhook"])) buffer.bots?.reload();
                 if (touches(changed, ["webhook", "webhookBatchSize", "webhookMaxAge"])) {
                     applyWebhook(resolveWebhookUrl({ accountId: id, flag: opts.webhook, config }));
                     securePage.configure({
@@ -1503,14 +1519,74 @@ export function registerMCPCommands(program) {
                 deliver: ({ _cursor, ...m }) => buffer.push(m.threadId, m),
             });
             health.setSource("routing", () => buffer.router.eventsHead());
-            const deliverToAgents = (n, { notify = true, mentionsMe = false, bareText = null } = {}) => {
+            // The account's Zalo Bots (src/core/zbot/channel.js): only with a `bots` block; their own worker process,
+            // the login-health gate, ingest into the store and the buffer like a message the listener heard, and the
+            // send path of zalo_send_message for `zb:` conversations. No block: nothing starts.
+            buffer.bots = createBotChannel({
+                accountId: activeAcc.ownId,
+                accountDir,
+                config,
+                deliver: (n, o) => deliverToAgents(n, o),
+                routing: () => resolveRouting({ config, accountId: activeAcc.ownId }),
+                store: { insert: (row) => insertMessageIfAbsent(row), upsertThread: (t) => upsertThread(t) },
+                // Zalo's file URLs may not stay valid: fetched at once, by the one downloader, into the bot
+                // conversation's own folder. A plain fetch (a Bot API file URL needs no session).
+                fetchMedia: (threadId, msgId) =>
+                    downloadSyncedMedia({
+                        api: null,
+                        accountDir,
+                        threadId,
+                        msgIds: [msgId],
+                        concurrency: 1,
+                        cloud: null,
+                        fetchImpl: (url, init) => fetch(url, init),
+                        mediaRoot: MEDIA_DIR || config.media?.downloadDir || undefined,
+                    }).catch((e) => console.error(`[mcp] bot media download failed: ${e.message}`)),
+                // The bot event stream's requests are signed like the account's webhook.
+                eventSecret: createWebhookSecretSource({
+                    accountDir,
+                    flag: opts.webhookSecret !== undefined ? webhookSecret : null,
+                    fallback: webhookSecret,
+                }),
+                leaseCurrent: () => !leaseLost(),
+                onEvent: (event) => {
+                    console.error(
+                        `[mcp] bot ${event.bot}: ${event.previous ?? "start"} -> ${event.state}${event.reason ? ` (${event.reason})` : ""}`,
+                    );
+                    webhookDelivery?.enqueue(null, event);
+                },
+                log: (line) => console.error(`[mcp] ${line}`),
+            });
+            buffer.bots.noteAccountState(accountState.current().state);
+            // In /status (and the fleet controller's `bot` events): each bot's state only, no hint of its token.
+            health.setSource("bots", () => {
+                const st = buffer.bots.status();
+                if (!st.present) return null;
+                return {
+                    gate: st.gate,
+                    worker: st.worker,
+                    bots: st.bots.map((b) => ({
+                        bot: b.bot,
+                        state: b.state,
+                        ...(b.reason ? { reason: b.reason } : {}),
+                        mode: b.mode,
+                        tokenState: b.tokenState,
+                        lastEventAt: b.lastEventAt,
+                        ...(b.quota ? { quota: b.quota } : {}),
+                    })),
+                };
+            });
+            const deliverToAgents = (
+                n,
+                { notify = true, mentionsMe = false, bareText = null, botTarget = null } = {},
+            ) => {
                 const isHidden = hiddenPolicy.mode !== "include" && hidden.isHidden(n.threadId);
                 if (isHidden && hiddenPolicy.mode === "exclude") return;
                 // Hidden chats are never routed, logged or forwarded (routing runs after the hidden-chat policy).
                 const routed =
                     isHidden || !buffer.router.enabled()
                         ? Promise.resolve(n)
-                        : buffer.router.onIncoming(n, { mentionsMe, bareText });
+                        : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget });
                 routed
                     .then((m) => {
                         if (!m) return;
@@ -1974,6 +2050,7 @@ export function registerMCPCommands(program) {
                 lifecycle.setStopping();
                 health.noteStopping();
                 daemonPresence?.stop();
+                buffer.bots?.stop();
                 // What the router and the agent records hold goes to disk now, not a moment later.
                 for (const flush of [buffer.router?.flush, buffer.sentBy?.flush, buffer.agentPresence?.flush]) {
                     try {
@@ -2111,6 +2188,8 @@ export function registerMCPCommands(program) {
                 // The host takes the session; presence opens the socket now (always-on, the start-up catch-up) or
                 // on the first demand.
                 daemonPresence.start(api);
+                // The bot worker, when the account has a bots block and a linked bot.
+                buffer.bots.reload();
                 console.error("[mcp] Zalo listener started. MCP server ready.");
                 // This process holds the account's one permitted socket, so it
                 // performs the work that needs one on behalf of the CLI:
@@ -2139,6 +2218,8 @@ export function registerMCPCommands(program) {
                         onPresence: (p) => daemonPresence.serve(p),
                         // The console's routing requests (claims, the staff inbox, routing events).
                         onRouting: (p) => buffer.router.serve(p),
+                        // The account's Zalo Bots: status, reload after a link or an unlink, nudge (the admin API's relay).
+                        onBots: (p) => buffer.bots.serve(p),
                         // `session renew`: a renewal link opened by hand (on this port, under publicUrl).
                         onSession: (p) => {
                             if (p?.action !== "renew") throw new Error(`unknown session action "${p?.action}" (renew)`);

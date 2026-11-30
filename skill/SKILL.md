@@ -13,7 +13,7 @@ Automate Zalo messaging, groups, contacts, payments, and real-time events via `z
 Handles: login/logout, messaging (text/image/file/sticker/voice/video/link), reactions, mentions, recall, message history, friends, groups, conversations, profile, polls, reminders, auto-reply, quick messages, labels, catalogs, listen (WebSocket), webhooks, local SQLite cache + mobile sync, bank cards, VietQR, multi-account with proxy, **Official Account (OA) API v3.0** (OAuth login, OA messaging, followers, tags, articles, store, webhook listener), **MCP Server** (Model Context Protocol for Claude Code and MCP clients).
 Does NOT handle: Zalo Mini App, Zalo Ads, ZNS templates, non-Zalo platforms.
 
-Surface: **334 CLI commands** across 43 command containers (26 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key`) + **39 MCP tools**. The exhaustive list is `references/command-reference.md` — that file is generated from source and is authoritative whenever this file is less specific.
+Surface: **349 CLI commands** across 45 command containers (27 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook`) + **39 MCP tools**. The exhaustive list is `references/command-reference.md` — that file is generated from source and is authoritative whenever this file is less specific.
 
 ## Prerequisites
 
@@ -29,7 +29,7 @@ Use `--account <ID>` (or `ZALO_ACCOUNT=<ID>`) on any personal-account CLI comman
 3. Execute command (Quick Reference below or `references/command-reference.md`)
 4. Append `--json` for machine-readable output
 5. For continuous monitoring → `listen --webhook` (`references/listen-mode-guide.md`)
-6. When running as an MCP server inside an AI client → use the 39 MCP tools: every CLI command has an MCP action (the official `oa`/`zbs`/`social` commands through `zalo_official`) (messages, long-poll waiting, search, user lookup, conversations, groups, friends, profile, catalog, bank, auto-replies, quick messages, labels, reminders, notes/pins, polls, sync stages, the zCloud index); shell out to the CLI only for the CLI-only commands listed in `references/mcp-guide.md` (login, the account registry, the daemon and fleet, `cloud get`, `db …`, `oa …`)
+6. When running as an MCP server inside an AI client → use the 39 MCP tools: every CLI command has an MCP action (the official `oa`/`zbs`/`social`/`bot` commands through `zalo_official`) (messages, long-poll waiting, search, user lookup, conversations, groups, friends, profile, catalog, bank, auto-replies, quick messages, labels, reminders, notes/pins, polls, sync stages, the zCloud index); shell out to the CLI only for the CLI-only commands listed in `references/mcp-guide.md` (login, the account registry, the daemon and fleet, `cloud get`, `db …`, `oa …`)
 
 ## Quick Reference
 
@@ -326,7 +326,7 @@ To run **multiple Zalo accounts live at once**, launch one MCP server per accoun
 | `zalo_catalog` / `zalo_bank` | Zalo Shop catalogs and products / supported banks and saved bank accounts (`catalog`, `bank`) | `action`, `catalogId?`, `productId(s)?` / `bankAccountId?`, `bank?`, `accountNumber?`, `holderName?` |
 | `zalo_cloud` | zCloud index summary and cleanup plan (`cloud ls`, `cloud plan`), and the guarded cleanup (`cloud apply`) | `action` (`summary`｜`plan`｜`apply`), filters, `confirm?`, `dryRun?` |
 | `zalo_sticker` / `zalo_link` | Find stickers (`msg sticker-list`, `sticker-detail`) / a link's preview and safety (`msg link-preview`, `scan-url`) | `action`, `keyword?`, `stickerIds?` / `url` |
-| `zalo_official` | Any `oa`, `zbs` or `social` command by its CLI name, on the official logins (not `oa login\|setup\|init\|listen`, `social setup\|login`); omit `command` to list them | `command?`, `args?`, `options?` (flag names without dashes), `confirm?`, `dryRun?` |
+| `zalo_official` | Any `oa`, `zbs`, `social` or `bot` command by its CLI name, on the official logins (not `oa login\|setup\|init\|listen`, `social setup\|login`, `bot login`, `bot webhook set`); omit `command` to list them | `command?`, `args?`, `options?` (flag names without dashes), `confirm?`, `dryRun?` |
 | `zalo_file` | Upload a file for a later send when you are not on the server's machine (`upload_begin` gives a one-time `uploadUrl`; `upload` takes `data` or `url`), then pass `{fileId}`; `info`, `list`, `delete` |
 | `zalo_inbox` | Who you are among the agents sharing the account (`whoami`), your presence (`status`), every agent's presence (`agents`) |
 
@@ -361,7 +361,7 @@ Sync requests share the daemon socket and lock. Reuse requestId and arguments af
 | Profile, privacy, linked devices | `zalo_profile` | `zalo-agent --json profile …` / `account devices` |
 | Auto-reply, quick-msg, catalog, bank, zCloud index, stickers, links | `zalo_auto_reply`, `zalo_quick_message`, `zalo_catalog`, `zalo_bank`, `zalo_cloud`, `zalo_sticker`, `zalo_link` | `zalo-agent --json auto-reply\|quick-msg\|catalog\|bank\|cloud …` |
 | Login, the account registry, daemon and fleet, `update`, `profile lost-focus`, `cloud get`, `db …` | **none (CLI-only)** | `zalo-agent --json …` |
-| Official Account, ZBS and Social (all 94 commands) | **none** | `zalo-agent --json oa …` / `zbs …` / `social …` |
+| Official Account, ZBS, Social and Bot (all 109 commands) | **none** | `zalo-agent --json oa …` / `zbs …` / `social …` / `bot …` |
 
 **Rule of thumb:** use an MCP tool when one exists; otherwise shell out to `zalo-agent <command> --json` and parse the JSON. Do not claim a capability is unavailable just because it has no MCP tool.
 
@@ -420,9 +420,9 @@ Every write changes something. 26 of the 27 have been answered by a live account
 
 | File | Contents |
 |------|----------|
-| `references/command-reference.md` | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 334 commands + 39 MCP tools) |
+| `references/command-reference.md` | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 349 commands + 39 MCP tools) |
 | `references/mcp-guide.md` | MCP tools, parameters, return shapes, `mcp-config.json`, architecture (Vietnamese) |
-| `references/oa-command-reference.md` | Official Account, ZBS and Social API reference: every `oa`/`zbs`/`social` command, webhook events and signature, error codes, ZBS permissions, webhook checklist |
+| `references/oa-command-reference.md` | Official Account, ZBS, Social API and Zalo Bot reference: every `oa`/`zbs`/`social`/`bot` command, webhook events and signature, error codes, ZBS permissions, webhook checklist |
 | `references/login-flow.md` | QR login, headless credentials login, multi-account, proxy formats, troubleshooting |
 | `references/listen-mode-guide.md` | Listener flags, webhook payloads, JSONL archival, pm2 deployment, local cache behavior |
 | `evals/eval-scenarios.md` | Behavior + security eval scenarios for this skill |

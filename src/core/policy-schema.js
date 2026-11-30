@@ -21,6 +21,7 @@ import {
 } from "./deploy-policy.js";
 import { ACCOUNT_MARKS, checkAgents } from "./routing-policy.js";
 import { checkRouting } from "./message-router.js";
+import { checkBotEvents, checkBots } from "./zbot/settings.js";
 
 const CONFIRM_MODES = ["agent", "human", "off"];
 const TRUE = ["1", "true", "on", "yes"];
@@ -308,6 +309,13 @@ export const POLICY_KEYS = Object.freeze({
     "routing.staff": { check: routingPart("staff"), scopes: ["account"] },
     "routing.settings": { check: routingPart("settings") },
     "routing.awayNotice": { check: routingPart("awayNotice"), scopes: ["account"] },
+    // The account's Zalo Bots (src/core/zbot/settings.js): which run and how. Live; no block, no bot worker. Each is
+    // one key (a block replaces the one before), and holds no secret: tokens come through the admin API.
+    bots: { check: (v) => (checkBots(v).error ? { error: checkBots(v).error } : { value: v }), scopes: ["account"] },
+    botEvents: {
+        check: (v) => (checkBotEvents(v).error ? { error: checkBotEvents(v).error } : { value: v }),
+        scopes: ["account"],
+    },
 });
 
 /**

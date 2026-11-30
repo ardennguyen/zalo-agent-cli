@@ -209,6 +209,21 @@ const COMMAND_SURFACE = {
     // ZBS Template Message (official API).
     zbs: ["template", "upload-image", "send", "rsa-key", "journey", "uid", "status", "quota", "quality"],
     social: ["setup", "login", "refresh", "me", "status", "logout"],
+    // Zalo Bot (official Bot API).
+    bot: [
+        "login",
+        "list",
+        "logout",
+        "me",
+        "send",
+        "send-photo",
+        "send-file",
+        "send-voice",
+        "send-sticker",
+        "typing",
+        "poll",
+        "webhook",
+    ],
 };
 
 /** Nested OA and ZBS subgroups: "oa msg" → its subcommands. */
@@ -247,6 +262,7 @@ const OA_SUBGROUPS = {
     "zbs template": ["list", "detail", "sample", "create", "update", "rating", "quick-reply"],
     "zbs rsa-key": ["create", "get"],
     "zbs journey": ["token", "check", "send"],
+    "bot webhook": ["set", "delete", "info", "test"],
 };
 
 /** Nested subgroups of `mcp`: "mcp webhook" → its subcommands. */

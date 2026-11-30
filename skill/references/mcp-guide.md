@@ -232,6 +232,14 @@ Những thao tác mà Zalo hỏi lại trước khi làm được bảo vệ: `z
 
 **Với agent:** lần đầu gặp một thao tác được bảo vệ, hãy dừng lại và hỏi người dùng muốn xử lý các thao tác này thế nào (luôn hỏi trước, cho phép agent tự xác nhận với một số loại thao tác, hay không bao giờ làm), rồi ghi nhớ lựa chọn theo cách đã thống nhất với người dùng (bộ nhớ của agent, quy tắc dự án, `CLAUDE.md`/`AGENTS.md` của dự án) để không phải hỏi lại. Chỉ gửi `confirm: true` khi người dùng đã cho phép.
 
+## Cuộc trò chuyện của Zalo Bot (`zb:`)
+
+Khi tài khoản có khối `bots` và một bot đã gắn (xem `docs/zalo-bot.vi.md`), tin người ta gửi cho bot đến agent như mọi tin: `threadId` là `zb:<bot>:<chat>`, `msgId` là `zb:<bot>:<message_id>`, và tin có `channel: {kind: "bot", bot, botId, event}`. `senderId` là mã Zalo cấp riêng cho bot, không phải mã của người đó trên tài khoản.
+
+- Trả lời bằng `zalo_send_message` với threadId `zb:`: `text` (markdown; quá 2000 ký tự theo cách Zalo đếm, đơn vị UTF-16, emoji tính 2, thì tách nhiều tin), `files`/`filePath` (ảnh JPEG/PNG/WebP, giọng nói `.aac`, các loại tệp Zalo cho phép), `voiceUrl`, `sticker` (mã sticker). Không có trích dẫn, nhắc tên, thẻ, video, thẻ ngân hàng, QR, mức khẩn: `BOT_UNSUPPORTED`.
+- Đọc: `zalo_get_messages`, `zalo_wait_for_message`, `zalo_mark_read`, `zalo_search_messages`, `zalo_view_media`, các danh sách; `zalo_get_history` chỉ đọc kho (Bot API không có lịch sử). `zalo_conversation {action: "typing"}` hiện bot đang gõ (`BOT_IDLE` khi đăng nhập không ổn). Mọi tool khác với mã `zb:`: `BOT_UNSUPPORTED`.
+- Bot chỉ nhắn người đã nhắn nó (`BOT_NO_CONTACT`), trong hạn mức tháng (`BOT_QUOTA`); khi phiên đăng nhập Zalo của tài khoản không ổn, bot nghỉ (`BOT_IDLE`). Lỗi của Zalo: 401 `BOT_TOKEN_INVALID`, 422 `BOT_NOT_ALLOWED`, 423 `BOT_CONTENT_REFUSED`.
+
 ## Tham chiếu Tools (39 tools)
 
 ### `zalo_get_messages`
@@ -898,7 +906,7 @@ Tệp đã được một lần gửi dùng sẽ bị xóa ngay khi tin nhắn �
 Chiều ngược lại: `zalo_view_media` trả ảnh và tin thoại trực tiếp (nội dung image/audio của MCP) và media lớn hơn qua một `url` ngắn hạn trên server; đường dẫn `tempfile` chỉ dành cho client trên máy chạy server.
 
 ### `zalo_official`
-Chạy một lệnh API chính thức của Zalo — Official Account (`oa …`), ZBS Template Message (`zbs …`), Social API (`social …`) — đúng như CLI `zalo-agent --json <lệnh>`, trên các lần đăng nhập OAuth chính thức của chủ tài khoản, không bao giờ dùng tài khoản cá nhân. Bỏ `command` để liệt kê mọi lệnh cùng đối số và tùy chọn. `command` là tên lệnh CLI (`"oa msg text"`), `args` là các đối số theo thứ tự (id là chuỗi), `options` theo tên cờ CLI không có dấu gạch (`{"oa-id": "shop", "all": true}`; một công tắc nhận `true`). Các lệnh có bảo vệ (xóa, `oa purchase confirm-order`, `oa call consent-request`) nhận `confirm` / `dryRun` / `ticket` như mọi hành động có bảo vệ. Lệnh nhận tệp (`oa upload image|file|gif`, `oa msg image|gif|file|anonymous`, `oa article video-upload`, `zbs upload-image`, `zbs send --rsa-key`) nhận tệp qua `fileArgs` theo tên đối số, ví dụ `{"file-path": {"fileId": "f_..."}}`; danh sách lệnh ghi `fileArgs` của từng lệnh. Chỉ có trên CLI: `oa login`, `oa setup`, `oa init`, `social setup`, `social login` (nhận app secret/token hoặc đăng nhập qua trình duyệt) và `oa listen` (máy chủ webhook chạy lâu dài).
+Chạy một lệnh API chính thức của Zalo — Official Account (`oa …`), ZBS Template Message (`zbs …`), Social API (`social …`), Zalo Bot (`bot …`, `--bot <tên>` chọn một trong nhiều bot) — đúng như CLI `zalo-agent --json <lệnh>`, trên các lần đăng nhập OAuth chính thức của chủ tài khoản, không bao giờ dùng tài khoản cá nhân. Bỏ `command` để liệt kê mọi lệnh cùng đối số và tùy chọn. `command` là tên lệnh CLI (`"oa msg text"`), `args` là các đối số theo thứ tự (id là chuỗi), `options` theo tên cờ CLI không có dấu gạch (`{"oa-id": "shop", "all": true}`; một công tắc nhận `true`). Các lệnh có bảo vệ (xóa, `oa purchase confirm-order`, `oa call consent-request`) nhận `confirm` / `dryRun` / `ticket` như mọi hành động có bảo vệ. Lệnh nhận tệp (`oa upload image|file|gif`, `oa msg image|gif|file|anonymous`, `oa article video-upload`, `zbs upload-image`, `zbs send --rsa-key`, `bot send-photo|send-file|send-voice`) nhận tệp qua `fileArgs` theo tên đối số, ví dụ `{"file-path": {"fileId": "f_..."}}`; danh sách lệnh ghi `fileArgs` của từng lệnh. Chỉ có trên CLI: `oa login`, `oa setup`, `oa init`, `social setup`, `social login`, `bot login`, `bot webhook set` (nhận app secret/token/secret webhook hoặc đăng nhập qua trình duyệt) và `oa listen` (máy chủ webhook chạy lâu dài).
 
 ---
 
@@ -939,7 +947,7 @@ Mọi lệnh CLI đều có một hành động MCP gọi đúng lời gọi đ�
 | Chỉ mục zCloud (tóm tắt, kế hoạch dọn, dọn dẹp) | `zalo_cloud` | `zalo-agent --json cloud ls\|plan\|apply` |
 | Sticker, xem trước/kiểm tra link | `zalo_sticker`, `zalo_link` | `zalo-agent --json msg sticker-list\|sticker-detail\|link-preview\|scan-url` |
 | **Chỉ có trên CLI:** đăng nhập/đăng xuất, `status`, danh sách tài khoản trên máy (`account list\|login\|switch\|remove\|info\|export`), `account security …`, `listen`, `mcp start`, `mcp webhook …`, `mcp approver`, `fleet …`, `policy …` (agent không bao giờ đọc hay đổi chính sách của chính nó), `presence status\|wake\|park` (việc của người vận hành; chỉ `presence resume` có ở `zalo_profile` `presence_resume`), `db purge`, `update`, `profile lost-focus`, `cloud get` (cần khóa cloud của tài khoản — không bao giờ đi qua agent hay tham số tool), `db query\|backup\|export\|verify` (SQL thô trên bộ nhớ đệm và bản sao giải mã, chat ẩn chỉ hiện khi có `--include-hidden` và mã PIN: công cụ của người vận hành, không phải của agent) | — | `zalo-agent --json <lệnh>` |
-| Official Account, ZBS và Social API (88 trên 94 lệnh; đăng nhập và `oa listen` chỉ có trên CLI) | `zalo_official` | `zalo-agent --json oa …` / `zbs …` / `social …` |
+| Official Account, ZBS, Social API và Zalo Bot (101 trên 109 lệnh; đăng nhập, `bot webhook set` và `oa listen` chỉ có trên CLI) | `zalo_official` | `zalo-agent --json oa …` / `zbs …` / `social …` / `bot …` |
 
 **Nguyên tắc:** có MCP tool thì dùng tool; không có thì gọi CLI. Đừng trả lời "không làm được" chỉ vì chưa có MCP tool tương ứng.
 

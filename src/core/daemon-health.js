@@ -58,7 +58,7 @@ const ageSec = (since, now) => (typeof since === "number" ? Math.max(0, Math.rou
  *   noteParked: () => void,
  *   noteSocketState: (state: string) => void,
  *   noteEvent: (kind: string, info?: {self?: boolean}) => void,
- *   setSource: (name: 'webhook'|'buffer'|'gaps'|'stage'|'session'|'presence'|'accountState', fn: () => any) => void,
+ *   setSource: (name: 'webhook'|'buffer'|'gaps'|'stage'|'session'|'presence'|'accountState'|'routing'|'bots', fn: () => any) => void,
  *   snapshot: () => object,
  *   ready: () => {ready: boolean, socket: string},
  *   stop: () => void,
@@ -197,6 +197,10 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             const session = read("session");
             const presence = read("presence");
             const accountState = read("accountState");
+            // Present only on a daemon that has them: the Companion Router's event head and the Zalo Bots' status,
+            // which the fleet controller turns into `routing` and `bot` events.
+            const routing = read("routing");
+            const bots = read("bots");
             const mem = process.memoryUsage();
             const p99Ms = lag.count ? lag.percentile(99) / 1e6 : 0;
             const maxMs = lag.count ? lag.max / 1e6 : 0;
@@ -267,6 +271,8 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
                 stage: stage ? { running: stage.stage, forSec: ageSec(stage.startedAt, t) } : null,
                 webhook,
                 buffer,
+                ...(routing ? { routing } : {}),
+                ...(bots ? { bots } : {}),
                 process: {
                     rssBytes: mem.rss,
                     heapUsedBytes: mem.heapUsed,

@@ -36,6 +36,7 @@ const TARGET = /^([a-z][a-z0-9-]{0,23}|human|nobody|staff:[A-Za-z0-9_-]{1,64})$/
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const UID = /^[0-9]{1,30}$/;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const CHANNEL = /^(personal|bot:\*|bot:[a-z0-9][a-z0-9_-]{0,31})$/;
 
 const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const durationMs = (v) => {
@@ -84,6 +85,13 @@ function checkRoute(r, i) {
         match.threadType = m.threadType;
     }
     if (m.myDocuments !== undefined) match.myDocuments = m.myDocuments === true;
+    // The channel a message came by: the personal account, one of its Zalo Bots, or any bot.
+    if (m.channel !== undefined) {
+        const list = (Array.isArray(m.channel) ? m.channel : [m.channel]).map((c) => String(c).trim());
+        if (!list.length || list.length > 20 || list.some((c) => !CHANNEL.test(c)))
+            return { error: `${at}.match.channel is not personal, bot:<name> or bot:* (or a list of them)` };
+        match.channel = [...new Set(list)];
+    }
     if (m.senders !== undefined) {
         const s = words(m.senders);
         if (s.some((x) => x !== "owner" && x !== "anyone" && !UID.test(x)))
@@ -299,6 +307,7 @@ export const hashtags = (text) =>
  * @param {boolean} [ctx.myDocuments] - the message is in the account's own My Documents
  * @param {boolean} [ctx.mentionsMe] - the message mentions the account (or @All) in a group
  * @param {string|null} [ctx.bareText] - a group message's text without the account's tag (its triggers are read there)
+ * @param {string|null} [ctx.botTarget] - a Zalo Bot message whose bot's handler names an agent: that agent
  * @param {number} [ctx.now]
  * @param {(threadId: string) => string[]} [ctx.labelsOf] - the conversation's Zalo labels
  * @param {(msgId: string) => {agent: string|null, at: string}|null} [ctx.sentByOf] - who sent a message (affinity)
@@ -381,6 +390,13 @@ export function decide(msg, ctx) {
         return fell("human");
     }
 
+    // 0. A Zalo Bot whose handler names an agent (its own, or the account's companion): the handler decides, ahead of
+    // every trigger and route. A bot whose handler is `routes` (ctx.botTarget null) goes through the table below.
+    if (msg.channel?.kind === "bot" && ctx.botTarget) {
+        trace.push(`bot ${msg.channel.bot}: handler ${ctx.botTarget}`);
+        return result(ctx.botTarget, "bot");
+    }
+
     // (1. The owner's pause is no more: agents stay ready whenever he needs them; owner, 2026-11-30.)
 
     // 2. An explicit trigger. In a group it counts only after the account is tagged (`@Account #dev …`, `@Account @dev
@@ -444,6 +460,7 @@ export function decide(msg, ctx) {
         if (m.threads && !m.threads.includes(thread)) return false;
         if (m.threadType && m.threadType !== msg.threadType) return false;
         if (m.myDocuments !== undefined && m.myDocuments !== Boolean(ctx.myDocuments)) return false;
+        if (m.channel && !m.channel.some((c) => channelMatches(c, msg))) return false;
         if (m.senders && m.senders.length) {
             const ok = m.senders.some(
                 (s) => s === "anyone" || (s === "owner" ? fromOwner : String(msg.senderId) === s),
@@ -468,6 +485,21 @@ export function decide(msg, ctx) {
     // 7. The default route.
     trace.push("default");
     return result(cfg.default.target, "default");
+}
+
+/**
+ * Whether a route's `channel` condition holds for a message: `personal` (no bot channel), `bot:*` (any bot) or
+ * `bot:<name>`.
+ *
+ * @param {string} c
+ * @param {{channel?: {kind?: string, bot?: string}}} msg
+ * @returns {boolean}
+ */
+export function channelMatches(c, msg) {
+    const bot = msg?.channel?.kind === "bot" ? String(msg.channel.bot ?? "") : null;
+    if (c === "personal") return bot === null;
+    if (c === "bot:*") return bot !== null;
+    return bot !== null && c === `bot:${bot}`;
 }
 
 /** The router's word for a message's kind. */

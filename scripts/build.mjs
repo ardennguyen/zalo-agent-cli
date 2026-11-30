@@ -5,12 +5,15 @@
  * as usual. The npm package ships dist/ instead of src/ (package.json `files`), so the engine's source is not
  * distributed — only this compiled runtime.
  *
- * Three entry points ({@link ENTRIES}):
+ * Four entry points ({@link ENTRIES}):
  *   - src/index.js                          -> dist/index.js            the CLI/MCP bin (shebang kept)
  *   - src/core/keystore/worker.js           -> dist/keystore-worker.js  the key layer's short-lived child process,
  *                                                                       spawned by dist/index.js via process.execPath
  *   - src/zalo/transfer-sync/decode-worker.js -> dist/decode-worker.js  the sync's decode worker thread, started by
  *                                                                       dist/index.js as `new URL("./decode-worker.js",
+ *                                                                       import.meta.url)`
+ *   - src/core/zbot/zbot-worker.js          -> dist/zbot-worker.js      the Zalo Bot worker process, forked by an
+ *                                                                       account's daemon as `new URL("./zbot-worker.js",
  *                                                                       import.meta.url)`
  *
  * A file the bundle loads by a path beside itself must be an entry here, or the published package lacks it (3.6.0
@@ -41,6 +44,7 @@ export const ENTRIES = Object.freeze([
     { from: "src/index.js", to: "index.js" },
     { from: "src/core/keystore/worker.js", to: "keystore-worker.js" },
     { from: "src/zalo/transfer-sync/decode-worker.js", to: "decode-worker.js" },
+    { from: "src/core/zbot/zbot-worker.js", to: "zbot-worker.js" },
 ]);
 
 const define = {

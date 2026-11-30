@@ -13,12 +13,16 @@
  *     POST   /accounts/<ownId>/presence/wake|park   relayed to the daemon's channel (on-demand presence)
  *     POST   /accounts/<ownId>/presence/resume      relayed: take the account back after a yield (the user closed the
  *                                                   other session of this login; the admin's explicit confirmation)
+ *     POST   /accounts/<ownId>/bots/wake            an event for one of the account's Zalo Bots waits at the edge: a
+ *                                                   running daemon pulls now (200 {running: true, gate}); a stopped
+ *                                                   one is started (202 {started: true}), unless it was kicked or its
+ *                                                   login is unhealthy (409 BOT_IDLE {reason}: the edge keeps the event)
  *     POST   /accounts/<ownId>/logout               guarded: 409 {confirmToken} first, then X-Confirm: <token>
  *     DELETE /accounts/<ownId>                      guarded the same way: stop, `account remove` (crypto-shred)
  *     ...    /accounts/<ownId>/jobs[...]            sync, attachment download and purge jobs (./fleet-jobs.js)
  *     GET    /host                                  the machine's CPU and memory, and each daemon's (./host-metrics.js)
- *     GET    /events                                SSE: `account_state`, `session_expiring` and `routing` for every
- *                                                   account
+ *     GET    /events                                SSE: `account_state`, `session_expiring`, `routing` and `bot` for
+ *                                                   every account
  *     GET    /routes                                account id -> loopback port and path, for a host agent that
  *                                                   keeps the reverse proxy's routes (this process edits no proxy)
  *     GET    /usage                                 storage of every account, summed per user and tenant (./admin-api.js
@@ -31,6 +35,9 @@
  * login ends (`session` in the account list) and sends `session_expiring` once per threshold (./session-notice.js).
  * A daemon whose Companion Router is on reports where its routing events stand (`health.routing`, `{bootId, seq}`); when
  * that moves, the new events are read over the channel and published as `routing` events (ids only, never a text).
+ * A daemon running Zalo Bots reports them (`health.bots`): each bot's change of state (running, idle and why, token
+ * invalid, quota) is published once as a `bot` event, `{event: "bot", accountId, bot, state, previous, reason?, mode,
+ * tokenState, quota?, at}` (never a token).
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ACCOUNT_STATES, accountStateOfHealth } from "./account-state.js";
@@ -100,6 +107,7 @@ export function createFleetController({
     const states = new Map(); // ownId -> {state, at, pid}
     const sessions = new Map(); // ownId -> {expiresAt, daysLeft, expired}
     const routingHeads = new Map(); // ownId -> {bootId, seq}: the routing events already published
+    const botKeys = new Map(); // `${ownId}\n${bot}` -> the last published state key
     const clients = new Set();
     const confirms = new Map(); // token -> {action, ownId, expiresAt}
     let timer = null;
@@ -164,6 +172,31 @@ export function createFleetController({
         routingHeads.set(ownId, { bootId: r.bootId, seq: Number.isInteger(r.seq) ? r.seq : head.seq });
     }
 
+    /** Publish a `bot` event for each of a daemon's bots whose state changed since the last look. */
+    function noteBots(ownId, bots, at = now()) {
+        if (!bots || !Array.isArray(bots.bots)) return;
+        for (const b of bots.bots) {
+            if (!b?.bot) continue;
+            const key = [b.state, b.reason ?? "", b.tokenState ?? "", b.quota?.state ?? ""].join("|");
+            const k = `${ownId}\n${b.bot}`;
+            const prev = botKeys.get(k);
+            if (prev === key) continue;
+            botKeys.set(k, key);
+            publish({
+                event: "bot",
+                accountId: ownId,
+                bot: b.bot,
+                state: b.state,
+                previous: prev ? prev.split("|")[0] : null,
+                ...(b.reason ? { reason: b.reason } : {}),
+                mode: b.mode ?? null,
+                tokenState: b.tokenState ?? null,
+                ...(b.quota ? { quota: b.quota } : {}),
+                at: new Date(at).toISOString(),
+            });
+        }
+    }
+
     /** Ask every account where it stands; each change is published once. */
     async function poll() {
         if (polling) return polling;
@@ -178,6 +211,7 @@ export function createFleetController({
                     });
                     noteSession(ownId, p.health?.session ?? session(ownId));
                     await noteRouting(ownId, p.health?.routing ?? null);
+                    noteBots(ownId, p.health?.bots ?? null);
                 } catch (e) {
                     log(`[fleet] ${ownId}: ${e.message}`);
                 }
@@ -321,7 +355,7 @@ export function createFleetController({
             return true;
         }
         const m =
-            /^\/accounts\/([^/]+)(?:\/(start|stop|restart|logout|presence\/wake|presence\/park|presence\/resume))?$/.exec(
+            /^\/accounts\/([^/]+)(?:\/(start|stop|restart|logout|presence\/wake|presence\/park|presence\/resume|bots\/wake))?$/.exec(
                 path,
             );
         if (!m) return false;
@@ -391,6 +425,47 @@ export function createFleetController({
                 return (send(res, 409, { error: "no daemon runs for this account", code: "DAEMON_NOT_RUNNING" }), true);
             if (!r.ok) return (send(res, 409, { error: r.error, code: r.code ?? "PRESENCE_REFUSED" }), true);
             send(res, 200, r);
+            return true;
+        }
+        if (action === "bots/wake") {
+            // The edge got an event for one of this account's bots. A running daemon pulls it now; one that is not
+            // running is started (its bots run once its login is healthy), never one another session kicked out.
+            const r = await relay(ownId, "/bots", { action: "nudge" });
+            if (r?.ok) {
+                if (r.gate && r.gate.open === false)
+                    return (
+                        send(res, 409, {
+                            error: `the account's bots are idle (${r.gate.reason}): the event stays queued`,
+                            code: "BOT_IDLE",
+                            reason: r.gate.reason,
+                        }),
+                        true
+                    );
+                send(res, 200, { accountId: ownId, running: true, nudged: r.nudged === true, gate: r.gate ?? null });
+                return true;
+            }
+            if (r)
+                return (
+                    send(res, 409, {
+                        error: `the account's daemon runs no bot: ${r.error ?? "no bots block"}`,
+                        code: "BOTS_NOT_RUNNING",
+                    }),
+                    true
+                );
+            const st = states.get(ownId)?.state ?? null;
+            if (st === "kicked" || (await probe(ownId).catch(() => ({})))?.kicked)
+                return (
+                    send(res, 409, {
+                        error: "another session took this account: a bot event does not take it back",
+                        code: "BOT_IDLE",
+                        reason: "kicked",
+                    }),
+                    true
+                );
+            if (refuseUnleased(res, ownId)) return true;
+            const started = await driver.start(ownId);
+            log(`[fleet] bots wake ${ownId}: start ${started.detail} (${ctx.who} ${ctx.ip})`);
+            send(res, started.ok ? 202 : 502, { accountId: ownId, started: started.ok, detail: started.detail });
             return true;
         }
         if (action === "logout") {

@@ -325,7 +325,7 @@ Engine này đăng ký **39 MCP tools** trong `src/mcp/mcp-tools.js`: 38 tool ch
 | `zalo_cloud` | Chỉ mục zCloud cục bộ: tóm tắt, kế hoạch dọn dẹp và dọn dẹp thật (được bảo vệ) |
 | `zalo_sticker` | Tìm sticker theo từ khóa và xem chi tiết |
 | `zalo_link` | Xem trước một liên kết và kiểm tra Zalo có coi nó là an toàn không |
-| `zalo_official` | Chạy một lệnh Official Account, ZBS hoặc Social API (`oa …`, `zbs …`, `social …`) theo tên lệnh CLI, trên các lần đăng nhập chính thức của chủ tài khoản; bỏ `command` để liệt kê |
+| `zalo_official` | Chạy một lệnh Official Account, ZBS, Social API hoặc Zalo Bot (`oa …`, `zbs …`, `social …`, `bot …`) theo tên lệnh CLI, trên các lần đăng nhập chính thức của chủ tài khoản; bỏ `command` để liệt kê |
 | `zalo_file` | Đưa tệp lên máy chủ cho client ở máy khác: `upload_begin` (link tải lên dùng một lần, PUT tệp vào đó), `upload` (`data` base64 hoặc `url`), `info`, `list`, `delete`; các tool nhận tệp sau đó dùng `{fileId}` |
 | `zalo_inbox` | Người gọi là ai trong số các agent dùng chung tài khoản: `whoami`, `status` (listening/away), `agents` cùng trạng thái (Phân công trợ lý) |
 

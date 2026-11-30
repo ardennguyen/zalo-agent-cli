@@ -118,6 +118,8 @@ import { createLabel, deleteLabel, renameLabel } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
 import { INBOX_META, inboxHandler } from "./inbox-tool.js";
+import { botSendRefusal, gateBotThreads } from "./bot-threads.js";
+import { BotSendError } from "../core/zbot/channel.js";
 import {
     annotateSentBy,
     createAgentPresence,
@@ -829,6 +831,98 @@ export function registerTools(
             };
             return buffer?.agentSends ? buffer.agentSends.track(run) : run();
         };
+
+    // The account's Zalo Bot conversations (`zb:` ids, ./bot-threads.js): installed first so it runs first. A send goes
+    // to the bot (src/core/zbot/channel.js), with the agent's mark, the routing guard and the sentBy record of any send;
+    // it needs no Zalo socket, so it never wakes a parked one.
+    const botSend = trackAgentSend(async (args, _extra, who = null) => {
+        const bots = buffer?.bots ?? null;
+        if (!bots) return err("BOT_UNKNOWN: this server runs no Zalo Bot");
+        const refusal = botSendRefusal(args);
+        if (refusal) return err(refusal);
+        const mark = who ? markOf(who, args.threadId) : "";
+        const text = args.text ? (mark ? prefixMark({ text: args.text }, mark).text : args.text) : undefined;
+        const items = Array.isArray(args.files) ? args.files : args.filePath ? [args.filePath] : [];
+        const go = async (files) => {
+            const r = await bots.send({
+                threadId: args.threadId,
+                text,
+                format: args.format ?? "markdown",
+                files: files.map((f) => ({ path: f.path, name: f.name })),
+                voiceUrl: args.voiceUrl,
+                sticker: args.sticker,
+                sentBy: who?.agent ? { agent: who.agent.slug, name: who.agent.name } : null,
+            });
+            return ok({
+                success: true,
+                msgId: r.msgId,
+                ...(r.msgIds.length > 1 ? { parts: r.msgIds.map((msgId) => ({ msgId })) } : {}),
+                threadId: r.threadId,
+                threadType: args.threadType ?? buffer?.getThreadType?.(args.threadId) ?? "dm",
+                channel: r.channel,
+                quota: r.quota,
+            });
+        };
+        try {
+            if (!items.length) return await go([]);
+            const out = await toolCtx.files.run(items, "files", go);
+            return out?.fileError ? err(out.fileError) : out;
+        } catch (e) {
+            if (e instanceof BotSendError) return err(`${e.code}: ${e.message}`);
+            console.error("[mcp-tools] bot send error:", e.message);
+            return err(e.message);
+        }
+    });
+    gateBotThreads(server, {
+        send: botSend,
+        // The bot shown as typing (sendChatAction): no Zalo socket needed, refused while the login gate is closed.
+        typing: async ({ threadId }) => {
+            const bots = buffer?.bots ?? null;
+            if (!bots) return err("BOT_UNKNOWN: this server runs no Zalo Bot");
+            try {
+                const r = await bots.typing({ threadId: String(threadId) });
+                return ok({ ...r, threadType: buffer?.getThreadType?.(String(threadId)) ?? "dm" });
+            } catch (e) {
+                if (e instanceof BotSendError) return err(`${e.code}: ${e.message}`);
+                console.error("[mcp-tools] bot typing error:", e.message);
+                return err(e.message);
+            }
+        },
+        // The store is a bot conversation's only history (the Bot API keeps none).
+        history: async ({ threadId, limit, before }) => {
+            try {
+                const rows = getMessages(String(threadId), Number.isInteger(limit) ? limit : 50, before ?? null);
+                return ok({
+                    threadId,
+                    messages: rows.map((m) => {
+                        let channel = null;
+                        try {
+                            // The MCP vocabulary has no chatId: the conversation is the threadId.
+                            const c = { ...JSON.parse(m.raw_data || "{}").channel };
+                            delete c.chatId;
+                            channel = c.kind ? c : null;
+                        } catch {
+                            channel = null;
+                        }
+                        return {
+                            msgId: m.msgId,
+                            threadId: m.threadId,
+                            senderId: m.senderId,
+                            senderName: m.senderName,
+                            text: m.text,
+                            timestamp: m.timestamp,
+                            type: m.type,
+                            ...(channel ? { channel } : {}),
+                        };
+                    }),
+                    source: "cache",
+                });
+            } catch (e) {
+                return err(`The local cache could not be read: ${e.message}`);
+            }
+        },
+        err,
+    });
 
     // On-demand presence: refused while yielded or signed out, a hold per call, warming by the tool's class.
     gateToolsByPresence(server, extras?.presence ?? null);

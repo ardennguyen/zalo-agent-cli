@@ -45,7 +45,7 @@ zalo-agent oa login --app-id <APP_ID> --secret <SECRET> --callback-host https://
 
 ## Lệnh
 
-Tổng cộng **94 lệnh**: 70 lệnh trong nhóm `oa`, 18 lệnh trong nhóm `zbs` và 6 lệnh trong nhóm `social` ([Social API](#social-api-social)). Mọi lệnh đều nhận `--oa-id <id>` (mặc định `default`) để quản lý nhiều OA, và `--json` để xuất kết quả dạng máy đọc. Mọi tùy chọn và giá trị mặc định có trong [`skill/references/oa-command-reference.md`](../skill/references/oa-command-reference.md); trang này cho thấy dáng của từng nhóm.
+Tổng cộng **94 lệnh**: 70 lệnh trong nhóm `oa`, 18 lệnh trong nhóm `zbs` và 6 lệnh trong nhóm `social` ([Social API](#social-api-social)). Zalo Bot (`bot …`, 15 lệnh) có trang riêng: [zalo-bot.vi.md](zalo-bot.vi.md). Mọi lệnh đều nhận `--oa-id <id>` (mặc định `default`) để quản lý nhiều OA, và `--json` để xuất kết quả dạng máy đọc. Mọi tùy chọn và giá trị mặc định có trong [`skill/references/oa-command-reference.md`](../skill/references/oa-command-reference.md); trang này cho thấy dáng của từng nhóm.
 
 ### Setup & Auth
 

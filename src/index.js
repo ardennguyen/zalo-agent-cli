@@ -40,9 +40,10 @@ import { registerListenCommand } from "./commands/listen.js";
 import { registerOACommands } from "./commands/oa.js";
 import { registerZbsCommands } from "./commands/zbs.js";
 import { registerSocialCommands } from "./commands/social.js";
+import { registerBotCommands } from "./commands/bot.js";
 
-/** Zalo's official APIs: their own OAuth logins, no personal session, no unofficial-API disclaimer. */
-const OFFICIAL_API_GROUPS = ["oa", "zbs", "social"];
+/** Zalo's official APIs (OA, ZBS, Social, Bot): their own logins, no personal session, no unofficial-API disclaimer. */
+const OFFICIAL_API_GROUPS = ["oa", "zbs", "social", "bot"];
 import { registerMCPCommands } from "./commands/mcp.js";
 import { registerFleetCommands } from "./commands/fleet.js";
 import { registerSyncCommands } from "./commands/sync.js";
@@ -205,6 +206,7 @@ registerListenCommand(program);
 registerOACommands(program);
 registerZbsCommands(program);
 registerSocialCommands(program);
+registerBotCommands(program);
 registerMCPCommands(program);
 registerFleetCommands(program);
 registerSyncCommands(program);

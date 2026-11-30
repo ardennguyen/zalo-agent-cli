@@ -13,8 +13,8 @@ import { fork } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { BotApiError } from "../../src/core/zbot/api.js";
-import { BACKOFF_MIN_MS, createBotWorker, createEventStream } from "../../src/core/zbot/worker.js";
+import { BotApiError, createBotClient } from "../../src/core/zbot/api.js";
+import { BACKOFF_MIN_MS, POLL_BACKOFF_MAX_MS, createBotWorker, createEventStream } from "../../src/core/zbot/worker.js";
 import { runWorkerProcess } from "../../src/core/zbot/zbot-worker.js";
 import { FAKE_BOT_TOKEN, startFakeBotApi } from "../helpers/fake-bot-api.js";
 
@@ -189,6 +189,82 @@ describe("bot worker: polling", () => {
             [BACKOFF_MIN_MS, 2 * BACKOFF_MIN_MS, 4 * BACKOFF_MIN_MS],
         );
         assert.equal(stateOf(w).state, "polling");
+        w.stop();
+    });
+
+    it("Zalo keeps no queue: every reply (updates or none) opens the next poll at once, with no pause", async () => {
+        const { w, client, delivered, sleeps } = rig({ script: [[], [upd("1")], [], [], [upd("2")], null] });
+        w.setGate({ open: true });
+        w.configure({ bots: [bot()] });
+        await until(() => client.calls.filter((c) => c[0] === "getUpdates").length === 6, "six polls");
+        assert.equal(delivered.length, 2);
+        assert.deepEqual(
+            sleeps.filter((ms) => ms < 3600_000),
+            [],
+            "no wait between two polls: an event that comes while none is open is lost",
+        );
+        w.stop();
+    });
+
+    it("the gateway's 504 (a long wait cut off) and Zalo's 400 on deleteWebhook with none set: polling goes on", async () => {
+        const api = await startFakeBotApi();
+        try {
+            api.reply("deleteWebhook", { errorCode: 400, description: "Bad Request" });
+            api.reply("getUpdates", { status: 504, raw: "<html>504 Gateway Time-out</html>" });
+            api.reply("getUpdates", { status: 504, raw: "<html>504 Gateway Time-out</html>" });
+            api.reply("getUpdates", { result: upd("after-504") });
+            const delivered = [];
+            const sleeps = [];
+            const w = createBotWorker({
+                createClient: (token) => createBotClient({ token, base: api.base }),
+                deliver: async (item) => (delivered.push(item), { stored: true }),
+                sleep: (ms, signal) =>
+                    new Promise((resolve) => {
+                        sleeps.push(ms);
+                        if (ms >= 3600_000) signal?.addEventListener("abort", resolve, { once: true });
+                        else setImmediate(resolve);
+                    }),
+            });
+            w.setGate({ open: true });
+            w.configure({ bots: [bot()] });
+            await until(() => delivered.length === 1, "the update after two 504s", 5000);
+            w.stop();
+            assert.equal(delivered[0].update.message.message_id, "after-504");
+            const methods = api.requests.map((r) => r.method);
+            assert.deepEqual(methods.slice(0, 4), ["deleteWebhook", "getUpdates", "getUpdates", "getUpdates"]);
+            assert.deepEqual(
+                sleeps.filter((ms) => ms < 3600_000),
+                [],
+                "a 504 is polled again at once, a 400 for no webhook is no failure",
+            );
+        } finally {
+            await api.close();
+        }
+    });
+
+    it("a real failure backs off briefly: 1 s doubling, never past 5 s", async () => {
+        const net = new BotApiError("no answer", { kind: "network", retryable: true });
+        const { w, sleeps, delivered } = rig({ script: [net, net, net, net, net, [upd("ok")], null] });
+        w.setGate({ open: true });
+        w.configure({ bots: [bot()] });
+        await until(() => delivered.length === 1, "the update after the failures");
+        assert.deepEqual(
+            sleeps.filter((ms) => ms < 3600_000),
+            [1000, 2000, 4000, POLL_BACKOFF_MAX_MS, POLL_BACKOFF_MAX_MS],
+        );
+        assert.equal(POLL_BACKOFF_MAX_MS, 5000);
+        w.stop();
+    });
+
+    it("a pollTimeout over 50 s is held at 50 (Zalo's gateway ends a longer wait)", async () => {
+        const { w, client } = rig({ script: [null] });
+        w.setGate({ open: true });
+        w.configure({ bots: [bot({ pollTimeout: 120 })] });
+        await until(() => client.calls.some((c) => c[0] === "getUpdates"), "the poll");
+        assert.deepEqual(
+            client.calls.find((c) => c[0] === "getUpdates"),
+            ["getUpdates", 50],
+        );
         w.stop();
     });
 

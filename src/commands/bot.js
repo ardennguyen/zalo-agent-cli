@@ -11,6 +11,7 @@
 
 import {
     DEFAULT_POLL_TIMEOUT,
+    MAX_POLL_TIMEOUT,
     checkBotToken,
     checkWebhookSecret,
     createBotClient,
@@ -278,7 +279,11 @@ export function registerBotCommands(program) {
             "Wait for the bot's next updates (getUpdates, long poll). Works only while no webhook is set; " +
                 "Zalo advises a webhook in production",
         )
-        .option("--timeout <seconds>", "How long Zalo holds the call", String(DEFAULT_POLL_TIMEOUT))
+        .option(
+            "--timeout <seconds>",
+            `How long Zalo holds the call, 1-${MAX_POLL_TIMEOUT} (its gateway ends a longer wait)`,
+            String(DEFAULT_POLL_TIMEOUT),
+        )
         .option(...BOT_OPT)
         .action(
             run(async (opts) => {
@@ -346,14 +351,16 @@ export function registerBotCommands(program) {
 
     webhook
         .command("delete")
-        .description("Delete the webhook (the bot can then poll)")
+        .description("Delete the webhook (the bot can then poll); none set is reported as such, not as a failure")
         .option(...BOT_OPT)
         .action(
             run(async (opts) => {
                 const { name, botClient } = clientFor(opts);
                 const result = await botClient.deleteWebhook();
                 saveBot(name, { webhookUrl: null, webhookSecret: null });
-                output({ ok: true, bot: name, result }, json(), () => success("Webhook deleted"));
+                output({ ok: true, bot: name, removed: result.removed, result }, json(), () =>
+                    result.removed ? success("Webhook deleted") : info("No webhook was set: nothing to delete"),
+                );
             }),
         );
 

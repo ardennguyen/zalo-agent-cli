@@ -5,11 +5,14 @@
  *
  *     "bots": {
  *       "shop": {
- *         "mode": "poll",                  // poll (getUpdates by the engine) or webhook (Zalo -> your edge -> the
- *                                          //   engine pulls the account's event stream, botEvents.url)
+ *         "mode": "webhook",               // webhook (Zalo -> your edge -> the engine pulls the account's event
+ *                                          //   stream, botEvents.url; the default when webhookUrl is set) or poll
+ *                                          //   (getUpdates by the engine; the default without one: dev and test
+ *                                          //   only, since Zalo keeps no queue and an event between polls is lost)
  *         "handler": "companion",          // companion | agent:<slug> | routes
  *         "enabled": true,
- *         "pollTimeout": 30,               // seconds Zalo holds a getUpdates call (Zalo's own default)
+ *         "pollTimeout": 30,               // seconds Zalo holds a getUpdates call (Zalo's default; at most 50,
+ *                                          //   a larger value is held at 50: its gateway ends a longer wait)
  *         "webhookUrl": "https://edge.example.com/hooks/zbot/<ref>",   // what setWebhook registers (webhook mode)
  *         "pacing": {"perChat": "1s", "perBot": 10},                  // at most one send a second per chat, ten per bot
  *         "quota": {"monthly": 3000, "warnAt": 0.8}                   // Zalo Basic's 3,000 sends a month
@@ -22,6 +25,7 @@
  */
 import { durationMs } from "../deploy-policy.js";
 import { policyFor } from "../policy-layer.js";
+import { MAX_POLL_TIMEOUT } from "./api.js";
 
 /** The delivery modes. */
 export const BOT_MODES = Object.freeze(["poll", "webhook"]);
@@ -77,15 +81,20 @@ function checkOne(slug, v) {
     if (!isObj(v)) return { error: `${at} is not an object` };
     const extra = Object.keys(v).find((k) => !KNOWN.includes(k));
     if (extra) return { error: `${at} has an unknown key "${extra}"` };
-    const mode = v.mode === undefined ? BOT_DEFAULTS.mode : String(v.mode).trim().toLowerCase();
+    // Unset: webhook when the bot has a webhook URL (production: Zalo keeps no queue, so polling loses what arrives
+    // between two polls), else poll (dev and test).
+    const hasUrl = v.webhookUrl !== undefined && v.webhookUrl !== null;
+    const mode = v.mode === undefined ? (hasUrl ? "webhook" : BOT_DEFAULTS.mode) : String(v.mode).trim().toLowerCase();
     if (!BOT_MODES.includes(mode)) return { error: `${at}.mode is poll or webhook` };
     const handler = v.handler === undefined ? BOT_DEFAULTS.handler : String(v.handler).trim();
     if (!["companion", "routes"].includes(handler) && !AGENT.test(handler))
         return { error: `${at}.handler is companion, routes or agent:<slug>` };
     if (v.enabled !== undefined && typeof v.enabled !== "boolean") return { error: `${at}.enabled is not a boolean` };
-    const pollTimeout = v.pollTimeout === undefined ? BOT_DEFAULTS.pollTimeout : Number(v.pollTimeout);
-    if (!Number.isInteger(pollTimeout) || pollTimeout < 1 || pollTimeout > 600)
-        return { error: `${at}.pollTimeout is 1 to 600 seconds` };
+    let pollTimeout = v.pollTimeout === undefined ? BOT_DEFAULTS.pollTimeout : Number(v.pollTimeout);
+    if (!Number.isInteger(pollTimeout) || pollTimeout < 1)
+        return { error: `${at}.pollTimeout is 1 to ${MAX_POLL_TIMEOUT} seconds` };
+    // Zalo's gateway ends a wait of about 60 s or more with HTTP 504: a longer one is held at the ceiling.
+    pollTimeout = Math.min(pollTimeout, MAX_POLL_TIMEOUT);
     let webhookUrl = null;
     if (v.webhookUrl !== undefined && v.webhookUrl !== null) {
         webhookUrl = edgeUrl(v.webhookUrl);

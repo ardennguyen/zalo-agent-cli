@@ -537,9 +537,10 @@ export function botInstructionLines(bots) {
             'A bot conversation\'s threadId is `zb:<bot>:<chat>` and its messages carry `channel: {kind: "bot", bot}`; ' +
             "the sender's userId there is the bot's own, not the person's id on the account.",
         "- Reply in a bot conversation with zalo_send_message: text (more than 2000 characters goes as several " +
-            "messages), photos (JPEG, PNG, WebP), AAC voice, the file types Zalo lists, or `sticker` as a sticker id. " +
-            "A bot cannot quote, mention, react, recall, forward or send cards, videos or polls, and no other tool " +
-            "works there (BOT_UNSUPPORTED).",
+            "messages; Zalo counts an emoji as 2), photos (JPEG, PNG, WebP), AAC voice, the file types Zalo lists, " +
+            'or `sticker` as a sticker id. zalo_conversation `action: "typing"` shows the bot as typing. A bot ' +
+            "cannot quote, mention, react, recall, forward or send cards, videos or polls, and no other tool works " +
+            "there (BOT_UNSUPPORTED).",
         "- A bot writes only to people who wrote to it (BOT_NO_CONTACT), within its monthly quota (BOT_QUOTA); " +
             "while the account's Zalo login is unhealthy its bots are idle (BOT_IDLE).",
     ];

@@ -663,8 +663,9 @@ export function createAccessApi({
                 // A webhook left at Zalo would keep sending to the edge for a bot nobody runs: removed first.
                 let webhookRemoved = null;
                 try {
-                    await botClient(rec.token).deleteWebhook();
-                    webhookRemoved = true;
+                    // `removed: false`: Zalo had none set (its 400), not a failure.
+                    const r = await botClient(rec.token).deleteWebhook();
+                    webhookRemoved = r?.removed !== false;
                 } catch (e) {
                     webhookRemoved = false;
                     log(`[admin] bot ${slug}: the webhook was not removed at Zalo (${e.message})`);

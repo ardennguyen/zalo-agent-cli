@@ -317,6 +317,64 @@ describe("sends", () => {
         );
     });
 
+    it("splitting counts as Zalo does (UTF-16 units, 2000 a part) and never cuts an emoji in two", async () => {
+        const { ch } = await ready();
+        // 1999 letters then emoji: unit 2000 is an emoji's first half, so the first part ends before it.
+        const emoji = "😀";
+        const parts = splitBotText(`${"a".repeat(1999)}${emoji.repeat(5)}`);
+        assert.deepEqual(
+            parts.map((p) => p.length),
+            [1999, 10],
+        );
+        assert.equal(parts[1], emoji.repeat(5), "the emoji arrive whole");
+        for (const p of splitBotText(emoji.repeat(1500))) {
+            assert.ok(p.length <= 2000);
+            assert.equal(Array.from(p).join(""), p);
+            const first = p.charCodeAt(0);
+            const lastUnit = p.charCodeAt(p.length - 1);
+            assert.ok(!(first >= 0xdc00 && first <= 0xdfff), "no low surrogate at the start");
+            assert.ok(!(lastUnit >= 0xd800 && lastUnit <= 0xdbff), "no high surrogate at the end");
+        }
+        // Sent: 1990 code points with 10 emoji is 2000 units, one message; one more unit, two.
+        const fits = `${"a".repeat(1980)}${emoji.repeat(10)}`;
+        assert.equal((await ch.send({ threadId: thread, text: fits })).msgIds.length, 1);
+        fake.reset();
+        const r = await ch.send({ threadId: thread, text: `${fits}b` });
+        assert.equal(r.msgIds.length, 2);
+        assert.ok(fake.requests.every((q) => q.fields.text.length <= 2000));
+        assert.equal(fake.requests.map((q) => q.fields.text).join(""), `${fits}b`);
+    });
+
+    it("typing: sendChatAction for that bot and chat, no quota used; refused with BOT_IDLE while the gate is closed", async () => {
+        const { ch } = await ready();
+        const r = await ch.typing({ threadId: thread });
+        assert.deepEqual(r, {
+            success: true,
+            threadId: thread,
+            action: "typing",
+            channel: { kind: "bot", bot: "shop" },
+        });
+        assert.deepEqual(
+            fake.requests.map((q) => [q.method, q.token === FAKE_BOT_TOKEN, q.fields]),
+            [["sendChatAction", true, { chat_id: CHAT, action: "typing" }]],
+        );
+        assert.equal(ch.status().bots[0].quota.used, 0, "typing is not a message");
+        ch.noteAccountState("signed_out");
+        fake.reset();
+        await assert.rejects(ch.typing({ threadId: thread }), (e) => {
+            assert.ok(e instanceof BotSendError);
+            assert.equal(e.code, "BOT_IDLE");
+            assert.equal(e.reason, "signed_out");
+            return true;
+        });
+        assert.equal(fake.requests.length, 0, "nothing reached Zalo");
+        ch.noteAccountState("connected");
+        fake.reply("sendChatAction", { errorCode: 503 });
+        await assert.rejects(ch.typing({ threadId: thread }), (e) => e.code === "BOT_UNAVAILABLE");
+        assert.equal(fake.requests.length, 1, "one try: a late typing indicator is no use");
+        await assert.rejects(ch.typing({ threadId: "zb:nobot:x" }), (e) => e.code === "BOT_UNKNOWN");
+    });
+
     it("files go by type: a photo with the text as caption, AAC as voice, anything else as a file", async () => {
         const { ch } = await ready();
         const dir = join(SANDBOX_HOME, "zbot-send");

@@ -35,6 +35,13 @@ export const SECRET_MIN = 8;
 export const SECRET_MAX = 256;
 /** `getUpdates` `timeout` default, in seconds (Zalo's own default). */
 export const DEFAULT_POLL_TIMEOUT = 30;
+/**
+ * `getUpdates` `timeout` ceiling, in seconds: Zalo's gateway ends a wait of about 60 s or more with HTTP 504, so a
+ * longer one never returns an event.
+ */
+export const MAX_POLL_TIMEOUT = 50;
+/** The HTTP statuses of Zalo's gateway giving up on a long poll: no event, poll again. */
+const GATEWAY_TIMEOUTS = new Set([502, 504]);
 
 const MB = 1024 * 1024;
 
@@ -210,6 +217,15 @@ export function checkBotToken(token) {
 const bad = (message) => new BotApiError(message, { kind: "bad_input" });
 const chars = (s) => Array.from(String(s)).length;
 
+/**
+ * A text's length as Zalo counts it for `text` and `caption` (at most {@link MAX_TEXT}): UTF-16 code units, so an
+ * emoji outside the Basic Multilingual Plane counts 2.
+ *
+ * @param {unknown} s
+ * @returns {number}
+ */
+export const botTextLength = (s) => String(s ?? "").length;
+
 /** @param {unknown} chatId */
 function checkChatId(chatId) {
     const c = String(chatId ?? "").trim();
@@ -220,7 +236,8 @@ function checkChatId(chatId) {
 /** @param {unknown} caption */
 function checkCaption(caption) {
     if (caption === undefined || caption === null || caption === "") return undefined;
-    if (chars(caption) > MAX_TEXT) throw bad(`A caption is at most ${MAX_TEXT} characters (${chars(caption)} given)`);
+    const n = botTextLength(caption);
+    if (n > MAX_TEXT) throw bad(`A caption is at most ${MAX_TEXT} characters as Zalo counts them (UTF-16; ${n} given)`);
     return String(caption);
 }
 
@@ -458,19 +475,26 @@ export function createBotClient({ token, base, fetch: fetchImpl = globalThis.fet
         getMe: () => call("getMe"),
 
         /**
-         * `getUpdates` (long poll). Zalo's 408 (no event in the wait) is an empty list here.
-         * @param {{timeout?: number}} [opts] - seconds Zalo holds the call (default 30)
+         * `getUpdates` (long poll). Zalo's 408 (no event in the wait) is an empty list here, and so is a 504 or 502
+         * from Zalo's gateway (it gave up on the wait): no event, poll again.
+         * @param {{timeout?: number}} [opts] - seconds Zalo holds the call (default 30, at most 50)
          * @returns {Promise<object[]>} the updates (Zalo returns one event object per call; a list is kept as is)
          */
         async getUpdates({ timeout = DEFAULT_POLL_TIMEOUT } = {}) {
             const secs = Number(timeout);
-            if (!Number.isInteger(secs) || secs < 1 || secs > 600) throw bad("--timeout is 1 to 600 seconds");
+            if (!Number.isInteger(secs) || secs < 1 || secs > MAX_POLL_TIMEOUT) {
+                throw bad(
+                    `--timeout is 1 to ${MAX_POLL_TIMEOUT} seconds (Zalo's gateway ends a longer wait with HTTP 504)`,
+                );
+            }
             try {
                 const r = await call("getUpdates", { timeout: String(secs) }, { waitMs: (secs + 15) * 1000 });
                 if (r === null || r === undefined) return [];
                 return Array.isArray(r) ? r : [r];
             } catch (e) {
                 if (e instanceof BotApiError && e.code === 408) return [];
+                if (e instanceof BotApiError && (GATEWAY_TIMEOUTS.has(e.status) || GATEWAY_TIMEOUTS.has(e.code)))
+                    return [];
                 throw e;
             }
         },
@@ -481,10 +505,35 @@ export function createBotClient({ token, base, fetch: fetchImpl = globalThis.fet
          */
         setWebhook: ({ url, secretToken }) =>
             call("setWebhook", { url: checkWebhookUrl(url), secret_token: checkWebhookSecret(secretToken) }),
-        /** `deleteWebhook`: back to getUpdates. */
-        deleteWebhook: () => call("deleteWebhook"),
-        /** `getWebhookInfo`: url, updated_at. */
-        getWebhookInfo: () => call("getWebhookInfo"),
+        /**
+         * `deleteWebhook`: back to getUpdates. `removed` says whether one was set: Zalo answers 400 when none is,
+         * which is "no webhook" here, not a failure.
+         * @returns {Promise<{url?: string|null, removed: boolean}>}
+         */
+        async deleteWebhook() {
+            try {
+                const r = await call("deleteWebhook");
+                return { ...(r && typeof r === "object" ? r : {}), removed: true };
+            } catch (e) {
+                if (e instanceof BotApiError && e.code === 400) return { url: null, removed: false };
+                throw e;
+            }
+        },
+        /**
+         * `getWebhookInfo`: url, updated_at. Zalo answers 404 when no webhook is set: `{url: null}` here (an empty
+         * URL likewise).
+         * @returns {Promise<{url: string|null, updated_at?: number|null}>}
+         */
+        async getWebhookInfo() {
+            try {
+                const r = await call("getWebhookInfo");
+                if (!r || typeof r !== "object") return { url: null, updated_at: null };
+                return { ...r, url: r.url ? String(r.url) : null };
+            } catch (e) {
+                if (e instanceof BotApiError && e.code === 404) return { url: null, updated_at: null };
+                throw e;
+            }
+        },
         /** `testWebhook`: Zalo calls the webhook now; a daily limit per bot (426). */
         testWebhook: () => call("testWebhook"),
 
@@ -493,8 +542,9 @@ export function createBotClient({ token, base, fetch: fetchImpl = globalThis.fet
          * @param {{chatId: string, text: string, parseMode?: "markdown"|"html", textStyles?: object[]}} p
          */
         sendMessage({ chatId, text, parseMode, textStyles }) {
-            const n = chars(text ?? "");
-            if (n < 1 || n > MAX_TEXT) throw bad(`A message is 1 to ${MAX_TEXT} characters (${n} given)`);
+            const n = botTextLength(text);
+            if (n < 1 || n > MAX_TEXT)
+                throw bad(`A message is 1 to ${MAX_TEXT} characters as Zalo counts them (UTF-16; ${n} given)`);
             if (parseMode !== undefined && parseMode !== null && !["markdown", "html"].includes(parseMode)) {
                 throw bad("parse mode is markdown or html");
             }

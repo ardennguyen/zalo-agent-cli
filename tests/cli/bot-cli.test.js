@@ -281,6 +281,33 @@ describe("bot commands: --json contract and the request each makes", () => {
         assert.equal(fake.requests[0].fields.secret_token, body.secretToken);
     });
 
+    it("no webhook set: info (Zalo's 404) says none, delete (Zalo's 400) says nothing was removed; both succeed", async () => {
+        fake.reset();
+        fake.reply("getWebhookInfo", { errorCode: 404, description: "Not Found" });
+        const info = await json(["webhook", "info", "--bot", "shop"]);
+        assert.equal(info.body.ok, true, JSON.stringify(info.body));
+        assert.equal(info.body.result.url, null);
+        fake.reply("deleteWebhook", { errorCode: 400, description: "Bad Request" });
+        const del = await json(["webhook", "delete", "--bot", "shop"]);
+        assert.equal(del.body.ok, true, JSON.stringify(del.body));
+        assert.equal(del.body.removed, false);
+        fake.reply("deleteWebhook", { errorCode: 400, description: "Bad Request" });
+        const human = await run(["bot", "webhook", "delete", "--bot", "shop"]);
+        assert.equal(human.code, 0);
+        assert.match(human.stdout, /No webhook was set/);
+        fake.reply("getWebhookInfo", { errorCode: 404, description: "Not Found" });
+        const humanInfo = await run(["bot", "webhook", "info", "--bot", "shop"]);
+        assert.equal(humanInfo.code, 0);
+        assert.match(humanInfo.stdout, /No webhook set/);
+    });
+
+    it("poll: the gateway's 504 at the end of a long wait is no update, not an error", async () => {
+        fake.reset();
+        fake.reply("getUpdates", { status: 504, raw: "<html>504 Gateway Time-out</html>" });
+        const { body } = await json(["poll", "--bot", "shop", "--timeout", "50"]);
+        assert.deepEqual(body, { ok: true, bot: "shop", updates: [] });
+    });
+
     it("poll on a bot with a webhook: Zalo's refusal comes with the hint to delete the webhook", async () => {
         fake.reset();
         fake.reply("getUpdates", { errorCode: 400, description: "webhook is active for bot{token}" });
@@ -321,7 +348,10 @@ describe("bot commands: arguments refused before any request", () => {
         [["send-photo", FAKE_CHAT_ID, "missing.png"], /No such file/],
         [["send-voice", FAKE_CHAT_ID, "https://cdn.example.com/a.mp3"], /\.aac/],
         [["typing", FAKE_CHAT_ID, "--action", "dancing"], /typing or upload_photo/],
-        [["poll", "--timeout", "0"], /1 to 600 seconds/],
+        [["poll", "--timeout", "0"], /1 to 50 seconds/],
+        [["poll", "--timeout", "51"], /1 to 50 seconds.*504/],
+        [["poll", "--timeout", "120"], /1 to 50 seconds/],
+        [["send", FAKE_CHAT_ID, `${"a".repeat(1990)}${"😀".repeat(10)}`], /UTF-16; 2010 given/],
         [["webhook", "set", "https://localhost/hook"], /localhost or a private address/],
         [["webhook", "set", "http://hooks.example.com/hook"], /must be https/],
         [["me", "--bot", "nobody"], /No bot named 'nobody'/],

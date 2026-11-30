@@ -875,6 +875,19 @@ export function registerTools(
     });
     gateBotThreads(server, {
         send: botSend,
+        // The bot shown as typing (sendChatAction): no Zalo socket needed, refused while the login gate is closed.
+        typing: async ({ threadId }) => {
+            const bots = buffer?.bots ?? null;
+            if (!bots) return err("BOT_UNKNOWN: this server runs no Zalo Bot");
+            try {
+                const r = await bots.typing({ threadId: String(threadId) });
+                return ok({ ...r, threadType: buffer?.getThreadType?.(String(threadId)) ?? "dm" });
+            } catch (e) {
+                if (e instanceof BotSendError) return err(`${e.code}: ${e.message}`);
+                console.error("[mcp-tools] bot typing error:", e.message);
+                return err(e.message);
+            }
+        },
         // The store is a bot conversation's only history (the Bot API keeps none).
         history: async ({ threadId, limit, before }) => {
             try {

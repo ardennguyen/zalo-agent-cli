@@ -3,8 +3,12 @@
  * own beyond the Bot API client and the event stream it is given, so a test drives it with fakes.
  *
  * - **Poll mode**, one loop per bot: `deleteWebhook` once (getUpdates does not work while a webhook is set), then
- *   `getUpdates` with the bot's `pollTimeout`, again and again; each update goes to `deliver` (the daemon stores and
- *   routes it) before the next call.
+ *   `getUpdates` with the bot's `pollTimeout` (at most 50 s), again and again; each update goes to `deliver` (the
+ *   daemon stores and routes it) before the next call. **Zalo keeps no queue**: an event reaches only a poll open when
+ *   it happens, and one between two polls is lost. So the next poll is opened at once after every reply (updates, 408
+ *   "nothing", or the gateway's 504/502 at the end of a long wait), with no pause; only a real error (no answer, 401,
+ *   403, another 5xx) waits, and briefly ({@link POLL_BACKOFF_MAX_MS}). Polling is for development and tests; webhook
+ *   mode is the production one.
  * - **Webhook mode**: `setWebhook` once with the bot's URL and secret (Zalo's verification outcome is kept for the
  *   status); Zalo then posts to that edge, which queues the events, and one loop per account pulls them from the edge
  *   (`botEvents.url`, {@link createEventStream}) and acknowledges them once the daemon stored them. An event the
@@ -15,14 +19,18 @@
  *   the daemon (polled: Zalo gave it out once; pulled: it is left unacknowledged when the gate closed meanwhile).
  * - **The lease.** `deliver` answers `{leaseLost: true}` once the daemon's pool lease ended: the worker stops at once and
  *   nothing more is fetched (the daemon is on its way out, and another engine takes the account).
- * - **Back-off**: 1 s doubling to 60 s on a failure; a 401 (token invalid or reset) stops that bot until its token
- *   changes.
+ * - **Back-off**: a poll loop's 1 s doubling to 5 s on a failure (every second away from an open poll can lose an
+ *   event); the event stream's 1 s doubling to 60 s (the edge keeps the events). A 401 (token invalid or reset) stops
+ *   that bot until its token changes.
  */
 import { createHmac } from "node:crypto";
+import { MAX_POLL_TIMEOUT } from "./api.js";
 
 /** The back-off bounds. */
 export const BACKOFF_MIN_MS = 1000;
 export const BACKOFF_MAX_MS = 60_000;
+/** A poll loop's back-off ceiling: short, since an event that arrives while no poll is open is lost. */
+export const POLL_BACKOFF_MAX_MS = 5000;
 /** How long one pull waits at the edge for events (seconds). */
 export const STREAM_WAIT_SEC = 25;
 
@@ -247,7 +255,10 @@ export function createBotWorker({
                 }
                 setState(slot, "polling");
                 slot.lastPollAt = now();
-                const updates = await slot.client.getUpdates({ timeout: cfg.pollTimeout });
+                // Every reply (updates, none, the gateway's 504) loops straight back to the next poll: no pause.
+                const updates = await slot.client.getUpdates({
+                    timeout: Math.min(Number(cfg.pollTimeout) || 30, MAX_POLL_TIMEOUT),
+                });
                 if (slot.stopped || stopped) break;
                 for (const update of updates) {
                     const r = await deliverOne({ slug: slot.slug, update, source: "poll" });
@@ -269,7 +280,7 @@ export function createBotWorker({
                     await waitChange(seen);
                     continue;
                 }
-                backoff = Math.min(Math.max(BACKOFF_MIN_MS, backoff * 2), BACKOFF_MAX_MS);
+                backoff = Math.min(Math.max(BACKOFF_MIN_MS, backoff * 2), POLL_BACKOFF_MAX_MS);
                 setState(slot, "backoff", { error: msg });
                 log(`[bots] ${slot.slug}: ${msg}; again in ${backoff / 1000}s`);
                 await sleepOrChange(backoff);

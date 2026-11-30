@@ -17,12 +17,15 @@
  *   (BOT_IDLE), to a conversation nobody wrote to the bot from (BOT_NO_CONTACT), over the month's quota (BOT_QUOTA);
  *   paced per chat and per bot; Zalo's 401/422/423/429 mapped to BOT_TOKEN_INVALID, BOT_NOT_ALLOWED,
  *   BOT_CONTENT_REFUSED, BOT_QUOTA; a 403, 503 or no answer is tried again twice, then BOT_UNAVAILABLE. A sent message
- *   is stored (the Bot API keeps no history and sends no echo).
+ *   is stored (the Bot API keeps no history and sends no echo). Text is measured and split as Zalo counts it (UTF-16
+ *   code units, 2000 a message), never inside a surrogate pair.
+ * - **Typing** ({@link createBotChannel} `typing`): zalo_conversation `typing` on a `zb:` thread, by `sendChatAction`;
+ *   the same gate (BOT_IDLE), one try, not counted toward the quota.
  */
 import { fork } from "node:child_process";
 import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BotApiError, MAX_TEXT, createBotClient, redactBotToken } from "./api.js";
+import { BotApiError, MAX_TEXT, botTextLength, createBotClient, redactBotToken } from "./api.js";
 import { accountBots, publicAccountBot } from "./account-bots.js";
 import { BOT_DEFAULTS, resolveBots } from "./settings.js";
 import { botSentRow, createSeenIds, normalizeBotUpdate, parseBotThreadId } from "./ingest.js";
@@ -68,8 +71,13 @@ export class BotSendError extends Error {
     }
 }
 
+const isHighSurrogate = (c) => c >= 0xd800 && c <= 0xdbff;
+const isLowSurrogate = (c) => c >= 0xdc00 && c <= 0xdfff;
+
 /**
- * Split a text into parts of at most `max` characters, at a paragraph, a line, a sentence or a word when one is near.
+ * Split a text into parts of at most `max` characters as Zalo counts them (UTF-16 code units, ./api.js
+ * botTextLength), at a paragraph, a line, a sentence or a word when one is near, and never inside a surrogate pair
+ * (an emoji stays whole).
  *
  * @param {string} text
  * @param {number} [max]
@@ -77,23 +85,25 @@ export class BotSendError extends Error {
  */
 export function splitBotText(text, max = MAX_TEXT) {
     const parts = [];
-    let rest = Array.from(String(text ?? ""));
+    let rest = String(text ?? "");
     while (rest.length > max) {
-        const head = rest.slice(0, max).join("");
+        let end = max;
+        // The last unit a high surrogate whose low half is next: the pair goes to the next part whole.
+        if (end > 1 && isHighSurrogate(rest.charCodeAt(end - 1)) && isLowSurrogate(rest.charCodeAt(end))) end -= 1;
+        const head = rest.slice(0, end);
         let cut = -1;
         for (const sep of ["\n\n", "\n", ". ", "! ", "? ", " "]) {
             const i = head.lastIndexOf(sep);
             if (i >= max / 2) {
-                cut = Array.from(head.slice(0, i + sep.length)).length;
+                cut = i + sep.length;
                 break;
             }
         }
-        if (cut < 1) cut = max;
-        parts.push(rest.slice(0, cut).join("").trimEnd());
-        rest = rest.slice(cut);
-        while (rest.length && /\s/.test(rest[0])) rest.shift();
+        if (cut < 1) cut = end;
+        parts.push(rest.slice(0, cut).trimEnd());
+        rest = rest.slice(cut).replace(/^\s+/, "");
     }
-    if (rest.length) parts.push(rest.join(""));
+    if (rest.length) parts.push(rest);
     return parts.filter((p) => p.length > 0);
 }
 
@@ -371,7 +381,8 @@ export function createBotChannel({
      * @returns {Promise<{msgId: string, msgIds: string[], parts: number, threadId: string, threadType: string,
      *   channel: object, quota: object}>}
      */
-    async function send({ threadId, text, format = "markdown", files = [], voiceUrl, sticker, sentBy = null }) {
+    /** The bot conversation and its running bot, or the refusal: unknown, idle (the login gate) or the lease gone. */
+    function openBotThread(threadId) {
         const t = parseBotThreadId(threadId);
         if (!t) throw new BotSendError("BOT_UNKNOWN", `${threadId} is not a bot conversation id (zb:<bot>:<chat>)`);
         const b = running().find((x) => x.slug === t.bot);
@@ -389,6 +400,27 @@ export function createBotChannel({
                 },
             );
         if (!leaseCurrent()) throw new BotSendError("LEASE_LOST", "this engine's pool lease of the account ended");
+        return { t, b };
+    }
+
+    /**
+     * Show the bot as typing in a bot conversation (`sendChatAction`, action `typing`): zalo_conversation `typing` on
+     * a `zb:` thread. Refused like a send while the login gate is closed (BOT_IDLE); one try (a typing indicator that
+     * comes late is no use), Zalo's refusals mapped as for a send. Not counted toward the monthly quota.
+     *
+     * @param {{threadId: string}} p
+     * @returns {Promise<{success: true, threadId: string, action: "typing", channel: object}>}
+     */
+    async function typing({ threadId }) {
+        const { t, b } = openBotThread(threadId);
+        const client = clientOf(t.bot, b.rec);
+        const limits = { monthly: b.monthly, warnAt: b.warnAt };
+        await callWithRetry(t.bot, () => client.sendChatAction({ chatId: t.chatId, action: "typing" }), limits, 1);
+        return { success: true, threadId: String(threadId), action: "typing", channel: { kind: "bot", bot: t.bot } };
+    }
+
+    async function send({ threadId, text, format = "markdown", files = [], voiceUrl, sticker, sentBy = null }) {
+        const { t, b } = openBotThread(threadId);
         if (!state.hasContact(t.bot, t.chatId))
             throw new BotSendError(
                 "BOT_NO_CONTACT",
@@ -402,7 +434,7 @@ export function createBotChannel({
         const items = files.map((f) => ({ method: botMethodForFile(f.name), file: f, caption: null }));
         // A text with files is the first photo's or file's caption when it fits; else it goes as its own messages.
         const captioned = items.find((i) => i.method !== "sendVoice");
-        if (text && captioned && Array.from(text).length <= MAX_TEXT) captioned.caption = text;
+        if (text && captioned && botTextLength(text) <= MAX_TEXT) captioned.caption = text;
         else if (text) for (const part of splitBotText(text)) items.push({ method: "sendMessage", text: part });
         if (voiceUrl) items.push({ method: "sendVoice", url: voiceUrl });
         if (sticker) items.push({ method: "sendSticker", sticker });
@@ -455,7 +487,7 @@ export function createBotChannel({
         return botClient.sendFile({ chatId, file: upload, fileName: it.file.name, caption: it.caption ?? undefined });
     }
 
-    async function callWithRetry(slug, fn, limits) {
+    async function callWithRetry(slug, fn, limits, attempts = 3) {
         let wait = 1000;
         for (let attempt = 1; ; attempt++) {
             try {
@@ -470,7 +502,11 @@ export function createBotChannel({
                 }
                 if (mapped) throw new BotSendError(mapped[0], `${mapped[1]} (Zalo ${e.code})`, { zaloCode: e.code });
                 if (e.kind === "bad_input" || !e.retryable) throw new BotSendError("BOT_BAD_INPUT", e.message);
-                if (attempt >= 3) throw new BotSendError("BOT_UNAVAILABLE", `${e.message}; tried 3 times`);
+                if (attempt >= attempts)
+                    throw new BotSendError(
+                        "BOT_UNAVAILABLE",
+                        attempts > 1 ? `${e.message}; tried ${attempts} times` : e.message,
+                    );
                 await sleep(wait);
                 wait *= 2;
             }
@@ -582,6 +618,7 @@ export function createBotChannel({
         },
         handleUpdate,
         send,
+        typing,
         status,
         /** Whether the channel runs any bot (a `bots` block with a linked bot). */
         active: () => running().length > 0,

@@ -46,21 +46,21 @@ Gói miễn phí của Zalo cho phép 3 bot mỗi tài khoản Zalo; mỗi bot t
 | `bot list` | không | Các bot đã lưu (không hiện token) |
 | `bot logout [--bot <tên>]` | không | Xóa token của bot trên máy này |
 | `bot me` | `getMe` | id, `account_name`, `account_type`, `can_join_groups` |
-| `bot send <chat-id> <text> [--parse-mode markdown\|html] [--text-styles <json>]` | `sendMessage` | Văn bản, 1-2000 ký tự |
+| `bot send <chat-id> <text> [--parse-mode markdown\|html] [--text-styles <json>]` | `sendMessage` | Văn bản, 1-2000 ký tự theo cách Zalo đếm (đơn vị UTF-16: một emoji tính 2) |
 | `bot send-photo <chat-id> <file> [--caption <text>]` | `sendPhoto` | Tệp JPEG/PNG/WebP (tối đa 10 MB) hoặc URL https (tối đa 2 MB) |
 | `bot send-file <chat-id> <file> [--name <tên-tệp>] [--caption <text>]` | `sendFile` | Tệp thuộc các loại Zalo liệt kê, tối đa 50 MB (URL: 20 MB) |
 | `bot send-voice <chat-id> <file>` | `sendVoice` | Chỉ AAC (`.aac`), tối đa 16 MB, không có chú thích |
 | `bot send-sticker <chat-id> <sticker-id>` | `sendSticker` | Id sticker từ trang sticker của Zalo |
 | `bot typing <chat-id> [--action typing]` | `sendChatAction` | Hiện bot đang soạn tin |
-| `bot poll [--timeout <giây>]` | `getUpdates` | Chờ cập nhật (Mặc định: 30 giây, như mặc định của Zalo) |
+| `bot poll [--timeout <giây>]` | `getUpdates` | Chờ cập nhật, 1-50 giây (Mặc định: 30 giây, như mặc định của Zalo) |
 | `bot webhook set <url> [--secret-stdin]` | `setWebhook` | Đặt webhook (chỉ CLI) |
-| `bot webhook delete` | `deleteWebhook` | Xóa webhook (polling hoạt động lại) |
-| `bot webhook info` | `getWebhookInfo` | `url`, `updated_at` |
+| `bot webhook delete` | `deleteWebhook` | Xóa webhook (polling hoạt động lại); chưa đặt webhook thì là `removed: false`, không phải lỗi |
+| `bot webhook info` | `getWebhookInfo` | `url`, `updated_at`; chưa đặt webhook thì là `url: null`, không phải lỗi |
 | `bot webhook test` | `testWebhook` | Zalo gọi webhook ngay và báo kết quả |
 
 Mọi lệnh nhận `--bot <tên>` và cờ chung `--json`. `<file>` là đường dẫn cục bộ (tải lên bằng `multipart/form-data`) hoặc URL `https://` công khai (Zalo tự tải). Mỗi lần gửi được tính vào hạn mức tin hằng tháng của bot.
 
-Được kiểm tra trước khi gửi, theo tài liệu của Zalo: văn bản 1-2000 ký tự, chú thích tối đa 2000, `file_name` tối đa 255 với phần mở rộng khớp tệp, loại và dung lượng tệp được chấp nhận, URL `https`, `.aac` cho tin thoại, URL webhook là `https` công khai (không phải localhost hay địa chỉ nội bộ), secret webhook 8-256 ký tự, `--timeout` 1-600.
+Được kiểm tra trước khi gửi, theo tài liệu của Zalo: văn bản 1-2000 ký tự, chú thích tối đa 2000 (đếm như Zalo đếm, theo đơn vị mã UTF-16: một emoji ngoài mặt phẳng cơ bản tính 2), `file_name` tối đa 255 với phần mở rộng khớp tệp, loại và dung lượng tệp được chấp nhận, URL `https`, `.aac` cho tin thoại, URL webhook là `https` công khai (không phải localhost hay địa chỉ nội bộ), secret webhook 8-256 ký tự, `--timeout` 1-50 (cổng của Zalo kết thúc lần chờ từ khoảng 60 giây trở lên bằng HTTP 504).
 
 ## Phản hồi JSON
 
@@ -69,7 +69,8 @@ Mọi lệnh nhận `--bot <tên>` và cờ chung `--json`. `<file>` là đườ
 | `bot login` | `{ok, bot, botId, name, accountType, canJoinGroups, tokenHint, webhookUrl, webhookSecretHint, addedAt, updatedAt, replaced, checked}` |
 | `bot list` | `[{bot, botId, name, accountType, canJoinGroups, tokenHint, webhookUrl, webhookSecretHint, addedAt, updatedAt}]` |
 | `bot logout` | `{ok, bot, removed}` |
-| `bot me`, `bot webhook delete\|info\|test` | `{ok, bot, result}` (`result` là của Zalo) |
+| `bot me`, `bot webhook info\|test` | `{ok, bot, result}` (`result` là của Zalo; `webhook info` khi chưa đặt webhook: `result.url` là `null`) |
+| `bot webhook delete` | `{ok, bot, removed, result}` (`removed: false`: chưa đặt webhook nào) |
 | `bot send`, `send-photo`, `send-file`, `send-voice`, `send-sticker` | `{ok, bot, chatId, result: {message_id, date, …}}` |
 | `bot typing` | `{ok, bot, chatId, action, result}` |
 | `bot poll` | `{ok, bot, updates: [ … ]}` (các đối tượng cập nhật của Zalo; không có gì trong thời gian chờ: `[]`) |
@@ -80,9 +81,9 @@ Mọi lệnh nhận `--bot <tên>` và cờ chung `--json`. `<file>` là đườ
 
 ## Nhận tin: polling hoặc webhook
 
-Zalo có hai cách và chúng loại trừ nhau: `getUpdates` không hoạt động khi đã đặt webhook (chạy `bot webhook delete` trước). Zalo khuyên dùng polling khi chạy cục bộ và thử nghiệm, và webhook khi chạy thật để không bỏ lỡ sự kiện.
+Zalo có hai cách và chúng loại trừ nhau: `getUpdates` không hoạt động khi đã đặt webhook (chạy `bot webhook delete` trước). **Polling chỉ dùng khi phát triển và thử nghiệm; khi chạy thật hãy dùng webhook.** Zalo không giữ hàng đợi cho bot: một sự kiện chỉ được giao cho lần gọi `getUpdates` đang mở lúc nó xảy ra, và sự kiện đến giữa hai lần gọi sẽ mất.
 
-- **Polling** — `bot poll` thực hiện một lần gọi long-poll và in những gì Zalo trả về. Hết thời gian chờ mà không có sự kiện (mã 408 của Zalo) là danh sách rỗng, không phải lỗi.
+- **Polling** — `bot poll` thực hiện một lần gọi long-poll và in những gì Zalo trả về. Hết thời gian chờ mà không có sự kiện (mã 408 của Zalo, hoặc mã 504 cổng của Zalo trả khi chờ quá lâu) là danh sách rỗng, không phải lỗi. Sự kiện gửi tới lúc không có `bot poll` nào đang chạy sẽ không được giao sau.
 - **Webhook** — `bot webhook set https://example.com/zbot` đăng ký URL kèm một secret. Zalo gửi secret đó trong header **`X-Bot-Api-Secret-Token`** của mọi lần gọi: kiểm tra nó ở mỗi request và trả `2xx` ngay (xử lý sau; endpoint chậm bị coi là không truy cập được). Secret lấy từ `ZALO_BOT_WEBHOOK_SECRET` hoặc `--secret-stdin`; nếu không có, engine tạo một secret 48 ký tự, gửi cho Zalo, lưu lại và hiện **một lần** (`secretToken` trong phản hồi JSON). Zalo lưu URL ngay cả khi lần gọi thử thất bại; `result.verification.outcome` cho biết kết quả (`webhook.ok`, `webhook.http.403`, `webhook.http.404`, `webhook.http.5xx`, `webhook.http.other` — không theo chuyển hướng —, `webhook.err.tls`, `webhook.err.unreachable`). `bot webhook test` gọi thử lại (vài lần mỗi ngày cho mỗi bot, quá giới hạn là lỗi 426).
 
 Một cập nhật (kết quả polling hoặc nội dung webhook) có `event_name` (`message.text.received`, `.image.`, `.sticker.`, `.voice.`, `.file.`, `.link.`, `message.unsupported.received`) và `message` gồm `message_id`, `date`, `from {id, display_name, is_bot}`, `chat {id, chat_type}` cùng các trường nội dung. Trả lời bằng `chat.id`. `file_url` có thể hết hiệu lực: tải về sớm.
@@ -103,11 +104,12 @@ Một cập nhật (kết quả polling hoặc nội dung webhook) có `event_na
 
 | Mã | Ý nghĩa | Xử lý |
 |---|---|---|
-| 400 | Request sai | không thử lại |
+| 400 | Request sai | không thử lại (`deleteWebhook` khi chưa đặt webhook: `removed: false`) |
 | 401 | Token không hợp lệ hoặc đã bị đặt lại | đăng nhập lại: `bot login --bot <tên>` |
 | 403 | Lỗi hệ thống của Zalo | thử lại sau |
-| 404 | Không có phương thức này | — |
+| 404 | Không có phương thức này | `getWebhookInfo` khi chưa đặt webhook: `url: null` |
 | 408 | `getUpdates` không có sự kiện | `bot poll` trả `[]` |
+| 502 / 504 | Cổng của Zalo kết thúc một lần chờ `getUpdates` | `bot poll` trả `[]`; daemon gọi lại ngay |
 | 410 | `chat_id` không hợp lệ | — |
 | 422 | Bot không được nhắn tin tới `chat_id` này | không thử lại |
 | 423 | Zalo từ chối nội dung (từ ngữ nhạy cảm hoặc bị cấm) | không thử lại |
@@ -151,7 +153,7 @@ DELETE /zalo/admin/access/<ownId>/bots/shop   gỡ bot (webhook ở Zalo đượ
 ```json
 "bots": {
   "shop": {
-    "mode": "poll",
+    "mode": "webhook",
     "handler": "companion",
     "enabled": true,
     "pollTimeout": 30,
@@ -165,10 +167,10 @@ DELETE /zalo/admin/access/<ownId>/bots/shop   gỡ bot (webhook ở Zalo đượ
 
 | Khóa | Mặc định | Ý nghĩa |
 |---|---|---|
-| `mode` | `poll` | `poll`: engine gọi `getUpdates` (webhook ở Zalo được xóa trước). `webhook`: Zalo gửi tới `webhookUrl` (một edge bạn chạy), nơi xếp hàng các sự kiện; engine kéo chúng từ `botEvents.url` |
+| `mode` | `webhook` khi có `webhookUrl`, nếu không thì `poll` | `webhook` (chạy thật): Zalo gửi tới `webhookUrl` (một edge bạn chạy), nơi xếp hàng các sự kiện; engine kéo chúng từ `botEvents.url`. `poll` (chỉ để phát triển và thử nghiệm): engine gọi `getUpdates` (webhook ở Zalo được xóa trước); Zalo không giữ hàng đợi, nên sự kiện đến giữa hai lần poll, hay lúc các bot đang nghỉ, sẽ mất |
 | `handler` | `companion` | ai nhận tin của bot: `companion` (agent companion của tài khoản; không có thì bảng tuyến quyết định), `agent:<slug>`, hoặc `routes` (bảng tuyến, với điều kiện `channel`). Khi tắt định tuyến, mọi agent đều thấy chúng, như mọi tin |
 | `enabled` | `true` | `false` giữ bot đã gắn nhưng không chạy |
-| `pollTimeout` | `30` | số giây Zalo giữ một lần gọi `getUpdates` (mặc định của chính Zalo), 1-600 |
+| `pollTimeout` | `30` | số giây Zalo giữ một lần gọi `getUpdates` (mặc định của chính Zalo), 1-50; giá trị lớn hơn được giữ ở 50 (cổng của Zalo kết thúc lần chờ từ khoảng 60 giây trở lên bằng HTTP 504) |
 | `webhookUrl` | không có | URL https mà `setWebhook` đăng ký (cần ở chế độ webhook) cùng `webhookSecret` của bot |
 | `pacing.perChat` | `1s` | tối thiểu khoảng này giữa hai lần gửi trong một cuộc trò chuyện (`0`: không) |
 | `pacing.perBot` | `10` | tối đa số lần gửi mỗi giây cho mỗi bot |
@@ -182,9 +184,10 @@ DELETE /zalo/admin/access/<ownId>/bots/shop   gỡ bot (webhook ở Zalo đượ
 - **Tiến trình riêng.** Các vòng nhận tin chạy trong một tiến trình con do daemon tạo (`zbot-worker.js`), nên Bot API chậm không bao giờ giữ listener cá nhân. Nó kết thúc cùng daemon. Daemon giữ kho, bộ đệm của agent, định tuyến và webhook.
 - **Gắn với phiên đăng nhập còn tốt.** Khi phiên của tài khoản ổn (đang kết nối, hoặc đỗ theo nhu cầu), các bot chạy. Khi phiên hỏng (`login_needed`), bị đăng xuất, nhường cho phiên khác hoặc bị đá ra, chúng không làm gì: không `getUpdates`, không kéo sự kiện từ edge (edge giữ chúng), không gửi (`BOT_IDLE`). Trạng thái nói lý do (`reason`: `login_broken`, `signed_out`, `yielded`, `kicked`); chúng chạy lại khi phiên ổn trở lại. Tài khoản theo nhu cầu đang đỗ không đánh thức socket Zalo vì bot: bot không cần socket.
 - **Lease.** Ở chế độ lease, chỉ engine giữ lease của tài khoản chạy bot của nó; cập nhật lấy về đúng lúc lease hết thì không được lưu (người giữ tiếp theo tiếp quản).
-- **Chờ lại.** Lần gọi lỗi chờ 1 giây, gấp đôi tới 60 giây. Lỗi 401 dừng bot đó (`tokenState: "invalid"`) cho tới khi gắn token mới.
+- **Poll nối tiếp nhau.** Ở chế độ poll, lần `getUpdates` sau được mở ngay sau mỗi lần trả lời (có cập nhật, mã 408 của Zalo, hay mã 504/502 của cổng), không nghỉ: Zalo chỉ giao sự kiện cho lần gọi đang mở lúc nó xảy ra. Chỉ lỗi thật (không trả lời, 403, mã 5xx khác) mới chờ: 1 giây, gấp đôi tới 5 giây. Luồng sự kiện của edge (chế độ webhook) chờ 1 giây, gấp đôi tới 60 giây (edge giữ các sự kiện). Lỗi 401 dừng bot đó (`tokenState: "invalid"`) cho tới khi gắn token mới.
 - **Nhận tin.** Mỗi cập nhật thành một tin trong cuộc trò chuyện `zb:<bot>:<chat>` (mã tin `zb:<bot>:<message_id>`), với `channel: {kind: "bot", bot, botId, event}`; `senderId` là mã Zalo cấp riêng cho bot (không phải mã của người đó trên tài khoản). Tin được chống trùng, lưu cùng cuộc trò chuyện (Bot API không giữ lịch sử: đây là bản duy nhất), ảnh, giọng nói hay tệp được tải ngay (URL tệp của Zalo có thể hết hạn) vào thư mục media của cuộc trò chuyện, rồi giao cho agent theo `handler` của bot; webhook của tài khoản nhận nó như mọi tin. Tin nhóm (beta: Zalo chỉ gửi tin nhắc tới bot và tin trả lời bot) được tính là tin nhắc tới tài khoản. `message.unsupported.received` (người gửi được bảo vệ) đến với `unsupported: true` và không có nội dung.
-- **Gửi.** `zalo_send_message` với threadId `zb:` đi qua bot: `text` (markdown trừ khi `format: "plain"`; quá 2000 ký tự thì tách thành nhiều tin), `files`/`filePath` (JPEG/PNG/WebP qua `sendPhoto` với text làm chú thích, `.aac` qua `sendVoice`, các loại khác được chấp nhận qua `sendFile`), `voiceUrl`, và `sticker` là mã sticker. Mỗi lần gửi chờ tới lượt theo nhịp gửi, được tính vào hạn mức tháng và được lưu cùng agent đã gửi. Bị từ chối trước khi hỏi Zalo: `BOT_UNSUPPORTED` (trích dẫn, nhắc tên, thẻ liên kết hay danh thiếp, video, thẻ ngân hàng, chuyển khoản QR, mức khẩn; mọi công cụ trừ gửi và đọc), `BOT_NO_CONTACT` (chưa ai trong cuộc trò chuyện đó nhắn cho bot: Zalo chỉ cho bot nhắn người đã nhắn nó), `BOT_IDLE`, `BOT_QUOTA` (đã dùng hết hạn mức tháng). Từ Zalo: 401 `BOT_TOKEN_INVALID`, 422 `BOT_NOT_ALLOWED`, 423 `BOT_CONTENT_REFUSED` (không thử lại), 429 `BOT_QUOTA` (không gửi cho tới tháng sau), 403, 503 hay không trả lời thì thử ba lần, rồi `BOT_UNAVAILABLE`.
+- **Gửi.** `zalo_send_message` với threadId `zb:` đi qua bot: `text` (markdown trừ khi `format: "plain"`; quá 2000 ký tự theo cách Zalo đếm, đơn vị UTF-16, thì tách thành nhiều tin, không bao giờ cắt giữa một emoji), `files`/`filePath` (JPEG/PNG/WebP qua `sendPhoto` với text làm chú thích, `.aac` qua `sendVoice`, các loại khác được chấp nhận qua `sendFile`), `voiceUrl`, và `sticker` là mã sticker. Mỗi lần gửi chờ tới lượt theo nhịp gửi, được tính vào hạn mức tháng và được lưu cùng agent đã gửi. Bị từ chối trước khi hỏi Zalo: `BOT_UNSUPPORTED` (trích dẫn, nhắc tên, thẻ liên kết hay danh thiếp, video, thẻ ngân hàng, chuyển khoản QR, mức khẩn; mọi công cụ trừ gửi và đọc), `BOT_NO_CONTACT` (chưa ai trong cuộc trò chuyện đó nhắn cho bot: Zalo chỉ cho bot nhắn người đã nhắn nó), `BOT_IDLE`, `BOT_QUOTA` (đã dùng hết hạn mức tháng). Từ Zalo: 401 `BOT_TOKEN_INVALID`, 422 `BOT_NOT_ALLOWED`, 423 `BOT_CONTENT_REFUSED` (không thử lại), 429 `BOT_QUOTA` (không gửi cho tới tháng sau), 403, 503 hay không trả lời thì thử ba lần, rồi `BOT_UNAVAILABLE`.
+- **Đang gõ.** `zalo_conversation {action: "typing", threadId: "zb:…"}` hiện bot đang gõ trong cuộc trò chuyện đó (`sendChatAction`), bị từ chối bằng `BOT_IDLE` như khi gửi lúc đăng nhập không ổn; thử một lần, không tính vào hạn mức. Các thao tác khác của công cụ này là `BOT_UNSUPPORTED`.
 - **Đọc.** `zalo_get_messages`, `zalo_wait_for_message`, `zalo_mark_read`, `zalo_search_messages`, `zalo_view_media` và các danh sách cuộc trò chuyện dùng được cho cuộc trò chuyện của bot; `zalo_get_history` chỉ đọc kho.
 - **Trạng thái và sự kiện.** `GET …/bots` cho `state` của mỗi bot (`polling`, `webhook`, `idle` kèm `reason`, `token_invalid`, `backoff`, `error`, `disabled`, `not_linked`, `not_configured`), `mode`, `handler`, `tokenState`, `lastEventAt`, `webhook` (kết quả kiểm tra của Zalo), `quota {month, used, limit, state}`, `users` (số người đã nhắn bot; gói miễn phí của Zalo: 50 mỗi bot) và `pacing` đang áp dụng, kèm `defaults`. Mỗi thay đổi trạng thái của bot là một sự kiện `bot` `{event: "bot", accountId, bot, state, previous, reason?, mode, tokenState, quota?, at}` trên webhook của tài khoản và luồng của fleet controller (`GET /zalo/admin/events`).
 

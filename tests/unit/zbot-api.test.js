@@ -16,8 +16,10 @@ import {
     BOT_API_BASE,
     BOT_ERRORS,
     BotApiError,
+    MAX_POLL_TIMEOUT,
     MULTIPART_METHODS,
     botApiBase,
+    botTextLength,
     checkBotToken,
     checkWebhookUrl,
     createBotClient,
@@ -105,8 +107,8 @@ describe("Bot API client: every method", () => {
         assert.deepEqual(last().fields, { url: "https://hooks.example.com/zbot", secret_token: secret });
         assert.equal((await bot.getWebhookInfo()).url, "https://hooks.example.com/zbot");
         assert.equal((await bot.testWebhook()).outcome, "webhook.ok");
-        assert.deepEqual(await bot.deleteWebhook(), { url: "" });
-        assert.equal((await bot.getWebhookInfo()).url, "");
+        assert.deepEqual(await bot.deleteWebhook(), { url: "", removed: true });
+        assert.equal((await bot.getWebhookInfo()).url, null, "an empty URL is no webhook");
         assert.deepEqual(
             fake.requests.map((r) => r.method),
             ["setWebhook", "getWebhookInfo", "testWebhook", "deleteWebhook", "getWebhookInfo"],
@@ -125,6 +127,32 @@ describe("Bot API client: every method", () => {
         fake.reply("getUpdates", { errorCode: 408, status: 200, description: "Request timeout" });
         assert.deepEqual(await bot.getUpdates(), []);
         assert.deepEqual(last().fields, { timeout: "30" }, "Zalo's default of 30 s is sent when none is given");
+    });
+
+    it("getUpdates: the gateway's 504 or 502 at the end of a long wait is no update, not an error", async () => {
+        fake.reply("getUpdates", { status: 504, raw: "<html>504 Gateway Time-out</html>" });
+        assert.deepEqual(await bot.getUpdates({ timeout: 50 }), []);
+        fake.reply("getUpdates", { status: 502, raw: "<html>502 Bad Gateway</html>" });
+        assert.deepEqual(await bot.getUpdates({ timeout: 50 }), []);
+        fake.reply("getUpdates", { errorCode: 504, description: "Gateway Timeout" });
+        assert.deepEqual(await bot.getUpdates({ timeout: 50 }), []);
+        assert.equal(fake.requests.length, 3);
+        // Another 5xx is still a failure (the worker backs off on it).
+        fake.reply("getUpdates", { status: 500, raw: "oops" });
+        const e = await botError(() => bot.getUpdates({ timeout: 50 }));
+        assert.equal(e.status, 500);
+    });
+
+    it("no webhook set: getWebhookInfo's 404 is {url: null}, deleteWebhook's 400 is removed: false", async () => {
+        fake.reply("getWebhookInfo", { errorCode: 404, description: "Not Found" });
+        assert.deepEqual(await bot.getWebhookInfo(), { url: null, updated_at: null });
+        fake.reply("deleteWebhook", { errorCode: 400, description: "Bad Request" });
+        assert.deepEqual(await bot.deleteWebhook(), { url: null, removed: false });
+        // Other failures stay failures.
+        fake.reply("getWebhookInfo", { errorCode: 401, description: "Unauthorized" });
+        assert.equal((await botError(() => bot.getWebhookInfo())).code, 401);
+        fake.reply("deleteWebhook", { errorCode: 503, description: "Maintenance" });
+        assert.equal((await botError(() => bot.deleteWebhook())).code, 503);
     });
 });
 
@@ -212,8 +240,28 @@ describe("Bot API client: local checks", () => {
         );
         await botError(() => bot.sendMessage({ chatId: "", text: "hi" }));
         assert.equal(fake.requests.length, n);
-        await bot.sendMessage({ chatId: FAKE_CHAT_ID, text: "😀".repeat(2000) });
-        assert.equal(last().method, "sendMessage", "2000 emoji are 2000 characters");
+    });
+
+    it("text and captions are counted as Zalo does, in UTF-16 code units: an emoji is 2", async () => {
+        // 1990 code points with 10 emoji = 2000 units: accepted. One more unit: refused before any call.
+        const fits = `${"a".repeat(1980)}${"😀".repeat(10)}`;
+        assert.equal(Array.from(fits).length, 1990);
+        assert.equal(botTextLength(fits), 2000);
+        await bot.sendMessage({ chatId: FAKE_CHAT_ID, text: fits });
+        assert.equal(last().fields.text, fits);
+        const n = fake.requests.length;
+        const over = await botError(() => bot.sendMessage({ chatId: FAKE_CHAT_ID, text: `${fits}b` }));
+        assert.match(over.message, /2001 given/);
+        // 2000 code points, 10 of them emoji (2010 units): what Zalo refused with a 400 is refused here.
+        const zaloRefused = `${"a".repeat(1990)}${"😀".repeat(10)}`;
+        assert.equal(Array.from(zaloRefused).length, 2000);
+        await botError(() => bot.sendMessage({ chatId: FAKE_CHAT_ID, text: zaloRefused }));
+        await botError(() =>
+            bot.sendPhoto({ chatId: FAKE_CHAT_ID, photo: "https://cdn.example.com/a.jpg", caption: zaloRefused }),
+        );
+        assert.equal(fake.requests.length, n, "refused before any call");
+        await bot.sendPhoto({ chatId: FAKE_CHAT_ID, photo: "https://cdn.example.com/a.jpg", caption: fits });
+        assert.equal(last().fields.caption, fits);
     });
 
     it("a webhook must be public https; the secret is 8-256 characters", async () => {
@@ -232,9 +280,12 @@ describe("Bot API client: local checks", () => {
         assert.equal(fake.requests.length, 0);
     });
 
-    it("getUpdates timeout is 1-600 seconds; sendChatAction takes typing or upload_photo", async () => {
+    it("getUpdates timeout is 1-50 seconds; sendChatAction takes typing or upload_photo", async () => {
         await botError(() => bot.getUpdates({ timeout: 0 }));
         await botError(() => bot.getUpdates({ timeout: "abc" }));
+        const long = await botError(() => bot.getUpdates({ timeout: MAX_POLL_TIMEOUT + 1 }));
+        assert.match(long.message, /1 to 50 seconds/);
+        await botError(() => bot.getUpdates({ timeout: 120 }));
         await botError(() => bot.sendChatAction({ chatId: FAKE_CHAT_ID, action: "dancing" }));
         assert.equal(fake.requests.length, 0);
     });

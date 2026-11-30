@@ -763,10 +763,10 @@ A Zalo Bot (Zalo's official Bot API, `bot-api.zaloplatforms.com`, docs at bot.za
 | `send-voice <chat-id> <file> [--bot <name>]` | `sendVoice`: AAC only (`.aac`, field `voice`, at most 16 MB) or an https URL ending in `.aac` (`voice_url`); no caption. |
 | `send-sticker <chat-id> <sticker-id> [--bot <name>]` | `sendSticker`: a sticker id from Zalo's sticker site. |
 | `typing <chat-id> [--action <action>] [--bot <name>]` | `sendChatAction`; `--action` default `typing` (`upload_photo` is listed by Zalo as coming). |
-| `poll [--timeout <seconds>] [--bot <name>]` | `getUpdates` long poll, `--timeout` 1-600, default 30 (Zalo's default). Replies `{ok, bot, updates: [...]}`; no event within the wait (Zalo's 408) is `[]`. Works only while no webhook is set. |
+| `poll [--timeout <seconds>] [--bot <name>]` | `getUpdates` long poll, `--timeout` 1-50, default 30 (Zalo's default; its gateway ends a wait of about 60 s or more with HTTP 504). Replies `{ok, bot, updates: [...]}`; no event within the wait (Zalo's 408, or its gateway's 504/502) is `[]`. Works only while no webhook is set. Zalo keeps no queue: an event sent while no poll is open is lost, so polling is for development and tests; use a webhook in production. |
 | `webhook set <url> [--secret-stdin] [--bot <name>]` | `setWebhook`: a public https URL (not localhost or a private address). The secret (8-256 characters, sent by Zalo in `X-Bot-Api-Secret-Token`): `ZALO_BOT_WEBHOOK_SECRET`, else standard input with `--secret-stdin`, else a new 48-character one, shown once (`secretToken`). Replies Zalo's `verification {ok, url, outcome, hint}`. CLI only. |
-| `webhook delete [--bot <name>]` | `deleteWebhook` (polling works again). |
-| `webhook info [--bot <name>]` | `getWebhookInfo`: `url`, `updated_at`. |
+| `webhook delete [--bot <name>]` | `deleteWebhook` (polling works again). Replies `{ok, bot, removed, result}`; none set (Zalo's 400) is `removed: false`, not a failure. |
+| `webhook info [--bot <name>]` | `getWebhookInfo`: `url`, `updated_at`; none set (Zalo's 404) is `url: null`, not a failure. |
 | `webhook test [--bot <name>]` | `testWebhook`: Zalo calls the webhook now; `outcome` `webhook.ok`, `webhook.http.403\|404\|5xx\|other`, `webhook.err.tls\|unreachable`. A daily limit per bot (426). |
 
 ---

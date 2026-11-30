@@ -8,6 +8,8 @@
  * - The reads work on what the bot channel stored: `zalo_get_messages`, `zalo_wait_for_message`, `zalo_mark_read`,
  *   `zalo_search_messages`, `zalo_view_media`, the conversation lists, and `zalo_get_history` (the store only: the Bot
  *   API has no history to fetch).
+ * - `zalo_conversation` `typing` in a bot conversation shows the bot as typing (the Bot API's `sendChatAction`), under
+ *   the same login gate as a send (BOT_IDLE); its other actions are refused.
  * - Every other tool, and what a bot cannot do (quote, mention, link card, contact card, video, bank card, QR
  *   transfer, urgency), is refused with `BOT_UNSUPPORTED` and says why; nothing is sent.
  */
@@ -81,9 +83,10 @@ export function botSendRefusal(args) {
  * @param {object} deps
  * @param {(args: object, extra: object) => Promise<object>} deps.send - zalo_send_message to a bot conversation
  * @param {(args: object) => Promise<object>} deps.history - zalo_get_history of a bot conversation (the store)
+ * @param {((args: object) => Promise<object>)|null} [deps.typing] - zalo_conversation `typing` in a bot conversation
  * @param {(message: string) => object} deps.err - the tool error reply
  */
-export function gateBotThreads(server, { send, history, err }) {
+export function gateBotThreads(server, { send, history, typing = null, err }) {
     if (typeof server?.registerTool !== "function") return;
     const raw = server.registerTool.bind(server);
     server.registerTool = (name, meta, handler) =>
@@ -91,6 +94,7 @@ export function gateBotThreads(server, { send, history, err }) {
             if (!namesBotId(args)) return handler(args, extra);
             if (name === "zalo_send_message") return send(args, extra);
             if (name === "zalo_get_history") return history(args);
+            if (name === "zalo_conversation" && args?.action === "typing" && typing) return typing(args);
             // A bot's ids are its own: the check that an id is known to the personal account does not apply.
             if (BOT_READ_TOOLS.has(name)) return handler({ ...args, allowUnknown: true }, extra);
             return err(

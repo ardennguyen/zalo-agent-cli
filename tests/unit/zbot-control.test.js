@@ -51,6 +51,25 @@ describe("the bots block", () => {
         assert.equal(BOT_DEFAULTS.monthly, 3000, "Zalo Basic's monthly sends");
     });
 
+    it("pollTimeout: a value over 50 s is held at 50 (Zalo's gateway ends a longer wait); 0 or a fraction refused", () => {
+        assert.equal(checkBots({ shop: { pollTimeout: 120 } }).value[0].pollTimeout, 50);
+        assert.equal(checkBots({ shop: { pollTimeout: 50 } }).value[0].pollTimeout, 50);
+        assert.equal(checkBots({ shop: { pollTimeout: 5 } }).value[0].pollTimeout, 5);
+        assert.match(checkBots({ shop: { pollTimeout: 0 } }).error, /pollTimeout is 1 to 50/);
+        assert.match(checkBots({ shop: { pollTimeout: 2.5 } }).error, /pollTimeout/);
+    });
+
+    it("mode unset: webhook when the bot has a webhook URL (production), else poll (dev and test)", () => {
+        const url = "https://edge.example.com/hooks/zbot/r1";
+        assert.equal(checkBots({ shop: { webhookUrl: url } }).value[0].mode, "webhook");
+        assert.equal(checkBots({ shop: {} }).value[0].mode, "poll");
+        assert.equal(
+            checkBots({ shop: { webhookUrl: url, mode: "poll" } }).value[0].mode,
+            "poll",
+            "an explicit mode wins",
+        );
+    });
+
     it("refuses what cannot run: a bad name, mode, handler, webhook without an https URL, odd pacing", () => {
         for (const [v, re] of [
             [{ Shop: {} }, /not a bot name/],
@@ -238,6 +257,27 @@ describe("the MCP tools and zb: ids", () => {
             ["zalo_undo", null],
         ]);
         assert.ok(BOT_READ_TOOLS.has("zalo_wait_for_message"));
+    });
+
+    it("zalo_conversation typing in a bot conversation goes to the bot; its other actions are refused", async () => {
+        const server = fakeServer();
+        const calls = [];
+        gateBotThreads(server, {
+            send: async () => ({ ok: "sent" }),
+            history: async () => ({ ok: "history" }),
+            typing: async (args) => (calls.push(["typing", args.threadId]), { ok: "typing" }),
+            err: (m) => ({ isError: true, text: m }),
+        });
+        server.registerTool("zalo_conversation", {}, async (args) => (calls.push(["personal", args.action]), {}));
+        const conv = server.tools.get("zalo_conversation");
+        assert.deepEqual(await conv({ action: "typing", threadId: "zb:shop:c1" }), { ok: "typing" });
+        const pin = await conv({ action: "pin", threadId: "zb:shop:c1" });
+        assert.match(pin.text, /^BOT_UNSUPPORTED: zalo_conversation/);
+        await conv({ action: "typing", threadId: "123" });
+        assert.deepEqual(calls, [
+            ["typing", "zb:shop:c1"],
+            ["personal", "typing"],
+        ]);
     });
 
     it("the INBOX instructions say what a bot can do, with or without agents", () => {

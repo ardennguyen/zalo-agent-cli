@@ -456,6 +456,7 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_MEDIA_DIR` |  | thư mục gốc media tải về | `--media-dir` | `media.downloadDir` (chỉ MCP server) |
 | `ZALO_OA_DIR` |  | thư mục credentials của các API chính thức. Mặc định `~/.zalo-agent` (không có `-cli`): `oa-credentials.json` (đăng nhập OA, mỗi `--oa-id` một bản ghi, `zbs` dùng chung) và `social-credentials.json` (đăng nhập Social API, mỗi `--profile` một bản ghi), cả hai ở quyền `0600` | `--oa-dir` |  |
 | `ZALO_OA_APP_SECRET`, `ZALO_SOCIAL_APP_SECRET` |  | app secret cho `oa login` / `oa init`, và cho `social setup` / `social login`, khi không truyền `--secret` (cờ hiện ra trong danh sách tiến trình). Không có cả hai thì hỏi tại một dấu nhắc không hiện ký tự trong terminal | `--secret` |  |
+| `ZALO_BOT_TOKEN`, `ZALO_BOT_WEBHOOK_SECRET`, `ZALO_BOT_API_BASE` |  | Zalo Bot: token mà `bot login` lưu (nếu không có thì `--token-stdin` hoặc lời nhắc không hiện ký tự; không bao giờ là cờ), secret mà `bot webhook set` đăng ký (nếu không có thì `--secret-stdin`, nếu không thì tạo mới và hiện một lần), và địa chỉ Bot API khác (Mặc định: `https://bot-api.zaloplatforms.com`; https, hoặc http trên host loopback). Xem [zalo-bot.vi.md](zalo-bot.vi.md) | | |
 | `ZALO_ACCOUNT` |  | tài khoản cho lệnh chạy một lần | `--account` |  |
 | `ZALO_ENV_FILE` |  | thêm một `.env` để nạp | `--env-file` |  |
 | `ZALO_MCP_HTTP_PORT` | có | phục vụ HTTP/HTTPS trên port này thay vì stdio | `--http` | `httpPort` |
@@ -518,11 +519,12 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_STORAGE_DKEY_LAYER` |  | `1` / `0`: khóa thêm mọi thứ không cần cho việc đăng nhập bằng `dkey` của lần đăng nhập. Mặc định tắt | | |
 | `ZALO_DPAPI_SCOPE`, `ZALO_SYSTEMD_CREDS_WITH_KEY`, `ZALO_KMS_BACKEND`, `ZALO_KMS_KEY`, `ZALO_STORAGE_PASSPHRASE_FILE`, `ZALO_STORAGE_KEY` |  | tùy chọn của bộ cung cấp khóa đã chọn (`ZALO_STORAGE_KEY`: khóa của bộ `env`, yếu theo thiết kế). Backend KMS `vault` còn đọc `VAULT_ADDR`, `VAULT_TOKEN` và `VAULT_NAMESPACE` khi `storage.json` không ghi chúng | | |
 
-### API chính thức (`oa`, `zbs`, `social`)
+### API chính thức (`oa`, `zbs`, `social`, `bot`)
 
 Các API chính thức không có khóa `mcp-config.json` nào; biến môi trường của chúng chỉ có `ZALO_OA_DIR`, các app secret dưới đây và `ZALO_OA_SECRET`. Các thiết lập khác là cờ dòng lệnh, còn đăng nhập là các file trong thư mục `ZALO_OA_DIR` (ở trên, tạo với quyền `0700`), tách khỏi `~/.zalo-agent-cli/` của tài khoản cá nhân.
 
 - `oa login` / `oa init` lưu App ID, secret key và token của OA vào `oa-credentials.json` theo `--oa-id` (mặc định `default`); mọi lệnh gọi OA và ZBS sau đó gửi kèm `appsecret_proof`, tính từ secret key đó, nên sau khi đặt lại secret key của app hãy đăng nhập lại với khóa mới (`oa login` hoặc `oa init`). App secret lấy từ `--secret`, nếu không thì biến môi trường `ZALO_OA_APP_SECRET`, nếu không nữa thì hỏi tại một dấu nhắc không hiện ký tự (khi chạy trong terminal): biến môi trường hoặc dấu nhắc giữ nó khỏi danh sách tiến trình và lịch sử shell.
+- `bot login` lưu token Zalo Bot vào `bots/bots.json` theo `--bot` (mặc định `default`), được lớp khóa niêm phong bằng keyring riêng của thư mục đó; `bot webhook set` cũng lưu URL và secret webhook ở đó. Các lệnh `bot` đọc `ZALO_BOT_TOKEN`, `ZALO_BOT_WEBHOOK_SECRET` và `ZALO_BOT_API_BASE` (ở trên).
 - `oa login` và `social login` chờ callback 5 phút (`--timeout <giây>`, từ 10 đến 3600). Chỉ câu trả lời cho đúng lần đăng nhập này mới kết thúc nó: request mang `state` khác, hoặc không có `state` khi bắt buộc, hoặc không có code, nhận `400` và lần đăng nhập vẫn tiếp tục chờ. `social login` bắt buộc callback có `state`; `oa login` vẫn nhận callback không có `state`, vì ví dụ trong tài liệu OA của Zalo không có. Một request lấy token bỏ cuộc sau 30 giây.
 - `social setup` và `social login` đọc app secret từ `--secret`, nếu không thì `ZALO_SOCIAL_APP_SECRET`, nếu không nữa thì (chỉ `social setup`) hỏi tại dấu nhắc không hiện ký tự; `social login` sau đó dùng secret đã lưu.
 - `social login` lưu một đăng nhập người dùng Social API vào `social-credentials.json` theo `--profile` (mặc định `default`); `--dpop` gắn token với một cặp khóa (mỗi proof mang một `jti` ngẫu nhiên).

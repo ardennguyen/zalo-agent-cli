@@ -469,6 +469,7 @@ restart; a `signed_out` or `yielded` daemon comes back, a parked one keeps it fo
 | `ZALO_MEDIA_DIR` |  | downloaded media root | `--media-dir` | `media.downloadDir` (MCP server only) |
 | `ZALO_OA_DIR` |  | the official APIs' credentials folder. Default `~/.zalo-agent` (no `-cli`): `oa-credentials.json` (the OA login, one record per `--oa-id`, also used by `zbs`) and `social-credentials.json` (the Social API login, one record per `--profile`), both mode `0600` | `--oa-dir` |  |
 | `ZALO_OA_APP_SECRET`, `ZALO_SOCIAL_APP_SECRET` |  | the app secret for `oa login` / `oa init`, and for `social setup` / `social login`, when `--secret` is not given (a flag shows in the process list). Without either, a terminal is asked at a prompt that does not echo | `--secret` |  |
+| `ZALO_BOT_TOKEN`, `ZALO_BOT_WEBHOOK_SECRET`, `ZALO_BOT_API_BASE` |  | Zalo Bot: the token `bot login` stores (else `--token-stdin` or a prompt that does not echo; never a flag), the secret `bot webhook set` registers (else `--secret-stdin`, else a new one shown once), and another Bot API base (Default: `https://bot-api.zaloplatforms.com`; https, or http on a loopback host). See [zalo-bot.md](zalo-bot.md) | | |
 | `ZALO_ACCOUNT` |  | account for one-shot commands | `--account` |  |
 | `ZALO_ENV_FILE` |  | an extra `.env` to load | `--env-file` |  |
 | `ZALO_MCP_HTTP_PORT` | yes | serve HTTP/HTTPS on this port instead of stdio | `--http` | `httpPort` |
@@ -531,11 +532,12 @@ restart; a `signed_out` or `yielded` daemon comes back, a parked one keeps it fo
 | `ZALO_STORAGE_DKEY_LAYER` |  | `1` / `0`: lock everything a login does not need under the account's login `dkey` as well. Default off | | |
 | `ZALO_DPAPI_SCOPE`, `ZALO_SYSTEMD_CREDS_WITH_KEY`, `ZALO_KMS_BACKEND`, `ZALO_KMS_KEY`, `ZALO_STORAGE_PASSPHRASE_FILE`, `ZALO_STORAGE_KEY` |  | the chosen provider's options (`ZALO_STORAGE_KEY`: the `env` provider's key, weak by design). The `vault` KMS backend also reads `VAULT_ADDR`, `VAULT_TOKEN` and `VAULT_NAMESPACE` when `storage.json` does not name them | | |
 
-### Official APIs (`oa`, `zbs`, `social`)
+### Official APIs (`oa`, `zbs`, `social`, `bot`)
 
 The official APIs take no `mcp-config.json` key; their only environment variables are `ZALO_OA_DIR`, the app secrets below and `ZALO_OA_SECRET`. Their other settings are flags, and their logins are files in the `ZALO_OA_DIR` folder (above, created `0700`), apart from the personal account's `~/.zalo-agent-cli/`.
 
 - `oa login` / `oa init` save the OA's App ID, secret key and tokens in `oa-credentials.json` under `--oa-id` (default `default`); every OA and ZBS call then sends `appsecret_proof`, computed from that secret key, so after resetting the app's secret key log in again with the new one (`oa login` or `oa init`). The app secret comes from `--secret`, else the `ZALO_OA_APP_SECRET` environment variable, else a prompt that does not echo (on a terminal): the variable or the prompt keeps it out of the process list and the shell history.
+- `bot login` saves a Zalo Bot's token in `bots/bots.json` under `--bot` (default `default`), sealed by the key layer under that folder's own keyring; `bot webhook set` keeps the webhook's URL and secret there too. The `bot` commands read `ZALO_BOT_TOKEN`, `ZALO_BOT_WEBHOOK_SECRET` and `ZALO_BOT_API_BASE` (above).
 - `oa login` and `social login` wait for the callback 5 minutes (`--timeout <seconds>`, 10 to 3600). Only the answer to this login ends it: a request with another `state`, or none where one is required, or with no code, gets `400` and the login keeps waiting. `social login` requires `state` on the callback; `oa login` also takes a callback without one, since the example in Zalo's OA docs has none. A token request gives up after 30 s.
 - `social setup` and `social login` read the app secret from `--secret`, else `ZALO_SOCIAL_APP_SECRET`, else (`social setup` only) a prompt that does not echo; `social login` then falls back to the saved one.
 - `social login` saves a Social API user login in `social-credentials.json` under `--profile` (default `default`); `--dpop` binds its tokens to a key pair (each proof carries a random `jti`).

@@ -9,6 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **Zalo Bot: a fourth official surface, `bot …`** (Zalo's Bot API, bot.zapps.me). `bot login|list|logout|me|send|send-photo|send-file|send-voice|send-sticker|typing|poll` and `bot webhook set|delete|info|test`: send as a Zalo Bot (text with markdown/html or style runs, photos, files, AAC voice, stickers, typing), read its updates by long polling (`getUpdates`; a wait with no event is `[]`), and set, test, inspect or delete its webhook (the secret Zalo sends in `X-Bot-Api-Secret-Token` comes from `ZALO_BOT_WEBHOOK_SECRET`, `--secret-stdin`, or is made and shown once). Several bots are kept by name (`--bot <name>`; with one stored it is used). Zalo's documented limits (text and caption length, file types and sizes, https URLs, a public webhook URL, the secret's length) are checked before anything is sent, and Zalo's error codes are named (401 token invalid, 422 not allowed to message this chat, 423 forbidden words, 429 monthly quota used up, 503 maintenance). Every reply is one JSON object with `--json`. Guide: `docs/zalo-bot.md`.
+- **Bot tokens are sealed and never shown.** They live in the official folder (`~/.zalo-agent/bots/bots.json`, `--oa-dir` / `ZALO_OA_DIR`), sealed by the key layer under the folder's own keyring; commands show `tokenHint` (the last four characters). A token is never a flag: `bot login` reads `ZALO_BOT_TOKEN`, standard input (`--token-stdin`) or a prompt that does not echo. The Bot API carries the token in the URL path, so no request URL is printed and every error, Zalo's own description included, has tokens removed.
+- **`zalo_official` runs the `bot` commands** (all but `bot login` and `bot webhook set`, which take a secret and stay on the CLI), with `fileArgs` for `send-photo`, `send-file` and `send-voice`.
+
 ## [3.6.3] — 2026-11-30
 
 #### Added

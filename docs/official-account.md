@@ -45,7 +45,7 @@ zalo-agent oa login --app-id <APP_ID> --secret <SECRET> --callback-host https://
 
 ## Commands
 
-There are **94 commands**: 70 in the `oa` group, 18 in the `zbs` group and 6 in the `social` group ([Social API](#social-api-social)). Every command accepts `--oa-id <id>` (default `default`) for managing multiple OAs, and `--json` for machine-readable output. Every option and default is in [`skill/references/oa-command-reference.md`](../skill/references/oa-command-reference.md); this page shows the shape of each area.
+There are **94 commands**: 70 in the `oa` group, 18 in the `zbs` group and 6 in the `social` group ([Social API](#social-api-social)). Zalo Bot (`bot …`, 15 commands) has its own page: [zalo-bot.md](zalo-bot.md). Every command accepts `--oa-id <id>` (default `default`) for managing multiple OAs, and `--json` for machine-readable output. Every option and default is in [`skill/references/oa-command-reference.md`](../skill/references/oa-command-reference.md); this page shows the shape of each area.
 
 ### Setup & Auth
 

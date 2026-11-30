@@ -1,9 +1,9 @@
 /**
- * `zalo_official`: the official-API commands (`oa …`, `zbs …`, `social …`) as one MCP tool.
+ * `zalo_official`: the official-API commands (`oa …`, `zbs …`, `social …`, `bot …`) as one MCP tool.
  *
  * Each call runs the CLI command itself, `zalo-agent --json <command> …`, in a child process: the tool and the command
- * cannot drift apart, and the official APIs never touch the personal account's session (they have their own OAuth
- * logins under ~/.zalo-agent/). The command tree is read from the same `register*` functions src/index.js calls, so the
+ * cannot drift apart, and the official APIs never touch the personal account's session (they have their own logins
+ * under ~/.zalo-agent/: OAuth for OA and Social, a Zalo Bot's token for `bot`). The command tree is read from the same `register*` functions src/index.js calls, so the
  * tool's command list, arguments and options are the CLI's. A guarded command (src/core/confirm-guard.js) is settled
  * here first, through the server's confirm mode, and then run with `--yes`.
  *
@@ -18,6 +18,7 @@ import { z } from "zod";
 import { registerOACommands } from "../commands/oa.js";
 import { registerZbsCommands } from "../commands/zbs.js";
 import { registerSocialCommands } from "../commands/social.js";
+import { registerBotCommands } from "../commands/bot.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { REMOTE_FILE_HINT, fileSourceSchema } from "./file-input.js";
 
@@ -29,6 +30,8 @@ export const OFFICIAL_CLI_ONLY = Object.freeze({
     "oa listen": "a long-running webhook server: run it as a service, not from a tool call",
     "social setup": "takes the app secret: credentials never pass through an agent",
     "social login": "an OAuth login in the user's browser on a local callback port",
+    "bot login": "takes the Zalo Bot's token: credentials never pass through an agent",
+    "bot webhook set": "takes or makes the webhook secret: secrets never pass through an agent",
 });
 
 /** Options a caller never sets through `options`: the tool's own inputs answer for them. */
@@ -59,6 +62,7 @@ export function officialCommands() {
     registerOACommands(program);
     registerZbsCommands(program);
     registerSocialCommands(program);
+    registerBotCommands(program);
     const map = new Map();
     const walk = (cmd, path) => {
         for (const c of cmd.commands) {
@@ -245,16 +249,18 @@ function parseReply(stdout) {
 export function officialMeta() {
     const names = [...officialCommands().keys()];
     return {
-        title: "Zalo Official APIs (OA, ZBS, Social)",
+        title: "Zalo Official APIs (OA, ZBS, Social, Bot)",
         description:
             "Run one of Zalo's official-API commands, the same as the CLI `zalo-agent <command>`: Official Account " +
             "(`oa …`: consultation messages, followers, tags, articles, OA group chats, calls), ZBS Template Message " +
-            "(`zbs …`: paid template messages by phone number or user id) and the Social API (`social …`: the profile " +
-            "of a user who logged in to the owner's app). These use the owner's official OAuth logins, never the " +
-            "personal account. Omit `command` to list every command with its arguments and options. `args` are the " +
+            "(`zbs …`: paid template messages by phone number or user id), the Social API (`social …`: the profile " +
+            "of a user who logged in to the owner's app) and Zalo Bot (`bot …`: send as the owner's Zalo Bot, " +
+            "`bot poll` for its updates, `bot webhook info|delete|test`; `--bot <name>` picks one of several). " +
+            "These use the owner's official logins, never the personal account. Omit `command` to list every command with its arguments and options. `args` are the " +
             "positional arguments in order; `options` are named by the CLI flag without dashes, e.g. " +
             '{"oa-id": "shop", "quote": "<message id>"}; a switch takes true. The logins themselves (`oa login`, ' +
-            "`oa setup`, `oa init`, `social setup`, `social login`) and `oa listen` are run by the owner on the CLI. " +
+            "`oa setup`, `oa init`, `social setup`, `social login`, `bot login`, `bot webhook set`) and `oa listen` are " +
+            "run by the owner on the CLI. " +
             "Guarded commands (deletions, `oa purchase confirm-order`, `oa call consent-request`) take `confirm` " +
             "and `dryRun` like every guarded action. A command that takes a file (its listing names its `fileArgs`, " +
             "e.g. `oa upload image`'s 'file-path') takes it in `fileArgs` as {fileId}, {url} or {data, name}; a " +

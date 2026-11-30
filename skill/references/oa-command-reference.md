@@ -1,6 +1,6 @@
-# Official Account (OA), ZBS and Social API Command Reference
+# Official Account (OA), ZBS, Social API and Zalo Bot Command Reference
 
-Zalo's official APIs (OA OpenAPI v2.0/v3.0, ZBS Template Message and the Social API), separate from the personal account. **94 commands** (70 `oa` + 18 `zbs` + 6 `social`); `social` is described [at the end](#social-api-social).
+Zalo's official APIs (OA OpenAPI v2.0/v3.0, ZBS Template Message, the Social API and the Zalo Bot API), separate from the personal account. **109 commands** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`); `social` and `bot` are described [at the end](#social-api-social).
 
 - Every `oa` and `zbs` command accepts `--oa-id <id>` (default `default`) to pick which stored OA, and the global `--json`.
 - `zbs` uses the same OA access token and credentials as `oa`: log in once with `oa login` (or `oa init`), then both work.
@@ -405,3 +405,33 @@ zalo-agent social status
 | `me [--fields <list>] [--picture small\|normal\|large] [--profile <name>]` | `GET graph.zalo.me/v2.0/me`: `id` (this app's ID for the user, not usable by other apps), `name`, `picture` (smallest unless `--picture`), and `is_sensitive` when asked (a user the law requires special handling for). Other fields are refused before any request. |
 | `status [--profile <name>]` | Whether a user is logged in, when the access token and the login end, DPoP on or off. Never shows a token. |
 | `logout [--profile <name>]` | Forget the user's tokens and DPoP key on this machine; the app's ID and secret stay. |
+
+## Zalo Bot (`bot`)
+
+A Zalo Bot (Zalo's official Bot API, `bot-api.zaloplatforms.com`, docs at bot.zapps.me) is a separate "Bot …" account made inside Zalo; its token reaches its maker as a Zalo message. Several bots are stored by name (`--bot <name>`; with one stored it is used, with several `--bot` is required) in `~/.zalo-agent/bots/bots.json` (the official folder, moved with `--oa-dir` / `ZALO_OA_DIR`), **sealed** by the key layer under the folder's own keyring. No command prints a token (only `tokenHint`, the last four characters); the token is in the Bot API's URL path, so no request URL is ever printed and every error message has tokens removed. `ZALO_BOT_API_BASE` points the client at another base (https, or http on a loopback host). Each send counts toward the bot's monthly quota (free plan: 3,000 messages, 50 users per bot, 3 bots per Zalo account). Errors carry Zalo's code: 401 token invalid (log in again), 422 the bot may not message this chat, 423 forbidden words, 429 monthly quota used up, 503 maintenance. Every reply is JSON with `--json` (`{ok, bot, …}`; a send adds `chatId` and Zalo's `result {message_id, date}`). Over MCP, `zalo_official` runs every `bot` command except `login` and `webhook set`. Full guide: `docs/zalo-bot.md`.
+
+```bash
+zalo-agent bot login --bot shop            # the token from ZALO_BOT_TOKEN, --token-stdin or a hidden prompt
+zalo-agent bot me
+zalo-agent bot poll --timeout 30
+zalo-agent bot send <chat-id> "Hello" --bot shop
+zalo-agent bot webhook set https://example.com/zbot --bot shop
+```
+
+| Command | Description |
+|---------|-------------|
+| `login [--bot <name>] [--token-stdin] [--no-check]` | Store a bot's token under a name (default `default`), checked with `getMe` first (`--no-check` skips it). The token: `ZALO_BOT_TOKEN`, else standard input with `--token-stdin`, else a prompt that does not echo; never a flag. Logging in again under a name replaces its token. CLI only. |
+| `list` | The stored bots: `bot`, `botId`, `name`, `accountType`, `canJoinGroups`, `tokenHint` (last 4 characters), `webhookUrl`, `webhookSecretHint`. Never a token. |
+| `logout [--bot <name>]` | Forget a bot's token on this machine (Zalo keeps the bot and its webhook). |
+| `me [--bot <name>]` | `getMe`: `id`, `account_name`, `account_type`, `can_join_groups`. |
+| `send <chat-id> <text> [--parse-mode markdown\|html] [--text-styles <json>] [--bot <name>]` | `sendMessage`: 1-2000 characters; `--text-styles` is `[{start, len, st}]` (inline JSON or a file), ignored by Zalo when `--parse-mode` is given. |
+| `send-photo <chat-id> <file> [--caption <text>] [--bot <name>]` | `sendPhoto`: a JPEG/PNG/WebP file (multipart field `photo`, at most 10 MB) or a public https URL (at most 2 MB). Caption at most 2000. |
+| `send-file <chat-id> <file> [--name <file-name>] [--caption <text>] [--bot <name>]` | `sendFile`: a file (field `file`, at most 50 MB) or an https URL (`file_url`, at most 20 MB) of the types Zalo lists (office, pdf, txt/csv, zip/rar/7z/gz, images, mp3/m4a/aac/wav/mp4/mov); `--name` (`file_name`, at most 255) must keep the file's extension. |
+| `send-voice <chat-id> <file> [--bot <name>]` | `sendVoice`: AAC only (`.aac`, field `voice`, at most 16 MB) or an https URL ending in `.aac` (`voice_url`); no caption. |
+| `send-sticker <chat-id> <sticker-id> [--bot <name>]` | `sendSticker`: a sticker id from Zalo's sticker site. |
+| `typing <chat-id> [--action <action>] [--bot <name>]` | `sendChatAction`; `--action` default `typing` (`upload_photo` is listed by Zalo as coming). |
+| `poll [--timeout <seconds>] [--bot <name>]` | `getUpdates` long poll, `--timeout` 1-600, default 30 (Zalo's default). Replies `{ok, bot, updates: [...]}`; no event within the wait (Zalo's 408) is `[]`. Works only while no webhook is set. |
+| `webhook set <url> [--secret-stdin] [--bot <name>]` | `setWebhook`: a public https URL (not localhost or a private address). The secret (8-256 characters, sent by Zalo in `X-Bot-Api-Secret-Token`): `ZALO_BOT_WEBHOOK_SECRET`, else standard input with `--secret-stdin`, else a new 48-character one, shown once (`secretToken`). Replies Zalo's `verification {ok, url, outcome, hint}`. CLI only. |
+| `webhook delete [--bot <name>]` | `deleteWebhook` (polling works again). |
+| `webhook info [--bot <name>]` | `getWebhookInfo`: `url`, `updated_at`. |
+| `webhook test [--bot <name>]` | `testWebhook`: Zalo calls the webhook now; `outcome` `webhook.ok`, `webhook.http.403\|404\|5xx\|other`, `webhook.err.tls\|unreachable`. A daily limit per bot (426). |

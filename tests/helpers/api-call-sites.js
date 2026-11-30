@@ -17,8 +17,11 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, extname } from "node:path";
 import * as acorn from "acorn";
 
-/** Receivers whose `.listen` is an HTTP server, not the session's listener. */
-export const NOT_API_RECEIVERS = new Set(["server", "app", "webhookServer", "httpServer"]);
+/**
+ * Receivers that are not the personal session: HTTP servers (their `.listen`), and the Zalo Bot API client
+ * (src/core/zbot/api.js), whose `sendMessage`, `sendSticker`, … are the Bot API's methods, not the session's.
+ */
+export const NOT_API_RECEIVERS = new Set(["server", "app", "webhookServer", "httpServer", "botClient"]);
 
 /**
  * Every .js file under a directory, recursively.

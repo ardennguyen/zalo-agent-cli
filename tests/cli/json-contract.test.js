@@ -153,8 +153,9 @@ async function personalLeaves() {
     }
     // `update` is registered inline in src/index.js.
     leaves.push({ path: ["update"], cmd: new Command("update") });
-    // The official APIs (`oa`, `zbs`, `social`) need their own OAuth logins and are covered by their own tests.
-    return leaves.filter((l) => !["oa", "zbs", "social"].includes(l.path[0]));
+    // The official APIs (`oa`, `zbs`, `social`, `bot`) need their own logins and are covered by their own tests
+    // (the bot's JSON contract: tests/cli/bot-cli.test.js).
+    return leaves.filter((l) => !["oa", "zbs", "social", "bot"].includes(l.path[0]));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

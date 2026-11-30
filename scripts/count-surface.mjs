@@ -12,7 +12,8 @@
  * fresh Commander tree, walk it, count nodes with no subcommands as invokable leaves and nodes with
  * subcommands as containers, then add the commands src/index.js registers inline with
  * `.command("...")`. MCP tools are the `server.registerTool("name", …)` calls in src/mcp/mcp-tools.js.
- * The official-API commands (`oa …`, `zbs …` and `social …`, Zalo's sanctioned APIs) count together as "OA/ZBS/Social";
+ * The official-API commands (`oa …`, `zbs …`, `social …` and `bot …`, Zalo's sanctioned APIs) count together as
+ * "OA/ZBS/Social/Bot";
  * everything else is the personal-account surface.
  *
  * Importing the command modules has no side effects beyond reading the environment; the config
@@ -66,8 +67,11 @@ for (const { fn, file } of registrars) {
 }
 if (inline.length) perGroup["(inline top-level)"] = inline.length;
 
-/** The official-API surface: `oa …`, `zbs …` (on the OA's token) and `social …` (a user's login to an app). */
-const OFFICIAL = ["oa", "zbs", "social"];
+/**
+ * The official-API surface: `oa …`, `zbs …` (on the OA's token), `social …` (a user's login to an app) and `bot …` (a
+ * Zalo Bot's token).
+ */
+const OFFICIAL = ["oa", "zbs", "social", "bot"];
 const oa = acc.leaves.filter((l) => OFFICIAL.some((g) => l === g || l.startsWith(`${g} `))).length;
 const mcpSrc = readFileSync(join(root, "src", "mcp", "mcp-tools.js"), "utf8");
 const tools = [...mcpSrc.matchAll(/registerTool\(\s*"([\w-]+)"/g)].map((m) => m[1]);
@@ -99,7 +103,7 @@ if (process.argv.includes("--json")) {
     console.log(JSON.stringify(result, null, 2));
 } else {
     console.log(
-        `CLI commands (invokable leaves): ${result.commands} (${result.personalCommands} personal + ${oa} OA/ZBS/Social)`,
+        `CLI commands (invokable leaves): ${result.commands} (${result.personalCommands} personal + ${oa} official: OA/ZBS/Social/Bot)`,
     );
     console.log(`Command groups (containers):     ${result.groups}`);
     console.log(`MCP tools:                       ${result.mcpTools}`);

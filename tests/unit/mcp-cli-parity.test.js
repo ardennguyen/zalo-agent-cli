@@ -249,7 +249,7 @@ function selector(name) {
 }
 
 /** Zalo's official APIs: every command is zalo_official's `command` of the same name. */
-const OFFICIAL = new Set(["oa", "zbs", "social"]);
+const OFFICIAL = new Set(["oa", "zbs", "social", "bot"]);
 
 /** The MCP target of a command, from the explicit map, its group's one-to-one tool, or zalo_official. */
 function targetOf(leaf) {

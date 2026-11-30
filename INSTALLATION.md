@@ -325,7 +325,7 @@ This engine source registers **39 MCP tools** in `src/mcp/mcp-tools.js`: 38 for 
 | `zalo_cloud` | The local zCloud index: summary, cleanup plan, and the cleanup itself (guarded) |
 | `zalo_sticker` | Find stickers by keyword, and their details |
 | `zalo_link` | A link's preview, and whether Zalo considers it safe |
-| `zalo_official` | Runs an Official Account, ZBS or Social API command (`oa …`, `zbs …`, `social …`) by its CLI name, on the owner's official logins; omit `command` to list them |
+| `zalo_official` | Runs an Official Account, ZBS, Social API or Zalo Bot command (`oa …`, `zbs …`, `social …`, `bot …`) by its CLI name, on the owner's official logins; omit `command` to list them |
 | `zalo_file` | Gets a file onto the server for a caller on another machine: `upload_begin` (a one-time upload link to PUT the file to), `upload` (base64 `data` or a `url`), `info`, `list`, `delete`; the file tools then take `{fileId}` |
 | `zalo_inbox` | Who the caller is among the agents sharing the account: `whoami`, `status` (listening/away), `agents` with their presence (Companion Router) |
 
@@ -409,7 +409,7 @@ Official Account credentials are stored separately at `~/.zalo-agent/oa-credenti
 
 ## CLI Command Reference (via `npx zalo-agent <command>`)
 
-Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 334 commands is [skill/references/command-reference.md](skill/references/command-reference.md).
+Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 349 commands is [skill/references/command-reference.md](skill/references/command-reference.md).
 
 ### Session & maintenance
 | Command | Description |

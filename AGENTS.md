@@ -95,7 +95,7 @@ Two separate API surfaces live in one binary, and **must never be conflated**:
 | Surface | API | Credentials | Risk |
 |---|---|---|---|
 | Personal (`msg`, `friend`, `group`, `listen`, `mcp`, …) | **Unofficial** (own protocol layer), QR login | `~/.zalo-agent-cli/` | Account can be banned |
-| Official (`oa`, `zbs`, `social`) | **Official** APIs (OA, ZBS, Social), OAuth 2.0 | `~/.zalo-agent/` (no `-cli`) | None — sanctioned |
+| Official (`oa`, `zbs`, `social`, `bot`) | **Official** APIs (OA, ZBS, Social: OAuth 2.0; Zalo Bot: a bot token) | `~/.zalo-agent/` (no `-cli`) | None — sanctioned |
 
 One parent folder (locally `F:/Coding/zalo-mcp/`, its `README.md` is the map): **`zalo-agent-cli`** (this repo, the engine), **`zalo-mcp`** (thin wrapper, no engine code, pins a *published* version — §13), **`zalo-agent-cli-wiki`** (public wiki, EN + VN pairs). Live account state lives **outside** the workspace (`F:/zalo-live-state/`) — never copy from it.
 
@@ -226,7 +226,7 @@ Full checklist, including the wrapper and wiki steps after an engine release: **
 | `skill/references/command-reference.md` | Any command, subcommand, flag or default (**source of truth**) |
 | `skill/SKILL.md` | Any user-visible command surface change |
 | `skill/references/mcp-guide.md` (VN), `login-flow.md`, `listen-mode-guide.md`, `skill/evals/eval-scenarios.md` | The matching MCP / login / listener / skill behavior changes |
-| `skill/references/oa-command-reference.md` (EN), `docs/official-account.{md,vi.md}` | Any `oa`/`zbs` change |
+| `skill/references/oa-command-reference.md` (EN), `docs/official-account.{md,vi.md}`, `docs/zalo-bot.{md,vi.md}` | Any `oa`/`zbs`/`social`/`bot` change |
 | `README.md` (VN/EN) | A command group is added/removed, or a headline feature ships |
 | `INSTALLATION.{md,vi.md}`, `docs/deployment.{md,vi.md}` | Install/update flow, MCP transport/daemon flags, or config keys |
 | `docs/configuration.{md,vi.md}`, `docs/config-samples/**`, wiki `Configuration` ⇄ `Cấu-Hình` | An env var, `mcp-config.json` key, or MCP HTTP/webhook behavior changes (`config-samples.test.js` enforces the samples) |
@@ -238,7 +238,7 @@ Full checklist, including the wrapper and wiki steps after an engine release: **
 
 ### Numbers quoted across many docs
 
-CLI commands (**334**), command groups (**43** containers), MCP tools (**39**), OA/ZBS/Social commands (**94**), offline tests (**6111** as of 2026-11-30). Changing one means updating every doc that quotes it. **Re-measure with `node scripts/count-surface.mjs`; never trust a written number** (method: `docs/agent-notes.md`).
+CLI commands (**349**), command groups (**45** containers), MCP tools (**39**), OA/ZBS/Social/Bot commands (**109**), offline tests (**6192** as of 2026-11-30). Changing one means updating every doc that quotes it. **Re-measure with `node scripts/count-surface.mjs`; never trust a written number** (method: `docs/agent-notes.md`).
 
 **Every MCP tool list must match `src/mcp/mcp-tools.js`**: `zalo_get_messages`, `zalo_send_message`, `zalo_list_threads`, `zalo_search_threads`, `zalo_mark_read`, `zalo_get_history`, `zalo_view_media`, `zalo_react`, `zalo_undo`, `zalo_get_group_members`, `zalo_list_conversations`, `zalo_coverage`, `zalo_sync`, `zalo_sync_status`, `zalo_search_messages`, `zalo_lookup_user`, `zalo_forward_message`, `zalo_delete_message`, `zalo_reminder`, `zalo_note`, `zalo_poll`, `zalo_wait_for_message`, `zalo_label`, `zalo_friend`, `zalo_group`, `zalo_read`, `zalo_write`, `zalo_conversation`, `zalo_profile`, `zalo_auto_reply`, `zalo_quick_message`, `zalo_catalog`, `zalo_bank`, `zalo_cloud`, `zalo_sticker`, `zalo_link`, `zalo_official`, `zalo_file`, `zalo_inbox`.
 

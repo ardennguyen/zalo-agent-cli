@@ -553,7 +553,12 @@ function applyConversationDelete(entry, { msg, ownId, at }) {
     // carries the account's own id or its self chat in `destId`, and clearing that would empty the wrong thread).
     const anchorMsgId = entry.globalDelMsgId && String(entry.globalDelMsgId) !== "0" ? entry.globalDelMsgId : null;
     const anchorThread = anchorMsgId ? getMessageById(String(anchorMsgId))?.threadId : null;
-    const dest = entry.destId != null && !["0", "-1", String(ownId ?? "")].includes(String(entry.destId)) ? entry.destId : null;
+    const dest =
+        entry.destId !== undefined &&
+        entry.destId !== null &&
+        !["0", "-1", String(ownId ?? "")].includes(String(entry.destId))
+            ? entry.destId
+            : null;
     const peer = anchorThread
         ? anchorThread
         : group

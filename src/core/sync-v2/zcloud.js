@@ -7,6 +7,7 @@
  */
 import {
     backfillCloudZKeys,
+    countThreadUpTo,
     getCloudItemByMsgId,
     getCloudItemByZKey,
     removeCloudItemsBefore,
@@ -19,6 +20,7 @@ import {
     ACTION,
     LOAD_OLDEST_TO_NEWEST,
     cloudKeyOf,
+    conversationDeleteOf,
     conversationOf,
     itemsOf,
     moreFlag,
@@ -30,6 +32,7 @@ import {
     threadClearOf,
     verifyCloudQueue,
 } from "../../zalo/zcloud.js";
+import { clearConversationUpTo, conversationDeleteCut } from "../live-store.js";
 
 /** An entry's time as Zalo orders and compares them: the message's own, else the entry's. */
 const entryTs = (item) => Number(item?.msgInfo?.ts ?? item?.ts ?? 0) || 0;
@@ -41,20 +44,40 @@ const entryTs = (item) => Number(item?.msgInfo?.ts ?? item?.ts ?? 0) || 0;
  *    is older than it (self chat aside) is dropped unread.
  * 2. What is left is read oldest first and applied in three groups, in this order: `add` entries are recorded,
  *    `remove` entries delete the messages they name, `del_thread` entries delete a conversation's older items.
+ *    A `del_thread` that records a "delete conversation" done on one of the account's devices
+ *    ({@link conversationDeleteOf}) also deletes the cached messages at or before its anchor, as the live delete
+ *    event does (src/core/live-store.js clearConversationUpTo): a delete made while nothing was listening, or before
+ *    the live event was applied, still reaches the cache. A group-leave `del_thread` touches only the index.
  * 3. `temp` and `duplicate` entries change nothing.
+ *
+ * With `dryRun` nothing is written at all: the page is read and the conversation deletes it holds are returned in
+ * `conversationDeletes`, for the caller to count.
  *
  * @param {object[]} items - the page's entries
  * @param {object} [opts]
  * @param {string|null} [opts.ownId]
  * @param {string|null} [opts.selfChatId]
  * @param {number} [opts.seenAt] - stamped on every recorded item (a full walk sweeps on it)
+ * @param {boolean} [opts.dryRun=false] - write nothing
  * @returns {{added:number, removed:number, threadsCleared:number, resets:number, dropped:number,
+ *   messagesCleared:number, conversationDeletes:Array<{threadId:string, group:boolean, at:number,
+ *   globalDelMsgId:string|null, clientDelMsgId:string|null, deleted?:number, cut?:number}>,
  *   failures:Array<object>, skipped:Record<string, number>}}
  */
 export function applyQueuePage(items, opts = {}) {
-    const { ownId = null, seenAt } = opts;
+    const { ownId = null, seenAt, dryRun = false } = opts;
     const selfChatId = opts.selfChatId ?? ownId;
-    const out = { added: 0, removed: 0, threadsCleared: 0, resets: 0, dropped: 0, failures: [], skipped: {} };
+    const out = {
+        added: 0,
+        removed: 0,
+        threadsCleared: 0,
+        resets: 0,
+        dropped: 0,
+        messagesCleared: 0,
+        conversationDeletes: [],
+        failures: [],
+        skipped: {},
+    };
     const spare = [selfChatId, ownId].filter(Boolean).map(String);
 
     const newestFirst = [...items].filter(Boolean).sort((a, b) => entryTs(b) - entryTs(a));
@@ -62,7 +85,7 @@ export function applyQueuePage(items, opts = {}) {
     let live = newestFirst;
     if (reset) {
         out.resets++;
-        removeCloudItemsExcept(spare);
+        if (!dryRun) removeCloudItemsExcept(spare);
         const cut = Number(reset.ts ?? entryTs(reset));
         live = newestFirst.filter((i) => {
             const keep = spare.includes(conversationOf(i.msgInfo, ownId)) || Number(i.ts ?? entryTs(i)) > cut;
@@ -85,6 +108,13 @@ export function applyQueuePage(items, opts = {}) {
         }
     }
 
+    if (dryRun) {
+        for (const raw of clears) {
+            const del = conversationDeleteOf(raw, ownId);
+            if (del) out.conversationDeletes.push(del);
+        }
+        return out;
+    }
     for (const raw of adds) {
         const row = normalizeCloudItem(raw, ownId);
         if (!row) continue;
@@ -102,6 +132,17 @@ export function applyQueuePage(items, opts = {}) {
         const n = removeCloudItemsBefore(threadId, deletedAt);
         out.removed += n;
         out.threadsCleared++;
+    }
+    for (const raw of clears) {
+        const del = conversationDeleteOf(raw, ownId);
+        if (!del) continue;
+        try {
+            const res = clearConversationUpTo(del);
+            out.messagesCleared += res.deleted;
+            out.conversationDeletes.push({ ...del, deleted: res.deleted, cut: res.cut });
+        } catch (e) {
+            if (out.failures.length < 20) out.failures.push({ threadId: del.threadId, reason: e.message });
+        }
     }
     return out;
 }
@@ -132,11 +173,17 @@ export function applyQueuePage(items, opts = {}) {
  * @param {(p: {cursor: string, page: number, complete: boolean}) => void} [opts.onPage] - after each page is applied:
  *   where a later walk may resume (persist it here, so a killed walk still moves forward)
  * @param {(params: object) => Promise<object>} [opts.verify] - injected caller (tests)
+ * @param {boolean} [opts.dryRun=false] - walk and report, write nothing: no index change, no saved place, no message
+ *   cleared, no sweep. `conversations` then lists what the walk would clear: per conversation the latest cut and how
+ *   many cached messages are at or before it
  * @returns {Promise<{items:number, removed:number, threadsCleared:number, resets:number, swept:number, pages:number,
+ *   messagesCleared:number, conversationDeletes:number, conversationsCleared:number,
+ *   conversations:Array<{threadId:string, group:boolean, cut:number, messages:number}>, dryRun:boolean,
  *   lastNoiseId:string|null, failed:number, failures:Array<object>, complete:boolean, skipped:Record<string, number>}>}
  */
 export async function syncCloudIndex(opts = {}) {
-    const { api, pageSize = 300, maxPages = Infinity, onProgress = () => {}, onPage = () => {}, full = false } = opts;
+    const { api, pageSize = 300, maxPages = Infinity, onProgress = () => {}, full = false, dryRun = false } = opts;
+    const onPage = dryRun ? () => {} : opts.onPage || (() => {});
     // `complete`: the server said it had nothing further. False means the
     // walk stopped on an explicit --pages (or on a cursor it could not advance: `stalled`) and
     // lastNoiseId is where to resume.
@@ -152,14 +199,21 @@ export async function syncCloudIndex(opts = {}) {
         failures: [],
         complete: false,
         skipped: {},
+        messagesCleared: 0,
+        conversationDeletes: 0,
+        conversationsCleared: 0,
+        conversations: [],
+        dryRun,
     };
+    // Per conversation: the latest cut a conversation delete set, and (a real walk) the messages it removed.
+    const byThread = new Map();
     const verify = opts.verify || (api ? (params) => verifyCloudQueue(api, params) : null);
     if (!verify) return stats;
     const ownId = opts.ownId ?? ownIdOf(api);
     const selfChatId = opts.selfChatId ?? selfChatIdOf(api, ownId);
     const startedAt = Date.now();
     // Rows recorded before the key existed cannot be found by a remove entry until they have it.
-    backfillCloudZKeys((raw) => cloudKeyOf(raw, ownId));
+    if (!dryRun) backfillCloudZKeys((raw) => cloudKeyOf(raw, ownId));
 
     let cursor = full ? "" : opts.lastNoiseId || "";
     for (let page = 0; page < maxPages; page++) {
@@ -173,7 +227,21 @@ export async function syncCloudIndex(opts = {}) {
         }
         const items = itemsOf(resp);
         stats.pages++;
-        const applied = applyQueuePage(items, { ownId, selfChatId, seenAt: startedAt });
+        const applied = applyQueuePage(items, { ownId, selfChatId, seenAt: startedAt, dryRun });
+        for (const del of applied.conversationDeletes) {
+            stats.conversationDeletes++;
+            const cut = dryRun ? conversationDeleteCut(del).cut : del.cut;
+            const seen = byThread.get(del.threadId) || {
+                threadId: del.threadId,
+                group: del.group,
+                cut: 0,
+                messages: 0,
+            };
+            seen.cut = Math.max(seen.cut, Number(cut) || 0);
+            if (!dryRun) seen.messages += del.deleted || 0;
+            byThread.set(del.threadId, seen);
+        }
+        stats.messagesCleared += applied.messagesCleared;
         stats.items += applied.added;
         stats.removed += applied.removed;
         stats.threadsCleared += applied.threadsCleared;
@@ -216,7 +284,15 @@ export async function syncCloudIndex(opts = {}) {
         stats.lastNoiseId = cursor;
         onPage({ cursor, page: stats.pages, complete: false });
     }
-    if (full && stats.complete && !stats.failed) stats.swept = sweepCloudItemsNotSeenSince(startedAt);
+    if (full && stats.complete && !stats.failed && !dryRun) stats.swept = sweepCloudItemsNotSeenSince(startedAt);
+    for (const seen of byThread.values()) {
+        if (dryRun) {
+            seen.messages = countThreadUpTo(seen.threadId, seen.cut);
+            stats.messagesCleared += seen.messages;
+        }
+        if (seen.messages) stats.conversationsCleared++;
+        stats.conversations.push(seen);
+    }
     return stats;
 }
 

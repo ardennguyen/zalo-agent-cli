@@ -155,7 +155,7 @@ zalo-agent sync-mobile --messages-only       # ...history only, skip the media f
 zalo-agent sync-media                        # Re-run/resume the media fetch on its own — no phone needed
 zalo-agent sync-media --kind photo,video --dry-run   # ...plan the fetch without touching the network
 zalo-agent sync-boards                       # Notes, pinned messages, polls, reminders of every conversation — NOT in the message stream
-zalo-agent sync-cloud                        # Walk the zCloud media index (records where backups live; follows removals; --full sweeps)
+zalo-agent sync-cloud                        # Walk the zCloud media index (records where backups live; follows removals and deleted conversations; --full sweeps; --dry-run reports only)
 zalo-agent cloud ls | cloud plan [--type video --older-than 365 --larger-than 50 --only-saved-locally]   # Reports on the local index: what a cleanup would cover. Deletes nothing
 zalo-agent cloud apply <same filters> --dry-run | --yes # Deletes the messages behind those items for this account, as Zalo does (no undo)
 zalo-agent cloud get <noiseId> -o <file>     # One item's file, opened with the stored zCloud key (--key-stdin/--key-prompt give one instead)

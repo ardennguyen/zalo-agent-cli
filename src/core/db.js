@@ -2104,6 +2104,23 @@ export function clearThreadUpTo(threadId, at) {
     })();
 }
 
+/**
+ * How many cached messages {@link clearThreadUpTo} would remove: the conversation's messages at or before `at`.
+ * Reads only.
+ *
+ * @param {string} threadId
+ * @param {number} at - epoch ms
+ * @returns {number}
+ */
+export function countThreadUpTo(threadId, at) {
+    if (!db) throw new Error("Database not initialized");
+    const cut = Number(at);
+    if (!Number.isFinite(cut) || cut <= 0) return 0;
+    return db
+        .prepare("SELECT COUNT(*) AS n FROM messages WHERE threadId = ? AND timestamp <= ?")
+        .get(String(threadId), cut).n;
+}
+
 /** A group is gone while leftAt is set and no chat message is newer (the rule {@link getOrphanThreads} reads). */
 const STILL_GONE =
     "t.leftAt IS NOT NULL AND t.goneReason IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages m " +

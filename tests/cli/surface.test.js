@@ -366,7 +366,7 @@ const FLAG_CONTRACT = {
     ],
     "sync-reactions": ["--wait", "--pages", "--no-removals"],
     "sync-boards": ["--thread", "--limit", "--concurrency", "--no-reminders", "--no-boards"],
-    "sync-cloud": ["--pages", "--page-size", "--resume"],
+    "sync-cloud": ["--pages", "--page-size", "--resume", "--full", "--dry-run"],
     "msg send": ["--type", "--mention", "--quote", "--style", "--md", "--react", "--urgency"],
     "msg react": ["--cli-msg-id", "--type"],
     "msg pin": ["--type"],

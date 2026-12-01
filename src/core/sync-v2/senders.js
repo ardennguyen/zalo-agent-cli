@@ -33,6 +33,9 @@ export const SENDER_RETRY_DELAYS_MS = Object.freeze([500, 1500]);
  * @param {AbortSignal} [options.signal] - the restore's cancel
  * @param {(opaqueId: string, user: {id: string, name: string}) => void} [options.onResolved] - a sender resolved
  *   in the background: fill in what was already stored under its opaque id
+ * @param {(resolved: Array<[string, {id: string, name: string}]>) => Promise<void>} [options.onResolvedAll] - the
+ *   same for every sender one lookup round resolved, at once (instead of `onResolved`): a round can resolve thousands
+ *   of senders, and filling them in one by one held the event loop for as long as their writes took
  * @returns {{note: Function, settle: () => Promise<void>, prepare: Function, refresh: Function, get: Function,
  *   deferred: () => {opaque: string[], uids: string[]}}}
  */
@@ -45,6 +48,7 @@ export function createSenderResolver(
         sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
         signal,
         onResolved = () => {},
+        onResolvedAll = null,
     } = {},
 ) {
     const users = new Map();
@@ -86,6 +90,7 @@ export function createSenderResolver(
             }
             try {
                 const resolved = await resolveUsers(api, pending, log, { signal });
+                const fills = [];
                 for (const id of pending) {
                     const user = resolved.get(id);
                     // Never treat a missing mapping, or another opaque ID, as
@@ -94,6 +99,17 @@ export function createSenderResolver(
                         const found = { id: String(user.id), name: user.name || "" };
                         users.set(id, found);
                         if (!user.name) deferredUids.add(found.id);
+                        fills.push([id, found]);
+                    }
+                }
+                if (onResolvedAll && fills.length) {
+                    try {
+                        await onResolvedAll(fills);
+                    } catch (e) {
+                        log(`could not fill in the resolved senders: ${e?.message || e}`);
+                    }
+                } else {
+                    for (const [id, found] of fills) {
                         try {
                             onResolved(id, found);
                         } catch (e) {

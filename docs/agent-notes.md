@@ -2436,8 +2436,18 @@ plane, whatever the clock offset between machines; only the clock rate matters).
 2. Each daemon checks the file every second and exits 5 on its own when its entry is gone, its token changed or its
    deadline passed, even if the controller is dead or the file unreadable (the last deadline stands). Exit 5 is in
    the unit's `RestartPreventExitStatus`, so systemd does not start it again behind the lease's back.
-3. `assertLeaseCurrent()` is a clock check with no I/O, run before every MCP tool call, daemon-channel request, stored
-   message and outbox write: the instants between the deadline and the exit do nothing.
+3. `assertLeaseCurrent()` is a clock check, run before every MCP tool call, daemon-channel request, stored message and
+   outbox write: the instants between the deadline and the exit do nothing. It reads no file while the deadline it
+   kept from the last check is ahead; once that one has passed it runs the full check (file and fence) before it
+   trips. A daemon whose event loop was held longer than a renewal period (3.7.0: a full sync on a 1,305-conversation
+   account held it 8 s, then about 30 s, writing one title per thread in its own transaction on the NFS-backed
+   database) used to trip on its own stale copy of the deadline, while the lease client, another process, had renewed
+   the file all along: the first stored message after the stall stopped the daemon mid-sync (exit 5), and the next
+   run started over. The same token with a later deadline in the file means the lease is still this engine's; an
+   entry gone, a changed token, a higher fence, the file's own deadline passed or an unreadable file still trip it.
+   The restore's bulk writes now go in bounded transactions with the loop handed back between them
+   (`src/core/sync-v2/slices.js`), and a stall line says how full the V8 heap was (garbage collection near the heap
+   limit stalls the loop too, and slicing cannot help that).
 4. The fence file (`lease-fence.json` in the shared account folder): a daemon raises it to its token at start and
    never starts below it; a running one that sees a higher token stops. NFS attribute caching can delay this by a few
    seconds, which is why it is the last line, not the first.

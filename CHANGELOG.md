@@ -9,6 +9,13 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.7.1] — 2026-12-01
+
+#### Fixed
+
+- **A full sync on a large account no longer stops a pool daemon on its own lease.** On an account with 1,305 conversations the messages stage held the event loop for 8 s and then about 30 s: it wrote one title per friend, group and resolved conversation, each in its own transaction, which on a shared (network) disk waits for the disk every time. In leased mode the daemon's guard then judged its lease by the deadline its starved one-second check had last read, found it passed and stopped the daemon mid-sync (exit 5), although the lease client had renewed the lease all along; the console job failed and every retry started over. Now the guard, finding its kept deadline passed, reads the lease file and the fence again before it stops: the same token with a later deadline is still this engine's lease, while a lease that is gone, re-granted with another token, fenced by a newer holder, past the file's own deadline or unreadable still stops the daemon at once. And the restore's bulk writes (thread titles, the non-friend name refresh, resolved senders, the deferred-name fill-in, a batch's range bookkeeping) go in transactions of at most 500 rows or 50 ms with the event loop handed back between them; the thread titles are written beside the restore instead of before its first message request.
+- **A stall line in daemon.log says how full the heap was** (`event loop was blocked for 21.2s … (heap 1900 of 2048 MB)`): a heap near its limit stalls the loop in garbage collection.
+
 ## [3.7.0] — 2026-11-30
 
 #### Added

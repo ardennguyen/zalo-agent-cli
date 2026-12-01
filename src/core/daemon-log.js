@@ -24,6 +24,7 @@
  *   - createSocketContext: what to say about the socket when it closes -- how
  *     long it was up, what stage was running, how bad the worst stall was.
  */
+import { getHeapStatistics } from "node:v8";
 
 /** A stall shorter than this is not worth a line. */
 export const DEFAULT_STALL_WARN_MS = 3000;
@@ -81,6 +82,14 @@ export function summarizeResult(result) {
         .join(" ");
 }
 
+/** The V8 heap now, in bytes. */
+function heapNow() {
+    const s = getHeapStatistics();
+    return { used: s.used_heap_size, limit: s.heap_size_limit };
+}
+
+const mb = (bytes) => Math.round(bytes / 1048576);
+
 /**
  * Start watching the event loop for stalls.
  *
@@ -91,6 +100,8 @@ export function summarizeResult(result) {
  * @param {() => string} [args.context] - what to add to a stall line, e.g. the running stage
  * @param {() => number} [args.now] - test seam
  * @param {{setInterval: Function, clearInterval: Function}} [args.timers] - test seam
+ * @param {() => {used: number, limit: number}|null} [args.heap] - the V8 heap in bytes, said with a stall: a heap near
+ *   its limit stalls the loop in garbage collection, which no slicing of the work can help (test seam)
  * @returns {{stop: () => void, takeMax: () => number, tick: () => void}} `takeMax` returns
  *   the worst stall in ms since the last call and resets it; `tick` is exposed for tests
  */
@@ -101,6 +112,7 @@ export function startEventLoopMonitor({
     context = () => "",
     now = Date.now,
     timers = { setInterval, clearInterval },
+    heap = heapNow,
 }) {
     let last = now();
     let max = 0;
@@ -111,9 +123,16 @@ export function startEventLoopMonitor({
         if (stall > max) max = stall;
         if (stall >= warnMs) {
             const where = context();
+            let h = null;
+            try {
+                h = heap();
+            } catch {
+                /* the line goes out without it */
+            }
             log(
                 `event loop was blocked for ${seconds(stall)}s${where ? ` while ${where}` : ""}: ` +
-                    "socket pings and reads were not served in that time",
+                    "socket pings and reads were not served in that time" +
+                    (h ? ` (heap ${mb(h.used)} of ${mb(h.limit)} MB)` : ""),
             );
         }
     };

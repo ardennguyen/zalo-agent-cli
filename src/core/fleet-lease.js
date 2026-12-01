@@ -26,7 +26,9 @@
  *   fence -> it stops at once and exits with {@link EXIT_CODE}.LEASE_LOST, which its unit does not restart.
  * - Every saved-login session ({@link assertLeaseHeld}, called by the login paths) is refused without a valid lease.
  * - Actions (tool calls, daemon-channel requests, the listener's and the outbox's writes) are refused once the guard
- *   has tripped or the deadline passed ({@link assertLeaseCurrent}: a clock check, no I/O).
+ *   has tripped or the deadline passed ({@link assertLeaseCurrent}: a clock check, no I/O while the deadline kept
+ *   from the last check is ahead; once it has passed, the file and the fence are read again before it trips, so a
+ *   check timer starved by a held event loop does not end a lease the lease client went on renewing).
  *
  * The fence file (`accounts/<ownId>/lease-fence.json`, `{"token": 8, "holder": "engine-2", "at": "<ISO>"}`) is on the
  * shared account folder: a daemon whose token is lower than the fence never starts, and a running one that sees a
@@ -310,7 +312,12 @@ export function createLeaseGuard({
         },
         check,
         current() {
-            if (!lostReason && deadlineMs !== null && now() >= deadlineMs) trip("deadline");
+            // The deadline kept here is the one the last check read. A loop held for longer than a renewal period (a
+            // long synchronous stretch) leaves it stale while the lease client went on renewing the file, so a passed
+            // deadline is first checked against the file: the same token with a later deadline is still this engine's
+            // lease. Everything else trips as the timer's check does (entry gone, token changed, a higher fence, the
+            // file's own deadline passed, or an unreadable file, which keeps the stale deadline).
+            if (!lostReason && deadlineMs !== null && now() >= deadlineMs) check();
             if (lostReason) {
                 throw new LeaseError(`this engine's lease of account ${ownId} has ended (${lostReason})`, "LEASE_LOST");
             }
@@ -336,7 +343,10 @@ export function setProcessLeaseGuard(guard) {
     processGuard = guard;
 }
 
-/** Throws LEASE_LOST when this process's lease has ended; nothing outside leased mode. A clock check, no I/O. */
+/**
+ * Throws LEASE_LOST when this process's lease has ended; nothing outside leased mode. A clock check: the file is read
+ * again only once the deadline kept from the last check has passed.
+ */
 export function assertLeaseCurrent() {
     processGuard?.current();
 }

@@ -274,7 +274,7 @@ describe("current DM names and immutable message snapshots", () => {
         upsertThread({ threadId: "303", type: "group", name: "Group Name", lastUpdate: 2000 });
         upsertThread({ threadId: "404", type: "dm", name: "Old Nonfriend Name", lastUpdate: 500 });
         let map = await sync._buildThreadMap(() => {});
-        sync._refreshThreadNames(map);
+        await sync._refreshThreadNames(map);
         await sync._refreshDmNames(map);
         assert.equal(getRecentThreads(10, "dm")[0].name, "My Alias");
         assert.equal(getRecentThreads(10, "dm")[1].name, "Current Profile");
@@ -283,7 +283,7 @@ describe("current DM names and immutable message snapshots", () => {
         api.state.alias = "";
         api.state.zaloName = "New Profile";
         map = await sync._buildThreadMap(() => {});
-        sync._refreshThreadNames(map);
+        await sync._refreshThreadNames(map);
         assert.equal(getRecentThreads(10, "dm")[0].name, "New Profile");
         assert.equal(getRecentThreads(10, "dm")[0].lastUpdate, 1000);
         assert.equal(getRecentThreads(10, "group")[0].name, "Group Name");

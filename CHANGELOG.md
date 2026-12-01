@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.7.2] — 2026-12-01
+
 #### Fixed
 
 - **Reading an account's storage usage no longer stalls its daemon.** With the account folder on a shared (network) volume, every `GET /zalo/admin/usage` walked the media folder (thousands of files) with synchronous calls and held an idle daemon's event loop for 6-8 s, delaying socket pings and lease renewals; a console polling usage caused it every few minutes. A daemon now keeps its usage in memory: the database's bytes are read live, and media, uploads and outbox come from a walk of the folders made with async calls in the background (one at a time, at most four folders at once) when the figure is older than 10 minutes, moved in between by the bytes each media download writes and each purge removes. The admin usage route, `zalo_profile` `usage`, `account status`, the room check before downloads and the quota/retention pass (`retention.purgeEvery`) all read it; the pass re-measures first, without holding the loop, and so do the tenant and user members whose daemon is stopped. `usage.measuredAt` says when the folders were walked, and a new `usage.stale: true` that a newer walk is under way; every other field is unchanged. The fleet controller's `GET /zalo/admin/usage` measures an account that never left a figure with async calls too. The CLI (`db usage`, `fleet purge`) measures as before.

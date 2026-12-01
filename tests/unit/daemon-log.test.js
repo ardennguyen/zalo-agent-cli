@@ -182,6 +182,22 @@ describe("startEventLoopMonitor", () => {
         mon.stop();
         assert.ok(time.intervals[0].cleared);
     });
+
+    it("says how full the heap was with a stall (a heap near its limit stalls in garbage collection)", () => {
+        const time = fakeTime();
+        const lines = [];
+        const mon = startEventLoopMonitor({
+            log: (m) => lines.push(m),
+            warnMs: 3000,
+            now: time.now,
+            timers: time.timers,
+            heap: () => ({ used: 1900 * 1048576, limit: 2048 * 1048576 }),
+        });
+        time.advance(1000 + 4_000);
+        mon.tick();
+        assert.match(lines[0], /not served in that time \(heap 1900 of 2048 MB\)$/);
+        mon.stop();
+    });
 });
 
 describe("createSocketContext", () => {

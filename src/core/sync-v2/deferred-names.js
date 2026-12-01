@@ -14,6 +14,7 @@ import { writeFileAtomic } from "../../zalo/kernel/atomic-file.js";
 import { resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import { lookupsCoolingDown, runPacedBatches } from "../../zalo/custom/user-info.js";
 import { fillBlankSenderName, fillOpaqueSender } from "../db.js";
+import { eachInTransactions } from "./slices.js";
 
 /** @param {string} accountDir */
 export const deferredNamesPath = (accountDir) => join(accountDir, "sync", "names-deferred.json");
@@ -90,21 +91,22 @@ export async function fillDeferredNames(
     const uidsLeft = new Set(queued.uids);
     if (queued.opaque.length) {
         const users = await resolveUsers(api, queued.opaque, log, { signal });
-        for (const id of queued.opaque) {
+        // In bounded transactions, the event loop handed back between them (./slices.js): the queue can be long.
+        await eachInTransactions(queued.opaque, (id) => {
             const u = users.get(id);
             if (u && /^[1-9][0-9]*$/.test(String(u.id))) {
                 filled += fillOpaqueSender(id, u.id, u.name || "");
                 if (!u.name) uidsLeft.add(String(u.id));
             } else opaqueLeft.push(id);
-        }
+        });
     }
     if (uidsLeft.size && !lookupsCoolingDown() && !signal?.aborted) {
         const names = lookupNames ? await lookupNames([...uidsLeft]) : await namesOf(api, [...uidsLeft], log, signal);
-        for (const [uid, name] of names) {
-            if (!name) continue;
+        await eachInTransactions(names, ([uid, name]) => {
+            if (!name) return;
             filled += fillBlankSenderName(uid, name);
             uidsLeft.delete(uid);
-        }
+        });
     }
     writeDeferred(accountDir, { opaque: opaqueLeft, uids: [...uidsLeft] });
     const still = opaqueLeft.length + uidsLeft.size;

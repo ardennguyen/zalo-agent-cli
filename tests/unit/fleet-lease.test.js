@@ -225,6 +225,50 @@ describe("the daemon's guard", () => {
         assert.deepEqual(lost, ["deadline"], "the trip also stops the daemon");
     });
 
+    it("a held event loop does not end a lease the lease client went on renewing (the file is read first)", () => {
+        // A restore held the loop for 30 s: the guard's 1 s timer did not run, so the deadline it kept went stale while
+        // the lease client renewed the file. The first action after the stall must read the file, not the stale copy.
+        const clock = { t: T0 };
+        const lost = [];
+        writeLeases({ [A]: { token: 3, deadline: T0 + 25_000 } });
+        const { g } = guardFor(A, clock, lost);
+        g.start();
+        setProcessLeaseGuard(g);
+        writeLeases({ [A]: { token: 3, deadline: T0 + 55_000 } }); // renewed during the stall; no tick ran
+        clock.t = T0 + 30_000;
+        assertLeaseCurrent();
+        assert.equal(leaseLost(), false);
+        assert.deepEqual(lost, []);
+        assert.equal(g.deadline(), T0 + 55_000, "the renewed deadline is taken");
+        // The renewal stopped too: the file's own deadline passes, and the next action trips.
+        clock.t = T0 + 55_000;
+        assert.throws(() => assertLeaseCurrent(), { code: "LEASE_LOST" });
+        assert.deepEqual(lost, ["deadline"]);
+    });
+
+    it("after a held loop, a lease another holder took still stops it (fence, token, entry, unreadable file)", () => {
+        const cases = [
+            ["fenced", () => claimFence(acctDir(A), 4, "engine-3")],
+            ["token-changed", () => writeLeases({ [A]: { token: 4, deadline: T0 + 55_000 } })],
+            ["lease-gone", () => writeLeases({ [B]: { token: 1, deadline: T0 + 55_000 } })],
+            ["deadline", () => writeFileSync(leaseFile, "{half a file")],
+        ];
+        for (const [reason, during] of cases) {
+            rmSync(join(acctDir(A), "lease-fence.json"), { force: true });
+            const clock = { t: T0 };
+            const lost = [];
+            writeLeases({ [A]: { token: 3, deadline: T0 + 25_000 } });
+            const { g } = guardFor(A, clock, lost);
+            g.start();
+            setProcessLeaseGuard(g);
+            if (reason === "fenced") writeLeases({ [A]: { token: 3, deadline: T0 + 55_000 } });
+            during();
+            clock.t = T0 + 30_000;
+            assert.throws(() => assertLeaseCurrent(), { code: "LEASE_LOST" }, reason);
+            assert.deepEqual(lost, [reason]);
+        }
+    });
+
     it("a changed token stops it at once (a re-grant after its lease ran out)", () => {
         const clock = { t: T0 };
         const lost = [];

@@ -49,6 +49,7 @@ import { lookupUserNames, resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import { decodeChunk, splitChunks } from "../../zalo/transfer-sync/decode.js";
 import { DEFAULT_DECODE_WORKERS, createDecodePool } from "../../zalo/transfer-sync/decode-pool.js";
 import { createSenderResolver } from "./senders.js";
+import { eachInTransactions, writeInSlices } from "./slices.js";
 import { fillDeferredNames, queueDeferredNames } from "./deferred-names.js";
 import { readUserAliases, currentUserName, resolveCurrentUserNames } from "../current-user-names.js";
 import { noteProfiles } from "../contact-names.js";
@@ -85,6 +86,9 @@ import {
 import { attachLiveStore } from "../live-store.js";
 import { codecForDir } from "../keystore/index.js";
 
+// The slice helpers moved to ./slices.js (deferred-names.js uses them too); still exported from here.
+export { STORE_SLICE, STORE_SLICE_MS, writeInSlices } from "./slices.js";
+
 /**
  * Lower bound of a "full history" sync: the beginning of time.
  *
@@ -109,14 +113,6 @@ const MAX_TS = 9007199254740991;
  * one-shard run.
  */
 const PER_SHARD_BUDGET_MS = 30000;
-/** Rows stored per transaction, at most; the event loop is handed back between slices. */
-export const STORE_SLICE = 500;
-/**
- * The longest one slice of rows may hold the event loop: a slice that has written for this long is committed and the
- * loop handed back, however few rows it has (a slow disk, a busy database). A loop held for seconds misses the
- * socket's frames and its pings.
- */
-export const STORE_SLICE_MS = 50;
 /**
  * When Zalo leaves a sync request (cmd 590) unanswered, it is asked again, as a new session, after each of these
  * pauses. Only once every try went unanswered does the run stop asking, and then it keeps what it has (partial): the
@@ -453,46 +449,6 @@ export function createShardSchedule(shardCount, opts = {}) {
  * @param {boolean} [st.tooManyFailures] - the run was stopped because too many batches failed
  * @returns {{reason: string, error: string|null}}
  */
-/**
- * Write `total` rows in slices: each at most `sliceRows` rows, and cut as soon as it has run for `sliceMs` (`write`
- * stops at the deadline and returns where it stopped). Between slices the event loop is handed back with `pause`; an
- * `aborted()` stops before the next slice. What is written stays written.
- *
- * @param {number} total - how many rows
- * @param {object} p
- * @param {(from: number, end: number, deadline: number) => number} p.write - writes rows `from`.. up to `end`
- *   (exclusive), stopping early once `now()` passes `deadline` (after at least one row); returns the next index
- * @param {number} [p.sliceRows]
- * @param {number} [p.sliceMs]
- * @param {() => number} [p.now]
- * @param {() => Promise<void>} [p.pause]
- * @param {() => boolean} [p.aborted]
- * @returns {Promise<{written: number, slices: number}>}
- */
-export async function writeInSlices(
-    total,
-    {
-        write,
-        sliceRows = STORE_SLICE,
-        sliceMs = STORE_SLICE_MS,
-        now = () => performance.now(),
-        pause = () => new Promise((r) => setImmediate(r)),
-        aborted = () => false,
-    },
-) {
-    let at = 0;
-    let slices = 0;
-    while (at < total) {
-        if (slices > 0) await pause();
-        if (aborted()) break;
-        const next = write(at, Math.min(total, at + sliceRows), now() + sliceMs);
-        // Always forward by at least one row, whatever `write` says.
-        at = Math.max(at + 1, Math.min(total, next));
-        slices++;
-    }
-    return { written: at, slices };
-}
-
 export function describeRestoreOutcome(st) {
     const resumes = st.resumes || 0;
     const secs = Number.isFinite(st.waitMs) ? Math.round(st.waitMs / 1000) : null;
@@ -618,13 +574,23 @@ export class SyncV2 {
         return map;
     }
 
-    /** Refresh already-cached titles even if this restore window has no messages for them. */
-    _refreshThreadNames(threadMap) {
-        for (const thread of threadMap.values()) {
+    /**
+     * Refresh already-cached titles even if this restore window has no messages for them.
+     *
+     * One entry per friend and group (thousands on a large account): written in bounded transactions with the event
+     * loop handed back between them (./slices.js). One commit per entry held the loop for 8 s and then 30 s on a shared
+     * disk, long enough for a leased daemon to stop on its own lease.
+     *
+     * @param {Map<string, object>|Iterable<{id: string, type: string, name: string}>} threads - the thread map, or
+     *   some of its entries
+     * @returns {Promise<void>}
+     */
+    async _refreshThreadNames(threads) {
+        await eachInTransactions(threads instanceof Map ? threads.values() : threads, (thread) => {
             if (getThreadType(thread.id) === thread.type) {
                 upsertThread({ threadId: thread.id, type: thread.type, name: thread.name, lastUpdate: 0 });
             }
-        }
+        });
     }
 
     /**
@@ -692,9 +658,10 @@ export class SyncV2 {
                       parkedUntil: refresh.parkedUntil,
                   }
                 : null;
-        for (const [id, current] of names) {
-            upsertThread({ threadId: id, type: "dm", name: current.name, lastUpdate: 0 });
-        }
+        // Hundreds to thousands of titles: in bounded transactions, the loop handed back between them (./slices.js).
+        await eachInTransactions(names, ([id, current]) =>
+            upsertThread({ threadId: id, type: "dm", name: current.name, lastUpdate: 0 }),
+        );
         return refresh;
     }
 
@@ -711,12 +678,13 @@ export class SyncV2 {
     async _nameResolved(extra, threadMap, log, signal) {
         const uids = [...new Set([...extra.values()].map((v) => String(v.id)))];
         const { names, zaloNames, stoppedBy } = await lookupUserNames(this.api, uids, log, { signal });
-        for (const [gid, v] of extra) {
+        // Two writes per conversation, hundreds of conversations: in bounded transactions (./slices.js).
+        await eachInTransactions(extra, ([gid, v]) => {
             const uid = String(v.id);
             const name = names.get(uid) || "";
             if (!name) {
                 if (stoppedBy) this._deferredUids?.add(uid);
-                continue;
+                return;
             }
             const zaloName = zaloNames.get(uid) || "";
             const current = currentUserName(uid, { zaloName }, this.userAliases).name;
@@ -725,7 +693,7 @@ export class SyncV2 {
             // A thread already stored takes the title now; one stored later takes it from the thread map.
             if (getThreadType(uid) === "dm") upsertThread({ threadId: uid, type: "dm", name: current, lastUpdate: 0 });
             fillBlankSenderName(uid, name);
-        }
+        });
         this._senders?.refresh?.();
     }
 
@@ -936,11 +904,18 @@ export class SyncV2 {
                     log,
                     signal: opts.signal,
                     resolveUsers: (...a) => lane.run(() => resolveNonFriendDms(...a)),
-                    // A sender resolved after its rows were stored: they take its user id (and name, where blank).
-                    onResolved: (opaque, user) => fillOpaqueSender(opaque, user.id, user.name),
+                    // Senders resolved after their rows were stored: they take the user id (and name, where blank),
+                    // in bounded transactions (./slices.js); a round can resolve thousands of senders.
+                    onResolvedAll: (fills) =>
+                        eachInTransactions(fills, ([opaque, user]) => fillOpaqueSender(opaque, user.id, user.name), {
+                            onError: (e) => log(`could not fill in a resolved sender: ${e?.message || e}`),
+                        }),
                 });
                 this._senders = senders;
-                this._refreshThreadNames(threadMap);
+                // Beside the restore, not in its way: the stores write the same titles for what they store.
+                this._background.push(
+                    this._refreshThreadNames(threadMap.values()).catch((e) => log(`thread titles: ${e?.message || e}`)),
+                );
             })());
         /**
          * Names an earlier restore left for later because Zalo was limiting lookups (./deferred-names.js), the
@@ -1526,19 +1501,32 @@ export class SyncV2 {
                                 type: "dm",
                             });
                         senders.refresh();
-                        this._refreshThreadNames(threadMap);
                         onStatus({
                             phase: "resolve",
                             detail: `resolved ${extra.size}/${unresolved.length} via gid/decrypt`,
                         });
-                        if (extra.size)
+                        return extra;
+                    })
+                    .catch((e) => {
+                        log(`tier-3 resolve failed (${e?.message || e})`);
+                        return null;
+                    })
+                    .finally(() => awaitingIds.clear());
+                this._background.push(idsReady);
+                // The chunks waiting for these ids go on at once; the titles of the conversations just resolved are
+                // written beside them (only these: every other entry was refreshed when the map was read), then their
+                // names are looked up.
+                this._background.push(
+                    idsReady
+                        .then(async (extra) => {
+                            if (!extra?.size) return;
+                            await this._refreshThreadNames([...extra.keys()].map((gid) => threadMap.get(gid)));
                             background("non-friend names", () =>
                                 this._nameResolved(extra, threadMap, log, opts.signal),
                             );
-                    })
-                    .catch((e) => log(`tier-3 resolve failed (${e?.message || e})`))
-                    .finally(() => awaitingIds.clear());
-                this._background.push(idsReady);
+                        })
+                        .catch((e) => log(`thread titles: ${e?.message || e}`)),
+                );
             }
             startNameWork();
             /** Wait for the tier-3 ids when a chunk holds a conversation they are still being looked up for. */
@@ -1610,7 +1598,9 @@ export class SyncV2 {
                 });
             }
             // Settle each partition of a served shard: done, failed (with why), or still pending (the session ended early).
-            const settleRanges = (queries, session) => {
+            // One transaction for a shard's (at most 30) partitions rather than a commit each.
+            const settleRanges = (queries, session) => runInTransaction(() => settleRangesNow(queries, session));
+            const settleRangesNow = (queries, session) => {
                 for (const q of queries) {
                     const status = rangeStatusAfter(q.partition, session);
                     if (status === "done" && writeFailed.has(q.partition)) {

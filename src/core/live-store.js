@@ -548,22 +548,66 @@ const CONVERSATION_DELETE_TYPES = new Set([2, 4]);
  */
 function applyConversationDelete(entry, { msg, ownId, at }) {
     const group = Number(entry.type) === 4;
-    const peer = group
-        ? (entry.destId ?? entry.uidTo)
-        : ownId && String(entry.uidTo) === ownId
-          ? entry.uidFrom
-          : (entry.uidTo ?? entry.uidFrom);
+    // The cached anchor names its own conversation, which wins. Without it a group delete names the group in
+    // `uidTo`; `destId` is read only when `uidTo` is missing and it is not the account itself (the delete queue
+    // carries the account's own id or its self chat in `destId`, and clearing that would empty the wrong thread).
+    const anchorMsgId = entry.globalDelMsgId && String(entry.globalDelMsgId) !== "0" ? entry.globalDelMsgId : null;
+    const anchorThread = anchorMsgId ? getMessageById(String(anchorMsgId))?.threadId : null;
+    const dest =
+        entry.destId !== undefined &&
+        entry.destId !== null &&
+        !["0", "-1", String(ownId ?? "")].includes(String(entry.destId))
+            ? entry.destId
+            : null;
+    const peer = anchorThread
+        ? anchorThread
+        : group
+          ? (entry.uidTo ?? dest)
+          : ownId && String(entry.uidTo) === ownId
+            ? entry.uidFrom
+            : (entry.uidTo ?? entry.uidFrom);
     const threadId = String(peer ?? msg?.threadId ?? "");
     if (!threadId) return { stored: false, reason: "conversation delete names no conversation" };
-    let msgId = entry.globalDelMsgId ? String(entry.globalDelMsgId) : null;
+    const res = clearConversationUpTo({
+        threadId,
+        globalDelMsgId: entry.globalDelMsgId,
+        clientDelMsgId: entry.clientDelMsgId,
+        at,
+    });
+    return { stored: true, threadId, conversation: true, deleted: res.deleted, msgId: res.anchorMsgId ?? undefined };
+}
+
+/**
+ * Where a "delete conversation" cuts: the anchor message's time when the cache holds the anchor (by its message id,
+ * else by its client id within the conversation), else `at`, the moment of the delete.
+ *
+ * @param {{threadId: string, globalDelMsgId?: string|number|null, clientDelMsgId?: string|number|null, at: number}} d
+ * @returns {{cut: number, anchorMsgId: string|null, anchorFound: boolean}}
+ */
+export function conversationDeleteCut({ threadId, globalDelMsgId, clientDelMsgId, at }) {
+    let msgId = globalDelMsgId ? String(globalDelMsgId) : null;
     if (msgId === "0") msgId = null;
     const anchor =
         (msgId && getMessageById(msgId)) ||
-        (entry.clientDelMsgId ? findMessageByClientId(entry.clientDelMsgId, threadId) : null);
-    const cut = Number(anchor?.timestamp) || at;
-    const res = clearThreadUpTo(threadId, cut);
+        (clientDelMsgId && String(clientDelMsgId) !== "0" ? findMessageByClientId(clientDelMsgId, threadId) : null);
+    const cut = Number(anchor?.timestamp) || Number(at) || 0;
+    return { cut, anchorMsgId: msgId, anchorFound: Boolean(anchor) };
+}
+
+/**
+ * Apply a "delete conversation" to the cache, as Zalo does: every message at or before the cut
+ * ({@link conversationDeleteCut}) goes with its reactions, search entries and downloaded file, and the conversation's
+ * delete marker is raised (never lowered) so a sync or a history fetch cannot bring them back. Safe to run twice. The
+ * live `chat.delete` event and the cloud queue's `del_thread` entry both come here.
+ *
+ * @param {{threadId: string, globalDelMsgId?: string|number|null, clientDelMsgId?: string|number|null, at: number}} d
+ * @returns {{deleted: number, cut: number, anchorMsgId: string|null, anchorFound: boolean}}
+ */
+export function clearConversationUpTo(d) {
+    const where = conversationDeleteCut(d);
+    const res = clearThreadUpTo(String(d.threadId), where.cut);
     for (const f of res.localPaths) dropMediaFile(f);
-    return { stored: true, threadId, conversation: true, deleted: res.deleted, msgId: msgId ?? undefined };
+    return { deleted: res.deleted, ...where };
 }
 
 /**

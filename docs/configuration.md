@@ -76,7 +76,12 @@ Three writers, all checked the same way:
    `ETag: "<rev>"` and the effective settings. `400` names each bad key; `422` lists `restartRequired`. With no admin
    credential set the API does not exist (`404`). The same credential starts a data export of this server's account
    (`POST /zalo/admin/export/<ownId>`, [deployment.md](deployment.md) "Export my data"); its download link follows the
-   `media.*` link settings.
+   `media.*` link settings. `GET /zalo/admin/usage` answers at once from the daemon's last measurement: the database's
+   bytes are live, media, uploads and outbox come from a walk of the account's folders that runs in the background
+   (never on the daemon's event loop) when the figure is older than 10 minutes, and move with each download and purge
+   in between. `usage.measuredAt` (ms since the epoch) says when the folders were last walked and `usage.stale: true`
+   that a newer walk is under way; the first call after a daemon start with no saved figure waits for its first walk.
+   `zalo_profile` `usage` and `account status` read the same figure.
 2. **`zalo-agent policy set|unset <key> [<value>] [--tenant <id>|--user <id>] [--if-match <rev>]`** (and `policy get
    [key] [--effective]`): through the account's running daemon (which applies the change at once), else into the file
    for the next start.

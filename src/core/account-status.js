@@ -19,7 +19,7 @@
  * transaction and product ids of the subscription, the price. Read-only: no write, no socket, no state.
  */
 import { getCloudSettings, getCloudSubscription, getCloudUsage, summarizeCloudQuota } from "../zalo/zcloud.js";
-import { describeStorage } from "./storage-quota.js";
+import { describeStorageAsync } from "./storage-quota.js";
 
 const DAY_MS = 86_400_000;
 const GIB = 1024 ** 3;
@@ -251,16 +251,19 @@ export async function readAccountStatus(
                 : { isEnterprise: Boolean(Number(profile.isEnterpriseAccount)) },
         zcloud,
         // This machine's own storage of the account (src/core/storage-quota.js): usage, quota and retention.
-        storage: localStorage(ownId, storage),
+        storage: await localStorage(ownId, storage),
     };
 }
 
-/** The account's local storage, or null when it has no folder here or it cannot be read. */
-function localStorage(ownId, given) {
+/**
+ * The account's local storage, or null when it has no folder here or it cannot be read. In a daemon it comes from the
+ * daemon's usage cache (./storage-quota.js), so no folder is walked on its event loop.
+ */
+async function localStorage(ownId, given) {
     if (given) return given;
     if (!ownId) return null;
     try {
-        return describeStorage(String(ownId));
+        return await describeStorageAsync(String(ownId));
     } catch {
         return null;
     }

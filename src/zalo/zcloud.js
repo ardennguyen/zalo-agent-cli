@@ -744,6 +744,58 @@ export function threadClearOf(item) {
     return { threadId, deletedAt: Number(item?.cliTs || org?.clientDelMsgId || item?.ts || 0) };
 }
 
+/** `orgMsgs` types that delete a whole conversation up to an anchor (the DM and the group twin). */
+const CONVERSATION_DELETE_TYPES = new Set([2, 4]);
+
+/**
+ * The conversation delete a `del_thread` entry records, or null when it records something else.
+ *
+ * The queue writes a `del_thread` for two things: a group the account left (`msgInfo.msgType` "group.leave", no
+ * `orgMsgs`), and a "delete conversation" done on one of the account's devices (`msgInfo.msgType` "chat.delete",
+ * sent by the account itself, whose one `orgMsgs` entry has type 2 for a DM or 4 for a group and names the anchor:
+ * the newest message the deleting device had, `globalDelMsgId` / `clientDelMsgId`). Only the second removes
+ * messages from the conversation; anything else, or an entry not sent by this account, returns null.
+ *
+ * The conversation is `uidTo` (for a DM the other side, except when `uidTo` is this account, then `uidFrom`); the
+ * entry's `destId` is not the conversation and is not read. `deletedAt` is the entry's client time, the moment of
+ * the delete. `at` is the cut to use when the anchor is not cached: the anchor's client id read as the time it was
+ * written (client message ids are millisecond times), or 0 when it does not read as one. The moment of the delete is
+ * never the cut: messages can arrive between the anchor and the delete, and Zalo keeps those.
+ *
+ * @param {object} item - a queue entry
+ * @param {string|null} ownId - the account id; without one, no entry counts
+ * @returns {{threadId: string, group: boolean, globalDelMsgId: string|null, clientDelMsgId: string|null,
+ *   at: number, deletedAt: number}|null}
+ */
+export function conversationDeleteOf(item, ownId) {
+    const msg = item?.msgInfo;
+    if (!msg || !ownId || msg.msgType !== "chat.delete") return null;
+    if (String(msg.srcId) !== String(ownId)) return null;
+    const org = msg.extInfo?.orgMsgs?.[0];
+    if (!org || !CONVERSATION_DELETE_TYPES.has(Number(org.type))) return null;
+    const group = Number(org.type) === 4;
+    let to = org.uidTo === undefined || org.uidTo === null ? "" : String(org.uidTo);
+    if (!group && to === String(ownId))
+        to = org.uidFrom === undefined || org.uidFrom === null ? "" : String(org.uidFrom);
+    if (!to || to === "0" || to === String(ownId)) return null;
+    const id = (v) => (v === undefined || v === null || v === "" || String(v) === "0" ? null : String(v));
+    const deletedAt = Number(item.cliTs || msg.ts || item.ts || 0) || 0;
+    const anchorTime = Number(org.clientDelMsgId);
+    // A millisecond time after 2001 and not after the delete itself (a day's leeway for a fast client clock).
+    const at =
+        Number.isFinite(anchorTime) && anchorTime >= 1e12 && (!deletedAt || anchorTime <= deletedAt + 86_400_000)
+            ? anchorTime
+            : 0;
+    return {
+        threadId: to,
+        group,
+        globalDelMsgId: id(org.globalDelMsgId),
+        clientDelMsgId: id(org.clientDelMsgId),
+        at,
+        deletedAt,
+    };
+}
+
 /**
  * Normalize one cloud-queue item into a `cloud_items` row.
  *

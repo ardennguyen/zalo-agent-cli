@@ -1191,6 +1191,42 @@ describe("removal — delete conversation (owner, 2026-11-30)", () => {
         assert.deepEqual(getMessages("t1"), [], "both removed outright");
     });
 
+    it("type 4 clears the group named by uidTo or the cached anchor, never the thread a destId names", () => {
+        const putIn = (threadId, msgId, ts, cliMsgId) =>
+            storeLiveMessage(
+                liveMsg({ threadId, type: 1 }, { msgId, cliMsgId, ts, msgType: "webchat", content: `text ${msgId}` }),
+            );
+        putIn("g1", "g-m1", 1_750_000_001_000, 31);
+        putIn("g1", "g-m2", 1_750_000_002_000, 32);
+        putIn("self1", "s-m1", 1_750_000_001_500, 41);
+        // destId names another thread (the self chat): the anchor's own conversation wins.
+        const r = storeLiveDelete(
+            frame([
+                { type: 4, uidFrom: "u9", uidTo: "g1", destId: "self1", globalDelMsgId: "g-m2", clientDelMsgId: 32 },
+            ]),
+        );
+        assert.equal(r.threadId, "g1");
+        assert.deepEqual(getMessages("g1"), [], "the group is cleared up to its anchor");
+        assert.deepEqual(
+            getMessages("self1").map((m) => m.msgId),
+            ["s-m1"],
+            "the thread destId named is untouched",
+        );
+        // Without a cached anchor the group in uidTo is cut, still never destId's thread.
+        putIn("g2", "g2-m1", 1_750_000_001_000, 51);
+        const r2 = storeLiveDelete(
+            frame([
+                { type: 4, uidFrom: "u9", uidTo: "g2", destId: "self1", globalDelMsgId: "nope", clientDelMsgId: 99 },
+            ]),
+        );
+        assert.equal(r2.threadId, "g2");
+        assert.deepEqual(getMessages("g2"), []);
+        assert.deepEqual(
+            getMessages("self1").map((m) => m.msgId),
+            ["s-m1"],
+        );
+    });
+
     it("an unknown anchor cuts at the frame's own time", () => {
         put("m1", 1_750_000_001_000, 1);
         const r = storeLiveDelete(

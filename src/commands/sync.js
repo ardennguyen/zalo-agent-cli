@@ -383,6 +383,11 @@ export function registerSyncCommands(program) {
             "Walk from the top and, once the server says it is done, delete every local item no page listed " +
                 "(corrects an index the incremental walks left stale)",
         )
+        .option(
+            "--dry-run",
+            "Walk the queue and report what it would change, writing nothing: which conversations a " +
+                "'delete conversation' entry would clear and how many cached messages each holds (ids and counts only)",
+        )
         .action(async (opts) => {
             await runCloudSync(requireAccount(), opts);
         });
@@ -997,7 +1002,9 @@ async function runCloudSync(activeAcc, opts) {
         process.exit(1);
     }
 
-    const route = routeCloudWalk(accountDir);
+    // A dry run writes nothing, so it walks here even beside a daemon (the walk is REST, not a second socket) and
+    // never asks a daemon, which might be one that predates the option and would write.
+    const route = opts.dryRun ? { via: "local", reason: "" } : routeCloudWalk(accountDir);
     if (route.via === "skip") {
         error(`Not walking the cloud queue: ${route.reason}.`);
         process.exit(1);
@@ -1158,31 +1165,57 @@ export async function cloudPass(api, opts) {
     }
     const saved = getSyncState("cloudCursor");
     const resume = opts.resume || saved || "";
+    const dryRun = Boolean(opts.dryRun);
     if (!opts.full && !opts.resume && saved) info("Reading the cloud queue from where the last walk stopped.");
     info(opts.full ? "Walking the whole zCloud queue…" : "Walking the zCloud media index…");
-    const onProgress = (p) => info(`  page ${p.page}: ${p.items} item(s) so far`);
-    const stats = opts.walk
-        ? await opts.walk({
-              resume: opts.resume || "",
-              full: !!opts.full,
-              pageSize: opts.pageSize,
-              maxPages: opts.pages,
-              onProgress,
-          })
-        : await syncCloudIndex({
-              api,
-              lastNoiseId: resume,
-              full: !!opts.full,
-              verify: opts.verify,
-              pageSize: opts.pageSize,
-              maxPages: opts.pages,
-              onProgress,
-              onPage: (p) => setSyncState("cloudCursor", p.cursor),
-          });
-    if (stats.failed && !stats.items && !stats.removed) return { status: "unavailable", plan, stats };
+    if (dryRun) info("Dry run: nothing is written (no index change, no saved place, no message removed).");
+    const onProgress = dryRun
+        ? (p) => info(`  page ${p.page}`)
+        : (p) => info(`  page ${p.page}: ${p.items} item(s) so far`);
+    const stats =
+        opts.walk && !dryRun
+            ? await opts.walk({
+                  resume: opts.resume || "",
+                  full: !!opts.full,
+                  pageSize: opts.pageSize,
+                  maxPages: opts.pages,
+                  onProgress,
+              })
+            : await syncCloudIndex({
+                  api,
+                  lastNoiseId: resume,
+                  full: !!opts.full,
+                  verify: opts.verify,
+                  pageSize: opts.pageSize,
+                  maxPages: opts.pages,
+                  onProgress,
+                  dryRun,
+                  onPage: (p) => setSyncState("cloudCursor", p.cursor),
+              });
+    if (stats.failed && (dryRun ? !stats.pages : !stats.items && !stats.removed)) {
+        return { status: "unavailable", plan, stats };
+    }
+    if (dryRun) {
+        const convs = stats.conversations || [];
+        success(
+            `Dry run over ${stats.pages} page(s): ${stats.conversationDeletes || 0} 'delete conversation' ` +
+                `entr${stats.conversationDeletes === 1 ? "y" : "ies"} for ${convs.length} conversation(s); ` +
+                `${stats.messagesCleared || 0} cached message(s) in ${stats.conversationsCleared || 0} of them ` +
+                "would be removed.",
+        );
+        for (const c of convs.filter((x) => x.messages)) {
+            info(`  ${c.threadId} (${c.group ? "group" : "dm"}): ${c.messages} message(s) at or before ${c.cut}`);
+        }
+        return { status: "ok", plan, stats };
+    }
     const bits = [`Recorded ${stats.items} cloud item(s) across ${stats.pages} page(s)`];
     if (stats.removed) bits.push(`removed ${stats.removed} the cloud no longer holds`);
     if (stats.swept) bits.push(`swept ${stats.swept} no page listed`);
+    if (stats.messagesCleared) {
+        bits.push(
+            `cleared ${stats.messagesCleared} cached message(s) from ${stats.conversationsCleared} deleted conversation(s)`,
+        );
+    }
     success(`${bits.join(", ")}.`);
     if (stats.stalled) warning("Stopped early: zCloud said more follows but its cursor did not advance.");
     return { status: "ok", plan, stats };

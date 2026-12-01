@@ -257,6 +257,26 @@ describe("admin API: reading and changing the policy", () => {
         assert.equal(u.body.accounts[0].total, 42);
     });
 
+    it("GET /usage waits for a usage that answers later (a daemon's cache), and a failed one is 500", async () => {
+        const later = await start({
+            usage: async () => {
+                await new Promise((r) => setTimeout(r, 20));
+                return { accounts: [{ accountId: OWN, total: 7, measuredAt: 1, stale: true }] };
+            },
+        });
+        const u = await call(later, "/usage", { token: ADMIN_TOKEN });
+        assert.equal(u.status, 200);
+        assert.deepEqual(u.body.accounts[0], { accountId: OWN, total: 7, measuredAt: 1, stale: true });
+        const failing = await start({
+            usage: async () => {
+                throw new Error("walk failed");
+            },
+        });
+        const f = await call(failing, "/usage", { token: ADMIN_TOKEN });
+        assert.equal(f.status, 500);
+        assert.equal(f.body.code, "INTERNAL");
+    });
+
     it("the audit log has the changes and the refusals, and no token or value", async () => {
         const log = readFileSync(policyAuditFile(), "utf8");
         assert.match(log, /"result":"applied"/);

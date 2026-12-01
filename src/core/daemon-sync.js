@@ -364,8 +364,8 @@ export function createSyncRunners({
          * it here, under the channel's stage lock that the cmd 621 walk also takes, makes them one at a time, with
          * this process as the account's one writer.
          *
-         * @param {{resume?: string, full?: boolean, pageSize?: number, maxPages?: number}} params - `resume` wins
-         *   over the saved place; `full` walks from the top and sweeps
+         * @param {{resume?: string, full?: boolean, pageSize?: number, maxPages?: number, dryRun?: boolean}} params -
+         *   `resume` wins over the saved place; `full` walks from the top and sweeps; `dryRun` writes nothing
          * @param {(p: object) => void} onEvent - one `cloud-page` event per page
          * @returns {Promise<object>} syncCloudIndex() stats
          */
@@ -378,6 +378,7 @@ export function createSyncRunners({
                 full: params.full === true,
                 pageSize: Number(params.pageSize) || undefined,
                 maxPages: Number(params.maxPages) || undefined,
+                dryRun: params.dryRun === true,
                 onProgress: onEvent,
                 onPage: (p) => setSyncState("cloudCursor", p.cursor),
             });

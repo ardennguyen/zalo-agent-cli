@@ -45,7 +45,15 @@ import { createReadStateSync, readStateEvent } from "../core/read-state.js";
 import { attachLastOnline } from "../core/last-online.js";
 import { groupEventNames, nameFor, personLabel, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
 import { CONTROL_EVENT_KINDS, attachControlEvents, describeControlEvent } from "../core/control-events.js";
-import { clearSyncState, initDb, getMessageById, getPendingSyncGaps, getSyncState, setSyncState } from "../core/db.js";
+import {
+    clearSyncState,
+    dbUsedBytes,
+    initDb,
+    getMessageById,
+    getPendingSyncGaps,
+    getSyncState,
+    setSyncState,
+} from "../core/db.js";
 import {
     storeLiveMessage,
     refreshLiveMessageIdentities,
@@ -64,7 +72,7 @@ import { describeGap } from "../core/sync-v2/gap-advice.js";
 import { createDeliveredReceipts } from "../zalo/receipts.js";
 import { envForAccount, resolveWebhookDelivery, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
-import { checkDiskRoom, describeQuotaEvent, startStorageJobs } from "../core/storage-quota.js";
+import { checkDiskRoom, describeQuotaEvent, startStorageJobs, startUsageCache } from "../core/storage-quota.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, setGroupGoneSink } from "../core/group-exit.js";
 import { purgeDeadDeliveries, startWebhookDelivery } from "../core/webhook-outbox.js";
@@ -707,11 +715,18 @@ export function registerListenCommand(program) {
             // group_gone (src/core/group-exit.js): our own exit seen live, a disband found by group info, a
             // keep -> purge switch acted on. Reported like any other event (stdout, webhook, JSONL), never gated.
             setGroupGoneSink((event) => emitEvent(event, describeGroupGone(event)));
+            // The usage, kept in memory and walked in the background (never on this loop), as `mcp start` keeps it.
+            const usageCache = startUsageCache({
+                ownId: activeAcc.ownId,
+                dbBytes: () => dbUsedBytes(),
+                log: (l) => console.error(`[listen] ${l}`),
+            });
             const storageJobs = startStorageJobs({
                 ownId: activeAcc.ownId,
                 emit: (event) => emitEvent(event, describeQuotaEvent(event)),
                 log: (l) => console.error(`[listen] ${l}`),
                 purgeOutboxDead: (cutoff) => purgeDeadDeliveries(accountDir, cutoff),
+                usageCache,
             });
             // account_state (src/core/account-state.js): one word per change, reported like any other event (stdout,
             // webhook, JSONL) and in /status, the same as `mcp start`; detail.presence is the mode presence runs in.
@@ -1405,6 +1420,7 @@ export function registerListenCommand(program) {
                 channel?.stop();
                 policyRuntime.stop();
                 storageJobs.stop();
+                usageCache.stop();
                 sessionWatch.stop();
                 webhookDelivery?.stop();
                 mediaLinks.revokeAll("the daemon stopped");
@@ -1454,7 +1470,7 @@ export function registerListenCommand(program) {
                     // `policy set|unset`: applied here, so it counts at once (src/core/policy-store.js).
                     onPolicy: servePolicyRequest,
                     // `db purge`: this daemon is the account's one writer, so the purge runs here.
-                    onPurge: ({ dryRun }) => ({ report: storageJobs.runNow({ dryRun: dryRun !== false }) }),
+                    onPurge: async ({ dryRun }) => ({ report: await storageJobs.runNow({ dryRun: dryRun !== false }) }),
                     // `presence status|wake|park|resume`, and the fleet controller's relay.
                     onPresence: (p) => daemonPresence.serve(p),
                     // An upload or a sync stage holds the socket (refused while yielded or signed out).

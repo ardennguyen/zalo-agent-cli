@@ -75,7 +75,12 @@ Ba nơi ghi, cùng một cách kiểm tra:
    các cài đặt đang có hiệu lực. `400` nêu từng khóa sai; `422` liệt kê `restartRequired`. Khi chưa đặt thông tin xác thực
    admin nào thì API không tồn tại (`404`). Cùng thông tin xác thực đó khởi chạy việc xuất dữ liệu của tài khoản máy chủ
    này (`POST /zalo/admin/export/<ownId>`, [deployment.vi.md](deployment.vi.md) "Xuất dữ liệu của tôi"); link tải về theo
-   các cài đặt link `media.*`.
+   các cài đặt link `media.*`. `GET /zalo/admin/usage` trả lời ngay từ lần đo gần nhất của daemon: số byte của cơ sở dữ
+   liệu là số sống; media, uploads và outbox lấy từ một lượt duyệt thư mục của tài khoản chạy ngầm (không bao giờ trên
+   event loop của daemon) khi con số đã cũ hơn 10 phút, và được cộng trừ theo mỗi lần tải media và mỗi lần dọn ở giữa hai
+   lượt. `usage.measuredAt` (ms tính từ epoch) cho biết lần duyệt thư mục gần nhất, `usage.stale: true` cho biết một lượt
+   mới đang chạy; lần gọi đầu tiên sau khi daemon khởi động mà chưa có con số đã lưu thì chờ lượt duyệt đầu tiên.
+   `zalo_profile` `usage` và `account status` đọc cùng con số này.
 2. **`zalo-agent policy set|unset <key> [<value>] [--tenant <id>|--user <id>] [--if-match <rev>]`** (và `policy get
    [key] [--effective]`): đi qua daemon đang chạy của tài khoản (áp dụng ngay), nếu không thì ghi vào tệp cho lần khởi
    động sau.

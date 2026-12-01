@@ -8,6 +8,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 2.0.0 were never written down and are not reconstructed here — `git log v1.6.2` is the record.
 
 ## [Unreleased]
+#### Fixed- **A webhook Zalo Bot's messages reach the daemon again, and the console's routing views answer.** The daemon's loopback channel refused `/bots` and `/routing` with a 404 (read as "the running daemon is too old"): the routes were dispatched but missing from a separate list of accepted paths. A bot wake from the edge therefore failed with `BOTS_NOT_RUNNING` and its events stayed queued. One table now decides both. The bot worker also logs each change of its event stream (`[bots] event stream: off|idle|waiting|backoff (why)`), which was silent.
 
 ## [3.7.2] — 2026-12-01
 

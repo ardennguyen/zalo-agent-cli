@@ -95,6 +95,23 @@ const LOG_FILE = "daemon.log";
  */
 const SYNC_ROUTE = /^\/sync\/(messages|reactions|history|cloud)$/;
 
+/** Every fixed path the channel serves (the sync stages are SYNC_ROUTE). The dispatch serves exactly these. */
+export const CHANNEL_ROUTES = new Set([
+    "/send-attachments",
+    "/stop",
+    "/sync/cancel",
+    "/wait",
+    "/mark-read",
+    "/status",
+    "/media-link",
+    "/policy",
+    "/purge",
+    "/presence",
+    "/session",
+    "/routing",
+    "/bots",
+]);
+
 /**
  * Keepalive cadence on a running stage.
  *
@@ -649,20 +666,9 @@ export function startDaemonChannel({
         if (req.method !== "POST") return reply(404, { error: "not found" });
 
         const stage = SYNC_ROUTE.exec(req.url || "")?.[1];
-        if (
-            req.url !== "/send-attachments" &&
-            req.url !== "/stop" &&
-            req.url !== "/sync/cancel" &&
-            req.url !== "/wait" &&
-            req.url !== "/mark-read" &&
-            req.url !== "/status" &&
-            req.url !== "/media-link" &&
-            req.url !== "/policy" &&
-            req.url !== "/purge" &&
-            req.url !== "/presence" &&
-            req.url !== "/session" &&
-            !stage
-        ) {
+        // One table decides both what is accepted and where it goes: a route added to the dispatch below but not to a
+        // separate allow-list answered 404 ("too old") for /routing and /bots until 3.7.3.
+        if (!CHANNEL_ROUTES.has(req.url) && !stage) {
             return reply(404, { error: "not found" });
         }
 

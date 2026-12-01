@@ -174,6 +174,10 @@ export function createBotWorker({
     }
     function setStream(state, error = null) {
         if (stream.state === state && stream.error === error) return;
+        // Said in the log: the event stream is the only way a webhook bot's messages reach the daemon, and a silent
+        // "off" or a failing pull looked exactly like a quiet bot (3.7.3).
+        if (state !== "pulling" && (state !== stream.state || error !== stream.error))
+            log(`[bots] event stream: ${state}${error ? ` (${error})` : ""}`);
         stream.state = state;
         stream.error = error;
         stream.since = now();

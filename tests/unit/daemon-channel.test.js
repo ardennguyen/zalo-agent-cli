@@ -33,6 +33,7 @@ import {
     waitViaDaemon,
     markReadViaDaemon,
     statusViaDaemon,
+    callViaDaemon,
 } from "../../src/core/daemon-channel.js";
 
 const ROOT = mkdtempSync(join(tmpdir(), "zalo-daemon-chan-"));
@@ -199,6 +200,28 @@ describe("startDaemonChannel", () => {
         });
         assert.equal(res.status, 403);
         assert.equal(d.sent.length, 0, "a rejected request must not reach sendMessage");
+    });
+
+    it("serves /bots and /routing to callViaDaemon, as the fleet controller relays them (a bot wake, the console)", async () => {
+        const d = fakeDaemon(dir);
+        const seen = [];
+        const chan = await startDaemonChannel({
+            getApi: d.getApi,
+            accountDir: dir,
+            onBots: (p) => (seen.push(["bots", p.action]), { nudged: true, gate: { open: true, reason: null } }),
+            onRouting: (p) => (seen.push(["routing", p.action]), { events: [] }),
+        });
+        started.push(chan);
+        const bots = await callViaDaemon(dir, "/bots", { action: "nudge" });
+        assert.equal(bots.ok, true, `the daemon refused /bots: ${bots.error}`);
+        assert.equal(bots.nudged, true);
+        const routing = await callViaDaemon(dir, "/routing", { action: "events" });
+        assert.equal(routing.ok, true, `the daemon refused /routing: ${routing.error}`);
+        assert.deepEqual(routing.events, []);
+        assert.deepEqual(seen, [
+            ["bots", "nudge"],
+            ["routing", "events"],
+        ]);
     });
 
     it("refuses an unknown route", async () => {

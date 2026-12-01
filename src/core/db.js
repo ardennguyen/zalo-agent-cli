@@ -1714,6 +1714,7 @@ export function getThreadNames(limit = null) {
  * @param {boolean} [opts.onlyMissing=true] - skip rows already downloaded
  * @param {boolean} [opts.includePruned=false] - also consider media deliberately pruned
  * @param {number} [opts.limit=500]
+ * @param {{timestamp: number, msgId: string}|null} [opts.before] - the page after this row (newest first)
  */
 export function getAttachmentMessages(opts = {}) {
     if (!db) throw new Error("Database not initialized");
@@ -1726,6 +1727,7 @@ export function getAttachmentMessages(opts = {}) {
         includePruned = false,
         includeGone = false,
         limit = 500,
+        before = null,
     } = opts;
     const where = ["has_attachment = 1"];
     const params = [];
@@ -1743,9 +1745,14 @@ export function getAttachmentMessages(opts = {}) {
     }
     if (Number.isFinite(since)) (where.push("timestamp >= ?"), params.push(since));
     if (Number.isFinite(until)) (where.push("timestamp <= ?"), params.push(until));
+    // The next page after the last row of the previous one (newest first, the message id breaking ties).
+    if (before && Number.isFinite(Number(before.timestamp))) {
+        where.push("(timestamp < ? OR (timestamp = ? AND msgId < ?))");
+        params.push(Number(before.timestamp), Number(before.timestamp), String(before.msgId));
+    }
     params.push(limit);
     return db
-        .prepare(`SELECT * FROM messages WHERE ${where.join(" AND ")} ORDER BY timestamp DESC LIMIT ?`)
+        .prepare(`SELECT * FROM messages WHERE ${where.join(" AND ")} ORDER BY timestamp DESC, msgId DESC LIMIT ?`)
         .all(...params);
 }
 

@@ -253,7 +253,7 @@ export function policyErrorReply(e) {
  * @param {Buffer[]} [args.hashes] - SHA-256 of each admin token from a file or variable ({@link resolveAdminCredentials})
  * @param {boolean} [args.mtls] - a client certificate the server verified against `admin.clientCa` admits
  * @param {(token: string) => boolean} [args.isAgentCredential] - the MCP server's own check (refused here)
- * @param {() => object} [args.usage] - GET /usage
+ * @param {() => object|Promise<object>} [args.usage] - GET /usage
  * @param {(ownId: string) => object} [args.effectiveExtra] - more effective settings (quota, retention)
  * @param {string|null} [args.publicUrl]
  * @param {{handle: (req: object, res: object, ctx: object) => Promise<void>}|null} [args.exportApi] - the export
@@ -362,11 +362,12 @@ export function createAdminApi({
         if (path === "/usage") {
             if (req.method !== "GET") return getOnly();
             if (!usage) return send(res, 501, { error: "this server does not measure usage", code: "NOT_SUPPORTED" });
-            try {
-                return send(res, 200, usage());
-            } catch (e) {
-                return send(res, 500, { error: e.message, code: "INTERNAL" });
-            }
+            return Promise.resolve()
+                .then(() => usage())
+                .then(
+                    (body) => send(res, 200, body),
+                    (e) => send(res, 500, { error: e.message, code: "INTERNAL" }),
+                );
         }
         if (path.startsWith("/access/")) {
             access

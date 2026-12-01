@@ -72,7 +72,7 @@ import { DEFAULT_MAX_RUNNING, createFleetJobs } from "../core/fleet-jobs.js";
 import { createHostMetrics } from "../core/host-metrics.js";
 import { DEFAULT_QR_FLOWS, createQrFlows } from "../core/fleet-qr.js";
 import { applyPolicy, checkQrAdd, effectivePolicy, ownerOf } from "../core/policy-store.js";
-import { hostUsage } from "../core/storage-quota.js";
+import { hostUsageAsync } from "../core/storage-quota.js";
 import { createAccessApi } from "../core/access-api.js";
 import { resolvePublicUrl, resolveTrustedProxies, validatePublicUrl } from "../core/deploy-policy.js";
 import { kickFile, readKickMarker } from "../core/kick-marker.js";
@@ -898,7 +898,8 @@ export function registerFleetCommands(program) {
                 config,
                 agentHashes: agentTokenHashes(envDir),
                 qrPages: qr,
-                usage: () => hostUsage(listAccounts().map((a) => a.ownId)),
+                // An account with no figure yet is measured with async calls: the controller's loop stays free.
+                usage: () => hostUsageAsync(listAccounts().map((a) => a.ownId)),
                 accessApi: createAccessApi({ config, accountEnv, log }),
                 log,
             });

@@ -4,7 +4,9 @@
  *
  * - **Usage** of an account: its message database (the pages in use), its media and its webhook outbox. Measured by
  *   the daemon on its timer and after a purge; `db usage`, `account status`, `zalo_profile` and the admin API's
- *   `/zalo/admin/usage` show it.
+ *   `/zalo/admin/usage` show it. A daemon never walks its folders on its event loop: it keeps the figure in memory
+ *   (`createUsageCache`), walks them with async calls in the background when it is older than 10 minutes, and moves it
+ *   by the bytes downloads and purges write or remove in between.
  * - **Limits**: `quota.account.limit`, a user's `quota.user.limit` (its share, summed over the accounts it owns; a
  *   tenant's file sets the default per user), and a tenant's `quota.tenant.limit` shared by the accounts its
  *   `quota.tenant.accounts` lists. On one host the engine sums only the accounts it runs: for a tenant spread over
@@ -38,6 +40,7 @@ import {
     statSync,
     statfsSync,
 } from "node:fs";
+import { copyFile, lstat, mkdtemp, opendir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDir, resolveMediaRoot } from "./credentials.js";
@@ -98,6 +101,80 @@ function sqliteSize(file) {
     return fileSize(file) + fileSize(`${file}-wal`) + fileSize(`${file}-shm`) + fileSize(`${file}-journal`);
 }
 
+/** The size of a file, 0 when there is none, without holding the event loop. */
+async function fileSizeAsync(file) {
+    try {
+        return (await stat(file)).size;
+    } catch {
+        return 0;
+    }
+}
+
+async function sqliteSizeAsync(file) {
+    const parts = await Promise.all(["", "-wal", "-shm", "-journal"].map((x) => fileSizeAsync(`${file}${x}`)));
+    return parts.reduce((a, b) => a + b, 0);
+}
+
+/**
+ * {@link folderSize} without holding the event loop: every directory read and every `lstat` is an async call, and at
+ * most `concurrency` folders are read at once, one file at a time each (so the walk never queues more than that many
+ * requests ahead of the daemon's own file work). A folder or file that vanishes mid-walk counts 0. No links followed.
+ *
+ * @param {string} dir
+ * @param {{concurrency?: number}} [opts]
+ * @returns {Promise<number>}
+ */
+export async function folderSizeAsync(dir, { concurrency = 4 } = {}) {
+    let total = 0;
+    const pending = [dir];
+    let busy = 0;
+    let done;
+    const finished = new Promise((resolve) => {
+        done = resolve;
+    });
+    const scan = async (d) => {
+        let handle;
+        try {
+            handle = await opendir(d);
+        } catch {
+            return;
+        }
+        try {
+            for await (const e of handle) {
+                const p = join(d, e.name);
+                if (e.isDirectory()) {
+                    pending.push(p);
+                    pump();
+                } else if (e.isFile()) {
+                    try {
+                        // Read the size first: `total += await …` would add to the total as it was before the wait,
+                        // dropping what the other folders added meanwhile.
+                        const size = (await lstat(p)).size;
+                        total += size;
+                    } catch {
+                        /* gone since the listing */
+                    }
+                }
+            }
+        } catch {
+            /* the folder went away mid-read: what was counted stays */
+        }
+    };
+    const pump = () => {
+        while (busy < concurrency && pending.length) {
+            busy++;
+            scan(pending.pop()).finally(() => {
+                busy--;
+                if (!busy && !pending.length) done();
+                else pump();
+            });
+        }
+    };
+    pump();
+    await finished;
+    return total;
+}
+
 /**
  * One account's storage, by part.
  *
@@ -124,6 +201,310 @@ export function measureUsage(ownId, { mediaRoot = null, dbBytes = null } = {}) {
         total: db + media + outbox + uploads,
         measuredAt: Date.now(),
     };
+}
+
+/**
+ * {@link measureUsage} without holding the event loop: the media and upload folders are walked with
+ * {@link folderSizeAsync}, and the database and outbox files are sized with async calls. What a daemon measures with
+ * ({@link createUsageCache}): on a shared network volume the synchronous walk held a daemon's loop for seconds.
+ *
+ * @param {string} ownId
+ * @param {{mediaRoot?: string|null, dbBytes?: number|null, concurrency?: number}} [opts]
+ * @returns {Promise<{accountId: string, db: number, media: number, outbox: number, uploads: number, total: number,
+ *   measuredAt: number}>}
+ */
+export async function measureUsageAsync(ownId, { mediaRoot = null, dbBytes = null, concurrency } = {}) {
+    const dir = getAccountDir(String(ownId));
+    const [db, media, outbox, uploads] = await Promise.all([
+        Number.isFinite(dbBytes) ? dbBytes : sqliteSizeAsync(join(dir, "zalo.db")),
+        folderSizeAsync(resolveMediaRoot(dir, mediaRoot), { concurrency }),
+        sqliteSizeAsync(join(dir, "webhook-outbox.db")),
+        folderSizeAsync(join(dir, "uploads"), { concurrency }),
+    ]);
+    return {
+        accountId: String(ownId),
+        db,
+        media,
+        outbox,
+        uploads,
+        total: db + media + outbox + uploads,
+        measuredAt: Date.now(),
+    };
+}
+
+// ── The daemon's usage cache ────────────────────────────────────────────────────────────────────────────────────────
+
+/** How old a daemon's measured usage may be before a reader starts a new walk in the background. */
+export const USAGE_TTL_MS = 10 * 60_000;
+
+/** The usage caches of the daemons in this process, by account ({@link startUsageCache}). */
+const usageCaches = new Map();
+
+/**
+ * The running daemon's usage cache for an account in this process, or null (a CLI process has none). Without an id,
+ * the one cache when exactly one is registered (a daemon runs one account).
+ *
+ * @param {string} [ownId]
+ * @returns {object|null}
+ */
+export function usageCacheFor(ownId) {
+    if (ownId !== undefined && ownId !== null) return usageCaches.get(String(ownId)) ?? null;
+    return usageCaches.size === 1 ? [...usageCaches.values()][0] : null;
+}
+
+/**
+ * Move a daemon's cached usage by bytes just written or removed (a media download, a purge), so the figure stays honest
+ * between walks; the next walk sets it exactly. Nothing happens in a process without a cache (the CLI).
+ *
+ * @param {number} delta - bytes added (positive) or removed (negative)
+ * @param {{ownId?: string, part?: "media"|"uploads"|"outbox"}} [opts]
+ */
+export function noteUsageBytes(delta, { ownId, part = "media" } = {}) {
+    usageCacheFor(ownId)?.adjust(part, delta);
+}
+
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+/** A usage without its `stale` flag (what is saved, and what the pass reports). */
+const withoutStale = (u) => {
+    const plain = { ...u };
+    delete plain.stale;
+    return plain;
+};
+
+/**
+ * A daemon's storage usage, answered at once from memory. The database's bytes are live (`dbBytes()`, the pages in
+ * use: cheap); media, uploads and the outbox come from the last walk ({@link measureUsageAsync}), moved by
+ * {@link noteUsageBytes} as downloads and purges go. A reader of a figure older than `ttlMs` starts one walk in the
+ * background (never two at once) and gets the figure it has, marked `stale: true`. The first figure is the one the
+ * daemon left in `quota-state.json`; each walk writes its result back there (the fleet controller, `fleet purge` and a
+ * tenant's other members read it).
+ *
+ * @param {object} args
+ * @param {string} args.ownId
+ * @param {string|null} [args.mediaRoot]
+ * @param {(() => number)|null} [args.dbBytes] - the open database's used bytes
+ * @param {number} [args.ttlMs]
+ * @param {() => number} [args.now]
+ * @param {(opts: object) => Promise<object>} [args.measure] - the walk (tests)
+ * @param {boolean} [args.persist=true] - write each walk's figure into quota-state.json
+ * @param {(line: string) => void} [args.log]
+ * @returns {object} the cache: `snapshot`, `refresh`, `adjust`, `measured`, `measuring`, `walks`, `settled`
+ */
+export function createUsageCache({
+    ownId,
+    mediaRoot = null,
+    dbBytes = null,
+    ttlMs = USAGE_TTL_MS,
+    now = Date.now,
+    measure = null,
+    persist = true,
+    log = () => {},
+}) {
+    const id = String(ownId);
+    const dir = getAccountDir(id);
+    const seed = readQuotaState(dir).usage;
+    let figure =
+        seed && Number.isFinite(seed.total)
+            ? {
+                  db: num(seed.db),
+                  media: num(seed.media),
+                  outbox: num(seed.outbox),
+                  uploads: num(seed.uploads),
+                  measuredAt: num(seed.measuredAt),
+              }
+            : null;
+    let inflight = null;
+    let walks = 0;
+    const walk = measure ?? ((o) => measureUsageAsync(id, o));
+    const liveDb = () => {
+        try {
+            const n = typeof dbBytes === "function" ? dbBytes() : null;
+            return Number.isFinite(n) ? n : null;
+        } catch {
+            return null;
+        }
+    };
+    const cache = {
+        ownId: id,
+        /** How many walks this cache started. */
+        walks: () => walks,
+        /** Whether a walk is running. */
+        measuring: () => inflight !== null,
+        /** Whether there is any figure yet. */
+        measured: () => figure !== null,
+        /** Walk now, or join the walk already running; resolves to the new figure. */
+        refresh() {
+            if (inflight) return inflight;
+            walks++;
+            const started = now();
+            inflight = (async () => {
+                try {
+                    const u = await walk({ mediaRoot, dbBytes: liveDb() });
+                    figure = {
+                        db: num(u.db),
+                        media: num(u.media),
+                        outbox: num(u.outbox),
+                        uploads: num(u.uploads),
+                        measuredAt: now(),
+                    };
+                    const took = now() - started;
+                    if (took >= 5000)
+                        log(`[storage] measured usage in ${Math.round(took / 1000)} s (in the background)`);
+                    if (persist) {
+                        try {
+                            saveUsage(dir, cache.snapshot({ refresh: false }));
+                        } catch (e) {
+                            log(`[storage] could not save the measured usage: ${e.message}`);
+                        }
+                    }
+                    return figure;
+                } finally {
+                    inflight = null;
+                }
+            })();
+            return inflight;
+        },
+        /**
+         * The usage now, from memory, or null before any figure exists. A stale or missing figure starts one
+         * background walk unless `refresh` is false.
+         *
+         * @param {{dbBytes?: number|null, refresh?: boolean}} [opts] - `dbBytes`: the caller's own reading
+         * @returns {{accountId: string, db: number, media: number, outbox: number, uploads: number, total: number,
+         *   measuredAt: number, stale: boolean}|null}
+         */
+        snapshot({ dbBytes: given = null, refresh = true } = {}) {
+            const stale = !figure || now() - figure.measuredAt > ttlMs;
+            if (stale && refresh && !inflight) {
+                cache.refresh().catch((e) => log(`[storage] measuring usage failed: ${e.message}`));
+            }
+            if (!figure) return null;
+            const db = Number.isFinite(given) ? given : (liveDb() ?? figure.db);
+            return {
+                accountId: id,
+                db,
+                media: figure.media,
+                outbox: figure.outbox,
+                uploads: figure.uploads,
+                total: db + figure.media + figure.outbox + figure.uploads,
+                measuredAt: figure.measuredAt,
+                stale,
+            };
+        },
+        /**
+         * Move one part by bytes written or removed.
+         *
+         * @param {"media"|"uploads"|"outbox"} part
+         * @param {number} delta
+         */
+        adjust(part, delta) {
+            const d = Number(delta);
+            if (!figure || !Number.isFinite(d) || !["media", "uploads", "outbox"].includes(part)) return;
+            figure[part] = Math.max(0, figure[part] + d);
+        },
+        /** The running walk, or the current figure. */
+        settled: () => inflight ?? Promise.resolve(figure),
+    };
+    return cache;
+}
+
+/**
+ * Start a daemon's usage cache ({@link createUsageCache}) and register it, so every reader in this process
+ * ({@link describeStorage}, {@link checkDiskRoom}, the storage pass; downloads and purges through
+ * {@link noteUsageBytes}) uses it instead of walking the disk on the event loop. With no figure yet, a first walk
+ * starts in the background. `stop()` unregisters it.
+ *
+ * @param {Parameters<typeof createUsageCache>[0]} args
+ * @returns {object} the cache, with `stop()`
+ */
+export function startUsageCache(args) {
+    const cache = createUsageCache(args);
+    usageCaches.set(cache.ownId, cache);
+    if (!cache.measured()) cache.refresh().catch((e) => args.log?.(`[storage] measuring usage failed: ${e.message}`));
+    cache.stop = () => {
+        if (usageCaches.get(cache.ownId) === cache) usageCaches.delete(cache.ownId);
+    };
+    return cache;
+}
+
+/** Write a measured usage into quota-state.json, keeping the rest (read and written in one synchronous step). */
+function saveUsage(accountDir, usage) {
+    if (!usage) return;
+    let raw = {};
+    try {
+        raw = JSON.parse(readFileSync(join(accountDir, QUOTA_STATE_FILE), "utf8")) ?? {};
+    } catch {
+        raw = {};
+    }
+    writeQuotaState(accountDir, { ...raw, usage: withoutStale(usage) });
+}
+
+/** {@link usedBytesFromCopy} with the copy made by async calls (the files sit on the shared volume). */
+async function usedBytesFromCopyAsync(dir, scratch) {
+    const tmp = await mkdtemp(join(scratch, ".usage-"));
+    try {
+        const copy = join(tmp, "zalo.db");
+        await copyFile(join(dir, "zalo.db"), copy);
+        await copyFile(join(dir, "zalo.db-wal"), `${copy}-wal`).catch(() => {});
+        const db = openDatabase(copy, { readonly: true, accountDir: dir });
+        try {
+            const pages = Number(db.pragma("page_count", { simple: true })) || 0;
+            const free = Number(db.pragma("freelist_count", { simple: true })) || 0;
+            return Math.max(0, pages - free) * (Number(db.pragma("page_size", { simple: true })) || 0);
+        } finally {
+            db.close();
+        }
+    } finally {
+        await rm(tmp, { recursive: true, force: true });
+    }
+}
+
+/**
+ * {@link memberUsage} without holding the event loop (the copy and the media walk are async), for a daemon's pass.
+ *
+ * @param {string} id
+ * @param {{log?: (line: string) => void, context?: string, scratch?: string}} [opts]
+ * @returns {Promise<object>}
+ */
+export async function memberUsageAsync(id, { log = () => {}, context = "", scratch = tmpdir() } = {}) {
+    const dir = getAccountDir(String(id));
+    const state = readQuotaState(dir);
+    if (checkLock(dir).locked && Number.isFinite(state.usage?.total)) return { ...state.usage, method: "daemon" };
+    const who = `${context ? `${context}: ` : ""}account ${id}`;
+    let dbBytes;
+    try {
+        dbBytes = await usedBytesFromCopyAsync(dir, scratch);
+    } catch (e) {
+        const error = e?.code || e?.message || String(e);
+        log(`[storage] ${who}: its daemon is not running and its database did not open (${error}); counted file sizes`);
+        return { ...(await measureUsageAsync(id)), method: "files", error };
+    }
+    log(`[storage] ${who}: its daemon is not running; measured its database read-only and its media folder`);
+    return { ...(await measureUsageAsync(id, { dbBytes })), method: "db" };
+}
+
+/**
+ * The usage of the other members of the account's user and tenants, measured without holding the loop, for
+ * {@link runStoragePass}'s `peers` (a daemon's timer measures them first, then runs the pass).
+ *
+ * @param {string} ownId
+ * @param {{log?: (line: string) => void, scratch?: string}} [opts]
+ * @returns {Promise<Map<string, object>>}
+ */
+export async function measurePeersAsync(ownId, { log = () => {}, scratch } = {}) {
+    const quota = resolveQuota(ownId);
+    const own = String(ownId);
+    const groups = [
+        ...(quota.user ? [[`user ${quota.user.id}`, quota.user.accounts]] : []),
+        ...quota.tenants.map((t) => [`tenant ${t.id}`, t.accounts]),
+    ];
+    const peers = new Map();
+    for (const [context, ids] of groups) {
+        for (const id of ids.map(String)) {
+            if (id === own || peers.has(id) || !existsSync(getAccountDir(id))) continue;
+            peers.set(id, await memberUsageAsync(id, { log, context, scratch: scratch ?? getAccountDir(own) }));
+        }
+    }
+    return peers;
 }
 
 /**
@@ -315,7 +696,13 @@ export function checkDiskRoom(
     }
     const limitBytes = resolveQuota(ownId).accountLimit;
     if (limitBytes !== null) {
-        const used = Number.isFinite(usedBytes) ? usedBytes : measureUsage(ownId, { mediaRoot }).total;
+        // A daemon answers from its usage cache (no walk on its event loop); the CLI measures.
+        const cached = Number.isFinite(usedBytes) ? null : usageCacheFor(ownId)?.snapshot();
+        const used = Number.isFinite(usedBytes)
+            ? usedBytes
+            : Number.isFinite(cached?.total)
+              ? cached.total
+              : measureUsage(ownId, { mediaRoot }).total;
         if (used + added >= limitBytes) {
             return {
                 ok: false,
@@ -510,7 +897,7 @@ export function stepQuota({ prev = {}, used, limit, graceDays, warnAt, now }) {
  * every file of a message older than `before`. Each file's message keeps its row; the prune marker keeps it from being
  * fetched again.
  */
-function purgeMedia(db, { before = null, wanted = Infinity, dryRun, now }) {
+function purgeMedia(db, { before = null, wanted = Infinity, dryRun, now, usageCache = null }) {
     const out = { files: 0, bytes: 0 };
     const rows = db.getDownloadedMediaBefore(before);
     for (const row of rows) {
@@ -526,12 +913,13 @@ function purgeMedia(db, { before = null, wanted = Infinity, dryRun, now }) {
         }
         out.files++;
         out.bytes += size;
+        if (!dryRun) usageCache?.adjust("media", -size);
     }
     return out;
 }
 
 /** Delete message files after their rows went. */
-function removeFiles(files) {
+function removeFiles(files, usageCache = null) {
     let bytes = 0;
     for (const f of files) {
         bytes += fileSize(f);
@@ -541,13 +929,14 @@ function removeFiles(files) {
             /* gone already */
         }
     }
+    usageCache?.adjust("media", -bytes);
     return bytes;
 }
 
 /**
  * Remove the oldest messages, a chunk of whole timestamps at a time, until `wanted` bytes of the database are freed.
  */
-function purgeOldestMessages(db, { wanted, dryRun, chunk = 2000 }) {
+function purgeOldestMessages(db, { wanted, dryRun, chunk = 2000, usageCache = null }) {
     const out = { rows: 0, mediaFiles: 0, floor: db.getRetentionFloor() };
     if (dryRun) {
         // Estimate with the average row: count the oldest rows that would cover `wanted`.
@@ -573,7 +962,7 @@ function purgeOldestMessages(db, { wanted, dryRun, chunk = 2000 }) {
         if (!r.rows) break;
         out.rows += r.rows;
         out.mediaFiles += r.files.length;
-        removeFiles(r.files);
+        removeFiles(r.files, usageCache);
         out.floor = r.floor;
     }
     return out;
@@ -594,6 +983,11 @@ function purgeOldestMessages(db, { wanted, dryRun, chunk = 2000 }) {
  * @param {object|null} [args.policy] - pin the live policy (tests)
  * @param {"sync"|"skip"} [args.goneGroups] - the gone groups kept so far that `groups.onLeave: purge` now applies to
  *   (./group-exit.js): purged here at once, or skipped (the daemon's timer purges them sliced first)
+ * @param {object|null} [args.usageCache] - a daemon's usage cache ({@link createUsageCache}): usage is read from it
+ *   (the caller refreshed it first, without holding the loop) and the files this pass removes move it, so the pass
+ *   walks no folder; without one (the CLI) each measurement walks the folders
+ * @param {Map<string, object>|null} [args.peers] - the other members' usage, measured already
+ *   ({@link measurePeersAsync}); a member missing from it is measured here
  * @returns {object} the report
  */
 export function runStoragePass({
@@ -607,11 +1001,18 @@ export function runStoragePass({
     purgeOutboxDead = null,
     policy,
     goneGroups = "sync",
+    usageCache = null,
+    peers: knownPeers = null,
 }) {
     const accountDir = getAccountDir(String(ownId));
     const retention = resolveRetention(ownId, { policy });
     const quota = resolveQuota(ownId, { policy });
-    const measure = () => measureUsage(ownId, { mediaRoot, dbBytes: db.dbUsedBytes() });
+    const measure = () => {
+        const dbBytes = db.dbUsedBytes();
+        const cached = usageCache?.snapshot({ dbBytes, refresh: false });
+        if (cached) return withoutStale(cached);
+        return measureUsage(ownId, { mediaRoot, dbBytes });
+    };
     const before = measure();
     const report = {
         accountId: String(ownId),
@@ -634,7 +1035,12 @@ export function runStoragePass({
 
     // 1. Age rules.
     if (retention.mediaDays) {
-        report.retention.media = purgeMedia(db, { before: now - retention.mediaDays * DAY_MS, dryRun, now });
+        report.retention.media = purgeMedia(db, {
+            before: now - retention.mediaDays * DAY_MS,
+            dryRun,
+            now,
+            usageCache,
+        });
     }
     if (retention.messagesDays) {
         const cutoff = now - retention.messagesDays * DAY_MS;
@@ -643,7 +1049,7 @@ export function runStoragePass({
             report.retention.messages = { rows: c.rows, mediaFiles: c.files };
         } else {
             const r = db.purgeMessagesThrough(cutoff);
-            removeFiles(r.files);
+            removeFiles(r.files, usageCache);
             report.retention.messages = { rows: r.rows, mediaFiles: r.files.length, floor: r.floor };
         }
     }
@@ -657,7 +1063,7 @@ export function runStoragePass({
     if (quota.accountLimit)
         scopes.push({ key: "account", scope: "account", limit: quota.accountLimit, used: () => usage.total });
     // The other members' usage, measured once per pass (memberUsage: the daemon's figure, or a read-only count).
-    const peers = new Map();
+    const peers = new Map(knownPeers ?? []);
     const peerTotal = (id, context) => {
         if (!peers.has(id)) peers.set(id, memberUsage(id, { log, context, scratch: accountDir }));
         return peers.get(id).total;
@@ -745,10 +1151,10 @@ export function runStoragePass({
     // 3. The purge itself, once a grace period has run out: media first, then message content.
     if (Number.isFinite(target) && usage.total > target) {
         const want = usage.total - target;
-        report.quota.media = purgeMedia(db, { wanted: want, dryRun, now });
+        report.quota.media = purgeMedia(db, { wanted: want, dryRun, now, usageCache });
         if (!dryRun) usage = measure();
         const left = dryRun ? want - report.quota.media.bytes : usage.total - target;
-        if (left > 0) report.quota.messages = purgeOldestMessages(db, { wanted: left, dryRun });
+        if (left > 0) report.quota.messages = purgeOldestMessages(db, { wanted: left, dryRun, usageCache });
     }
     const freed =
         report.goneGroups.messages +
@@ -832,11 +1238,12 @@ export function runStoragePass({
  * (`"files"`). Nothing is opened or written in an account's folder.
  *
  * @param {string[]} ownIds
- * @param {{statfs?: typeof statfsSync, now?: number}} [opts]
+ * @param {{statfs?: typeof statfsSync, now?: number, measured?: Map<string, object>|null}} [opts] - `measured`: the
+ *   file sizes of accounts with no figure, measured already ({@link hostUsageAsync})
  * @returns {{measuredAt: string, totalBytes: number, disk: {freeBytes: number|null, totalBytes: number|null},
  *   accounts: Array<object>, users: Array<object>, tenants: Array<object>}}
  */
-export function hostUsage(ownIds, { statfs = statfsSync, now = Date.now() } = {}) {
+export function hostUsage(ownIds, { statfs = statfsSync, now = Date.now(), measured = null } = {}) {
     const accounts = [];
     const users = new Map();
     const tenants = new Map();
@@ -850,7 +1257,7 @@ export function hostUsage(ownIds, { statfs = statfsSync, now = Date.now() } = {}
             usage = state.usage;
             method = checkLock(dir).locked ? "daemon" : "last";
         } else {
-            usage = measureUsage(id);
+            usage = measured?.get(id) ?? measureUsage(id);
             method = "files";
         }
         const quota = resolveQuota(id);
@@ -909,17 +1316,48 @@ export function hostUsage(ownIds, { statfs = statfsSync, now = Date.now() } = {}
 }
 
 /**
- * What `db usage`, `account status` and `zalo_profile` show: the last usage a daemon measured (or the file sizes now),
- * the limits and rules in effect, and the quota level.
+ * {@link hostUsage} for a long-running process (the fleet controller): an account with no figure yet is measured
+ * with {@link measureUsageAsync}, so its folders are not walked on the event loop.
+ *
+ * @param {string[]} ownIds
+ * @param {Parameters<typeof hostUsage>[1]} [opts]
+ * @returns {Promise<ReturnType<typeof hostUsage>>}
+ */
+export async function hostUsageAsync(ownIds, opts = {}) {
+    const measured = new Map();
+    for (const raw of ownIds) {
+        const id = String(raw);
+        if (!Number.isFinite(readQuotaState(getAccountDir(id)).usage?.total))
+            measured.set(id, await measureUsageAsync(id));
+    }
+    return hostUsage(ownIds, { ...opts, measured });
+}
+
+/** A usage with the database only, before a daemon's first walk finished (media, outbox, uploads not known yet). */
+function unmeasuredUsage(ownId, dbBytes) {
+    const db = Number.isFinite(dbBytes) ? dbBytes : 0;
+    return { accountId: String(ownId), db, media: 0, outbox: 0, uploads: 0, total: db, measuredAt: null, stale: true };
+}
+
+/**
+ * What `db usage`, `account status` and `zalo_profile` show: the usage, the limits and rules in effect, and the quota
+ * level. In a daemon (a usage cache is registered, {@link startUsageCache}) the usage is the cache's figure, at once
+ * (`measuredAt`, and `stale: true` while a background walk refreshes an old one); no folder is walked. Elsewhere (the
+ * CLI) it is the last usage a daemon measured, or the file sizes now.
  *
  * @param {string} ownId
- * @param {{mediaRoot?: string|null, dbBytes?: number|null}} [opts]
+ * @param {{mediaRoot?: string|null, dbBytes?: number|null, config?: object|null}} [opts]
  * @returns {object}
  */
 export function describeStorage(ownId, { mediaRoot = null, dbBytes = null, config = null } = {}) {
     const dir = getAccountDir(String(ownId));
     const state = readQuotaState(dir);
-    const usage = Number.isFinite(dbBytes) || !state.usage ? measureUsage(ownId, { mediaRoot, dbBytes }) : state.usage;
+    const cache = usageCacheFor(ownId);
+    const usage = cache
+        ? (cache.snapshot({ dbBytes }) ?? unmeasuredUsage(ownId, dbBytes))
+        : Number.isFinite(dbBytes) || !state.usage
+          ? measureUsage(ownId, { mediaRoot, dbBytes })
+          : state.usage;
     const quota = resolveQuota(ownId);
     const retention = resolveRetention(ownId);
     return {
@@ -963,6 +1401,21 @@ export function describeStorage(ownId, { mediaRoot = null, dbBytes = null, confi
 }
 
 /**
+ * {@link describeStorage} for a reader that can wait: in a daemon whose cache has no figure yet, it waits for the
+ * first walk (async, the loop stays free) instead of answering with the database alone. The admin API's `usage`
+ * route, `zalo_profile` `usage` and `account status` use it.
+ *
+ * @param {string} ownId
+ * @param {Parameters<typeof describeStorage>[1]} [opts]
+ * @returns {Promise<object>}
+ */
+export async function describeStorageAsync(ownId, opts = {}) {
+    const cache = usageCacheFor(ownId);
+    if (cache && !cache.measured()) await cache.refresh().catch(() => {});
+    return describeStorage(ownId, opts);
+}
+
+/**
  * The account's upload store against its own quota (`uploads.quota`): `level` is "ok", "warn" (at `uploads.warnAt`,
  * 80% by default) or "full", for a console's notice.
  *
@@ -995,14 +1448,33 @@ export function describeUploads(dir, ownId, config = null) {
  * The daemon's timer: one pass shortly after start, then every `retention.purgeEvery`; `reschedule()` after a policy
  * change, `runNow()` for `db purge` over the daemon channel.
  *
+ * With `args.usageCache` (the daemon's, {@link startUsageCache}) each pass first re-measures the folders and the other
+ * members of the account's user and tenants without holding the event loop, then runs on those figures: the pass
+ * itself walks no folder.
+ *
  * @param {object} args - as {@link runStoragePass}, without `dryRun` and `now`
  * @param {number} [args.firstDelayMs]
- * @returns {{runNow: (o?: {dryRun?: boolean}) => object, reschedule: () => void, stop: () => void}}
+ * @returns {{runNow: (o?: {dryRun?: boolean}) => Promise<object>, reschedule: () => void, stop: () => void}}
  */
 export function startStorageJobs({ firstDelayMs = 60_000, ...args }) {
     let timer = null;
     let stopped = false;
-    const pass = ({ dryRun = false, goneGroups = "sync" } = {}) => runStoragePass({ ...args, dryRun, goneGroups });
+    const pass = async ({ dryRun = false, goneGroups = "sync" } = {}) => {
+        let peers = null;
+        if (args.usageCache) {
+            try {
+                await args.usageCache.refresh();
+            } catch (e) {
+                args.log?.(`[storage] measuring usage failed: ${e.message}`);
+            }
+            try {
+                peers = await measurePeersAsync(args.ownId, { log: args.log });
+            } catch (e) {
+                args.log?.(`[storage] measuring the other members failed: ${e.message}`);
+            }
+        }
+        return runStoragePass({ ...args, dryRun, goneGroups, peers });
+    };
     const tick = async () => {
         // Gone groups first, sliced: the socket is served on this thread (each one a group_gone event).
         try {
@@ -1011,7 +1483,7 @@ export function startStorageJobs({ firstDelayMs = 60_000, ...args }) {
             args.log?.(`[storage] purging gone groups failed: ${e.message}`);
         }
         try {
-            pass({ goneGroups: "skip" });
+            await pass({ goneGroups: "skip" });
         } catch (e) {
             args.log?.(`[storage] the quota/retention pass failed: ${e.message}`);
         }

@@ -32,6 +32,7 @@
  */
 import fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import {
     getAttachmentMessages,
     setMessageLocalPath,
@@ -43,6 +44,7 @@ import {
 } from "../db.js";
 import { lookupCloudBackup, messageZKey } from "./zcloud.js";
 import { pastCdnWindow } from "./media-age.js";
+import { STORE_SLICE_MS, yieldLoop } from "./slices.js";
 import { createDownloadFetch } from "../../zalo/download-fetch.js";
 import { fetchCloudBlob } from "../../zalo/zcloud.js";
 import { CloudKeyError, decryptCloudBlob, importCloudPrivateKey } from "../../zalo/zcloud-e2ee.js";
@@ -51,7 +53,7 @@ import { scopeOfDir } from "../keystore/keyring.js";
 import { mediaPlainSize, writeSealedMedia } from "../keystore/media-seal.js";
 import { sniffMedia, sniffMediaType } from "../media-type.js";
 import { openDeadLinks } from "./dead-links.js";
-import { checkDiskRoom } from "../storage-quota.js";
+import { checkDiskRoom, noteUsageBytes } from "../storage-quota.js";
 import { resolveMediaStore } from "../deploy-policy.js";
 import { loadCloudKey } from "../cloud-key-store.js";
 
@@ -382,6 +384,12 @@ export function messageAttachment(row, buffered = null) {
  * silently froze an entire download with the process still alive and healthy.
  */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60000;
+
+/** Rows of the download queue read per query; the event loop is handed back between pages. */
+export const QUEUE_PAGE = 500;
+
+/** How long a download run trusts its last room check while it writes nothing (./storage-quota.js checkDiskRoom). */
+export const ROOM_RECHECK_MS = 10_000;
 
 /**
  * Consecutive retryable responses before the run stops entirely. Pushing on
@@ -744,7 +752,9 @@ function writeConversationIndex(mediaRoot, names, scope) {
  * @param {(addedBytes: number) => {ok: boolean, reason: string|null, message: string|null}} [opts.room] - whether
  *   there is room for more after `addedBytes` (tests); default: the disk reserve and the account quota
  *   (src/core/storage-quota.js checkDiskRoom). Checked before the run and before each file; out of room, the run stops
- *   and `outOfRoom` says why
+ *   and `outOfRoom` says why. Asked again only after the run wrote something, or {@link ROOM_RECHECK_MS} later
+ * @param {number} [opts.sliceMs] - the longest the run holds the event loop between two hand-backs (default
+ *   `STORE_SLICE_MS`, ./slices.js)
  * @param {(p: object) => void} [opts.onProgress] - `saved` per file written, `fail` per failure, `throttled` per
  *   backoff, and `attempted` once per file finished either way (`{attempted, total, downloaded, failed, dead, bytes}`), so a
  *   run whose files all fail still shows it is moving
@@ -795,21 +805,41 @@ export async function downloadSyncedMedia(opts = {}) {
     // (sender name / thread id / real name).
     const names = threadNames || getThreadNames();
 
-    const rows = getAttachmentMessages({
-        threadId,
-        msgIds,
-        since,
-        until,
-        limit,
-        onlyMissing: true,
-        includePruned,
-        // A row sorted as gone is looked at again only by a run that can say something new about it.
-        // A row marked gone is looked at again: links that really answered 404/410 are skipped by the dead-link list
-        // without a request, and a row once sorted gone by the clock alone gets its one request.
-        includeGone: true,
-    });
+    // The queue is read a page at a time, the event loop handed back between pages: thousands of rows (each parsed)
+    // read in one go held the loop for seconds on a network volume.
+    const wanted = Number.isFinite(limit) && limit >= 0 ? limit : Infinity;
+    const rows = [];
+    let after = null;
+    for (;;) {
+        const take = Math.min(QUEUE_PAGE, wanted - rows.length);
+        if (take <= 0) break;
+        const page = getAttachmentMessages({
+            threadId,
+            msgIds,
+            since,
+            until,
+            limit: take,
+            before: after,
+            onlyMissing: true,
+            includePruned,
+            // A row sorted as gone is looked at again only by a run that can say something new about it.
+            // A row marked gone is looked at again: links that really answered 404/410 are skipped by the dead-link
+            // list without a request, and a row once sorted gone by the clock alone gets its one request.
+            includeGone: true,
+        });
+        for (const r of page) rows.push(r);
+        if (page.length < take) break;
+        const last = page[page.length - 1];
+        after = { timestamp: last.timestamp, msgId: last.msgId };
+        await yieldLoop();
+    }
     const jobs = [];
+    let built = performance.now();
     for (const row of rows) {
+        if (performance.now() - built >= STORE_SLICE_MS) {
+            await yieldLoop();
+            built = performance.now();
+        }
         let index = 0;
         for (const att of attachmentsOf(row)) {
             // The full file, else the HD one, else (for a picture with nothing better) the thumbnail: a row counts as
@@ -939,12 +969,31 @@ export async function downloadSyncedMedia(opts = {}) {
             if (usedAtStart === null && Number.isFinite(r.usedBytes)) usedAtStart = r.usedBytes;
             return r;
         });
+    // The check reads the disk (statfs) and the policy files, which on a network volume takes milliseconds each: it
+    // runs again only once this run has written something since the last check, or ROOM_RECHECK_MS later. A run that
+    // skips thousands of known-dead links in a row writes nothing, so it does not ask thousands of times.
+    let roomCheckedBytes = -1;
+    let roomCheckedAt = 0;
     const outOfRoom = () => {
+        const t = performance.now();
+        if (stats.bytes === roomCheckedBytes && t - roomCheckedAt < ROOM_RECHECK_MS) return false;
+        roomCheckedBytes = stats.bytes;
+        roomCheckedAt = t;
         const r = room(stats.bytes);
         if (r.ok) return false;
         stats.outOfRoom = { reason: r.reason, message: r.message };
         onProgress({ phase: "out-of-room", detail: r.message });
         return true;
+    };
+    // The event loop is handed back at least every `sliceMs`: a job that skips a known-dead or out-of-window link
+    // returns without a real wait, so a long run of them would otherwise hold the loop (the socket's pings, the lease
+    // guard, every HTTP request) for minutes on a network volume.
+    const sliceMs = Number.isFinite(opts.sliceMs) ? opts.sliceMs : STORE_SLICE_MS;
+    let sliceStart = performance.now();
+    const handBack = async () => {
+        if (performance.now() - sliceStart < sliceMs) return;
+        await yieldLoop();
+        sliceStart = performance.now();
     };
     if (outOfRoom()) return stats;
     const backoff = async () => {
@@ -985,6 +1034,7 @@ export async function downloadSyncedMedia(opts = {}) {
                 stats.interrupted = true;
                 return;
             }
+            await handBack();
             stats.attempted++;
             onProgress({
                 phase: "attempted",
@@ -1246,6 +1296,8 @@ export async function downloadSyncedMedia(opts = {}) {
             stats.downloaded++;
             if (source === "cloud") stats.fromCloud++;
             stats.bytes += got.buf.length;
+            // The daemon's usage figure moves with what is written (the next background walk sets it exactly).
+            noteUsageBytes(got.buf.length, { ownId });
             onProgress({
                 phase: "saved",
                 msgId: row.msgId,
@@ -1337,5 +1389,7 @@ export async function pruneDownloadedMedia(opts = {}) {
             if (stats.failures.length < 20) stats.failures.push({ msgId: row.msgId, reason: e.message });
         }
     }
+    // The daemon's usage figure gives back what was removed (no-op outside a daemon).
+    if (!dryRun && stats.deleted) noteUsageBytes(-stats.bytes);
     return stats;
 }

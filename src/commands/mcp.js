@@ -171,8 +171,10 @@ import {
     checkDiskRoom,
     describeQuotaEvent,
     describeStorage,
+    describeStorageAsync,
     quotaSystemEvent,
     startStorageJobs,
+    startUsageCache,
 } from "../core/storage-quota.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, groupGoneSystemEvent, setGroupGoneSink } from "../core/group-exit.js";
@@ -832,6 +834,16 @@ export function registerMCPCommands(program) {
                 process.exit(1);
             }
 
+            // The account's storage usage, kept in memory (src/core/storage-quota.js createUsageCache): the admin API's
+            // usage route, zalo_profile `usage`, `account status`, the room check before downloads and the quota pass
+            // read it at once; its folders are walked with async calls in the background, never on this event loop.
+            const usageCache = startUsageCache({
+                ownId: activeAcc.ownId,
+                mediaRoot: MEDIA_DIR || config.media?.downloadDir || null,
+                dbBytes: () => dbUsedBytes(),
+                log: (l) => console.error(`[mcp] ${l}`),
+            });
+
             // The runtime policy (src/core/policy-store.js): read now, watched for file drops, changed live by the admin
             // API and `policy set`. A policy file that cannot be used stops the start: it is never replaced by defaults.
             let onPolicyChanged = () => {};
@@ -1124,15 +1136,16 @@ export function registerMCPCommands(program) {
                         hashes: adminCreds.hashes,
                         mtls: Boolean(adminCa),
                         publicUrl: publicUrl.publicUrl,
-                        usage: () => ({
+                        // From the usage cache: answered at once, `usage.measuredAt` / `usage.stale` say how old.
+                        usage: async () => ({
                             accounts: [
                                 {
                                     accountId: activeAcc.ownId,
-                                    ...describeStorage(activeAcc.ownId, {
+                                    ...(await describeStorageAsync(activeAcc.ownId, {
                                         mediaRoot: MEDIA_DIR || config.media?.downloadDir,
                                         dbBytes: dbUsedBytes(),
                                         config,
-                                    }),
+                                    })),
                                 },
                             ],
                         }),
@@ -1381,6 +1394,7 @@ export function registerMCPCommands(program) {
                 },
                 log: (l) => console.error(`[mcp] ${l}`),
                 purgeOutboxDead: (cutoff) => purgeDeadDeliveries(accountDir, cutoff),
+                usageCache,
             });
             // account_state (src/core/account-state.js): one word per change, to the webhook, the live buffer and
             // /status, the same as `listen`; detail.presence is the mode presence runs in.
@@ -2080,6 +2094,7 @@ export function registerMCPCommands(program) {
                 notifier?.destroy();
                 policyRuntime.stop();
                 storageJobs.stop();
+                usageCache.stop();
                 sessionWatch.stop();
                 renewal.stop();
                 webhookDelivery?.stop();
@@ -2213,7 +2228,9 @@ export function registerMCPCommands(program) {
                         // `policy set|unset`: applied here, so it counts at once (src/core/policy-store.js).
                         onPolicy: servePolicyRequest,
                         // `db purge`: this daemon is the account's one writer, so the purge runs here.
-                        onPurge: ({ dryRun }) => ({ report: storageJobs.runNow({ dryRun: dryRun !== false }) }),
+                        onPurge: async ({ dryRun }) => ({
+                            report: await storageJobs.runNow({ dryRun: dryRun !== false }),
+                        }),
                         // `presence status|wake|park|resume`, and the fleet controller's relay.
                         onPresence: (p) => daemonPresence.serve(p),
                         // The console's routing requests (claims, the staff inbox, routing events).

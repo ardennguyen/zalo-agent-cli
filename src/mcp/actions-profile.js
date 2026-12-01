@@ -9,7 +9,7 @@ import { createTrustStore } from "../zalo/trust-store.js";
 import { getAccountDir } from "../core/credentials.js";
 import { summarizeCompanion } from "../core/account-devices.js";
 import { dbUsedBytes } from "../core/db.js";
-import { describeStorage } from "../core/storage-quota.js";
+import { describeStorageAsync } from "../core/storage-quota.js";
 import {
     SETTING_MAP,
     describeSettings,
@@ -158,7 +158,12 @@ export const PROFILE_ACTIONS = {
             }
             return {
                 accountId: ownId,
-                ...describeStorage(ownId, { mediaRoot: ctx.mediaRoot ?? null, dbBytes, config: ctx.config }),
+                // In the daemon, from its usage cache (no folder walk on the event loop).
+                ...(await describeStorageAsync(ownId, {
+                    mediaRoot: ctx.mediaRoot ?? null,
+                    dbBytes,
+                    config: ctx.config,
+                })),
             };
         },
     },

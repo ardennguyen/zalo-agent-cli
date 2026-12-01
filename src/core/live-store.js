@@ -548,11 +548,19 @@ const CONVERSATION_DELETE_TYPES = new Set([2, 4]);
  */
 function applyConversationDelete(entry, { msg, ownId, at }) {
     const group = Number(entry.type) === 4;
-    const peer = group
-        ? (entry.destId ?? entry.uidTo)
-        : ownId && String(entry.uidTo) === ownId
-          ? entry.uidFrom
-          : (entry.uidTo ?? entry.uidFrom);
+    // The cached anchor names its own conversation, which wins. Without it a group delete names the group in
+    // `uidTo`; `destId` is read only when `uidTo` is missing and it is not the account itself (the delete queue
+    // carries the account's own id or its self chat in `destId`, and clearing that would empty the wrong thread).
+    const anchorMsgId = entry.globalDelMsgId && String(entry.globalDelMsgId) !== "0" ? entry.globalDelMsgId : null;
+    const anchorThread = anchorMsgId ? getMessageById(String(anchorMsgId))?.threadId : null;
+    const dest = entry.destId != null && !["0", "-1", String(ownId ?? "")].includes(String(entry.destId)) ? entry.destId : null;
+    const peer = anchorThread
+        ? anchorThread
+        : group
+          ? (entry.uidTo ?? dest)
+          : ownId && String(entry.uidTo) === ownId
+            ? entry.uidFrom
+            : (entry.uidTo ?? entry.uidFrom);
     const threadId = String(peer ?? msg?.threadId ?? "");
     if (!threadId) return { stored: false, reason: "conversation delete names no conversation" };
     const res = clearConversationUpTo({

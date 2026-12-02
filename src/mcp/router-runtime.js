@@ -26,6 +26,10 @@ const DAY_MS = 24 * 60 * 60_000;
 const STATE_WRITE_DELAY_MS = 2000;
 
 const LABELS_TTL_MS = 5 * 60_000;
+/** How long a privacy check waits for the account's labels the first time (a route naming a label grants by them). */
+const LABELS_WAIT_MS = 5000;
+/** After a failed read of the labels, the next try. */
+const LABELS_RETRY_MS = 30_000;
 const NOTICE_GAP_MS = 10 * 60_000;
 /** How long the default route's agent may send its one absence notice into a conversation another agent holds. */
 const ABSENCE_PASS_MS = 30 * 60_000;
@@ -138,7 +142,8 @@ export function createRouterRuntime({
             log(`[router] ${ROUTING_STATE_FILE} cannot be read (${e.message}); starting without saved claims`);
         }
     }
-    const labels = { at: 0, byThread: new Map(), loading: null };
+    // `loaded`: read at least once since the daemon started (until then a route naming a label grants nothing).
+    const labels = { at: 0, byThread: new Map(), loading: null, loaded: false };
     const lastNotice = new Map();
     const staffForwards = new Map(); // forwarded msgId/cliMsgId -> {threadId, threadType, staffId}
     const staffOpen = new Map(); // staff zaloUserId -> {threadId, threadType, staffId, until}
@@ -274,11 +279,58 @@ export function createRouterRuntime({
                 }
                 labels.byThread = byThread;
                 labels.at = now();
+                labels.loaded = true;
             })
-            .catch((e) => log(`[router] labels not read: ${e.message}`))
+            .catch((e) => {
+                log(`[router] labels not read: ${e.message}`);
+                // Asked again after a short pause, not on every call.
+                labels.at = now() - LABELS_TTL_MS + LABELS_RETRY_MS;
+            })
             .finally(() => {
                 labels.loading = null;
             });
+    }
+
+    /**
+     * Wait for the account's labels the first time they matter (at most LABELS_WAIT_MS): when an enabled route naming a
+     * Zalo label applies (to `slug` as its target or observer; null: any route) and the labels were not read yet since
+     * the daemon started. Without this, right after a start a route naming a label matched no conversation: an agent's
+     * calls there were refused (NOT_ROUTED) and its messages went to the default route, until the labels were read.
+     *
+     * @param {string|null} slug
+     * @returns {Promise<void>}
+     */
+    async function labelsFirst(slug) {
+        const cfg = cfgNow();
+        if (!cfg?.enabled || labels.loaded) return;
+        const byLabel = (cfg.routes ?? []).some(
+            (r) =>
+                r.enabled !== false &&
+                (slug === null || r.target === slug || (r.observers ?? []).includes(slug)) &&
+                r.match?.labels?.length,
+        );
+        if (!byLabel) return;
+        refreshLabels();
+        if (!labels.loading) return;
+        let timer;
+        await Promise.race([
+            labels.loading,
+            new Promise((r) => {
+                timer = setTimeout(r, LABELS_WAIT_MS);
+                timer.unref?.();
+            }),
+        ]);
+        clearTimeout(timer);
+    }
+
+    /**
+     * Before a privacy check (mayRead, guard, covers) for a caller: its routes naming a label grant by the labels read.
+     *
+     * @param {{agent: object|null}} who
+     * @returns {Promise<void>}
+     */
+    async function ready(who) {
+        if (who?.agent?.slug) await labelsFirst(who.agent.slug);
     }
 
     const presenceOf = (slug) => {
@@ -417,6 +469,7 @@ export function createRouterRuntime({
                 return null;
             }
         }
+        await labelsFirst(null);
         refreshLabels();
         refreshOwners();
         forgetGoneAgents();
@@ -904,6 +957,7 @@ ${n.threadId}`,
         onAgentSend,
         viewFilter,
         mayRead,
+        ready,
         enabled: on,
         guard: (who, threadId, quoteMsgId) => {
             refreshLabels();

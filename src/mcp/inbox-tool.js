@@ -176,6 +176,8 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null }) 
     return async ({ action, status, note, consumer, threadId, text, senderId }) => {
         const routing = routingNow();
         const who = callerOf(consumer ?? null);
+        // A route naming a label grants by the account's labels: read them first after a start.
+        if (threadId && router?.enabled()) await router.ready?.(who);
         if (action === "status") {
             if (!status) return err("`status` needs `status`: listening or away.");
             if (!presence) return err("This server keeps no presence.");

@@ -815,6 +815,8 @@ export function registerTools(
                 // An absence notice's one send (`pass`) claims nothing: the conversation stays the queued client's.
                 let pass = false;
                 if (router?.enabled() && target && String(target).toLowerCase() !== "me") {
+                    // A route naming a label grants by the account's labels: read them first after a start.
+                    await router.ready?.(who);
                     const g = router.guard(who, String(target), args[0]?.quoteMsgId ?? null);
                     if (!g.ok) {
                         router.noteRefused?.(who, String(target), g.code);
@@ -947,6 +949,8 @@ export function registerTools(
                 });
                 try {
                     const who = callerOf(args[0]?.consumer ?? null);
+                    if (router?.enabled() && (ISOLATED_READS.includes(name) || ISOLATED_LISTS.includes(name)))
+                        await router.ready?.(who);
                     // Per-agent privacy (Pro): a conversation never routed to this agent cannot be read.
                     if (
                         router &&

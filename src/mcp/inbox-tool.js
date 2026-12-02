@@ -10,6 +10,7 @@
  * | `guidelines` | the owner's guidelines in force for the caller: the account's and its own, and with `threadId` the conversation's and its permission group's |
  * | `brief` | a conversation's Chat history brief (the assistant's memory of it), when the owner lets this agent read it |
  * | `assistant` | the account's assistant features the caller may use (no `tool`), or one of them called (`tool`, `args`) |
+ * | `owner_access` | with the owner's proof, the conversation `threadId` opened to the caller for 30 minutes |
  *
  * Nothing here changes a setting: agents, credentials and marks are set by the owner (console or policy), never by a
  * tool, so an agent cannot raise its own rights.
@@ -18,7 +19,7 @@ import { z } from "zod";
 import { agentView } from "./agents.js";
 import { markFor } from "../core/routing-policy.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
-import { assistantReply } from "./assistant-tools.js";
+import { assistantReply, ownerAccessReply } from "./assistant-tools.js";
 
 export const INBOX_ACTIONS = Object.freeze([
     "whoami",
@@ -28,6 +29,7 @@ export const INBOX_ACTIONS = Object.freeze([
     "guidelines",
     "brief",
     "assistant",
+    "owner_access",
 ]);
 
 const ok = (result) => ({ content: [{ type: "text", text: JSON.stringify(result) }] });
@@ -138,13 +140,21 @@ export const INBOX_META = {
         "assistant features you share (scheduled tasks, tasks, reports, workspace files, its rules): without `tool` " +
         "the tools you may use, each with its description and arguments; with `tool` and `args` one of them is " +
         "called. In a conversation (`threadId`) you get exactly what the assistant would get there for its people; " +
-        "without `threadId`, what anyone else gets. The owner's rights come only with `msgId`: the owner's " +
-        "message that reached you by your trigger in the last 30 minutes.",
+        "without `threadId`, what anyone else gets. " +
+        "The owner's rights (and, for an agent, acting in a conversation outside its routes) need his proof, " +
+        "checked by the server: your connection itself when it is OAuth and the owner confirmed it in the console " +
+        "as his own (nothing to pass), or `msgId` of his request at most 30 minutes old: his message in My " +
+        "Documents tagged for the assistant, his message to one of the account's Zalo Bots that links him as the " +
+        "owner, or (an agent) his message routed to you by your trigger. Each message proves one request " +
+        "(PROOF_USED after). An API key alone never proves anything." +
+        " `owner_access` (`threadId`, with the proof): opens that conversation to you for 30 minutes, for the Zalo " +
+        "tools even outside your routes and for `assistant` with the owner's rights; a proving call of `assistant` " +
+        "opens its conversation the same way.",
     inputSchema: z
         .object({
             action: z
                 .enum(INBOX_ACTIONS)
-                .describe("whoami, status, agents, route_test, guidelines, brief or assistant"),
+                .describe("whoami, status, agents, route_test, guidelines, brief, assistant or owner_access"),
             status: z
                 .enum(["listening", "away"])
                 .optional()
@@ -158,7 +168,7 @@ export const INBOX_META = {
                 .string()
                 .min(1)
                 .optional()
-                .describe("For route_test, guidelines, brief and assistant: the conversation"),
+                .describe("For route_test, guidelines, brief, assistant and owner_access: the conversation"),
             text: z
                 .string()
                 .max(4000)
@@ -184,8 +194,9 @@ export const INBOX_META = {
                 .max(64)
                 .optional()
                 .describe(
-                    "For assistant: the owner's message (msgId) routed to you by your trigger that you act on; only " +
-                        "then you get the owner's rights",
+                    "For assistant and owner_access: the owner's message (msgId) that proves his request: in My " +
+                        "Documents tagged for the assistant, to a Zalo Bot that links him, or routed to you by your " +
+                        "trigger; at most 30 minutes old, one request each",
                 ),
             args: z
                 .record(z.string(), z.any())
@@ -214,6 +225,10 @@ export const INBOX_META = {
  *   `assistant` calls (null: this server cannot reach the assistant)
  * @param {((msgId: string) => object|null)|null} [ctx.lookup] - a buffered message by id (an owner's request)
  * @param {() => string|null} [ctx.ownId]
+ * @param {(threadId: string) => boolean} [ctx.myDocs] - whether a conversation is the account's My Documents
+ * @param {(bot: string) => string[]} [ctx.botOwnersOf] - the owner's ids as each Zalo Bot sees him
+ * @param {((credential: string) => object|null)|null} [ctx.ownerGrantOf] - the owner's vouch on an OAuth grant
+ * @param {ReturnType<import("./owner-access.js").createOwnerAccess>|null} [ctx.ownerAccess]
  * @returns {(args: object) => Promise<object>}
  */
 export function inboxHandler({
@@ -224,6 +239,10 @@ export function inboxHandler({
     assistant = null,
     lookup = null,
     ownId = () => null,
+    myDocs = () => false,
+    botOwnersOf = () => [],
+    ownerGrantOf = null,
+    ownerAccess = null,
 }) {
     return async ({ action, status, note, consumer, threadId, text, senderId, tool, args, msgId }) => {
         const routing = routingNow();
@@ -236,19 +255,21 @@ export function inboxHandler({
             const state = presence.setStatus(who, status, note ?? null);
             return ok({ action, agent: who.agent?.slug ?? null, sub: who.sub, presence: state });
         }
-        if (action === "assistant")
-            return assistantReply({
-                who,
-                routing,
-                router,
-                client: assistant,
-                threadId,
-                tool,
-                args,
-                requestMsgId: msgId,
-                lookup,
-                ownId: ownId(),
-            });
+        const proofDeps = {
+            who,
+            routing,
+            router,
+            threadId,
+            requestMsgId: msgId,
+            lookup,
+            ownId: ownId(),
+            myDocs,
+            botOwnersOf,
+            ownerGrantOf,
+            access: ownerAccess,
+        };
+        if (action === "assistant") return assistantReply({ ...proofDeps, client: assistant, tool, args });
+        if (action === "owner_access") return ownerAccessReply(proofDeps);
         if (action === "guidelines") return guidelinesReply({ who, routing, router, threadId, senderId });
         if (action === "brief") {
             if (!threadId) return err("brief needs threadId.");

@@ -82,6 +82,26 @@ export const RATE_LIMITS = Object.freeze({
 /** The state file in the account folder. */
 export const OAUTH_STATE_FILE = "oauth-state.json";
 
+/**
+ * The owner's vouch on the OAuth grant a caller's credential names (`oauth:<clientId>/<grantId>`), read live from the
+ * store: `{grantId, by, at}`, or null for anything else (another kind of credential, an unknown, revoked or expired
+ * grant, a grant of another client, or one never vouched). An API key never has one.
+ *
+ * @param {{family: (fam: string) => object|null}|null} store
+ * @param {string|null|undefined} credential
+ * @returns {{grantId: string, by: string|null, at: string}|null}
+ */
+export function ownerGrantOf(store, credential) {
+    const c = String(credential ?? "");
+    const slash = c.lastIndexOf("/");
+    if (!store || !c.startsWith("oauth:") || slash < 0) return null;
+    const grantId = c.slice(slash + 1);
+    if (!/^[0-9a-f]{24}$/.test(grantId)) return null;
+    const f = store.family(grantId);
+    if (!f?.own || `oauth:${f.cid}` !== c.slice(0, slash)) return null;
+    return { grantId, by: f.own.by ?? null, at: new Date(Number(f.own.at) * 1000).toISOString() };
+}
+
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 /**
@@ -380,6 +400,23 @@ export function createOAuthStore({ file = null, now = () => Date.now() } = {}) {
             const m = /^zmcp_rt_([0-9a-f]{24})\./.exec(String(token ?? ""));
             return m ? { fam: m[1], family: liveFamily(m[1]) } : null;
         },
+        /**
+         * Mark a live grant as the account owner's own connection, or clear the mark. Only the admin API sets it (the
+         * operator's console vouches that the person who owns the account made this connection); `by` is the console's
+         * opaque reference to that person. A grant's tokens never set it.
+         * @param {string} fam
+         * @param {boolean} owner
+         * @param {string|null} [by]
+         * @returns {boolean} false when no such live grant
+         */
+        setOwner(fam, owner, by = null) {
+            const f = liveFamily(fam);
+            if (!f) return false;
+            if (owner) f.own = { by: by ?? null, at: sec() };
+            else delete f.own;
+            save();
+            return true;
+        },
         /** Revoke one family: its refresh token and every access token issued from it stop working. */
         revokeFamily(fam) {
             fresh();
@@ -435,6 +472,9 @@ export function createOAuthStore({ file = null, now = () => Date.now() } = {}) {
                     // The agent this grant is for: its address (`/mcp/a/<slug>`), or the owner's pick on the approve page.
                     agent: f.agt ?? /\/mcp\/a\/([a-z][a-z0-9-]{0,23})$/.exec(String(f.aud ?? ""))?.[1] ?? null,
                     agentName: f.agn ?? null,
+                    // The account owner's own connection, as the operator's console vouched (setOwner).
+                    owner: Boolean(f.own),
+                    ...(f.own ? { ownerBy: f.own.by ?? null, ownerAt: new Date(f.own.at * 1000).toISOString() } : {}),
                 }));
         },
         /** Remove a stored client (registered or made here) and every grant it holds. Returns the grants revoked, or -1. */

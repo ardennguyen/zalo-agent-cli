@@ -473,16 +473,35 @@ luồng mặc định và chưa phân cho agent khác). Engine không bao giờ 
 câu trả lời kịp (hỏi lại; yêu cầu mở 10 phút). Câu trả lời chỉ giữ trong bộ nhớ 5 phút, không bao giờ ghi ra đĩa.
 
 **Tính năng của Trợ lý cho các agent (`routing.assistant`, tài khoản).** `{url}`: địa chỉ http(s) (không chứa thông tin
-đăng nhập) nhận các lệnh gọi tính năng của Trợ lý từ agent. Có khóa này, mọi agent đã gắn trừ chính Trợ lý dùng được
-**`zalo_inbox` `assistant`**: không có `tool` thì liệt kê các tool agent được dùng (`{tools: [{name, description,
-inputSchema}]}`), có `tool` và `args` thì gọi một tool (`{result}`; kết quả lỗi được đánh dấu lỗi). `threadId` là cuộc trò
-chuyện agent đang làm việc; bên nhận quyết định từng lần gọi agent được làm gì (trong một cuộc trò chuyện: đúng như Trợ lý
-có ở đó; không có: như mọi người khác, theo quy tắc "mọi người khác" của tài khoản, không bao giờ như chủ). Quyền của chủ
-chỉ có khi kèm `msgId`: tin của chủ (hoặc của chính tài khoản) mà engine đã phân cho agent này theo từ kích hoạt
-trong 30 phút gần nhất; engine kiểm tra trong bộ đệm và thêm `ownerRequest: {msgId, threadId, senderId}` vào yêu cầu
-(không thì: `NOT_OWNER_REQUEST`, không gửi gì). Mỗi yêu cầu là một POST JSON ký như webhook (`Authorization: Bearer <secret>`,
+đăng nhập) nhận các lệnh gọi tính năng của Trợ lý từ agent. Có khóa này, mọi kết nối MCP trừ của chính Trợ lý (agent đã
+gắn, hoặc kết nối không gắn agent nào: routing tắt, khóa hay ứng dụng cấp tài khoản) dùng được **`zalo_inbox`
+`assistant`**: không có `tool` thì liệt kê các tool được dùng (`{tools: [{name, description, inputSchema}]}`), có `tool`
+và `args` thì gọi một tool (`{result}`; kết quả lỗi được đánh dấu lỗi). `threadId` là cuộc trò chuyện đang làm việc; bên
+nhận quyết định từng lần gọi được làm gì (trong một cuộc trò chuyện: theo quy tắc của những người trong đó; không có: như
+mọi người khác, theo quy tắc "mọi người khác" của tài khoản, không bao giờ như chủ).
+
+**Bằng chứng của chủ.** Quyền của chủ (quản lý công việc định kỳ, công việc, quy tắc của chủ), và với agent, làm việc ở
+cuộc trò chuyện ngoài các tuyến của nó, cần bằng chứng do chính engine kiểm tra; bên gọi không tự khai được. Một trong hai:
+
+- **chính kết nối đó**: một grant OAuth mà console đã đánh dấu là kết nối của chính chủ tài khoản (admin API `PUT
+  /access/<ownId>/oauth/grants/<grantId>/owner {owner, by}`; SAGENT chỉ làm vậy cho người sở hữu tài khoản). Không cần
+  tin nhắn. Khóa API, token triển khai hay stdio không bao giờ là bằng chứng; hoặc
+- **`msgId` của yêu cầu của chủ**, không quá 30 phút, có trong bộ đệm của engine: tin của chủ trong My Documents có gắn
+  thẻ cho Trợ lý (theo `routing.myDocuments`; khi routing tắt, bên nhận kiểm tra thẻ theo tên của nó, `tagCheck: true`),
+  tin trong DM với một Zalo Bot của tài khoản từ người mà bot đó liên kết là chủ (`bots.<bot>.owners`; bot chưa liên kết
+  không bao giờ là bằng chứng), hoặc, với agent đã gắn, tin của chủ đã phân cho nó theo từ kích hoạt. Mỗi tin chỉ chứng
+  minh một yêu cầu (sau đó: `PROOF_USED`; lưu trong `owner-proofs.json`, chỉ id và thời gian).
+
+Mọi `msgId` khác bị từ chối (`NOT_OWNER_REQUEST`, không gửi gì). Engine chuyển bằng chứng thành `ownerRequest`:
+`{kind: "message", msgId, threadId, fromThreadId, senderId, source: my-documents|bot-owner|routed, tagCheck?}` hoặc `{kind:
+"oauth-owner", grantId, by, threadId?, senderId}`. Một lệnh gọi có bằng chứng (và **`zalo_inbox` `owner_access`** với
+`threadId`) mở cuộc trò chuyện đó cho bên gọi trong 30 phút: tool Zalo của agent dùng được ở đó kể cả ngoài các tuyến
+và khi bật riêng tư theo agent, và lệnh `assistant` ở đó mang bằng chứng. Chỉ cuộc trò chuyện đó, chỉ trong thời hạn;
+mỗi lần mở là một sự kiện routing (`ownerAccess`) và một dòng log chỉ có id. Không có bằng chứng: vẫn `NOT_ROUTED`. Kết
+nối không gắn agent giữ nguyên quyền với tool Zalo như trước (routing không giới hạn nó). Mỗi yêu cầu là một POST JSON ký như webhook (`Authorization: Bearer <secret>`,
 `X-Zalo-Signature: sha256=<HMAC-SHA256 của body>`, khóa webhook của tài khoản): `{op: "list", accountId, agent, sub?,
-threadId?}` hoặc `{op: "call", accountId, agent, sub?, threadId?, tool, args}`; từ chối là `{code, message}` và tới agent
+threadId?, ownerRequest?}` hoặc `{op: "call", accountId, agent, sub?, threadId?, ownerRequest?, tool, args}` (`agent` là
+null với kết nối không gắn agent, kèm `connection: {credential, name}`); từ chối là `{code, message}` và tới agent
 dưới dạng `<code>: <message>`. Liệt kê chờ 20 giây, gọi chờ 90 giây (nếu không: `ASSISTANT_UNREACHABLE`; lệnh gọi khi đó
 có thể đã được thực hiện). Engine từ chối: `NOT_BOUND`, `NOT_FOR_ASSISTANT` (kết nối của chính Trợ lý), `ASSISTANT_OFF`
 (không có khóa), `NOT_ROUTED` (riêng tư theo agent và cuộc trò chuyện chưa từng phân cho agent). Mặc định: không có (không

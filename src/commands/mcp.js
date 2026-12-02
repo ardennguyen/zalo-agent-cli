@@ -165,7 +165,8 @@ import { registerMCPAgentsCommand } from "./mcp-agents.js";
 import { createMCPServer } from "../mcp/mcp-server.js";
 import { registerTools } from "../mcp/mcp-tools.js";
 import { createHTTPServer } from "../mcp/mcp-http-transport.js";
-import { oauthStartCheck } from "../mcp/mcp-oauth.js";
+import { OAUTH_STATE_FILE, createOAuthStore, oauthStartCheck, ownerGrantOf } from "../mcp/mcp-oauth.js";
+import { createOwnerAccess } from "../mcp/owner-access.js";
 import { createAdminApi, resolveAdminCredentials } from "../core/admin-api.js";
 import { createExportApi } from "../core/data-export.js";
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
@@ -1511,6 +1512,16 @@ export function registerMCPCommands(program) {
              */
             // The Companion Router (src/mcp/router-runtime.js): off unless routing.enabled; then every message delivered
             // below carries its `route`, and the tools give each agent its own view, guard and privacy.
+            // The owner's proven requests (src/mcp/owner-access.js): what one opened, and the proving messages used.
+            // Each opening also goes into the routing events (ids only).
+            buffer.ownerAccess = createOwnerAccess({
+                accountDir,
+                log: (line) => console.error(line),
+                onOpen: (ids) => buffer.router?.noteOwnerAccess?.(ids),
+            });
+            // The owner's vouch on an OAuth grant (the console's, src/mcp/mcp-oauth.js setOwner), read live.
+            const grantStore = accountDir ? createOAuthStore({ file: join(accountDir, OAUTH_STATE_FILE) }) : null;
+            buffer.ownerGrantOf = (credential) => ownerGrantOf(grantStore, credential);
             buffer.router = createRouterRuntime({
                 routingNow: () => resolveRouting({ config, accountId: activeAcc.ownId }),
                 getApi,
@@ -1535,6 +1546,7 @@ export function registerMCPCommands(program) {
                 findBuffered: (threadId, msgId) =>
                     buffer.read(String(threadId), 0).messages.find((m) => String(m?.msgId) === String(msgId)) ?? null,
                 deliver: ({ _cursor, ...m }) => buffer.push(m.threadId, m),
+                ownerAccess: buffer.ownerAccess,
             });
             health.setSource("routing", () => buffer.router.eventsHead());
             // The account's assistant features for its agents (`zalo_inbox` `assistant`, src/mcp/assistant-tools.js):

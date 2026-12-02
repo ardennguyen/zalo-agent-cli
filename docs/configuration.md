@@ -489,16 +489,36 @@ routing event (`requestId`, `threadId`, `agent`; ids only) and waits up to 20 s 
 in time (ask again; a request stays open 10 minutes). An answer is kept in memory only, 5 minutes, never on disk.
 
 **The assistant's features for the agents (`routing.assistant`, account).** `{url}`: an http(s) address (no login in it)
-where the agents' calls of the account's assistant features go. With it, every bound agent but the assistant itself can
-use **`zalo_inbox` `assistant`**: without `tool` it lists the tools it may use (`{tools: [{name, description,
-inputSchema}]}`), with `tool` and `args` it calls one (`{result}`, an error result marked as one). `threadId` names the
-conversation the agent acts in; the receiver decides per call what it may do (in a conversation, what the assistant would
-get there; without one, what anyone else gets, the account's rule for everyone else, never the owner's). The owner's
-rights come only with `msgId`: the owner's message (or the account's own) that the engine routed to this agent by
-its trigger in the last 30 minutes; the engine checks it in its buffer and adds `ownerRequest: {msgId, threadId,
-senderId}` to the request (anything else: `NOT_OWNER_REQUEST`, nothing sent). Each request is a JSON POST signed like the webhook (`Authorization: Bearer
+where the agents' calls of the account's assistant features go. With it, every MCP connection but the assistant's own
+(a bound agent, or a connection bound to none: routing off, an account-level key or app) can use **`zalo_inbox`
+`assistant`**: without `tool` it lists the tools it may use (`{tools: [{name, description, inputSchema}]}`), with `tool`
+and `args` it calls one (`{result}`, an error result marked as one). `threadId` names the conversation it acts in; the
+receiver decides per call what it may do (in a conversation, what that conversation's people's rule gives; without
+one, what anyone else gets, the account's rule for everyone else, never the owner's).
+
+**The owner's proof.** The owner's rights (managing scheduled tasks and tasks, his rules), and for an agent acting in a
+conversation outside its routes, need a proof the engine checks itself; the caller never declares it. Either:
+
+- **its own connection**: an OAuth grant the console marked as the account owner's own (admin API `PUT
+  /access/<ownId>/oauth/grants/<grantId>/owner {owner, by}`; SAGENT does it only for the person who owns the account).
+  No message needed. An API key, the deploy token or stdio never is one; or
+- **`msgId` of the owner's request**, at most 30 minutes old, found in the engine's own buffer: his message in My
+  Documents tagged for the assistant (as `routing.myDocuments` judged it; with routing off the receiver checks the tag
+  by its own names, `tagCheck: true`), his message in a DM with one of the account's Zalo Bots from the person that bot
+  links as the owner (`bots.<bot>.owners`; an unlinked bot never proves), or, for a bound agent, his message routed to
+  it by its trigger. Each message proves one request (`PROOF_USED` after; kept in `owner-proofs.json`, ids and times
+  only).
+
+Anything else that names `msgId` is refused (`NOT_OWNER_REQUEST`, nothing sent). The engine passes the proof as
+`ownerRequest`: `{kind: "message", msgId, threadId, fromThreadId, senderId, source: my-documents|bot-owner|routed, tagCheck?}` or
+`{kind: "oauth-owner", grantId, by, threadId?, senderId}`. A proven call (and **`zalo_inbox` `owner_access`** with
+`threadId`) opens that conversation to the caller for 30 minutes: an agent's Zalo tools work there even outside its
+routes and under per-agent privacy, and `assistant` calls there carry the proof. Only that conversation, only for the
+window; each opening is a routing event (`ownerAccess`) and a log line with ids only. Without a proof, `NOT_ROUTED`
+stays. A connection bound to no agent keeps its Zalo access as before (routing does not limit it). Each request is a JSON POST signed like the webhook (`Authorization: Bearer
 <secret>`, `X-Zalo-Signature: sha256=<HMAC-SHA256 of the body>`, the account's webhook secret): `{op: "list", accountId,
-agent, sub?, threadId?}` or `{op: "call", accountId, agent, sub?, threadId?, tool, args}`; a refusal is `{code, message}`
+agent, sub?, threadId?, ownerRequest?}` or `{op: "call", accountId, agent, sub?, threadId?, ownerRequest?, tool, args}`
+(`agent` is null for a connection bound to none, with `connection: {credential, name}`); a refusal is `{code, message}`
 and reaches the agent as `<code>: <message>`. A list waits 20 s, a call 90 s (`ASSISTANT_UNREACHABLE` otherwise; a call
 may then have been done). Refusals by the engine: `NOT_BOUND`, `NOT_FOR_ASSISTANT` (the assistant's own connection),
 `ASSISTANT_OFF` (no key), `NOT_ROUTED` (per-agent privacy and a conversation never routed to the agent). Default: none

@@ -12,6 +12,8 @@
  *     DELETE /access/<ownId>/oauth/clients/<clientId>     remove a registered or made client and its grants
  *     GET    /access/<ownId>/oauth/grants                 live grants (token families)
  *     DELETE /access/<ownId>/oauth/grants/<grantId>       revoke one grant: its refresh and access tokens stop
+ *     PUT    /access/<ownId>/oauth/grants/<grantId>/owner {owner: bool, by?}: the console vouches (or stops
+ *                                                  vouching) that this grant is the account owner's own connection
  *     POST   /access/<ownId>/oauth/revoke-all             {clientId?} revoke every grant (of one client)
  *     GET    /access/<ownId>/api-keys                     named keys: id, label, dates
  *     POST   /access/<ownId>/api-keys                     {label, expiresAt?} -> 201, the key shown once
@@ -543,6 +545,19 @@ export function createAccessApi({
                 });
             }
             if (rest === "/oauth/grants") return only("GET") || send(res, 200, { grants: oauthOf(dir).listGrants() });
+            r = /^\/oauth\/grants\/([^/]+)\/owner$/.exec(rest);
+            if (r) {
+                if (only("PUT")) return true;
+                const grantId = decodeURIComponent(r[1]);
+                if (typeof body.owner !== "boolean") return fail(res, 400, "INVALID_OWNER", "owner is true or false");
+                const by = body.by === undefined || body.by === null ? null : body.by;
+                if (by !== null && (typeof by !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(by)))
+                    return fail(res, 400, "INVALID_OWNER", "by is an opaque reference (letters, digits, - and _)");
+                if (!/^[0-9a-f]{24}$/.test(grantId) || !oauthOf(dir).setOwner(grantId, body.owner, by))
+                    return fail(res, 404, "GRANT_NOT_FOUND", `no grant ${grantId} on this account`);
+                note(ctx, ownId, body.owner ? "oauth.grant.owner" : "oauth.grant.notOwner", grantId);
+                return send(res, 200, { grantId, owner: body.owner });
+            }
             r = /^\/oauth\/grants\/([^/]+)$/.exec(rest);
             if (r) {
                 if (only("DELETE")) return true;

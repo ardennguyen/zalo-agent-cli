@@ -537,10 +537,14 @@ export function annotateSentBy(result, store) {
  * @returns {string}
  */
 export function inboxInstructions(who, routing, bots = []) {
-    if (!routing.agents.length && !bots.length) return "";
+    const sharesAssistant = Boolean(routing.assistant) && who.agent?.kind !== "companion";
+    if (!routing.agents.length && !bots.length && !sharesAssistant) return "";
     const lines = ["", "INBOX"];
     if (bots.length) lines.push(...botInstructionLines(bots));
-    if (!routing.agents.length) return lines.join("\n");
+    if (!routing.agents.length) {
+        if (sharesAssistant) lines.push(...assistantInstructionLines());
+        return lines.join("\n");
+    }
     const others = routing.agents.filter((a) => a.slug !== who.agent?.slug && a.enabled).map((a) => a.name);
     if (who.agent) {
         const mark = markFor(who.agent, { marks: routing.marks });
@@ -563,16 +567,26 @@ export function inboxInstructions(who, routing, bots = []) {
             "- The owner lets you read the assistant's Chat history brief of a conversation routed to you: " +
                 "`zalo_inbox` `brief` with its `threadId`.",
         );
-    if (who.agent && who.agent.kind !== "companion" && routing.assistant)
-        lines.push(
-            "- You share the account's assistant features (its scheduled tasks, tasks, reports, workspace files and " +
-                "rules), with the rights the assistant itself would have: `zalo_inbox` `assistant` lists the tools " +
-                "you may use, and calls one with `tool` and `args`. Pass the `threadId` of the conversation you act " +
-                "in; without it you get what anyone else gets. The owner's rights come only with `msgId`, the " +
-                "owner's message that reached you by your trigger in the last 30 minutes.",
-        );
+    if (sharesAssistant) lines.push(...assistantInstructionLines());
     const section = guidelinesInstructions(routing.guidelines ?? NO_GUIDELINES, who.agent);
     return section ? `${lines.join("\n")}\n${section}` : lines.join("\n");
+}
+
+/** What a connection is told about the account's assistant features it shares, and the owner's proof. */
+function assistantInstructionLines() {
+    return [
+        "- You share the account's assistant features (its scheduled tasks, tasks, reports, workspace files and " +
+            "rules), with the rights the assistant itself would have: `zalo_inbox` `assistant` lists the tools you " +
+            "may use, and calls one with `tool` and `args`. Pass the `threadId` of the conversation you act in: " +
+            "there you get what its people's rule gives; without it, what anyone else gets.",
+        "- What needs the owner's proof: his rights in those tools (managing scheduled tasks and tasks, his rules), " +
+            "and for an agent acting in a conversation outside its routes. Proof is either this connection itself " +
+            "(OAuth, confirmed by the owner in the console as his own: nothing to pass) or `msgId` of his request at " +
+            "most 30 minutes old: his message in My Documents tagged for the assistant, his message to one of the " +
+            "account's Zalo Bots that links him as the owner, or his message routed to you by your trigger. Each " +
+            "message proves one request. `zalo_inbox` `owner_access` with `threadId` (and `msgId` unless the " +
+            "connection is the proof) opens that conversation for 30 minutes. An API key alone is never the owner.",
+    ];
 }
 
 /**

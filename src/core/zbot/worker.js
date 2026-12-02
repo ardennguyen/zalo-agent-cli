@@ -117,7 +117,15 @@ export function createBotWorker({
     const slots = new Map(); // slug -> slot
     let change = new AbortController(); // aborted (and replaced) on every change: wakes every waiting loop
     let changes = 0; // counts the changes, so a loop that was busy when one came does not then wait for the next
-    const stream = { state: "off", since: now(), lastPullAt: null, error: null, cursor: null, running: false };
+    const stream = {
+        state: "off",
+        since: now(),
+        lastPullAt: null,
+        error: null,
+        cursor: null,
+        running: false,
+        answered: false, // a pull answered since the stream last left "pulling" (said once in the log)
+    };
 
     const iso = (t) => (t ? new Date(t).toISOString() : null);
     function changed() {
@@ -176,8 +184,10 @@ export function createBotWorker({
         if (stream.state === state && stream.error === error) return;
         // Said in the log: the event stream is the only way a webhook bot's messages reach the daemon, and a silent
         // "off" or a failing pull looked exactly like a quiet bot (3.7.3).
+        // "pulling" is said once its first pull is answered (below), not before each pull.
         if (state !== "pulling" && (state !== stream.state || error !== stream.error))
             log(`[bots] event stream: ${state}${error ? ` (${error})` : ""}`);
+        if (state !== "pulling") stream.answered = false;
         stream.state = state;
         stream.error = error;
         stream.since = now();
@@ -325,8 +335,19 @@ export function createBotWorker({
                         bots: bots.map((b) => b.slug),
                     });
                     if (stopped) break;
+                    // Said once a pull is answered (also after a back-off): the edge is reached and the bots' events flow.
+                    if (!stream.answered) {
+                        stream.answered = true;
+                        log(
+                            `[bots] event stream: pulling (the edge answers; bots ${bots.map((b) => b.slug).join(", ")})`,
+                        );
+                    }
                     // The login went unhealthy during the pull: leave the events queued at the edge.
-                    if (!gate.open) continue;
+                    if (!gate.open) {
+                        if (got.length)
+                            log(`[bots] event stream: ${got.length} event(s) left queued: bots idle (${gate.reason})`);
+                        continue;
+                    }
                     let upTo = null;
                     for (const e of got) {
                         const slot = slots.get(String(e?.bot ?? ""));
@@ -338,7 +359,12 @@ export function createBotWorker({
                                 eventId: String(e.id),
                             });
                             if (leaseLost) return;
-                            if (!r.stored) break;
+                            if (!r.stored) {
+                                log(
+                                    `[bots] event stream: an event of ${slot.slug} was not stored; it and the ${got.length - got.indexOf(e) - 1} after it stay queued at the edge`,
+                                );
+                                break;
+                            }
                             slot.lastEventAt = now();
                         } else log(`[bots] an event for bot "${String(e?.bot).slice(0, 40)}", not run here: skipped`);
                         upTo = String(e.id);
@@ -347,6 +373,8 @@ export function createBotWorker({
                         await s.ack(upTo);
                         stream.cursor = upTo;
                     }
+                    // The status (lastEventAt, lastPullAt) reaches the daemon after every pull that brought events.
+                    if (got.length) report();
                     backoff = 0;
                 } catch (e) {
                     if (stopped) break;

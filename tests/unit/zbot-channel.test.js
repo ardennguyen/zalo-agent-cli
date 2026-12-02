@@ -218,6 +218,25 @@ describe("ingest", () => {
         assert.equal(b.delivered.length, 0);
     });
 
+    it("every update is accounted for in the log: stored (where it went, no content), repeated, or dropped", async () => {
+        const { ch, logs, delivered } = rig();
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: text("m1", "a private sentence") });
+        const stored = logs.filter((l) => l.includes("stored; handed to"));
+        assert.equal(stored.length, 1);
+        assert.match(stored[0], new RegExp(`shop: a text message in zb:shop:${CHAT} stored; handed to agent ai`));
+        assert.ok(!logs.some((l) => l.includes("a private sentence")), "the message's text is never logged");
+        await ch.handleUpdate({ slug: "shop", update: text("m1") });
+        assert.ok(logs.some((l) => l.includes("shop: a repeated update")));
+        // An event for a bot this daemon does not run is acknowledged (gone at the edge): said in the log.
+        const r = await ch.handleUpdate({ slug: "ghost", update: text("m2"), source: "webhook" });
+        assert.deepEqual(r, { stored: true, skipped: "the bot is not run here" });
+        assert.ok(
+            logs.some((l) => l.includes("ghost: an update dropped: the bot is not run here (not in the bots block)")),
+        );
+        assert.equal(delivered.length, 1);
+    });
+
     it("an attachment is fetched at once, by message", async () => {
         const { ch, media } = rig();
         ch.noteAccountState("connected");

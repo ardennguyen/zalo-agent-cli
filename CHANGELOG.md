@@ -22,6 +22,7 @@ The next release is 3.8.0 (new policy keys and `zalo_inbox` actions).
 
 - A Zalo Bot's reply to the owner's own chat with it, which also arrives in the account's personal chats, no longer reaches the agents as a new message (it started a run answering the assistant's own reply).
 - `routing.ownerPhones` reaches the router: the owner's other accounts by phone count as the owner's (the key was checked but never read).
+- **Every Zalo Bot event is accounted for in the daemon's log.** Each stored bot message gets one line naming its conversation and where it was handed (`agent <slug>` or the routes; never its text); a repeated update, an update for a bot the daemon does not run (acknowledged, so gone at the edge), an event left queued while the bots are idle, an event the daemon did not store (with how many stay queued), and an update the daemon took longer than 60 s to store are each said. The event stream says once that the edge answers (`event stream: pulling`), the bots' status now shows `lastEventAt` and the last pull for webhook bots (both stayed empty), and a bot wake that finds no bot worker to nudge is logged by the fleet controller.
 
 ## [3.7.3] — 2026-12-01
 

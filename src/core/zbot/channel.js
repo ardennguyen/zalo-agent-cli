@@ -327,16 +327,28 @@ export function createBotChannel({
     async function handleUpdate({ slug, update, source = "poll" }) {
         if (!leaseCurrent()) return { stored: false, leaseLost: true };
         // A pulled event waits at the edge while the login is unhealthy (never acknowledged here).
-        if (source === "webhook" && !gate.open) return { stored: false, skipped: `bots idle: ${gate.reason}` };
+        if (source === "webhook" && !gate.open) {
+            log(`[bots] ${slug}: an event left queued at the edge: bots idle (${gate.reason})`);
+            return { stored: false, skipped: `bots idle: ${gate.reason}` };
+        }
         const b = settingsNow().bots.find((x) => x.slug === slug);
         const rec = linked()[slug];
-        if (!b || !rec) return { stored: true, skipped: "the bot is not run here" };
+        if (!b || !rec) {
+            // Acknowledged, so never silent: the event is gone once this returns.
+            log(
+                `[bots] ${slug}: an update dropped: the bot is not run here (${!b ? "not in the bots block" : "not linked"})`,
+            );
+            return { stored: true, skipped: "the bot is not run here" };
+        }
         const n = normalizeBotUpdate({ bot: slug, botId: rec.botId ?? null, update, now: now() });
         if (n.skip) {
             log(`[bots] ${slug}: update skipped (${n.skip})`);
             return { stored: true, skipped: n.skip };
         }
-        if (seen.seen(n.message.msgId)) return { stored: true, duplicate: true };
+        if (seen.seen(n.message.msgId)) {
+            log(`[bots] ${slug}: a repeated update (already handled): skipped`);
+            return { stored: true, duplicate: true };
+        }
         let fresh = true;
         if (store) {
             try {
@@ -350,7 +362,10 @@ export function createBotChannel({
             }
         }
         seen.add(n.message.msgId);
-        if (!fresh) return { stored: true, duplicate: true };
+        if (!fresh) {
+            log(`[bots] ${slug}: an update already stored: not handed to the agents again`);
+            return { stored: true, duplicate: true };
+        }
         state.noteContact(slug, parseBotThreadId(n.message.threadId).chatId, n.message.senderId);
         if (n.row.has_attachment) {
             try {
@@ -361,12 +376,17 @@ export function createBotChannel({
         }
         const users = state.users(slug);
         if (users === 45) log(`[bots] ${slug}: 45 people wrote to this bot (Zalo's free plan: 50 a bot)`);
+        const target = handlerTarget(b);
+        // One line per message (no content): where a bot's message went is otherwise visible nowhere on the engine.
+        log(
+            `[bots] ${slug}: a ${n.message.type} message in ${n.message.threadId} stored; handed to ${target ? `agent ${target}` : "the routes"} (handler ${b.handler})`,
+        );
         try {
             deliver(n.message, {
                 // In a group a bot hears only mentions of it and replies to it: each one is addressed to the bot.
                 mentionsMe: n.message.threadType === "group",
                 bareText: null,
-                botTarget: handlerTarget(b),
+                botTarget: target,
                 // The owner as this bot sees him (the console's "This is me"): a route on the owner holds for him.
                 botOwner: (b.owners ?? []).includes(String(n.message.senderId ?? "")),
             });

@@ -46,6 +46,11 @@ export function runWorkerProcess(io) {
                 const id = ++seq;
                 const timer = setTimeout(() => {
                     pending.delete(id);
+                    // Never silent: a busy daemon (a long sync stage) looked exactly like a lost event.
+                    send({
+                        type: "log",
+                        line: `[bots] ${item.slug}: the daemon did not store an update within ${DELIVER_TIMEOUT_MS / 1000}s; it counts as not stored`,
+                    });
                     resolve({ stored: false });
                 }, DELIVER_TIMEOUT_MS);
                 timer.unref?.();

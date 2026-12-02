@@ -22,6 +22,7 @@ import {
 } from "./deploy-policy.js";
 import { ACCOUNT_MARKS, checkAgents } from "./routing-policy.js";
 import { checkBriefAgents, checkGuidelines } from "./agent-guidelines.js";
+import { checkAssistant } from "./assistant-policy.js";
 import { checkRouting } from "./message-router.js";
 import { checkBotEvents, checkBots } from "./zbot/settings.js";
 import { checkSupportContent } from "./log-privacy.js";
@@ -319,6 +320,9 @@ export const POLICY_KEYS = Object.freeze({
     // (src/core/agent-guidelines.js; `zalo_inbox` `guidelines` and `brief`).
     "routing.guidelines": { check: checkGuidelines, scopes: ["account"] },
     "routing.briefAgents": { check: checkBriefAgents, scopes: ["account"] },
+    // Where the agents' calls of the account's assistant features go (src/mcp/assistant-tools.js; `zalo_inbox`
+    // `assistant`), signed with the account's webhook secret.
+    "routing.assistant": { check: checkAssistant, scopes: ["account"] },
     // Support access to the account's private log content (src/core/log-privacy.js): while `until` is ahead, its
     // daemon's log shows what `priv()` wraps, each such line marked `[support-content]`. Live; the clock ends it.
     "logging.supportContent": { check: (v) => checkSupportContent(v), scopes: ["account"] },

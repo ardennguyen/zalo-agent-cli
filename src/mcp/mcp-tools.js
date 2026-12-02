@@ -121,6 +121,7 @@ import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from ".
 import { INBOX_META, inboxHandler } from "./inbox-tool.js";
 import { botSendRefusal, gateBotThreads } from "./bot-threads.js";
 import { BotSendError } from "../core/zbot/channel.js";
+import { resolveBots } from "../core/zbot/settings.js";
 import {
     annotateSentBy,
     createAgentPresence,
@@ -4868,6 +4869,30 @@ export function registerTools(
     server.registerTool(
         "zalo_inbox",
         INBOX_META,
-        inboxHandler({ callerOf, routingNow, presence: buffer?.agentPresence ?? null, router }),
+        inboxHandler({
+            callerOf,
+            routingNow,
+            presence: buffer?.agentPresence ?? null,
+            router,
+            assistant: buffer?.assistant ?? null,
+            // An owner's request an agent names (zalo_inbox assistant msgId): looked up in the buffer.
+            lookup: (msgId) => buffer?.read?.(undefined, 0)?.messages?.find((m) => String(m?.msgId) === msgId) ?? null,
+            ownId: () => ownIdOf(api) || null,
+            // The owner's proofs (src/mcp/assistant-tools.js ownerProof): My Documents, the Zalo Bots' linked owners,
+            // the owner's vouch on an OAuth grant, and what a proof opened (src/mcp/owner-access.js).
+            myDocs: (threadId) => {
+                let send2me = null;
+                try {
+                    send2me = api.getContext?.()?.loginInfo?.send2me_id ?? null;
+                } catch {
+                    /* no context */
+                }
+                return [ownIdOf(api), send2me].some((id) => id && String(id) === String(threadId));
+            },
+            botOwnersOf: (bot) =>
+                resolveBots({ config, accountId: ownIdOf(api) || null }).bots.find((b) => b.slug === bot)?.owners ?? [],
+            ownerGrantOf: buffer?.ownerGrantOf ?? null,
+            ownerAccess: buffer?.ownerAccess ?? null,
+        }),
     );
 }

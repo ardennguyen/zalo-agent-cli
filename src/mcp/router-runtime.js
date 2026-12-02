@@ -95,6 +95,8 @@ export function fallbackNoticeText(d, threadId, lang = "vi") {
  *   code?: string}>)|null} [deps.briefProvider] - answers a Chat history brief in the process; without it the request
  *   goes out as a `briefRequest` routing event and its answer comes back through `serve` action `brief`
  * @param {number} [deps.briefWaitMs] - how long `brief` waits for an answer before it says `pending`
+ * @param {ReturnType<import("./owner-access.js").createOwnerAccess>|null} [deps.ownerAccess] - the owner's proven
+ *   requests: a conversation one opened is the caller's to read and send to until it closes
  */
 export function createRouterRuntime({
     routingNow,
@@ -114,6 +116,7 @@ export function createRouterRuntime({
     deliver = null,
     briefProvider = null,
     briefWaitMs = BRIEF_WAIT_MS,
+    ownerAccess = null,
 }) {
     // Saved a moment after each change, read back at start with what expired meanwhile left out (owner, 2026-11-20).
     const stateFile = accountDir ? join(accountDir, ROUTING_STATE_FILE) : null;
@@ -825,10 +828,14 @@ ${n.threadId}`,
             .map((m) => (m.route && m.route.to !== slug && slug ? { ...m, role: "observe" } : m));
     }
 
+    // The owner's proven request opened this conversation to the caller (src/mcp/owner-access.js), outside its routes.
+    const hasOwnerAccess = (who, threadId) => Boolean(who?.agent && ownerAccess?.proofFor(who, threadId));
+
     /** Per-agent privacy (Pro): whether the caller may read this conversation. */
     function mayRead(who, threadId) {
         const cfg = cfgNow();
         if (!cfg?.enabled || !cfg.isolation || !who.agent) return true;
+        if (hasOwnerAccess(who, threadId)) return true;
         forgetGoneAgents();
         if (claims.allowedThreads(who.agent.slug).has(String(threadId))) return true;
         refreshLabels();
@@ -957,6 +964,9 @@ ${n.threadId}`,
         onAgentSend,
         viewFilter,
         mayRead,
+        hasOwnerAccess,
+        /** Note an owner's proven request opening a conversation (src/mcp/owner-access.js), ids only. */
+        noteOwnerAccess: (ids) => emit("ownerAccess", ids),
         ready,
         enabled: on,
         guard: (who, threadId, quoteMsgId) => {
@@ -971,6 +981,8 @@ ${n.threadId}`,
                 ownerChat: isMyDocuments(threadId),
                 labelsOf: labelOf,
             });
+            // The owner's verified request opened this conversation to the caller (src/mcp/owner-access.js).
+            if (!g.ok && g.code === "NOT_ROUTED" && hasOwnerAccess(who, threadId)) return { ok: true };
             // The agent telling a sender of a client's absence may send there once, though the client holds the
             // conversation (or it was never routed to it); the owner answering himself still stops it.
             const pass = `${who.agent?.slug}

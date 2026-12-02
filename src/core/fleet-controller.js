@@ -441,6 +441,8 @@ export function createFleetController({
                         }),
                         true
                     );
+                // A daemon without a bot worker to nudge answers 200 too: said, since nothing pulls the event then.
+                if (r.nudged !== true) log(`[fleet] bots wake ${ownId}: the daemon has no bot worker to nudge`);
                 send(res, 200, { accountId: ownId, running: true, nudged: r.nudged === true, gate: r.gate ?? null });
                 return true;
             }

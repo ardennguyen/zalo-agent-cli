@@ -63,6 +63,55 @@ export async function writeInSlices(
     return { written: at, slices };
 }
 
+/** Rows one step of a bulk fill ({@link fillInSlices}) updates for one item, at most. */
+export const FILL_CHUNK = 500;
+
+/**
+ * Run a bulk UPDATE per item, bounded: `fill(item, limit)` updates at most `limit` rows and returns how many; an item
+ * that hit the limit is filled again, in the same or a later transaction, until it returns less. Items go in
+ * transactions of at most `sliceMs` of work, the loop handed back between them, so one sender with tens of thousands
+ * of rows never holds the database (or the event loop) for long. An item whose `fill` throws is reported to `onError`
+ * and skipped.
+ *
+ * @template T
+ * @param {Iterable<T>} items
+ * @param {(item: T, limit: number) => number} fill
+ * @param {{limit?: number, sliceMs?: number, now?: () => number, pause?: () => Promise<void>,
+ *   onError?: (e: unknown, item: T) => void}} [o]
+ * @returns {Promise<{changed: number, transactions: number}>}
+ */
+export async function fillInSlices(
+    items,
+    fill,
+    { limit = FILL_CHUNK, sliceMs = STORE_SLICE_MS, now = () => performance.now(), pause = yieldLoop, onError } = {},
+) {
+    const list = Array.isArray(items) ? items : [...items];
+    let at = 0;
+    let changed = 0;
+    let transactions = 0;
+    while (at < list.length) {
+        if (transactions > 0) await pause();
+        const deadline = now() + sliceMs;
+        runInTransaction(() => {
+            while (at < list.length) {
+                try {
+                    const n = fill(list[at], limit);
+                    changed += n;
+                    // An item that filled a whole step may have more: it stays.
+                    if (!(n >= limit)) at++;
+                } catch (e) {
+                    if (!onError) throw e;
+                    onError(e, list[at]);
+                    at++;
+                }
+                if (now() >= deadline) break;
+            }
+        });
+        transactions++;
+    }
+    return { changed, transactions };
+}
+
 /**
  * Run `fn` on every item, in transactions of a slice each ({@link writeInSlices}), handing the loop back between them.
  * An item whose `fn` throws is reported to `onError` (or rethrown without one) and the rest go on.

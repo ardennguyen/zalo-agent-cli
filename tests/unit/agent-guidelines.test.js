@@ -1,0 +1,375 @@
+/**
+ * The owner's guidelines for the routed agents (`routing.guidelines`) and the Chat history brief (`routing.briefAgents`):
+ * the checks, which guidelines reach which agent where, the MCP instructions section, `zalo_inbox` `guidelines` and
+ * `brief`, and `route.guidelines` on the messages an agent reads.
+ */
+import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
+import { describe, it, before } from "node:test";
+import assert from "node:assert/strict";
+import { CONFIG_DIR } from "../../src/core/credentials.js";
+import {
+    DEFAULT_INSTRUCTIONS_MAX,
+    checkBriefAgents,
+    checkGuidelines,
+    guidelinesFor,
+    guidelinesInstructions,
+    guidelinesRev,
+    permissionGroupOf,
+} from "../../src/core/agent-guidelines.js";
+import { validatePolicy } from "../../src/core/policy-schema.js";
+import { createRouterRuntime } from "../../src/mcp/router-runtime.js";
+import { inboxInstructions, resolveCaller, resolveRouting } from "../../src/mcp/agents.js";
+import { inboxHandler } from "../../src/mcp/inbox-tool.js";
+
+before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
+
+const OWNER = "9001";
+const CUSTOMER = "5001";
+const VIP = "5002";
+const GROUP = "8001";
+const OWN_ID = "1001";
+const AGENTS = [
+    { slug: "ai", name: "AI", credential: "apikey:0123456789ab", kind: "companion" },
+    { slug: "dev", name: "Dev", credential: "apikey:ba9876543210" },
+    { slug: "sales", name: "Sales", credential: "legacy" },
+];
+const GUIDELINES = {
+    items: [
+        { id: "chat1", title: "This chat", text: "Call her Ms. Example.", scope: `chat:${CUSTOMER}` },
+        { id: "tone", title: "Tone", text: "Short, polite sentences.", scope: "all" },
+        { id: "own", title: "Assistant only", text: "Only for the assistant.", scope: "all", routed: false },
+        { id: "agents", title: "Agents", text: "Sign nothing on the owner's behalf.", scope: "agents" },
+        { id: "dev1", title: "Dev rule", text: "Link every ticket.", scope: "agent:dev" },
+        { id: "vip", title: "VIP", text: "Answer VIPs first.", scope: "group:g-vip" },
+        { id: "grp", title: "Group chats", text: "Do not mention prices in groups.", scope: "group:g-groups" },
+        { id: "rest", title: "Everyone else", text: "Be careful.", scope: "group:g-rest" },
+    ],
+    groups: [
+        { id: "g-owner", who: "owner" },
+        { id: "g-vip", who: "people", users: [VIP], phones: ["0901234567"] },
+        { id: "g-groups", who: "groups", groups: [GROUP] },
+        { id: "g-rest", who: "everyone" },
+    ],
+};
+const ROUTING = {
+    enabled: true,
+    owners: [OWNER],
+    routes: [{ id: "dms", target: "dev", match: { threadType: "dm" } }],
+    default: { target: "ai" },
+};
+const policy = (extra = {}) => ({ routing: { ...ROUTING, agents: AGENTS, guidelines: GUIDELINES, ...extra } });
+const routingOf = (extra) => resolveRouting({ policy: policy(extra), log: () => {} });
+const agent = (slug) => routingOf().agents.find((a) => a.slug === slug);
+const ids = (list) => list.map((g) => g.id);
+
+describe("routing.guidelines and routing.briefAgents: the checks", () => {
+    it("takes a good block and fills in the defaults", () => {
+        const r = checkGuidelines(GUIDELINES);
+        assert.equal(r.error, undefined);
+        assert.equal(r.value.items.length, 8);
+        assert.equal(r.value.instructionsMax, DEFAULT_INSTRUCTIONS_MAX);
+        assert.equal(r.value.items.find((g) => g.id === "tone").routed, true);
+        assert.equal(r.value.items.find((g) => g.id === "own").routed, false);
+        assert.deepEqual(r.value.groups[2], { id: "g-groups", who: "groups", users: [], phones: [], groups: [GROUP] });
+        assert.deepEqual(checkBriefAgents(["dev", "dev", "sales"]).value, ["dev", "sales"]);
+    });
+
+    it("refuses each bad shape with the field it names", () => {
+        const bad = (patch, re) => assert.match(checkGuidelines({ ...GUIDELINES, ...patch }).error ?? "", re);
+        const item = (g) => ({ items: [{ id: "x", title: "T", text: "t", scope: "all", ...g }] });
+        bad(item({ id: "bad id!" }), /items\[0\]\.id/);
+        bad(item({ scope: "task:1" }), /items\[0\]\.scope/);
+        bad(item({ scope: "agent:Dev" }), /items\[0\]\.scope/);
+        bad(item({ text: "" }), /items\[0\]\.text/);
+        bad(item({ title: "a\u0007b" }), /items\[0\]\.title/);
+        bad(item({ routed: "yes" }), /items\[0\]\.routed/);
+        bad(item({ scope: "agents", routed: false }), /only for routed agents/);
+        bad(item({ extra: 1 }), /unknown field "extra"/);
+        bad({ items: [GUIDELINES.items[0], GUIDELINES.items[0]] }, /used twice/);
+        bad({ groups: [{ id: "g", who: "friends" }] }, /groups\[0\]\.who/);
+        bad({ groups: [{ id: "g", who: "people", users: ["not-an-id"] }] }, /groups\[0\]\.users/);
+        bad({ instructionsMax: 100 }, /instructionsMax/);
+        assert.match(checkGuidelines([]).error, /not an object/);
+        assert.match(checkBriefAgents("dev").error, /list/);
+        assert.match(checkBriefAgents(["Dev"]).error, /slug/);
+    });
+
+    it("is a policy key of the account, checked as the resolver checks it", () => {
+        assert.deepEqual(validatePolicy({ routing: { guidelines: GUIDELINES, briefAgents: ["dev"] } }).errors, []);
+        assert.equal(
+            validatePolicy({ routing: { guidelines: { items: [{ id: "x" }] } } }).errors.length > 0,
+            true,
+            "a bad block is refused when the policy is set",
+        );
+    });
+
+    it("ignores a block that does not check as a whole, and says so once", () => {
+        const lines = [];
+        const r = resolveRouting({
+            policy: { routing: { agents: AGENTS, guidelines: { items: [{ id: "x" }] }, briefAgents: "dev" } },
+            log: (l) => lines.push(l),
+        });
+        assert.deepEqual(r.guidelines.items, []);
+        assert.deepEqual(r.briefAgents, []);
+        assert.equal(lines.filter((l) => /no guideline reaches the agents/.test(l)).length, 1);
+    });
+});
+
+describe("which guidelines reach which agent", () => {
+    const all = checkGuidelines(GUIDELINES).value;
+
+    it("first matching permission group wins, as the assistant matches its senders", () => {
+        const at = (who) => permissionGroupOf(all.groups, { isOwner: (u) => u === OWNER, ...who });
+        assert.equal(at({ userId: OWNER, groupId: OWNER }), "g-owner");
+        assert.equal(at({ userId: VIP, groupId: VIP }), "g-vip");
+        assert.equal(at({ userId: "5999", groupId: GROUP }), "g-groups");
+        assert.equal(at({ userId: CUSTOMER, groupId: CUSTOMER }), "g-rest");
+        const byPhone = permissionGroupOf(all.groups, {
+            userId: "5777",
+            groupId: "5777",
+            idsForPhones: (phones) => new Set(phones.includes("0901234567") ? ["5777"] : []),
+        });
+        assert.equal(byPhone, "g-vip", "a person named by phone matches once the phone's id is known");
+    });
+
+    it("gives a routed agent the account's, the agents', its own, its group's and its chat's, broad to narrow", () => {
+        const dev = agent("dev");
+        assert.deepEqual(ids(guidelinesFor(all, dev)), ["tone", "agents", "dev1"]);
+        assert.deepEqual(ids(guidelinesFor(all, dev, { threadId: CUSTOMER, group: "g-rest" })), [
+            "tone",
+            "agents",
+            "dev1",
+            "rest",
+            "chat1",
+        ]);
+        // Another agent gets neither the dev's own nor a guideline kept for the assistant (routed: false).
+        assert.deepEqual(ids(guidelinesFor(all, agent("sales"), { threadId: VIP, group: "g-vip" })), [
+            "tone",
+            "agents",
+            "vip",
+        ]);
+        // The assistant's rules come with its own settings.
+        assert.deepEqual(guidelinesFor(all, agent("ai"), { threadId: CUSTOMER, group: "g-rest" }), []);
+    });
+
+    it("changes the rev when a guideline in force is edited, not when another one is", () => {
+        const dev = agent("dev");
+        const before = guidelinesRev(guidelinesFor(all, dev));
+        const edited = checkGuidelines({
+            ...GUIDELINES,
+            items: GUIDELINES.items.map((g) => (g.id === "dev1" ? { ...g, text: "Link every ticket twice." } : g)),
+        }).value;
+        const other = checkGuidelines({
+            ...GUIDELINES,
+            items: GUIDELINES.items.map((g) => (g.id === "vip" ? { ...g, text: "Changed." } : g)),
+        }).value;
+        assert.match(before, /^[0-9a-f]{12}$/);
+        assert.notEqual(guidelinesRev(guidelinesFor(edited, dev)), before);
+        assert.equal(guidelinesRev(guidelinesFor(other, dev)), before);
+    });
+});
+
+describe("the MCP instructions on connect", () => {
+    it("carry the account's and the agent's guidelines, never a conversation's", () => {
+        const routing = routingOf({ briefAgents: ["dev"] });
+        const text = inboxInstructions(resolveCaller({ credential: "apikey:ba9876543210" }, routing), routing);
+        assert.match(text, /YOUR GUIDELINES/);
+        for (const t of ["Short, polite sentences.", "Sign nothing", "Link every ticket."])
+            assert.ok(text.includes(t), t);
+        for (const t of ["Ms. Example", "Answer VIPs first", "Only for the assistant"])
+            assert.equal(text.includes(t), false, t);
+        assert.match(text, /`zalo_inbox` `brief`/, "the agent allowed to read briefs is told how");
+        const sales = inboxInstructions(resolveCaller({ credential: "legacy" }, routing), routing);
+        assert.equal(sales.includes("Link every ticket."), false);
+        assert.equal(/`zalo_inbox` `brief`/.test(sales), false);
+    });
+
+    it("are cut at instructionsMax, naming what did not fit", () => {
+        const long = "x".repeat(600);
+        const g = checkGuidelines({
+            items: [
+                { id: "a", title: "First", text: long, scope: "all" },
+                { id: "b", title: "Second", text: long, scope: "agents" },
+            ],
+            instructionsMax: 700,
+        }).value;
+        const text = guidelinesInstructions(g, agent("dev"));
+        assert.ok(text.includes("## First"));
+        assert.equal(text.includes("## Second"), false);
+        assert.match(text, /Not shown here for length: "Second"/);
+    });
+
+    it("say nothing about guidelines on an account without them, or to the assistant", () => {
+        const routing = resolveRouting({ policy: { routing: { ...ROUTING, agents: AGENTS } }, log: () => {} });
+        assert.equal(
+            /GUIDELINES/.test(inboxInstructions(resolveCaller({ credential: "legacy" }, routing), routing)),
+            false,
+        );
+        const withG = routingOf();
+        const ai = inboxInstructions(resolveCaller({ credential: "apikey:0123456789ab" }, withG), withG);
+        assert.equal(/GUIDELINES/.test(ai), false);
+    });
+});
+
+/** A router runtime and `zalo_inbox` on one account's policy; `as(credential)` calls the tool as that caller. */
+function setup({ extra = {}, briefProvider = null, briefWaitMs = 50, api = {} } = {}) {
+    let routing = routingOf(extra);
+    const runtime = createRouterRuntime({
+        routingNow: () => routing,
+        getApi: () => api,
+        ids: () => ({ ownId: OWN_ID, send2meId: "9009" }),
+        briefProvider,
+        briefWaitMs,
+    });
+    const handlerFor = (credential) =>
+        inboxHandler({
+            callerOf: (consumer) => resolveCaller({ credential }, routing, consumer),
+            routingNow: () => routing,
+            presence: null,
+            router: runtime,
+        });
+    const as = async (credential, args) => {
+        const r = await handlerFor(credential)(args);
+        return r.isError ? { error: r.content[0].text } : JSON.parse(r.content[0].text);
+    };
+    return {
+        runtime,
+        as,
+        set: (patch) => {
+            routing = routingOf(patch);
+        },
+    };
+}
+const DEV = "apikey:ba9876543210";
+const SALES = "legacy";
+const msg = (o) => ({ threadId: CUSTOMER, threadType: "dm", senderId: CUSTOMER, text: "hello", type: "text", ...o });
+
+describe("zalo_inbox guidelines", () => {
+    it("returns the conversation's, with its group and rev; without threadId the account's and the agent's", async () => {
+        const { as } = setup();
+        const r = await as(DEV, { action: "guidelines", threadId: CUSTOMER });
+        assert.equal(r.group, "g-rest");
+        assert.deepEqual(ids(r.guidelines), ["tone", "agents", "dev1", "rest", "chat1"]);
+        assert.equal(r.guidelines[4].text, "Call her Ms. Example.");
+        assert.match(r.rev, /^[0-9a-f]{12}$/);
+        const none = await as(DEV, { action: "guidelines" });
+        assert.deepEqual(ids(none.guidelines), ["tone", "agents", "dev1"]);
+        assert.notEqual(none.rev, r.rev);
+        const inGroup = await as(DEV, { action: "guidelines", threadId: GROUP, senderId: VIP });
+        assert.equal(inGroup.group, "g-vip", "a VIP writing in a group: the first matching group is the VIP's");
+    });
+
+    it("gives an unbound connection nothing", async () => {
+        const { as } = setup();
+        const r = await as("open", { action: "guidelines", threadId: CUSTOMER });
+        assert.equal(r.bound, false);
+        assert.deepEqual(r.guidelines, []);
+    });
+
+    it("refuses a conversation never routed to the agent under per-agent privacy", async () => {
+        const { as, runtime } = setup({ extra: { isolation: true, routes: [] } });
+        const r = await as(DEV, { action: "guidelines", threadId: CUSTOMER });
+        assert.match(r.error, /NOT_ROUTED/);
+        runtime.claims.noteRouted("dev", CUSTOMER, 60_000);
+        assert.equal((await as(DEV, { action: "guidelines", threadId: CUSTOMER })).error, undefined);
+    });
+});
+
+describe("route.guidelines on the messages an agent reads", () => {
+    it("lists the ids in force for each caller where the message is, never the text", async () => {
+        const { runtime } = setup();
+        const routed = await runtime.onIncoming(msg({ msgId: "m1" }));
+        assert.equal(routed.route.to, "dev");
+        const routing = routingOf();
+        const [forDev] = runtime.viewFilter([routed], resolveCaller({ credential: DEV }, routing));
+        assert.deepEqual(forDev.route.guidelines, ["tone", "agents", "dev1", "rest", "chat1"]);
+        assert.match(forDev.route.guidelinesRev, /^[0-9a-f]{12}$/);
+        assert.equal(JSON.stringify(forDev).includes("Ms. Example"), false, "ids only");
+        // Another agent viewing everything gets its own list.
+        const [forSales] = runtime.viewFilter([routed], resolveCaller({ credential: SALES }, routing), "all");
+        assert.deepEqual(forSales.route.guidelines, ["tone", "agents", "rest", "chat1"]);
+        assert.equal(routed.route.guidelines, undefined, "the buffered message itself is not changed");
+    });
+
+    it("is left out on an account without guidelines", async () => {
+        const { runtime, set } = setup();
+        set({ guidelines: null });
+        const routed = await runtime.onIncoming(msg({ msgId: "m2" }));
+        const [m] = runtime.viewFilter([routed], resolveCaller({ credential: DEV }, routingOf({ guidelines: null })));
+        assert.equal(m.route.guidelines, undefined);
+    });
+});
+
+describe("zalo_inbox brief", () => {
+    it("is BRIEF_OFF unless the owner allows it for this agent", async () => {
+        const { as } = setup();
+        assert.match((await as(DEV, { action: "brief", threadId: CUSTOMER })).error, /BRIEF_OFF/);
+        assert.match((await as("open", { action: "brief", threadId: CUSTOMER })).error, /NOT_BOUND/);
+    });
+
+    it("is NOT_ROUTED for a conversation the agent's route does not cover", async () => {
+        const { as } = setup({ extra: { briefAgents: ["sales"] }, briefProvider: async () => ({ text: "b" }) });
+        assert.match((await as(SALES, { action: "brief", threadId: CUSTOMER })).error, /NOT_ROUTED/);
+    });
+
+    it("returns the provider's brief to an allowed agent whose route covers the conversation, and keeps it a while", async () => {
+        const asked = [];
+        const { as, runtime } = setup({
+            extra: { briefAgents: ["dev"] },
+            briefProvider: async (req) => {
+                asked.push(req);
+                return { text: "She ordered twice; prefers mornings.", rev: "abc" };
+            },
+        });
+        assert.match(
+            (await as(DEV, { action: "brief", threadId: CUSTOMER })).error,
+            /NOT_ROUTED/,
+            "nothing routed yet",
+        );
+        await runtime.onIncoming(msg({ msgId: "b1" }));
+        const r = await as(DEV, { action: "brief", threadId: CUSTOMER });
+        assert.equal(r.brief.text, "She ordered twice; prefers mornings.");
+        assert.equal(r.brief.rev, "abc");
+        assert.deepEqual(
+            asked.map((q) => [q.threadId, q.agent]),
+            [[CUSTOMER, "dev"]],
+        );
+        await as(DEV, { action: "brief", threadId: CUSTOMER });
+        assert.equal(asked.length, 1, "the answer is kept: the provider is not asked again");
+    });
+
+    it("asks through a routing event, says pending, and returns the answer the serve action brings", async () => {
+        const { as, runtime } = setup({ extra: { briefAgents: ["dev"] }, briefWaitMs: 20 });
+        await runtime.onIncoming(msg({ msgId: "b2" }));
+        const first = await as(DEV, { action: "brief", threadId: CUSTOMER });
+        assert.equal(first.status, "pending");
+        assert.match(first.requestId, /^[0-9a-f]{16}$/);
+        const { events } = await runtime.serve({ action: "events" });
+        const req = events.find((e) => e.kind === "briefRequest");
+        assert.deepEqual([req.requestId, req.threadId, req.agent], [first.requestId, CUSTOMER, "dev"]);
+        assert.equal("text" in req, false, "the event carries ids only");
+        await assert.rejects(
+            runtime.serve({ action: "brief", requestId: first.requestId, threadId: "5999", text: "x" }),
+            /request's conversation/,
+        );
+        assert.deepEqual(await runtime.serve({ action: "brief", requestId: first.requestId, code: "NO_BRIEF" }), {
+            taken: true,
+        });
+        const again = await as(DEV, { action: "brief", threadId: CUSTOMER });
+        assert.deepEqual([again.brief, again.code], [null, "NO_BRIEF"]);
+        assert.deepEqual(await runtime.serve({ action: "brief", requestId: first.requestId, text: "late" }), {
+            taken: false,
+            code: "REQUEST_GONE",
+        });
+    });
+
+    it("refuses a brief larger than the APIs carry", async () => {
+        const { as, runtime } = setup({
+            extra: { briefAgents: ["dev"] },
+            briefProvider: async () => ({ text: "ă".repeat(30_000) }),
+        });
+        await runtime.onIncoming(msg({ msgId: "b3" }));
+        const r = await as(DEV, { action: "brief", threadId: CUSTOMER });
+        assert.deepEqual([r.brief, r.code], [null, "TOO_LARGE"]);
+    });
+});

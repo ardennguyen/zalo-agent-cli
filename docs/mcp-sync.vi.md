@@ -13,7 +13,7 @@ từng request.
 
 > **3.0 đã đổi hợp đồng MCP.** Từ `zalo-agent-cli` 3.0.0 (wrapper `zalo-mcp` 2.1.0), mọi tool gọi id tin nhắn là `msgId` và id người dùng là `userId` (không còn `id`, `messageId` hay `uid`), `threadType` là `"dm"` hoặc `"group"` (số bị từ chối), và mọi id là chuỗi. Bản thân `zalo_sync` không đổi; phần còn lại xem mục usage notices của 3.0.0 trong CHANGELOG.
 
-Ngoài `messages` và `reactions`, `stage` nhận `cloud` (đi qua chỉ mục zCloud, như `sync-cloud`; `full: true` đi lại từ đầu; một lần "xóa cuộc trò chuyện" mà hàng đợi ghi là do một thiết bị của tài khoản thực hiện cũng xóa các tin đã lưu của hội thoại đó tới tin mốc, như sự kiện xóa trực tiếp; xem trước từ terminal bằng `sync-cloud --full --dry-run`), `media` (tải các tệp đính kèm mà lần khôi phục đã ghi, như `sync-media`: `threadId`, `kinds`, `days`, và `limit` số tệp lần này; mọi tệp đều được yêu cầu tải bất kể tuổi, như `sync-media`: tệp cũ có trong chỉ mục zCloud được lấy từ zCloud khi khóa cloud của tài khoản đã được lưu (lần đăng nhập hoặc `cloud key setup` lưu nó), nếu không thì từ máy chủ Zalo, và một tệp chỉ bị tính là đã mất sau một lần 404 thật; khóa cấp lúc chạy chỉ dùng được từ terminal, `sync-media --from-zcloud --key-stdin`/`--key-prompt`; stage dừng lại trước khi ổ đĩa xuống dưới `quota.minFree` hoặc tài khoản vượt hạn mức, và để phần còn lại ở trạng thái chờ) và `boards` (ghi chú, ghim, bình chọn, nhắc hẹn, như `sync-boards`: `threadId`, `limit` số hội thoại). Chỉ `messages` cần xác nhận trên điện thoại; tham số không thuộc stage đã chọn bị từ chối.
+Ngoài `messages` và `reactions`, `stage` nhận `cloud` (đi qua chỉ mục zCloud, như `sync-cloud`; `full: true` đi lại từ đầu; một lần "xóa cuộc trò chuyện" mà hàng đợi ghi là do một thiết bị của tài khoản thực hiện cũng xóa các tin đã lưu của hội thoại đó tới tin mốc, như sự kiện xóa trực tiếp; xem trước từ terminal bằng `sync-cloud --full --dry-run`), `media` (tải các tệp đính kèm mà lần khôi phục đã ghi, như `sync-media`: `threadId`, `kinds`, `days`, và `limit` số tệp lần này; mọi tệp đều được yêu cầu tải bất kể tuổi, như `sync-media`: tệp cũ có trong chỉ mục zCloud được lấy từ zCloud khi khóa cloud của tài khoản đã được lưu (lần đăng nhập hoặc `cloud key setup` lưu nó), nếu không thì từ máy chủ Zalo, và một tệp chỉ bị tính là đã mất sau một lần 404 thật; khóa cấp lúc chạy chỉ dùng được từ terminal, `sync-media --from-zcloud --key-stdin`/`--key-prompt`; stage dừng lại trước khi ổ đĩa xuống dưới `quota.minFree` hoặc tài khoản vượt hạn mức, và để phần còn lại ở trạng thái chờ) và `boards` (ghi chú, ghim, bình chọn, nhắc hẹn, như `sync-boards`: `threadId`, `limit` số hội thoại; hội thoại tài khoản không còn có thì bỏ qua, hội thoại Zalo trả lời là không có bảng tin cho tài khoản thì tính `gone` và bỏ khỏi các lượt sau cho tới khi nó quay lại; kết quả cho `done`, `gone`, `skipped`, `failed` và `rateLimited`: stage chỉ `partial` khi có lỗi thật hoặc dừng vì giới hạn tần suất). Chỉ `messages` cần xác nhận trên điện thoại; tham số không thuộc stage đã chọn bị từ chối.
 
 Chỉ gọi `zalo_sync` khi chủ tài khoản yêu cầu đồng bộ rõ ràng. Kết quả coverage
 hoặc tìm kiếm thiếu tin tự nó không cho phép gửi yêu cầu xác nhận tới điện thoại.
@@ -25,7 +25,10 @@ hoặc tìm kiếm thiếu tin tự nó không cho phép gửi yêu cầu xác n
 Tool trả ngay `jobId`, `state: "running"` và `phoneConfirmationRequired: true`.
 Báo chủ tài khoản xác nhận trong ứng dụng Zalo trên điện thoại. Gọi
 `zalo_sync_status` với `{"jobId":"<jobId vừa nhận>"}` mỗi vài giây. Bỏ jobId để
-xem job mới nhất hoặc `{"state":"idle"}`.
+xem job mới nhất hoặc `{"state":"idle"}`. Job messages còn có `eventLoop` (`maxMs`,
+`p99Ms`): lâu nhất mà event loop của daemon phải chờ trong lúc job chạy. Con số này thấp vì
+restore giải mã và lưu các lô trong một worker thread riêng; `store` trong kết quả cho biết
+các lô được lưu ở đâu, bao nhiêu transaction và transaction dài nhất.
 
 Messages nhận `days` (số nguyên dương, tối đa 36500) **hoặc** `from` (ngày UTC
 hợp lệ YYYY-MM-DD). Bỏ cả hai để lấy mọi lịch sử điện thoại còn giữ. Khoảng
@@ -96,8 +99,9 @@ daemon ngắt công việc và có thể để lại restore dở. Mất socket 
 server mới mỗi request nhưng giữ chung bộ theo dõi job). Hai tool chạy đúng các bước
 sync của daemon channel CLI, dùng phiên hiện tại cho mỗi lần chạy và giữ chung khóa
 stage với việc lấy lịch sử và self-heal (theo loại dữ liệu: các stage dùng socket chạy
-lần lượt, `media` và `cloud` mỗi loại chạy song song với chúng). Không thêm login, WebSocket, kết nối database
-hay writer thứ hai. Mất socket giữa restore thì chờ daemon tự kết nối lại và chạy tiếp,
+lần lượt, `media` và `cloud` mỗi loại chạy song song với chúng). Không thêm login hay WebSocket thứ hai; restore messages lưu các lô qua store worker của
+daemon (một worker thread có kết nối database riêng, ghi theo transaction ngắn), nên daemon
+vẫn phục vụ trong lúc chạy. Mất socket giữa restore thì chờ daemon tự kết nối lại và chạy tiếp,
 tối đa ba lần, rồi mới kết thúc dở, như CLI sync qua daemon.
 
 Tool dùng quyền MCP hiện có: cùng bearer token HTTP cho phép sync; stdio dùng

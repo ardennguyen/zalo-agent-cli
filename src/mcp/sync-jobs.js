@@ -70,6 +70,11 @@ export function createSyncJobs({ runners, lock }) {
                             detail: String(event.detail || "").slice(0, 1000),
                         });
                         if (job.events.length > 20) job.events.shift();
+                        // The stage's event-loop watchdog (a restore's): the longest wait so far, kept current.
+                        const loop = event.eventLoop;
+                        if (loop && Number.isFinite(loop.maxMs)) {
+                            job.eventLoop = { maxMs: loop.maxMs, p99Ms: Number(loop.p99Ms) || 0 };
+                        }
                     });
                     job.state = "completed";
                 } catch (error) {

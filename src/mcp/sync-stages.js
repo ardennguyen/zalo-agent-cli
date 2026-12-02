@@ -17,9 +17,10 @@ const DAY_MS = 86_400_000;
  * @param {() => object} deps.getApi - the daemon's CURRENT session
  * @param {string} deps.accountDir - the account's folder; media goes under its `media/`
  * @param {string} [deps.mediaRoot] - the configured media root, when it is not `<accountDir>/media`
+ * @param {(line: string) => void} [deps.log] - the daemon's log: the board pass writes its one summary line there
  * @returns {{media: Function, boards: Function}} stage runners, as createSyncJobs takes them
  */
-export function createMcpStageRunners({ getApi, accountDir, mediaRoot }) {
+export function createMcpStageRunners({ getApi, accountDir, mediaRoot, log }) {
     return {
         /**
          * @param {{threadId?: string, kinds?: string[], days?: number, limit?: number}} params
@@ -62,6 +63,8 @@ export function createMcpStageRunners({ getApi, accountDir, mediaRoot }) {
             return runBoardPass(api, {
                 thread: params.threadId,
                 limit: params.limit,
+                // One content-free line per pass in daemon.log: counts and codes.
+                log,
                 onProgress: (p) => {
                     if (p.done === p.total || p.done % 25 === 0) {
                         onEvent({ phase: "boards", detail: `${p.done}/${p.total} threads` });

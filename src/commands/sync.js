@@ -762,8 +762,15 @@ async function boardPass(api, opts) {
     success(
         `Stored ${stats.boardItems} board item(s) and ${stats.reminders} reminder(s) from ${stats.threads} thread(s).`,
     );
+    if (stats.gone) {
+        info(
+            `${stats.gone} conversation(s) have no board for this account (a group left, removed from or gone, a ` +
+                "peer not a friend or blocking): left out of later passes until they come back.",
+        );
+    }
+    if (stats.skipped) info(`${stats.skipped} conversation(s) the account no longer has, or with no board, skipped.`);
     if (stats.failed) {
-        warning(`${stats.failed} request(s) failed (left groups and blocked peers are expected here).`);
+        warning(`${stats.failed} thread(s) failed.`);
         for (const f of stats.failures.slice(0, 5)) info(`  ${f.threadId} (${f.what}): ${f.reason}`);
     }
     if (stats.stalled) info(`${stats.stalled} board(s) ended early: the server repeated a page (cursor did not move).`);
@@ -2432,12 +2439,18 @@ async function runUnifiedSync(activeAcc, opts, jsonMode) {
             else {
                 record(
                     "boards",
-                    r.stats.failed || r.stats.stoppedBy ? "partial" : "ok",
-                    r.note || `${r.stats.failed} request(s) failed`,
+                    r.outcome,
+                    r.note ||
+                        `${r.stats.done} read, ${r.stats.gone} with no board, ${r.stats.skipped} skipped, ` +
+                            `${r.stats.failed} failed`,
                     {
                         boardItems: r.stats.boardItems,
                         reminders: r.stats.reminders,
                         threads: r.stats.threads,
+                        done: r.stats.done,
+                        gone: r.stats.gone,
+                        skipped: r.stats.skipped,
+                        failed: r.stats.failed,
                         ...(r.stats.stoppedBy && { stoppedBy: r.stats.stoppedBy, left: r.stats.left }),
                         ...(r.stats.stalled && { stalled: r.stats.stalled }),
                     },

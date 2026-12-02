@@ -55,6 +55,8 @@ import * as cacheDb from "./db.js";
 import { checkLock } from "./lock.js";
 import { openDatabase } from "./sqlite.js";
 import { purgeKeptGoneGroups, purgeKeptGoneGroupsSync } from "./group-exit.js";
+import { STORE_SLICE_MS, yieldLoop } from "./sync-v2/slices.js";
+import { performance } from "node:perf_hooks";
 
 const DAY_MS = 86_400_000;
 /** The built-in defaults. */
@@ -897,11 +899,13 @@ export function stepQuota({ prev = {}, used, limit, graceDays, warnAt, now }) {
  * every file of a message older than `before`. Each file's message keeps its row; the prune marker keeps it from being
  * fetched again.
  */
-function purgeMedia(db, { before = null, wanted = Infinity, dryRun, now, usageCache = null }) {
+function* purgeMedia(db, { before = null, wanted = Infinity, dryRun, now, usageCache = null }) {
     const out = { files: 0, bytes: 0 };
     const rows = db.getDownloadedMediaBefore(before);
+    const slice = sliceClock();
     for (const row of rows) {
         if (out.bytes >= wanted) break;
+        if (slice.due()) yield;
         const size = fileSize(row.localPath);
         if (!dryRun) {
             try {
@@ -919,9 +923,11 @@ function purgeMedia(db, { before = null, wanted = Infinity, dryRun, now, usageCa
 }
 
 /** Delete message files after their rows went. */
-function removeFiles(files, usageCache = null) {
+function* removeFiles(files, usageCache = null) {
     let bytes = 0;
+    const slice = sliceClock();
     for (const f of files) {
+        if (slice.due()) yield;
         bytes += fileSize(f);
         try {
             rmSync(f, { force: true });
@@ -936,7 +942,7 @@ function removeFiles(files, usageCache = null) {
 /**
  * Remove the oldest messages, a chunk of whole timestamps at a time, until `wanted` bytes of the database are freed.
  */
-function purgeOldestMessages(db, { wanted, dryRun, chunk = 2000, usageCache = null }) {
+function* purgeOldestMessages(db, { wanted, dryRun, chunk = PURGE_CHUNK, usageCache = null }) {
     const out = { rows: 0, mediaFiles: 0, floor: db.getRetentionFloor() };
     if (dryRun) {
         // Estimate with the average row: count the oldest rows that would cover `wanted`.
@@ -950,9 +956,10 @@ function purgeOldestMessages(db, { wanted, dryRun, chunk = 2000, usageCache = nu
         return { rows: c.rows, mediaFiles: c.files, floor: cutoff, estimated: true };
     }
     const start = db.dbUsedBytes();
+    // Counted once, then kept by what each step removed: a count over every row per step held the loop for nothing.
+    let total = Number(db.countMessagesThrough(Number.MAX_SAFE_INTEGER).rows) || 0;
     while (start - db.dbUsedBytes() < wanted) {
-        const total = Number(db.countMessagesThrough(Number.MAX_SAFE_INTEGER).rows) || 0;
-        if (!total) break;
+        if (total <= 0) break;
         // About as many rows as the bytes still wanted take, at the average row's size (at most `chunk`): a step
         // never removes much more than needed, and a live writer waits for one short transaction at a time.
         const used = db.dbUsedBytes();
@@ -960,12 +967,50 @@ function purgeOldestMessages(db, { wanted, dryRun, chunk = 2000, usageCache = nu
         const rows = Math.max(1, Math.min(chunk, total, Math.ceil(left / Math.max(1, used / total))));
         const r = db.purgeMessagesThrough(db.nthOldestMessageTimestamp(rows));
         if (!r.rows) break;
+        total -= r.rows;
         out.rows += r.rows;
         out.mediaFiles += r.files.length;
-        removeFiles(r.files, usageCache);
+        yield* removeFiles(r.files, usageCache);
         out.floor = r.floor;
+        yield;
     }
     return out;
+}
+
+/**
+ * Remove every message at or before `cutoff` (the age rule), the oldest first, at most {@link PURGE_CHUNK} rows per
+ * transaction: one DELETE over a year of a large account held the loop for tens of seconds. The retention floor
+ * rises with each step and stands at `cutoff` at the end.
+ */
+function* purgeThrough(db, cutoff, { chunk = PURGE_CHUNK, usageCache = null } = {}) {
+    const out = { rows: 0, files: [], floor: db.getRetentionFloor() };
+    for (;;) {
+        const step = db.nthOldestMessageTimestamp(chunk);
+        const at = step === null || step >= cutoff ? cutoff : step;
+        const r = db.purgeMessagesThrough(at);
+        out.rows += r.rows;
+        out.files.push(...r.files);
+        out.floor = r.floor;
+        yield* removeFiles(r.files, usageCache);
+        if (at === cutoff) break;
+        yield;
+    }
+    return out;
+}
+
+/** Rows one purge step deletes, at most: a live writer waits for one short transaction at a time. */
+export const PURGE_CHUNK = 500;
+
+/** Says when a step has held the loop long enough to hand it back (./sync-v2/slices.js `STORE_SLICE_MS`). */
+function sliceClock() {
+    let since = performance.now();
+    return {
+        due() {
+            if (performance.now() - since < STORE_SLICE_MS) return false;
+            since = performance.now();
+            return true;
+        },
+    };
 }
 
 /**
@@ -990,7 +1035,50 @@ function purgeOldestMessages(db, { wanted, dryRun, chunk = 2000, usageCache = nu
  *   ({@link measurePeersAsync}); a member missing from it is measured here
  * @returns {object} the report
  */
-export function runStoragePass({
+export function runStoragePass(args) {
+    const steps = storagePass(args);
+    for (;;) {
+        const r = steps.next();
+        if (r.done) return r.value;
+    }
+}
+
+/**
+ * {@link runStoragePass} for a daemon: the same pass, with the event loop handed back between its steps (a slice of
+ * files, a chunk of rows), so the socket, live messages and MCP calls are served while it runs. Gone groups the
+ * policy now purges are purged sliced first (`goneGroups: "sync"` becomes the sliced purge), and the database is
+ * checkpointed without waiting for another writer (the restore's store worker may be writing).
+ *
+ * @param {object} args - as {@link runStoragePass}
+ * @returns {Promise<object>} the report
+ */
+export async function runStoragePassSliced({ goneGroups = "sync", ...args }) {
+    let gone = goneGroups;
+    let goneReport = null;
+    // (A pinned policy, a test's, keeps the one-step purge: the sliced one reads the live policy.)
+    if (gone === "sync" && !args.dryRun && !args.policy) {
+        try {
+            const events = await purgeKeptGoneGroups(args.ownId);
+            goneReport = { groups: events.length, messages: 0, files: 0 };
+            for (const e of events) {
+                goneReport.messages += Number(e?.purged?.messages) || 0;
+                goneReport.files += Number(e?.purged?.files) || 0;
+            }
+        } catch (e) {
+            args.log?.(`[storage] purging gone groups failed: ${e.message}`);
+        }
+        gone = "skip";
+    }
+    const steps = storagePass({ ...args, goneGroups: gone, checkpoint: "PASSIVE", goneReport });
+    for (;;) {
+        const r = steps.next();
+        if (r.done) return r.value;
+        await yieldLoop();
+    }
+}
+
+/** The pass itself, as steps: {@link runStoragePass} runs them at once, {@link runStoragePassSliced} with yields. */
+function* storagePass({
     ownId,
     db = cacheDb,
     mediaRoot = null,
@@ -1003,6 +1091,8 @@ export function runStoragePass({
     goneGroups = "sync",
     usageCache = null,
     peers: knownPeers = null,
+    checkpoint = "TRUNCATE",
+    goneReport = null,
 }) {
     const accountDir = getAccountDir(String(ownId));
     const retention = resolveRetention(ownId, { policy });
@@ -1020,7 +1110,7 @@ export function runStoragePass({
         usageBefore: before,
         retention: { media: { files: 0, bytes: 0 }, messages: { rows: 0, mediaFiles: 0 }, outboxDead: 0 },
         quota: { media: { files: 0, bytes: 0 }, messages: { rows: 0, mediaFiles: 0 } },
-        goneGroups: { groups: 0, messages: 0, files: 0 },
+        goneGroups: goneReport ?? { groups: 0, messages: 0, files: 0 },
         events: [],
     };
 
@@ -1035,7 +1125,7 @@ export function runStoragePass({
 
     // 1. Age rules.
     if (retention.mediaDays) {
-        report.retention.media = purgeMedia(db, {
+        report.retention.media = yield* purgeMedia(db, {
             before: now - retention.mediaDays * DAY_MS,
             dryRun,
             now,
@@ -1048,8 +1138,7 @@ export function runStoragePass({
             const c = db.countMessagesThrough(cutoff);
             report.retention.messages = { rows: c.rows, mediaFiles: c.files };
         } else {
-            const r = db.purgeMessagesThrough(cutoff);
-            removeFiles(r.files, usageCache);
+            const r = yield* purgeThrough(db, cutoff, { usageCache });
             report.retention.messages = { rows: r.rows, mediaFiles: r.files.length, floor: r.floor };
         }
     }
@@ -1151,10 +1240,10 @@ export function runStoragePass({
     // 3. The purge itself, once a grace period has run out: media first, then message content.
     if (Number.isFinite(target) && usage.total > target) {
         const want = usage.total - target;
-        report.quota.media = purgeMedia(db, { wanted: want, dryRun, now, usageCache });
+        report.quota.media = yield* purgeMedia(db, { wanted: want, dryRun, now, usageCache });
         if (!dryRun) usage = measure();
         const left = dryRun ? want - report.quota.media.bytes : usage.total - target;
-        if (left > 0) report.quota.messages = purgeOldestMessages(db, { wanted: left, dryRun, usageCache });
+        if (left > 0) report.quota.messages = yield* purgeOldestMessages(db, { wanted: left, dryRun, usageCache });
     }
     const freed =
         report.goneGroups.messages +
@@ -1164,7 +1253,7 @@ export function runStoragePass({
         report.quota.media.files +
         report.quota.messages.rows;
     if (!dryRun && freed) {
-        db.checkpointDb();
+        db.checkpointDb(checkpoint);
         usage = measure();
     }
     report.usageAfter = usage;
@@ -1473,7 +1562,7 @@ export function startStorageJobs({ firstDelayMs = 60_000, ...args }) {
                 args.log?.(`[storage] measuring the other members failed: ${e.message}`);
             }
         }
-        return runStoragePass({ ...args, dryRun, goneGroups, peers });
+        return runStoragePassSliced({ ...args, dryRun, goneGroups, peers });
     };
     const tick = async () => {
         // Gone groups first, sliced: the socket is served on this thread (each one a group_gone event).

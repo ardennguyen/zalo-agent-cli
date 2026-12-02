@@ -20,6 +20,7 @@ import { createStartupGate, resolveStartupSettings } from "../core/startup-gate.
 import { acquireLock, releaseLock } from "../core/lock.js";
 import { leaseLost, startDaemonLease } from "../core/fleet-lease.js";
 import { startMediaMigration } from "../core/media-store.js";
+import { startSearchIndexBuilder } from "../core/search-index.js";
 import {
     createStageLock,
     startDaemonChannel,
@@ -33,6 +34,7 @@ import {
 } from "../core/daemon-channel.js";
 import { success, error, info, output } from "../utils/output.js";
 import { resolveWebhookSecret } from "../utils/secrets.js";
+import { createAssistantClient } from "../mcp/assistant-tools.js";
 import { createSyncRunners } from "../core/daemon-sync.js";
 import { createSocketContext, startEventLoopMonitor } from "../core/daemon-log.js";
 import { setUserInfoLogger } from "../zalo/custom/user-info.js";
@@ -163,7 +165,8 @@ import { registerMCPAgentsCommand } from "./mcp-agents.js";
 import { createMCPServer } from "../mcp/mcp-server.js";
 import { registerTools } from "../mcp/mcp-tools.js";
 import { createHTTPServer } from "../mcp/mcp-http-transport.js";
-import { oauthStartCheck } from "../mcp/mcp-oauth.js";
+import { OAUTH_STATE_FILE, createOAuthStore, oauthStartCheck, ownerGrantOf } from "../mcp/mcp-oauth.js";
+import { createOwnerAccess } from "../mcp/owner-access.js";
 import { createAdminApi, resolveAdminCredentials } from "../core/admin-api.js";
 import { createExportApi } from "../core/data-export.js";
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
@@ -825,6 +828,8 @@ export function registerMCPCommands(program) {
             try {
                 initDb(join(accountDir, "zalo.db"));
                 console.error(`[mcp] Local cache: ${join(accountDir, "zalo.db")}`);
+                // The search index is built beside the daemon, never inline in a search (src/core/search-index.js).
+                startSearchIndexBuilder({ log: (l) => console.error(`[mcp] ${l}`) });
                 // Media a 2.x install downloaded is sealed in the background, a batch at a time (media-store.js).
                 startMediaMigration(activeAcc.ownId, { log: (l) => console.error(`[mcp] ${l}`) });
             } catch (e) {
@@ -1035,6 +1040,7 @@ export function registerMCPCommands(program) {
                 getApi,
                 accountDir,
                 mediaRoot: MEDIA_DIR || config.media?.downloadDir || undefined,
+                log: daemonLog,
             });
             const syncJobs = createSyncJobs({ runners: { ...syncRunners, ...stageRunners }, lock: stageLock });
             syncJobs.onSelfName = onSelfName;
@@ -1507,6 +1513,19 @@ export function registerMCPCommands(program) {
              */
             // The Companion Router (src/mcp/router-runtime.js): off unless routing.enabled; then every message delivered
             // below carries its `route`, and the tools give each agent its own view, guard and privacy.
+            // The owner's proven requests (src/mcp/owner-access.js): what one opened, and the proving messages used.
+            // Each opening also goes into the routing events (ids only).
+            // The owner's vouch on an OAuth grant (the console's, src/mcp/mcp-oauth.js setOwner), read live.
+            const grantStore = accountDir ? createOAuthStore({ file: join(accountDir, OAUTH_STATE_FILE) }) : null;
+            buffer.ownerGrantOf = (credential) => ownerGrantOf(grantStore, credential);
+            buffer.ownerAccess = createOwnerAccess({
+                accountDir,
+                log: (line) => console.error(line),
+                onOpen: (ids) => buffer.router?.noteOwnerAccess?.(ids),
+                // A window an OAuth owner's connection opened closes as soon as the console clears its mark.
+                stillValid: (who, proof) =>
+                    proof.kind !== "oauth-owner" || buffer.ownerGrantOf(who.credential)?.grantId === proof.grantId,
+            });
             buffer.router = createRouterRuntime({
                 routingNow: () => resolveRouting({ config, accountId: activeAcc.ownId }),
                 getApi,
@@ -1531,8 +1550,19 @@ export function registerMCPCommands(program) {
                 findBuffered: (threadId, msgId) =>
                     buffer.read(String(threadId), 0).messages.find((m) => String(m?.msgId) === String(msgId)) ?? null,
                 deliver: ({ _cursor, ...m }) => buffer.push(m.threadId, m),
+                ownerAccess: buffer.ownerAccess,
             });
             health.setSource("routing", () => buffer.router.eventsHead());
+            // The account's assistant features for its agents (`zalo_inbox` `assistant`, src/mcp/assistant-tools.js):
+            // posted to `routing.assistant`'s address, signed like the account's webhook.
+            buffer.assistant = createAssistantClient({
+                secret: createWebhookSecretSource({
+                    accountDir,
+                    flag: opts.webhookSecret !== undefined ? webhookSecret : null,
+                    fallback: webhookSecret,
+                }),
+                accountId: () => activeAcc.ownId,
+            });
             // The account's Zalo Bots (src/core/zbot/channel.js): only with a `bots` block; their own worker process,
             // the login-health gate, ingest into the store and the buffer like a message the listener heard, and the
             // send path of zalo_send_message for `zb:` conversations. No block: nothing starts.
@@ -1592,7 +1622,7 @@ export function registerMCPCommands(program) {
             });
             const deliverToAgents = (
                 n,
-                { notify = true, mentionsMe = false, bareText = null, botTarget = null } = {},
+                { notify = true, mentionsMe = false, bareText = null, botTarget = null, botOwner = false } = {},
             ) => {
                 const isHidden = hiddenPolicy.mode !== "include" && hidden.isHidden(n.threadId);
                 if (isHidden && hiddenPolicy.mode === "exclude") return;
@@ -1600,7 +1630,7 @@ export function registerMCPCommands(program) {
                 const routed =
                     isHidden || !buffer.router.enabled()
                         ? Promise.resolve(n)
-                        : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget });
+                        : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget, botOwner });
                 routed
                     .then((m) => {
                         if (!m) return;
@@ -1951,6 +1981,16 @@ export function registerMCPCommands(program) {
 
                     // Apply noise filter (stickers, system msgs, short emoji)
                     if (!filter.shouldKeep(normalized)) return;
+
+                    // A Zalo Bot's reply to the owner's own chat with it, echoed into the account's chats: stored, never
+                    // handed to the agents as a new message (src/core/zbot/channel.js echoOf).
+                    const echo = !msg?.isSelf ? (buffer.bots?.echoOf?.(normalized) ?? null) : null;
+                    if (echo) {
+                        console.error(
+                            `${DEBUG_MARK}[mcp] bot ${echo}: its own reply in ${normalized.threadId}, not buffered`,
+                        );
+                        return;
+                    }
 
                     // Whether a group message mentions the account (or @All): a route condition, never stored.
                     const mine = (Array.isArray(msg.data?.mentions) ? msg.data.mentions : []).filter(

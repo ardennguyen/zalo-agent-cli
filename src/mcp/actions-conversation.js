@@ -53,6 +53,31 @@ function oneType(ctx, threadIds, explicit) {
     return [...types][0];
 }
 
+/**
+ * What an asked-for read mark says when the account's read marks are off (`readMarks`, src/core/deploy-policy.js): the
+ * chat was marked read because the caller asked, and nothing marks one on its own.
+ */
+export const READ_MARKS_OFF_NOTE =
+    "This account's read marks are off (readMarks): nothing marks its chats read on its own, so the owner keeps them " +
+    "unread on the phone and computers. This call marked the chat read because it was asked to; do not mark chats read " +
+    "unless the owner wants it.";
+
+/**
+ * A `read` or `seen` reply with the account's read-marks setting (`readMarks`, `readMarksSource`), and the note when it is
+ * off. The setting never stops an asked-for mark.
+ *
+ * @param {object} r - the reply of markConversationRead or seenMessages
+ * @param {object} ctx
+ * @returns {object}
+ */
+export function withReadMarks(r, ctx) {
+    const rm = typeof ctx.readMarks === "function" ? ctx.readMarks() : null;
+    if (!rm) return r;
+    const out = { ...r, readMarks: rm.mode, readMarksSource: rm.source };
+    if (rm.mode === "off") out.note = [r.note, READ_MARKS_OFF_NOTE].filter(Boolean).join(" ");
+    return out;
+}
+
 /** A "needs X" reply (src/mcp/action-tool.js turns it into the error reply with these fields). */
 const needs = (reply) => ({ needsReply: reply });
 
@@ -245,7 +270,8 @@ export const CONVERSATION_ACTIONS = {
                 ownId: ctx.ownId(),
                 markOnly: a.markOnly === true,
             });
-            return r.success ? r : { needsReply: r };
+            const out = withReadMarks(r, ctx);
+            return out.success ? out : { needsReply: out };
         },
     },
     seen: {
@@ -259,7 +285,8 @@ export const CONVERSATION_ACTIONS = {
                 ownId: ctx.ownId(),
                 msgIds: a.msgIds ?? [],
             });
-            return r.success ? r : { needsReply: r };
+            const out = withReadMarks(r, ctx);
+            return out.success ? out : { needsReply: out };
         },
     },
     block_sharing: {
@@ -545,7 +572,9 @@ export const CONVERSATION_META = {
         'mark removed when set; the sender sees "Seen" unless this account\'s seen status is hidden, ' +
         "zalo_profile 'set' seen-status 0; `markOnly` removes only the unread mark and the real unread count stays; " +
         "zalo_mark_read only moves this server's own cursor) / 'unread', 'seen' (mark the cached messages `msgIds`, " +
-        "or the newest incoming one, seen; it also moves this account's read position), 'block_sharing' " +
+        "or the newest incoming one, seen; it also moves this account's read position). 'read' and 'seen' mark the " +
+        "chat read for the account owner on every device: call them only when asked (with the account's read marks " +
+        "off, the default, nothing marks a chat read on its own; the reply says `readMarks`). 'block_sharing' " +
         "(`enabled`; needs zBusiness Max, unverified), 'hide' / 'unhide' " +
         "(threadIds, all DMs or all groups; hide needs a PIN set, unhide needs the PIN), 'hidden_pin' (set or " +
         "change the 4-digit PIN of hidden conversations), 'hidden_pin_reset' (remove the PIN and, as Zalo " +

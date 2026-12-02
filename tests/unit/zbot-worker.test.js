@@ -319,6 +319,39 @@ describe("bot worker: webhook mode and the account's event stream", () => {
         w.stop();
     });
 
+    it("the stream says once that the edge answers, and reports each pull's events to the daemon's status", async () => {
+        const stream = fakeStream([[], [{ id: "e1", bot: "shop", update: upd("w1") }], null]);
+        const { w, logs, statuses } = rig({ script: [null], stream });
+        w.setGate({ open: true });
+        w.configure({ bots: [bot(hook)], events: { url: "https://edge.example.com/ev", secret: "x" } });
+        await until(() => stream.acks.length === 1, "the ack");
+        await until(() => statuses.at(-1).bots[0].lastEventAt !== null, "the reported lastEventAt");
+        assert.equal(
+            logs.filter((l) => l.startsWith("[bots] event stream: pulling")).length,
+            1,
+            "said once, not per pull",
+        );
+        assert.ok(statuses.at(-1).stream.lastPullAt, "the last pull reaches the status");
+        w.stop();
+    });
+
+    it("an event the daemon did not store is said in the log, with how many stay queued", async () => {
+        const stream = fakeStream([
+            [
+                { id: "e1", bot: "shop", update: upd("a") },
+                { id: "e2", bot: "shop", update: upd("b") },
+            ],
+            null,
+        ]);
+        const { w, logs } = rig({ script: [null], stream, deliverAnswer: () => ({ stored: false }) });
+        w.setGate({ open: true });
+        w.configure({ bots: [bot(hook)], events: { url: "https://edge.example.com/ev", secret: "x" } });
+        await until(() => logs.some((l) => l.includes("was not stored")), "the log line");
+        assert.ok(logs.some((l) => l.includes("an event of shop was not stored; it and the 1 after it stay queued")));
+        assert.deepEqual(stream.acks, []);
+        w.stop();
+    });
+
     it("webhook -> poll: deleteWebhook first, then getUpdates", async () => {
         const stream = fakeStream([null]);
         const { w, client } = rig({ script: [null], stream });

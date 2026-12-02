@@ -117,7 +117,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
-| Offline tests | **6278** as of 2026-11-30 (6273 pass, 5 skipped, 0 todo; Linux) | `npm test` | the run's own summary line |
+| Offline tests | **6432** as of 2026-12-02 (6428 pass, 4 skipped, 0 todo; Linux) | `npm test` | the run's own summary line |
 
 The test count is a snapshot, not a contract — re-measure rather than trusting it. It has been
 reported wrong before: a count of 1153 came from globbing only `tests/`, omitting the suites that
@@ -940,6 +940,39 @@ sits between the daemon's stdout/stderr and the file (`attachDaemonLogIfChild`).
   is the output, never is.
 - **`mcp` commands write human output to stderr** (`ZALO_JSON_MODE` is set for them), so a test of the
   stdout path has to use a command outside `mcp`, such as `account list`.
+
+## Private content in logs: `priv()`, the sink, and support access (2026-12-02)
+
+The owner's rule: messages and a user's or account's private details are logged only as the account's support access
+allows. On a production host anyone with server or log access reads the daemon logs (`daemon.log`, the journal of a
+foreground `mcp start` / `listen` / `fleet serve`, an MCP client's stderr log). The debug level was not enough: it only
+hid the per-message lines by default, and `--log-level debug` brought the text back.
+
+- **Mark at the call site, decide at the sink.** A log call wraps private content in `priv(value[, ownId])`
+  (`src/core/log-privacy.js`): U+E000, optionally `<ownId>` U+E002, the value, U+E001, private-use characters nobody
+  types. The daemon's sink (`createLogSink`, the one place a daemon child's stdout and stderr pass) replaces each span
+  with `‹private N chars›`, or, while the account's `logging.supportContent` is in force, keeps the content and starts
+  the line with `[support-content]` (after `[debug] `, so the level is kept). The decision is per line against the
+  clock, so `until` ends it with no push; a timer only says "off" on time when no line comes.
+- **Every other stderr is filtered too.** `attachDaemonLogIfChild` puts a wrapper on any other process's stderr that
+  strips the marks (a CLI in a terminal shows the text); `configureLogging` (a foreground daemon) and `fleet serve` turn
+  it to redaction. stdout is output and never filtered; nothing on it carries marks.
+- **Where the flag comes from.** `startPolicyRuntime` (both daemons) reads `logging.supportContent` from the effective
+  policy at start and on every change that touches `logging.*`, and calls `setSupportContent(ownId, value)`. The
+  registry is per process, so the fleet controller (no policy runtime) knows no grant and redacts everything, and a
+  span that names another account than the sink's is decided by that account's grant.
+- **What was there.** Most daemon lines were already ids only (the 3.x log work). The leaks were: `listen`'s
+  per-event debug line (the whole event, text and names, as JSON or as the human line), the HTTP request line's query
+  string, and the sync stage logger's `started (k=v)` / `finished: k=v`, which printed any short string field.
+  `summarizeResult` / `logField` now show numbers, booleans and one-word code values under code-like keys (`reason`,
+  `status`, `...Id`), and wrap any other text.
+- **The guard.** `tests/unit/log-privacy.test.js` parses every file of `src/core`, `src/mcp`, `src/zalo` and the
+  `listen`, `mcp` and `fleet` commands, finds each log call (`console.*`, `process.stderr.write`, `log`/`say`/`warn`/
+  `info`/`warning`/`success`, `x.log`, `log?.()`), and fails on a private-looking name (`text`, `content`,
+  `displayName`, `zaloName`, `dName`, `threadName`, `senderName`, `phone`, `title`, `email`, `fileName`, `caption`,
+  `preview`, `humanMsg`) or a `JSON.stringify` of a whole event outside `priv()`. Its allow list is the CLI output that
+  is the product (a foreground `listen`'s events, `mcp wait`); an entry that matches nothing fails too. An error's
+  `e.message` is treated as diagnostic text: the engine's errors name ids, not content.
 
 ---
 
@@ -2234,6 +2267,108 @@ is stored, as before.
 decrypt are stored in about 3.0 s one at a time and about 1.1 s four at once (from the first message request to the
 last session stored, on the test server); with a getUserInfo that takes 1.5 s, the messages are stored about 0.4 s into
 the run and the first names come back after about 1.9 s, where before every store waited for them.
+
+## A restore stores in its own thread (3.8.0, 2026-12-02)
+
+**What happened.** On 3.7.3 a full restore of one account (89 batches) logged `event loop was blocked for 15.3s while
+the messages stage was running`, then 4.5 s: the health check saw the daemon unresponsive, MCP calls timed out, the
+socket dropped (1006) and reconnected, and bot wakes got no answer for about a minute. Decoding was already in two
+worker threads and the writes in 50 ms slices; what was left on the main thread was the structured clone of every
+decoded batch coming back from the decode workers, the row building and the slices themselves, and, measured on the
+synthetic run, the WAL checkpoints: the connection whose commit passes 1000 WAL pages copies them into the database
+file, and with the restore writing in many small transactions the live path's commits did that copying too. On a
+slow (shared) disk each of these costs many times what it costs on the test server.
+
+**What a restore does now** (`src/core/sync-v2/store-worker.js`, `store-client.js`, `store-core.js`):
+
+- The main thread downloads each batch (the account's identity and proxy live there; the bytes move to the worker
+  without a copy), asks, acknowledges, releases and plans: for a decoded batch the worker sends back only its
+  partitions and senders, and the main thread answers with the thread of each partition and the identity of each
+  sender as known at that moment (`storeBatch` in `index.js`). Everything else (decrypt, decompress, decode through the
+  worker's own decode pool, classify, write) happens in the store worker, on its own connection (`attachWriterDb`,
+  opened with the main connection's key: the key layer may hold it only in that thread's memory).
+- Writes are serialized in the worker in arrival order (a sender's fill-in never runs before the store that wrote its
+  rows); decoding runs beside them. A transaction runs at most 25 ms, with 2 ms between two.
+- **The main thread goes first.** A live write that meets the worker's transaction waits in SQLite's busy handler,
+  which sleeps in growing steps (1, 2, 5, 10 ... 100 ms). With a 2 ms gap the worker kept winning: the first
+  measurement had the main loop held 1.4 s. The main thread now writes `Date.now()` into a SharedArrayBuffer every
+  5 ms, and the worker starts no transaction while that heartbeat is older than 25 ms (up to 1 s): a busy main thread
+  takes the database at its next try. The result's `store.heldOffForMain` counts it.
+- While the worker runs, the main connection's `wal_autocheckpoint` is 0 (restored at the end): the worker's connection
+  checkpoints what it writes. This alone took the worst main-thread wait from about 400 ms to under 100 ms.
+- A worker that dies rejects everything in hand with `the sync's store worker stopped (…)`: the stage fails, the
+  sessions are released, the daemon goes on. There is no fallback to storing on the main thread: that is the stall.
+- `storeWorker: false` (tests whose stand-in codecs are functions) stores on the main thread through the same
+  `store-core.js`; `storeWorker: {codecs: URL, data}` gives the worker a codecs module (tests only).
+- The watchdog: `monitorEventLoopDelay` for the whole restore; `eventLoop: {maxMs, p99Ms}` on the result, on each
+  progress event and on the MCP job, and a stage-log line at the end (a warning from 200 ms).
+- Live events are never paused or buffered while a restore runs: they are written on the main connection at once,
+  between the worker's transactions. The restore's upsert keeps a tombstone and never lowers a status, as before.
+
+**Measured** (`tests/unit/sync-v2-stall.test.js`, 89 conversations of 2000 messages, `SYNC_STALL_CONVS=89
+SYNC_STALL_COMPARE=1`): storing on the main thread, the loop's longest wait 515 ms (p99 397 ms), an MCP-like call
+(cache read, live message stored and read back) at worst 471 ms; in the store worker 83 ms (p99 65 ms) and 67 ms. The
+residue is mostly the fake phone serving its batches in the same process. The gate runs 45 conversations against a
+main-thread twin of 15 (below).
+
+**Other background work, same rule** (an audit of the daemon's main-thread loops, 2026-12-02): the daemon's quota and
+retention pass now runs in steps (`runStoragePassSliced`: 500 rows per step, file removal in 50 ms slices, a PASSIVE
+checkpoint); the self-heal's offline backlog is stored with the loop handed back every 50 ms; a zCloud queue page,
+a receipt burst, a read-state or pin frame, the placed reactions and a batch of contact-name titles each go in one
+commit.
+
+The second round (same day) closed what was left:
+
+- **Search index** (`src/core/search-index.js`, `search-index-worker.js`): a daemon builds the fold and the trigram
+  index in a worker on its own connection, `ensureSearchIndex` in steps of about 20 ms (500 rows folded, 1000 indexed
+  per transaction), the main thread first (`src/core/worker-heartbeat.js`, shared with the store worker). The daemon's
+  searches have a budget of 0; `zalo_search_messages` awaits the build up to 20 s, then answers
+  `SEARCH_INDEX_BUILDING`. A builder that fails puts the searches back on the 2 s inline budget. One step the worker
+  cannot cut: the two `CREATE INDEX` statements (the fold's partial index and `idx_messages_ts`) run once per database
+  and hold the write lock for their length, so a live write may wait for them once.
+- **Delete conversation** (`clearConversationUpTo` in `live-store.js`): over 1,000 cached messages, the marker first
+  (`markThreadCleared`), then `deleteThreadChunkUpTo` 500 at a time with a yield between; `settleConversationClears()`
+  waits for them. While the steps run a read may still see some of the deleted messages, for a second or two.
+- **Media**: `openDeadLinksCached` (by file, checked by size and time), the conversation index cached the same way and
+  written only on a change, `getThreadNamesOf([threadId])` for a one-conversation run.
+- **Reactions**: `drainReactionBacklog` takes `inOnePage` (the protocol layer stays free of the database); the app
+  gives a transaction.
+- **Fills**: `fillOpaqueSender` / `fillBlankSenderName` take `{limit}` (a `rowid IN (… LIMIT n)` update), and
+  `fillInSlices` (`slices.js`) runs them per item until an item updates fewer than the limit, in transactions of at
+  most 50 ms with the loop handed back between.
+- Each has a loop-watch assertion in `tests/unit/nonblocking-stages.test.js`.
+
+**The timing tests on a loaded host** (2026-12-02). On the test host at load average 5-10 an idle event loop is held
+now and then for 400-1200 ms (once 2 s), so a fixed 500 ms budget failed on unchanged code: `sync-v2-stall`, the
+sliced retention pass, the self-heal backlog, the stepped delete, the usage walk. Each test now measures the old way
+on a twin of the same data in the same run (`assertWellUnder` in `tests/helpers/loop-watch.js`: under half the twin's
+longest stretch, and under `LOAD_CEILING_MS` = 2000 ms), its data sized so the old way's stretch is well past the noise
+(the retention pass at 12,000 rows, the fill at 60,000). The stepped delete's old way stays quick here (500-900 ms
+for 60,000 rows once checkpoints are off, below), so it may also pass with no stretch over a third of its own run
+(`orThirdOfRun`): either proof fails if the delete is one transaction again. `sync-v2-stall` compares the p99s (the worker's loop p99 about 65 ms against the
+main thread's 650-1250 ms); its longest single stall is about the same either way (400-2350 ms with the worker, up to
+3.3 s for the twin), mostly the fake phone serving on the same loop, so it has its own 5 s ceiling.
+The usage walks run on tmpfs, where a synchronous walk of 20,000 files takes 70-230 ms: they keep "no stretch over a
+third of the run" on that larger tree, and check the synchronous walk is one stretch. Measured old/new (ms, loaded
+host): search index 1800-2750 / 12-200, stepped delete 230-880 / 30-170, one 455 (checkpoints off, below), dead links 2000-2700 / 10, reaction
+page 2900-4800 / 100-230, fill (30,000 rows) 1340-3160 / 330-570, (60,000) 2090-3220 / 330-680, self-heal backlog 9000-13700 / 440-870, retention 3300-4300 /
+520-920.
+
+**A WAL checkpoint holds the loop too.** The commit that takes the WAL past 1000 pages checkpoints it on its own
+thread: in a stepped delete of 40,000 rows (500 per step, `secure_delete` on) every ~16th step took 200-380 ms on the
+loaded host while the others took 8-10 ms; with `wal_autocheckpoint = 0` the longest step was 13 ms
+(a scratch profile). The delete test turns autocheckpoint off for both measures so it times the
+steps. The same checkpoints land in a daemon's fills, purges and backlog stores (their 330-920 ms above); a stage could
+checkpoint PASSIVE between its steps to keep each one small. Not done yet.
+
+**A drop test raced the close** (`sync-v2-zalo-lifecycle`, same day). The fake phone dropped the socket while it served
+a download and answered at once; on the loaded host the client most likely sent its next request into the dead socket before it saw
+the close, then (rightly) released that session on the new socket, and the test, which checks the released sessions
+against what the server received, failed. The fake phone's `downloadStatus` may now return a promise, and the drop tests
+answer the download only after the client's `closed` event.
+
+Still synchronous, for later: `forgetConversation` (the explicit local wipe of `conv` and `zalo_conversation`) deletes a
+thread in one transaction; `msg search` in a CLI builds the index inline with its progress shown.
 
 ## The Companion checks (v3.0, 2026-10-28)
 

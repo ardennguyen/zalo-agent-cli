@@ -472,8 +472,8 @@ describe("the runtime in the daemon", () => {
             isolation: true,
             routes: [{ id: "pm", target: "dev", match: { labels: ["vip"], trigger: { word: "#pm", who: "anyone" } } }],
         }).runtime;
-        labelled.mayRead(dev, "vip1");
-        await new Promise((r) => setTimeout(r, 5));
+        assert.equal(labelled.mayRead(dev, "vip1"), false, "the labels are not read yet");
+        await labelled.ready(dev);
         assert.equal(labelled.mayRead(dev, "vip1"), true, "a conversation with the route's label");
         assert.equal(labelled.guard(dev, "vip1", null).ok, true);
         assert.equal(labelled.mayRead(dev, "g8"), false);
@@ -635,7 +635,7 @@ describe("a client's connection (owner, 2026-11-27)", () => {
 
 describe("the tools with routing on", () => {
     function tools(caller, routing = ROUTING, connectionOf = null) {
-        const { runtime, api } = rig(routing, null, connectionOf);
+        const { runtime, api, sent } = rig(routing, null, connectionOf);
         const registered = new Map();
         const server = { caller, registerTool: (n, meta, h) => registered.set(n, h) };
         const buffer = {
@@ -659,7 +659,7 @@ describe("the tools with routing on", () => {
             const r = await registered.get(n)(args, {});
             return r.isError ? { error: r.content[0].text } : JSON.parse(r.content[0].text);
         };
-        return { call, runtime };
+        return { call, runtime, sent };
     }
 
     it("the owner's own send pauses nothing (owner, 2026-11-30), and route_test says who would get a message", async () => {
@@ -697,6 +697,51 @@ describe("the tools with routing on", () => {
         assert.equal(r.error, undefined);
         assert.equal(runtime.claims.holder(CUSTOMER), null);
         assert.equal((await runtime.onIncoming(msg({ msgId: "m4", text: "thanks" }))).route.to, "ai");
+    });
+
+    it("a route naming a conversation or its label opens it to its agents before any message (owner, 2026-12-02)", async () => {
+        // Per-agent privacy on, nothing ever routed: a route naming a DM, a route naming a label (the rig's account labels
+        // vip1 "VIP"), with an observer; the default route's agent is the companion.
+        const routing = {
+            ...ROUTING,
+            isolation: true,
+            routes: [
+                { id: "dm", target: "dev", match: { threads: [CUSTOMER] } },
+                { id: "vip", target: "dev", observers: ["night"], match: { labels: ["VIP"], threadType: "group" } },
+            ],
+            default: { target: "ai" },
+        };
+        const { call, runtime, sent } = tools({ credential: "apikey:ba9876543210" }, routing);
+        assert.deepEqual(runtime.claims.agentsHeld(), new Set(), "no message was ever routed");
+        const notRouted = (r) => /NOT_ROUTED/.test(r.error ?? "");
+        // The labelled conversation first: the daemon has not read the labels yet; the call waits for them.
+        const sendVip = await call("zalo_send_message", { threadId: "vip1", text: "report", format: "plain" });
+        assert.equal(sendVip.error, undefined, "a send where the route's label is, as the first call after a start");
+        assert.deepEqual(sent.at(-1)?.threadId, "vip1", "and it went out");
+        assert.equal(notRouted(await call("zalo_get_history", { threadId: "vip1", limit: 5 })), false);
+        // The conversation the route names: read, send, the inbox's guidelines.
+        assert.equal(notRouted(await call("zalo_get_history", { threadId: CUSTOMER, limit: 5 })), false);
+        const sendDm = await call("zalo_send_message", { threadId: CUSTOMER, text: "hello", format: "plain" });
+        assert.equal(sendDm.error, undefined);
+        assert.equal(sent.at(-1)?.threadId, CUSTOMER);
+        assert.equal(notRouted(await call("zalo_inbox", { action: "guidelines", threadId: CUSTOMER })), false);
+        // A conversation no route names stays closed.
+        assert.equal(notRouted(await call("zalo_get_history", { threadId: "5099", limit: 5 })), true);
+        assert.equal(
+            notRouted(await call("zalo_send_message", { threadId: "5099", text: "x", format: "plain" })),
+            true,
+        );
+        assert.equal(notRouted(await call("zalo_inbox", { action: "guidelines", threadId: "5099" })), true);
+        // The observer of the label route, on its own fresh daemon: the same, as its first call.
+        const night = tools({ credential: "legacy" }, routing);
+        assert.equal(notRouted(await night.call("zalo_get_history", { threadId: "vip1", limit: 5 })), false);
+        assert.equal(notRouted(await night.call("zalo_get_history", { threadId: CUSTOMER, limit: 5 })), true);
+    });
+
+    it("right after a start, a message where a route's label is goes to that route, not the default", async () => {
+        const { runtime } = rig({ ...ROUTING, routes: [{ id: "vip", target: "dev", match: { labels: ["VIP"] } }] });
+        const m = await runtime.onIncoming(msg({ threadId: "vip1", senderId: "5003" }));
+        assert.deepEqual([m.route.to, m.route.ruleId], ["dev", "vip"]);
     });
 
     it("has no claim, release, handoff or claims actions any more (owner, 2026-11-30)", async () => {
@@ -745,5 +790,79 @@ describe("the group-mention condition", () => {
             decide(g, { agents: AGENTS, cfg: c, now: DAY, mentionsMe: false, presenceOf: listening }).to,
             "human",
         );
+    });
+});
+
+describe("the owner's own channels (owner, 2026-12-02)", () => {
+    const base = { cfg: null, agents: AGENTS, now: DAY, labelsOf: () => [] };
+    const mine = (o) => msg({ threadId: MYDOCS, senderId: OWNER, isSelf: true, ...o });
+    const md = (handler, words = ["@AI", "Trợ lý"]) =>
+        cfg({
+            myDocuments: { handler, words },
+            routes: [{ id: "notes", target: "dev", match: { myDocuments: true } }, ...ROUTING.routes],
+        });
+
+    it("My Documents to the companion: only a message tagged for it, the rest goes to nobody", () => {
+        const c = md("companion");
+        const d = (text, o = {}) => decide(mine({ text, ...o }), { ...base, cfg: c, myDocuments: true });
+        assert.deepEqual([d("@ai tóm tắt hôm nay").to, d("@ai tóm tắt hôm nay").by], ["ai", "myDocuments"]);
+        assert.equal(d("@AI: nhắc anh").to, "ai");
+        assert.equal(d("mua sữa #trợlý").to, "ai", "a hashtag of a name, spaces left out");
+        assert.equal(d("ghi chú cho mình").to, "nobody", "an untagged note is observed only");
+        assert.equal(d("nhờ @ai sau").to, "nobody", "@ only at the start");
+        assert.equal(d("@dev xem lỗi").to, "nobody", "another agent's trigger: the companion handles My Documents");
+        assert.equal(d("ừ", { replyTo: { msgId: "m1" } }).to, "nobody", "a reply needs the tag too");
+        assert.equal(d("@agents").by, "agents", "the owner's @agents still answers");
+        // Not My Documents: routed as before.
+        assert.equal(decide(msg({ text: "hello" }), { ...base, cfg: c }).to, "ai");
+    });
+
+    it("My Documents by the routes: a route's trigger or @<agent>, nothing else (not a non-trigger route, not the default)", () => {
+        const c = md("routes");
+        const d = (text) => decide(mine({ text }), { ...base, cfg: c, myDocuments: true }).to;
+        assert.equal(d("@dev xem lỗi"), "dev");
+        assert.equal(d("@ai tóm tắt"), "ai");
+        assert.equal(d("ghi chú"), "nobody");
+        // Without the block, the old routing: the My Documents route takes it.
+        assert.equal(
+            decide(mine({ text: "ghi chú" }), { ...base, cfg: cfg({ routes: md("routes").routes }), myDocuments: true })
+                .to,
+            "dev",
+        );
+    });
+
+    it("checks the block", () => {
+        assert.match(checkRouting({ myDocuments: { handler: "boss" } }).error, /myDocuments.handler/);
+        assert.match(checkRouting({ myDocuments: "companion" }).error, /not an object/);
+        assert.deepEqual(
+            checkRouting({ myDocuments: { handler: "agent:dev", words: ["#AI", "@ai", "Trợ lý"] } }).value.myDocuments,
+            {
+                handler: "agent:dev",
+                words: ["ai", "trợlý"],
+            },
+        );
+        assert.equal(checkRouting({}).value.myDocuments, null);
+        assert.deepEqual(validatePolicy({ routing: { myDocuments: { handler: "routes" } } }).errors, []);
+        const r = resolveRouting({
+            policy: {
+                routing: { ...ROUTING, agents: [], myDocuments: { handler: "companion" }, ownerPhones: ["0900000001"] },
+            },
+        });
+        assert.equal(r.cfg.myDocuments.handler, "companion");
+        assert.deepEqual(
+            r.cfg.ownerPhones,
+            ["0900000001"],
+            "the owner's phones reach the router (they were dropped before)",
+        );
+    });
+
+    it("a bot's owner (its settings' owners): a route on the owner holds for him, not for another bot user", () => {
+        const c = cfg({
+            routes: [{ id: "boss", target: "dev", match: { senders: ["owner"], channel: ["bot:*"] } }],
+            default: { target: "ai" },
+        });
+        const m = msg({ threadId: "zb:shop:u1", senderId: "u1", channel: { kind: "bot", bot: "shop" } });
+        assert.equal(decide(m, { ...base, cfg: c, botOwner: true }).to, "dev");
+        assert.equal(decide(m, { ...base, cfg: c }).to, "ai");
     });
 });

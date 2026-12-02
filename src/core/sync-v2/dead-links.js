@@ -12,7 +12,7 @@
  * rather than failing, and a run that cannot write it loses only the memory, never a download.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { readSealedJson, writeSealedJson } from "../keystore/index.js";
 
@@ -48,6 +48,47 @@ export function deadLinkKey(url) {
  *   file: string}}
  */
 export function openDeadLinks(mediaDir, scope, { cap = DEAD_LINKS_CAP } = {}) {
+    return openDeadLinksFile(mediaDir, scope, { cap });
+}
+
+/** The dead-link lists already read in this process, by file: `{handle, scopeId, stat}`. */
+const opened = new Map();
+
+/** The file's size and time, to tell whether another process wrote it since it was read here. */
+function statOf(file) {
+    try {
+        const s = statSync(file);
+        return `${s.size}:${s.mtimeMs}`;
+    } catch {
+        return "none";
+    }
+}
+
+/**
+ * {@link openDeadLinks}, kept in memory between runs: a daemon calls the downloader once per live attachment, and
+ * reading the list (decrypted, parsed, up to {@link DEAD_LINKS_CAP} keys) each time held its event loop. The list is
+ * read again only when the file changed under it (another process wrote it).
+ *
+ * @param {string} mediaDir
+ * @param {{id: string, dir: string}} scope
+ * @param {{cap?: number}} [o]
+ * @returns {ReturnType<typeof openDeadLinks>}
+ */
+export function openDeadLinksCached(mediaDir, scope, o = {}) {
+    const file = join(mediaDir, DEAD_LINKS_FILE);
+    const now = statOf(file);
+    const hit = opened.get(file);
+    if (hit && hit.scopeId === scope.id && hit.stat === now) return hit.handle;
+    const entry = {
+        handle: openDeadLinksFile(mediaDir, scope, o, () => (entry.stat = statOf(file))),
+        scopeId: scope.id,
+    };
+    entry.stat = now;
+    opened.set(file, entry);
+    return entry.handle;
+}
+
+function openDeadLinksFile(mediaDir, scope, { cap = DEAD_LINKS_CAP } = {}, onWritten = () => {}) {
     const file = join(mediaDir, DEAD_LINKS_FILE);
     // Insertion order is age order: a Set iterates oldest first, which is what eviction needs.
     const keys = new Set();
@@ -64,6 +105,7 @@ export function openDeadLinks(mediaDir, scope, { cap = DEAD_LINKS_CAP } = {}) {
             mkdirSync(mediaDir, { recursive: true });
             writeSealedJson(file, scope, SPEC, { v: 1, keys: [...keys] });
             unsaved = 0;
+            onWritten();
         } catch {
             /* a memory, never a reason to fail a download run */
         }

@@ -110,6 +110,9 @@ export function getDefaultConfig() {
         // Whether the account's own messages in its own My Documents reach the agents (the buffer, the notifier, the
         // webhook), marked `isSelf: true`. Unset (null) means ZALO_MCP_OWN_MY_DOCUMENTS, else false.
         ownMyDocuments: null,
+        // Whether the account's chats may be marked read on Zalo on their own: "off" (leave them unread for the owner) or
+        // "on" (a fully automatic account). Unset (null) means ZALO_MCP_READ_MARKS, else "off".
+        readMarks: null,
         // The one address people and clients reach this server at, behind a reverse proxy or TLS terminator
         // (src/core/deploy-policy.js resolvePublicUrl): the MCP endpoint, the OAuth issuer, the one-time secure page
         // and the QR login page. An https URL with an optional base path (http only for localhost). Unset (null) means

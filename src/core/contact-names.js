@@ -28,9 +28,11 @@ import {
     getUserContactNames,
     isDbOpen,
     replaceUserAliases,
+    runInTransaction,
     upsertThread,
     writeUserContactNames,
 } from "./db.js";
+import { eachInTransactions } from "./sync-v2/slices.js";
 
 /** The periodic alias refresh a daemon runs, besides the one an `alias` control triggers. */
 export const ALIAS_REFRESH_MS = 30 * 60 * 1000;
@@ -314,13 +316,14 @@ export async function retitleDmThreads(api, changedIds, log = () => {}) {
             /* the display-time lookup still applies the alias; a removed one keeps its old title until a sync */
         }
     }
-    for (const [id, name] of written) {
-        try {
-            upsertThread({ threadId: id, type: "dm", name, lastUpdate: 0 });
-        } catch {
-            written.delete(id);
-        }
-    }
+    // Thousands of titles on a first alias load: in bounded transactions, the loop handed back between them.
+    const failed = [];
+    await eachInTransactions(
+        [...written],
+        ([id, name]) => upsertThread({ threadId: id, type: "dm", name, lastUpdate: 0 }),
+        { onError: (_e, [id]) => failed.push(id) },
+    );
+    for (const id of failed) written.delete(id);
     return written;
 }
 
@@ -335,16 +338,25 @@ export async function retitleDmThreads(api, changedIds, log = () => {}) {
 export function retitleDmTitles(ids, names) {
     const written = new Map();
     if (!isDbOpen() || !ids?.length) return written;
-    for (const id of ids.map(String)) {
-        const title = aliasFor(id) ?? names?.get(id) ?? null;
-        if (!title) continue;
-        try {
-            if (getThreadType(id) !== "dm") continue;
-            upsertThread({ threadId: id, type: "dm", name: title, lastUpdate: 0 });
-            written.set(id, title);
-        } catch {
-            /* a title that fails to store keeps the display-time name */
+    const each = () => {
+        written.clear();
+        for (const id of ids.map(String)) {
+            const title = aliasFor(id) ?? names?.get(id) ?? null;
+            if (!title) continue;
+            try {
+                if (getThreadType(id) !== "dm") continue;
+                upsertThread({ threadId: id, type: "dm", name: title, lastUpdate: 0 });
+                written.set(id, title);
+            } catch {
+                /* a title that fails to store keeps the display-time name */
+            }
         }
+    };
+    // One commit for the batch rather than one per title; a transaction that cannot be had writes them one by one.
+    try {
+        runInTransaction(each);
+    } catch {
+        each();
     }
     return written;
 }

@@ -52,6 +52,8 @@ export const DEFAULT_MAX_PAGES = Infinity;
  * @param {import("./listener.js").Listener} opts.listener - a started listener
  * @param {(reaction: object) => {stored: boolean, changed?: number, reason?: string}} opts.store - writes one
  *   reaction; `reason: "reaction target not resolvable"` puts it in `unresolved`
+ * @param {(writePage: () => void) => void} [opts.inOnePage] - runs one page's writes (the app gives a transaction,
+ *   so a page of hundreds of reactions is one commit, not one each); by default they just run
  * @param {number} [opts.timeoutMs=15000] - per-page deadline
  * @param {number} [opts.maxPages=Infinity] - opt-in bound per thread type
  * @param {boolean} [opts.applyRemovals=true] - apply backlog entries with an empty
@@ -73,6 +75,7 @@ export async function drainReactionBacklog(opts = {}) {
     const {
         listener,
         store,
+        inOnePage = (writePage) => writePage(),
         timeoutMs = DEFAULT_TIMEOUT_MS,
         maxPages = DEFAULT_MAX_PAGES,
         applyRemovals = true,
@@ -158,14 +161,22 @@ export async function drainReactionBacklog(opts = {}) {
                 }
                 stats.pages++;
                 stats.received += objs.length;
-                for (const r of objs) {
-                    const icon = reactionIcon(r);
-                    if (!icon && !applyRemovals) {
-                        stats.skippedRemovals++;
-                        continue;
+                // The page's results are counted once its writes are in (a transaction that is retried writes again).
+                let results = [];
+                inOnePage(() => {
+                    results = [];
+                    for (const r of objs) {
+                        const icon = reactionIcon(r);
+                        if (!icon && !applyRemovals) {
+                            results.push({ r, skipped: true });
+                            continue;
+                        }
+                        results.push({ r, res: store(r) });
                     }
-                    const res = store(r);
-                    if (res.stored) {
+                });
+                for (const { r, res, skipped } of results) {
+                    if (skipped) stats.skippedRemovals++;
+                    else if (res.stored) {
                         stats.stored++;
                         stats.changed += res.changed || 0;
                         stats.byType[label]++;

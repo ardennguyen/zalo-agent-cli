@@ -58,6 +58,20 @@ describe("packaging: the built runtime carries what it loads beside itself", () 
         assert.ok(existsSync(join(dist, "decode-worker.js")), "dist/decode-worker.js was not built");
     });
 
+    it("builds the restore's store worker beside the CLI, and the bundle starts it from there", () => {
+        assert.ok(
+            ENTRIES.some((e) => e.to === "store-worker.js"),
+            "scripts/build.mjs has no entry for store-worker.js",
+        );
+        assert.ok(existsSync(join(dist, "store-worker.js")), "dist/store-worker.js was not built");
+        assert.match(readFileSync(join(dist, "index.js"), "utf8"), /["']\.\/store-worker\.js["']/);
+        // The store worker starts its decode workers beside itself.
+        assert.match(readFileSync(join(dist, "store-worker.js"), "utf8"), /["']\.\/decode-worker\.js["']/);
+        // And the search index builder, which a daemon starts from beside the bundle too.
+        assert.ok(existsSync(join(dist, "search-index-worker.js")), "dist/search-index-worker.js was not built");
+        assert.match(readFileSync(join(dist, "index.js"), "utf8"), /["']\.\/search-index-worker\.js["']/);
+    });
+
     it("every file a built module loads by a path beside itself is built", () => {
         const built = readdirSync(dist).filter((f) => f.endsWith(".js"));
         assert.ok(built.includes("index.js"), `built only ${built.join(", ")}`);

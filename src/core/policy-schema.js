@@ -13,6 +13,7 @@ import {
     APPROVAL_DELIVERIES,
     APPROVAL_SECRETS,
     HIDDEN_CHAT_MODES,
+    READ_MARK_MODES,
     MEDIA_DELIVER_MODES,
     MEDIA_KINDS,
     MEDIA_LINK_AUTHS,
@@ -20,8 +21,11 @@ import {
     durationMs,
 } from "./deploy-policy.js";
 import { ACCOUNT_MARKS, checkAgents } from "./routing-policy.js";
+import { checkBriefAgents, checkGuidelines } from "./agent-guidelines.js";
+import { checkAssistant } from "./assistant-policy.js";
 import { checkRouting } from "./message-router.js";
 import { checkBotEvents, checkBots } from "./zbot/settings.js";
+import { checkSupportContent } from "./log-privacy.js";
 
 const CONFIRM_MODES = ["agent", "human", "off"];
 const TRUE = ["1", "true", "on", "yes"];
@@ -215,6 +219,8 @@ export const POLICY_KEYS = Object.freeze({
     allowPinArgument: { check: bool },
     // The account's own messages in its own My Documents reach the agents (src/mcp/self-messages.js).
     ownMyDocuments: { check: bool },
+    // Whether the account's chats may be marked read on Zalo on their own (src/core/deploy-policy.js resolveReadMarks).
+    readMarks: { check: oneOf(READ_MARK_MODES) },
     "approval.secret": { check: oneOf(APPROVAL_SECRETS) },
     "approval.deliver": { check: oneOf(APPROVAL_DELIVERIES) },
     "media.deliver": { check: deliverMap },
@@ -309,6 +315,17 @@ export const POLICY_KEYS = Object.freeze({
     "routing.staff": { check: routingPart("staff"), scopes: ["account"] },
     "routing.settings": { check: routingPart("settings") },
     "routing.awayNotice": { check: routingPart("awayNotice"), scopes: ["account"] },
+    "routing.myDocuments": { check: routingPart("myDocuments"), scopes: ["account"] },
+    // The owner's guidelines for the routed agents, and the agents that may read the Chat history brief
+    // (src/core/agent-guidelines.js; `zalo_inbox` `guidelines` and `brief`).
+    "routing.guidelines": { check: checkGuidelines, scopes: ["account"] },
+    "routing.briefAgents": { check: checkBriefAgents, scopes: ["account"] },
+    // Where the agents' calls of the account's assistant features go (src/mcp/assistant-tools.js; `zalo_inbox`
+    // `assistant`), signed with the account's webhook secret.
+    "routing.assistant": { check: checkAssistant, scopes: ["account"] },
+    // Support access to the account's private log content (src/core/log-privacy.js): while `until` is ahead, its
+    // daemon's log shows what `priv()` wraps, each such line marked `[support-content]`. Live; the clock ends it.
+    "logging.supportContent": { check: (v) => checkSupportContent(v), scopes: ["account"] },
     // The account's Zalo Bots (src/core/zbot/settings.js): which run and how. Live; no block, no bot worker. Each is
     // one key (a block replaces the one before), and holds no secret: tokens come through the admin API.
     bots: { check: (v) => (checkBots(v).error ? { error: checkBots(v).error } : { value: v }), scopes: ["account"] },

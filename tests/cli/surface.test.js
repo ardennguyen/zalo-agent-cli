@@ -403,7 +403,9 @@ const FLAG_CONTRACT = {
     "conv recent": ["--limit", "--friends-only", "--groups-only"],
     // --type picks the payload: seenv2 and the conversation ids differ for a
     // group ("g<id>", type 1) and a DM ("u<id>", type 0).
-    "conv read": ["--type"],
+    // --read: a read mark on Zalo is asked for, never a side effect (without it nothing is sent).
+    "conv read": ["--type", "--read", "--mark-only"],
+    "msg seen": ["--type", "--read"],
     "conv pin": ["--type"],
     "conv unpin": ["--type"],
     "conv archive": ["--type"],

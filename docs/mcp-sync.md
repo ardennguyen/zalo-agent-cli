@@ -12,7 +12,7 @@ use only that account's runners and lock, with no per-request account override.
 
 > **3.0 changed the MCP contract.** Since `zalo-agent-cli` 3.0.0 (wrapper `zalo-mcp` 2.1.0), every tool names a message `msgId` and a user `userId` (not `id`, `messageId` or `uid`), `threadType` is `"dm"` or `"group"` (a number is refused), and every id is a string. `zalo_sync` itself is unchanged; see the CHANGELOG's 3.0.0 usage notices for the rest.
 
-Besides `messages` (below) and `reactions`, `stage` takes `cloud` (walk the zCloud index, as `sync-cloud`; `full: true` walks from the top; a "delete conversation" the queue records as done on one of the account's devices also removes that conversation's cached messages up to its anchor, as the live delete event does; preview it from the terminal with `sync-cloud --full --dry-run`), `media` (download the attachments a restore recorded, as `sync-media`: `threadId`, `kinds`, `days`, and `limit` files this run; every file is asked for whatever its age, as `sync-media` does: an old file the zCloud index lists comes from zCloud when the account's cloud key is stored (the login or `cloud key setup` stores it), else from Zalo's servers, and a file is counted gone only after a real 404; a key given at run time works only from the terminal, `sync-media --from-zcloud --key-stdin`/`--key-prompt`; the stage stops before the disk falls under `quota.minFree` or the account passes its quota, and leaves the rest pending) and `boards` (notes, pins, polls and reminders, as `sync-boards`: `threadId`, `limit` threads). Only `messages` taps the phone; an option given for a stage it does not apply to is refused.
+Besides `messages` (below) and `reactions`, `stage` takes `cloud` (walk the zCloud index, as `sync-cloud`; `full: true` walks from the top; a "delete conversation" the queue records as done on one of the account's devices also removes that conversation's cached messages up to its anchor, as the live delete event does; preview it from the terminal with `sync-cloud --full --dry-run`), `media` (download the attachments a restore recorded, as `sync-media`: `threadId`, `kinds`, `days`, and `limit` files this run; every file is asked for whatever its age, as `sync-media` does: an old file the zCloud index lists comes from zCloud when the account's cloud key is stored (the login or `cloud key setup` stores it), else from Zalo's servers, and a file is counted gone only after a real 404; a key given at run time works only from the terminal, `sync-media --from-zcloud --key-stdin`/`--key-prompt`; the stage stops before the disk falls under `quota.minFree` or the account passes its quota, and leaves the rest pending) and `boards` (notes, pins, polls and reminders, as `sync-boards`: `threadId`, `limit` threads; a conversation the account no longer has is skipped, one Zalo says has no board for the account is counted `gone` and left out until it comes back, and the result gives `done`, `gone`, `skipped`, `failed` and `rateLimited`: the stage is `partial` only for a real failure or a rate-limit stop). Only `messages` taps the phone; an option given for a stage it does not apply to is refused.
 
 Call `zalo_sync` only after the owner explicitly requests synchronization. A
 coverage report or missing search result alone does not authorize a phone prompt.
@@ -24,7 +24,11 @@ coverage report or missing search result alone does not authorize a phone prompt
 The tool returns immediately with `jobId`, `state: "running"` and
 `phoneConfirmationRequired: true`. Tell the owner to approve the request in the
 Zalo phone app. Poll `zalo_sync_status` with `{"jobId":"<returned jobId>"}` every
-few seconds. Omitting jobId returns the latest job or `{"state":"idle"}`.
+few seconds. Omitting jobId returns the latest job or `{"state":"idle"}`. A messages
+job also carries `eventLoop` (`maxMs`, `p99Ms`): the longest the daemon's event loop
+waited while it ran. It stays low because the restore decodes and stores its batches in
+a worker thread of its own; its result's `store` says where the batches were stored,
+how many transactions it took and the longest one.
 
 Messages supports `days` (positive integer, up to 36500) **or** `from` (valid
 YYYY-MM-DD UTC date). Omit both for all history the phone still holds. The window
@@ -100,7 +104,9 @@ never arrived) before the restore ends partially, keeping what was stored.
 run the same sync stages as the CLI's daemon channel, use the current session for
 each run, and hold the same stage lock as history fetches and self-heal (by data
 class: the socket stages one at a time, `media` and `cloud` each beside them). No second
-login, WebSocket, database connection or writer is introduced. A socket lost during
+login or WebSocket is introduced; a messages restore stores its batches through the
+daemon's store worker (a worker thread with its own database connection, writing in
+short transactions), so the daemon keeps serving while it runs. A socket lost during
 a restore waits for the daemon's reconnect and resumes up to three times, then ends
 partially, as a daemon-routed CLI sync does.
 

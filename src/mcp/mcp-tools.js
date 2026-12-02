@@ -36,6 +36,7 @@ import {
     getReadStates,
 } from "../core/db.js";
 import { searchPage } from "../core/search.js";
+import { awaitSearchIndex } from "../core/search-index.js";
 import { parsePeriod } from "../utils/date-range.js";
 import { downloadSyncedMedia, DOWNLOADABLE_KINDS, fetchJpegTwin, messageAttachment } from "../core/sync-v2/media.js";
 import { mediaPlainSize } from "../core/keystore/media-seal.js";
@@ -120,6 +121,7 @@ import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from ".
 import { INBOX_META, inboxHandler } from "./inbox-tool.js";
 import { botSendRefusal, gateBotThreads } from "./bot-threads.js";
 import { BotSendError } from "../core/zbot/channel.js";
+import { resolveBots } from "../core/zbot/settings.js";
 import {
     annotateSentBy,
     createAgentPresence,
@@ -132,7 +134,7 @@ import { markFor } from "../core/routing-policy.js";
 
 /** The conversation ids a raw read names (moved to src/core/hidden-chats.js; `read run` uses it too). */
 export { readThreadIds } from "../core/hidden-chats.js";
-import { resolveHiddenChats, resolveMediaDelivery } from "../core/deploy-policy.js";
+import { resolveHiddenChats, resolveMediaDelivery, resolveReadMarks } from "../core/deploy-policy.js";
 import { resolveCurrentUserNames, withCurrentSenderNames } from "../core/current-user-names.js";
 import {
     aliasFor,
@@ -814,6 +816,8 @@ export function registerTools(
                 // An absence notice's one send (`pass`) claims nothing: the conversation stays the queued client's.
                 let pass = false;
                 if (router?.enabled() && target && String(target).toLowerCase() !== "me") {
+                    // A route naming a label grants by the account's labels: read them first after a start.
+                    await router.ready?.(who);
                     const g = router.guard(who, String(target), args[0]?.quoteMsgId ?? null);
                     if (!g.ok) {
                         router.noteRefused?.(who, String(target), g.code);
@@ -946,6 +950,8 @@ export function registerTools(
                 });
                 try {
                     const who = callerOf(args[0]?.consumer ?? null);
+                    if (router?.enabled() && (ISOLATED_READS.includes(name) || ISOLATED_LISTS.includes(name)))
+                        await router.ready?.(who);
                     // Per-agent privacy (Pro): a conversation never routed to this agent cannot be read.
                     if (
                         router &&
@@ -1054,6 +1060,8 @@ export function registerTools(
         stateless: server?.statelessHttp === true,
         hidden: () => hiddenSet(),
         hiddenMode: () => hiddenMode(),
+        // zalo_conversation 'read' / 'seen': the account's read-marks setting, said in the reply (never a refusal).
+        readMarks: () => resolveReadMarks({ config, accountId: ownIdOf(api) ?? undefined }),
         securePage: () => getSecurePage(),
         threadName: (id) => nameCache?.get?.(String(id))?.name ?? null,
         // zalo_profile 'usage': the media folder this server downloads into.
@@ -2799,7 +2807,7 @@ export function registerTools(
         {
             title: "Zalo Sync Status",
             description:
-                "Read the progress and final result of a zalo_sync job without starting or repeating anything. Omit `jobId` for the latest job (or idle). `completed` only means the runner returned: read `result.reason` for partial, timeout or socket loss; it is not proof that all history was restored. The last ten jobs are kept in memory until the server restarts.",
+                "Read the progress and final result of a zalo_sync job without starting or repeating anything. Omit `jobId` for the latest job (or idle). `completed` only means the runner returned: read `result.reason` for partial, timeout or socket loss; it is not proof that all history was restored. A `messages` job carries `eventLoop` (`maxMs`, `p99Ms`): the longest this server's event loop waited while it ran (it stays low: the restore decodes and stores in a worker thread). The last ten jobs are kept in memory until the server restarts.",
             inputSchema: z
                 .object({
                     jobId: z
@@ -2895,6 +2903,9 @@ export function registerTools(
         },
         async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context }) => {
             try {
+                // A daemon builds its search index beside it: a search that comes meanwhile waits for it, never
+                // building it inline (src/core/search-index.js).
+                await awaitSearchIndex();
                 const page = searchPage({
                     query,
                     accents,
@@ -4858,6 +4869,30 @@ export function registerTools(
     server.registerTool(
         "zalo_inbox",
         INBOX_META,
-        inboxHandler({ callerOf, routingNow, presence: buffer?.agentPresence ?? null, router }),
+        inboxHandler({
+            callerOf,
+            routingNow,
+            presence: buffer?.agentPresence ?? null,
+            router,
+            assistant: buffer?.assistant ?? null,
+            // An owner's request an agent names (zalo_inbox assistant msgId): looked up in the buffer.
+            lookup: (msgId) => buffer?.read?.(undefined, 0)?.messages?.find((m) => String(m?.msgId) === msgId) ?? null,
+            ownId: () => ownIdOf(api) || null,
+            // The owner's proofs (src/mcp/assistant-tools.js ownerProof): My Documents, the Zalo Bots' linked owners,
+            // the owner's vouch on an OAuth grant, and what a proof opened (src/mcp/owner-access.js).
+            myDocs: (threadId) => {
+                let send2me = null;
+                try {
+                    send2me = api.getContext?.()?.loginInfo?.send2me_id ?? null;
+                } catch {
+                    /* no context */
+                }
+                return [ownIdOf(api), send2me].some((id) => id && String(id) === String(threadId));
+            },
+            botOwnersOf: (bot) =>
+                resolveBots({ config, accountId: ownIdOf(api) || null }).bots.find((b) => b.slug === bot)?.owners ?? [],
+            ownerGrantOf: buffer?.ownerGrantOf ?? null,
+            ownerAccess: buffer?.ownerAccess ?? null,
+        }),
     );
 }

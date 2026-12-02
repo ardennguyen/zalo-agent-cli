@@ -22,7 +22,7 @@ import {
 import { recentConversations } from "../core/recent-conversations.js";
 import { describeReadState, readStateLabel } from "../core/read-state.js";
 import { pinnedConversations } from "../core/sync-v2/conv-state.js";
-import { markConversationRead, unreadMarkAnchor } from "../core/receipts.js";
+import { leftUnreadReply, markConversationRead, unreadMarkAnchor } from "../core/receipts.js";
 import {
     AUTO_DELETE_TTLS,
     SEEN_ANCHOR_SCAN_DEPTH,
@@ -448,9 +448,11 @@ export function registerConvCommands(program, deps = {}) {
             'Mark a conversation as read, as Zalo\'s "Mark as read" does: a seen receipt for every cached ' +
                 "incoming message newer than your read position (up to 50), a reaction-seen receipt when a reaction " +
                 'is unread, and removing the manual unread mark when it is set. The sender sees "Seen" unless your ' +
-                "seen status is hidden (profile set seen-status 0)",
+                "seen status is hidden (profile set seen-status 0). Needs --read: without it nothing is sent and the " +
+                "chat stays unread on your phone and computers",
         )
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
+        .option("--read", "Mark the chat read on Zalo (without it, the command sends nothing and says so)")
         .option(
             "--mark-only",
             "Only remove the manual unread mark (the red dot): Zalo's real unread count stays and nothing is marked seen",
@@ -469,6 +471,13 @@ export function registerConvCommands(program, deps = {}) {
             const type = threadTypeOf(opts.type);
             if (type === null) {
                 error(`Invalid --type "${opts.type}": use 0 (user) or 1 (group).`);
+                return;
+            }
+
+            // Marking a chat read on Zalo is asked for, never a side effect: without --read nothing goes out.
+            if (!opts.read) {
+                const left = leftUnreadReply({ threadId, type, command: "zalo-agent conv read" });
+                output(left, program.opts().json, () => warning(left.note));
                 return;
             }
 

@@ -7,6 +7,7 @@
 
 import { drainReactionBacklog, DEFAULT_MAX_PAGES, DEFAULT_TIMEOUT_MS } from "../../zalo/listener/reactions.js";
 import { storeLiveReaction } from "../live-store.js";
+import { runInTransaction } from "../db.js";
 
 export { DEFAULT_MAX_PAGES, DEFAULT_TIMEOUT_MS };
 
@@ -24,7 +25,24 @@ const storeBacklogReaction = (r) => storeLiveReaction(r, { source: "backlog" });
  *   skippedRemovals: number, byType: object, truncated: boolean, unresolved: object[]}>}
  */
 export function drainReactions(opts = {}) {
-    return drainReactionBacklog({ ...opts, store: storeBacklogReaction });
+    return drainReactionBacklog({ ...opts, store: storeBacklogReaction, inOnePage: inOneCommit });
+}
+
+/**
+ * Run a batch of writes in one commit (every commit is a synced write); a transaction that cannot be had (no database
+ * open) runs them as they are.
+ */
+function inOneCommit(fn) {
+    let ran = false;
+    try {
+        return runInTransaction(() => {
+            ran = true;
+            return fn();
+        });
+    } catch (e) {
+        if (ran) throw e;
+        return fn();
+    }
 }
 
 /**
@@ -44,9 +62,14 @@ export function drainReactions(opts = {}) {
  * @returns {number} how many were placed this time
  */
 export function placeUnresolvedReactions(unresolved = []) {
-    let placed = 0;
-    for (const r of unresolved || []) {
-        if (storeBacklogReaction(r).stored) placed++;
-    }
-    return placed;
+    const each = () => {
+        let placed = 0;
+        for (const r of unresolved || []) {
+            if (storeBacklogReaction(r).stored) placed++;
+        }
+        return placed;
+    };
+    // Hundreds of reactions in one commit rather than one each.
+    if (!unresolved?.length) return 0;
+    return inOneCommit(each);
 }

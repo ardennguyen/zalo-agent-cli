@@ -194,7 +194,7 @@ zalo-agent conv pin <threadId>               # Pin to the top of the list
 zalo-agent conv unpin <threadId>             # Unpin
 zalo-agent conv archive <threadId>           # Move to Zalo's Other tab
 zalo-agent conv unarchive <threadId>         # Move back to Focused
-zalo-agent conv read <threadId>              # Clear unread + send a seen receipt
+zalo-agent conv read <threadId> --read       # Clear unread + send a seen receipt (without --read: nothing sent)
 zalo-agent conv forget <threadId>            # Remove ALL local data for one conversation
 zalo-agent conv forget --orphans             # ...for every conversation the account no longer has
 ```
@@ -328,7 +328,7 @@ To run **multiple Zalo accounts live at once**, launch one MCP server per accoun
 | `zalo_sticker` / `zalo_link` | Find stickers (`msg sticker-list`, `sticker-detail`) / a link's preview and safety (`msg link-preview`, `scan-url`) | `action`, `keyword?`, `stickerIds?` / `url` |
 | `zalo_official` | Any `oa`, `zbs`, `social` or `bot` command by its CLI name, on the official logins (not `oa login\|setup\|init\|listen`, `social setup\|login`, `bot login`, `bot webhook set`); omit `command` to list them | `command?`, `args?`, `options?` (flag names without dashes), `confirm?`, `dryRun?` |
 | `zalo_file` | Upload a file for a later send when you are not on the server's machine (`upload_begin` gives a one-time `uploadUrl`; `upload` takes `data` or `url`), then pass `{fileId}`; `info`, `list`, `delete` |
-| `zalo_inbox` | Who you are among the agents sharing the account (`whoami`), your presence (`status`), every agent's presence (`agents`) |
+| `zalo_inbox` | Who you are among the agents sharing the account (`whoami`), your presence (`status`), every agent's presence (`agents`), the owner's guidelines for you (`guidelines`), a conversation's Chat history brief when the owner allows it (`brief`), the assistant's shared features (scheduled tasks, tasks, reports, workspace files, rules) when `routing.assistant` is set (`assistant`: no `tool` lists them, `tool` + `args` calls one, `threadId` = the conversation you act in; the owner's rights only with his proof: an OAuth connection he confirmed as his own, or `msgId` of his request), and a conversation opened for the owner's proven request (`owner_access`) |
 
 Sync requests share the daemon socket and lock. Reuse requestId and arguments after a timeout; keep polling the same job. Ten jobs are held in RAM, lost on restart. No safe cancellation is exposed. Never initiate restore merely because coverage reports a gap. [Details](../docs/mcp-sync.md) / [Tiếng Việt](../docs/mcp-sync.vi.md).
 

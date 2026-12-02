@@ -179,6 +179,32 @@ export const MAX_BOARD_CONCURRENCY = 3;
 /** Zalo's "too many requests". */
 const TOO_MANY_REQUESTS = 221;
 
+/**
+ * Board and reminder answers that say this account has no board in the conversation at all, as Zalo names them: the
+ * group no longer exists (161), the account is not a member (164) or not allowed in it (166, and 167 as group info
+ * answers it), the DM's peer is not a friend (-20017) or blocked this account (-20018). Asking again changes nothing
+ * until the conversation comes back (a rejoin, a new message), so such a thread is `gone`, not failed.
+ */
+export const BOARD_GONE_CODES = Object.freeze({
+    161: "group-not-found",
+    164: "not-member",
+    166: "not-allowed",
+    167: "not-member",
+    "-20017": "not-friend",
+    "-20018": "blocked",
+});
+
+/**
+ * The Zalo code of an answer that means the conversation has no board for this account, or null.
+ *
+ * @param {unknown} e - a thrown board or reminder call
+ * @returns {number|null}
+ */
+export function boardGoneCode(e) {
+    const code = Number(e?.code);
+    return Number.isInteger(code) && Object.hasOwn(BOARD_GONE_CODES, String(code)) ? code : null;
+}
+
 /** The id a board item or reminder is known by, for the "did the page move" check. */
 const itemKey = (item) => {
     const d = item?.data ?? item;
@@ -189,9 +215,10 @@ const itemKey = (item) => {
 /**
  * Sync board items and reminders for the given threads.
  *
- * Every per-thread call is individually guarded: one thread that 403s (a group
- * you were removed from, a DM with a blocked user) must not abort a run that
- * covers hundreds of others. A 221 ("too many requests") is different: it is
+ * Every per-thread call is individually guarded: one thread that 403s must not
+ * abort a run that covers hundreds of others. A group you were removed from or
+ * that no longer exists, or a DM whose peer blocked you, answers with a code
+ * from BOARD_GONE_CODES: that thread is counted `gone`, not failed. A 221 ("too many requests") is different: it is
  * about the account, not the thread, so the whole pass stops there and says how
  * many threads were left (`stoppedBy: "rate-limit"`, `left`, `nextThreadId`).
  *
@@ -211,11 +238,13 @@ const itemKey = (item) => {
  * @param {number} [opts.maxPages=Infinity] - opt-in board page bound per thread
  * @param {readonly number[]} [opts.networkRetryDelaysMs] - pauses before a call that got no answer is sent again
  * @param {(p: object) => void} [opts.onProgress] - one `{phase: "thread",
- *   threadId, ok}` event per finished thread, where `ok` is false if any of
- *   that thread's own calls failed. Callers that clear per-thread state must
- *   check it.
+ *   threadId, ok, gone?, code?}` event per finished thread, where `ok` is false if any of
+ *   that thread's own calls failed, or if Zalo said the account has no board there (`gone: true` and its `code`,
+ *   BOARD_GONE_CODES). Callers that clear per-thread state must check it.
  * @returns {Promise<{threads:number, boardItems:number, reminders:number, failed:number, failures:Array<object>,
- *   stalled:number, stoppedBy:null|"rate-limit", left:number, nextThreadId:string|null}>}
+ *   gone:number, goneCodes:Record<string, number>, stalled:number, stoppedBy:null|"rate-limit", left:number,
+ *   nextThreadId:string|null}>} `failed`: threads with a real failure (`failures` lists up to 20 of their calls);
+ *   `gone`: threads Zalo said have no board for this account, by code in `goneCodes`
  */
 export async function syncBoards(opts = {}) {
     const {
@@ -239,6 +268,8 @@ export async function syncBoards(opts = {}) {
         reminders: 0,
         failed: 0,
         failures: [],
+        gone: 0,
+        goneCodes: {},
         stalled: 0,
         stoppedBy: null,
         left: 0,
@@ -247,7 +278,6 @@ export async function syncBoards(opts = {}) {
     if (!api || !threads.length) return stats;
 
     const note = (threadId, what, e) => {
-        stats.failed++;
         if (stats.failures.length < 20) stats.failures.push({ threadId, what, reason: describeZaloError(e) });
     };
     /** First thread index a rate limit left undone; the pass ends there. */
@@ -273,7 +303,15 @@ export async function syncBoards(opts = {}) {
             // count would clear the flag for a thread whose fetch actually
             // failed -- losing the one signal that says to come back to it.
             let hadFailure = false;
+            // Zalo's answer that the account has no board here (BOARD_GONE_CODES): the thread is gone, not failed,
+            // and its other calls are not sent.
+            let goneCode = null;
             const noteHere = (what, e) => {
+                const code = boardGoneCode(e);
+                if (code !== null && !String(what).endsWith("-write")) {
+                    goneCode ??= code;
+                    return;
+                }
                 hadFailure = true;
                 note(t.threadId, what, e);
             };
@@ -326,7 +364,7 @@ export async function syncBoards(opts = {}) {
                 }
             }
 
-            if (reminders) {
+            if (reminders && goneCode === null) {
                 const seen = new Set();
                 for (let page = 1; ; page++) {
                     let list;
@@ -365,11 +403,19 @@ export async function syncBoards(opts = {}) {
             }
 
             stats.threads++;
+            if (hadFailure) stats.failed++;
+            // A thread with a real failure counts as failed even when another of its calls said gone.
+            const gone = !hadFailure && goneCode !== null;
+            if (gone) {
+                stats.gone++;
+                stats.goneCodes[goneCode] = (stats.goneCodes[goneCode] ?? 0) + 1;
+            }
             onProgress({
                 phase: "thread",
                 threadId: t.threadId,
                 name: t.name,
-                ok: !hadFailure,
+                ok: !hadFailure && !gone,
+                ...(gone && { gone: true, code: goneCode }),
                 done: stats.threads,
                 total: threads.length,
                 boardItems: stats.boardItems,

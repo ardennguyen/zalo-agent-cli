@@ -54,10 +54,10 @@ máy chủ đang chạy. Tệp và biến môi trường chỉ được đọc m
 | môi trường | `.env`, `--env-file`, `EnvironmentFile` của systemd (chỉ để khởi động: port, địa chỉ bind, `publicUrl`, bộ cung cấp khóa, *tham chiếu* tới thông tin xác thực admin) |
 | **chính sách** | theo tenant `<CONFIG_DIR>/tenants/<tenantId>.json` (cho tài khoản của các người dùng thuộc tenant và các tài khoản liệt kê trong `quota.tenant.accounts`), rồi theo người dùng `<CONFIG_DIR>/users/<userId>.json` (cho các tài khoản người đó sở hữu), rồi theo tài khoản `<accountDir>/policy.json` |
 
-Chính sách nhận `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `routing.*`, `approval.*`, `media.deliver`, `media.inlineMaxBytes`,
+Chính sách nhận `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `readMarks`, `routing.*`, `approval.*`, `media.deliver`, `media.inlineMaxBytes`,
 `media.allowDeliver`, `media.linkTtl`, `media.tempfileTtl`, `media.linkAuth`, `media.linkRateLimit`,
 `media.capability.*`, `media.autoOpen`, `webhook`, `webhookBatchSize`, `webhookMaxAge`, `quota.*`, `retention.*`,
-`groups.onLeave`, `presence.*`, `session.renew.*`, `bots` và `botEvents` (chỉ trong chính sách riêng của tài khoản) và các giới hạn `uploads.*` (trừ `uploads.localPaths`, `localPathRoots` và `allowPrivateUrls`) (`presence.alwaysOn.*` chỉ có trong chính sách của tenant hoặc người dùng;
+`groups.onLeave`, `presence.*`, `session.renew.*`, `bots`, `botEvents` và `logging.supportContent` (chỉ trong chính sách riêng của tài khoản) và các giới hạn `uploads.*` (trừ `uploads.localPaths`, `localPathRoots` và `allowPrivateUrls`) (`presence.alwaysOn.*` chỉ có trong chính sách của tenant hoặc người dùng;
 `quota.tenant.*` chỉ có trong chính sách của tenant). Khóa chỉ đọc khi khởi động (`httpPort`, `host`, `publicUrl`, `tls`,
 `oauth`, `trustedProxies`, `admin`, `media.downloadDir`, bộ cung cấp khóa và các tùy chọn của nó, `accounts`) và mọi bí
 mật (`webhookSecret`) bị từ chối với `restartRequired`; khóa khác bị từ chối vì không biết. Các tệp được niêm phong bằng
@@ -392,6 +392,14 @@ luồng mặc định, và chỉ sau cùng tới chủ (`human`); mỗi lần nh
 `before` và `reason`, và báo cho chủ trong My Documents. Nhận việc, tạm dừng, trả lời theo tin, tập
 trung và dự phòng cần `routing.claims: true`.
 
+**`routing.myDocuments`** (tài khoản) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: tin của chủ
+trong My Documents đi đâu. My Documents cũng là thư mục ghi chú và tệp của chủ, nên khi có khóa này chỉ tin được gắn thẻ
+mới tới agent: với handler là một agent, `@<từ>` ở đầu tin hoặc `#<từ>` ở bất kỳ đâu (slug của agent hoặc một từ trong
+`words`, so sánh bỏ `@`/`#`, khoảng trắng và hoa thường); với `routes`, từ kích hoạt của một luồng hoặc `@<agent>`. Mọi
+tin khác, kể cả tin trả lời, tới `nobody` (`route.by: "myDocuments"`, chỉ được ghi nhận). Không đặt: My Documents được
+định tuyến như mọi cuộc trò chuyện. `owners` của một Zalo Bot (`bots.<tên>.owners`) làm tin của chủ gửi bot được tính
+là của chủ với `senders: owner`.
+
 - Mỗi agent đọc tin của mình: `zalo_get_messages` và `zalo_wait_for_message` nhận `view: "mine"` (mặc định khi bật phân
   luồng) hoặc `"all"` (mỗi tin có `forMe`). Kết nối chưa gắn agent không nhận tin mới.
 - **Chặn gửi:** agent gửi vào cuộc trò chuyện chủ đang trả lời bị từ chối với `HUMAN_ACTIVE`; vào cuộc agent khác đang
@@ -412,6 +420,124 @@ trung và dự phòng cần `routing.claims: true`.
   cuộc trò chuyện), `claim`, `unclaim`, `send` (gửi từ tài khoản này kèm dấu của nhân viên). Nhân viên chỉ thấy các cuộc
   được phân cho mình hoặc mình đang giữ (`NOT_ROUTED`). Fleet controller phát mỗi sự kiện mới trên
   `GET /zalo/admin/events` dưới tên `routing` (không gửi qua webhook admin).
+
+**Quy tắc của chủ cho các agent (`routing.guidelines`, tài khoản).** Quy tắc chủ viết cho Trợ lý cũng có thể tới các
+agent khác gắn với tài khoản. Khối này gồm `items` (tối đa 400: `id`, `title`, `text` tối đa 65.536 ký tự, tổng
+1.048.576, `scope`, `routed`), các nhóm quyền của tài khoản `groups` (tối đa 100, theo thứ tự: nhóm đầu tiên khớp với
+một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người gửi) và `instructionsMax` (mặc định **4000** ký tự, 500 đến
+16.000):
+
+```json
+"guidelines": {
+  "items": [
+    {"id": "tone", "title": "Giọng văn", "text": "Câu ngắn, lịch sự.", "scope": "all"},
+    {"id": "dev1", "title": "Ticket", "text": "Luôn gắn link ticket.", "scope": "agent:dev"},
+    {"id": "vip", "title": "VIP", "text": "Ưu tiên trả lời khách VIP.", "scope": "group:g1"},
+    {"id": "own", "title": "Chỉ Trợ lý", "text": "…", "scope": "chat:<id cuộc trò chuyện>", "routed": false}
+  ],
+  "groups": [
+    {"id": "g0", "who": "owner"},
+    {"id": "g1", "who": "people", "users": ["<user id>"], "phones": ["0901234567"]},
+    {"id": "g2", "who": "groups", "groups": ["<id nhóm>"]},
+    {"id": "g3", "who": "everyone"}
+  ]
+}
+```
+
+- **Phạm vi**: `all` (cả tài khoản), `agents` (mọi agent gắn với tài khoản), `agent:<slug>` (một agent),
+  `chat:<id cuộc trò chuyện>`, `group:<id nhóm quyền>`. **`routed`** (mặc định `true`): `false` giữ một quy tắc `all`,
+  `chat` hoặc `group` chỉ cho Trợ lý; `agents` và `agent:` vốn dành cho các agent. Bản thân Trợ lý (agent loại
+  `companion`) không nhận quy tắc qua engine: quy tắc của nó đi cùng cài đặt riêng.
+- **Nhóm quyền**: `owner` (chủ: `routing.owners`, các id tìm được cho `routing.ownerPhones`, chính tài khoản), `people`
+  (`users`, và `phones` tra qua tài khoản như `ownerPhones`), `groups` (id cuộc trò chuyện nhóm), `everyone`. Người gửi
+  quyết định nhóm (tin riêng: người kia; tin nhóm: người gửi, nếu không có thì chính nhóm).
+- **Khi kết nối**, chỉ dẫn MCP của agent có phần `YOUR GUIDELINES` với các quy tắc của cả tài khoản và của riêng nó
+  (không bao giờ của một cuộc trò chuyện), cắt ở `instructionsMax`; tên các quy tắc không vừa được liệt kê.
+- **`zalo_inbox` `guidelines`** (`threadId`, `senderId` tùy chọn) trả các quy tắc đang áp dụng cho agent gọi, từ rộng
+  tới hẹp (tài khoản, agent, nhóm quyền, cuộc trò chuyện), kèm `group` của cuộc trò chuyện và `rev` (12 ký tự hex, đổi
+  khi một quy tắc được thêm, xóa hoặc sửa). Khi bật riêng tư theo agent, cuộc không phân cho agent bị `NOT_ROUTED`; kết
+  nối chưa gắn agent không nhận gì.
+- **Mỗi tin đã phân công** mà agent đọc (`zalo_get_messages`, `zalo_wait_for_message`) có `route.guidelines: [ids]` và
+  `route.guidelinesRev` cho agent đó, không bao giờ có nội dung: agent đọc lại khi rev đổi.
+- Khối không hợp lệ bị bỏ qua toàn bộ và được ghi log một lần; không agent nào nhận nửa danh sách.
+
+**Tóm tắt lịch sử trò chuyện (`routing.briefAgents`, tài khoản).** Các agent (slug, tối đa 50; mặc định không có) được
+đọc bản tóm tắt của Trợ lý về một cuộc trò chuyện (trí nhớ của nó) bằng **`zalo_inbox` `brief`** (`threadId`). Từ chối:
+`NOT_BOUND`, `BRIEF_OFF` (agent không có trong danh sách), `NOT_ROUTED` (tắt phân công, hoặc luồng của agent không phủ
+cuộc trò chuyện: đã phân cho nó hoặc nó quan sát, một luồng của nó nêu cuộc đó hoặc nhãn của nó, hoặc nó là đích của
+luồng mặc định và chưa phân cho agent khác). Engine không bao giờ đọc tệp của Trợ lý: nó phát sự kiện phân công
+`briefRequest` (`requestId`, `threadId`, `agent`; chỉ có id) và chờ tối đa 20 giây câu trả lời, gửi về qua
+`POST /access/<ownId>/routing` `{action: "brief", requestId, threadId, text, rev}` hoặc `{…, code}` (`NO_BRIEF`,
+`COMPANION_DID_NOT_ANSWER`, `TOO_LARGE`, `COMPANION_ERROR`); bản tóm tắt tối đa 48 KB (UTF-8). Kết quả là
+`{brief: {text, rev, at}}`, `{brief: null, code}`, hoặc `{status: "pending", requestId, retryAfterSec}` khi chưa có
+câu trả lời kịp (hỏi lại; yêu cầu mở 10 phút). Câu trả lời chỉ giữ trong bộ nhớ 5 phút, không bao giờ ghi ra đĩa.
+
+**Tính năng của Trợ lý cho các agent (`routing.assistant`, tài khoản).** `{url}`: địa chỉ http(s) (không chứa thông tin
+đăng nhập) nhận các lệnh gọi tính năng của Trợ lý từ agent. Có khóa này, mọi kết nối MCP trừ của chính Trợ lý (agent đã
+gắn, hoặc kết nối không gắn agent nào: routing tắt, khóa hay ứng dụng cấp tài khoản) dùng được **`zalo_inbox`
+`assistant`**: không có `tool` thì liệt kê các tool được dùng (`{tools: [{name, description, inputSchema}]}`), có `tool`
+và `args` thì gọi một tool (`{result}`; kết quả lỗi được đánh dấu lỗi). `threadId` là cuộc trò chuyện đang làm việc; bên
+nhận quyết định từng lần gọi được làm gì (trong một cuộc trò chuyện: theo quy tắc của những người trong đó; không có: như
+mọi người khác, theo quy tắc "mọi người khác" của tài khoản, không bao giờ như chủ).
+
+**Bằng chứng của chủ.** Quyền của chủ (quản lý công việc định kỳ, công việc, quy tắc của chủ), và với agent, làm việc ở
+cuộc trò chuyện ngoài các tuyến của nó, cần bằng chứng do chính engine kiểm tra; bên gọi không tự khai được. Một trong hai:
+
+- **chính kết nối đó**: một grant OAuth mà console đã đánh dấu là kết nối của chính chủ tài khoản (admin API `PUT
+  /access/<ownId>/oauth/grants/<grantId>/owner {owner, by}`; SAGENT chỉ làm vậy cho người sở hữu tài khoản). Không cần
+  tin nhắn, nhưng dấu của engine không bao giờ tự đủ: bên nhận xác nhận lại chủ ở mỗi lệnh `assistant` và mỗi lần mở
+  `owner_access` (`{op: "verify", ...}`; bị từ chối hay không trả lời thì không mở gì), và cửa sổ mà kết nối đó đã mở
+  đóng ngay khi dấu bị xóa. Khóa API, token triển khai hay stdio không bao giờ là bằng chứng; hoặc
+- **`msgId` của yêu cầu của chủ**, không quá 30 phút, có trong bộ đệm của engine: tin của chủ trong My Documents có gắn
+  thẻ cho Trợ lý (theo `routing.myDocuments`; khi routing tắt, bên nhận kiểm tra thẻ theo tên của nó, `tagCheck: true`),
+  tin trong DM với một Zalo Bot của tài khoản từ người mà bot đó liên kết là chủ (`bots.<bot>.owners`; bot chưa liên kết
+  không bao giờ là bằng chứng), hoặc, với agent đã gắn, tin của chủ đã phân cho nó theo từ kích hoạt. Mỗi tin chỉ chứng
+  minh một yêu cầu (sau đó: `PROOF_USED`; lưu trong `owner-proofs.json`, chỉ id và thời gian).
+
+Mọi `msgId` khác bị từ chối (`NOT_OWNER_REQUEST`, không gửi gì). Engine chuyển bằng chứng thành `ownerRequest`:
+`{kind: "message", msgId, threadId, fromThreadId, senderId, source: my-documents|bot-owner|routed, tagCheck?}` hoặc `{kind:
+"oauth-owner", grantId, by, threadId?, senderId}`. Một lệnh gọi có bằng chứng (và **`zalo_inbox` `owner_access`** với
+`threadId`) mở cuộc trò chuyện đó cho bên gọi trong 30 phút: tool Zalo của agent dùng được ở đó kể cả ngoài các tuyến
+và khi bật riêng tư theo agent, và lệnh `assistant` ở đó mang bằng chứng. Chỉ cuộc trò chuyện đó, chỉ trong thời hạn;
+mỗi lần mở là một sự kiện routing (`ownerAccess`) và một dòng log chỉ có id. Không có bằng chứng: vẫn `NOT_ROUTED`. Kết
+nối không gắn agent giữ nguyên quyền với tool Zalo như trước (routing không giới hạn nó). Mỗi yêu cầu là một POST JSON ký như webhook (`Authorization: Bearer <secret>`,
+`X-Zalo-Signature: sha256=<HMAC-SHA256 của body>`, khóa webhook của tài khoản): `{op: "list", accountId, agent, sub?,
+threadId?, ownerRequest?}` hoặc `{op: "call", accountId, agent, sub?, threadId?, ownerRequest?, tool, args}` (`agent` là
+null với kết nối không gắn agent, kèm `connection: {credential, name}`); từ chối là `{code, message}` và tới agent
+dưới dạng `<code>: <message>`. Liệt kê chờ 20 giây, gọi chờ 90 giây (nếu không: `ASSISTANT_UNREACHABLE`; lệnh gọi khi đó
+có thể đã được thực hiện). Engine từ chối: `NOT_BOUND`, `NOT_FOR_ASSISTANT` (kết nối của chính Trợ lý), `ASSISTANT_OFF`
+(không có khóa), `NOT_ROUTED` (riêng tư theo agent và cuộc trò chuyện chưa từng phân cho agent). Mặc định: không có (không
+cung cấp). Agent đã gắn được báo trong hướng dẫn MCP.
+
+### Nội dung riêng tư trong log (`logging.supportContent`)
+
+Log của daemon (`daemon.log`, hoặc journal của `mcp start`, `listen` hay `fleet serve` chạy foreground) được bất kỳ ai
+vận hành máy chủ đọc, nên nó không chứa nội dung riêng tư: không có nội dung hay bản xem trước tin nhắn, không có tên
+người gửi, liên hệ, nhóm hay cuộc trò chuyện, không có số điện thoại hay email, không có tên tệp của người dùng, không có
+đầu ra của mô hình và không có trường hồ sơ nào. Một dòng log chỉ ghi id (thread, tin nhắn, tài khoản, người dùng), loại,
+số lượng, kích thước, thời lượng và mã. Chỗ nào lẽ ra có nội dung như vậy (dòng sự kiện của `listen`, query string của
+dòng HTTP request, một trường văn bản trong tham số hay kết quả của một giai đoạn sync) thì ghi `‹private N chars›`.
+
+**Quyền hỗ trợ (`logging.supportContent`, tài khoản).** Khi cần hỗ trợ, chủ tài khoản có thể cho log của tài khoản hiện
+nội dung đó trong một thời gian giới hạn:
+
+```json
+{ "logging": { "supportContent": { "until": "2026-12-31T18:00:00Z", "grant": "0a1b2c3d4e5f60718293a4b5c6d7e8f9" } } }
+```
+
+- `until`: thời điểm ISO-8601 theo UTC (`Z`), tối đa 31 ngày kể từ lúc đặt. `grant`: id của lần cấp quyền (32 ký tự
+  hex) cho biết ai đã cho phép, để đối chiếu. Trường nào khác đều bị từ chối; `null` (hoặc không có khóa) là tắt.
+- Chỉ chính sách riêng của tài khoản nhận khóa này (không phải của người dùng hay tenant), qua các đường ghi thông
+  thường (`policy set`, admin API, thả tệp); daemon đang chạy áp dụng ngay.
+- Khi `until` còn ở phía trước, daemon của tài khoản đó ghi nội dung, và mọi dòng có nội dung đều bắt đầu bằng
+  `[support-content]` (với `ZALO_LOG_FORMAT=json`, `msg` bắt đầu bằng nó và đối tượng có `"supportContent": true`).
+  Khi `until` qua đi, việc che nội dung tự quay lại theo đồng hồ: không cần đổi chính sách, đẩy hay khởi động lại.
+- Log ghi lúc bật và lúc tắt, không kèm nội dung:
+  `[logging] support content on for this account until <until> (grant <8 ký tự hex đầu>)` và
+  `[logging] support content off for this account`.
+- Quyền của tài khoản khác không bao giờ làm hiện nội dung của tài khoản này. Một tiến trình phục vụ nhiều tài khoản
+  (fleet controller) chỉ hiện nội dung của một dòng khi dòng đó gắn với một tài khoản mà nó biết đang có quyền; nếu không
+  thì che.
 
 ### Gia hạn phiên đăng nhập đã lưu (`session.renew`)
 
@@ -481,6 +607,7 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_MCP_CONFIRM_MODE` | có | ai xác nhận một thao tác không hoàn tác được của tool (thu hồi, xóa, rời nhóm, …): `agent` (mặc định; bên gọi gửi `confirm: true`), `human` (server tự hỏi người dùng: qua MCP form elicitation khi chạy stdio, còn lại qua một trang duyệt dùng một lần có link trong kết quả, dùng được cả qua HTTP) hoặc `off` (không hỏi; `zalo_write` vẫn cần `confirm`) | | `confirmMode` |
 | `ZALO_MCP_HIDDEN_CHATS` | có | MCP server cho thấy gì về các cuộc trò chuyện ẩn: `exclude` (mặc định: bỏ khỏi mọi danh sách, tìm kiếm, lịch sử và sự kiện), `contentless` (bỏ khỏi danh sách; sự kiện trong đó chỉ đến dưới dạng `{event, hidden: true}`, không có thread id hay nội dung) hoặc `include` (hiện như mọi cuộc khác: giao chúng cho agent) | | `hiddenChats` |
 | `ZALO_MCP_OWN_MY_DOCUMENTS` | có | `true` chuyển tin nhắn chính tài khoản gửi trong My Documents của mình (Cloud của tôi, `me`) tới agent: `zalo_get_messages`, `zalo_wait_for_message`, notifier và webhook, mỗi tin có `isSelf: true`, để chủ tài khoản trò chuyện với trợ lý ở đó. Mọi tin tự gửi khác vẫn bị bỏ, và tin trả lời của chính agent qua `zalo_send_message` không quay lại agent. Mặc định `false`: không tin tự gửi nào tới agent | | `ownMyDocuments` |
+| `ZALO_MCP_READ_MARKS` | có | Agent và add-on làm việc trên tài khoản có được tự đánh dấu đã đọc trên Zalo hay không: `off` (mặc định) để mọi cuộc trò chuyện vẫn chưa đọc cho chủ tài khoản trên điện thoại và máy tính, `on` dành cho tài khoản tự động hoàn toàn. Engine không tự đánh dấu đã đọc trong cả hai trường hợp: `zalo_conversation` `read` và `seen` chỉ đánh dấu khi được gọi, và phản hồi ghi rõ cài đặt (`readMarks`, `readMarksSource`). Không phải con trỏ cục bộ: `zalo_mark_read` không đánh dấu gì trên Zalo. CLI không đọc biến này (`conv read` và `msg seen` cần `--read`) | | `readMarks` |
 | `ZALO_MCP_AGENT` | không | Tên người gọi của máy chủ stdio cục bộ: là `stdio:<tên>` cho khối `routing` (chữ thường, số, `-`). Chưa đặt: `stdio` | | |
 | `ZALO_MCP_ALLOW_PIN_ARGUMENT` | có | `true` cho phép các tool trò chuyện ẩn nhận mã PIN qua input `pin`. Mặc định `false`: input bị ghi vào log của MCP client và ngữ cảnh của mô hình. Chỉ dành cho client không phải AI | | `allowPinArgument` |
 | `ZALO_MCP_APPROVAL_SECRET` | có | trang duyệt (`confirmMode: "human"`) hỏi thêm gì ngoài một cú bấm, để một agent mở được link cũng không tự duyệt được hành động của chính nó: `pin` (mã PIN trò chuyện ẩn, có khóa tạm khi sai), `password` (mật khẩu người duyệt đặt bằng `zalo-agent mcp approver set`, chỉ lưu dạng băm scrypt có salt), `none` (bấm là duyệt: yếu hơn) hoặc `auto` (mặc định: mật khẩu người duyệt khi đã đặt và link đi qua agent, nếu không thì không hỏi gì và kết quả ghi `approverSecret: false`) | | `approval.secret` |
@@ -510,7 +637,7 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_FLEET_JOBS` |  | số tác vụ tài khoản (đồng bộ, tải tệp đính kèm, dọn dữ liệu) fleet controller chạy cùng lúc (vượt thì `429 JOBS_BUSY`). Mặc định `2` | | |
 | `ZALO_FLEET_SUPERVISOR` |  | `systemd` hoặc `spawn`: ai khởi động, dừng và khởi động lại từng tài khoản cho `fleet start\|stop\|restart` và `fleet serve`. Không đặt: systemd với tài khoản có unit `zalo-mcp@<ownId>` đã nạp và đang chạy, lỗi hoặc được bật, còn lại thì tự spawn daemon. `common.env` do `fleet generate` tạo đặt `systemd` | | |
 | `ZALO_FLEET_WEBHOOK`, `ZALO_FLEET_WEBHOOK_SECRET` |  | webhook admin của fleet controller: mọi sự kiện `account_state` và sự kiện thêm bằng QR được POST dạng JSON, ký giống webhook của daemon (`Authorization: Bearer` + `X-Zalo-Signature`) khi có secret | | |
-| `ZALO_LOG_LEVEL` | có | `error`, `warn`, `info` (mặc định) hoặc `debug` (thêm một dòng cho mỗi HTTP request và mỗi tin nhắn) | `--log-level` | |
+| `ZALO_LOG_LEVEL` | có | `error`, `warn`, `info` (mặc định) hoặc `debug` (thêm một dòng cho mỗi HTTP request và mỗi tin nhắn: id, nội dung riêng tư ghi là `‹private N chars›`, xem [Nội dung riêng tư trong log](#nội-dung-riêng-tư-trong-log-loggingsupportcontent)) | `--log-level` | |
 | `ZALO_LOG_FORMAT` | có | `text` (mặc định, mỗi dòng có thời gian) hoặc `json` (mỗi dòng một đối tượng) | | |
 | `ZALO_LOG_MAX_SIZE`, `ZALO_LOG_KEEP` | có | xoay `daemon.log` khi đạt dung lượng này (mặc định `50m`, tối thiểu `4k`) và giữ chừng này file (mặc định 3) | | |
 | `ZALO_AGENT_NO_UPDATE_CHECK` |  | giá trị bất kỳ: không bao giờ chạy kiểm tra cập nhật `npm view` | | |
@@ -582,6 +709,7 @@ Các API chính thức không có khóa `mcp-config.json` nào; biến môi trư
 | `confirmMode` | chưa đặt (= `agent`) | `agent`, `human` hoặc `off`: ai xác nhận một thao tác không hoàn tác được của tool. Đặt `agent` cho AI agent; `human` để server tự hỏi người dùng |
 | `hiddenChats` | chưa đặt (= `exclude`) | `exclude`, `contentless` hoặc `include`: agent thấy gì về trò chuyện ẩn (xem biến ở trên) |
 | `ownMyDocuments` | chưa đặt (= `false`) | `true` chuyển tin của chủ tài khoản trong My Documents của mình tới agent, có `isSelf: true` (xem biến ở trên) |
+| `readMarks` | chưa đặt (= `"off"`) | `"on"` cho phép tự đánh dấu đã đọc các cuộc trò chuyện của tài khoản trên Zalo (tài khoản tự động hoàn toàn); `"off"` để chúng chưa đọc cho chủ tài khoản (xem biến ở trên) |
 | `routing` | chưa đặt (không có agent, hiện dấu, `90s`) | `{agents, marks, presenceWindow}`: các agent dùng chung tài khoản, gắn với thông tin xác thực, và dấu của chúng (§1 "Nhiều agent dùng chung một tài khoản") |
 | `bots` | chưa đặt (không bot nào chạy, không gì thay đổi) | `{<bot>: {mode, handler, enabled, pollTimeout, webhookUrl, pacing, quota}}`: các Zalo Bot của tài khoản mà daemon chạy (mặc định: `webhook` khi bot có `webhookUrl`, nếu không thì `poll` (chỉ để phát triển và thử nghiệm: Zalo không giữ hàng đợi), `companion`, `30` (tối đa 50), `1s` mỗi cuộc trò chuyện, `10` lần mỗi giây mỗi bot, `3000` mỗi tháng); token đến qua admin API, không bao giờ ở đây ([zalo-bot.vi.md](zalo-bot.vi.md#trong-daemon-của-tài-khoản-kênh-bot)) |
 | `botEvents` | chưa đặt | `{url}`: luồng sự kiện của edge mà các bot chế độ webhook được kéo từ đó ([zalo-bot.vi.md](zalo-bot.vi.md#4-chế-độ-webhook-luồng-sự-kiện-của-edge)) |

@@ -46,6 +46,7 @@ import { setPolicyProvider } from "./policy-layer.js";
 import { setTenantLookup, setUserLookup } from "./storage-quota.js";
 import { changedKeys, flattenPolicy, mergePolicy, policyGet, validatePolicy } from "./policy-schema.js";
 import { onLeaveChangeNote } from "./group-exit.js";
+import { clearSupportContent, setSupportContent } from "./log-privacy.js";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 
 /** The account's policy file. */
@@ -1258,15 +1259,22 @@ export function dropPolicyFile(file, policy) {
  */
 export function startPolicyRuntime({ ownId, onChange, log = (l) => console.error(l) }) {
     const loaded = loadPoliciesStrict(ownId);
+    // The account's support access to its private log content (`logging.supportContent`, ./log-privacy.js): read now
+    // and at every change that touches it; its `until` ends it by the clock alone.
+    const applySupport = () =>
+        setSupportContent(ownId, policyGet(effectivePolicy(ownId), "logging.supportContent") ?? null, { log });
+    applySupport();
     const watcher = watchPolicies({ ownId, log });
     const off = onPolicyChange((change) => {
         if (!change.accounts.includes(String(ownId))) return;
+        if (touches(change.changed, ["logging"])) applySupport();
         onChange?.(change.changed, change);
     });
     return {
         stop() {
             watcher.stop();
             off();
+            clearSupportContent(ownId);
         },
         describe: () =>
             `account rev ${loaded.account?.rev ?? 0}` +

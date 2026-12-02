@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { openDatabase } from "./sqlite.js";
+import { openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
 import { assertLeaseCurrent } from "./fleet-lease.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
@@ -507,6 +507,51 @@ export function initDb(dbPath) {
     return db;
 }
 
+/**
+ * What a second writer of the open database needs (the restore's store worker, src/core/sync-v2/store-worker.js): its
+ * file, its key and its row-MAC key. Stays in this process; never logged.
+ *
+ * @returns {{path: string, key: Buffer, rowMacKey: Buffer}|null} null without an open file database
+ */
+export function writerSecrets() {
+    const s = db ? writerSecretsOf(db) : null;
+    return s && rowMacKeys ? { ...s, rowMacKey: rowMacKeys.current } : null;
+}
+
+/**
+ * How many WAL pages a commit on this connection may leave before it checkpoints them into the database file (SQLite's
+ * default is 1000). The connection that commits past the mark does the checkpoint, on its own thread: while the
+ * restore's store worker fills the WAL, a live message's commit here would copy the worker's pages, so the store
+ * worker turns it off here (0) for the run and checkpoints on its own connection.
+ *
+ * @param {number} pages
+ * @returns {number} what it was
+ */
+export function setWalAutocheckpoint(pages) {
+    if (!db) throw new Error("Database not initialized");
+    const was = Number(db.pragma("wal_autocheckpoint", { simple: true }));
+    db.pragma(`wal_autocheckpoint = ${Math.max(0, Math.floor(Number(pages) || 0))}`);
+    return was;
+}
+
+/**
+ * Open this thread's connection to a database another thread opened with {@link initDb}, with what
+ * {@link writerSecrets} gave: no schema work, no repairs, no migration (the first open did them). For a worker thread,
+ * whose module state is its own.
+ *
+ * @param {{path: string, key: Uint8Array, rowMacKey: Uint8Array}} secrets
+ * @returns {import("better-sqlite3-multiple-ciphers").Database}
+ */
+export function attachWriterDb({ path, key, rowMacKey }) {
+    if (db?.open) db.close();
+    db = openWriterConnection(path, key);
+    dbGeneration++;
+    rowMacKeys = { current: Buffer.from(rowMacKey), retired: () => [] };
+    registerRowMacFunction(db, rowMacKeys.current);
+    retentionFloor = Number(db.prepare("SELECT value FROM sync_state WHERE key = 'retentionFloor'").get()?.value) || 0;
+    return db;
+}
+
 /** True when a message at this time is at or before the retention floor: a purge removed it and it stays removed. */
 function belowFloor(msg) {
     const ts = Number(msg?.timestamp);
@@ -617,11 +662,15 @@ export function purgeMessagesThrough(cutoff) {
 }
 
 /**
- * Write the WAL back into the database file and truncate it, after a purge (the deleted rows' old pages leave the WAL).
+ * Write the WAL back into the database file, after a purge (the deleted rows' old pages leave the WAL): `TRUNCATE`
+ * (the default) also empties the file, and waits for other writers to do it; `PASSIVE` never waits (a daemon, whose
+ * restore may be writing on another connection).
+ *
+ * @param {"TRUNCATE"|"PASSIVE"} [mode]
  */
-export function checkpointDb() {
+export function checkpointDb(mode = "TRUNCATE") {
     if (!db) throw new Error("Database not initialized");
-    db.pragma("wal_checkpoint(TRUNCATE)");
+    db.pragma(`wal_checkpoint(${mode === "PASSIVE" ? "PASSIVE" : "TRUNCATE"})`);
 }
 
 /**
@@ -890,19 +939,25 @@ let insertStmtGen = -1;
  * @param {string} opaqueId
  * @param {string} uid - numeric
  * @param {string} name
+ * @param {{limit?: number}} [o] - at most this many rows (a sender of tens of thousands of messages is filled in
+ *   steps: call again while it returns `limit`)
  * @returns {number} rows changed
  */
-export function fillOpaqueSender(opaqueId, uid, name) {
+export function fillOpaqueSender(opaqueId, uid, name, { limit } = {}) {
     if (!db) throw new Error("Database not initialized");
     if (!/^[1-9][0-9]*$/.test(String(uid)) || !/[^0-9]/.test(String(opaqueId))) return 0;
     assertLeaseCurrent();
-    return db
-        .prepare(
-            `UPDATE messages SET senderId = @uid,
-               senderName = CASE WHEN COALESCE(senderName, '') = '' THEN @name ELSE senderName END
-             WHERE senderId = @opaque`,
-        )
-        .run({ uid: String(uid), name: String(name || ""), opaque: String(opaqueId) }).changes;
+    const params = { uid: String(uid), name: String(name || ""), opaque: String(opaqueId) };
+    const set = `UPDATE messages SET senderId = @uid,
+               senderName = CASE WHEN COALESCE(senderName, '') = '' THEN @name ELSE senderName END`;
+    if (Number.isFinite(limit) && limit > 0) {
+        return db
+            .prepare(
+                `${set} WHERE rowid IN (SELECT rowid FROM messages WHERE senderId = @opaque LIMIT ${Math.floor(limit)})`,
+            )
+            .run(params).changes;
+    }
+    return db.prepare(`${set} WHERE senderId = @opaque`).run(params).changes;
 }
 
 /**
@@ -910,15 +965,23 @@ export function fillOpaqueSender(opaqueId, uid, name) {
  *
  * @param {string} uid
  * @param {string} name
+ * @param {{limit?: number}} [o] - at most this many rows (call again while it returns `limit`)
  * @returns {number} rows changed
  */
-export function fillBlankSenderName(uid, name) {
+export function fillBlankSenderName(uid, name, { limit } = {}) {
     if (!db) throw new Error("Database not initialized");
     if (!name) return 0;
     assertLeaseCurrent();
-    return db
-        .prepare("UPDATE messages SET senderName = @name WHERE senderId = @uid AND COALESCE(senderName, '') = ''")
-        .run({ uid: String(uid), name: String(name) }).changes;
+    const params = { uid: String(uid), name: String(name) };
+    const which = "senderId = @uid AND COALESCE(senderName, '') = ''";
+    if (Number.isFinite(limit) && limit > 0) {
+        return db
+            .prepare(
+                `UPDATE messages SET senderName = @name WHERE rowid IN (SELECT rowid FROM messages WHERE ${which} LIMIT ${Math.floor(limit)})`,
+            )
+            .run(params).changes;
+    }
+    return db.prepare(`UPDATE messages SET senderName = @name WHERE ${which}`).run(params).changes;
 }
 
 /**
@@ -1288,11 +1351,18 @@ export function backfillTextNorm({ chunk = 5000, maxRows = Infinity, onProgress 
  * @param {number} [opts.budgetMs=Infinity] - stop after about this long (0: do nothing)
  * @param {boolean} [opts.foldOnly=false] - stop once every row has its fold
  * @param {number} [opts.sliceRows=20000] - rows indexed per transaction
+ * @param {number} [opts.foldRows=5000] - rows folded per transaction
  * @param {(p: {phase: string, done: number, total: number|null}) => void} [opts.onProgress] - called after each slice
  *   is committed
  * @returns {{ready: boolean, phase: "ready"|"fold"|"index"}}
  */
-export function ensureSearchIndex({ budgetMs = Infinity, sliceRows = 20000, foldOnly = false, onProgress } = {}) {
+export function ensureSearchIndex({
+    budgetMs = Infinity,
+    sliceRows = 20000,
+    foldRows = 5000,
+    foldOnly = false,
+    onProgress,
+} = {}) {
     if (!db) throw new Error("Database not initialized");
     if (searchReady) return { ready: true, phase: "ready" };
     if (String(getSyncState("searchIndexReady")) === "1") {
@@ -1307,7 +1377,8 @@ export function ensureSearchIndex({ budgetMs = Infinity, sliceRows = 20000, fold
     let total = null;
     for (;;) {
         const r = backfillTextNorm({
-            maxRows: 5000,
+            chunk: Math.min(5000, foldRows),
+            maxRows: foldRows,
             onProgress: (d) => onProgress?.({ phase: "fold", done: folded + d, total }),
         });
         if (total === null) total = r.updated + (r.remaining ? foldTodoCount() : 0);
@@ -1700,6 +1771,28 @@ export function getThreadNames(limit = null) {
 }
 
 /**
+ * {@link getThreadNames} for some conversations only: one indexed read each, not a read of every conversation.
+ *
+ * @param {Iterable<string>} threadIds
+ * @returns {Map<string, {name: string, type: string|null}>}
+ */
+export function getThreadNamesOf(threadIds) {
+    const map = new Map();
+    try {
+        const stmt = db.prepare("SELECT threadId, name, type FROM threads WHERE threadId = ?");
+        for (const id of threadIds) {
+            const t = stmt.get(String(id));
+            if (!t) continue;
+            const name = t.type === "dm" ? dmTitle(t.threadId, t.name) : t.name;
+            map.set(String(t.threadId), { name: name || String(t.threadId), type: t.type });
+        }
+    } catch {
+        /* an empty or unopened cache just means folders fall back to thread ids */
+    }
+    return map;
+}
+
+/**
  * Messages carrying at least one downloadable attachment, newest first.
  *
  * Reads the `has_attachment` flag rather than scanning `raw_data`, which is
@@ -1868,6 +1961,25 @@ export function getOrphanThreads(liveThreadIds = null) {
     if (!Array.isArray(liveThreadIds)) return rows.filter(gone);
     const live = new Set(liveThreadIds.map(String));
     return rows.filter((r) => gone(r) || !live.has(String(r.threadId)));
+}
+
+/**
+ * The ids of the conversations the account no longer has, by the rule {@link getOrphanThreads} reads (the gone marker
+ * set, no chat message newer), without its per-thread message counts: one indexed look per marked thread, cheap
+ * enough for a pass that only needs to leave them out (the board pass).
+ *
+ * @returns {Set<string>}
+ */
+export function getGoneThreadIds() {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db
+        .prepare(
+            "SELECT t.threadId FROM threads t WHERE t.leftAt IS NOT NULL AND t.leftAt > 0 AND NOT EXISTS " +
+                "(SELECT 1 FROM messages m WHERE m.threadId = t.threadId AND m.timestamp > t.leftAt " +
+                "AND COALESCE(m.type, '') <> 'group_event')",
+        )
+        .all();
+    return new Set(rows.map((r) => String(r.threadId)));
 }
 
 /**
@@ -2101,6 +2213,51 @@ export function clearThreadUpTo(threadId, at) {
         ).run(id, cut);
         const deleted = db.prepare("DELETE FROM messages WHERE threadId = ? AND timestamp <= ?").run(id, cut).changes;
         return { deleted, localPaths };
+    })();
+}
+
+/**
+ * The start of a "delete conversation" cleared in steps (src/core/live-store.js `clearConversationUpTo`): the
+ * conversation's delete marker raised to `at` (never lowered), so from here on no writer stores a message at or before
+ * it, while the rows already cached go a chunk at a time ({@link deleteThreadChunkUpTo}).
+ *
+ * @param {string} threadId
+ * @param {number} at - epoch ms
+ */
+export function markThreadCleared(threadId, at) {
+    if (!db) throw new Error("Database not initialized");
+    const id = String(threadId);
+    db.transaction(() => {
+        db.prepare("INSERT OR IGNORE INTO threads (threadId) VALUES (?)").run(id);
+        raiseDeleteMarker(id, Number(at));
+    })();
+}
+
+/**
+ * One step of a "delete conversation" cleared in steps: at most `limit` of the conversation's messages at or before
+ * `at`, with their reactions (their search entries and row MACs go by trigger), in one short transaction.
+ *
+ * @param {string} threadId
+ * @param {number} at - epoch ms
+ * @param {number} [limit]
+ * @returns {{deleted: number, localPaths: string[]}} the media files of the removed messages, for the caller to drop
+ */
+export function deleteThreadChunkUpTo(threadId, at, limit = 500) {
+    if (!db) throw new Error("Database not initialized");
+    const id = String(threadId);
+    const cut = Number(at);
+    if (!Number.isFinite(cut) || cut <= 0) return { deleted: 0, localPaths: [] };
+    return db.transaction(() => {
+        const rows = db
+            .prepare("SELECT rowid AS r, msgId, localPath FROM messages WHERE threadId = ? AND timestamp <= ? LIMIT ?")
+            .all(id, cut, Math.max(1, Math.floor(limit)));
+        const delReaction = db.prepare("DELETE FROM reactions WHERE msgId = ?");
+        const delMessage = db.prepare("DELETE FROM messages WHERE rowid = ?");
+        for (const row of rows) {
+            delReaction.run(row.msgId);
+            delMessage.run(row.r);
+        }
+        return { deleted: rows.length, localPaths: rows.map((r) => r.localPath).filter(Boolean) };
     })();
 }
 

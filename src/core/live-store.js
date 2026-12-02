@@ -934,16 +934,26 @@ export function noteBoardChange(event) {
  */
 export function storeReceipts(payload, status) {
     const list = Array.isArray(payload) ? payload : payload ? [payload] : [];
-    let updated = 0;
-    for (const entry of list) {
-        const d = entry?.data || entry || {};
-        const msgId = d.msgId ?? d.globalMsgId;
-        if (msgId === undefined || msgId === null) continue;
-        try {
-            updated += setMessageStatus(String(msgId), status).changes || 0;
-        } catch {
-            /* one bad receipt must not stop the rest */
+    const each = () => {
+        let updated = 0;
+        for (const entry of list) {
+            const d = entry?.data || entry || {};
+            const msgId = d.msgId ?? d.globalMsgId;
+            if (msgId === undefined || msgId === null) continue;
+            try {
+                updated += setMessageStatus(String(msgId), status).changes || 0;
+            } catch {
+                /* one bad receipt must not stop the rest */
+            }
         }
+        return updated;
+    };
+    // A burst of receipts (hundreds after a reconnect) in one commit, not one each: every commit is a synced write.
+    // Raising a status is idempotent, so a transaction that could not be had is simply done receipt by receipt.
+    if (list.length < 2) return { updated: each() };
+    try {
+        return { updated: runInTransaction(each) };
+    } catch {
+        return { updated: each() };
     }
-    return { updated };
 }

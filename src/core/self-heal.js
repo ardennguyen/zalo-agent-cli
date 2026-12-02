@@ -112,6 +112,8 @@ import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
 import { CMD_VERIFY, createQueueVerifier, idsOf } from "../zalo/queues/queue-verify.js";
 import { controlCursorsOf, readControls } from "../zalo/queues/control-queue.js";
 import { describeGap } from "./sync-v2/gap-advice.js";
+import { STORE_SLICE_MS, yieldLoop } from "./sync-v2/slices.js";
+import { performance } from "node:perf_hooks";
 import { queueOverflowEvent, repairGroupsFromCloud } from "./overflow-repair.js";
 
 /** THREAD_TYPE.Group; anything else is a 1-1. */
@@ -432,54 +434,79 @@ export function createSelfHeal({
             .catch((e) => say(`overflow repair failed: ${e?.message || e}`));
     }
 
-    /** Write one page's rows as the listener would have, had it seen them live. */
+    /** Write one page's rows as the listener would have, had it seen them live (one frame's re-push: a handful). */
     function storeRows(queue, rows, ownId, cursorId) {
-        const isGroup = queue.threadType === THREAD_GROUP;
-        const out = { added: [], untouched: 0, removals: 0, newest: null, oldestTs: null, older: 0, failed: 0 };
+        const out = newStoreOut();
+        for (const raw of rows) storeRow(queue, raw, ownId, cursorId, out);
+        return out;
+    }
+
+    /**
+     * {@link storeRows} for an offline backlog, which can be thousands of rows (every page of hours offline): the
+     * event loop is handed back whenever the rows have held it for {@link STORE_SLICE_MS}, so the socket and live
+     * messages are served while the backlog is written.
+     */
+    async function storeRowsSliced(queue, rows, ownId, cursorId) {
+        const out = newStoreOut();
+        let since = performance.now();
         for (const raw of rows) {
-            if (!raw || typeof raw !== "object") continue;
-            const row = { ...raw }; // the message models rewrite their data in place
-            const ts = Number(row.ts);
-            if (Number.isFinite(ts) && ts > 0) out.oldestTs = out.oldestTs === null ? ts : Math.min(out.oldestTs, ts);
-            // lastId means "after this" in every use Zalo makes of it; a
-            // row from before the cursor says the server read it differently.
-            if (isId(row.msgId) && idGreater(cursorId, row.msgId)) out.older++;
-            try {
-                const content = row.content;
-                if (
-                    content &&
-                    typeof content === "object" &&
-                    !Array.isArray(content) &&
-                    Object.hasOwn(content, "deleteMsg")
-                ) {
-                    // A recall: the listener turns exactly this shape into its `undo` event.
-                    if (storeUndo(new Undo(ownId, row, isGroup)).stored) out.removals++;
-                    continue;
-                }
-                const msg = isGroup ? new GroupMessage(ownId, row) : new UserMessage(ownId, row);
-                if (isRemovalMessage(msg.data)) {
-                    if (storeLiveDelete(msg).stored) out.removals++;
-                    continue;
-                }
-                const r = storeHistoryMessage(msg, { src: "offline" });
-                if (r.stored) out.added.push({ msg, info: r.info });
-                else {
-                    out.untouched++;
-                    // A row deliberately not written is handled; one whose write failed is not.
-                    if (r.failed) out.failed++;
-                }
-                // The cursor may pass this row only because it is in zalo.db now.
-                const id = String(row.msgId ?? "");
-                if (isId(id) && getMessageById(id) && (!out.newest || idGreater(id, out.newest.id))) {
-                    out.newest = { id, ts: Number.isFinite(ts) && ts > 0 ? ts : now() };
-                }
-            } catch (e) {
-                out.untouched++;
-                out.failed++;
-                say(`a recovered row was not stored: ${e?.message || e}`);
+            if (performance.now() - since >= STORE_SLICE_MS) {
+                await yieldLoop();
+                since = performance.now();
             }
+            storeRow(queue, raw, ownId, cursorId, out);
         }
         return out;
+    }
+
+    function newStoreOut() {
+        return { added: [], untouched: 0, removals: 0, newest: null, oldestTs: null, older: 0, failed: 0 };
+    }
+
+    /** Write one recovered row into `out`'s counts. */
+    function storeRow(queue, raw, ownId, cursorId, out) {
+        const isGroup = queue.threadType === THREAD_GROUP;
+        if (!raw || typeof raw !== "object") return;
+        const row = { ...raw }; // the message models rewrite their data in place
+        const ts = Number(row.ts);
+        if (Number.isFinite(ts) && ts > 0) out.oldestTs = out.oldestTs === null ? ts : Math.min(out.oldestTs, ts);
+        // lastId means "after this" in every use Zalo makes of it; a
+        // row from before the cursor says the server read it differently.
+        if (isId(row.msgId) && idGreater(cursorId, row.msgId)) out.older++;
+        try {
+            const content = row.content;
+            if (
+                content &&
+                typeof content === "object" &&
+                !Array.isArray(content) &&
+                Object.hasOwn(content, "deleteMsg")
+            ) {
+                // A recall: the listener turns exactly this shape into its `undo` event.
+                if (storeUndo(new Undo(ownId, row, isGroup)).stored) out.removals++;
+                return;
+            }
+            const msg = isGroup ? new GroupMessage(ownId, row) : new UserMessage(ownId, row);
+            if (isRemovalMessage(msg.data)) {
+                if (storeLiveDelete(msg).stored) out.removals++;
+                return;
+            }
+            const r = storeHistoryMessage(msg, { src: "offline" });
+            if (r.stored) out.added.push({ msg, info: r.info });
+            else {
+                out.untouched++;
+                // A row deliberately not written is handled; one whose write failed is not.
+                if (r.failed) out.failed++;
+            }
+            // The cursor may pass this row only because it is in zalo.db now.
+            const id = String(row.msgId ?? "");
+            if (isId(id) && getMessageById(id) && (!out.newest || idGreater(id, out.newest.id))) {
+                out.newest = { id, ts: Number.isFinite(ts) && ts > 0 ? ts : now() };
+            }
+        } catch (e) {
+            out.untouched++;
+            out.failed++;
+            say(`a recovered row was not stored: ${e?.message || e}`);
+        }
     }
 
     /** Resolve what the covered window covers; re-record what it does not. */
@@ -562,7 +589,7 @@ export function createSelfHeal({
                 maxPages,
                 log: say,
             });
-            const s = storeRows(p.queue, r.rows, ownId, p.cursor.id);
+            const s = await storeRowsSliced(p.queue, r.rows, ownId, p.cursor.id);
             if (s.newest) advance(p.queue.queueName, s.newest);
             // Not acknowledged: an offline batch is never verified (`skip_offline_verify`, see the file header).
             if (r.resetTo) writeCursor(p.queue.queueName, { id: r.resetTo, ts: now() });

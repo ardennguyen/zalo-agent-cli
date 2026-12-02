@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { openDatabase } from "./sqlite.js";
+import { openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
 import { assertLeaseCurrent } from "./fleet-lease.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
@@ -507,6 +507,51 @@ export function initDb(dbPath) {
     return db;
 }
 
+/**
+ * What a second writer of the open database needs (the restore's store worker, src/core/sync-v2/store-worker.js): its
+ * file, its key and its row-MAC key. Stays in this process; never logged.
+ *
+ * @returns {{path: string, key: Buffer, rowMacKey: Buffer}|null} null without an open file database
+ */
+export function writerSecrets() {
+    const s = db ? writerSecretsOf(db) : null;
+    return s && rowMacKeys ? { ...s, rowMacKey: rowMacKeys.current } : null;
+}
+
+/**
+ * How many WAL pages a commit on this connection may leave before it checkpoints them into the database file (SQLite's
+ * default is 1000). The connection that commits past the mark does the checkpoint, on its own thread: while the
+ * restore's store worker fills the WAL, a live message's commit here would copy the worker's pages, so the store
+ * worker turns it off here (0) for the run and checkpoints on its own connection.
+ *
+ * @param {number} pages
+ * @returns {number} what it was
+ */
+export function setWalAutocheckpoint(pages) {
+    if (!db) throw new Error("Database not initialized");
+    const was = Number(db.pragma("wal_autocheckpoint", { simple: true }));
+    db.pragma(`wal_autocheckpoint = ${Math.max(0, Math.floor(Number(pages) || 0))}`);
+    return was;
+}
+
+/**
+ * Open this thread's connection to a database another thread opened with {@link initDb}, with what
+ * {@link writerSecrets} gave: no schema work, no repairs, no migration (the first open did them). For a worker thread,
+ * whose module state is its own.
+ *
+ * @param {{path: string, key: Uint8Array, rowMacKey: Uint8Array}} secrets
+ * @returns {import("better-sqlite3-multiple-ciphers").Database}
+ */
+export function attachWriterDb({ path, key, rowMacKey }) {
+    if (db?.open) db.close();
+    db = openWriterConnection(path, key);
+    dbGeneration++;
+    rowMacKeys = { current: Buffer.from(rowMacKey), retired: () => [] };
+    registerRowMacFunction(db, rowMacKeys.current);
+    retentionFloor = Number(db.prepare("SELECT value FROM sync_state WHERE key = 'retentionFloor'").get()?.value) || 0;
+    return db;
+}
+
 /** True when a message at this time is at or before the retention floor: a purge removed it and it stays removed. */
 function belowFloor(msg) {
     const ts = Number(msg?.timestamp);
@@ -617,11 +662,15 @@ export function purgeMessagesThrough(cutoff) {
 }
 
 /**
- * Write the WAL back into the database file and truncate it, after a purge (the deleted rows' old pages leave the WAL).
+ * Write the WAL back into the database file, after a purge (the deleted rows' old pages leave the WAL): `TRUNCATE`
+ * (the default) also empties the file, and waits for other writers to do it; `PASSIVE` never waits (a daemon, whose
+ * restore may be writing on another connection).
+ *
+ * @param {"TRUNCATE"|"PASSIVE"} [mode]
  */
-export function checkpointDb() {
+export function checkpointDb(mode = "TRUNCATE") {
     if (!db) throw new Error("Database not initialized");
-    db.pragma("wal_checkpoint(TRUNCATE)");
+    db.pragma(`wal_checkpoint(${mode === "PASSIVE" ? "PASSIVE" : "TRUNCATE"})`);
 }
 
 /**

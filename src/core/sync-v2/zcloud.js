@@ -13,6 +13,7 @@ import {
     removeCloudItemsBefore,
     removeCloudItemsByZKey,
     removeCloudItemsExcept,
+    runInTransaction,
     sweepCloudItemsNotSeenSince,
     upsertCloudItem,
 } from "../db.js";
@@ -115,24 +116,39 @@ export function applyQueuePage(items, opts = {}) {
         }
         return out;
     }
-    for (const raw of adds) {
-        const row = normalizeCloudItem(raw, ownId);
-        if (!row) continue;
-        try {
-            upsertCloudItem({ ...row, seenAt });
-            out.added++;
-        } catch (e) {
-            if (out.failures.length < 20) out.failures.push({ noiseId: row.noiseId, reason: e.message });
+    // The page's index writes (up to a few hundred items) in one commit, not one each: every commit is a synced
+    // write. A transaction that cannot be had does them one by one.
+    const indexWrites = () => {
+        const done = { added: 0, removed: 0, threadsCleared: 0, failures: [] };
+        for (const raw of adds) {
+            const row = normalizeCloudItem(raw, ownId);
+            if (!row) continue;
+            try {
+                upsertCloudItem({ ...row, seenAt });
+                done.added++;
+            } catch (e) {
+                done.failures.push({ noiseId: row.noiseId, reason: e.message });
+            }
         }
+        for (const raw of removes) done.removed += removeCloudItemsByZKey(removalKeysOf(raw, ownId));
+        for (const raw of clears) {
+            const { threadId, deletedAt } = threadClearOf(raw);
+            if (!threadId) continue;
+            done.removed += removeCloudItemsBefore(threadId, deletedAt);
+            done.threadsCleared++;
+        }
+        return done;
+    };
+    let written;
+    try {
+        written = runInTransaction(indexWrites);
+    } catch {
+        written = indexWrites();
     }
-    for (const raw of removes) out.removed += removeCloudItemsByZKey(removalKeysOf(raw, ownId));
-    for (const raw of clears) {
-        const { threadId, deletedAt } = threadClearOf(raw);
-        if (!threadId) continue;
-        const n = removeCloudItemsBefore(threadId, deletedAt);
-        out.removed += n;
-        out.threadsCleared++;
-    }
+    out.added += written.added;
+    out.removed += written.removed;
+    out.threadsCleared += written.threadsCleared;
+    for (const f of written.failures) if (out.failures.length < 20) out.failures.push(f);
     for (const raw of clears) {
         const del = conversationDeleteOf(raw, ownId);
         if (!del) continue;

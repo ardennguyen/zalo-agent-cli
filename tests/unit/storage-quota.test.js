@@ -38,8 +38,10 @@ import {
     resolveQuota,
     resolveRetention,
     runStoragePass,
+    runStoragePassSliced,
     stepQuota,
 } from "../../src/core/storage-quota.js";
+import { LOOP_STALL_LIMIT_MS, watchLoop } from "../helpers/loop-watch.js";
 import { applyPolicy } from "../../src/core/policy-store.js";
 import { writeStorageFile } from "../../src/core/keystore/config.js";
 import { openOutbox, purgeDeadDeliveries } from "../../src/core/webhook-outbox.js";
@@ -177,6 +179,28 @@ describe("storage quota: retention rules and the floor", () => {
         closeDb();
         const fts = runReadOnlyQuery(a.file, "SELECT count(*) AS n FROM messages_fts");
         assert.equal(fts.rows[0].n, 29, "no search entry outlives its message");
+    });
+
+    it("a daemon's pass purges in steps, the event loop handed back between them, with the same result", async () => {
+        const rows = 4000;
+        const policy = noPolicy({ retention: { messages: "30d" } });
+        const one = account({ rows, files: 40, textBytes: 200 });
+        const whole = await watchLoop(() => runStoragePass({ ownId: one.id, now: NOW, policy }));
+        const sliced = account({ rows, files: 40, textBytes: 200 });
+        const steps = await watchLoop(() => runStoragePassSliced({ ownId: sliced.id, now: NOW, policy }));
+        console.error(
+            `[loop] retention purge of ${whole.result.retention.messages.rows} rows: in one step the loop was held ` +
+                `${whole.maxMs.toFixed(0)} ms, in steps ${steps.maxMs.toFixed(0)} ms`,
+        );
+        assert.equal(steps.result.retention.messages.rows, rows - 29);
+        assert.deepEqual(steps.result.retention.messages, whole.result.retention.messages);
+        assert.equal(getRetentionFloor(), NOW - 30 * DAY, "the floor stands at the cutoff");
+        assert.equal(getMessageById("m0"), null);
+        assert.ok(getMessageById(`m${rows - 1}`));
+        assert.ok(!existsSync(join(sliced.media, "m0.bin")), "the purged messages' files are gone");
+        assert.ok(steps.maxMs < LOOP_STALL_LIMIT_MS, `the sliced pass held the loop ${steps.maxMs.toFixed(0)} ms`);
+        const v = verifyMessageRows();
+        assert.equal(v.bad + v.missing + v.orphanMacs, 0);
     });
 
     it("a purged message is never stored again: not by the listener's or sync's upsert, nor by a history fetch", () => {

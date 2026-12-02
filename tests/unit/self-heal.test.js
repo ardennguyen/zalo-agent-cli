@@ -36,6 +36,7 @@ import { createStageLock, startDaemonChannel, syncViaDaemon } from "../../src/co
 import { createSocketTap } from "../../src/zalo/listener/socket-tap.js";
 import { createSelfHeal } from "../../src/core/self-heal.js";
 import { fakeListener } from "./support/fake-socket.js";
+import { LOOP_STALL_LIMIT_MS, watchLoop } from "../helpers/loop-watch.js";
 
 const ROOT = mkdtempSync(join(tmpdir(), "zalo-self-heal-"));
 let dbSeq = 0;
@@ -233,6 +234,21 @@ describe("self-heal: catch up from the offline queue on the daemon's own socket"
             assert.deepEqual(p.data.preIds, []);
             assert.match(String(p.data.reqId), /^req_\d+$/, "the expected reqId shape");
         }
+    });
+
+    it("(b) a large offline backlog is stored with the event loop handed back: the socket is served meanwhile", async () => {
+        // Hours offline: thousands of rows in a page. Each is written as the listener would have (its own commit); the
+        // loop is handed back between slices of them, so it is never held for the whole backlog.
+        const seed = nextId();
+        const rows = Array.from({ length: 3000 }, () => row(nextId()));
+        const d = daemon({ respond: scripted({ 511: [page(511, rows)] }) });
+        live(d.listener, row(seed));
+        const watched = await watchLoop(() => connectAndSettle(d));
+        console.error(
+            `[loop] an offline backlog of ${rows.length} rows: the loop was held ${watched.maxMs.toFixed(0)} ms`,
+        );
+        for (const r of [rows[0], rows[1500], rows.at(-1)]) assert.ok(getMessageById(r.msgId), "every row is stored");
+        assert.ok(watched.maxMs < LOOP_STALL_LIMIT_MS, `the backlog held the loop ${watched.maxMs.toFixed(0)} ms`);
     });
 
     it("(a) it asks one queue at a time, controls last: asked at once, Zalo answered only the first", async () => {

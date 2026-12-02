@@ -7,6 +7,7 @@
 
 import { drainReactionBacklog, DEFAULT_MAX_PAGES, DEFAULT_TIMEOUT_MS } from "../../zalo/listener/reactions.js";
 import { storeLiveReaction } from "../live-store.js";
+import { runInTransaction } from "../db.js";
 
 export { DEFAULT_MAX_PAGES, DEFAULT_TIMEOUT_MS };
 
@@ -44,9 +45,18 @@ export function drainReactions(opts = {}) {
  * @returns {number} how many were placed this time
  */
 export function placeUnresolvedReactions(unresolved = []) {
-    let placed = 0;
-    for (const r of unresolved || []) {
-        if (storeBacklogReaction(r).stored) placed++;
+    const each = () => {
+        let placed = 0;
+        for (const r of unresolved || []) {
+            if (storeBacklogReaction(r).stored) placed++;
+        }
+        return placed;
+    };
+    // Hundreds of reactions in one commit rather than one each; a transaction that cannot be had places them one by one.
+    if (!unresolved?.length) return 0;
+    try {
+        return runInTransaction(each);
+    } catch {
+        return each();
     }
-    return placed;
 }

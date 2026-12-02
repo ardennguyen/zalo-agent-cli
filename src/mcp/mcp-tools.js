@@ -4872,6 +4872,9 @@ export function registerTools(
             presence: buffer?.agentPresence ?? null,
             router,
             assistant: buffer?.assistant ?? null,
+            // An owner's request an agent names (zalo_inbox assistant msgId): looked up in the buffer.
+            lookup: (msgId) => buffer?.read?.(undefined, 0)?.messages?.find((m) => String(m?.msgId) === msgId) ?? null,
+            ownId: () => ownIdOf(api) || null,
         }),
     );
 }

@@ -46,7 +46,7 @@ function receiver(answer) {
     return { seen, fetch };
 }
 
-function setup({ extra = {}, answer = () => ({ body: { tools: [] } }) } = {}) {
+function setup({ extra = {}, answer = () => ({ body: { tools: [] } }), buffered = [] } = {}) {
     const routing = routingOf(extra);
     const runtime = createRouterRuntime({
         routingNow: () => routing,
@@ -62,6 +62,8 @@ function setup({ extra = {}, answer = () => ({ body: { tools: [] } }) } = {}) {
             presence: null,
             router: runtime,
             assistant,
+            lookup: (id) => buffered.find((m) => String(m.msgId) === id) ?? null,
+            ownId: () => OWN_ID,
         })({ action: "assistant", ...args });
         return r.isError ? { error: r.content[0].text, raw: r } : JSON.parse(r.content[0].text);
     };
@@ -91,6 +93,46 @@ describe("routing.assistant: the check", () => {
         });
         assert.equal(r.assistant, null);
         assert.deepEqual(routingOf().assistant, { url: URL_ });
+    });
+});
+
+describe("zalo_inbox assistant: the owner's rights only for a verified owner's request", () => {
+    const OWNER = "9001";
+    const msg = (o) => ({
+        msgId: "m1",
+        threadId: CUSTOMER,
+        senderId: OWNER,
+        timestamp: Date.now() - 60_000,
+        route: { to: "dev", by: "trigger" },
+        ...o,
+    });
+
+    it("forwards a signed ownerRequest for the owner's message the engine routed to this agent by its trigger", async () => {
+        const { as, rx } = setup({ buffered: [msg({}), msg({ msgId: "m2", senderId: OWN_ID, isSelf: true })] });
+        assert.equal((await as(DEV, { msgId: "m1" })).error, undefined);
+        assert.deepEqual(rx.seen[0].payload.ownerRequest, { msgId: "m1", threadId: CUSTOMER, senderId: OWNER });
+        await as(DEV, { msgId: "m2", tool: "schedules", args: { action: "list" } });
+        assert.deepEqual(rx.seen[1].payload.ownerRequest, { msgId: "m2", threadId: CUSTOMER, senderId: OWN_ID });
+    });
+
+    it("refuses an unknown, another agent's, an untriggered, a stranger's or an expired request, asking nothing", async () => {
+        const { as, rx } = setup({
+            buffered: [
+                msg({ msgId: "other", route: { to: "sales", by: "trigger" } }),
+                msg({ msgId: "routed", route: { to: "dev", by: "route" } }),
+                msg({ msgId: "stranger", senderId: CUSTOMER }),
+                msg({ msgId: "old", timestamp: Date.now() - 31 * 60_000 }),
+            ],
+        });
+        for (const id of ["forged", "other", "routed", "stranger", "old"])
+            assert.match((await as(DEV, { msgId: id })).error, /NOT_OWNER_REQUEST/, id);
+        assert.equal(rx.seen.length, 0);
+    });
+
+    it("without msgId no ownerRequest is sent, so the receiver gives anyone else's rights", async () => {
+        const { as, rx } = setup({ buffered: [msg({})] });
+        await as(DEV, { tool: "schedules", args: { action: "create", ownerRequest: { msgId: "m1" } } });
+        assert.equal(rx.seen[0].payload.ownerRequest, undefined, "an agent's args never carry it to the top");
     });
 });
 
@@ -176,7 +218,9 @@ describe("zalo_inbox assistant", () => {
     it("is told in the instructions only to a bound agent, when the key is set", () => {
         const routing = routingOf();
         const line = /`zalo_inbox` `assistant` lists the tools/;
+        const owner = /owner's rights come only with `msgId`/;
         assert.match(inboxInstructions(resolveCaller({ credential: DEV }, routing), routing), line);
+        assert.match(inboxInstructions(resolveCaller({ credential: DEV }, routing), routing), owner);
         assert.doesNotMatch(inboxInstructions(resolveCaller({ credential: AI }, routing), routing), line);
         const off = routingOf({ assistant: null });
         assert.doesNotMatch(inboxInstructions(resolveCaller({ credential: DEV }, off), off), line);

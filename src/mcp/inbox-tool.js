@@ -138,7 +138,8 @@ export const INBOX_META = {
         "assistant features you share (scheduled tasks, tasks, reports, workspace files, its rules): without `tool` " +
         "the tools you may use, each with its description and arguments; with `tool` and `args` one of them is " +
         "called. In a conversation (`threadId`) you get exactly what the assistant would get there for its people; " +
-        "without `threadId` you act for the owner, so leave it out only when the owner asked you directly.",
+        "without `threadId`, what anyone else gets. The owner's rights come only with `msgId`: the owner's " +
+        "message that reached you by your trigger in the last 30 minutes.",
     inputSchema: z
         .object({
             action: z
@@ -177,6 +178,15 @@ export const INBOX_META = {
                 .max(64)
                 .optional()
                 .describe("For assistant: the tool to call (omit it to list the tools you may use)"),
+            msgId: z
+                .string()
+                .min(1)
+                .max(64)
+                .optional()
+                .describe(
+                    "For assistant: the owner's message (msgId) routed to you by your trigger that you act on; only " +
+                        "then you get the owner's rights",
+                ),
             args: z
                 .record(z.string(), z.any())
                 .optional()
@@ -202,10 +212,20 @@ export const INBOX_META = {
  * @param {ReturnType<import("./router-runtime.js").createRouterRuntime>|null} [ctx.router]
  * @param {ReturnType<import("./assistant-tools.js").createAssistantClient>|null} [ctx.assistant] - posts the
  *   `assistant` calls (null: this server cannot reach the assistant)
+ * @param {((msgId: string) => object|null)|null} [ctx.lookup] - a buffered message by id (an owner's request)
+ * @param {() => string|null} [ctx.ownId]
  * @returns {(args: object) => Promise<object>}
  */
-export function inboxHandler({ callerOf, routingNow, presence, router = null, assistant = null }) {
-    return async ({ action, status, note, consumer, threadId, text, senderId, tool, args }) => {
+export function inboxHandler({
+    callerOf,
+    routingNow,
+    presence,
+    router = null,
+    assistant = null,
+    lookup = null,
+    ownId = () => null,
+}) {
+    return async ({ action, status, note, consumer, threadId, text, senderId, tool, args, msgId }) => {
         const routing = routingNow();
         const who = callerOf(consumer ?? null);
         // A route naming a label grants by the account's labels: read them first after a start.
@@ -217,7 +237,18 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
             return ok({ action, agent: who.agent?.slug ?? null, sub: who.sub, presence: state });
         }
         if (action === "assistant")
-            return assistantReply({ who, routing, router, client: assistant, threadId, tool, args });
+            return assistantReply({
+                who,
+                routing,
+                router,
+                client: assistant,
+                threadId,
+                tool,
+                args,
+                requestMsgId: msgId,
+                lookup,
+                ownId: ownId(),
+            });
         if (action === "guidelines") return guidelinesReply({ who, routing, router, threadId, senderId });
         if (action === "brief") {
             if (!threadId) return err("brief needs threadId.");

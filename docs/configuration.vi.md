@@ -477,7 +477,10 @@ câu trả lời kịp (hỏi lại; yêu cầu mở 10 phút). Câu trả lời
 **`zalo_inbox` `assistant`**: không có `tool` thì liệt kê các tool agent được dùng (`{tools: [{name, description,
 inputSchema}]}`), có `tool` và `args` thì gọi một tool (`{result}`; kết quả lỗi được đánh dấu lỗi). `threadId` là cuộc trò
 chuyện agent đang làm việc; bên nhận quyết định từng lần gọi agent được làm gì (trong một cuộc trò chuyện: đúng như Trợ lý
-có ở đó; không có: như chủ tài khoản). Mỗi yêu cầu là một POST JSON ký như webhook (`Authorization: Bearer <secret>`,
+có ở đó; không có: như mọi người khác, theo quy tắc "mọi người khác" của tài khoản, không bao giờ như chủ). Quyền của chủ
+chỉ có khi kèm `msgId`: tin của chủ (hoặc của chính tài khoản) mà engine đã phân cho agent này theo từ kích hoạt
+trong 30 phút gần nhất; engine kiểm tra trong bộ đệm và thêm `ownerRequest: {msgId, threadId, senderId}` vào yêu cầu
+(không thì: `NOT_OWNER_REQUEST`, không gửi gì). Mỗi yêu cầu là một POST JSON ký như webhook (`Authorization: Bearer <secret>`,
 `X-Zalo-Signature: sha256=<HMAC-SHA256 của body>`, khóa webhook của tài khoản): `{op: "list", accountId, agent, sub?,
 threadId?}` hoặc `{op: "call", accountId, agent, sub?, threadId?, tool, args}`; từ chối là `{code, message}` và tới agent
 dưới dạng `<code>: <message>`. Liệt kê chờ 20 giây, gọi chờ 90 giây (nếu không: `ASSISTANT_UNREACHABLE`; lệnh gọi khi đó

@@ -493,7 +493,10 @@ where the agents' calls of the account's assistant features go. With it, every b
 use **`zalo_inbox` `assistant`**: without `tool` it lists the tools it may use (`{tools: [{name, description,
 inputSchema}]}`), with `tool` and `args` it calls one (`{result}`, an error result marked as one). `threadId` names the
 conversation the agent acts in; the receiver decides per call what it may do (in a conversation, what the assistant would
-get there; without one, what the owner gets). Each request is a JSON POST signed like the webhook (`Authorization: Bearer
+get there; without one, what anyone else gets, the account's rule for everyone else, never the owner's). The owner's
+rights come only with `msgId`: the owner's message (or the account's own) that the engine routed to this agent by
+its trigger in the last 30 minutes; the engine checks it in its buffer and adds `ownerRequest: {msgId, threadId,
+senderId}` to the request (anything else: `NOT_OWNER_REQUEST`, nothing sent). Each request is a JSON POST signed like the webhook (`Authorization: Bearer
 <secret>`, `X-Zalo-Signature: sha256=<HMAC-SHA256 of the body>`, the account's webhook secret): `{op: "list", accountId,
 agent, sub?, threadId?}` or `{op: "call", accountId, agent, sub?, threadId?, tool, args}`; a refusal is `{code, message}`
 and reaches the agent as `<code>: <message>`. A list waits 20 s, a call 90 s (`ASSISTANT_UNREACHABLE` otherwise; a call

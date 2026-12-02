@@ -568,7 +568,8 @@ export function inboxInstructions(who, routing, bots = []) {
             "- You share the account's assistant features (its scheduled tasks, tasks, reports, workspace files and " +
                 "rules), with the rights the assistant itself would have: `zalo_inbox` `assistant` lists the tools " +
                 "you may use, and calls one with `tool` and `args`. Pass the `threadId` of the conversation you act " +
-                "in whenever you act on a message; leave it out only when the owner asked you directly.",
+                "in; without it you get what anyone else gets. The owner's rights come only with `msgId`, the " +
+                "owner's message that reached you by your trigger in the last 30 minutes.",
         );
     const section = guidelinesInstructions(routing.guidelines ?? NO_GUIDELINES, who.agent);
     return section ? `${lines.join("\n")}\n${section}` : lines.join("\n");

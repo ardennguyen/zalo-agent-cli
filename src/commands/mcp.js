@@ -1038,6 +1038,7 @@ export function registerMCPCommands(program) {
                 getApi,
                 accountDir,
                 mediaRoot: MEDIA_DIR || config.media?.downloadDir || undefined,
+                log: daemonLog,
             });
             const syncJobs = createSyncJobs({ runners: { ...syncRunners, ...stageRunners }, lock: stageLock });
             syncJobs.onSelfName = onSelfName;

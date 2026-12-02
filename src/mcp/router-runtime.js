@@ -306,6 +306,7 @@ export function createRouterRuntime({
             mentionsMe = false,
             bareText = null,
             botTarget = null,
+            botOwner = false,
         } = {},
     ) {
         return decide(msg, {
@@ -315,6 +316,7 @@ export function createRouterRuntime({
             mentionsMe,
             bareText,
             botTarget,
+            botOwner,
             ownerIds: ownerIds(),
             myDocuments: isMyDocuments(msg.threadId),
             labelsOf: labelsOf ?? labelOf,
@@ -356,7 +358,7 @@ export function createRouterRuntime({
      * @param {object} n - a normalized message
      * @returns {Promise<object|null>}
      */
-    async function onIncoming(n, { mentionsMe = false, bareText = null, botTarget = null } = {}) {
+    async function onIncoming(n, { mentionsMe = false, bareText = null, botTarget = null, botOwner = false } = {}) {
         const cfg = cfgNow();
         if (!cfg?.enabled) return n;
         // A staff member answering on his own Zalo (option B): relayed to the customer, never shown to the agents. A
@@ -395,7 +397,7 @@ export function createRouterRuntime({
         refreshLabels();
         refreshOwners();
         forgetGoneAgents();
-        const d = test(n, { cfg, mentionsMe, bareText, botTarget });
+        const d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner });
         apply(d, n, cfg);
         const routed = {
             ...n,

@@ -142,6 +142,24 @@ const SEND_ERRORS = Object.freeze({
  * @param {() => object} [deps.spawnWorker] - fork the worker process (tests pass an in-process stand-in)
  * @param {object} [deps.settings] - stands in for resolveBots (tests)
  */
+/** How long after a bot's send its echo in the account's own chats is recognized. */
+export const ECHO_WINDOW_MS = 60_000;
+
+/** A text as the echo check compares it: letters and digits only, lowercase (formatting may differ between the two). */
+export function echoKey(text) {
+    return String(text ?? "")
+        .normalize("NFC")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+const nameKey = (n) =>
+    String(n ?? "")
+        .normalize("NFC")
+        .trim()
+        .replace(/\s+/g, " ")
+        .toLowerCase();
+
 export function createBotChannel({
     accountId,
     accountDir,
@@ -170,6 +188,11 @@ export function createBotChannel({
     let stopping = false;
     let restartDelay = 1000;
     const lastEvents = new Map(); // slug -> the last `bot` event's key
+    // The bots' recent sends, to know their echo: a bot's reply to the account owner's own chat with it shows up in the
+    // account's personal chats too, as a message from the bot (its id there is not the bot's), and must not reach the
+    // agents as a new message (it would start a run answering the assistant's own reply).
+    const recentSends = []; // {bot, text, at}
+    const echoSenders = new Map(); // personal sender id -> bot slug
 
     const settingsNow = () => (settings ? settings() : resolveBots({ config, accountId, log }));
     const linked = () => {
@@ -344,6 +367,8 @@ export function createBotChannel({
                 mentionsMe: n.message.threadType === "group",
                 bareText: null,
                 botTarget: handlerTarget(b),
+                // The owner as this bot sees him (the console's "This is me"): a route on the owner holds for him.
+                botOwner: (b.owners ?? []).includes(String(n.message.senderId ?? "")),
             });
         } catch (e) {
             log(`[bots] ${slug}: message not handed to the agents (${e.message})`);
@@ -445,6 +470,7 @@ export function createBotChannel({
             const r = await callWithRetry(t.bot, () => sendOne(client, t.chatId, it, format), limits);
             const id = r?.message_id ? String(r.message_id) : null;
             state.noteSent(t.bot, limits);
+            noteSend(t.bot, it.text ?? it.caption ?? "");
             if (!id) continue;
             const row = botSentRow({
                 bot: t.bot,
@@ -473,6 +499,43 @@ export function createBotChannel({
             channel: { kind: "bot", bot: t.bot },
             quota: state.quota(t.bot, limits),
         };
+    }
+
+    function noteSend(bot, text) {
+        const key = echoKey(text);
+        if (!key) return;
+        recentSends.push({ bot, text: key, at: now() });
+        while (recentSends.length > 200 || (recentSends.length && now() - recentSends[0].at > ECHO_WINDOW_MS))
+            recentSends.shift();
+    }
+
+    /**
+     * The bot whose own reply a personal message is (its echo in the account's chats), or null: a direct message whose
+     * sender carries a linked bot's name, with the text that bot sent in the last minute. Its sender is remembered as that
+     * bot's (in memory) so its later messages are known at once.
+     *
+     * @param {{senderId?: unknown, senderName?: unknown, text?: unknown, threadType?: string}} m - a normalized message
+     * @returns {string|null}
+     */
+    function echoOf(m) {
+        if (!m || m.threadType !== "dm") return null;
+        const sender = String(m.senderId ?? "");
+        if (!sender) return null;
+        if (echoSenders.has(sender)) return echoSenders.get(sender);
+        const name = nameKey(m.senderName);
+        const key = echoKey(m.text);
+        if (!name || !key) return null;
+        const recs = linked();
+        const t = now();
+        const hit = recentSends.find(
+            (x) => t - x.at <= ECHO_WINDOW_MS && x.text === key && nameKey(recs[x.bot]?.name) === name,
+        );
+        if (!hit) return null;
+        echoSenders.set(sender, hit.bot);
+        log(
+            `[bots] ${hit.bot}: its replies to the owner's own chat also arrive in the account's chats; kept from the agents`,
+        );
+        return hit.bot;
     }
 
     function sendOne(botClient, chatId, it, format) {
@@ -620,6 +683,7 @@ export function createBotChannel({
         send,
         typing,
         status,
+        echoOf,
         /** Whether the channel runs any bot (a `bots` block with a linked bot). */
         active: () => running().length > 0,
         /** The slugs of the bots that run (for the agents' instructions). */

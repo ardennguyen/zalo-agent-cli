@@ -9,6 +9,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **The owner on a Zalo Bot.** A bot's settings take `owners`: the account owner's id as that bot sees him. His messages to the bot count as the owner's for the routes (`senders: owner`).
+- **My Documents goes where the owner says, and only when tagged.** The routing block takes `myDocuments` `{handler: companion | routes | agent:<slug>, words}` (policy key `routing.myDocuments`). With it, the owner's own My Documents message goes to an agent only when tagged: with an agent handler, `@<word>` at the start or `#<word>` anywhere (the agent's slug or one of `words`); with `routes`, a route's trigger or `@<agent>`. Anything else goes to `nobody` (observed only): My Documents is also the owner's folder of notes and files. Unset: My Documents is routed like any chat, as before.
+
+#### Fixed
+
+- A Zalo Bot's reply to the owner's own chat with it, which also arrives in the account's personal chats, no longer reaches the agents as a new message (it started a run answering the assistant's own reply).
+- `routing.ownerPhones` reaches the router: the owner's other accounts by phone count as the owner's (the key was checked but never read).
+
 ## [3.7.3] — 2026-12-01
 
 #### Fixed

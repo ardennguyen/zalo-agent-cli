@@ -392,6 +392,14 @@ luồng mặc định, và chỉ sau cùng tới chủ (`human`); mỗi lần nh
 `before` và `reason`, và báo cho chủ trong My Documents. Nhận việc, tạm dừng, trả lời theo tin, tập
 trung và dự phòng cần `routing.claims: true`.
 
+**`routing.myDocuments`** (tài khoản) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: tin của chủ
+trong My Documents đi đâu. My Documents cũng là thư mục ghi chú và tệp của chủ, nên khi có khóa này chỉ tin được gắn thẻ
+mới tới agent: với handler là một agent, `@<từ>` ở đầu tin hoặc `#<từ>` ở bất kỳ đâu (slug của agent hoặc một từ trong
+`words`, so sánh bỏ `@`/`#`, khoảng trắng và hoa thường); với `routes`, từ kích hoạt của một luồng hoặc `@<agent>`. Mọi
+tin khác, kể cả tin trả lời, tới `nobody` (`route.by: "myDocuments"`, chỉ được ghi nhận). Không đặt: My Documents được
+định tuyến như mọi cuộc trò chuyện. `owners` của một Zalo Bot (`bots.<tên>.owners`) làm tin của chủ gửi bot được tính
+là của chủ với `senders: owner`.
+
 - Mỗi agent đọc tin của mình: `zalo_get_messages` và `zalo_wait_for_message` nhận `view: "mine"` (mặc định khi bật phân
   luồng) hoặc `"all"` (mỗi tin có `forMe`). Kết nối chưa gắn agent không nhận tin mới.
 - **Chặn gửi:** agent gửi vào cuộc trò chuyện chủ đang trả lời bị từ chối với `HUMAN_ACTIVE`; vào cuộc agent khác đang

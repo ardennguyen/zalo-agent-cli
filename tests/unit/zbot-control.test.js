@@ -39,6 +39,7 @@ describe("the bots block", () => {
                 slug: "shop",
                 mode: "poll",
                 handler: "companion",
+                owners: [],
                 enabled: true,
                 pollTimeout: 30,
                 webhookUrl: null,

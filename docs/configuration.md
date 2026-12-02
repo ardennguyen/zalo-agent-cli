@@ -391,6 +391,13 @@ target, down the default route's `fallback` list, and only then to the owner (`h
 kept as a `fallback` event with its `before` and `reason`, and told to the owner in My Documents. Claims, human
 pause, affinity, sticky focus and fallback need `routing.claims: true`.
 
+**`routing.myDocuments`** (account) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: where the
+owner's own messages in My Documents go. My Documents is also his folder of notes and files, so with this key only a
+tagged message goes to an agent: with an agent handler, `@<word>` at the start or `#<word>` anywhere (the agent's slug
+or one of `words`, compared without `@`/`#`, spaces or case); with `routes`, a route's trigger or `@<agent>`. Anything
+else, a reply included, goes to `nobody` (`route.by: "myDocuments"`, observed only). Unset: My Documents is routed
+like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's messages the owner's for `senders: owner`.
+
 ```json
 "routing": {
   "enabled": true, "claims": true, "isolation": false, "owners": ["<the owner's other Zalo user id>"],

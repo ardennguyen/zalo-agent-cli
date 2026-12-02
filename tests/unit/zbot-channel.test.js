@@ -17,6 +17,7 @@ import {
     BotSendError,
     botMethodForFile,
     createBotChannel,
+    echoKey,
     gateOfAccountState,
     splitBotText,
 } from "../../src/core/zbot/channel.js";
@@ -504,5 +505,39 @@ describe("status and events hold no secret", () => {
         noToken("the logs", logs);
         assert.equal(ch.status().bots[0].tokenHint, `…${FAKE_BOT_TOKEN.slice(-4)}`);
         ch.stop();
+    });
+});
+
+describe("the owner on a bot, and the bot's own replies in the account's chats", () => {
+    it("owners: the bot's settings name the owner as the bot sees him; his message is marked for the router", async () => {
+        const { ch, delivered } = rig({ bots: { shop: { owners: [`u-${CHAT}`] } } });
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: text("o1") });
+        await ch.handleUpdate({ slug: "shop", update: text("o2", "hi", "otherchat7") });
+        assert.equal(delivered[0].o.botOwner, true);
+        assert.equal(delivered[1].o.botOwner, false, "anyone else writing to the bot");
+        assert.equal(
+            checkBots({ shop: { owners: ["a b"] } }).error,
+            "bots.shop.owners holds something that is not a bot user id",
+        );
+        assert.match(checkBots({ shop: { owners: "x" } }).error, /owners is not a list/);
+        assert.deepEqual(checkBots({ shop: {} }).value[0].owners, []);
+    });
+
+    it("echoOf: a direct message from the bot's name with the text it just sent is its echo; nothing else is", async () => {
+        const { ch, clock } = rig();
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: text("e1") });
+        await ch.send({ threadId: `zb:shop:${CHAT}`, text: "**Chào** anh, em đây!" });
+        const echo = { threadType: "dm", senderId: "5550001", senderName: "Bot Fake Shop", text: "Chào anh, em đây!" };
+        assert.equal(ch.echoOf({ ...echo, senderName: "Someone Else" }), null, "another sender's name");
+        assert.equal(ch.echoOf({ ...echo, text: "Chào anh" }), null, "another text");
+        assert.equal(ch.echoOf({ ...echo, threadType: "group" }), null, "not a direct message");
+        assert.equal(ch.echoOf(echo), "shop");
+        // Known from then on, whatever it says.
+        assert.equal(ch.echoOf({ ...echo, text: "anything" }), "shop");
+        clock.t += 61_000;
+        assert.equal(ch.echoOf({ ...echo, senderId: "5550002" }), null, "past the minute: no longer an echo");
+        assert.equal(echoKey("**Chào** anh!"), echoKey("Chào anh"));
     });
 });

@@ -10,6 +10,8 @@
  *                                          //   (getUpdates by the engine; the default without one: dev and test
  *                                          //   only, since Zalo keeps no queue and an event between polls is lost)
  *         "handler": "companion",          // companion | agent:<slug> | routes
+ *         "owners": ["owner-on-bot"],      // the account owner's id as this bot sees him (bot-scoped, picked by the
+ *                                          //   owner in the console): his messages to the bot count as the owner's
  *         "enabled": true,
  *         "pollTimeout": 30,               // seconds Zalo holds a getUpdates call (Zalo's default; at most 50,
  *                                          //   a larger value is held at 50: its gateway ends a longer wait)
@@ -48,7 +50,11 @@ export const MAX_ACCOUNT_BOTS = 10;
 /** A bot's name on the account (as ./credentials.js BOT_SLUG; kept here so the policy schema loads no key layer). */
 const BOT_SLUG = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const AGENT = /^agent:[a-z][a-z0-9-]{0,23}$/;
-const KNOWN = ["mode", "handler", "enabled", "pollTimeout", "webhookUrl", "pacing", "quota"];
+const KNOWN = ["mode", "handler", "owners", "enabled", "pollTimeout", "webhookUrl", "pacing", "quota"];
+/** A bot-scoped user id, as the Bot API gives it (`from.id`). */
+const BOT_USER = /^[A-Za-z0-9._~@+=-]{1,128}$/;
+/** The most owner ids one bot names (the owner on several of his Zalo accounts). */
+export const MAX_BOT_OWNERS = 10;
 const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
 /**
@@ -89,6 +95,14 @@ function checkOne(slug, v) {
     const handler = v.handler === undefined ? BOT_DEFAULTS.handler : String(v.handler).trim();
     if (!["companion", "routes"].includes(handler) && !AGENT.test(handler))
         return { error: `${at}.handler is companion, routes or agent:<slug>` };
+    let owners = [];
+    if (v.owners !== undefined && v.owners !== null) {
+        if (!Array.isArray(v.owners) || v.owners.length > MAX_BOT_OWNERS)
+            return { error: `${at}.owners is not a list of at most ${MAX_BOT_OWNERS} ids` };
+        owners = [...new Set(v.owners.map((x) => String(x ?? "").trim()))];
+        if (owners.some((x) => !BOT_USER.test(x)))
+            return { error: `${at}.owners holds something that is not a bot user id` };
+    }
     if (v.enabled !== undefined && typeof v.enabled !== "boolean") return { error: `${at}.enabled is not a boolean` };
     let pollTimeout = v.pollTimeout === undefined ? BOT_DEFAULTS.pollTimeout : Number(v.pollTimeout);
     if (!Number.isInteger(pollTimeout) || pollTimeout < 1)
@@ -128,6 +142,7 @@ function checkOne(slug, v) {
             slug,
             mode,
             handler,
+            owners,
             enabled: v.enabled !== false,
             pollTimeout,
             webhookUrl,

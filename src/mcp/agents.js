@@ -36,11 +36,13 @@ export const ROUTING_KEYS = Object.freeze([
     "claims",
     "isolation",
     "owners",
+    "ownerPhones",
     "routes",
     "default",
     "staff",
     "settings",
     "awayNotice",
+    "myDocuments",
 ]);
 
 export const PRESENCE_FILE = "agents-presence.json";

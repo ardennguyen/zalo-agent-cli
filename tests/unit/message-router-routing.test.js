@@ -747,3 +747,77 @@ describe("the group-mention condition", () => {
         );
     });
 });
+
+describe("the owner's own channels (owner, 2026-12-02)", () => {
+    const base = { cfg: null, agents: AGENTS, now: DAY, labelsOf: () => [] };
+    const mine = (o) => msg({ threadId: MYDOCS, senderId: OWNER, isSelf: true, ...o });
+    const md = (handler, words = ["@AI", "Trợ lý"]) =>
+        cfg({
+            myDocuments: { handler, words },
+            routes: [{ id: "notes", target: "dev", match: { myDocuments: true } }, ...ROUTING.routes],
+        });
+
+    it("My Documents to the companion: only a message tagged for it, the rest goes to nobody", () => {
+        const c = md("companion");
+        const d = (text, o = {}) => decide(mine({ text, ...o }), { ...base, cfg: c, myDocuments: true });
+        assert.deepEqual([d("@ai tóm tắt hôm nay").to, d("@ai tóm tắt hôm nay").by], ["ai", "myDocuments"]);
+        assert.equal(d("@AI: nhắc anh").to, "ai");
+        assert.equal(d("mua sữa #trợlý").to, "ai", "a hashtag of a name, spaces left out");
+        assert.equal(d("ghi chú cho mình").to, "nobody", "an untagged note is observed only");
+        assert.equal(d("nhờ @ai sau").to, "nobody", "@ only at the start");
+        assert.equal(d("@dev xem lỗi").to, "nobody", "another agent's trigger: the companion handles My Documents");
+        assert.equal(d("ừ", { replyTo: { msgId: "m1" } }).to, "nobody", "a reply needs the tag too");
+        assert.equal(d("@agents").by, "agents", "the owner's @agents still answers");
+        // Not My Documents: routed as before.
+        assert.equal(decide(msg({ text: "hello" }), { ...base, cfg: c }).to, "ai");
+    });
+
+    it("My Documents by the routes: a route's trigger or @<agent>, nothing else (not a non-trigger route, not the default)", () => {
+        const c = md("routes");
+        const d = (text) => decide(mine({ text }), { ...base, cfg: c, myDocuments: true }).to;
+        assert.equal(d("@dev xem lỗi"), "dev");
+        assert.equal(d("@ai tóm tắt"), "ai");
+        assert.equal(d("ghi chú"), "nobody");
+        // Without the block, the old routing: the My Documents route takes it.
+        assert.equal(
+            decide(mine({ text: "ghi chú" }), { ...base, cfg: cfg({ routes: md("routes").routes }), myDocuments: true })
+                .to,
+            "dev",
+        );
+    });
+
+    it("checks the block", () => {
+        assert.match(checkRouting({ myDocuments: { handler: "boss" } }).error, /myDocuments.handler/);
+        assert.match(checkRouting({ myDocuments: "companion" }).error, /not an object/);
+        assert.deepEqual(
+            checkRouting({ myDocuments: { handler: "agent:dev", words: ["#AI", "@ai", "Trợ lý"] } }).value.myDocuments,
+            {
+                handler: "agent:dev",
+                words: ["ai", "trợlý"],
+            },
+        );
+        assert.equal(checkRouting({}).value.myDocuments, null);
+        assert.deepEqual(validatePolicy({ routing: { myDocuments: { handler: "routes" } } }).errors, []);
+        const r = resolveRouting({
+            policy: {
+                routing: { ...ROUTING, agents: [], myDocuments: { handler: "companion" }, ownerPhones: ["0900000001"] },
+            },
+        });
+        assert.equal(r.cfg.myDocuments.handler, "companion");
+        assert.deepEqual(
+            r.cfg.ownerPhones,
+            ["0900000001"],
+            "the owner's phones reach the router (they were dropped before)",
+        );
+    });
+
+    it("a bot's owner (its settings' owners): a route on the owner holds for him, not for another bot user", () => {
+        const c = cfg({
+            routes: [{ id: "boss", target: "dev", match: { senders: ["owner"], channel: ["bot:*"] } }],
+            default: { target: "ai" },
+        });
+        const m = msg({ threadId: "zb:shop:u1", senderId: "u1", channel: { kind: "bot", bot: "shop" } });
+        assert.equal(decide(m, { ...base, cfg: c, botOwner: true }).to, "dev");
+        assert.equal(decide(m, { ...base, cfg: c }).to, "ai");
+    });
+});

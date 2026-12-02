@@ -17,6 +17,11 @@
  *     staff              [{id, name, mark?, zaloUserId?, channels: ["console"|"zalo"]}]
  *     settings           claimTtl, humanPause, stickyTtl, affinityTtl, fallbackAfter (durations; unset: the defaults)
  *     awayNotice         the owner's guidance for the absence notice the default route's agent writes (null: none)
+ *     myDocuments        {handler: companion | routes | agent:<slug>, words}: where the owner's own My Documents messages
+ *                        go. My Documents is also his folder of notes and files, so only a tagged message is for an
+ *                        agent: with an agent handler `@<word>` at the start or `#<word>` anywhere (its slug or one of
+ *                        `words`); with `routes` a route's trigger or `@<agent>`. Anything else goes to nobody (observed
+ *                        only). Unset: My Documents is routed like any chat.
  *
  * A target is an agent slug, `human` (the owner in the Zalo apps), `nobody`, or `staff:<id>`.
  */
@@ -210,6 +215,18 @@ export function checkRouting(value) {
         if (!t || t.length > 500) return { error: "awayNotice is not 1 to 500 characters" };
         awayNotice = t;
     }
+    let myDocuments = null;
+    if (v.myDocuments !== undefined && v.myDocuments !== null) {
+        const md = v.myDocuments;
+        if (!isObj(md)) return { error: "myDocuments is not an object" };
+        const handler = String(md.handler ?? "companion").trim();
+        if (!["companion", "routes"].includes(handler) && !/^agent:[a-z][a-z0-9-]{0,23}$/.test(handler))
+            return { error: "myDocuments.handler is companion, routes or agent:<slug>" };
+        if (md.words !== undefined && (!Array.isArray(md.words) || md.words.length > 20))
+            return { error: "myDocuments.words is not a list of at most 20 words" };
+        const mdWords = [...new Set((md.words ?? []).map((w) => bareWord(w)).filter((w) => w && w.length <= 40))];
+        myDocuments = { handler, words: mdWords };
+    }
     const settings = {};
     for (const k of Object.keys(ROUTING_DEFAULTS)) {
         const raw = isObj(v.settings) ? v.settings[k] : undefined;
@@ -233,8 +250,19 @@ export function checkRouting(value) {
             staff,
             settings,
             awayNotice,
+            myDocuments,
         },
     };
+}
+
+/** A trigger word without its `@`/`#`, its spaces and its case ("@AI" and "#ai" are one word). */
+export function bareWord(w) {
+    return String(w ?? "")
+        .trim()
+        .replace(/^[@#]+/, "")
+        .replace(/:$/, "")
+        .replace(/\s+/g, "")
+        .toLowerCase();
 }
 
 /** A setting's effective value. */
@@ -308,6 +336,7 @@ export const hashtags = (text) =>
  * @param {boolean} [ctx.mentionsMe] - the message mentions the account (or @All) in a group
  * @param {string|null} [ctx.bareText] - a group message's text without the account's tag (its triggers are read there)
  * @param {string|null} [ctx.botTarget] - a Zalo Bot message whose bot's handler names an agent: that agent
+ * @param {boolean} [ctx.botOwner] - a Zalo Bot message from the sender its bot's settings name as the owner
  * @param {number} [ctx.now]
  * @param {(threadId: string) => string[]} [ctx.labelsOf] - the conversation's Zalo labels
  * @param {(msgId: string) => {agent: string|null, at: string}|null} [ctx.sentByOf] - who sent a message (affinity)
@@ -324,6 +353,8 @@ export function decide(msg, ctx) {
     // The owner: the account itself, an id the settings name, or one found from his other accounts' phones (ctx.ownerIds).
     const fromOwner =
         Boolean(msg.isSelf) ||
+        // A Zalo Bot's sender the bot's settings name as the owner (its `owners`, the console's "This is me").
+        (msg.channel?.kind === "bot" && ctx.botOwner === true) ||
         (msg.senderId &&
             (cfg.owners.includes(String(msg.senderId)) || (ctx.ownerIds?.has?.(String(msg.senderId)) ?? false)));
     const thread = String(msg.threadId);
@@ -412,6 +443,26 @@ export function decide(msg, ctx) {
         trace.push("@end: focus cleared");
     }
     const tags = triggerText === null ? [] : hashtags(triggerText);
+    // The owner's own My Documents with a handler set (`cfg.myDocuments`): only a tagged message is for an agent; the
+    // rest is his notes and files, observed only (owner, 2026-12-02).
+    const md = ctx.myDocuments && cfg.myDocuments ? cfg.myDocuments : null;
+    if (md && md.handler !== "routes") {
+        const slug = md.handler.startsWith("agent:")
+            ? md.handler.slice(6)
+            : (agents.find((a) => a.kind === "companion")?.slug ?? null);
+        if (slug) {
+            const words = new Set([bareWord(slug), ...md.words]);
+            const viaAt = word.startsWith("@") && words.has(bareWord(word));
+            const viaTag = tags.some((t) => words.has(bareWord(t)));
+            if (viaAt || viaTag) {
+                trace.push(`my documents: tagged for ${slug}`);
+                return result(slug, "myDocuments");
+            }
+            trace.push("my documents: not tagged");
+            return result("nobody", "myDocuments");
+        }
+        trace.push("my documents: no agent for the handler, the routes decide");
+    }
     for (const r of cfg.routes) {
         if (!r.enabled || !r.match.trigger) continue;
         const t = r.match.trigger;
@@ -435,6 +486,11 @@ export function decide(msg, ctx) {
         const slug = word.slice(1);
         trace.push(`trigger @${slug}`);
         return { ...result(slug, "trigger"), text: rest };
+    }
+    // My Documents by the routes: a route's trigger or `@<agent>` (above), nothing else.
+    if (md) {
+        trace.push("my documents: no trigger");
+        return result("nobody", "myDocuments");
     }
 
     if (cfg.claims) {

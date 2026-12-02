@@ -309,6 +309,7 @@ export const POLICY_KEYS = Object.freeze({
     "routing.staff": { check: routingPart("staff"), scopes: ["account"] },
     "routing.settings": { check: routingPart("settings") },
     "routing.awayNotice": { check: routingPart("awayNotice"), scopes: ["account"] },
+    "routing.myDocuments": { check: routingPart("myDocuments"), scopes: ["account"] },
     // The account's Zalo Bots (src/core/zbot/settings.js): which run and how. Live; no block, no bot worker. Each is
     // one key (a block replaces the one before), and holds no secret: tokens come through the admin API.
     bots: { check: (v) => (checkBots(v).error ? { error: checkBots(v).error } : { value: v }), scopes: ["account"] },

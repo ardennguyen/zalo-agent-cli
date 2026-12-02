@@ -1592,7 +1592,7 @@ export function registerMCPCommands(program) {
             });
             const deliverToAgents = (
                 n,
-                { notify = true, mentionsMe = false, bareText = null, botTarget = null } = {},
+                { notify = true, mentionsMe = false, bareText = null, botTarget = null, botOwner = false } = {},
             ) => {
                 const isHidden = hiddenPolicy.mode !== "include" && hidden.isHidden(n.threadId);
                 if (isHidden && hiddenPolicy.mode === "exclude") return;
@@ -1600,7 +1600,7 @@ export function registerMCPCommands(program) {
                 const routed =
                     isHidden || !buffer.router.enabled()
                         ? Promise.resolve(n)
-                        : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget });
+                        : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget, botOwner });
                 routed
                     .then((m) => {
                         if (!m) return;
@@ -1951,6 +1951,16 @@ export function registerMCPCommands(program) {
 
                     // Apply noise filter (stickers, system msgs, short emoji)
                     if (!filter.shouldKeep(normalized)) return;
+
+                    // A Zalo Bot's reply to the owner's own chat with it, echoed into the account's chats: stored, never
+                    // handed to the agents as a new message (src/core/zbot/channel.js echoOf).
+                    const echo = !msg?.isSelf ? (buffer.bots?.echoOf?.(normalized) ?? null) : null;
+                    if (echo) {
+                        console.error(
+                            `${DEBUG_MARK}[mcp] bot ${echo}: its own reply in ${normalized.threadId}, not buffered`,
+                        );
+                        return;
+                    }
 
                     // Whether a group message mentions the account (or @All): a route condition, never stored.
                     const mine = (Array.isArray(msg.data?.mentions) ? msg.data.mentions : []).filter(

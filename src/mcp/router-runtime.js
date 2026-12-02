@@ -774,8 +774,9 @@ ${n.threadId}`,
         }
         let timer;
         const timeout = new Promise((r) => {
+            // Not unref'd: the wait belongs to a call in progress and is always cleared below; an unref'd timer let a
+            // process with nothing else pending (Node 22's test runner) end before the brief's answer or its timeout.
             timer = setTimeout(() => r(null), Math.max(0, waitMs));
-            timer.unref?.();
         });
         const b = await Promise.race([w.promise, timeout]);
         clearTimeout(timer);

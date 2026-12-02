@@ -20,6 +20,7 @@ import { createStartupGate, resolveStartupSettings } from "../core/startup-gate.
 import { acquireLock, releaseLock } from "../core/lock.js";
 import { leaseLost, startDaemonLease } from "../core/fleet-lease.js";
 import { startMediaMigration } from "../core/media-store.js";
+import { startSearchIndexBuilder } from "../core/search-index.js";
 import {
     createStageLock,
     startDaemonChannel,
@@ -825,6 +826,8 @@ export function registerMCPCommands(program) {
             try {
                 initDb(join(accountDir, "zalo.db"));
                 console.error(`[mcp] Local cache: ${join(accountDir, "zalo.db")}`);
+                // The search index is built beside the daemon, never inline in a search (src/core/search-index.js).
+                startSearchIndexBuilder({ log: (l) => console.error(`[mcp] ${l}`) });
                 // Media a 2.x install downloaded is sealed in the background, a batch at a time (media-store.js).
                 startMediaMigration(activeAcc.ownId, { log: (l) => console.error(`[mcp] ${l}`) });
             } catch (e) {

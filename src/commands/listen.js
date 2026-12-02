@@ -19,6 +19,7 @@ import { createStartupGate, resolveStartupSettings } from "../core/startup-gate.
 import { acquireLock, releaseLock } from "../core/lock.js";
 import { leaseLost, startDaemonLease } from "../core/fleet-lease.js";
 import { startMediaMigration } from "../core/media-store.js";
+import { startSearchIndexBuilder } from "../core/search-index.js";
 import { getMediaLinks, linkForCachedMessage, startTempfileSweeper } from "../core/media-deliver.js";
 import { ensureMediaServed } from "../core/media-route.js";
 import { resolveMediaDelivery } from "../core/deploy-policy.js";
@@ -387,6 +388,8 @@ export function registerListenCommand(program) {
             try {
                 initDb(join(accountDir, "zalo.db"));
                 info(`Local database initialized at ${accountDir}/zalo.db`);
+                // The search index is built beside the daemon, never inline in a search (src/core/search-index.js).
+                startSearchIndexBuilder({ log: (l) => console.error(`[listen] ${l}`) });
                 // Media a 2.x install downloaded is sealed in the background, a batch at a time (media-store.js).
                 startMediaMigration(activeAcc.ownId, { log: (l) => console.error(`[listen] ${l}`) });
                 // Decrypted copies (msg media) expire on time while this daemon runs (src/core/media-deliver.js).

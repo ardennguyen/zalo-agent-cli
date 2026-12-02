@@ -14,7 +14,7 @@ import { writeFileAtomic } from "../../zalo/kernel/atomic-file.js";
 import { resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import { lookupsCoolingDown, runPacedBatches } from "../../zalo/custom/user-info.js";
 import { fillBlankSenderName, fillOpaqueSender } from "../db.js";
-import { eachInTransactions } from "./slices.js";
+import { fillInSlices } from "./slices.js";
 
 /** @param {string} accountDir */
 export const deferredNamesPath = (accountDir) => join(accountDir, "sync", "names-deferred.json");
@@ -91,22 +91,25 @@ export async function fillDeferredNames(
     const uidsLeft = new Set(queued.uids);
     if (queued.opaque.length) {
         const users = await resolveUsers(api, queued.opaque, log, { signal });
-        // In bounded transactions, the event loop handed back between them (./slices.js): the queue can be long.
-        await eachInTransactions(queued.opaque, (id) => {
+        // In bounded steps (at most FILL_CHUNK rows of one sender each), the event loop handed back between
+        // transactions (./slices.js): the queue can be long, and one sender can have tens of thousands of rows.
+        const found = [];
+        for (const id of queued.opaque) {
             const u = users.get(id);
             if (u && /^[1-9][0-9]*$/.test(String(u.id))) {
-                filled += fillOpaqueSender(id, u.id, u.name || "");
+                found.push([id, u]);
                 if (!u.name) uidsLeft.add(String(u.id));
             } else opaqueLeft.push(id);
-        });
+        }
+        filled += (await fillInSlices(found, ([id, u], limit) => fillOpaqueSender(id, u.id, u.name || "", { limit })))
+            .changed;
     }
     if (uidsLeft.size && !lookupsCoolingDown() && !signal?.aborted) {
         const names = lookupNames ? await lookupNames([...uidsLeft]) : await namesOf(api, [...uidsLeft], log, signal);
-        await eachInTransactions(names, ([uid, name]) => {
-            if (!name) return;
-            filled += fillBlankSenderName(uid, name);
-            uidsLeft.delete(uid);
-        });
+        const named = [...names].filter(([, name]) => name);
+        filled += (await fillInSlices(named, ([uid, name], limit) => fillBlankSenderName(uid, name, { limit })))
+            .changed;
+        for (const [uid] of named) uidsLeft.delete(uid);
     }
     writeDeferred(accountDir, { opaque: opaqueLeft, uids: [...uidsLeft] });
     const still = opaqueLeft.length + uidsLeft.size;

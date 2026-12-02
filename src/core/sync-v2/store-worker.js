@@ -33,6 +33,7 @@
  */
 import { parentPort, workerData } from "node:worker_threads";
 import { attachWriterDb, closeDb } from "../db.js";
+import { createMainFirst } from "../worker-heartbeat.js";
 import { decodeBatch } from "../../zalo/transfer-sync/decode.js";
 import { createDecodePool } from "../../zalo/transfer-sync/decode-pool.js";
 import { loadCodecs } from "../../zalo/transfer-sync/assets.js";
@@ -47,21 +48,11 @@ const gapMs = Number.isFinite(data.gapMs) ? data.gapMs : 2;
 const sliceMs = Number.isFinite(data.sliceMs) ? data.sliceMs : undefined;
 /** Between two write transactions: long enough for a writer on another connection to take the database. */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const beat = data.heartbeat ? new Float64Array(data.heartbeat) : null;
-const staleMs = Number.isFinite(data.staleMs) ? data.staleMs : 25;
-const maxHoldOffMs = Number.isFinite(data.maxHoldOffMs) ? data.maxHoldOffMs : 1000;
-/** How often, and for how long in all, a transaction was held off for the main thread. */
-const holdOff = { times: 0, ms: 0 };
-
-/** Wait while the main thread's event loop is not turning (it may be waiting for this connection's lock). */
-async function mainFirst() {
-    if (!beat) return;
-    const start = Date.now();
-    if (start - beat[0] <= staleMs) return;
-    holdOff.times++;
-    while (Date.now() - beat[0] > staleMs && Date.now() - start < maxHoldOffMs) await sleep(1);
-    holdOff.ms += Date.now() - start;
-}
+/** Wait while the main thread's event loop is not turning (../worker-heartbeat.js); `holdOff` counts it. */
+const { mainFirst, stats: holdOff } = createMainFirst(data.heartbeat, {
+    ...(Number.isFinite(data.staleMs) && { staleMs: data.staleMs }),
+    ...(Number.isFinite(data.maxHoldOffMs) && { maxHoldOffMs: data.maxHoldOffMs }),
+});
 
 /** Between two write transactions: a short gap, and none starts while the main thread is held. */
 const pause = async () => {

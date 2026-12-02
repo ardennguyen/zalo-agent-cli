@@ -2282,12 +2282,31 @@ above 500 ms.
 retention pass now runs in steps (`runStoragePassSliced`: 500 rows per step, file removal in 50 ms slices, a PASSIVE
 checkpoint); the self-heal's offline backlog is stored with the loop handed back every 50 ms; a zCloud queue page,
 a receipt burst, a read-state or pin frame, the placed reactions and a batch of contact-name titles each go in one
-commit. Still open, each with its fix: the first search on a database without its index builds it inline (2 s budget,
-then the fold to the end: 18 s on 421k rows; a background build in a worker and `budgetMs: 0` in the daemon); a live
-"delete conversation" clears the whole thread in one transaction (delete in chunks after raising the marker);
-`downloadSyncedMedia` re-reads the thread names, the conversation index and the dead links on every call, once per
-live attachment (keep them in memory per daemon); the reaction drain commits per reaction (a transaction per page needs
-a hook in `src/zalo/`); `fillOpaqueSender` / `fillBlankSenderName` update all of one sender's rows in one statement.
+commit.
+
+The second round (same day) closed what was left:
+
+- **Search index** (`src/core/search-index.js`, `search-index-worker.js`): a daemon builds the fold and the trigram
+  index in a worker on its own connection, `ensureSearchIndex` in steps of about 20 ms (500 rows folded, 1000 indexed
+  per transaction), the main thread first (`src/core/worker-heartbeat.js`, shared with the store worker). The daemon's
+  searches have a budget of 0; `zalo_search_messages` awaits the build up to 20 s, then answers
+  `SEARCH_INDEX_BUILDING`. A builder that fails puts the searches back on the 2 s inline budget. One step the worker
+  cannot cut: the two `CREATE INDEX` statements (the fold's partial index and `idx_messages_ts`) run once per database
+  and hold the write lock for their length, so a live write may wait for them once.
+- **Delete conversation** (`clearConversationUpTo` in `live-store.js`): over 1,000 cached messages, the marker first
+  (`markThreadCleared`), then `deleteThreadChunkUpTo` 500 at a time with a yield between; `settleConversationClears()`
+  waits for them. While the steps run a read may still see some of the deleted messages, for a second or two.
+- **Media**: `openDeadLinksCached` (by file, checked by size and time), the conversation index cached the same way and
+  written only on a change, `getThreadNamesOf([threadId])` for a one-conversation run.
+- **Reactions**: `drainReactionBacklog` takes `inOnePage` (the protocol layer stays free of the database); the app
+  gives a transaction.
+- **Fills**: `fillOpaqueSender` / `fillBlankSenderName` take `{limit}` (a `rowid IN (… LIMIT n)` update), and
+  `fillInSlices` (`slices.js`) runs them per item until an item updates fewer than the limit, in transactions of at
+  most 50 ms with the loop handed back between.
+- Each has a loop-watch assertion in `tests/unit/nonblocking-stages.test.js`.
+
+Still synchronous, for later: `forgetConversation` (the explicit local wipe of `conv` and `zalo_conversation`) deletes a
+thread in one transaction; `msg search` in a CLI builds the index inline with its progress shown.
 
 ## The Companion checks (v3.0, 2026-10-28)
 

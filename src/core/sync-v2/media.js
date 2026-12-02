@@ -39,6 +39,7 @@ import {
     getDownloadedMediaBefore,
     clearMessageLocalPath,
     getThreadNames,
+    getThreadNamesOf,
     markMediaGone,
     clearMediaGone,
 } from "../db.js";
@@ -52,7 +53,7 @@ import { readSealedJson, writeSealedJson } from "../keystore/index.js";
 import { scopeOfDir } from "../keystore/keyring.js";
 import { mediaPlainSize, writeSealedMedia } from "../keystore/media-seal.js";
 import { sniffMedia, sniffMediaType } from "../media-type.js";
-import { openDeadLinks } from "./dead-links.js";
+import { openDeadLinksCached } from "./dead-links.js";
 import { checkDiskRoom, noteUsageBytes } from "../storage-quota.js";
 import { resolveMediaStore } from "../deploy-policy.js";
 import { loadCloudKey } from "../cloud-key-store.js";
@@ -677,23 +678,49 @@ const MEDIA_INDEX_SPEC = Object.freeze({ kind: "media-index", use: "data" });
  */
 function writeConversationIndex(mediaRoot, names, scope) {
     try {
-        fs.mkdirSync(mediaRoot, { recursive: true });
         const file = join(mediaRoot, "_conversations.json");
-        let existing = {};
-        try {
-            // A plaintext index (2.x) is sealed in place on the way.
-            existing = readSealedJson(file, scope, MEDIA_INDEX_SPEC) || {};
-        } catch {
-            /* first run, or an unreadable index (another account's, in a shared root) we are about to replace */
+        // The index as this process last read or wrote it, while the file is unchanged: a daemon calls the downloader
+        // once per live attachment, and reading, decrypting and rewriting the whole index each time held its loop.
+        const known = indexCache.get(file);
+        const cached = known && known.scopeId === scope.id && known.stat === fileStamp(file) ? known.index : null;
+        let existing = cached;
+        if (!existing) {
+            fs.mkdirSync(mediaRoot, { recursive: true });
+            try {
+                // A plaintext index (2.x) is sealed in place on the way.
+                existing = readSealedJson(file, scope, MEDIA_INDEX_SPEC) || {};
+            } catch {
+                /* first run, or an unreadable index (another account's, in a shared root) we are about to replace */
+                existing = {};
+            }
         }
         // Merge rather than replace: a run scoped to one thread must not drop
         // the names of conversations it did not look at.
+        let changed = !cached;
         for (const [id, meta] of names) {
-            if (meta?.name) existing[String(id)] = { name: meta.name, type: meta.type || null };
+            if (!meta?.name) continue;
+            const was = existing[String(id)];
+            if (was && was.name === meta.name && was.type === (meta.type || null)) continue;
+            existing[String(id)] = { name: meta.name, type: meta.type || null };
+            changed = true;
         }
-        writeSealedJson(file, scope, MEDIA_INDEX_SPEC, existing);
+        if (changed) writeSealedJson(file, scope, MEDIA_INDEX_SPEC, existing);
+        indexCache.set(file, { index: existing, scopeId: scope.id, stat: fileStamp(file) });
     } catch {
         /* an index is a convenience, never a reason to fail a download run */
+    }
+}
+
+/** The conversation index of each media root, as this process last read or wrote it. */
+const indexCache = new Map();
+
+/** A file's size and time, to tell whether another process wrote it since. */
+function fileStamp(file) {
+    try {
+        const s = fs.statSync(file);
+        return `${s.size}:${s.mtimeMs}`;
+    } catch {
+        return "none";
     }
 }
 
@@ -803,7 +830,9 @@ export async function downloadSyncedMedia(opts = {}) {
     // passes it; everyone else gets the cache's, so the listener, `msg history`
     // and a sync file the same conversation in one place instead of three
     // (sender name / thread id / real name).
-    const names = threadNames || getThreadNames();
+    // A run for one conversation (the listener's, once per live attachment) reads that conversation's name only.
+    const names =
+        threadNames || (threadId !== undefined && threadId !== null ? getThreadNamesOf([threadId]) : getThreadNames());
 
     // The queue is read a page at a time, the event loop handed back between pages: thousands of rows (each parsed)
     // read in one go held the loop for seconds on a network volume.
@@ -929,7 +958,7 @@ export async function downloadSyncedMedia(opts = {}) {
     const scope = scopeOfDir(resolve(accountDir));
     writeConversationIndex(mediaRoot, names, scope);
     // Always the account's own media folder, never a shared override root: the list is the account's alone.
-    const deadLinks = opts.deadLinks ?? openDeadLinks(resolve(accountDir, "media"), scope);
+    const deadLinks = opts.deadLinks ?? openDeadLinksCached(resolve(accountDir, "media"), scope);
     const ownId = opts.ownId ?? scope.id;
     const cloudGiven = opts.cloud === undefined ? storedCloudSource(ownId, opts.loadStoredKey) : cloud;
     const cloudSource = cloudGiven

@@ -36,6 +36,7 @@ import {
     getReadStates,
 } from "../core/db.js";
 import { searchPage } from "../core/search.js";
+import { awaitSearchIndex } from "../core/search-index.js";
 import { parsePeriod } from "../utils/date-range.js";
 import { downloadSyncedMedia, DOWNLOADABLE_KINDS, fetchJpegTwin, messageAttachment } from "../core/sync-v2/media.js";
 import { mediaPlainSize } from "../core/keystore/media-seal.js";
@@ -2895,6 +2896,9 @@ export function registerTools(
         },
         async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context }) => {
             try {
+                // A daemon builds its search index beside it: a search that comes meanwhile waits for it, never
+                // building it inline (src/core/search-index.js).
+                await awaitSearchIndex();
                 const page = searchPage({
                     query,
                     accents,

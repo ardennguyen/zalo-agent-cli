@@ -20,7 +20,7 @@ import {
     upsertThread,
 } from "../db.js";
 import { classifySyncMessage } from "../../zalo/transfer-sync/message-types.js";
-import { STORE_SLICE, eachInTransactions, writeInSlices } from "./slices.js";
+import { STORE_SLICE, eachInTransactions, fillInSlices, writeInSlices } from "./slices.js";
 
 /**
  * The id a synced message is stored under: its global id, else (when a live row of the same thread already holds
@@ -219,13 +219,21 @@ export const NAME_WRITES = Object.freeze({
     },
     /** DM titles: `[id, name]`. */
     dmTitles: ([id, name]) => upsertThread({ threadId: id, type: "dm", name, lastUpdate: 0 }),
-    /** A sender resolved after its rows were stored: `[opaqueId, {id, name}]`. */
-    opaqueSenders: ([opaque, user]) => fillOpaqueSender(opaque, user.id, user.name),
+    /** A sender resolved after its rows were stored: `[opaqueId, {id, name}]` (bounded steps: see `fills`). */
+    opaqueSenders: null,
     /** A non-friend DM peer's name: `{uid, name, current}` (its title, and its rows stored without a sender name). */
-    resolvedNames: ({ uid, name, current }) => {
+    resolvedNames: ({ uid, current }) => {
         if (getThreadType(uid) === "dm") upsertThread({ threadId: uid, type: "dm", name: current, lastUpdate: 0 });
-        fillBlankSenderName(uid, name);
     },
+});
+
+/**
+ * The name writes that update every row of one sender: done at most `FILL_CHUNK` rows at a time
+ * (./slices.js `fillInSlices`), so a sender of tens of thousands of messages never holds the database for long.
+ */
+const NAME_FILLS = Object.freeze({
+    opaqueSenders: ([opaque, user], limit) => fillOpaqueSender(opaque, user.id, user.name, { limit }),
+    resolvedNames: ({ uid, name }, limit) => fillBlankSenderName(uid, name, { limit }),
 });
 
 /**
@@ -237,16 +245,17 @@ export const NAME_WRITES = Object.freeze({
  * @returns {Promise<{written: number, errors: number, firstError: string|null}>}
  */
 export async function runNameWrites(name, items, o = {}) {
+    if (!Object.hasOwn(NAME_WRITES, name)) throw new Error(`unknown name write "${name}"`);
     const fn = NAME_WRITES[name];
-    if (!fn) throw new Error(`unknown name write "${name}"`);
+    const fillFn = NAME_FILLS[name];
     let errors = 0;
     let firstError = null;
-    const { written } = await eachInTransactions(items, fn, {
-        ...o,
-        onError: (e) => {
-            errors++;
-            firstError ??= e?.message ?? String(e);
-        },
-    });
+    const onError = (e) => {
+        errors++;
+        firstError ??= e?.message ?? String(e);
+    };
+    let written = items.length;
+    if (fn) ({ written } = await eachInTransactions(items, fn, { ...o, onError }));
+    if (fillFn) await fillInSlices(items, fillFn, { ...o, onError });
     return { written, errors, firstError };
 }

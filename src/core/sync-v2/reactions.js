@@ -25,7 +25,24 @@ const storeBacklogReaction = (r) => storeLiveReaction(r, { source: "backlog" });
  *   skippedRemovals: number, byType: object, truncated: boolean, unresolved: object[]}>}
  */
 export function drainReactions(opts = {}) {
-    return drainReactionBacklog({ ...opts, store: storeBacklogReaction });
+    return drainReactionBacklog({ ...opts, store: storeBacklogReaction, inOnePage: inOneCommit });
+}
+
+/**
+ * Run a batch of writes in one commit (every commit is a synced write); a transaction that cannot be had (no database
+ * open) runs them as they are.
+ */
+function inOneCommit(fn) {
+    let ran = false;
+    try {
+        return runInTransaction(() => {
+            ran = true;
+            return fn();
+        });
+    } catch (e) {
+        if (ran) throw e;
+        return fn();
+    }
 }
 
 /**
@@ -52,11 +69,7 @@ export function placeUnresolvedReactions(unresolved = []) {
         }
         return placed;
     };
-    // Hundreds of reactions in one commit rather than one each; a transaction that cannot be had places them one by one.
+    // Hundreds of reactions in one commit rather than one each.
     if (!unresolved?.length) return 0;
-    try {
-        return runInTransaction(each);
-    } catch {
-        return each();
-    }
+    return inOneCommit(each);
 }

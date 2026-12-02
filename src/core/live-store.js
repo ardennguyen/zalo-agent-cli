@@ -30,10 +30,14 @@ import {
     findMessageByClientId,
     getMessageById,
     clearThreadUpTo,
+    countThreadUpTo,
+    deleteThreadChunkUpTo,
+    markThreadCleared,
     hasSyncedGroupEventNear,
     LIVE_GROUP_EVENT_PREFIX,
 } from "./db.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
+import { yieldLoop } from "./sync-v2/slices.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
 import { aliasSnapshot } from "./contact-names.js";
 import { exitReasonOf } from "./group-exit.js";
@@ -605,9 +609,55 @@ export function conversationDeleteCut({ threadId, globalDelMsgId, clientDelMsgId
  */
 export function clearConversationUpTo(d) {
     const where = conversationDeleteCut(d);
-    const res = clearThreadUpTo(String(d.threadId), where.cut);
-    for (const f of res.localPaths) dropMediaFile(f);
-    return { deleted: res.deleted, ...where };
+    const threadId = String(d.threadId);
+    const count = where.cut > 0 ? countThreadUpTo(threadId, where.cut) : 0;
+    if (count <= CLEAR_AT_ONCE_MAX) {
+        const res = clearThreadUpTo(threadId, where.cut);
+        for (const f of res.localPaths) dropMediaFile(f);
+        return { deleted: res.deleted, ...where };
+    }
+    // A large conversation (tens of thousands of messages): one transaction for all of it held the event loop for
+    // seconds. The marker goes up now (nothing at or before the cut is stored again), and the rows go
+    // CLEAR_CHUNK at a time, the loop handed back between chunks.
+    markThreadCleared(threadId, where.cut);
+    queueChunkedClear(threadId, where.cut);
+    return { deleted: count, ...where, inSteps: true };
+}
+
+/** A conversation delete of at most this many messages is applied at once; a larger one in steps. */
+export const CLEAR_AT_ONCE_MAX = 1000;
+/** Messages one step of a conversation delete removes. */
+export const CLEAR_CHUNK = 500;
+
+/** Conversation deletes going on in steps, by conversation. */
+const clearing = new Map();
+
+/** Remove a conversation's messages at or before `cut` a chunk at a time, the loop handed back between chunks. */
+function queueChunkedClear(threadId, cut) {
+    const prior = clearing.get(threadId) ?? Promise.resolve();
+    const job = prior
+        .then(async () => {
+            for (;;) {
+                await yieldLoop();
+                const r = deleteThreadChunkUpTo(threadId, cut, CLEAR_CHUNK);
+                for (const f of r.localPaths) dropMediaFile(f);
+                if (r.deleted < CLEAR_CHUNK) break;
+            }
+        })
+        .catch((e) => console.error(`[live-store] clearing a deleted conversation failed: ${e?.message || e}`))
+        .finally(() => {
+            if (clearing.get(threadId) === job) clearing.delete(threadId);
+        });
+    clearing.set(threadId, job);
+}
+
+/**
+ * Wait for every conversation delete going on in steps (tests, and a daemon stopping).
+ *
+ * @returns {Promise<void>}
+ */
+export async function settleConversationClears() {
+    while (clearing.size) await Promise.allSettled([...clearing.values()]);
 }
 
 /**

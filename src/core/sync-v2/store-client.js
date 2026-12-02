@@ -9,14 +9,15 @@
  */
 import { Worker } from "node:worker_threads";
 import { setWalAutocheckpoint, writerSecrets } from "../db.js";
+import { startHeartbeat } from "../worker-heartbeat.js";
 import { createStoreState, runNameWrites, storeChunks, summarizeChunks } from "./store-core.js";
 
 /** How long one write transaction of the worker may run, by default. */
 export const WORKER_SLICE_MS = 25;
 /** The pause between two write transactions of the worker: a live write on the main connection takes it. */
 export const WORKER_GAP_MS = 2;
-/** How often this thread tells the worker its event loop is turning (./store-worker.js "The main thread goes first"). */
-export const HEARTBEAT_MS = 5;
+// How often this thread tells the worker its event loop is turning: ../worker-heartbeat.js.
+export { HEARTBEAT_MS } from "../worker-heartbeat.js";
 
 /**
  * @typedef {object} SyncStore
@@ -119,13 +120,8 @@ export function createWorkerStore({
         autocheckpoint = null;
     };
     // The heartbeat: while it is fresh, this thread's loop turns and is not waiting on the worker's lock.
-    const heartbeat = new SharedArrayBuffer(8);
-    const beat = new Float64Array(heartbeat);
-    beat[0] = Date.now();
-    const beating = setInterval(() => {
-        beat[0] = Date.now();
-    }, HEARTBEAT_MS);
-    beating.unref?.();
+    const beating = startHeartbeat();
+    const heartbeat = beating.buffer;
     const worker = new Worker(new URL("./store-worker.js", import.meta.url), {
         workerData: {
             db,
@@ -161,7 +157,7 @@ export function createWorkerStore({
     });
     worker.on("error", (e) => fail(e?.message || String(e)));
     worker.on("exit", (code) => {
-        clearInterval(beating);
+        beating.stop();
         restoreCheckpoint();
         fail(`exit ${code}`);
     });
@@ -199,7 +195,7 @@ export function createWorkerStore({
         alive: () => !dead,
         async close() {
             closing = true;
-            clearInterval(beating);
+            beating.stop();
             restoreCheckpoint();
             if (!dead) {
                 try {

@@ -939,19 +939,25 @@ let insertStmtGen = -1;
  * @param {string} opaqueId
  * @param {string} uid - numeric
  * @param {string} name
+ * @param {{limit?: number}} [o] - at most this many rows (a sender of tens of thousands of messages is filled in
+ *   steps: call again while it returns `limit`)
  * @returns {number} rows changed
  */
-export function fillOpaqueSender(opaqueId, uid, name) {
+export function fillOpaqueSender(opaqueId, uid, name, { limit } = {}) {
     if (!db) throw new Error("Database not initialized");
     if (!/^[1-9][0-9]*$/.test(String(uid)) || !/[^0-9]/.test(String(opaqueId))) return 0;
     assertLeaseCurrent();
-    return db
-        .prepare(
-            `UPDATE messages SET senderId = @uid,
-               senderName = CASE WHEN COALESCE(senderName, '') = '' THEN @name ELSE senderName END
-             WHERE senderId = @opaque`,
-        )
-        .run({ uid: String(uid), name: String(name || ""), opaque: String(opaqueId) }).changes;
+    const params = { uid: String(uid), name: String(name || ""), opaque: String(opaqueId) };
+    const set = `UPDATE messages SET senderId = @uid,
+               senderName = CASE WHEN COALESCE(senderName, '') = '' THEN @name ELSE senderName END`;
+    if (Number.isFinite(limit) && limit > 0) {
+        return db
+            .prepare(
+                `${set} WHERE rowid IN (SELECT rowid FROM messages WHERE senderId = @opaque LIMIT ${Math.floor(limit)})`,
+            )
+            .run(params).changes;
+    }
+    return db.prepare(`${set} WHERE senderId = @opaque`).run(params).changes;
 }
 
 /**
@@ -959,15 +965,23 @@ export function fillOpaqueSender(opaqueId, uid, name) {
  *
  * @param {string} uid
  * @param {string} name
+ * @param {{limit?: number}} [o] - at most this many rows (call again while it returns `limit`)
  * @returns {number} rows changed
  */
-export function fillBlankSenderName(uid, name) {
+export function fillBlankSenderName(uid, name, { limit } = {}) {
     if (!db) throw new Error("Database not initialized");
     if (!name) return 0;
     assertLeaseCurrent();
-    return db
-        .prepare("UPDATE messages SET senderName = @name WHERE senderId = @uid AND COALESCE(senderName, '') = ''")
-        .run({ uid: String(uid), name: String(name) }).changes;
+    const params = { uid: String(uid), name: String(name) };
+    const which = "senderId = @uid AND COALESCE(senderName, '') = ''";
+    if (Number.isFinite(limit) && limit > 0) {
+        return db
+            .prepare(
+                `UPDATE messages SET senderName = @name WHERE rowid IN (SELECT rowid FROM messages WHERE ${which} LIMIT ${Math.floor(limit)})`,
+            )
+            .run(params).changes;
+    }
+    return db.prepare(`UPDATE messages SET senderName = @name WHERE ${which}`).run(params).changes;
 }
 
 /**
@@ -1337,11 +1351,18 @@ export function backfillTextNorm({ chunk = 5000, maxRows = Infinity, onProgress 
  * @param {number} [opts.budgetMs=Infinity] - stop after about this long (0: do nothing)
  * @param {boolean} [opts.foldOnly=false] - stop once every row has its fold
  * @param {number} [opts.sliceRows=20000] - rows indexed per transaction
+ * @param {number} [opts.foldRows=5000] - rows folded per transaction
  * @param {(p: {phase: string, done: number, total: number|null}) => void} [opts.onProgress] - called after each slice
  *   is committed
  * @returns {{ready: boolean, phase: "ready"|"fold"|"index"}}
  */
-export function ensureSearchIndex({ budgetMs = Infinity, sliceRows = 20000, foldOnly = false, onProgress } = {}) {
+export function ensureSearchIndex({
+    budgetMs = Infinity,
+    sliceRows = 20000,
+    foldRows = 5000,
+    foldOnly = false,
+    onProgress,
+} = {}) {
     if (!db) throw new Error("Database not initialized");
     if (searchReady) return { ready: true, phase: "ready" };
     if (String(getSyncState("searchIndexReady")) === "1") {
@@ -1356,7 +1377,8 @@ export function ensureSearchIndex({ budgetMs = Infinity, sliceRows = 20000, fold
     let total = null;
     for (;;) {
         const r = backfillTextNorm({
-            maxRows: 5000,
+            chunk: Math.min(5000, foldRows),
+            maxRows: foldRows,
             onProgress: (d) => onProgress?.({ phase: "fold", done: folded + d, total }),
         });
         if (total === null) total = r.updated + (r.remaining ? foldTodoCount() : 0);
@@ -1739,6 +1761,28 @@ export function getThreadNames(limit = null) {
     try {
         for (const t of getRecentThreads(limit)) {
             // A 1-1 is titled by the owner's alias as it is now (./contact-names.js); the stored title can predate it.
+            const name = t.type === "dm" ? dmTitle(t.threadId, t.name) : t.name;
+            map.set(String(t.threadId), { name: name || String(t.threadId), type: t.type });
+        }
+    } catch {
+        /* an empty or unopened cache just means folders fall back to thread ids */
+    }
+    return map;
+}
+
+/**
+ * {@link getThreadNames} for some conversations only: one indexed read each, not a read of every conversation.
+ *
+ * @param {Iterable<string>} threadIds
+ * @returns {Map<string, {name: string, type: string|null}>}
+ */
+export function getThreadNamesOf(threadIds) {
+    const map = new Map();
+    try {
+        const stmt = db.prepare("SELECT threadId, name, type FROM threads WHERE threadId = ?");
+        for (const id of threadIds) {
+            const t = stmt.get(String(id));
+            if (!t) continue;
             const name = t.type === "dm" ? dmTitle(t.threadId, t.name) : t.name;
             map.set(String(t.threadId), { name: name || String(t.threadId), type: t.type });
         }
@@ -2150,6 +2194,51 @@ export function clearThreadUpTo(threadId, at) {
         ).run(id, cut);
         const deleted = db.prepare("DELETE FROM messages WHERE threadId = ? AND timestamp <= ?").run(id, cut).changes;
         return { deleted, localPaths };
+    })();
+}
+
+/**
+ * The start of a "delete conversation" cleared in steps (src/core/live-store.js `clearConversationUpTo`): the
+ * conversation's delete marker raised to `at` (never lowered), so from here on no writer stores a message at or before
+ * it, while the rows already cached go a chunk at a time ({@link deleteThreadChunkUpTo}).
+ *
+ * @param {string} threadId
+ * @param {number} at - epoch ms
+ */
+export function markThreadCleared(threadId, at) {
+    if (!db) throw new Error("Database not initialized");
+    const id = String(threadId);
+    db.transaction(() => {
+        db.prepare("INSERT OR IGNORE INTO threads (threadId) VALUES (?)").run(id);
+        raiseDeleteMarker(id, Number(at));
+    })();
+}
+
+/**
+ * One step of a "delete conversation" cleared in steps: at most `limit` of the conversation's messages at or before
+ * `at`, with their reactions (their search entries and row MACs go by trigger), in one short transaction.
+ *
+ * @param {string} threadId
+ * @param {number} at - epoch ms
+ * @param {number} [limit]
+ * @returns {{deleted: number, localPaths: string[]}} the media files of the removed messages, for the caller to drop
+ */
+export function deleteThreadChunkUpTo(threadId, at, limit = 500) {
+    if (!db) throw new Error("Database not initialized");
+    const id = String(threadId);
+    const cut = Number(at);
+    if (!Number.isFinite(cut) || cut <= 0) return { deleted: 0, localPaths: [] };
+    return db.transaction(() => {
+        const rows = db
+            .prepare("SELECT rowid AS r, msgId, localPath FROM messages WHERE threadId = ? AND timestamp <= ? LIMIT ?")
+            .all(id, cut, Math.max(1, Math.floor(limit)));
+        const delReaction = db.prepare("DELETE FROM reactions WHERE msgId = ?");
+        const delMessage = db.prepare("DELETE FROM messages WHERE rowid = ?");
+        for (const row of rows) {
+            delReaction.run(row.msgId);
+            delMessage.run(row.r);
+        }
+        return { deleted: rows.length, localPaths: rows.map((r) => r.localPath).filter(Boolean) };
     })();
 }
 

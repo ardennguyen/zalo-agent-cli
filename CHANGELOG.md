@@ -9,7 +9,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
-The next release is 3.8.0 (new policy keys and `zalo_inbox` actions).
+## [3.8.0] — 2026-12-02
 
 #### Added
 
@@ -1246,7 +1246,12 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.6.3...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.8.0...v3.0-dev
+[3.8.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.8.0
+[3.7.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.7.3
+[3.7.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.7.2
+[3.7.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.7.1
+[3.7.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.7.0
 [3.6.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.3
 [3.6.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.2
 [3.6.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.6.1

@@ -62,7 +62,7 @@ import { markdownToZalo, resolveSendFormat } from "../zalo/format/markdown.js";
 import { splitMessage, sendParts } from "../zalo/format/split-message.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { sendTyping } from "../core/typing.js";
-import { seenMessages } from "../core/receipts.js";
+import { leftUnreadReply, seenMessages } from "../core/receipts.js";
 
 /**
  * Open the active account's SQLite cache.
@@ -2117,13 +2117,28 @@ export function registerMsgCommands(program) {
             "Mark messages seen: one seen receipt for the cached incoming messages named (at most 50), or the newest " +
                 'cached incoming one. The sender sees "Seen" unless your seen status is hidden (profile set ' +
                 "seen-status 0), and Zalo also moves your own read position up to them. `conv read` marks the whole " +
-                "conversation read",
+                "conversation read. Needs --read: without it nothing is sent and the chat stays unread",
         )
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
+        .option("--read", "Mark the messages seen on Zalo (without it, the command sends nothing and says so)")
         .action(async (threadId, msgIds, opts) => {
             const activeAcc = getActive();
             if (!activeAcc) {
                 error("No active account. Please login first.");
+                return;
+            }
+            // Marking messages seen on Zalo is asked for, never a side effect: without --read nothing goes out.
+            if (!opts.read) {
+                try {
+                    const left = leftUnreadReply({
+                        threadId,
+                        type: parseThreadTypeArg(opts.type),
+                        command: "zalo-agent msg seen",
+                    });
+                    output(left, program.opts().json, () => warning(left.note));
+                } catch (e) {
+                    error(e.message);
+                }
                 return;
             }
             try {

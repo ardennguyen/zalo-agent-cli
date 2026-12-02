@@ -35,6 +35,7 @@ export const SERVER_INSTRUCTIONS = [
     "",
     "RULES",
     "- Call zalo_sync only when the owner asked: it makes the owner's phone ask for a confirmation.",
+    "- Leave chats unread on Zalo: zalo_conversation `read`/`seen` mark a chat read for the owner on every device, so use them only when asked; zalo_mark_read is only your cursor.",
     "- A refused call says why in its error text. Fix the argument it names; do not repeat the same call.",
     "",
     "GUARDED ACTIONS",

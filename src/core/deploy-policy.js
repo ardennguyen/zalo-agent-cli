@@ -13,6 +13,10 @@
  * - `ownMyDocuments` (`ZALO_MCP_OWN_MY_DOCUMENTS`): the account's own messages in its own My Documents reach the agents
  *   (the MCP buffer, the notifier, the webhook), marked `isSelf: true`, so the owner can talk to an assistant there. Off
  *   by default: every message the account sends itself stays out, as before. See resolveOwnMyDocuments.
+ * - `readMarks` (`ZALO_MCP_READ_MARKS`): whether the agents and the add-ons working on the account may mark its chats read
+ *   on Zalo on their own (`on`), or leave them unread for the account owner (`off`, the default). Nothing in the engine marks
+ *   a chat read by itself either way: a zalo_conversation `read` or `seen` asked for still marks, and says the setting.
+ *   See resolveReadMarks.
  * - `publicUrl` (`--public-url`, `ZALO_MCP_PUBLIC_URL`): the one address people and clients reach this server at, behind
  *   a reverse proxy or TLS terminator: the MCP endpoint, the OAuth issuer, the one-time secure page
  *   (src/core/secure-page.js) and the QR login page (src/utils/qr-http-server.js). See resolvePublicUrl.
@@ -150,6 +154,38 @@ export function resolveOwnMyDocuments({ config, env = process.env, accountId, po
         warnOnce(source, value, "true or false");
     }
     return { enabled: false, source: "default" };
+}
+
+/** The readMarks settings: `off` leaves every chat unread on Zalo unless a caller asks; `on` lets them be marked read. */
+export const READ_MARK_MODES = Object.freeze(["off", "on"]);
+
+/**
+ * Whether the agents and add-ons working on the account may mark its chats read on Zalo on their own (`readMarks`), and
+ * where that came from. `off` (the default): the account owner keeps his unread chats on his phone and computers; a
+ * zalo_conversation `read` or `seen` a caller asks for still marks the chat read. `on`: a fully automatic account, where
+ * handling a chat may mark it read. The local consumer cursor (zalo_mark_read) is not a Zalo read mark and ignores this.
+ *
+ * @param {object} [sources]
+ * @param {{readMarks?: unknown}|null} [sources.config]
+ * @param {NodeJS.ProcessEnv} [sources.env]
+ * @param {string} [sources.accountId]
+ * @returns {{mode: "off"|"on", source: string}}
+ */
+export function resolveReadMarks({ config, env = process.env, accountId, policy } = {}) {
+    for (const [value, source] of layers(
+        "ZALO_MCP_READ_MARKS",
+        config?.readMarks,
+        "readMarks",
+        env,
+        accountId,
+        livePolicy(policy, accountId)?.readMarks,
+    )) {
+        if (value === undefined || value === null || value === "") continue;
+        const v = String(value).trim().toLowerCase();
+        if (READ_MARK_MODES.includes(v)) return { mode: v, source };
+        warnOnce(source, value, READ_MARK_MODES.join(" or "));
+    }
+    return { mode: "off", source: "default" };
 }
 
 /** The deprecated names of `publicUrl`, as they were released in 2.x for the OAuth issuer alone. */

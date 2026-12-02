@@ -225,7 +225,7 @@ describe("conv read — clears the manual unread mark AND sends seenv2", () => {
             ),
         );
         const { api, sent } = harness();
-        const r = await conv(["read", grid, "-t", "1"], api);
+        const r = await conv(["read", grid, "-t", "1", "--read"], api);
 
         const [unread] = find(sent, "/api/conv/removeUnreadMark");
         assert.ok(unread, "conv read must clear the manual unread flag -- it is what undoes `conv unread`");
@@ -283,7 +283,7 @@ describe("conv read — clears the manual unread mark AND sends seenv2", () => {
             ),
         );
         const { api, sent } = harness();
-        const r = await conv(["read", peer], api);
+        const r = await conv(["read", peer, "--read"], api);
 
         const [unread] = find(sent, "/api/conv/removeUnreadMark");
         assert.ok(unread);
@@ -345,7 +345,7 @@ describe("conv read — clears the manual unread mark AND sends seenv2", () => {
             ),
         );
         const { api, sent } = harness();
-        await conv(["read", grid, "-t", "1"], api);
+        await conv(["read", grid, "-t", "1", "--read"], api);
         const [seen] = find(sent, "/api/group/seenv2");
         assert.ok(seen);
         const [entry] = JSON.parse(seen.params.msgInfos).data;
@@ -367,7 +367,7 @@ describe("conv read — clears the manual unread mark AND sends seenv2", () => {
             has_attachment: false,
         });
         const { api, sent } = harness();
-        const r = await conv(["read", grid, "-t", "1"], api, { json: true });
+        const r = await conv(["read", grid, "-t", "1", "--read"], api, { json: true });
         const [seen] = find(sent, "/api/group/seenv2");
         assert.ok(seen);
         const [entry] = JSON.parse(seen.params.msgInfos).data;
@@ -381,7 +381,7 @@ describe("conv read — clears the manual unread mark AND sends seenv2", () => {
     it("a cold cache still clears the unread mark, then refuses the seen receipt and exits 1", async () => {
         const grid = freshGroup();
         const { api, sent } = harness();
-        const r = await conv(["read", grid, "-t", "1"], api);
+        const r = await conv(["read", grid, "-t", "1", "--read"], api);
         assert.equal(find(sent, "/api/conv/removeUnreadMark").length, 1, "the manual flag needs no anchor");
         assert.equal(find(sent, "/api/group/seenv2").length, 0, "no message to anchor a seen receipt on");
         assert.equal(r.exitCode, 1);
@@ -406,7 +406,7 @@ describe("conv read — clears the manual unread mark AND sends seenv2", () => {
             has_attachment: false,
         });
         const { api, sent } = harness();
-        const r = await conv(["read", grid, "-t", "1"], api);
+        const r = await conv(["read", grid, "-t", "1", "--read"], api);
         assert.equal(find(sent, "/api/conv/removeUnreadMark").length, 1);
         assert.equal(find(sent, "/api/group/seenv2").length, 0);
         assert.equal(r.exitCode, 1);
@@ -420,7 +420,7 @@ describe("conv read — clears the manual unread mark AND sends seenv2", () => {
                 ? { zaloError: { code: 114, message: "Tham số không hợp lệ" } }
                 : { status: 0 },
         );
-        const r = await conv(["read", grid, "-t", "1"], api);
+        const r = await conv(["read", grid, "-t", "1", "--read"], api);
         assert.equal(find(sent, "/api/group/seenv2").length, 1);
         assert.match(errorLine(r.stdout) ?? "", /114|Tham số|unread/i);
         assert.ok(hasSuccessLine(r.stdout), "the seen receipt did succeed and must say so");
@@ -444,7 +444,7 @@ describe('conv read — "Mark as read": every unread message, reactions, the mar
         const { api, sent } = harness((rec) =>
             rec.path === "/api/setting/me" ? { display_seen_status: 1 } : { status: 0 },
         );
-        const r = await conv(["read", grid, "-t", "1"], api, { json: true });
+        const r = await conv(["read", grid, "-t", "1", "--read"], api, { json: true });
         const seen = find(sent, "/api/group/seenv2");
         assert.equal(seen.length, 1, "one call for the batch");
         // Red if the watermark is ignored (801, 802 would be there) or the order is newest first.
@@ -477,7 +477,7 @@ describe('conv read — "Mark as read": every unread message, reactions, the mar
             has_attachment: false,
         });
         const { api, sent } = harness();
-        const r = await conv(["read", grid, "-t", "1"], api, { json: true });
+        const r = await conv(["read", grid, "-t", "1", "--read"], api, { json: true });
         const [seen] = find(sent, "/api/group/seenv2");
         assert.deepEqual(
             JSON.parse(seen.params.msgInfos).data.map((e) => e.gmi),
@@ -493,7 +493,7 @@ describe('conv read — "Mark as read": every unread message, reactions, the mar
         );
         recordReactionMark({ threadId: peer, column: "reactUnreadId", msgId: "8000000001005" });
         const first = harness();
-        await conv(["read", peer], first.api, { json: true });
+        await conv(["read", peer, "--read"], first.api, { json: true });
         const [react] = find(first.sent, "/api/message/react_seen");
         assert.ok(react, "an unread reaction must be marked seen");
         assert.equal(react.origin, HOSTS.reaction);
@@ -502,7 +502,7 @@ describe('conv read — "Mark as read": every unread message, reactions, the mar
 
         recordReactionMark({ threadId: peer, column: "reactSeenId", msgId: "8000000001005" });
         const again = harness();
-        await conv(["read", peer], again.api, { json: true });
+        await conv(["read", peer, "--read"], again.api, { json: true });
         assert.equal(find(again.sent, "/api/message/react_seen").length, 0);
     });
 
@@ -511,7 +511,7 @@ describe('conv read — "Mark as read": every unread message, reactions, the mar
         listenerWrites(new GroupMessage(OWN, frame({ idTo: grid, msgId: "8000000001101", cliMsgId: "1700000001101" })));
         upsertConvState({ threadId: grid, unreadMarked: false });
         const { api, sent } = harness();
-        const r = await conv(["read", grid, "-t", "1", "--mark-only"], api, { json: true });
+        const r = await conv(["read", grid, "-t", "1", "--mark-only", "--read"], api, { json: true });
         assert.deepEqual(
             sent.map((s) => s.path),
             ["/api/conv/removeUnreadMark"],
@@ -527,7 +527,7 @@ describe('conv read — "Mark as read": every unread message, reactions, the mar
         const grid = freshGroup();
         listenerWrites(new GroupMessage(OWN, frame({ idTo: grid, msgId: "8000000001201", cliMsgId: "1700000001201" })));
         const { api } = harness((rec) => (rec.path === "/api/setting/me" ? { display_seen_status: 0 } : { status: 0 }));
-        const out = JSON.parse((await conv(["read", grid, "-t", "1"], api, { json: true })).stdout);
+        const out = JSON.parse((await conv(["read", grid, "-t", "1", "--read"], api, { json: true })).stdout);
         assert.equal(out.senderReceipt, "hidden");
         assert.match(out.note, /Received/);
     });
@@ -536,7 +536,9 @@ describe('conv read — "Mark as read": every unread message, reactions, the mar
         const grid = freshGroup();
         listenerWrites(new GroupMessage(OWN, frame({ idTo: grid, msgId: "8000000001301", cliMsgId: "1700000001301" })));
         upsertConvState({ threadId: grid, unreadMarked: true });
-        const viaCli = JSON.parse((await conv(["read", grid, "-t", "1"], harness().api, { json: true })).stdout);
+        const viaCli = JSON.parse(
+            (await conv(["read", grid, "-t", "1", "--read"], harness().api, { json: true })).stdout,
+        );
         const ctx = {
             api: harness().api,
             ownId: () => OWN,
@@ -546,6 +548,46 @@ describe('conv read — "Mark as read": every unread message, reactions, the mar
         const viaMcp = await CONVERSATION_ACTIONS.read.run({ threadId: grid, threadType: "group" }, ctx);
         assert.deepEqual(viaMcp, viaCli);
         assert.equal(viaCli.unreadMark.removed, true);
+    });
+});
+
+describe("zalo_conversation `read` / `seen` with the account's read marks (readMarks)", () => {
+    const ctxWith = (api, mode) => ({
+        api,
+        ownId: () => OWN,
+        threadType: () => 1,
+        threadTypeName: (t) => (Number(t) === 1 ? "group" : "dm"),
+        readMarks: () => ({ mode, source: "policy:readMarks" }),
+    });
+
+    for (const mode of ["off", "on"]) {
+        it(`an asked-for read still marks the chat read, and says readMarks ${mode}`, async () => {
+            const grid = freshGroup();
+            // One message id per case: the cache keeps the first row stored under an id.
+            const n = mode === "off" ? "1" : "2";
+            listenerWrites(
+                new GroupMessage(OWN, frame({ idTo: grid, msgId: `800000000135${n}`, cliMsgId: `170000000135${n}` })),
+            );
+            const { api, sent } = harness();
+            const r = await CONVERSATION_ACTIONS.read.run({ threadId: grid, threadType: "group" }, ctxWith(api, mode));
+            // Red if the setting starts blocking an asked-for mark, or stops being said.
+            assert.equal(find(sent, "/api/group/seenv2").length, 1, "the asked-for seen receipt went out");
+            assert.equal(r.success, true);
+            assert.equal(r.readMarks, mode);
+            assert.equal(r.readMarksSource, "policy:readMarks");
+            if (mode === "off") assert.match(r.note, /read marks are off/);
+            else assert.doesNotMatch(r.note, /read marks are off/);
+        });
+    }
+
+    it("`seen` says the setting too", async () => {
+        const grid = freshGroup();
+        listenerWrites(new GroupMessage(OWN, frame({ idTo: grid, msgId: "8000000001361", cliMsgId: "1700000001361" })));
+        const { api, sent } = harness();
+        const r = await CONVERSATION_ACTIONS.seen.run({ threadId: grid, threadType: "group" }, ctxWith(api, "off"));
+        assert.equal(find(sent, "/api/group/seenv2").length, 1);
+        assert.equal(r.readMarks, "off");
+        assert.match(r.note, /read marks are off/);
     });
 });
 

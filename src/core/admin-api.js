@@ -45,6 +45,7 @@ import {
     resolveHiddenChats,
     resolveMediaDelivery,
     resolveOwnMyDocuments,
+    resolveReadMarks,
     resolveMediaLinkAuth,
     resolveUploads,
 } from "./deploy-policy.js";
@@ -184,6 +185,7 @@ export function describeEffective(ownId, config = {}, { publicUrl = null, extra 
         confirmMode: resolveConfirmMode({ config, accountId: ownId }),
         hiddenChats: resolveHiddenChats({ config, accountId: ownId }),
         ownMyDocuments: resolveOwnMyDocuments({ config, accountId: ownId }),
+        readMarks: resolveReadMarks({ config, accountId: ownId }),
         approval: resolveApproval({ config, accountId: ownId }),
         media: {
             deliver: media.deliver,

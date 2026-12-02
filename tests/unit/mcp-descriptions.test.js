@@ -101,8 +101,9 @@ describe("the id vocabulary is stated where an agent needs it", () => {
 
 describe("the server instructions", () => {
     it("stay short enough to sit in every session's context", () => {
-        // 4000 until the FILES section (what a caller on another machine sends instead of a path).
-        assert.ok(Buffer.byteLength(SERVER_INSTRUCTIONS, "utf8") < 4400);
+        // 4000 until the FILES section (what a caller on another machine sends instead of a path); 4400 until the rule to
+        // leave chats unread on Zalo (read marks are asked for, never a side effect).
+        assert.ok(Buffer.byteLength(SERVER_INSTRUCTIONS, "utf8") < 4600);
     });
 
     it("name the rules a model gets wrong unprompted", () => {

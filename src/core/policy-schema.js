@@ -13,6 +13,7 @@ import {
     APPROVAL_DELIVERIES,
     APPROVAL_SECRETS,
     HIDDEN_CHAT_MODES,
+    READ_MARK_MODES,
     MEDIA_DELIVER_MODES,
     MEDIA_KINDS,
     MEDIA_LINK_AUTHS,
@@ -216,6 +217,8 @@ export const POLICY_KEYS = Object.freeze({
     allowPinArgument: { check: bool },
     // The account's own messages in its own My Documents reach the agents (src/mcp/self-messages.js).
     ownMyDocuments: { check: bool },
+    // Whether the account's chats may be marked read on Zalo on their own (src/core/deploy-policy.js resolveReadMarks).
+    readMarks: { check: oneOf(READ_MARK_MODES) },
     "approval.secret": { check: oneOf(APPROVAL_SECRETS) },
     "approval.deliver": { check: oneOf(APPROVAL_DELIVERIES) },
     "media.deliver": { check: deliverMap },

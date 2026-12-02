@@ -2275,8 +2275,8 @@ slow (shared) disk each of these costs many times what it costs on the test serv
 **Measured** (`tests/unit/sync-v2-stall.test.js`, 89 conversations of 2000 messages, `SYNC_STALL_CONVS=89
 SYNC_STALL_COMPARE=1`): storing on the main thread, the loop's longest wait 515 ms (p99 397 ms), an MCP-like call
 (cache read, live message stored and read back) at worst 471 ms; in the store worker 83 ms (p99 65 ms) and 67 ms. The
-residue is mostly the fake phone serving its batches in the same process. The gate runs 45 conversations and fails
-above 500 ms.
+residue is mostly the fake phone serving its batches in the same process. The gate runs 45 conversations against a
+main-thread twin of 15 (below).
 
 **Other background work, same rule** (an audit of the daemon's main-thread loops, 2026-12-02): the daemon's quota and
 retention pass now runs in steps (`runStoragePassSliced`: 500 rows per step, file removal in 50 ms slices, a PASSIVE
@@ -2304,6 +2304,35 @@ The second round (same day) closed what was left:
   `fillInSlices` (`slices.js`) runs them per item until an item updates fewer than the limit, in transactions of at
   most 50 ms with the loop handed back between.
 - Each has a loop-watch assertion in `tests/unit/nonblocking-stages.test.js`.
+
+**The timing tests on a loaded host** (2026-12-02). On the test host at load average 5-10 an idle event loop is held
+now and then for 400-1200 ms (once 2 s), so a fixed 500 ms budget failed on unchanged code: `sync-v2-stall`, the
+sliced retention pass, the self-heal backlog, the stepped delete, the usage walk. Each test now measures the old way
+on a twin of the same data in the same run (`assertWellUnder` in `tests/helpers/loop-watch.js`: under half the twin's
+longest stretch, and under `LOAD_CEILING_MS` = 2000 ms), its data sized so the old way's stretch is well past the noise
+(the retention pass at 12,000 rows, the fill at 60,000). The stepped delete's old way stays quick here (500-900 ms
+for 60,000 rows once checkpoints are off, below), so it may also pass with no stretch over a third of its own run
+(`orThirdOfRun`): either proof fails if the delete is one transaction again. `sync-v2-stall` compares the p99s (the worker's loop p99 about 65 ms against the
+main thread's 650-1250 ms); its longest single stall is about the same either way (400-2350 ms with the worker, up to
+3.3 s for the twin), mostly the fake phone serving on the same loop, so it has its own 5 s ceiling.
+The usage walks run on tmpfs, where a synchronous walk of 20,000 files takes 70-230 ms: they keep "no stretch over a
+third of the run" on that larger tree, and check the synchronous walk is one stretch. Measured old/new (ms, loaded
+host): search index 1800-2750 / 12-200, stepped delete 230-880 / 30-170, one 455 (checkpoints off, below), dead links 2000-2700 / 10, reaction
+page 2900-4800 / 100-230, fill (30,000 rows) 1340-3160 / 330-570, (60,000) 2090-3220 / 330-680, self-heal backlog 9000-13700 / 440-870, retention 3300-4300 /
+520-920.
+
+**A WAL checkpoint holds the loop too.** The commit that takes the WAL past 1000 pages checkpoints it on its own
+thread: in a stepped delete of 40,000 rows (500 per step, `secure_delete` on) every ~16th step took 200-380 ms on the
+loaded host while the others took 8-10 ms; with `wal_autocheckpoint = 0` the longest step was 13 ms
+(a scratch profile). The delete test turns autocheckpoint off for both measures so it times the
+steps. The same checkpoints land in a daemon's fills, purges and backlog stores (their 330-920 ms above); a stage could
+checkpoint PASSIVE between its steps to keep each one small. Not done yet.
+
+**A drop test raced the close** (`sync-v2-zalo-lifecycle`, same day). The fake phone dropped the socket while it served
+a download and answered at once; on the loaded host the client most likely sent its next request into the dead socket before it saw
+the close, then (rightly) released that session on the new socket, and the test, which checks the released sessions
+against what the server received, failed. The fake phone's `downloadStatus` may now return a promise, and the drop tests
+answer the download only after the client's `closed` event.
 
 Still synchronous, for later: `forgetConversation` (the explicit local wipe of `conv` and `zalo_conversation`) deletes a
 thread in one transaction; `msg search` in a CLI builds the index inline with its progress shown.

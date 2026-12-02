@@ -6,7 +6,9 @@
  * readdirSync/statSync and held an idle daemon's loop for 6-8 s at every call; a `media` stage that skipped two thousand
  * known-dead links in a row asked the disk for room before each one and held it for minutes. Each case here runs that
  * path on a synthetic large tree or queue under a probe that measures the loop's lag on the monotonic clock: run as one
- * synchronous stretch again, the probe never ticks while it runs, and the one gap it sees is the whole run.
+ * synchronous stretch again, the probe never ticks while it runs, and the one gap it sees is the whole run (each walk
+ * test checks that on the synchronous walk of the same tree). The walks run on a tree large enough that a loaded host's
+ * odd held stretch (100-700 ms) is a small part of the run.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, afterEach } from "node:test";
@@ -28,11 +30,10 @@ import {
     startUsageCache,
 } from "../../src/core/storage-quota.js";
 import { downloadSyncedMedia } from "../../src/core/sync-v2/media.js";
+import { LOAD_CEILING_MS } from "../helpers/loop-watch.js";
 
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
 
-/** The longest the loop may be held in these runs (headroom for a loaded test host). */
-const MAX_LAG_MS = 750;
 const DAY = 86_400_000;
 
 let n = 0;
@@ -61,14 +62,24 @@ async function underProbe(work) {
     return { maxGapMs, ticks, totalMs: end - start, result };
 }
 
-function assertYielded(probe, what) {
+/** `probe` handed the loop back while it ran, no stretch of it long; `sync`, the same walk synchronously, did not. */
+function assertYielded(probe, sync, what) {
+    const ms = (v) => `${v.toFixed(0)} ms`;
+    console.error(
+        `[loop] ${what}: synchronously ${ms(sync.totalMs)} in ${sync.ticks + 1} stretch(es); async ${ms(probe.totalMs)}, ` +
+            `${probe.ticks} ticks, the longest stretch ${ms(probe.maxGapMs)}`,
+    );
+    assert.ok(sync.ticks <= 1, `${what}: the probe sees a synchronous walk as one stretch (${sync.ticks} ticks)`);
     assert.ok(probe.ticks >= 2, `${what}: the loop was handed back while it ran (${probe.ticks} ticks)`);
     assert.ok(
         probe.maxGapMs < probe.totalMs / 3,
-        `${what}: no single stretch held the loop for a third of the run (${probe.maxGapMs.toFixed(0)} of ${probe.totalMs.toFixed(0)} ms)`,
+        `${what}: no single stretch held the loop for a third of the run (${ms(probe.maxGapMs)} of ${ms(probe.totalMs)})`,
     );
-    assert.ok(probe.maxGapMs < MAX_LAG_MS, `${what}: the loop was held for ${probe.maxGapMs.toFixed(0)} ms at most`);
+    assert.ok(probe.maxGapMs < LOAD_CEILING_MS, `${what}: the loop was held for ${ms(probe.maxGapMs)} at most`);
 }
+
+/** The tree the walks are timed on: large enough that a loaded host's odd held stretch is a small part of the walk. */
+const LARGE_TREE = { folders: 200, files: 100 };
 
 /** An account folder with `folders` media folders of `files` files each (sizes 1..97 bytes), and its database. */
 function accountWithMedia({ folders = 80, files = 50 } = {}) {
@@ -94,23 +105,25 @@ afterEach(() => {
 
 describe("the async folder walk", () => {
     it("counts what the synchronous walk counts, and hands the loop back while it walks", async () => {
-        const a = accountWithMedia();
-        const expected = folderSize(a.media);
-        assert.ok(expected > 4000, "the tree has thousands of files");
+        const a = accountWithMedia(LARGE_TREE);
+        const sync = await underProbe(() => folderSize(a.media));
+        assert.ok(sync.result > 4000, "the tree has thousands of files");
         const probe = await underProbe(() => folderSizeAsync(a.media));
-        assert.equal(probe.result, expected);
-        assertYielded(probe, "folder walk");
+        assert.equal(probe.result, sync.result);
+        assertYielded(probe, sync, "folder walk");
         assert.equal(await folderSizeAsync(join(a.dir, "no-such-folder")), 0, "a missing folder counts 0");
     });
 });
 
 describe("a daemon's usage cache", () => {
     it("answers the usage route without blocking: the first figure is walked async, then served from memory", async () => {
-        const a = accountWithMedia();
+        const a = accountWithMedia(LARGE_TREE);
+        // The old way, measured on the same tree: the usage route walked the folders synchronously.
+        const sync = await underProbe(() => describeStorage(a.id, { dbBytes: 4096 }));
         const cache = startUsageCache({ ownId: a.id, dbBytes: () => 4096 });
         caches.push(cache);
         const first = await underProbe(() => describeStorageAsync(a.id));
-        assertYielded(first, "first usage");
+        assertYielded(first, sync, "first usage");
         const u = first.result.usage;
         assert.equal(u.media, folderSize(a.media), "the media folder, measured exactly");
         assert.equal(u.db, 4096, "the database's bytes are live");
@@ -314,6 +327,9 @@ describe("the media downloader on a long run of known-dead links", () => {
         // The run is short once it stops asking for room per link, so it is held to the bound, not to a third of it;
         // the old run asked 3,001 times (6 s of disk here) in one stretch, and the probe never ticked.
         assert.ok(probe.ticks >= 2, `media stage: the loop was handed back while it ran (${probe.ticks} ticks)`);
-        assert.ok(probe.maxGapMs < MAX_LAG_MS, `media stage: the loop was held for ${probe.maxGapMs.toFixed(0)} ms`);
+        assert.ok(
+            probe.maxGapMs < LOAD_CEILING_MS,
+            `media stage: the loop was held for ${probe.maxGapMs.toFixed(0)} ms (the old run: 6 s in one stretch)`,
+        );
     });
 });

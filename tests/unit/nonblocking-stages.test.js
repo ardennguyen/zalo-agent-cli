@@ -11,6 +11,8 @@ import { EventEmitter } from "node:events";
 import { mkdirSync } from "node:fs";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
 import {
+    checkpointDb,
+    clearThreadUpTo,
     configureSearchIndex,
     countThreadUpTo,
     ensureSearchIndex,
@@ -21,18 +23,20 @@ import {
     initDb,
     insertMessage,
     runInTransaction,
+    setWalAutocheckpoint,
     upsertThread,
 } from "../../src/core/db.js";
 import { awaitSearchIndex, resetSearchIndexBuilder, startSearchIndexBuilder } from "../../src/core/search-index.js";
 import { searchPage } from "../../src/core/search.js";
-import { clearConversationUpTo, settleConversationClears } from "../../src/core/live-store.js";
+import { clearConversationUpTo, settleConversationClears, storeLiveReaction } from "../../src/core/live-store.js";
 import { openDeadLinks, openDeadLinksCached } from "../../src/core/sync-v2/dead-links.js";
 import { drainReactions } from "../../src/core/sync-v2/reactions.js";
 import { fillInSlices } from "../../src/core/sync-v2/slices.js";
 import { runNameWrites } from "../../src/core/sync-v2/store-core.js";
 import { fillDeferredNames, queueDeferredNames } from "../../src/core/sync-v2/deferred-names.js";
 import { scopeOfDir } from "../../src/core/keystore/keyring.js";
-import { LOOP_STALL_LIMIT_MS, STAGE_STALL_LIMIT_MS, watchLoop } from "../helpers/loop-watch.js";
+import { drainReactionBacklog } from "../../src/zalo/listener/reactions.js";
+import { assertWellUnder, watchLoop } from "../helpers/loop-watch.js";
 
 const T = Date.UTC(2026, 9, 1);
 let seq = 0;
@@ -61,6 +65,8 @@ function account(
             });
         }
     });
+    // The seeding's large WAL is checkpointed here, not by the first commit of the stage under the probe.
+    checkpointDb();
     return { id, dir, db, threadId, senderId };
 }
 
@@ -93,17 +99,9 @@ describe("the search index is built beside the daemon", () => {
             );
             return b.ready;
         });
-        console.error(
-            `[loop] search index of 30,000 messages: built inline the loop was held ${inline.maxMs.toFixed(0)} ms, ` +
-                `in a worker ${watched.maxMs.toFixed(0)} ms`,
-        );
         assert.equal(watched.result, true, "the builder finished");
         assert.equal(refused?.code, "SEARCH_INDEX_BUILDING");
-        assert.ok(watched.maxMs < STAGE_STALL_LIMIT_MS, `the loop was held ${watched.maxMs.toFixed(0)} ms`);
-        assert.ok(
-            watched.maxMs < inline.maxMs / 2,
-            `in a worker the loop was held ${watched.maxMs.toFixed(0)} ms, inline ${inline.maxMs.toFixed(0)} ms`,
-        );
+        assertWellUnder("search index of 30,000 messages, inline / in a worker", watched, inline);
         assert.equal(ensureSearchIndex({ budgetMs: 0 }).ready, true, "the main connection sees it complete");
         await awaitSearchIndex();
         const page = searchPage({ query: "zephyrine" });
@@ -115,18 +113,28 @@ describe("the search index is built beside the daemon", () => {
 
 describe("a large delete conversation is applied in steps", () => {
     it("the marker at once, the rows a chunk at a time; the loop is never held", async () => {
-        const a = account(20_000);
+        // The steps' own holds are measured, not SQLite's: the commit that takes the WAL past 1000 pages checkpoints it
+        // on this thread (every ~16 steps here, 200-380 ms each on a loaded host), whichever writer it is. Off for
+        // both measures; a daemon's checkpoints are its own matter.
+        // The old way, on a twin, measured on the same host: every row in one transaction.
+        const twin = account(60_000);
+        const wasAuto = setWalAutocheckpoint(0);
+        const whole = await watchLoop(() => clearThreadUpTo(twin.threadId, T + 60_000));
+        setWalAutocheckpoint(wasAuto);
+        assert.equal(whole.result.deleted, 60_000);
+        const a = account(60_000);
+        setWalAutocheckpoint(0);
         // A message after the cut stays.
         insertMessage({
             msgId: "77000001",
             threadId: a.threadId,
             senderId: a.senderId,
             text: "after",
-            timestamp: T + 50_000,
+            timestamp: T + 150_000,
             type: "text",
         });
         const watched = await watchLoop(async () => {
-            const r = clearConversationUpTo({ threadId: a.threadId, at: T + 20_000 });
+            const r = clearConversationUpTo({ threadId: a.threadId, at: T + 60_000 });
             // Nothing at or before the cut is stored again, from the moment of the delete.
             const late = insertMessage({
                 msgId: "77000002",
@@ -138,14 +146,16 @@ describe("a large delete conversation is applied in steps", () => {
             });
             await settleConversationClears();
             return { r, late };
-        });
-        console.error(`[loop] a delete of 20,000 messages in steps: loop held ${watched.maxMs.toFixed(0)} ms`);
-        assert.equal(watched.result.r.deleted, 20_000);
+        }).finally(() => setWalAutocheckpoint(wasAuto));
+        assert.equal(watched.result.r.deleted, 60_000);
         assert.equal(watched.result.r.inSteps, true);
         assert.equal(watched.result.late.changes, 0, "the delete marker was raised at once");
-        assert.equal(countThreadUpTo(a.threadId, T + 20_000), 0, "every message at or before the cut is gone");
+        assert.equal(countThreadUpTo(a.threadId, T + 60_000), 0, "every message at or before the cut is gone");
         assert.ok(getMessageById("77000001"), "the message after the cut stays");
-        assert.ok(watched.maxMs < LOOP_STALL_LIMIT_MS, `the loop was held ${watched.maxMs.toFixed(0)} ms`);
+        // In one transaction it is quick here (500-900 ms), near the loaded host's odd held stretch: see orThirdOfRun.
+        assertWellUnder("a delete of 60,000 messages, in one transaction / in steps", watched, whole, {
+            orThirdOfRun: true,
+        });
     });
 
     it("a small one is applied at once, as before", () => {
@@ -165,6 +175,10 @@ describe("the media downloader's per-call reads are kept in memory", () => {
         const first = openDeadLinksCached(media, scope);
         for (let i = 0; i < 20_000; i++) first.add(`https://cdn.invalid/dead/${i}.jpg`);
         first.flush();
+        // The old way, measured on the same host: the file read again at every call.
+        const reread = await watchLoop(async () => {
+            for (let i = 0; i < 200; i++) openDeadLinks(media, scope);
+        });
         const watched = await watchLoop(async () => {
             const handles = [];
             for (let i = 0; i < 200; i++) handles.push(openDeadLinksCached(media, scope));
@@ -175,7 +189,7 @@ describe("the media downloader's per-call reads are kept in memory", () => {
             "the same list, not read again",
         );
         assert.ok(first.has("https://cdn.invalid/dead/19999.jpg"));
-        assert.ok(watched.maxMs < LOOP_STALL_LIMIT_MS);
+        assertWellUnder("200 opens of a 20,000-link list, read each time / kept", watched, reread);
         // Another process writes the file: it is read again, with what that process added.
         const elsewhere = openDeadLinks(media, scope);
         elsewhere.add("https://cdn.invalid/dead/elsewhere.jpg");
@@ -196,25 +210,40 @@ describe("the media downloader's per-call reads are kept in memory", () => {
 
 describe("a reaction page is one commit", () => {
     it("every reaction of a page is written inside one transaction, and the drain's counts are kept", async () => {
-        const a = account(2000);
-        const reactions = Array.from({ length: 2000 }, (_, i) => ({
-            threadId: a.threadId,
-            data: {
-                uidFrom: "1000000000000000404",
-                ts: T + i,
-                content: JSON.stringify({
-                    rMsg: [{ gMsgID: `${a.id.slice(-6)}${100000 + i}` }],
-                    rIcon: "/-heart",
-                    rType: 0,
-                }),
-            },
-        }));
-        const listener = new EventEmitter();
-        let asked = 0;
-        listener.requestOldReactions = (threadType) => {
-            asked++;
-            setImmediate(() => listener.emit("old_reactions", threadType === 0 ? reactions : [], threadType !== 0));
+        const pageOf = (a) =>
+            Array.from({ length: 2000 }, (_, i) => ({
+                threadId: a.threadId,
+                data: {
+                    uidFrom: "1000000000000000404",
+                    ts: T + i,
+                    content: JSON.stringify({
+                        rMsg: [{ gMsgID: `${a.id.slice(-6)}${100000 + i}` }],
+                        rIcon: "/-heart",
+                        rType: 0,
+                    }),
+                },
+            }));
+        const serving = (reactions) => {
+            const l = new EventEmitter();
+            l.asked = 0;
+            l.requestOldReactions = (threadType) => {
+                l.asked++;
+                setImmediate(() => l.emit("old_reactions", threadType === 0 ? reactions : [], threadType !== 0));
+            };
+            return l;
         };
+        // The old way, on a twin, measured on the same host: a commit per reaction.
+        const twin = account(2000);
+        const each = await watchLoop(() =>
+            drainReactionBacklog({
+                listener: serving(pageOf(twin)),
+                timeoutMs: 2000,
+                store: (r) => storeLiveReaction(r, { source: "backlog" }),
+            }),
+        );
+        assert.equal(each.result.stored, 2000);
+        const a = account(2000);
+        const listener = serving(pageOf(a));
         const commits = [];
         const watched = await watchLoop(() =>
             drainReactions({
@@ -226,11 +255,11 @@ describe("a reaction page is one commit", () => {
             }),
         );
         const kept = getReactions({ threadId: a.threadId, limit: 5000 }).length;
-        assert.equal(asked, 2);
+        assert.equal(listener.asked, 2);
         assert.equal(watched.result.stored, 2000);
         assert.equal(kept, 2000, "every reaction is stored");
         assert.equal(commits.length, 2, "a page per thread type");
-        assert.ok(watched.maxMs < LOOP_STALL_LIMIT_MS, `the loop was held ${watched.maxMs.toFixed(0)} ms`);
+        assertWellUnder("a page of 2,000 reactions, a commit each / one commit", watched, each);
     });
 
     it("the protocol layer runs each page's writes through the hook it is given", async () => {
@@ -265,29 +294,21 @@ describe("a reaction page is one commit", () => {
 });
 
 describe("a sender's rows are filled in bounded steps", () => {
-    it("fillInSlices fills a 30,000-row sender a chunk at a time, the loop handed back", async () => {
+    it("fillInSlices fills a 60,000-row sender a chunk at a time, the loop handed back", async () => {
         const opaque = "VNOISED0000000000000000000000091";
         // The old way, on a twin, measured on the same host: one UPDATE over every row of the sender.
-        account(30_000, { senderId: opaque });
+        account(60_000, { senderId: opaque });
         const whole = await watchLoop(() => fillOpaqueSender(opaque, "1000000000000000405", "Filled In"));
-        const a = account(30_000, { senderId: opaque });
+        const a = account(60_000, { senderId: opaque });
         const watched = await watchLoop(() =>
             runNameWrites("opaqueSenders", [[opaque, { id: "1000000000000000405", name: "Filled In" }]]),
         );
-        console.error(
-            `[loop] 30,000 rows of one sender: in one statement the loop was held ${whole.maxMs.toFixed(0)} ms, ` +
-                `in steps ${watched.maxMs.toFixed(0)} ms`,
-        );
-        const row = getMessageById(`${a.id.slice(-6)}${100000 + 29_999}`);
+        const row = getMessageById(`${a.id.slice(-6)}${100000 + 59_999}`);
         assert.equal(row.senderId, "1000000000000000405");
         assert.equal(row.senderName, "Filled In");
         assert.equal(watched.result.errors, 0);
-        assert.equal(whole.result, 30_000);
-        assert.ok(watched.maxMs < STAGE_STALL_LIMIT_MS, `the loop was held ${watched.maxMs.toFixed(0)} ms`);
-        assert.ok(
-            watched.maxMs < whole.maxMs / 2,
-            `in steps the loop was held ${watched.maxMs.toFixed(0)} ms, in one statement ${whole.maxMs.toFixed(0)} ms`,
-        );
+        assert.equal(whole.result, 60_000);
+        assertWellUnder("60,000 rows of one sender, in one statement / in steps", watched, whole);
     });
 
     it("an item that fills a whole step is filled again until it is done, and one that fails is skipped", async () => {

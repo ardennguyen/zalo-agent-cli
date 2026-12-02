@@ -8,7 +8,15 @@
  * thread: a read of the cache and the store of a live message, which must be readable at once.
  *
  * `SYNC_STALL_CONVS` (default 45) conversations of `SYNC_STALL_MSGS` (default 2000) messages each, one session each.
- * `SYNC_STALL_COMPARE=1` also runs the same restore storing on the main thread (the 3.7 way), and only reports it.
+ *
+ * A loaded test host (load average 5-10) holds any loop now and then for 400-2000 ms, so a fixed budget on the longest
+ * stall fails there for no fault of the restore's. The same restore storing on the main thread (the 3.7 way) runs first,
+ * on a third of the conversations (its holds are per batch, not per restore), on the same host in the same run: the
+ * worker's restore must keep the loop's p99 under half of that one's and the MCP-like calls' p99 under two thirds (a
+ * store back on the main thread shows there: 650-1200 ms against about 65). The longest single stall is no measure of
+ * the store: it is about the same either way (400-2300 ms seen on a loaded host, 3.3 s for the twin), mostly the fake
+ * phone serving its batches on this same loop; it is held to {@link RESTORE_CEILING_MS}, which still catches the
+ * multi-second holds of the store on the main thread at full size (15 s in 3.7.3).
  */
 import { assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, afterEach } from "node:test";
@@ -27,13 +35,15 @@ const FAKE_WORKER = new URL("../helpers/fake-zalo/decode-worker.js", import.meta
 const FAKE_CODECS = new URL("../helpers/fake-zalo/codecs.js", import.meta.url);
 const CONVS = Number(process.env.SYNC_STALL_CONVS) || 45;
 const MSGS = Number(process.env.SYNC_STALL_MSGS) || 2000;
-/** The main loop may never stall longer than this while the restore runs. */
-const STALL_LIMIT_MS = 500;
+/** The longest single stall allowed (the fake phone and a loaded host included; see above). */
+const RESTORE_CEILING_MS = 5000;
+/** The main-thread twin's conversations. */
+const TWIN_CONVS = Math.max(5, Math.round(CONVS / 3));
 const WORDS = ["hello", "chào", "bạn", "khỏe", "không", "meeting", "tomorrow", "giá", "đơn", "hàng", "ok", "thanks"];
 
-/** `CONVS` conversations of `MSGS` messages each, with texts long enough for the search index to work on. */
-const conversations = () =>
-    Array.from({ length: CONVS }, (_, c) => ({
+/** `convs` conversations of `MSGS` messages each, with texts long enough for the search index to work on. */
+const conversations = (convs) =>
+    Array.from({ length: convs }, (_, c) => ({
         id: `STALL${c}`,
         kind: c % 3 === 0 ? "group" : "oneone",
         lastTs: T + c,
@@ -119,10 +129,15 @@ describe("a large restore never stalls the main thread", () => {
         zalo = api = null;
     });
 
-    async function restore(storeWorker) {
+    async function restore(storeWorker, convs) {
+        if (zalo) {
+            api?.listener?.on("error", () => {});
+            api?.listener?.stop();
+            await zalo.stop();
+        }
         zalo = await startFakeZalo();
         installQueuePulls(zalo.sock);
-        installFakePhone(zalo, { conversations: conversations() });
+        installFakePhone(zalo, { conversations: conversations(convs) });
         zalo.http.route("/api/gid/decrypt", () => ({}));
         api = await zalo.login();
         const sync = new SyncV2(api, `${FAKE.ownId}${++n}-stall`);
@@ -155,33 +170,36 @@ describe("a large restore never stalls the main thread", () => {
         );
 
     it(
-        `stores ${CONVS} x ${MSGS} messages in the store worker with the main loop never held ${STALL_LIMIT_MS} ms`,
+        `stores ${CONVS} x ${MSGS} messages in the store worker, the main thread served as it never was when it stored`,
         { timeout: 600_000 },
         async () => {
-            const w = await restore(true);
+            // The old way, on the same host in the same run: the restore storing on the main thread (3.7).
+            const old = await restore(false, TWIN_CONVS);
+            report("main thread", old);
+            assert.equal(old.result.messagesSaved, TWIN_CONVS * MSGS);
+            const w = await restore(true, CONVS);
             report("store worker", w);
             assert.equal(w.result.reason, "complete");
             assert.equal(w.result.messagesSaved, CONVS * MSGS);
             assert.ok(w.calls > 0, "no MCP-like call ran while the restore did");
             assert.equal(w.liveMissing, 0, "a live message was not stored and readable at once");
-            assert.ok(w.loopMaxMs < STALL_LIMIT_MS, `the main loop stalled ${w.loopMaxMs.toFixed(0)} ms`);
-            assert.ok(w.callMaxMs < STALL_LIMIT_MS, `an MCP-like call waited ${w.callMaxMs.toFixed(0)} ms`);
+            const ms = (v) => `${v.toFixed(0)} ms`;
+            assert.ok(
+                w.loopP99Ms < old.loopP99Ms / 2,
+                `the main loop's p99 wait: ${ms(w.loopP99Ms)} with the store worker, ${ms(old.loopP99Ms)} without`,
+            );
+            assert.ok(
+                w.callP99Ms < (old.callP99Ms * 2) / 3,
+                `an MCP-like call's p99: ${ms(w.callP99Ms)} with the store worker, ${ms(old.callP99Ms)} without`,
+            );
+            assert.ok(w.loopMaxMs < RESTORE_CEILING_MS, `the main loop stalled ${ms(w.loopMaxMs)}`);
+            assert.ok(w.callMaxMs < RESTORE_CEILING_MS, `an MCP-like call waited ${ms(w.callMaxMs)}`);
             // The restore's own watchdog saw the same loop, and says so in its result.
             assert.equal(typeof w.result.eventLoop?.maxMs, "number");
-            assert.ok(w.result.eventLoop.maxMs < STALL_LIMIT_MS);
+            assert.ok(w.result.eventLoop.maxMs < RESTORE_CEILING_MS);
             // Every synced row is there, read on the main connection.
             assert.equal(getMessageById(String(10_000_000))?.threadId !== undefined, true);
             assert.equal(getMessageById(String(10_000_000 + CONVS * MSGS - 1))?.text?.endsWith(` ${MSGS - 1}`), true);
-        },
-    );
-
-    it(
-        "the same restore storing on the main thread (3.7), for comparison",
-        { skip: process.env.SYNC_STALL_COMPARE !== "1", timeout: 600_000 },
-        async () => {
-            const w = await restore(false);
-            report("main thread", w);
-            assert.equal(w.result.messagesSaved, CONVS * MSGS);
         },
     );
 });

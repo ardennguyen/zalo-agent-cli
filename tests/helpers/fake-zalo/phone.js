@@ -87,8 +87,9 @@ export function fakeCodecs({ decryptDelayMs = 0 } = {}) {
  * @param {number} [opts.failCode] - the `err` the phone gives a failed partition (default 1)
  * @param {(partition: string, attempt: number) => boolean} [opts.failPartition] - the phone reports this partition as
  *   failed; `attempt` counts the times it has been asked for, from 1
- * @param {(path: string, phone: object) => number|null} [opts.downloadStatus] - an HTTP status to answer a batch
- *   download with (null: serve it); gets the phone, to look at the requests so far
+ * @param {(path: string, phone: object) => number|null|Promise<number|null>} [opts.downloadStatus] - an HTTP status to
+ *   answer a batch download with (null: serve it), or a promise of one (the answer waits for it); gets the phone, to
+ *   look at the requests so far
  * @param {number|((request: object) => number)} [opts.serveDelayMs] - how long the phone takes to serve a message
  *   session once it has confirmed it (0: at once)
  * @param {(release: object, n: number, phone: object) => boolean} [opts.dropReleaseAck] - leave this release
@@ -152,10 +153,10 @@ export function installFakePhone(zalo, opts = {}) {
 
     zalo.http.rawRoute(
         (r) => r.host === BATCH_HOST,
-        (r) => {
+        async (r) => {
             downloads.push(r.path);
             downloadHeaders.push(r.headers);
-            const status = downloadStatus(r.path, handle);
+            const status = await downloadStatus(r.path, handle);
             if (status) return new Response("", { status });
             return new Response(blobs.get(r.path) ?? "", { status: blobs.has(r.path) ? 200 : 404 });
         },

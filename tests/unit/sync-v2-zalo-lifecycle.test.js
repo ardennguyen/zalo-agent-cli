@@ -292,6 +292,17 @@ describe("a restore in waves, as Zalo runs it", () => {
         );
     });
 
+    /**
+     * Drop the socket from the phone's side while it serves a download, and answer that download only once the client
+     * has seen the close: on a loaded host the client could otherwise send its next request into the dead socket before
+     * it saw the close, and release a session the server never received.
+     */
+    function dropDuringDownload() {
+        const closed = new Promise((r) => api.listener.once("closed", () => r(null)));
+        zalo.sock.terminate();
+        return closed;
+    }
+
     /** What the first moves on the new socket are, after a drop: a ping, releases with reason 3, then the requests. */
     function assertNewSocketStart({ ussidxOfFirstRequest }) {
         const first = zalo.sock.connections[0];
@@ -338,7 +349,7 @@ describe("a restore in waves, as Zalo runs it", () => {
                     // three requests of the wave have been sent by then.
                     if (!dropped && handle.requests.length >= 4) {
                         dropped = true;
-                        zalo.sock.terminate();
+                        return dropDuringDownload();
                     }
                     return null;
                 },
@@ -361,7 +372,7 @@ describe("a restore in waves, as Zalo runs it", () => {
                 ackDelayMs: 40,
                 releaseAckDelayMs: 40,
                 downloadStatus: () => {
-                    if (++downloads === 1) zalo.sock.terminate();
+                    if (++downloads === 1) return dropDuringDownload();
                     return null;
                 },
             },

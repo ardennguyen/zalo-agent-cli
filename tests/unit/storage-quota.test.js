@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir, resolveMediaRoot } from "../../src/core/credentials.js";
 import {
+    checkpointDb,
     closeDb,
     dbUsedBytes,
     ensureSearchIndex,
@@ -22,6 +23,7 @@ import {
     initDb,
     insertMessage,
     insertMessageIfAbsent,
+    runInTransaction,
     setMessageLocalPath,
     upsertReaction,
     verifyMessageRows,
@@ -41,7 +43,7 @@ import {
     runStoragePassSliced,
     stepQuota,
 } from "../../src/core/storage-quota.js";
-import { LOOP_STALL_LIMIT_MS, watchLoop } from "../helpers/loop-watch.js";
+import { assertWellUnder, watchLoop } from "../helpers/loop-watch.js";
 import { applyPolicy } from "../../src/core/policy-store.js";
 import { writeStorageFile } from "../../src/core/keystore/config.js";
 import { openOutbox, purgeDeadDeliveries } from "../../src/core/webhook-outbox.js";
@@ -64,24 +66,28 @@ function account({ rows = 40, files = 0, fileBytes = 40_000, textBytes = 50 } = 
     initDb(getAccountDbPath(id));
     const media = join(resolveMediaRoot(dir), "t1");
     mkdirSync(media, { recursive: true });
-    for (let i = 0; i < rows; i++) {
-        const ts = NOW - (rows - i) * DAY;
-        insertMessage({
-            msgId: `m${i}`,
-            threadId: "t1",
-            senderId: "1",
-            text: `marker-${i} ${"x".repeat(textBytes)}`,
-            timestamp: ts,
-            type: "text",
-        });
-        upsertReaction({ msgId: `m${i}`, threadId: "t1", userId: "2", icon: "/-heart", rType: 0, timestamp: ts });
-        if (i < files) {
-            const f = join(media, `m${i}.bin`);
-            writeFileSync(f, randomBytes(fileBytes));
-            setMessageLocalPath(`m${i}`, f);
+    runInTransaction(() => {
+        for (let i = 0; i < rows; i++) {
+            const ts = NOW - (rows - i) * DAY;
+            insertMessage({
+                msgId: `m${i}`,
+                threadId: "t1",
+                senderId: "1",
+                text: `marker-${i} ${"x".repeat(textBytes)}`,
+                timestamp: ts,
+                type: "text",
+            });
+            upsertReaction({ msgId: `m${i}`, threadId: "t1", userId: "2", icon: "/-heart", rType: 0, timestamp: ts });
+            if (i < files) {
+                const f = join(media, `m${i}.bin`);
+                writeFileSync(f, randomBytes(fileBytes));
+                setMessageLocalPath(`m${i}`, f);
+            }
         }
-    }
+    });
     ensureSearchIndex();
+    // The seeding's large WAL is checkpointed here, not by the first commit of the pass under the probe.
+    checkpointDb();
     return { id, dir, file: getAccountDbPath(id), media };
 }
 
@@ -182,23 +188,23 @@ describe("storage quota: retention rules and the floor", () => {
     });
 
     it("a daemon's pass purges in steps, the event loop handed back between them, with the same result", async () => {
-        const rows = 4000;
+        const rows = 12_000;
         const policy = noPolicy({ retention: { messages: "30d" } });
         const one = account({ rows, files: 40, textBytes: 200 });
         const whole = await watchLoop(() => runStoragePass({ ownId: one.id, now: NOW, policy }));
         const sliced = account({ rows, files: 40, textBytes: 200 });
         const steps = await watchLoop(() => runStoragePassSliced({ ownId: sliced.id, now: NOW, policy }));
-        console.error(
-            `[loop] retention purge of ${whole.result.retention.messages.rows} rows: in one step the loop was held ` +
-                `${whole.maxMs.toFixed(0)} ms, in steps ${steps.maxMs.toFixed(0)} ms`,
-        );
         assert.equal(steps.result.retention.messages.rows, rows - 29);
         assert.deepEqual(steps.result.retention.messages, whole.result.retention.messages);
         assert.equal(getRetentionFloor(), NOW - 30 * DAY, "the floor stands at the cutoff");
         assert.equal(getMessageById("m0"), null);
         assert.ok(getMessageById(`m${rows - 1}`));
         assert.ok(!existsSync(join(sliced.media, "m0.bin")), "the purged messages' files are gone");
-        assert.ok(steps.maxMs < LOOP_STALL_LIMIT_MS, `the sliced pass held the loop ${steps.maxMs.toFixed(0)} ms`);
+        assertWellUnder(
+            `retention purge of ${whole.result.retention.messages.rows} rows, one step / in steps`,
+            steps,
+            whole,
+        );
         const v = verifyMessageRows();
         assert.equal(v.bad + v.missing + v.orphanMacs, 0);
     });

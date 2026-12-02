@@ -194,7 +194,7 @@ zalo-agent conv pin <threadId>               # Pin to the top of the list
 zalo-agent conv unpin <threadId>             # Unpin
 zalo-agent conv archive <threadId>           # Move to Zalo's Other tab
 zalo-agent conv unarchive <threadId>         # Move back to Focused
-zalo-agent conv read <threadId>              # Clear unread + send a seen receipt
+zalo-agent conv read <threadId> --read       # Clear unread + send a seen receipt (without --read: nothing sent)
 zalo-agent conv forget <threadId>            # Remove ALL local data for one conversation
 zalo-agent conv forget --orphans             # ...for every conversation the account no longer has
 ```

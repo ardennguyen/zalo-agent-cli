@@ -133,7 +133,7 @@ import { markFor } from "../core/routing-policy.js";
 
 /** The conversation ids a raw read names (moved to src/core/hidden-chats.js; `read run` uses it too). */
 export { readThreadIds } from "../core/hidden-chats.js";
-import { resolveHiddenChats, resolveMediaDelivery } from "../core/deploy-policy.js";
+import { resolveHiddenChats, resolveMediaDelivery, resolveReadMarks } from "../core/deploy-policy.js";
 import { resolveCurrentUserNames, withCurrentSenderNames } from "../core/current-user-names.js";
 import {
     aliasFor,
@@ -1059,6 +1059,8 @@ export function registerTools(
         stateless: server?.statelessHttp === true,
         hidden: () => hiddenSet(),
         hiddenMode: () => hiddenMode(),
+        // zalo_conversation 'read' / 'seen': the account's read-marks setting, said in the reply (never a refusal).
+        readMarks: () => resolveReadMarks({ config, accountId: ownIdOf(api) ?? undefined }),
         securePage: () => getSecurePage(),
         threadName: (id) => nameCache?.get?.(String(id))?.name ?? null,
         // zalo_profile 'usage': the media folder this server downloads into.

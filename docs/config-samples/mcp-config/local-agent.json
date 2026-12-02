@@ -42,6 +42,7 @@
     "hiddenChats": "exclude",
     "allowPinArgument": false,
     "ownMyDocuments": false,
+    "readMarks": "off",
     "publicUrl": null,
     "approval": {
         "secret": "auto",

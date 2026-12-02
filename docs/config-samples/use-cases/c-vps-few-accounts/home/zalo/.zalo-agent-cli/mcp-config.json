@@ -35,6 +35,7 @@
     "hiddenChats": "exclude",
     "allowPinArgument": false,
     "ownMyDocuments": false,
+    "readMarks": "off",
     "trustedProxies": ["127.0.0.1"],
     "publicUrl": null,
     "approval": {

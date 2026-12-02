@@ -276,6 +276,30 @@ function cachedRowsOf(threadId, read = getMessages) {
 }
 
 /**
+ * The reply of `conv read` and `msg seen` run without `--read`: nothing was sent, the chat stays unread on Zalo for the
+ * account owner on every device. A command that would mark a chat read on Zalo does so only when asked with `--read`.
+ *
+ * @param {object} opts
+ * @param {string} opts.threadId
+ * @param {0|1} opts.type
+ * @param {string} opts.command - the command as typed, for the hint (e.g. "conv read")
+ * @returns {{success: true, threadId: string, threadType: "dm"|"group", markedRead: false, leftUnread: true, note: string}}
+ */
+export function leftUnreadReply({ threadId, type, command }) {
+    const [id, isGroup] = threadOf(threadId, type);
+    return {
+        success: true,
+        threadId: id,
+        threadType: isGroup ? "group" : "dm",
+        markedRead: false,
+        leftUnread: true,
+        note:
+            `Left the chat unread on Zalo: nothing was sent. Add --read (\`${command} ${id}${isGroup ? " -t 1" : ""} --read\`) to mark it read; ` +
+            'the sender then sees "Seen" unless your seen status is hidden.',
+    };
+}
+
+/**
  * Mark a conversation read the way Zalo's "Mark as read" (and opening the chat) does: `conv read` and
  * zalo_conversation `read`, one function and one reply.
  *

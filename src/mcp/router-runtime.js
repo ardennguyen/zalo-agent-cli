@@ -11,6 +11,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { connectionState, presenceState } from "./agents.js";
 import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/index.js";
+import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 
 /** No time limit (owner, 2026-11-30): a conversation an agent was given, and a reply's way back to it, never expire. */
 const FOREVER = 100 * 365 * 24 * 3600_000;
@@ -35,6 +36,14 @@ export const ROUTING_EVENTS_MAX = 5000;
 const STAFF_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const THREAD_ID = /^[0-9]{1,30}$/;
 const MAX_STAFF_TEXT = 4000;
+/** How long an agent's `zalo_inbox` `brief` waits for the provider's answer before it says `pending`. */
+export const BRIEF_WAIT_MS = 20_000;
+/** How long an asked brief stays open for its answer; how long an answer is kept (memory only, never on disk). */
+const BRIEF_REQUEST_TTL_MS = 10 * 60_000;
+const BRIEF_CACHE_MS = 5 * 60_000;
+/** The largest brief (UTF-8 bytes): its answer must fit the admin and fleet APIs' 64 KB JSON bodies. */
+export const MAX_BRIEF_BYTES = 48 * 1024;
+export const BRIEF_CODES = Object.freeze(["NO_BRIEF", "COMPANION_DID_NOT_ANSWER", "TOO_LARGE", "COMPANION_ERROR"]);
 
 /**
  * The owner's notice of a fallback, in My Documents: which agent could not take a message, why, and where it went.
@@ -78,6 +87,10 @@ export function fallbackNoticeText(d, threadId, lang = "vi") {
  *   shows them; nothing else leaves the daemon about a conversation)
  * @param {(threadId: string, msgId: string) => object|null} [deps.findBuffered] - a message still in the agents' buffer
  * @param {(message: object) => void} [deps.deliver] - put a message in the agents' buffer (a rule's `pass`)
+ * @param {((req: {requestId: string, threadId: string, agent: string}) => Promise<{text?: string, rev?: string,
+ *   code?: string}>)|null} [deps.briefProvider] - answers a Chat history brief in the process; without it the request
+ *   goes out as a `briefRequest` routing event and its answer comes back through `serve` action `brief`
+ * @param {number} [deps.briefWaitMs] - how long `brief` waits for an answer before it says `pending`
  */
 export function createRouterRuntime({
     routingNow,
@@ -95,6 +108,8 @@ export function createRouterRuntime({
     threadNames = null,
     findBuffered = null,
     deliver = null,
+    briefProvider = null,
+    briefWaitMs = BRIEF_WAIT_MS,
 }) {
     // Saved a moment after each change, read back at start with what expired meanwhile left out (owner, 2026-11-20).
     const stateFile = accountDir ? join(accountDir, ROUTING_STATE_FILE) : null;
@@ -182,12 +197,14 @@ export function createRouterRuntime({
         return [ownId, send2meId].some((x) => x && String(x) === String(threadId));
     };
 
-    // The owner's other accounts, by phone (routing.ownerPhones): the id this account sees for each, looked up through it
-    // and kept; a number found is asked again after 6 hours, one not found after 10 minutes (as the companion does).
+    // The owner's other accounts, by phone (routing.ownerPhones), and the people of the guidelines' permission groups
+    // named by phone: the id this account sees for each, looked up through it and kept; a number found is asked again
+    // after 6 hours, one not found after 10 minutes (as the companion does).
     const ownerPhoneIds = new Map(); // phone -> {id, at}
     let ownersLoading = false;
+    const guidelinePhones = () => (routingNow()?.guidelines?.groups ?? []).flatMap((g) => g.phones ?? []);
     function refreshOwners() {
-        const phones = cfgNow()?.ownerPhones ?? [];
+        const phones = [...new Set([...(cfgNow()?.ownerPhones ?? []), ...guidelinePhones()])];
         const due = phones.filter((p) => {
             const k = ownerPhoneIds.get(p);
             return !k || now() - k.at >= (k.id ? 6 * 3600_000 : 600_000);
@@ -214,6 +231,12 @@ export function createRouterRuntime({
     const ownerIds = () => {
         const phones = new Set(cfgNow()?.ownerPhones ?? []);
         return new Set([...ownerPhoneIds].filter(([p, k]) => phones.has(p) && k.id).map(([, k]) => k.id));
+    };
+    /** The ids found for some phone numbers (a number not looked up yet is asked for, and counts next time). */
+    const idsForPhones = (phones) => {
+        refreshOwners();
+        const want = new Set(phones);
+        return new Set([...ownerPhoneIds].filter(([p, k]) => want.has(p) && k.id).map(([, k]) => k.id));
     };
 
     // An agent that left the account (deleted, or renamed: its short name is gone from routing.agents) keeps nothing
@@ -561,6 +584,149 @@ ${n.threadId}`,
         return { passed: true, to, delivered: Boolean(message), quoted: quotedId, quotedDelivered: Boolean(quoted) };
     }
 
+    // ── The owner's guidelines for the agents (src/core/agent-guidelines.js) ──
+
+    /**
+     * A conversation's permission group: the first of `routing.guidelines.groups` that matches its sender (with none,
+     * its DM peer) or, for `groups`, the conversation itself.
+     *
+     * @param {string|null} threadId
+     * @param {{senderId?: string|null, isSelf?: boolean}} [opts]
+     * @returns {string|null}
+     */
+    function groupOf(threadId, { senderId = null, isSelf = false } = {}) {
+        const groups = routingNow()?.guidelines?.groups ?? [];
+        if (!groups.length || threadId === null || threadId === undefined) return null;
+        const owners = new Set([...(cfgNow()?.owners ?? []), ...ownerIds()]);
+        const own = ids()?.ownId;
+        const ownId = own ? String(own) : null;
+        const userId = isSelf && ownId ? ownId : (senderId ?? threadId);
+        return permissionGroupOf(groups, {
+            userId: userId === null ? null : String(userId),
+            groupId: String(threadId),
+            isOwner: (uid) => owners.has(uid) || (ownId !== null && uid === ownId),
+            idsForPhones,
+        });
+    }
+
+    /**
+     * The guidelines that apply to an agent, in a conversation when one is named.
+     *
+     * @param {object|null} agent
+     * @param {{threadId?: string|null, senderId?: string|null, isSelf?: boolean}} [where]
+     * @returns {{group: string|null, rev: string, guidelines: object[]}}
+     */
+    function guidelinesOf(agent, { threadId = null, senderId = null, isSelf = false } = {}) {
+        const all = routingNow()?.guidelines;
+        if (!agent || !all?.items?.length) return { group: null, rev: "", guidelines: [] };
+        const group = threadId === null ? null : groupOf(threadId, { senderId, isSelf });
+        const list = guidelinesFor(all, agent, { threadId, group });
+        return { group, rev: guidelinesRev(list), guidelines: list };
+    }
+
+    /**
+     * Whether an agent's route covers a conversation (a brief is given only then): it was routed to it or it observes
+     * it, one of its routes names the conversation or one of its labels, or it is the default route's target and no
+     * other agent was routed there. With or without per-agent privacy.
+     *
+     * @param {{agent: object|null}} who
+     * @param {string} threadId
+     * @returns {boolean}
+     */
+    function covers(who, threadId) {
+        const cfg = cfgNow();
+        if (!cfg?.enabled || !who?.agent) return false;
+        forgetGoneAgents();
+        const slug = who.agent.slug;
+        if (claims.allowedThreads(slug).has(String(threadId))) return true;
+        refreshLabels();
+        if (routeGrants(cfg, slug, threadId, labelOf)) return true;
+        return cfg.default?.target === slug && !claims.routedElsewhere(slug, threadId);
+    }
+
+    // ── The Chat history brief (`zalo_inbox` `brief`): asked of a provider, kept in memory only ──
+    const briefCache = new Map(); // threadId -> {text, rev, got} | {code, got}
+    const briefWaiting = new Map(); // requestId -> {threadId, agent, at, promise, resolve}
+    const briefByThread = new Map(); // threadId -> requestId (one open request per conversation)
+    const pruneBriefs = () => {
+        for (const [t, b] of briefCache) if (now() - b.got > BRIEF_CACHE_MS) briefCache.delete(t);
+        for (const [id, w] of briefWaiting)
+            if (now() - w.at > BRIEF_REQUEST_TTL_MS) {
+                briefWaiting.delete(id);
+                if (briefByThread.get(w.threadId) === id) briefByThread.delete(w.threadId);
+            }
+    };
+    const briefReply = (threadId, b) =>
+        b.code
+            ? { threadId, brief: null, code: b.code }
+            : { threadId, brief: { text: b.text, rev: b.rev, at: new Date(b.got).toISOString() } };
+
+    function takeBriefAnswer(requestId, answer) {
+        const w = briefWaiting.get(requestId);
+        if (!w) return false;
+        briefWaiting.delete(requestId);
+        if (briefByThread.get(w.threadId) === requestId) briefByThread.delete(w.threadId);
+        const code = answer?.code ? String(answer.code) : null;
+        const text = typeof answer?.text === "string" ? answer.text : null;
+        let b;
+        if (code || text === null) b = { code: BRIEF_CODES.includes(code) ? code : "COMPANION_ERROR", got: now() };
+        else if (Buffer.byteLength(text, "utf8") > MAX_BRIEF_BYTES) b = { code: "TOO_LARGE", got: now() };
+        else b = { text, rev: answer.rev ? String(answer.rev).slice(0, 64) : null, got: now() };
+        briefCache.set(w.threadId, b);
+        w.resolve(b);
+        return true;
+    }
+
+    /**
+     * An agent's `brief`: the conversation's Chat history brief from the provider, or `pending` when it did not answer
+     * in time (asking again returns it once it came). The caller has checked who may ask.
+     *
+     * @param {{agent: object}} who
+     * @param {string} threadId
+     * @param {{waitMs?: number}} [opts]
+     * @returns {Promise<object>}
+     */
+    async function brief(who, threadId, { waitMs = briefWaitMs } = {}) {
+        pruneBriefs();
+        const t = String(threadId);
+        const cached = briefCache.get(t);
+        if (cached) return briefReply(t, cached);
+        let requestId = briefByThread.get(t);
+        let w = requestId ? briefWaiting.get(requestId) : null;
+        if (!w) {
+            requestId = randomBytes(8).toString("hex");
+            let resolve;
+            const promise = new Promise((r) => {
+                resolve = r;
+            });
+            w = { threadId: t, agent: who.agent.slug, at: now(), promise, resolve };
+            briefWaiting.set(requestId, w);
+            briefByThread.set(t, requestId);
+            const req = { requestId, threadId: t, agent: who.agent.slug };
+            if (typeof briefProvider === "function") {
+                const id = requestId;
+                Promise.resolve()
+                    .then(() => briefProvider(req))
+                    .then(
+                        (a) => takeBriefAnswer(id, a),
+                        (e) => {
+                            log(`[router] brief provider failed: ${e.message}`);
+                            takeBriefAnswer(id, { code: "COMPANION_ERROR" });
+                        },
+                    );
+            } else emit("briefRequest", req);
+        }
+        let timer;
+        const timeout = new Promise((r) => {
+            timer = setTimeout(() => r(null), Math.max(0, waitMs));
+            timer.unref?.();
+        });
+        const b = await Promise.race([w.promise, timeout]);
+        clearTimeout(timer);
+        if (b) return briefReply(t, b);
+        return { threadId: t, status: "pending", requestId, retryAfterSec: 15 };
+    }
+
     /** After an agent's send: under per-agent privacy the conversation is the agent's to read. */
     function onAgentSend(slug, threadId) {
         const cfg = cfgNow();
@@ -577,6 +743,21 @@ ${n.threadId}`,
      */
     function viewFilter(messages, who, view = "mine") {
         if (!on() || !Array.isArray(messages)) return messages;
+        const shown = filterView(messages, who, view);
+        // The ids of the guidelines in force for this caller where each routed message is (never their text).
+        if (!who.agent || !routingNow()?.guidelines?.items?.length) return shown;
+        return shown.map((m) => {
+            if (!m?.route || m.threadId === undefined || m.threadId === null) return m;
+            const g = guidelinesOf(who.agent, {
+                threadId: String(m.threadId),
+                senderId: m.senderId ?? null,
+                isSelf: Boolean(m.isSelf),
+            });
+            return { ...m, route: { ...m.route, guidelines: g.guidelines.map((x) => x.id), guidelinesRev: g.rev } };
+        });
+    }
+
+    function filterView(messages, who, view) {
         const slug = who.agent?.slug ?? null;
         const mine = (m) =>
             !m.route ||
@@ -639,6 +820,16 @@ ${n.threadId}`,
         // No claims, pauses or handoffs any more (owner, 2026-11-30): routing holds no conversation.
         // A companion rule's hand-off passes one message (and the message it quotes) to an agent, as its #tag would.
         if (action === "pass") return pass(cfg, p);
+        // The answer to a `briefRequest` event: the conversation's Chat history brief, or why there is none.
+        if (action === "brief") {
+            const requestId = String(p.requestId ?? "");
+            if (!/^[0-9a-f]{16}$/.test(requestId)) throw new Error("requestId is not a brief request id");
+            const w = briefWaiting.get(requestId);
+            if (!w) return { taken: false, code: "REQUEST_GONE" };
+            if (p.threadId !== undefined && p.threadId !== null && String(p.threadId) !== w.threadId)
+                throw new Error("threadId is not the request's conversation");
+            return { taken: takeBriefAnswer(requestId, p) };
+        }
         if (!["inbox", "thread", "send"].includes(action)) throw new Error(`unknown routing action "${action}"`);
         // ── The staff inbox (option A) ──
         const staff = staffOf(cfg, p);
@@ -739,6 +930,10 @@ ${threadId}`;
         },
         presenceOf,
         connectionOf,
+        groupOf,
+        guidelinesOf,
+        covers,
+        brief,
         /** Note a refused send (the guard's answer) in the routing events. */
         noteRefused(who, threadId, code) {
             emit("refusedSend", { threadId: String(threadId), by: who.agent?.slug ?? null, code });

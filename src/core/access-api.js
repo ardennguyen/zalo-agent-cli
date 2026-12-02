@@ -83,7 +83,7 @@ import {
 const ACCOUNT_ID = /^[1-9][0-9]{0,30}$/;
 const ID = /^[A-Za-z0-9_.-]{1,128}$/;
 /** What the console may ask a daemon's Companion Router (src/mcp/router-runtime.js `serve`). */
-const ROUTING_ACTIONS = Object.freeze(["events", "pass", "inbox", "thread", "send"]);
+const ROUTING_ACTIONS = Object.freeze(["events", "pass", "inbox", "thread", "send", "brief"]);
 /** A client id the owner chooses for a client made here. */
 const NEW_CLIENT_ID = /^[A-Za-z0-9._-]{3,64}$/;
 
@@ -467,7 +467,19 @@ export function createAccessApi({
                 if (!ROUTING_ACTIONS.includes(action))
                     return fail(res, 400, "INVALID_ROUTING_ACTION", `action is one of ${ROUTING_ACTIONS.join(", ")}`);
                 const params = { action };
-                for (const k of ["threadId", "msgId", "ruleId", "to", "staff", "text", "threadType", "bootId"])
+                for (const k of [
+                    "threadId",
+                    "msgId",
+                    "ruleId",
+                    "to",
+                    "staff",
+                    "text",
+                    "threadType",
+                    "bootId",
+                    "requestId",
+                    "rev",
+                    "code",
+                ])
                     if (typeof body[k] === "string") params[k] = body[k];
                 for (const k of ["since", "limit"]) if (Number.isInteger(body[k])) params[k] = body[k];
                 const r = await relay(ownId, "/routing", params);

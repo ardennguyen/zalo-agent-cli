@@ -9,8 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+The next release is 3.8.0 (new policy keys and `zalo_inbox` actions).
+
 #### Added
 
+- **The owner's guidelines reach the routed agents.** The policy key `routing.guidelines` (account) carries the guidelines the owner wrote for his assistant that also apply to the other agents bound to the account: scopes `all`, `agents`, `agent:<slug>`, `chat:<conversation id>` and `group:<permission group id>`, a per-guideline `routed` switch (default on), the account's permission groups (`owner`, `people` by user id or phone, `groups`, `everyone`; first match wins) and `instructionsMax` (default 4000 characters). An agent's MCP instructions get a `YOUR GUIDELINES` section with the account-wide and its own guidelines, cut at that size; the new `zalo_inbox` action `guidelines` returns those in force for a conversation (with its permission group and a `rev`); every routed message an agent reads carries `route.guidelines` (ids, never text) and `route.guidelinesRev`. The assistant itself gets none this way (its rules come with its own settings).
+- **The Chat history brief for routed agents, when the owner allows it.** `routing.briefAgents` (account, default none) names the agents that may read the assistant's brief of a conversation their route covers, with the new `zalo_inbox` action `brief` (`BRIEF_OFF` for any other agent). The engine never reads the assistant's files: it asks through a `briefRequest` routing event and takes the answer through `POST /access/<ownId>/routing` action `brief` (at most 48 KB); the reply is the brief, a code (`NO_BRIEF`...) or `pending` with `retryAfterSec`. Answers are kept in memory only, five minutes.
 - **The owner on a Zalo Bot.** A bot's settings take `owners`: the account owner's id as that bot sees him. His messages to the bot count as the owner's for the routes (`senders: owner`).
 - **My Documents goes where the owner says, and only when tagged.** The routing block takes `myDocuments` `{handler: companion | routes | agent:<slug>, words}` (policy key `routing.myDocuments`). With it, the owner's own My Documents message goes to an agent only when tagged: with an agent handler, `@<word>` at the start or `#<word>` anywhere (the agent's slug or one of `words`); with `routes`, a route's trigger or `@<agent>`. Anything else goes to `nobody` (observed only): My Documents is also the owner's folder of notes and files. Unset: My Documents is routed like any chat, as before.
 

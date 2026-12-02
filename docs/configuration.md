@@ -435,6 +435,59 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
   routed to him or held by him (`NOT_ROUTED`). The fleet controller publishes each new event on `GET /zalo/admin/events`
   as a `routing` event (not on the admin webhook).
 
+**The owner's guidelines for the agents (`routing.guidelines`, account).** The guidelines the owner writes for his
+assistant can reach the other agents bound to the account too. The block holds `items` (at most 400: `id`, `title`,
+`text` up to 65,536 characters, 1,048,576 in all, `scope`, `routed`), the account's permission groups `groups` (at most
+100, in order: the first that matches a conversation is its group, as the assistant matches its senders) and
+`instructionsMax` (default **4000** characters, 500 to 16,000):
+
+```json
+"guidelines": {
+  "items": [
+    {"id": "tone", "title": "Tone", "text": "Short, polite sentences.", "scope": "all"},
+    {"id": "dev1", "title": "Tickets", "text": "Link every ticket.", "scope": "agent:dev"},
+    {"id": "vip", "title": "VIP", "text": "Answer VIPs first.", "scope": "group:g1"},
+    {"id": "own", "title": "Assistant only", "text": "…", "scope": "chat:<conversation id>", "routed": false}
+  ],
+  "groups": [
+    {"id": "g0", "who": "owner"},
+    {"id": "g1", "who": "people", "users": ["<user id>"], "phones": ["0901234567"]},
+    {"id": "g2", "who": "groups", "groups": ["<group id>"]},
+    {"id": "g3", "who": "everyone"}
+  ]
+}
+```
+
+- **Scopes**: `all` (the whole account), `agents` (every agent bound to the account), `agent:<slug>` (one agent),
+  `chat:<conversation id>`, `group:<permission group id>`. **`routed`** (default `true`): `false` keeps an `all`, `chat`
+  or `group` guideline for the assistant only; `agents` and `agent:` are for the agents by definition. The assistant
+  itself (an agent of kind `companion`) gets none through the engine: its rules come with its own settings.
+- **Permission groups**: `owner` (the owner: `routing.owners`, the ids found for `routing.ownerPhones`, the account
+  itself), `people` (`users`, and `phones` looked up through the account like `ownerPhones`), `groups` (group
+  conversation ids), `everyone`. A conversation's sender decides it (a DM: the other person; a group message: its sender,
+  else the group itself).
+- **On connect** an agent's MCP instructions carry a `YOUR GUIDELINES` section with the account-wide and its own
+  guidelines (never a conversation's), cut at `instructionsMax`; the titles that did not fit are named.
+- **`zalo_inbox` `guidelines`** (`threadId`, `senderId` optional) returns those in force for the caller, broad to narrow
+  (account, agent, permission group, conversation), with the conversation's `group` and a `rev` (12 hex characters that
+  change when one of them is added, removed or edited). Under per-agent privacy a conversation not routed to the agent is
+  `NOT_ROUTED`; an unbound connection gets none.
+- **Every routed message** an agent reads (`zalo_get_messages`, `zalo_wait_for_message`) carries
+  `route.guidelines: [ids]` and `route.guidelinesRev` for that agent, never the text: the agent reads them again when the
+  rev changes.
+- A block that does not check is ignored as a whole and said once in the log; no agent gets half a list.
+
+**The Chat history brief (`routing.briefAgents`, account).** The agents (slugs, at most 50; default none) that may read
+the assistant's brief of a conversation (its memory of it) with **`zalo_inbox` `brief`** (`threadId`). Refusals:
+`NOT_BOUND`, `BRIEF_OFF` (the agent is not listed), `NOT_ROUTED` (routing off, or the agent's route does not cover the
+conversation: routed to it or observed by it, one of its routes names it or its label, or it is the default route's
+target and no other agent was routed there). The engine never reads the assistant's files: it emits a `briefRequest`
+routing event (`requestId`, `threadId`, `agent`; ids only) and waits up to 20 s for the answer, which comes through
+`POST /access/<ownId>/routing` `{action: "brief", requestId, threadId, text, rev}` or `{…, code}` (`NO_BRIEF`,
+`COMPANION_DID_NOT_ANSWER`, `TOO_LARGE`, `COMPANION_ERROR`); a brief is at most 48 KB (UTF-8). The reply is
+`{brief: {text, rev, at}}`, `{brief: null, code}`, or `{status: "pending", requestId, retryAfterSec}` when no answer came
+in time (ask again; a request stays open 10 minutes). An answer is kept in memory only, 5 minutes, never on disk.
+
 ### Renewing the saved login (`session.renew`)
 
 A QR login lasts about 90 days and Zalo never renews it: only a new QR scan by the account's phone does. An

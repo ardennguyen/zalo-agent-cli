@@ -421,6 +421,57 @@ là của chủ với `senders: owner`.
   được phân cho mình hoặc mình đang giữ (`NOT_ROUTED`). Fleet controller phát mỗi sự kiện mới trên
   `GET /zalo/admin/events` dưới tên `routing` (không gửi qua webhook admin).
 
+**Quy tắc của chủ cho các agent (`routing.guidelines`, tài khoản).** Quy tắc chủ viết cho Trợ lý cũng có thể tới các
+agent khác gắn với tài khoản. Khối này gồm `items` (tối đa 400: `id`, `title`, `text` tối đa 65.536 ký tự, tổng
+1.048.576, `scope`, `routed`), các nhóm quyền của tài khoản `groups` (tối đa 100, theo thứ tự: nhóm đầu tiên khớp với
+một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người gửi) và `instructionsMax` (mặc định **4000** ký tự, 500 đến
+16.000):
+
+```json
+"guidelines": {
+  "items": [
+    {"id": "tone", "title": "Giọng văn", "text": "Câu ngắn, lịch sự.", "scope": "all"},
+    {"id": "dev1", "title": "Ticket", "text": "Luôn gắn link ticket.", "scope": "agent:dev"},
+    {"id": "vip", "title": "VIP", "text": "Ưu tiên trả lời khách VIP.", "scope": "group:g1"},
+    {"id": "own", "title": "Chỉ Trợ lý", "text": "…", "scope": "chat:<id cuộc trò chuyện>", "routed": false}
+  ],
+  "groups": [
+    {"id": "g0", "who": "owner"},
+    {"id": "g1", "who": "people", "users": ["<user id>"], "phones": ["0901234567"]},
+    {"id": "g2", "who": "groups", "groups": ["<id nhóm>"]},
+    {"id": "g3", "who": "everyone"}
+  ]
+}
+```
+
+- **Phạm vi**: `all` (cả tài khoản), `agents` (mọi agent gắn với tài khoản), `agent:<slug>` (một agent),
+  `chat:<id cuộc trò chuyện>`, `group:<id nhóm quyền>`. **`routed`** (mặc định `true`): `false` giữ một quy tắc `all`,
+  `chat` hoặc `group` chỉ cho Trợ lý; `agents` và `agent:` vốn dành cho các agent. Bản thân Trợ lý (agent loại
+  `companion`) không nhận quy tắc qua engine: quy tắc của nó đi cùng cài đặt riêng.
+- **Nhóm quyền**: `owner` (chủ: `routing.owners`, các id tìm được cho `routing.ownerPhones`, chính tài khoản), `people`
+  (`users`, và `phones` tra qua tài khoản như `ownerPhones`), `groups` (id cuộc trò chuyện nhóm), `everyone`. Người gửi
+  quyết định nhóm (tin riêng: người kia; tin nhóm: người gửi, nếu không có thì chính nhóm).
+- **Khi kết nối**, chỉ dẫn MCP của agent có phần `YOUR GUIDELINES` với các quy tắc của cả tài khoản và của riêng nó
+  (không bao giờ của một cuộc trò chuyện), cắt ở `instructionsMax`; tên các quy tắc không vừa được liệt kê.
+- **`zalo_inbox` `guidelines`** (`threadId`, `senderId` tùy chọn) trả các quy tắc đang áp dụng cho agent gọi, từ rộng
+  tới hẹp (tài khoản, agent, nhóm quyền, cuộc trò chuyện), kèm `group` của cuộc trò chuyện và `rev` (12 ký tự hex, đổi
+  khi một quy tắc được thêm, xóa hoặc sửa). Khi bật riêng tư theo agent, cuộc không phân cho agent bị `NOT_ROUTED`; kết
+  nối chưa gắn agent không nhận gì.
+- **Mỗi tin đã phân công** mà agent đọc (`zalo_get_messages`, `zalo_wait_for_message`) có `route.guidelines: [ids]` và
+  `route.guidelinesRev` cho agent đó, không bao giờ có nội dung: agent đọc lại khi rev đổi.
+- Khối không hợp lệ bị bỏ qua toàn bộ và được ghi log một lần; không agent nào nhận nửa danh sách.
+
+**Tóm tắt lịch sử trò chuyện (`routing.briefAgents`, tài khoản).** Các agent (slug, tối đa 50; mặc định không có) được
+đọc bản tóm tắt của Trợ lý về một cuộc trò chuyện (trí nhớ của nó) bằng **`zalo_inbox` `brief`** (`threadId`). Từ chối:
+`NOT_BOUND`, `BRIEF_OFF` (agent không có trong danh sách), `NOT_ROUTED` (tắt phân công, hoặc luồng của agent không phủ
+cuộc trò chuyện: đã phân cho nó hoặc nó quan sát, một luồng của nó nêu cuộc đó hoặc nhãn của nó, hoặc nó là đích của
+luồng mặc định và chưa phân cho agent khác). Engine không bao giờ đọc tệp của Trợ lý: nó phát sự kiện phân công
+`briefRequest` (`requestId`, `threadId`, `agent`; chỉ có id) và chờ tối đa 20 giây câu trả lời, gửi về qua
+`POST /access/<ownId>/routing` `{action: "brief", requestId, threadId, text, rev}` hoặc `{…, code}` (`NO_BRIEF`,
+`COMPANION_DID_NOT_ANSWER`, `TOO_LARGE`, `COMPANION_ERROR`); bản tóm tắt tối đa 48 KB (UTF-8). Kết quả là
+`{brief: {text, rev, at}}`, `{brief: null, code}`, hoặc `{status: "pending", requestId, retryAfterSec}` khi chưa có
+câu trả lời kịp (hỏi lại; yêu cầu mở 10 phút). Câu trả lời chỉ giữ trong bộ nhớ 5 phút, không bao giờ ghi ra đĩa.
+
 ### Gia hạn phiên đăng nhập đã lưu (`session.renew`)
 
 Một lần đăng nhập QR kéo dài khoảng 90 ngày và Zalo không bao giờ tự gia hạn: chỉ một lần quét QR mới bằng điện thoại

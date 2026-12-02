@@ -7,6 +7,8 @@
  * | `status` | set the caller's presence: `listening` or `away`, with an optional note |
  * | `agents` | every agent of the account with its presence, and the connections seen that no agent is bound to |
  * | `route_test` | who would get a message and why (routing on), changing nothing |
+ * | `guidelines` | the owner's guidelines in force for the caller: the account's and its own, and with `threadId` the conversation's and its permission group's |
+ * | `brief` | a conversation's Chat history brief (the assistant's memory of it), when the owner lets this agent read it |
  *
  * Nothing here changes a setting: agents, credentials and marks are set by the owner (console or policy), never by a
  * tool, so an agent cannot raise its own rights.
@@ -14,8 +16,9 @@
 import { z } from "zod";
 import { agentView } from "./agents.js";
 import { markFor } from "../core/routing-policy.js";
+import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 
-export const INBOX_ACTIONS = Object.freeze(["whoami", "status", "agents", "route_test"]);
+export const INBOX_ACTIONS = Object.freeze(["whoami", "status", "agents", "route_test", "guidelines", "brief"]);
 
 const ok = (result) => ({ content: [{ type: "text", text: JSON.stringify(result) }] });
 const err = (message) => ({ content: [{ type: "text", text: `Error: ${message}` }], isError: true });
@@ -48,6 +51,56 @@ export function agentsWithPresence(routing, presence) {
     return { agents, unbound };
 }
 
+/**
+ * `guidelines`: the owner's guidelines in force for the caller, in a conversation when one is named.
+ *
+ * @returns {object} an MCP tool result
+ */
+function guidelinesReply({ who, routing, router, threadId, senderId }) {
+    if (!who.agent)
+        return ok({
+            action: "guidelines",
+            bound: false,
+            guidelines: [],
+            note: "Your connection is not bound to an agent of this account; the owner binds it in the console.",
+        });
+    if (who.agent.kind === "companion")
+        return ok({
+            action: "guidelines",
+            agent: who.agent.slug,
+            guidelines: [],
+            note: "The assistant's rules come with its own settings, not through this tool.",
+        });
+    // Under per-agent privacy a conversation never routed to this agent is not its to know about either.
+    if (threadId && router?.enabled() && !router.mayRead(who, threadId))
+        return err("NOT_ROUTED: this conversation was not routed to you.");
+    const t = threadId ?? null;
+    let r;
+    if (router) r = router.guidelinesOf(who.agent, { threadId: t, senderId: senderId ?? null });
+    else {
+        const owners = new Set(routing.cfg?.owners ?? []);
+        const group =
+            t === null
+                ? null
+                : permissionGroupOf(routing.guidelines?.groups ?? [], {
+                      userId: senderId ?? t,
+                      groupId: t,
+                      isOwner: (uid) => owners.has(uid),
+                  });
+        const list = guidelinesFor(routing.guidelines, who.agent, { threadId: t, group });
+        r = { group, rev: guidelinesRev(list), guidelines: list };
+    }
+    return ok({
+        action: "guidelines",
+        agent: who.agent.slug,
+        threadId: t,
+        group: r.group,
+        rev: r.rev,
+        guidelines: r.guidelines.map((g) => ({ id: g.id, title: g.title, scope: g.scope, text: g.text })),
+        ...(routing.guidelines?.items?.length ? {} : { note: "The owner has set no guidelines for the agents." }),
+    });
+}
+
 /** The routing state an agent is told. */
 const routingSummary = (routing) =>
     routing.cfg?.enabled
@@ -66,10 +119,15 @@ export const INBOX_META = {
         "with zalo_send_message starts with your mark when the account shows marks, so do not add it yourself. " +
         "With the account's Companion Router on, `route_test` says who would get a message (`threadId`, `text`, " +
         "`senderId`) and why, changing nothing. Routing holds no conversation: each message goes to the agent its " +
-        "route, trigger or quoted message names.",
+        "route, trigger or quoted message names. `guidelines`: the account owner's guidelines for you (the " +
+        "account's and yours; with `threadId`, and `senderId` in a group, also the conversation's and its senders' " +
+        "group's), with their `rev`; a routed message's `route.guidelines` lists the ids in force there and " +
+        "`route.guidelinesRev` changes when they do, so read them again then. `brief` (`threadId`): the " +
+        "assistant's Chat history brief of a conversation routed to you, only when the owner allows it for you " +
+        "(BRIEF_OFF otherwise); `status: pending` means ask again after `retryAfterSec`.",
     inputSchema: z
         .object({
-            action: z.enum(INBOX_ACTIONS).describe("whoami, status, agents or route_test"),
+            action: z.enum(INBOX_ACTIONS).describe("whoami, status, agents, route_test, guidelines or brief"),
             status: z
                 .enum(["listening", "away"])
                 .optional()
@@ -79,7 +137,7 @@ export const INBOX_META = {
                 .max(200)
                 .optional()
                 .describe("For `status`: a short note the others see (e.g. back at 14:00)"),
-            threadId: z.string().min(1).optional().describe("For route_test: the conversation"),
+            threadId: z.string().min(1).optional().describe("For route_test, guidelines and brief: the conversation"),
             text: z
                 .string()
                 .max(4000)
@@ -89,7 +147,10 @@ export const INBOX_META = {
                 .string()
                 .min(1)
                 .optional()
-                .describe("For route_test: the sender's user id; omit it to try a message from the owner"),
+                .describe(
+                    "For route_test: the sender's user id (omit it to try a message from the owner); for guidelines: " +
+                        "the sender in a group, whose group of senders decides its guidelines",
+                ),
             consumer: z
                 .string()
                 .min(1)
@@ -120,6 +181,18 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null }) 
             if (!presence) return err("This server keeps no presence.");
             const state = presence.setStatus(who, status, note ?? null);
             return ok({ action, agent: who.agent?.slug ?? null, sub: who.sub, presence: state });
+        }
+        if (action === "guidelines") return guidelinesReply({ who, routing, router, threadId, senderId });
+        if (action === "brief") {
+            if (!threadId) return err("brief needs threadId.");
+            if (!who.agent) return err("NOT_BOUND: your connection is not bound to an agent of this account.");
+            if (who.agent.kind === "companion" || !routing.briefAgents?.includes(who.agent.slug))
+                return err(
+                    "BRIEF_OFF: the owner has not let this agent read the assistant's chat history (the console's AI agents page).",
+                );
+            if (!router || !router.covers(who, threadId))
+                return err("NOT_ROUTED: this conversation was not routed to you.");
+            return ok({ action, ...(await router.brief(who, threadId)) });
         }
         if (action === "route_test") {
             if (!router || !routing.cfg?.enabled)

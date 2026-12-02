@@ -1964,6 +1964,25 @@ export function getOrphanThreads(liveThreadIds = null) {
 }
 
 /**
+ * The ids of the conversations the account no longer has, by the rule {@link getOrphanThreads} reads (the gone marker
+ * set, no chat message newer), without its per-thread message counts: one indexed look per marked thread, cheap
+ * enough for a pass that only needs to leave them out (the board pass).
+ *
+ * @returns {Set<string>}
+ */
+export function getGoneThreadIds() {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db
+        .prepare(
+            "SELECT t.threadId FROM threads t WHERE t.leftAt IS NOT NULL AND t.leftAt > 0 AND NOT EXISTS " +
+                "(SELECT 1 FROM messages m WHERE m.threadId = t.threadId AND m.timestamp > t.leftAt " +
+                "AND COALESCE(m.type, '') <> 'group_event')",
+        )
+        .all();
+    return new Set(rows.map((r) => String(r.threadId)));
+}
+
+/**
  * Record what a conversation list says about which cached threads are ours.
  *
  * A restore's conversation round is the phone's list of the conversations the

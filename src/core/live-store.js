@@ -25,6 +25,7 @@ import {
     markGroupGone,
     getGroupGone,
     clearGroupGone,
+    clearSyncState,
     setSyncState,
     setMessageStatus,
     findMessageByClientId,
@@ -794,6 +795,10 @@ export function storeGroupEvent(event, opts = {}) {
     const departure = departureOf(event, opts.ownId);
     const at = groupEventTime(event);
     try {
+        // An event of the group reaching us, other than our own exit, is a sign we are in it: a board pass that Zalo
+        // told the group was not ours asks again (src/core/board-pass.js boardGoneKey). A group still marked gone
+        // stays left out by its gone marker.
+        if (departure !== "ours") clearSyncState(`boardGone:${id}`);
         const exited = getGroupGone(id);
         if (exited) {
             if (joinNamesUs(event, opts.ownId) && (at === null || at > exited.leftAt)) {

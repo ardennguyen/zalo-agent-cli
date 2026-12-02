@@ -41,7 +41,14 @@
  * Not yet measured live: which of these cmds a read on the phone arrives on,
  * and whether our own `conv read` is echoed back to the listener.
  */
-import { getConvState, getRecentThreads, recordReactionMark, recordReadWatermark, upsertConvState } from "./db.js";
+import {
+    getConvState,
+    getRecentThreads,
+    recordReactionMark,
+    recordReadWatermark,
+    runInTransaction,
+    upsertConvState,
+} from "./db.js";
 import { resolveLossyThreadId } from "./sync-v2/conv-state.js";
 
 /** Every envelope that can carry `clearUnreads` rows. */
@@ -355,7 +362,26 @@ export function createReadStateSync({ tap, ownId = "", onChange = () => {}, log 
         }
     };
 
+    /**
+     * Run one frame's writes (a frame can name hundreds of conversations) in one commit rather than one each, then tell
+     * of the changes once it is in. A transaction that cannot be had runs the writes one by one, as before.
+     */
+    const inOneCommit = (fn) => {
+        const changes = [];
+        try {
+            runInTransaction(() => fn(changes));
+        } catch {
+            changes.length = 0;
+            fn(changes);
+        }
+        for (const c of changes) tell(c);
+    };
+
     function onEnvelope(frame) {
+        inOneCommit((changes) => readsOf(frame, changes));
+    }
+
+    function readsOf(frame, changes) {
         for (const r of readMarksFrom(frame.data)) {
             try {
                 if (!recordReadWatermark({ threadId: r.threadId, msgId: r.lastMsgId, ts: r.ts })) continue;
@@ -363,7 +389,7 @@ export function createReadStateSync({ tap, ownId = "", onChange = () => {}, log 
                 say(`could not store a read of ${r.threadId}: ${e?.message || e}`);
                 continue;
             }
-            tell({
+            changes.push({
                 kind: "read",
                 threadId: r.threadId,
                 isGroup: r.isGroup,
@@ -375,6 +401,10 @@ export function createReadStateSync({ tap, ownId = "", onChange = () => {}, log 
     }
 
     function onControl(frame) {
+        inOneCommit((changes) => unreadMarksOf(frame, changes));
+    }
+
+    function unreadMarksOf(frame, changes) {
         for (const m of unreadMarksFrom(frame.data)) {
             try {
                 const before = getConvState(m.threadId);
@@ -388,11 +418,21 @@ export function createReadStateSync({ tap, ownId = "", onChange = () => {}, log 
                 say(`could not store the unread mark of ${m.threadId}: ${e?.message || e}`);
                 continue;
             }
-            tell({ kind: "unread_mark", threadId: m.threadId, isGroup: m.isGroup, marked: m.marked, cmd: frame.cmd });
+            changes.push({
+                kind: "unread_mark",
+                threadId: m.threadId,
+                isGroup: m.isGroup,
+                marked: m.marked,
+                cmd: frame.cmd,
+            });
         }
     }
 
     function onPinControl(frame) {
+        inOneCommit((changes) => pinsOf(frame, changes));
+    }
+
+    function pinsOf(frame, changes) {
         for (const m of pinMarksFrom(frame.data)) {
             try {
                 const before = getConvState(m.threadId);
@@ -402,28 +442,32 @@ export function createReadStateSync({ tap, ownId = "", onChange = () => {}, log 
                 say(`could not store the pin of ${m.threadId}: ${e?.message || e}`);
                 continue;
             }
-            tell({ kind: "pin", threadId: m.threadId, isGroup: m.isGroup, pinned: m.pinned, cmd: frame.cmd });
+            changes.push({ kind: "pin", threadId: m.threadId, isGroup: m.isGroup, pinned: m.pinned, cmd: frame.cmd });
         }
     }
 
     function onReactions(frame) {
-        for (const r of unreadReactionsFrom(frame.data, ownId)) {
-            try {
-                recordReactionMark({ threadId: r.threadId, column: "reactUnreadId", msgId: r.reactionId });
-            } catch (e) {
-                say(`could not store an unread reaction of ${r.threadId}: ${e?.message || e}`);
+        inOneCommit(() => {
+            for (const r of unreadReactionsFrom(frame.data, ownId)) {
+                try {
+                    recordReactionMark({ threadId: r.threadId, column: "reactUnreadId", msgId: r.reactionId });
+                } catch (e) {
+                    say(`could not store an unread reaction of ${r.threadId}: ${e?.message || e}`);
+                }
             }
-        }
+        });
     }
 
     function onReactionsSeen(frame) {
-        for (const r of readMarksFrom(frame.data)) {
-            try {
-                recordReactionMark({ threadId: r.threadId, column: "reactSeenId", msgId: r.lastMsgId });
-            } catch (e) {
-                say(`could not store the reactions seen in ${r.threadId}: ${e?.message || e}`);
+        inOneCommit(() => {
+            for (const r of readMarksFrom(frame.data)) {
+                try {
+                    recordReactionMark({ threadId: r.threadId, column: "reactSeenId", msgId: r.lastMsgId });
+                } catch (e) {
+                    say(`could not store the reactions seen in ${r.threadId}: ${e?.message || e}`);
+                }
             }
-        }
+        });
     }
 
     const offs = [

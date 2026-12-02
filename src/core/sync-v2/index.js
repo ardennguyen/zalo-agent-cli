@@ -19,37 +19,31 @@
  *
  * See tests/HANDOFF.md / agent/work/transfer-sync-v2 for the protocol notes.
  */
-import { performance } from "node:perf_hooks";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { getGroupInfoWatched } from "../group-exit.js";
 import crypto from "node:crypto";
 import { resolve } from "node:path";
 import {
     initDb,
-    insertMessage,
-    upsertThread,
     setSyncState,
     runInTransaction,
     getPendingSyncGaps,
     resolveSyncGap,
-    replaceLiveGroupEventPlaceholder,
-    getThreadType,
     getRecentThreads,
-    findMessageByClientId,
     countSyncRanges,
     deleteSyncRanges,
-    fillBlankSenderName,
-    fillOpaqueSender,
     getSyncRanges,
     markSyncRangesPending,
     setSyncRangeStatus,
 } from "../db.js";
 import { ensureAssets, loadCodecs } from "../../zalo/transfer-sync/assets.js";
-import { classifySyncMessage } from "../../zalo/transfer-sync/message-types.js";
 import { lookupUserNames, resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import { decodeChunk, splitChunks } from "../../zalo/transfer-sync/decode.js";
 import { DEFAULT_DECODE_WORKERS, createDecodePool } from "../../zalo/transfer-sync/decode-pool.js";
 import { createSenderResolver } from "./senders.js";
-import { eachInTransactions, writeInSlices } from "./slices.js";
+import { createInlineStore, createWorkerStore } from "./store-client.js";
+import { runNameWrites } from "./store-core.js";
+import { assertLeaseCurrent } from "../fleet-lease.js";
 import { fillDeferredNames, queueDeferredNames } from "./deferred-names.js";
 import { readUserAliases, currentUserName, resolveCurrentUserNames } from "../current-user-names.js";
 import { noteProfiles } from "../contact-names.js";
@@ -142,6 +136,22 @@ const MAX_CONCURRENCY = 5;
 export const RECENT_CONVERSATIONS = 10;
 /** Messages per conversation in the recent round. */
 export const RECENT_MESSAGES = 100;
+/** How finely the restore's event-loop watchdog samples (ms). */
+const LOOP_RESOLUTION_MS = 20;
+/** A restore that held the event loop this long says so as a warning. */
+export const LOOP_WARN_MS = 200;
+
+/**
+ * What an event-loop delay histogram saw, in whole ms: the longest wait and the 99th percentile.
+ *
+ * @param {import("node:perf_hooks").IntervalHistogram} h
+ * @returns {{maxMs: number, p99Ms: number}}
+ */
+export function loopDelayOf(h) {
+    if (!h?.count) return { maxMs: 0, p99Ms: 0 };
+    return { maxMs: Math.round(h.max / 1e6), p99Ms: Math.round(h.percentile(99) / 1e6) };
+}
+
 /** Batches of one session downloaded and decoded ahead of the one being stored. */
 const DECODE_AHEAD = 4;
 /**
@@ -493,30 +503,6 @@ export function isSessionComplete(state) {
     return isTransferSessionComplete(state);
 }
 
-/**
- * The id a synced message should be stored under.
- *
- * `globalId` is the server id and the one every other path names a message by
- * (a reaction's `gMsgID`, a removal's `globalDelMsgId`). It is absent on some
- * messages, and jspb renders an absent uint64 as the string "0" — truthy — so
- * a plain `globalId || clientId` stored them all under the literal id "0",
- * where they overwrote one another through insertMessage's upsert.
- *
- * @param {object} msg - a decoded Sync2.Message.Message
- * @param {string|null} [threadId=null] - thread id to match an already-stored live row by cliMsgId
- * @returns {string}
- */
-function syncMsgId(msg, threadId = null) {
-    const gid = msg?.globalId;
-    if (gid !== undefined && gid !== null && String(gid) !== "0" && String(gid) !== "") return String(gid);
-    const cid = String(msg?.clientId ?? "");
-    if (cid && cid !== "0" && threadId) {
-        const existing = findMessageByClientId(cid, threadId);
-        if (existing?.msgId) return String(existing.msgId);
-    }
-    return cid;
-}
-
 export class SyncV2 {
     /**
      * @param {object} api - a logged-in session (from getApi()).
@@ -586,11 +572,25 @@ export class SyncV2 {
      * @returns {Promise<void>}
      */
     async _refreshThreadNames(threads) {
-        await eachInTransactions(threads instanceof Map ? threads.values() : threads, (thread) => {
-            if (getThreadType(thread.id) === thread.type) {
-                upsertThread({ threadId: thread.id, type: thread.type, name: thread.name, lastUpdate: 0 });
-            }
-        });
+        const list = [...(threads instanceof Map ? threads.values() : threads)]
+            .filter(Boolean)
+            .map((t) => ({ id: t.id, type: t.type, name: t.name }));
+        await this._nameWrites("threadTitles", list);
+    }
+
+    /**
+     * Run one of the restore's name writes (./store-core.js `NAME_WRITES`): in the store worker while the restore has
+     * one, so thousands of titles never hold this thread; else here, in bounded transactions.
+     *
+     * @param {string} name
+     * @param {unknown[]} items
+     * @returns {Promise<void>}
+     */
+    async _nameWrites(name, items) {
+        if (!items.length) return;
+        const store = this._store?.alive() ? this._store : null;
+        const r = store ? await store.names(name, items) : await runNameWrites(name, items);
+        if (r?.errors) this._log?.(`${r.errors} name write(s) failed (${name}): ${r.firstError}`);
     }
 
     /**
@@ -659,8 +659,9 @@ export class SyncV2 {
                   }
                 : null;
         // Hundreds to thousands of titles: in bounded transactions, the loop handed back between them (./slices.js).
-        await eachInTransactions(names, ([id, current]) =>
-            upsertThread({ threadId: id, type: "dm", name: current.name, lastUpdate: 0 }),
+        await this._nameWrites(
+            "dmTitles",
+            [...names].map(([id, current]) => [id, current.name]),
         );
         return refresh;
     }
@@ -678,22 +679,24 @@ export class SyncV2 {
     async _nameResolved(extra, threadMap, log, signal) {
         const uids = [...new Set([...extra.values()].map((v) => String(v.id)))];
         const { names, zaloNames, stoppedBy } = await lookupUserNames(this.api, uids, log, { signal });
-        // Two writes per conversation, hundreds of conversations: in bounded transactions (./slices.js).
-        await eachInTransactions(extra, ([gid, v]) => {
+        const writes = [];
+        for (const [gid, v] of extra) {
             const uid = String(v.id);
             const name = names.get(uid) || "";
             if (!name) {
                 if (stoppedBy) this._deferredUids?.add(uid);
-                return;
+                continue;
             }
             const zaloName = zaloNames.get(uid) || "";
             const current = currentUserName(uid, { zaloName }, this.userAliases).name;
             const entry = threadMap.get(gid);
             if (entry) Object.assign(entry, { name: current, zaloName, snapshotName: name });
-            // A thread already stored takes the title now; one stored later takes it from the thread map.
-            if (getThreadType(uid) === "dm") upsertThread({ threadId: uid, type: "dm", name: current, lastUpdate: 0 });
-            fillBlankSenderName(uid, name);
-        });
+            // A thread already stored takes the title now (and its rows stored without a sender name take the name);
+            // one stored later takes it from the thread map.
+            writes.push({ uid, name, current });
+        }
+        // Two writes per conversation, hundreds of conversations: in the store worker, or in bounded transactions.
+        await this._nameWrites("resolvedNames", writes);
         this._senders?.refresh?.();
     }
 
@@ -759,9 +762,18 @@ export class SyncV2 {
         this.nameRefresh = null;
         this._background = [];
         this._deferredUids = new Set();
+        this._store = null;
+        // The watchdog: how long this thread's event loop was held while the restore ran (it should never be: the
+        // decoding and storing run in worker threads). Said in the result, in the progress events and in the log.
+        const loopDelay = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS });
+        loopDelay.enable();
+        this._loopDelay = loopDelay;
         let res;
         try {
             res = await this._restoreRun(opts);
+        } catch (e) {
+            loopDelay.disable();
+            throw e;
         } finally {
             // The name lookups that ran beside the restore (never in its way): finished before it reports. A cancel
             // or a rate limit ends them quickly; what they did not get is queued below.
@@ -777,6 +789,13 @@ export class SyncV2 {
                 /* the lookups never throw; this is belt and braces */
             }
             // What a rate limit (or a cancel) kept this run from looking up: queued for the fill-in.
+            // Every name write is in: the store worker can go.
+            try {
+                await this._store?.close();
+            } catch {
+                /* it is ending anyway */
+            }
+            this._store = null;
             const deferred = this._senders?.deferred?.() ?? { opaque: [], uids: [] };
             deferred.uids = [...new Set([...deferred.uids, ...this._deferredUids])];
             if (deferred.opaque.length || deferred.uids.length) {
@@ -795,8 +814,18 @@ export class SyncV2 {
             /* best-effort */
         }
         const queued = fill?.left ?? 0;
+        loopDelay.disable();
+        const eventLoop = loopDelayOf(loopDelay);
+        opts.onStatus?.({
+            phase: eventLoop.maxMs >= LOOP_WARN_MS ? "warn" : "info",
+            detail:
+                `event loop: the longest wait while this restore ran was ${eventLoop.maxMs} ms ` +
+                `(p99 ${eventLoop.p99Ms} ms)`,
+            eventLoop,
+        });
         // The non-friend name refresh ran beside the restore, so its report may have come after the result was built.
         if (this.nameRefresh && !res.nameRefresh) res = { ...res, nameRefresh: this.nameRefresh };
+        res = { ...res, eventLoop };
         return queued ? { ...res, namesDeferred: queued } : res;
     }
 
@@ -857,13 +886,19 @@ export class SyncV2 {
             codecs = await loadCodecs(assets);
         }
         const { zproto } = codecs;
-        // Decrypting and decoding a message session runs in worker threads, storing on this one (one db writer). A
-        // test's stand-in codecs reach the workers only through a worker entry of their own (`decodeWorker`).
+        // Decrypting and decoding a message session runs in worker threads. A test's stand-in codecs reach the
+        // workers only through a worker entry of their own (`decodeWorker`).
         const decodeWorkers = Number.isInteger(opts.decodeWorkers)
             ? Math.max(0, opts.decodeWorkers)
             : DEFAULT_DECODE_WORKERS;
+        // Storing runs in the store worker (./store-worker.js), on a database connection of its own, so this thread
+        // (the socket, live messages, every MCP call) never waits on a sync. A test whose codecs cannot cross to a
+        // thread stores here (`storeWorker: false`), unless it names a codecs module the worker can load
+        // (`storeWorker: {codecs: URL, data}`).
+        const workerCodecs = opts.storeWorker && typeof opts.storeWorker === "object" ? opts.storeWorker.codecs : null;
+        const useStoreWorker = opts.storeWorker !== false && (Boolean(assets) || Boolean(workerCodecs));
         const pool =
-            decodeWorkers > 0 && (assets || opts.decodeWorker?.url)
+            !useStoreWorker && decodeWorkers > 0 && (assets || opts.decodeWorker?.url)
                 ? createDecodePool({
                       size: decodeWorkers,
                       assets,
@@ -874,6 +909,26 @@ export class SyncV2 {
                 : null;
 
         initDb(resolve(this.accountDir, "zalo.db"));
+        /** Where batches are decoded and stored (./store-client.js). */
+        let store;
+        if (useStoreWorker) {
+            store = createWorkerStore({
+                assets,
+                codecsModule: workerCodecs,
+                codecsData: opts.storeWorker?.data,
+                decodeWorkers,
+                decodeWorkerUrl: opts.decodeWorker?.url,
+                decodeWorkerData: opts.decodeWorker?.data,
+                log,
+            });
+        } else {
+            store = createInlineStore({ decode: (blob, ctx, cls) => decodeBlob(blob, ctx, cls), aborted });
+        }
+        this._store = store;
+        this._log = log;
+        // A cancel stops the store in progress before its next transaction.
+        const onAbort = () => store.abort();
+        opts.signal?.addEventListener?.("abort", onAbort, { once: true });
         // A full resync trusts nothing an earlier run settled (Y5c).
         if (opts.fullResync) deleteSyncRanges();
         // The friend and group lists map a conversation to its thread. They are read while the phone is asked for
@@ -907,9 +962,10 @@ export class SyncV2 {
                     // Senders resolved after their rows were stored: they take the user id (and name, where blank),
                     // in bounded transactions (./slices.js); a round can resolve thousands of senders.
                     onResolvedAll: (fills) =>
-                        eachInTransactions(fills, ([opaque, user]) => fillOpaqueSender(opaque, user.id, user.name), {
-                            onError: (e) => log(`could not fill in a resolved sender: ${e?.message || e}`),
-                        }),
+                        this._nameWrites(
+                            "opaqueSenders",
+                            fills.map(([opaque, user]) => [opaque, { id: user.id, name: user.name }]),
+                        ),
                 });
                 this._senders = senders;
                 // Beside the restore, not in its way: the stores write the same titles for what they store.
@@ -1262,6 +1318,8 @@ export class SyncV2 {
         };
         /** type name -> count, for the command's summary line. */
         const typeCounts = Object.create(null);
+        /** Where the batches were stored, and how long the longest write transaction held the database. */
+        const storeStats = { where: store.mode, batches: 0, transactions: 0, longestTxMs: 0 };
         let reason = "complete";
         /** What ended the run, when it threw: decides the reason sessions are released with. */
         let runError = null;
@@ -1281,6 +1339,8 @@ export class SyncV2 {
                 firstRowError,
                 typeCounts: { ...typeCounts },
                 ...(requestFailure && { requestFailure: requestFailure.message }),
+                store: { ...storeStats, longestTxMs: Math.round(storeStats.longestTxMs) },
+                eventLoop: loopDelayOf(this._loopDelay),
                 // Every threadId the conversation round accounted for. Anything
                 // cached outside this list is orphaned.
                 liveThreadIds: [...mappedThreads, ...unmappedThreads],
@@ -1314,11 +1374,16 @@ export class SyncV2 {
             return { sessionRecord, objs };
         };
 
-        // decrypt one session's batches -> decoded proto objects, handed to `onObj` in order. The metadata batch goes
+        // Decrypt one session's batches, in order, each handed to `onBatch` once decoded. The metadata batch goes
         // first (it carries the session record); the message batches are downloaded and decoded a few ahead of the
         // one being stored. A batch that cannot be downloaded fails its scopes (Y3) instead of being skipped: they are
         // returned, so the caller can count them.
-        const eachChunkObj = async (s, ek, cls, onObj) => {
+        //
+        // A conversation-list batch ("C") comes back as its decoded objects (`objs`). A message batch ("M") stays
+        // where it was decoded (the store worker): what comes back is a handle and a summary (its partitions and
+        // senders), and `storeBatch` stores it there.
+        const eachBatch = async (s, ek, cls, onBatch) => {
+            const keep = cls === "M";
             const downloadFailures = [];
             const keys = { ikPub: ik.publicKey, ikPriv: ik.privateKey, ekPriv: ek.privateKey };
             const usable = s.batches.filter((b) => b.msgUrl);
@@ -1338,23 +1403,28 @@ export class SyncV2 {
                     return null;
                 }
             };
+            /** A decoded batch that will not be stored (a cancel): let the worker drop it. */
+            const drop = (out) => {
+                if (out?.handle) store.drop(out.handle);
+            };
             let sessionRecord = null;
             for (const bt of meta) {
                 if (aborted()) return { downloadFailures };
                 const blob = await fetchBlob(bt);
                 if (!blob) continue;
-                const out = await decodeBlob(blob, { batchType: 2, keys, sessionRecord }, cls);
+                const out = await store.decode(blob, { batchType: 2, keys, sessionRecord }, cls, { keep });
                 sessionRecord = out.sessionRecord;
-                for (const obj of out.objs) {
-                    if (aborted()) return { downloadFailures };
-                    await onObj(obj);
+                if (aborted()) {
+                    drop(out);
+                    return { downloadFailures };
                 }
+                await onBatch(out);
             }
             // Without a session record nothing decrypts, but every batch is still fetched: one that cannot be
             // fails its scopes, as above.
             const decodeOf = (bt) =>
                 fetchBlob(bt).then((blob) =>
-                    blob ? decodeBlob(blob, { batchType: bt.batchType, keys, sessionRecord }, cls) : null,
+                    blob ? store.decode(blob, { batchType: bt.batchType, keys, sessionRecord }, cls, { keep }) : null,
                 );
             const ahead = [];
             for (let i = 0; i < rest.length; i++) {
@@ -1362,14 +1432,14 @@ export class SyncV2 {
                     ahead.push(decodeOf(rest[i + ahead.length]));
                 }
                 const out = await ahead.shift();
-                if (aborted()) break;
-                for (const obj of out?.objs ?? []) {
-                    if (aborted()) break;
-                    await onObj(obj);
+                if (aborted()) {
+                    drop(out);
+                    break;
                 }
+                if (out) await onBatch(out);
             }
-            // A cancel leaves batches decoding ahead: let them settle, so none runs past the run.
-            await Promise.allSettled(ahead);
+            // A cancel leaves batches decoding ahead: let them settle, so none runs past the run, and drop them.
+            for (const r of await Promise.allSettled(ahead)) if (r.status === "fulfilled") drop(r.value);
             return { downloadFailures };
         };
 
@@ -1436,8 +1506,8 @@ export class SyncV2 {
             if (verdict.error) throw verdict.error;
 
             const convs = [];
-            const convRead = await eachChunkObj(convSession, ekConv, "C", (obj) => {
-                for (const c of obj.conversationsList || []) convs.push(c);
+            const convRead = await eachBatch(convSession, ekConv, "C", (out) => {
+                for (const obj of out.objs || []) for (const c of obj.conversationsList || []) convs.push(c);
             });
             // A conversation list with a hole in it is not a list: say so rather than restore a part of it.
             if (convRead.downloadFailures.length) {
@@ -1709,118 +1779,61 @@ export class SyncV2 {
 
             /**
              * The recent round and a full round store some messages twice (they may run at once): the messages of the
-             * recent round's conversations are counted the first time only.
+             * recent round's conversations are counted the first time only (by the store, ./store-core.js).
              */
             const recentParts = new Set(recent ? recent.queries.map((q) => q.partition) : []);
-            const countedInRecent = new Set();
-            // Store one decoded chunk: the same for the recent round, a first ask and the one retry. Returns how many
+            // Store one decoded batch: the same for the recent round, a first ask and the one retry. Returns how many
             // new messages it stored.
-            const storeChunk = async (obj) => {
-                // A chunk is stored at once with what is known: senders it does not know are looked up in the
+            const storeBatch = async (out) => {
+                if (!out?.handle) return 0;
+                const { partitions, senders: senderIds } = out.summary;
+                // A batch is stored at once with what is known: senders it does not know are looked up in the
                 // background and filled in afterwards (./senders.js). Only a conversation whose thread id is still
                 // being resolved waits, for the id alone.
-                senders.note((obj.partitionsList || []).flatMap((p) => p.messagesList || []));
-                await idsFor(obj.partitionsList || []);
-                let saved = 0;
-                const rows = [];
-                for (const part of obj.partitionsList || []) {
-                    const { gid, hit, threadId } = noteThread(part.id);
-                    const isGroup = part.id.startsWith("group/");
-                    const cm = (gid && convMeta.get(gid)) || {};
-                    for (const msg of part.messagesList || []) rows.push({ part, hit, threadId, isGroup, cm, msg });
+                senders.note(senderIds.map((senderId) => ({ senderId })));
+                await idsFor(partitions.map((id) => ({ id })));
+                // Leased mode (src/core/fleet-lease.js): a holder whose pool lease ended stores nothing more.
+                try {
+                    assertLeaseCurrent();
+                } catch (e) {
+                    store.drop(out.handle);
+                    throw e;
                 }
-                // A transaction per slice of rows rather than one per row (thousands of WAL commits are slow) or one
-                // per chunk: a chunk can carry tens of thousands of rows, and storing them in one go held the event
-                // loop long enough for the socket to miss its pings. Between slices the loop is handed back, and a
-                // cancel stops the storing (what is stored stays).
-                await writeInSlices(rows.length, {
-                    aborted,
-                    write: (from, end, deadline) => {
-                        let at = from;
-                        runInTransaction(() => {
-                            for (; at < end; at++) {
-                                // A slice that has held the loop long enough is committed here (at least one row).
-                                if (at > from && performance.now() >= deadline) break;
-                                const { part, hit, threadId, isGroup, cm, msg } = rows[at];
-                                // The payload's numeric msgType + meta decide the row;
-                                // `content` is always a string, so it cannot.
-                                const info = classifySyncMessage(msg);
-                                const threadType = hit ? hit.type : isGroup ? "group" : "dm";
-                                try {
-                                    upsertThread({
-                                        threadId,
-                                        type: threadType,
-                                        // The partition prefix is the phone's own
-                                        // classification: authoritative when the
-                                        // thread map agrees, so it can heal a 1-1 a
-                                        // pin notice once turned into a "group".
-                                        authoritative: threadType === (isGroup ? "group" : "dm"),
-                                        name: hit ? hit.name : "",
-                                        lastUpdate: Number(msg.timestamp) || 0,
-                                        sync_timestamp: Date.now(),
-                                        respondedByMe: cm.respondedByMe,
-                                        lastGlobalId: cm.lastGlobalId,
-                                        lastClientId: cm.lastClientId,
-                                    });
-                                    // The listener stored this system line under a
-                                    // placeholder id (a group event carries no
-                                    // message id); the phone's row replaces it.
-                                    if (info.type === "group_event") {
-                                        replaceLiveGroupEventPlaceholder(threadId, Number(msg.timestamp) || 0);
-                                    }
-                                    const msgId = syncMsgId(msg, threadId);
-                                    insertMessage({
-                                        // jspb renders an unset uint64 as
-                                        // the STRING "0", which is truthy,
-                                        // so `globalId || clientId` kept it
-                                        // and every message without a
-                                        // global id collided on the primary
-                                        // key "0", overwriting each other.
-                                        // 0 means absent here, exactly as
-                                        // it does in a removal's
-                                        // globalDelMsgId and a reaction's
-                                        // gMsgID.
-                                        msgId,
-                                        threadId,
-                                        senderId: senders.get(msg.senderId).id,
-                                        senderName: senders.get(msg.senderId).name,
-                                        text: info.text,
-                                        timestamp: Number(msg.timestamp) || 0,
-                                        type: info.type,
-                                        raw_data: info.raw,
-                                        has_attachment: info.hasAttachment,
-                                        // The phone is the only source of
-                                        // delivery/read state, and this was
-                                        // parsed and then dropped on the way
-                                        // to the column: 87k rows carried a
-                                        // real status inside raw_data while
-                                        // the column stayed NULL on all of
-                                        // them.
-                                        msgStatus: info.raw?.msgStatus,
-                                    });
-                                    // A message stored twice (the recent round and a full round) is counted once.
-                                    if (recentParts.has(part.id)) {
-                                        if (countedInRecent.has(msgId)) continue;
-                                        countedInRecent.add(msgId);
-                                    }
-                                    saved++;
-                                    messagesSaved++;
-                                    if (info.hasAttachment) attachmentsSaved++;
-                                    typeCounts[info.type] = (typeCounts[info.type] || 0) + 1;
-                                } catch (e) {
-                                    // Keep going with the rest of the chunk, but never silently: a row that cannot be
-                                    // written (a full disk, a locked file) leaves a hole, so the partition is not settled
-                                    // and the run does not call itself complete.
-                                    rowErrors++;
-                                    writeFailed.add(part.id);
-                                    firstRowError ??= e?.message ?? String(e);
-                                }
-                            }
-                        });
-                        return at;
-                    },
-                });
-                return saved;
+                // The plan: the thread of each partition and the identity of each sender, as known now.
+                const plan = { threads: {}, senders: {} };
+                for (const id of partitions) {
+                    const { gid, hit, threadId } = noteThread(id);
+                    const isGroup = id.startsWith("group/");
+                    const type = hit ? hit.type : isGroup ? "group" : "dm";
+                    const cm = (gid && convMeta.get(gid)) || {};
+                    plan.threads[id] = {
+                        threadId,
+                        type,
+                        authoritative: type === (isGroup ? "group" : "dm"),
+                        name: hit ? hit.name : "",
+                        cm: {
+                            respondedByMe: cm.respondedByMe,
+                            lastGlobalId: cm.lastGlobalId,
+                            lastClientId: cm.lastClientId,
+                        },
+                        recent: recentParts.has(id),
+                    };
+                }
+                for (const id of senderIds) plan.senders[id] = senders.get(id);
+                // Written in short transactions where the store runs (./store-core.js `storeChunks`); a cancel stops
+                // the writing (what is stored stays).
+                const r = await store.store(out.handle, plan);
+                messagesSaved += r.saved;
+                attachmentsSaved += r.attachments;
+                for (const [type, n] of Object.entries(r.typeCounts)) typeCounts[type] = (typeCounts[type] || 0) + n;
+                rowErrors += r.rowErrors;
+                for (const p of r.failedPartitions) writeFailed.add(p);
+                if (r.firstRowError) firstRowError ??= r.firstRowError;
+                storeStats.batches++;
+                storeStats.transactions += r.transactions;
+                storeStats.longestTxMs = Math.max(storeStats.longestTxMs, r.longestTxMs);
+                if (r.holdOff) storeStats.heldOffForMain = r.holdOff;
+                return r.saved;
             };
 
             /**
@@ -1866,8 +1879,8 @@ export class SyncV2 {
                     if (served.err || served.failures.length || why === "stalled")
                         served.disposeReason ??= DISPOSE_REASON.ERROR;
                     let saved = 0;
-                    await eachChunkObj(served, m.ek, "M", async (obj) => {
-                        saved += await storeChunk(obj);
+                    await eachBatch(served, m.ek, "M", async (out) => {
+                        saved += await storeBatch(out);
                     });
                     onStatus({
                         phase: "progress",
@@ -1922,8 +1935,8 @@ export class SyncV2 {
                 }
 
                 let saved = 0;
-                const read = await eachChunkObj(served, m.ek, "M", async (obj) => {
-                    saved += await storeChunk(obj);
+                const read = await eachBatch(served, m.ek, "M", async (out) => {
+                    saved += await storeBatch(out);
                 });
 
                 // Batches that could not be downloaded count as failed ones, and can stop the run like any other.
@@ -1954,6 +1967,7 @@ export class SyncV2 {
                 onStatus({
                     phase: "progress",
                     detail: `batch ${finished}/${shards.length} — ${saved} new message(s), ${messagesSaved} total`,
+                    eventLoop: loopDelayOf(this._loopDelay),
                 });
             };
 
@@ -2138,7 +2152,7 @@ export class SyncV2 {
                     )
                         break;
                     const retried = sessions.get(sid);
-                    await eachChunkObj(retried, ek, "M", storeChunk);
+                    await eachBatch(retried, ek, "M", storeBatch);
                     const had = new Set(failedRanges.keys());
                     settleRanges(queries, retried);
                     if (retried.err || retried.failures.length) retried.disposeReason ??= DISPOSE_REASON.ERROR;
@@ -2206,6 +2220,7 @@ export class SyncV2 {
             try {
                 detachLive();
             } catch {}
+            opts.signal?.removeEventListener?.("abort", onAbort);
             await pool?.close();
             // A run that ended before it needed the lists still lets their read finish, so nothing outlives it.
             await threadMapReady;

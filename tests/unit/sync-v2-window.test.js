@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import { checkTableSync } from "../helpers/table.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { resolveSyncWindow, FULL_HISTORY_FROM } from "../../src/core/sync-v2/index.js";
+import { syncMsgId } from "../../src/core/sync-v2/store-core.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** Fixed clock so the date strings in labels are deterministic. */
@@ -199,15 +200,6 @@ describe("the `to` bound on a message partition", () => {
  * them overwrite one another. One such row was found in a real 14-day restore.
  */
 describe("syncMsgId", () => {
-    // Re-derived here rather than exported: this pins the RULE, which is the
-    // same zero-is-absent rule a removal's globalDelMsgId and a reaction's
-    // gMsgID follow.
-    const syncMsgId = (msg) => {
-        const gid = msg?.globalId;
-        if (gid !== undefined && gid !== null && String(gid) !== "0" && String(gid) !== "") return String(gid);
-        return String(msg?.clientId ?? "");
-    };
-
     it("prefers the global id, and falls back to the client id when it is 0, empty or missing", () => {
         // [case, message, id]
         const ROWS = [

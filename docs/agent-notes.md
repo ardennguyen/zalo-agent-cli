@@ -2235,6 +2235,60 @@ decrypt are stored in about 3.0 s one at a time and about 1.1 s four at once (fr
 last session stored, on the test server); with a getUserInfo that takes 1.5 s, the messages are stored about 0.4 s into
 the run and the first names come back after about 1.9 s, where before every store waited for them.
 
+## A restore stores in its own thread (3.8.0, 2026-12-02)
+
+**What happened.** On 3.7.3 a full restore of one account (89 batches) logged `event loop was blocked for 15.3s while
+the messages stage was running`, then 4.5 s: the health check saw the daemon unresponsive, MCP calls timed out, the
+socket dropped (1006) and reconnected, and bot wakes got no answer for about a minute. Decoding was already in two
+worker threads and the writes in 50 ms slices; what was left on the main thread was the structured clone of every
+decoded batch coming back from the decode workers, the row building and the slices themselves, and, measured on the
+synthetic run, the WAL checkpoints: the connection whose commit passes 1000 WAL pages copies them into the database
+file, and with the restore writing in many small transactions the live path's commits did that copying too. On a
+slow (shared) disk each of these costs many times what it costs on the test server.
+
+**What a restore does now** (`src/core/sync-v2/store-worker.js`, `store-client.js`, `store-core.js`):
+
+- The main thread downloads each batch (the account's identity and proxy live there; the bytes move to the worker
+  without a copy), asks, acknowledges, releases and plans: for a decoded batch the worker sends back only its
+  partitions and senders, and the main thread answers with the thread of each partition and the identity of each
+  sender as known at that moment (`storeBatch` in `index.js`). Everything else (decrypt, decompress, decode through the
+  worker's own decode pool, classify, write) happens in the store worker, on its own connection (`attachWriterDb`,
+  opened with the main connection's key: the key layer may hold it only in that thread's memory).
+- Writes are serialized in the worker in arrival order (a sender's fill-in never runs before the store that wrote its
+  rows); decoding runs beside them. A transaction runs at most 25 ms, with 2 ms between two.
+- **The main thread goes first.** A live write that meets the worker's transaction waits in SQLite's busy handler,
+  which sleeps in growing steps (1, 2, 5, 10 ... 100 ms). With a 2 ms gap the worker kept winning: the first
+  measurement had the main loop held 1.4 s. The main thread now writes `Date.now()` into a SharedArrayBuffer every
+  5 ms, and the worker starts no transaction while that heartbeat is older than 25 ms (up to 1 s): a busy main thread
+  takes the database at its next try. The result's `store.heldOffForMain` counts it.
+- While the worker runs, the main connection's `wal_autocheckpoint` is 0 (restored at the end): the worker's connection
+  checkpoints what it writes. This alone took the worst main-thread wait from about 400 ms to under 100 ms.
+- A worker that dies rejects everything in hand with `the sync's store worker stopped (…)`: the stage fails, the
+  sessions are released, the daemon goes on. There is no fallback to storing on the main thread: that is the stall.
+- `storeWorker: false` (tests whose stand-in codecs are functions) stores on the main thread through the same
+  `store-core.js`; `storeWorker: {codecs: URL, data}` gives the worker a codecs module (tests only).
+- The watchdog: `monitorEventLoopDelay` for the whole restore; `eventLoop: {maxMs, p99Ms}` on the result, on each
+  progress event and on the MCP job, and a stage-log line at the end (a warning from 200 ms).
+- Live events are never paused or buffered while a restore runs: they are written on the main connection at once,
+  between the worker's transactions. The restore's upsert keeps a tombstone and never lowers a status, as before.
+
+**Measured** (`tests/unit/sync-v2-stall.test.js`, 89 conversations of 2000 messages, `SYNC_STALL_CONVS=89
+SYNC_STALL_COMPARE=1`): storing on the main thread, the loop's longest wait 515 ms (p99 397 ms), an MCP-like call
+(cache read, live message stored and read back) at worst 471 ms; in the store worker 83 ms (p99 65 ms) and 67 ms. The
+residue is mostly the fake phone serving its batches in the same process. The gate runs 45 conversations and fails
+above 500 ms.
+
+**Other background work, same rule** (an audit of the daemon's main-thread loops, 2026-12-02): the daemon's quota and
+retention pass now runs in steps (`runStoragePassSliced`: 500 rows per step, file removal in 50 ms slices, a PASSIVE
+checkpoint); the self-heal's offline backlog is stored with the loop handed back every 50 ms; a zCloud queue page,
+a receipt burst, a read-state or pin frame, the placed reactions and a batch of contact-name titles each go in one
+commit. Still open, each with its fix: the first search on a database without its index builds it inline (2 s budget,
+then the fold to the end: 18 s on 421k rows; a background build in a worker and `budgetMs: 0` in the daemon); a live
+"delete conversation" clears the whole thread in one transaction (delete in chunks after raising the marker);
+`downloadSyncedMedia` re-reads the thread names, the conversation index and the dead links on every call, once per
+live attachment (keep them in memory per daemon); the reaction drain commits per reaction (a transaction per page needs
+a hook in `src/zalo/`); `fillOpaqueSender` / `fillBlankSenderName` update all of one sender's rows in one statement.
+
 ## The Companion checks (v3.0, 2026-10-28)
 
 The Companion account (the second account of the owner) was logged in with a live listener in the default config

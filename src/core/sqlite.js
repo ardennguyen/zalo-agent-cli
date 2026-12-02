@@ -249,6 +249,45 @@ function guard(db, file) {
     return db;
 }
 
+/** The key each writable connection opened with, for {@link openWriterConnection}; never exported as data. */
+const writerKeys = new WeakMap();
+
+/**
+ * What a second writer connection to the same database needs, taken from a writable connection {@link openDatabase}
+ * opened: its file and its key. For a worker thread of this process (the restore's store worker,
+ * src/core/sync-v2/store-worker.js), which cannot derive the key itself: the key layer may hold it only in this
+ * thread's memory. It never leaves the process and is never logged.
+ *
+ * @param {import("better-sqlite3-multiple-ciphers").Database} db
+ * @returns {{path: string, key: Buffer}|null} null for an in-memory or read-only connection
+ */
+export function writerSecretsOf(db) {
+    const key = writerKeys.get(db);
+    return key && db?.name ? { path: db.name, key } : null;
+}
+
+/**
+ * Open another writable connection to an account's database with the key {@link writerSecretsOf} gave: the same
+ * pragmas as {@link openDatabase} (memory temp store, the journal for its disk, secure delete), no migration, no key
+ * lookup. The file must exist and open with the key.
+ *
+ * @param {string} file
+ * @param {Uint8Array} key
+ * @param {{log?: (line: string) => void}} [o]
+ * @returns {import("better-sqlite3-multiple-ciphers").Database}
+ * @throws {KeystoreError} `WRONG_KEY` when the key does not open it
+ */
+export function openWriterConnection(file, key, { log } = {}) {
+    const path = resolve(file);
+    const db = tryKey(path, Buffer.from(key), { readonly: false });
+    if (!db) throw new KeystoreError(`${path} does not open with the key it was given`, "WRONG_KEY");
+    db.pragma("temp_store = MEMORY");
+    applyJournalMode(db, path, { log });
+    db.pragma("secure_delete = ON");
+    writerKeys.set(db, Buffer.from(key));
+    return guard(db, path);
+}
+
 /**
  * Open (creating if needed) an account's database, encrypted. See the module comment.
  *
@@ -300,6 +339,7 @@ export function openDatabase(file, { purpose = "sqlcipher", readonly = false, lo
             db.pragma("mmap_size = 0");
         }
         Object.defineProperty(db, "keyId", { value: keyId });
+        if (!readonly) writerKeys.set(db, key);
         return guard(db, path);
     }
     throw new KeystoreError(

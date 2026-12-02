@@ -2803,7 +2803,7 @@ export function registerTools(
         {
             title: "Zalo Sync Status",
             description:
-                "Read the progress and final result of a zalo_sync job without starting or repeating anything. Omit `jobId` for the latest job (or idle). `completed` only means the runner returned: read `result.reason` for partial, timeout or socket loss; it is not proof that all history was restored. The last ten jobs are kept in memory until the server restarts.",
+                "Read the progress and final result of a zalo_sync job without starting or repeating anything. Omit `jobId` for the latest job (or idle). `completed` only means the runner returned: read `result.reason` for partial, timeout or socket loss; it is not proof that all history was restored. A `messages` job carries `eventLoop` (`maxMs`, `p99Ms`): the longest this server's event loop waited while it ran (it stays low: the restore decodes and stores in a worker thread). The last ten jobs are kept in memory until the server restarts.",
             inputSchema: z
                 .object({
                     jobId: z

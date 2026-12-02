@@ -99,6 +99,7 @@ import {
 import { createAccountStateTracker, describeAccountState } from "../core/account-state.js";
 import { kickFile } from "../core/kick-marker.js";
 import { DEBUG_MARK, LOG_LEVELS } from "../core/log-sink.js";
+import { priv } from "../core/log-privacy.js";
 import { deviceSinceOf } from "../core/device-since.js";
 import { describeQueueOverflow } from "../core/overflow-repair.js";
 
@@ -702,8 +703,16 @@ export function registerListenCommand(program) {
                 }
                 eventCount++;
                 if (process.env.ZALO_DAEMON_CHILD === "1") {
-                    // In daemon.log an event line is a per-message line: debug (it carries the message text).
-                    console.error(`${DEBUG_MARK}${jsonMode ? JSON.stringify(data) : humanMsg}`);
+                    // In daemon.log an event line is a per-message line: debug. What it says (the message text, the
+                    // names) is private: ids and the kind in the clear, the rest through priv() (src/core/log-privacy.js).
+                    const ids = [
+                        data?.threadId ? `in ${data.threadId}` : "",
+                        data?.msgId ? `msg ${data.msgId}` : "",
+                    ].filter(Boolean);
+                    console.error(
+                        `${DEBUG_MARK}[listen] ${data?.event ?? "event"}${ids.length ? ` ${ids.join(" ")}` : ""}: ` +
+                            priv(jsonMode ? JSON.stringify(data) : humanMsg),
+                    );
                 } else if (jsonMode) {
                     console.log(JSON.stringify(data));
                 } else {

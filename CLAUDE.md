@@ -141,6 +141,7 @@ Enforced by Prettier + ESLint — do not hand-format.
 - All output goes through `src/utils/output.js` so `--json` stays clean.
 - **In MCP mode stdout is the JSON-RPC transport.** Every diagnostic uses `console.error()`. `src/commands/mcp.js` reassigns `console.log` to `console.error` as a safety net — do not undo it.
 - Never log proxy passwords, cookies, IMEI, or tokens. `maskProxy()` exists for this.
+- **Never log private content (message text, names, phones, emails, user file names, model output) outside `priv()`** (`src/core/log-privacy.js`); it is shown only while the account's `logging.supportContent` is active, marked `[support-content]`. Agents diagnosing production never print message content. `tests/unit/log-privacy.test.js` enforces it; background: `docs/agent-notes.md`.
 
 ---
 

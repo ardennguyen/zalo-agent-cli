@@ -82,6 +82,7 @@ import path from "node:path";
 import { checkLock, hostName, isRecordedProcessAlive, isRemoteRecord, processStartTicks } from "./lock.js";
 import { spawn, spawnSync } from "node:child_process";
 import { createLogSink, createRotatingFile, resolveLogSettings } from "./log-sink.js";
+import { installStderrPrivacy, setStderrPrivacy } from "./log-privacy.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { maskSecretArgs } from "../utils/secrets.js";
 
@@ -1345,7 +1346,12 @@ function quoteWinArg(arg) {
  * inherited OS file descriptors.
  */
 export function attachDaemonLogIfChild() {
-    if (process.env.ZALO_DAEMON_CHILD !== "1" || !process.env.ZALO_DAEMON_LOG) return;
+    if (process.env.ZALO_DAEMON_CHILD !== "1" || !process.env.ZALO_DAEMON_LOG) {
+        // Not a daemon child: a `priv()` span on stderr loses its marks and keeps its text (the user's own terminal),
+        // until configureLogging turns a foreground daemon's stderr to redaction (./log-privacy.js).
+        installStderrPrivacy();
+        return;
+    }
     const logPath = process.env.ZALO_DAEMON_LOG;
     // The account is the name of the directory the log lives in (<data dir>/<ownId>/daemon.log).
     const ownId = path.basename(path.dirname(logPath));
@@ -1398,6 +1404,9 @@ let daemonSink = null;
  */
 export function configureLogging({ ownId, levelFlag = null, filterStderr = true }) {
     const settings = resolveLogSettings({ env: process.env, ownId, levelFlag });
+    // A foreground daemon's stderr is a log too (a service manager's journal, an MCP client's log): private content is
+    // redacted there as daemon.log's sink does (./log-privacy.js).
+    if (!daemonSink && filterStderr) setStderrPrivacy({ mode: "redact", accountId: ownId });
     if (daemonSink) {
         daemonSink.setLevel(settings.level);
         daemonSink.setFormat(settings.format);

@@ -25,6 +25,7 @@
  *     long it was up, what stage was running, how bad the worst stall was.
  */
 import { getHeapStatistics } from "node:v8";
+import { priv } from "./log-privacy.js";
 
 /** A stall shorter than this is not worth a line. */
 export const DEFAULT_STALL_WARN_MS = 3000;
@@ -67,18 +68,44 @@ export function describeError(e) {
     return stack.length ? `${parts.join(" ")} [${stack.join(" | ")}]` : parts.join(" ");
 }
 
+/** A key whose text value is a code, never something a person wrote or is called: shown when the value is a token. */
+const CODE_KEY =
+    /^(?:id|ids|reason|status|state|stage|phase|mode|kind|type|code|at|since|until|from|to|cursor)$|[a-z0-9](?:Id|Ids|Reason|Status|State|Stage|Phase|Mode|Kind|Type|Code|At|Since|Until|Cursor)$/;
+/** A key that names private content, whatever its value looks like. */
+const PRIVATE_KEY = /name|text|title|phone|mail|content|preview|summary|caption|label|alias|file|body|bio|note/i;
+const TOKEN = /^[\w.:+-]{1,80}$/;
+
 /**
- * Scalar fields of a result as `key=value`, for the "finished" line.
+ * One scalar field as `key=value` for a log line: a text value through priv() unless it is a code (see summarizeResult).
+ *
+ * @param {string} key
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function logField(key, value) {
+    return typeof value !== "string" || (CODE_KEY.test(key) && !PRIVATE_KEY.test(key) && TOKEN.test(value))
+        ? `${key}=${value}`
+        : `${key}=${priv(value)}`;
+}
+
+/**
+ * Scalar fields of a result as `key=value`, for the "finished" line. Numbers and booleans as they are; a text only when
+ * its key names a code (`reason`, `status`, `...Id`) and it is one word; any other text through priv()
+ * (./log-privacy.js), so a name or a sentence a result carries never reaches the log in the clear.
  *
  * @param {unknown} result
  * @returns {string}
  */
 export function summarizeResult(result) {
-    if (!result || typeof result !== "object") return result === undefined ? "" : String(result);
+    if (result === undefined) return "";
+    if (!result || typeof result !== "object") {
+        const s = String(result);
+        return /^[a-z][a-z0-9_-]{0,31}$/.test(s) || typeof result !== "string" ? s : priv(s);
+    }
     return Object.entries(result)
         .filter(([, v]) => ["string", "number", "boolean"].includes(typeof v) && String(v).length <= 80)
         .slice(0, 14)
-        .map(([k, v]) => `${k}=${v}`)
+        .map(([k, v]) => logField(k, v))
         .join(" ");
 }
 
@@ -207,7 +234,7 @@ export function createStageLogger({
             liveFlushedAt = startedAt;
             const shown = Object.entries(params || {})
                 .filter(([, v]) => v !== undefined && v !== null && typeof v !== "object")
-                .map(([k, v]) => `${k}=${v}`)
+                .map(([k, v]) => logField(k, v))
                 .join(" ");
             log(`${tag} started${shown ? ` (${shown})` : ""}`);
             timer = timers.setInterval(heartbeat, heartbeatMs);

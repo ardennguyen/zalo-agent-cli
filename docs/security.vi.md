@@ -32,7 +32,7 @@ Mỗi file nhỏ là một hộp: chuỗi nhận dạng `ZACSEAL`, phiên bản,
 
 **Chưa được niêm phong**, và lý do:
 
-- `daemon.log` ở mức `debug` ghi mỗi tin nhắn một dòng, kèm nội dung. Giữ mức log `info` khi điều đó quan trọng, và để log trên ổ đã mã hóa.
+- `daemon.log` không chứa nội dung riêng tư ở mọi mức: nội dung tin nhắn, tên, số điện thoại, email và tên tệp được ghi thành `‹private N chars›`. Chỉ một quyền hỗ trợ có thời hạn (`logging.supportContent`, tối đa 31 ngày, mỗi dòng như vậy có dấu `[support-content]`) mới cho thấy chúng. Dù vậy vẫn nên để log trên ổ đã mã hóa.
 - `mcp-config.json`, file `accounts/<ownId>.env` của fleet: cấu hình do người vận hành viết và systemd đọc. Hạn chế để bí mật trong đó: dùng biến môi trường từ `LoadCredential=` của systemd hoặc trình quản lý bí mật.
 - `daemon-channel.json`: token loopback tạo lại mỗi lần daemon khởi động (0600); bản chép vô dụng khi daemon dừng.
 - `accounts/<ownId>/oauth-state.json` (0600): các OAuth client và kết nối của MCP server, chỉ có hash (của secret mỗi client đã đăng ký và của mỗi refresh token hiện hành), không bao giờ có token hay secret.

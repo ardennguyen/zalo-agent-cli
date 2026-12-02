@@ -8,6 +8,7 @@ import express from "express";
 import { renderPrometheus } from "../core/daemon-health.js";
 import { batchParams, waitResult } from "./wait-result.js";
 import { DEBUG_MARK } from "../core/log-sink.js";
+import { priv } from "../core/log-privacy.js";
 import https from "https";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
@@ -140,8 +141,12 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
             res.on("finish", () => {
                 const ua = String(req.headers["user-agent"] || "-").slice(0, 80);
                 const h = String(req.headers.host || "-");
+                // A query string can carry what a caller searched for or named: private (src/core/log-privacy.js).
+                const masked = maskUploadPath(maskMediaPath(maskQrPath(maskSecurePath(req.originalUrl))));
+                const q = masked.indexOf("?");
+                const shownUrl = q < 0 ? masked : `${masked.slice(0, q)}?${priv(masked.slice(q + 1))}`;
                 console.error(
-                    `${DEBUG_MARK}[mcp-http] ${req.method} ${maskUploadPath(maskMediaPath(maskQrPath(maskSecurePath(req.originalUrl))))} -> ${res.statusCode} (host=${h} ip=${remoteIp} ua="${ua}")`,
+                    `${DEBUG_MARK}[mcp-http] ${req.method} ${shownUrl} -> ${res.statusCode} (host=${h} ip=${remoteIp} ua="${ua}")`,
                 );
             });
         }

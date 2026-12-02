@@ -57,7 +57,7 @@ Files and the environment are read once at start; the policy is read again on ev
 The policy takes `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `readMarks`, `routing.*`, `approval.*`, `media.deliver`, `media.inlineMaxBytes`,
 `media.allowDeliver`, `media.linkTtl`, `media.tempfileTtl`, `media.linkAuth`, `media.linkRateLimit`,
 `media.capability.*`, `media.autoOpen`, `webhook`, `webhookBatchSize`, `webhookMaxAge`, `quota.*`, `retention.*`,
-`groups.onLeave`, `presence.*`, `session.renew.*`, `bots` and `botEvents` (an account's own policy only) and the `uploads.*` caps (not `uploads.localPaths`, `localPathRoots` or `allowPrivateUrls`) (`presence.alwaysOn.*` only in a tenant's or a user's policy; `quota.tenant.*` only
+`groups.onLeave`, `presence.*`, `session.renew.*`, `bots`, `botEvents` and `logging.supportContent` (an account's own policy only) and the `uploads.*` caps (not `uploads.localPaths`, `localPathRoots` or `allowPrivateUrls`) (`presence.alwaysOn.*` only in a tenant's or a user's policy; `quota.tenant.*` only
 in a tenant's).
 A key read only at start (`httpPort`, `host`, `publicUrl`, `tls`, `oauth`, `trustedProxies`, `admin`,
 `media.downloadDir`, the key provider and its options, `accounts`) and every secret (`webhookSecret`) is refused with
@@ -488,6 +488,36 @@ routing event (`requestId`, `threadId`, `agent`; ids only) and waits up to 20 s 
 `{brief: {text, rev, at}}`, `{brief: null, code}`, or `{status: "pending", requestId, retryAfterSec}` when no answer came
 in time (ask again; a request stays open 10 minutes). An answer is kept in memory only, 5 minutes, never on disk.
 
+### Private content in the logs (`logging.supportContent`)
+
+A daemon's log (`daemon.log`, or the journal of a foreground `mcp start`, `listen` or `fleet serve`) is read by whoever
+runs the server, so it holds no private content: no message text or preview, no name of a sender, contact, group or
+conversation, no phone number or email, no file name of a user's file, no model output and no profile field. A line says
+ids (thread, message, account, user), kinds, counts, sizes, durations and codes. Where a line would carry such content
+(the per-event line of `listen`, the query string of an HTTP request line, a text field of a sync stage's parameters or
+result), it shows `‹private N chars›` instead.
+
+**Support access (`logging.supportContent`, account).** For a support case the account's owner can let its log show that
+content for a limited time:
+
+```json
+{ "logging": { "supportContent": { "until": "2026-12-31T18:00:00Z", "grant": "0a1b2c3d4e5f60718293a4b5c6d7e8f9" } } }
+```
+
+- `until`: an ISO-8601 time in UTC (`Z`), at most 31 days ahead when it is set. `grant`: the id of the grant (32 hex
+  characters) that names who allowed it, for the audit trail. Any other field is refused; `null` (or no key) is off.
+- Only the account's own policy takes it (not a user's or a tenant's), through the usual writers (`policy set`, the
+  admin API, a file drop); a running daemon applies it at once.
+- While `until` is ahead, that account's daemon writes the content, and every line that shows any starts with
+  `[support-content]` (in `ZALO_LOG_FORMAT=json` the `msg` starts with it and the object carries `"supportContent": true`).
+  When `until` passes, redaction resumes by the clock alone: no change, push or restart is needed.
+- The log says when it turns on and off, without content:
+  `[logging] support content on for this account until <until> (grant <first 8 hex>)` and
+  `[logging] support content off for this account`.
+- Another account's grant never shows this account's content. A process that serves many accounts (the fleet
+  controller) shows a line's content only when the line names an account whose grant it knows to be in force; otherwise
+  it redacts.
+
 ### Renewing the saved login (`session.renew`)
 
 A QR login lasts about 90 days and Zalo never renews it: only a new QR scan by the account's phone does. An
@@ -584,7 +614,7 @@ restart; a `signed_out` or `yielded` daemon comes back, a parked one keeps it fo
 | `ZALO_FLEET_JOBS` |  | Account jobs (sync, attachment download, purge) the fleet controller runs at once (more is `429 JOBS_BUSY`). Default `2` | | |
 | `ZALO_FLEET_SUPERVISOR` |  | `systemd` or `spawn`: who starts, stops and restarts each account for `fleet start\|stop\|restart` and `fleet serve`. Unset: systemd for an account whose `zalo-mcp@<ownId>` unit is loaded and active, failed or enabled, else a spawned daemon. `fleet generate`'s `common.env` sets `systemd` | | |
 | `ZALO_FLEET_WEBHOOK`, `ZALO_FLEET_WEBHOOK_SECRET` |  | the fleet controller's admin webhook: every `account_state` and QR-add event POSTed as JSON, signed like the daemons' webhooks (`Authorization: Bearer` + `X-Zalo-Signature`) when the secret is set | | |
-| `ZALO_LOG_LEVEL` | yes | `error`, `warn`, `info` (default) or `debug` (adds a line per HTTP request and per message) | `--log-level` | |
+| `ZALO_LOG_LEVEL` | yes | `error`, `warn`, `info` (default) or `debug` (adds a line per HTTP request and per message: ids, private content as `‹private N chars›`, see [Private content in the logs](#private-content-in-the-logs-loggingsupportcontent)) | `--log-level` | |
 | `ZALO_LOG_FORMAT` | yes | `text` (default, timestamped lines) or `json` (one object per line) | | |
 | `ZALO_LOG_MAX_SIZE`, `ZALO_LOG_KEEP` | yes | rotate `daemon.log` at this size (default `50m`, at least `4k`) and keep this many files (default 3) | | |
 | `ZALO_AGENT_NO_UPDATE_CHECK` |  | any value: never run the `npm view` update check | | |

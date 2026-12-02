@@ -32,7 +32,7 @@ Each small file is a container: a magic `ZACSEAL`, a version, a JSON header (acc
 
 **Not sealed yet**, and why:
 
-- `daemon.log` at `debug` level holds one line per message, with its text. Keep the log level at `info` where that matters, and the log on an encrypted disk.
+- `daemon.log` holds no private content at any level: message text, names, phone numbers, emails and file names are written as `‹private N chars›`. Only a timed support grant (`logging.supportContent`, at most 31 days, each such line marked `[support-content]`) shows them. Keep the log on an encrypted disk all the same.
 - `mcp-config.json`, the fleet's `accounts/<ownId>.env`: configuration an operator writes and systemd reads. Keep secrets out of them where you can: environment variables from systemd `LoadCredential=` / a secret manager, not values in a file.
 - `daemon-channel.json`: a loopback token regenerated on every daemon start (0600); a copy is useless once the daemon stops.
 - `accounts/<ownId>/oauth-state.json` (0600): the MCP server's OAuth clients and connections, with hashes only (of each registered client's secret and each current refresh token), never a token or a secret.

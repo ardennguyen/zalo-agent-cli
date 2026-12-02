@@ -569,7 +569,7 @@ Reactions không có khoảng ngày, nhận `applyRemovals` (mặc định true)
 Media nhận `threadId`, `kinds`, `days` (mặc định: khoảng mà lần khôi phục gần nhất đã phủ)
 và `limit` (số tệp tối đa lần này); boards nhận `threadId` (lấy đúng hội thoại đó, dù cũ đến đâu) và `limit` (số hội thoại, mặc định mọi hội thoại);
 cloud nhận `full` (đi lại từ đầu và bỏ mục không còn trong trang nào). Tham số không thuộc stage đã chọn bị từ chối.
-Mọi stage chạy **đến khi xong** như lệnh CLI tương ứng (3.0): `reactions` và `cloud` đến khi server báo hết, `boards` qua mọi hội thoại đã cache (mỗi trang bảng tin 20 mục như Zalo, đến trang rỗng; mã 221 làm dừng cả lượt và lượt sau chạy tiếp từ chỗ dừng), `media` qua mọi tin còn thiếu tệp. Con trỏ của server không tiến giữa hai trang thì vòng lặp dừng và kết quả báo `stalled`.
+Mọi stage chạy **đến khi xong** như lệnh CLI tương ứng (3.0): `reactions` và `cloud` đến khi server báo hết, `boards` qua mọi hội thoại đã cache (mỗi trang bảng tin 20 mục như Zalo, đến trang rỗng; mã 221 làm dừng cả lượt và lượt sau chạy tiếp từ chỗ dừng; bỏ qua hội thoại tài khoản không còn có, tính `gone` hội thoại Zalo báo không có bảng tin cho tài khoản; kết quả có `done`, `gone`, `skipped`, `failed`, `rateLimited`, chỉ `partial` khi có lỗi thật hoặc bị giới hạn tần suất), `media` qua mọi tin còn thiếu tệp. Con trỏ của server không tiến giữa hai trang thì vòng lặp dừng và kết quả báo `stalled`.
 
 Tool trả ngay `jobId`, `state`, `phoneConfirmationRequired`. Messages vẫn gửi
 prompt điện thoại. Gọi `zalo_sync_status` với `jobId` mỗi vài giây; bỏ ID xem

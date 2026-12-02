@@ -685,7 +685,8 @@ describe("daemon-channel.js stays a transport", () => {
         // handling with no imports of its own (asserted below), so it costs a `msg` invocation nothing.
         // log-sink.js is the daemon.log level filter and rotation: a leaf too, importing only node builtins.
         // lock.js judges daemon.lock and the descriptor by process identity (a reused PID is stale): a leaf as well.
-        const LEAF_UTILS = ["../utils/secrets.js", "./log-sink.js", "./lock.js"];
+        // log-privacy.js redacts private content in the log (the sink's and stderr's): no imports at all.
+        const LEAF_UTILS = ["../utils/secrets.js", "./log-sink.js", "./lock.js", "./log-privacy.js"];
         assert.deepEqual(
             imports.filter((p) => !p.startsWith("node:") && !LEAF_UTILS.includes(p)),
             [],
@@ -695,9 +696,9 @@ describe("daemon-channel.js stays a transport", () => {
             const leaf = readFileSync(join(import.meta.dirname, "..", "..", "src", "core", p), "utf8");
             const own = [...leaf.matchAll(/^import\s[^;]*?from\s+"([^"]+)";/gm)].map((m) => m[1]);
             assert.deepEqual(
-                own.filter((i) => !i.startsWith("node:")),
+                own.filter((i) => !i.startsWith("node:") && !LEAF_UTILS.includes(i)),
                 [],
-                `${p} may import only node builtins to be allowed in the transport`,
+                `${p} may import only node builtins (or another of these leaves) to be allowed in the transport`,
             );
         }
     });

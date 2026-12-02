@@ -941,6 +941,39 @@ sits between the daemon's stdout/stderr and the file (`attachDaemonLogIfChild`).
 - **`mcp` commands write human output to stderr** (`ZALO_JSON_MODE` is set for them), so a test of the
   stdout path has to use a command outside `mcp`, such as `account list`.
 
+## Private content in logs: `priv()`, the sink, and support access (2026-12-02)
+
+The owner's rule: messages and a user's or account's private details are logged only as the account's support access
+allows. On a production host anyone with server or log access reads the daemon logs (`daemon.log`, the journal of a
+foreground `mcp start` / `listen` / `fleet serve`, an MCP client's stderr log). The debug level was not enough: it only
+hid the per-message lines by default, and `--log-level debug` brought the text back.
+
+- **Mark at the call site, decide at the sink.** A log call wraps private content in `priv(value[, ownId])`
+  (`src/core/log-privacy.js`): U+E000, optionally `<ownId>` U+E002, the value, U+E001, private-use characters nobody
+  types. The daemon's sink (`createLogSink`, the one place a daemon child's stdout and stderr pass) replaces each span
+  with `‹private N chars›`, or, while the account's `logging.supportContent` is in force, keeps the content and starts
+  the line with `[support-content]` (after `[debug] `, so the level is kept). The decision is per line against the
+  clock, so `until` ends it with no push; a timer only says "off" on time when no line comes.
+- **Every other stderr is filtered too.** `attachDaemonLogIfChild` puts a wrapper on any other process's stderr that
+  strips the marks (a CLI in a terminal shows the text); `configureLogging` (a foreground daemon) and `fleet serve` turn
+  it to redaction. stdout is output and never filtered; nothing on it carries marks.
+- **Where the flag comes from.** `startPolicyRuntime` (both daemons) reads `logging.supportContent` from the effective
+  policy at start and on every change that touches `logging.*`, and calls `setSupportContent(ownId, value)`. The
+  registry is per process, so the fleet controller (no policy runtime) knows no grant and redacts everything, and a
+  span that names another account than the sink's is decided by that account's grant.
+- **What was there.** Most daemon lines were already ids only (the 3.x log work). The leaks were: `listen`'s
+  per-event debug line (the whole event, text and names, as JSON or as the human line), the HTTP request line's query
+  string, and the sync stage logger's `started (k=v)` / `finished: k=v`, which printed any short string field.
+  `summarizeResult` / `logField` now show numbers, booleans and one-word code values under code-like keys (`reason`,
+  `status`, `...Id`), and wrap any other text.
+- **The guard.** `tests/unit/log-privacy.test.js` parses every file of `src/core`, `src/mcp`, `src/zalo` and the
+  `listen`, `mcp` and `fleet` commands, finds each log call (`console.*`, `process.stderr.write`, `log`/`say`/`warn`/
+  `info`/`warning`/`success`, `x.log`, `log?.()`), and fails on a private-looking name (`text`, `content`,
+  `displayName`, `zaloName`, `dName`, `threadName`, `senderName`, `phone`, `title`, `email`, `fileName`, `caption`,
+  `preview`, `humanMsg`) or a `JSON.stringify` of a whole event outside `priv()`. Its allow list is the CLI output that
+  is the product (a foreground `listen`'s events, `mcp wait`); an entry that matches nothing fails too. An error's
+  `e.message` is treated as diagnostic text: the engine's errors name ids, not content.
+
 ---
 
 ## `fleet`: many accounts on one machine (2026-10-21)

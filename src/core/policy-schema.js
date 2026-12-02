@@ -23,6 +23,7 @@ import { ACCOUNT_MARKS, checkAgents } from "./routing-policy.js";
 import { checkBriefAgents, checkGuidelines } from "./agent-guidelines.js";
 import { checkRouting } from "./message-router.js";
 import { checkBotEvents, checkBots } from "./zbot/settings.js";
+import { checkSupportContent } from "./log-privacy.js";
 
 const CONFIRM_MODES = ["agent", "human", "off"];
 const TRUE = ["1", "true", "on", "yes"];
@@ -315,6 +316,9 @@ export const POLICY_KEYS = Object.freeze({
     // (src/core/agent-guidelines.js; `zalo_inbox` `guidelines` and `brief`).
     "routing.guidelines": { check: checkGuidelines, scopes: ["account"] },
     "routing.briefAgents": { check: checkBriefAgents, scopes: ["account"] },
+    // Support access to the account's private log content (src/core/log-privacy.js): while `until` is ahead, its
+    // daemon's log shows what `priv()` wraps, each such line marked `[support-content]`. Live; the clock ends it.
+    "logging.supportContent": { check: (v) => checkSupportContent(v), scopes: ["account"] },
     // The account's Zalo Bots (src/core/zbot/settings.js): which run and how. Live; no block, no bot worker. Each is
     // one key (a block replaces the one before), and holds no secret: tokens come through the admin API.
     bots: { check: (v) => (checkBots(v).error ? { error: checkBots(v).error } : { value: v }), scopes: ["account"] },

@@ -57,7 +57,7 @@ máy chủ đang chạy. Tệp và biến môi trường chỉ được đọc m
 Chính sách nhận `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `routing.*`, `approval.*`, `media.deliver`, `media.inlineMaxBytes`,
 `media.allowDeliver`, `media.linkTtl`, `media.tempfileTtl`, `media.linkAuth`, `media.linkRateLimit`,
 `media.capability.*`, `media.autoOpen`, `webhook`, `webhookBatchSize`, `webhookMaxAge`, `quota.*`, `retention.*`,
-`groups.onLeave`, `presence.*`, `session.renew.*`, `bots` và `botEvents` (chỉ trong chính sách riêng của tài khoản) và các giới hạn `uploads.*` (trừ `uploads.localPaths`, `localPathRoots` và `allowPrivateUrls`) (`presence.alwaysOn.*` chỉ có trong chính sách của tenant hoặc người dùng;
+`groups.onLeave`, `presence.*`, `session.renew.*`, `bots`, `botEvents` và `logging.supportContent` (chỉ trong chính sách riêng của tài khoản) và các giới hạn `uploads.*` (trừ `uploads.localPaths`, `localPathRoots` và `allowPrivateUrls`) (`presence.alwaysOn.*` chỉ có trong chính sách của tenant hoặc người dùng;
 `quota.tenant.*` chỉ có trong chính sách của tenant). Khóa chỉ đọc khi khởi động (`httpPort`, `host`, `publicUrl`, `tls`,
 `oauth`, `trustedProxies`, `admin`, `media.downloadDir`, bộ cung cấp khóa và các tùy chọn của nó, `accounts`) và mọi bí
 mật (`webhookSecret`) bị từ chối với `restartRequired`; khóa khác bị từ chối vì không biết. Các tệp được niêm phong bằng
@@ -472,6 +472,36 @@ luồng mặc định và chưa phân cho agent khác). Engine không bao giờ 
 `{brief: {text, rev, at}}`, `{brief: null, code}`, hoặc `{status: "pending", requestId, retryAfterSec}` khi chưa có
 câu trả lời kịp (hỏi lại; yêu cầu mở 10 phút). Câu trả lời chỉ giữ trong bộ nhớ 5 phút, không bao giờ ghi ra đĩa.
 
+### Nội dung riêng tư trong log (`logging.supportContent`)
+
+Log của daemon (`daemon.log`, hoặc journal của `mcp start`, `listen` hay `fleet serve` chạy foreground) được bất kỳ ai
+vận hành máy chủ đọc, nên nó không chứa nội dung riêng tư: không có nội dung hay bản xem trước tin nhắn, không có tên
+người gửi, liên hệ, nhóm hay cuộc trò chuyện, không có số điện thoại hay email, không có tên tệp của người dùng, không có
+đầu ra của mô hình và không có trường hồ sơ nào. Một dòng log chỉ ghi id (thread, tin nhắn, tài khoản, người dùng), loại,
+số lượng, kích thước, thời lượng và mã. Chỗ nào lẽ ra có nội dung như vậy (dòng sự kiện của `listen`, query string của
+dòng HTTP request, một trường văn bản trong tham số hay kết quả của một giai đoạn sync) thì ghi `‹private N chars›`.
+
+**Quyền hỗ trợ (`logging.supportContent`, tài khoản).** Khi cần hỗ trợ, chủ tài khoản có thể cho log của tài khoản hiện
+nội dung đó trong một thời gian giới hạn:
+
+```json
+{ "logging": { "supportContent": { "until": "2026-12-31T18:00:00Z", "grant": "0a1b2c3d4e5f60718293a4b5c6d7e8f9" } } }
+```
+
+- `until`: thời điểm ISO-8601 theo UTC (`Z`), tối đa 31 ngày kể từ lúc đặt. `grant`: id của lần cấp quyền (32 ký tự
+  hex) cho biết ai đã cho phép, để đối chiếu. Trường nào khác đều bị từ chối; `null` (hoặc không có khóa) là tắt.
+- Chỉ chính sách riêng của tài khoản nhận khóa này (không phải của người dùng hay tenant), qua các đường ghi thông
+  thường (`policy set`, admin API, thả tệp); daemon đang chạy áp dụng ngay.
+- Khi `until` còn ở phía trước, daemon của tài khoản đó ghi nội dung, và mọi dòng có nội dung đều bắt đầu bằng
+  `[support-content]` (với `ZALO_LOG_FORMAT=json`, `msg` bắt đầu bằng nó và đối tượng có `"supportContent": true`).
+  Khi `until` qua đi, việc che nội dung tự quay lại theo đồng hồ: không cần đổi chính sách, đẩy hay khởi động lại.
+- Log ghi lúc bật và lúc tắt, không kèm nội dung:
+  `[logging] support content on for this account until <until> (grant <8 ký tự hex đầu>)` và
+  `[logging] support content off for this account`.
+- Quyền của tài khoản khác không bao giờ làm hiện nội dung của tài khoản này. Một tiến trình phục vụ nhiều tài khoản
+  (fleet controller) chỉ hiện nội dung của một dòng khi dòng đó gắn với một tài khoản mà nó biết đang có quyền; nếu không
+  thì che.
+
 ### Gia hạn phiên đăng nhập đã lưu (`session.renew`)
 
 Một lần đăng nhập QR kéo dài khoảng 90 ngày và Zalo không bao giờ tự gia hạn: chỉ một lần quét QR mới bằng điện thoại
@@ -569,7 +599,7 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_FLEET_JOBS` |  | số tác vụ tài khoản (đồng bộ, tải tệp đính kèm, dọn dữ liệu) fleet controller chạy cùng lúc (vượt thì `429 JOBS_BUSY`). Mặc định `2` | | |
 | `ZALO_FLEET_SUPERVISOR` |  | `systemd` hoặc `spawn`: ai khởi động, dừng và khởi động lại từng tài khoản cho `fleet start\|stop\|restart` và `fleet serve`. Không đặt: systemd với tài khoản có unit `zalo-mcp@<ownId>` đã nạp và đang chạy, lỗi hoặc được bật, còn lại thì tự spawn daemon. `common.env` do `fleet generate` tạo đặt `systemd` | | |
 | `ZALO_FLEET_WEBHOOK`, `ZALO_FLEET_WEBHOOK_SECRET` |  | webhook admin của fleet controller: mọi sự kiện `account_state` và sự kiện thêm bằng QR được POST dạng JSON, ký giống webhook của daemon (`Authorization: Bearer` + `X-Zalo-Signature`) khi có secret | | |
-| `ZALO_LOG_LEVEL` | có | `error`, `warn`, `info` (mặc định) hoặc `debug` (thêm một dòng cho mỗi HTTP request và mỗi tin nhắn) | `--log-level` | |
+| `ZALO_LOG_LEVEL` | có | `error`, `warn`, `info` (mặc định) hoặc `debug` (thêm một dòng cho mỗi HTTP request và mỗi tin nhắn: id, nội dung riêng tư ghi là `‹private N chars›`, xem [Nội dung riêng tư trong log](#nội-dung-riêng-tư-trong-log-loggingsupportcontent)) | `--log-level` | |
 | `ZALO_LOG_FORMAT` | có | `text` (mặc định, mỗi dòng có thời gian) hoặc `json` (mỗi dòng một đối tượng) | | |
 | `ZALO_LOG_MAX_SIZE`, `ZALO_LOG_KEEP` | có | xoay `daemon.log` khi đạt dung lượng này (mặc định `50m`, tối thiểu `4k`) và giữ chừng này file (mặc định 3) | | |
 | `ZALO_AGENT_NO_UPDATE_CHECK` |  | giá trị bất kỳ: không bao giờ chạy kiểm tra cập nhật `npm view` | | |

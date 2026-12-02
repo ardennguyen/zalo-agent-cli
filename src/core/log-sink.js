@@ -15,11 +15,16 @@
  *   - The file is rotated by size: `daemon.log` -> `daemon.log.1` -> ... -> `daemon.log.<keep>`, the
  *     oldest dropped.
  *
+ *   - Private content (message text, names, phone numbers, file names, model output) is written through
+ *     `priv()` (./log-privacy.js) and leaves here as `‹private N chars›`; only while the account's
+ *     `logging.supportContent` is in force is it shown, on a line that starts with `[support-content]`.
+ *
  * Settings: `ZALO_LOG_LEVEL`, `ZALO_LOG_FORMAT`, `ZALO_LOG_MAX_SIZE`, `ZALO_LOG_KEEP`, each with an
  * `_<ownId>` form that wins, and `--log-level` on both daemons.
  */
 
 import fs from "node:fs";
+import { SUPPORT_MARK, applyPrivacy, markSupport } from "./log-privacy.js";
 
 export const LOG_LEVELS = Object.freeze(["error", "warn", "info", "debug"]);
 export const LOG_FORMATS = Object.freeze(["text", "json"]);
@@ -132,9 +137,10 @@ export function resolveLogSettings({ env = process.env, ownId = null, levelFlag 
  * @param {"text"|"json"} args.format
  * @param {Date} args.at
  * @param {string|null} [args.accountId]
+ * @param {boolean} [args.support] - The line shows private content under the account's support access
  * @returns {string} Without a newline
  */
-export function formatLine({ line, level, format, at, accountId = null }) {
+export function formatLine({ line, level, format, at, accountId = null, support = false }) {
     if (format === "json") {
         const plain = line.replace(ANSI, "");
         const msg = plain.startsWith(DEBUG_MARK) ? plain.slice(DEBUG_MARK.length) : plain;
@@ -142,10 +148,11 @@ export function formatLine({ line, level, format, at, accountId = null }) {
             ts: at.toISOString(),
             level,
             ...(accountId ? { account: accountId } : {}),
-            msg: msg.trimEnd(),
+            ...(support ? { supportContent: true } : {}),
+            msg: `${support && !msg.startsWith(SUPPORT_MARK) ? `${SUPPORT_MARK} ` : ""}${msg.trimEnd()}`,
         });
     }
-    return `${at.toISOString()} ${line}`;
+    return `${at.toISOString()} ${support ? markSupport(line, true, DEBUG_MARK) : line}`;
 }
 
 /**
@@ -238,7 +245,9 @@ export function createRotatingFile({ file, maxBytes, keep, fsImpl = fs, now = ()
 }
 
 /**
- * The line-oriented filter in front of a file (or any `write(text)`).
+ * The line-oriented filter in front of a file (or any `write(text)`), and the one place a daemon's private content is
+ * redacted (./log-privacy.js): every `priv()` span becomes `‹private N chars›` unless the account's support access is
+ * in force at the moment the line is written.
  *
  * Chunks are not lines: a write can hold three lines or half of one. Complete lines are classified,
  * filtered and formatted; a partial line waits for its newline, and is flushed after a moment so it never
@@ -273,7 +282,11 @@ export function createLogSink({
         const lineLevel = continuation ? lastLevel : classifyLine(line);
         lastLevel = lineLevel;
         if (rank(lineLevel) > rank(threshold)) return;
-        write(`${formatLine({ line, level: lineLevel, format: fmt, at: now(), accountId })}\n`);
+        const at = now();
+        const shown = applyPrivacy(line, { accountId, now: at.getTime() });
+        write(
+            `${formatLine({ line: shown.line, level: lineLevel, format: fmt, at, accountId, support: shown.revealed })}\n`,
+        );
     };
 
     const flush = () => {

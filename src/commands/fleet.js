@@ -82,6 +82,7 @@ import { fleetPurge } from "../core/fleet-purge.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { envForAccount, loadMCPConfig } from "../mcp/mcp-config.js";
 import { error, info, output, success, warning } from "../utils/output.js";
+import { setStderrPrivacy } from "../core/log-privacy.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -797,6 +798,9 @@ export function registerFleetCommands(program) {
                 process.env.ZALO_FLEET_WEBHOOK || null,
                 process.env.ZALO_FLEET_WEBHOOK_SECRET || null,
             );
+            // The controller's stderr is the host's journal: private content in it is redacted, and with no account of
+            // its own a span is shown only for an account whose support access this process knows (./log-privacy.js).
+            setStderrPrivacy({ mode: "redact", accountId: null });
             const log = (l) => console.error(l);
             // Leased mode (a pool engine, src/core/fleet-lease.js): only the accounts this engine holds a lease of run.
             const leaseFile = leaseFileOf();

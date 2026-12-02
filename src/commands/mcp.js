@@ -34,6 +34,7 @@ import {
 } from "../core/daemon-channel.js";
 import { success, error, info, output } from "../utils/output.js";
 import { resolveWebhookSecret } from "../utils/secrets.js";
+import { createAssistantClient } from "../mcp/assistant-tools.js";
 import { createSyncRunners } from "../core/daemon-sync.js";
 import { createSocketContext, startEventLoopMonitor } from "../core/daemon-log.js";
 import { setUserInfoLogger } from "../zalo/custom/user-info.js";
@@ -1536,6 +1537,16 @@ export function registerMCPCommands(program) {
                 deliver: ({ _cursor, ...m }) => buffer.push(m.threadId, m),
             });
             health.setSource("routing", () => buffer.router.eventsHead());
+            // The account's assistant features for its agents (`zalo_inbox` `assistant`, src/mcp/assistant-tools.js):
+            // posted to `routing.assistant`'s address, signed like the account's webhook.
+            buffer.assistant = createAssistantClient({
+                secret: createWebhookSecretSource({
+                    accountDir,
+                    flag: opts.webhookSecret !== undefined ? webhookSecret : null,
+                    fallback: webhookSecret,
+                }),
+                accountId: () => activeAcc.ownId,
+            });
             // The account's Zalo Bots (src/core/zbot/channel.js): only with a `bots` block; their own worker process,
             // the login-health gate, ingest into the store and the buffer like a message the listener heard, and the
             // send path of zalo_send_message for `zb:` conversations. No block: nothing starts.

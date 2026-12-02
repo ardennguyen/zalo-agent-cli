@@ -4866,6 +4866,12 @@ export function registerTools(
     server.registerTool(
         "zalo_inbox",
         INBOX_META,
-        inboxHandler({ callerOf, routingNow, presence: buffer?.agentPresence ?? null, router }),
+        inboxHandler({
+            callerOf,
+            routingNow,
+            presence: buffer?.agentPresence ?? null,
+            router,
+            assistant: buffer?.assistant ?? null,
+        }),
     );
 }

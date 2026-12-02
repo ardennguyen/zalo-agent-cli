@@ -30,6 +30,7 @@ import { durationMs } from "../core/deploy-policy.js";
 import { policyFor } from "../core/policy-layer.js";
 import { checkRouting } from "../core/message-router.js";
 import { NO_GUIDELINES, checkBriefAgents, checkGuidelines, guidelinesInstructions } from "../core/agent-guidelines.js";
+import { checkAssistant } from "../core/assistant-policy.js";
 
 /** The routing keys besides agents, marks and presenceWindow (src/core/message-router.js checkRouting). */
 export const ROUTING_KEYS = Object.freeze([
@@ -45,7 +46,8 @@ export const ROUTING_KEYS = Object.freeze([
     "awayNotice",
     "myDocuments",
 ]);
-// `guidelines` and `briefAgents` are read on their own (src/core/agent-guidelines.js), not by checkRouting.
+// `guidelines` and `briefAgents` are read on their own (src/core/agent-guidelines.js), and `assistant`
+// (src/mcp/assistant-tools.js), not by checkRouting.
 
 export const PRESENCE_FILE = "agents-presence.json";
 export const SENT_BY_FILE = "sent-by.json";
@@ -65,7 +67,8 @@ export const DEFAULT_LOG_DAYS = 7;
  *
  * @param {{config?: object|null, accountId?: string|null, policy?: object|null, log?: (l: string) => void}} [opts]
  * @returns {{agents: Array<object>, marks: "shown"|"hidden", presenceWindowMs: number, source: string, cfg: object,
- *   guidelines: {items: object[], groups: object[], instructionsMax: number}, briefAgents: string[]}}
+ *   guidelines: {items: object[], groups: object[], instructionsMax: number}, briefAgents: string[],
+ *   assistant: {url: string}|null}}
  */
 export function resolveRouting({ config = null, accountId = null, policy, log = (l) => console.error(l) } = {}) {
     const live = policy === undefined ? policyFor(accountId) : policy;
@@ -99,6 +102,15 @@ export function resolveRouting({ config = null, accountId = null, policy, log = 
         if (checked.error) warnOnce(`${briefSource}: ${checked.error}; no agent reads a brief`, log);
         else briefAgents = checked.value;
     }
+    // Where the agents' calls of the account's assistant features go (`zalo_inbox` `assistant`); none: not offered.
+    let assistant = null;
+    const [rawAssistant, assistantSource] = pick("assistant");
+    if (rawAssistant !== undefined) {
+        const checked = checkAssistant(rawAssistant);
+        if (checked.error)
+            warnOnce(`${assistantSource}: ${checked.error}; the assistant's features are not offered`, log);
+        else assistant = checked.value;
+    }
     const [marksRaw] = pick("marks");
     const marks = ACCOUNT_MARKS.includes(marksRaw) ? marksRaw : "shown";
     const [logDaysRaw] = pick("logDays");
@@ -125,6 +137,7 @@ export function resolveRouting({ config = null, accountId = null, policy, log = 
         cfg: cfg.value,
         guidelines,
         briefAgents,
+        assistant,
     };
 }
 
@@ -549,6 +562,13 @@ export function inboxInstructions(who, routing, bots = []) {
         lines.push(
             "- The owner lets you read the assistant's Chat history brief of a conversation routed to you: " +
                 "`zalo_inbox` `brief` with its `threadId`.",
+        );
+    if (who.agent && who.agent.kind !== "companion" && routing.assistant)
+        lines.push(
+            "- You share the account's assistant features (its scheduled tasks, tasks, reports, workspace files and " +
+                "rules), with the rights the assistant itself would have: `zalo_inbox` `assistant` lists the tools " +
+                "you may use, and calls one with `tool` and `args`. Pass the `threadId` of the conversation you act " +
+                "in whenever you act on a message; leave it out only when the owner asked you directly.",
         );
     const section = guidelinesInstructions(routing.guidelines ?? NO_GUIDELINES, who.agent);
     return section ? `${lines.join("\n")}\n${section}` : lines.join("\n");

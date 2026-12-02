@@ -472,6 +472,19 @@ luồng mặc định và chưa phân cho agent khác). Engine không bao giờ 
 `{brief: {text, rev, at}}`, `{brief: null, code}`, hoặc `{status: "pending", requestId, retryAfterSec}` khi chưa có
 câu trả lời kịp (hỏi lại; yêu cầu mở 10 phút). Câu trả lời chỉ giữ trong bộ nhớ 5 phút, không bao giờ ghi ra đĩa.
 
+**Tính năng của Trợ lý cho các agent (`routing.assistant`, tài khoản).** `{url}`: địa chỉ http(s) (không chứa thông tin
+đăng nhập) nhận các lệnh gọi tính năng của Trợ lý từ agent. Có khóa này, mọi agent đã gắn trừ chính Trợ lý dùng được
+**`zalo_inbox` `assistant`**: không có `tool` thì liệt kê các tool agent được dùng (`{tools: [{name, description,
+inputSchema}]}`), có `tool` và `args` thì gọi một tool (`{result}`; kết quả lỗi được đánh dấu lỗi). `threadId` là cuộc trò
+chuyện agent đang làm việc; bên nhận quyết định từng lần gọi agent được làm gì (trong một cuộc trò chuyện: đúng như Trợ lý
+có ở đó; không có: như chủ tài khoản). Mỗi yêu cầu là một POST JSON ký như webhook (`Authorization: Bearer <secret>`,
+`X-Zalo-Signature: sha256=<HMAC-SHA256 của body>`, khóa webhook của tài khoản): `{op: "list", accountId, agent, sub?,
+threadId?}` hoặc `{op: "call", accountId, agent, sub?, threadId?, tool, args}`; từ chối là `{code, message}` và tới agent
+dưới dạng `<code>: <message>`. Liệt kê chờ 20 giây, gọi chờ 90 giây (nếu không: `ASSISTANT_UNREACHABLE`; lệnh gọi khi đó
+có thể đã được thực hiện). Engine từ chối: `NOT_BOUND`, `NOT_FOR_ASSISTANT` (kết nối của chính Trợ lý), `ASSISTANT_OFF`
+(không có khóa), `NOT_ROUTED` (riêng tư theo agent và cuộc trò chuyện chưa từng phân cho agent). Mặc định: không có (không
+cung cấp). Agent đã gắn được báo trong hướng dẫn MCP.
+
 ### Gia hạn phiên đăng nhập đã lưu (`session.renew`)
 
 Một lần đăng nhập QR kéo dài khoảng 90 ngày và Zalo không bao giờ tự gia hạn: chỉ một lần quét QR mới bằng điện thoại

@@ -9,6 +9,7 @@
  * | `route_test` | who would get a message and why (routing on), changing nothing |
  * | `guidelines` | the owner's guidelines in force for the caller: the account's and its own, and with `threadId` the conversation's and its permission group's |
  * | `brief` | a conversation's Chat history brief (the assistant's memory of it), when the owner lets this agent read it |
+ * | `assistant` | the account's assistant features the caller may use (no `tool`), or one of them called (`tool`, `args`) |
  *
  * Nothing here changes a setting: agents, credentials and marks are set by the owner (console or policy), never by a
  * tool, so an agent cannot raise its own rights.
@@ -17,8 +18,17 @@ import { z } from "zod";
 import { agentView } from "./agents.js";
 import { markFor } from "../core/routing-policy.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
+import { assistantReply } from "./assistant-tools.js";
 
-export const INBOX_ACTIONS = Object.freeze(["whoami", "status", "agents", "route_test", "guidelines", "brief"]);
+export const INBOX_ACTIONS = Object.freeze([
+    "whoami",
+    "status",
+    "agents",
+    "route_test",
+    "guidelines",
+    "brief",
+    "assistant",
+]);
 
 const ok = (result) => ({ content: [{ type: "text", text: JSON.stringify(result) }] });
 const err = (message) => ({ content: [{ type: "text", text: `Error: ${message}` }], isError: true });
@@ -124,10 +134,16 @@ export const INBOX_META = {
         "group's), with their `rev`; a routed message's `route.guidelines` lists the ids in force there and " +
         "`route.guidelinesRev` changes when they do, so read them again then. `brief` (`threadId`): the " +
         "assistant's Chat history brief of a conversation routed to you, only when the owner allows it for you " +
-        "(BRIEF_OFF otherwise); `status: pending` means ask again after `retryAfterSec`.",
+        "(BRIEF_OFF otherwise); `status: pending` means ask again after `retryAfterSec`. `assistant`: the account's " +
+        "assistant features you share (scheduled tasks, tasks, reports, workspace files, its rules): without `tool` " +
+        "the tools you may use, each with its description and arguments; with `tool` and `args` one of them is " +
+        "called. In a conversation (`threadId`) you get exactly what the assistant would get there for its people; " +
+        "without `threadId` you act for the owner, so leave it out only when the owner asked you directly.",
     inputSchema: z
         .object({
-            action: z.enum(INBOX_ACTIONS).describe("whoami, status, agents, route_test, guidelines or brief"),
+            action: z
+                .enum(INBOX_ACTIONS)
+                .describe("whoami, status, agents, route_test, guidelines, brief or assistant"),
             status: z
                 .enum(["listening", "away"])
                 .optional()
@@ -137,7 +153,11 @@ export const INBOX_META = {
                 .max(200)
                 .optional()
                 .describe("For `status`: a short note the others see (e.g. back at 14:00)"),
-            threadId: z.string().min(1).optional().describe("For route_test, guidelines and brief: the conversation"),
+            threadId: z
+                .string()
+                .min(1)
+                .optional()
+                .describe("For route_test, guidelines, brief and assistant: the conversation"),
             text: z
                 .string()
                 .max(4000)
@@ -151,6 +171,16 @@ export const INBOX_META = {
                     "For route_test: the sender's user id (omit it to try a message from the owner); for guidelines: " +
                         "the sender in a group, whose group of senders decides its guidelines",
                 ),
+            tool: z
+                .string()
+                .min(1)
+                .max(64)
+                .optional()
+                .describe("For assistant: the tool to call (omit it to list the tools you may use)"),
+            args: z
+                .record(z.string(), z.any())
+                .optional()
+                .describe('For assistant: the arguments of the tool, by name, e.g. {"action": "list"}'),
             consumer: z
                 .string()
                 .min(1)
@@ -170,10 +200,12 @@ export const INBOX_META = {
  * @param {() => ReturnType<import("./agents.js").resolveRouting>} ctx.routingNow
  * @param {ReturnType<import("./agents.js").createAgentPresence>|null} ctx.presence
  * @param {ReturnType<import("./router-runtime.js").createRouterRuntime>|null} [ctx.router]
+ * @param {ReturnType<import("./assistant-tools.js").createAssistantClient>|null} [ctx.assistant] - posts the
+ *   `assistant` calls (null: this server cannot reach the assistant)
  * @returns {(args: object) => Promise<object>}
  */
-export function inboxHandler({ callerOf, routingNow, presence, router = null }) {
-    return async ({ action, status, note, consumer, threadId, text, senderId }) => {
+export function inboxHandler({ callerOf, routingNow, presence, router = null, assistant = null }) {
+    return async ({ action, status, note, consumer, threadId, text, senderId, tool, args }) => {
         const routing = routingNow();
         const who = callerOf(consumer ?? null);
         // A route naming a label grants by the account's labels: read them first after a start.
@@ -184,6 +216,8 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null }) 
             const state = presence.setStatus(who, status, note ?? null);
             return ok({ action, agent: who.agent?.slug ?? null, sub: who.sub, presence: state });
         }
+        if (action === "assistant")
+            return assistantReply({ who, routing, router, client: assistant, threadId, tool, args });
         if (action === "guidelines") return guidelinesReply({ who, routing, router, threadId, senderId });
         if (action === "brief") {
             if (!threadId) return err("brief needs threadId.");

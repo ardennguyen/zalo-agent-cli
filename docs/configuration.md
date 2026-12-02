@@ -488,6 +488,19 @@ routing event (`requestId`, `threadId`, `agent`; ids only) and waits up to 20 s 
 `{brief: {text, rev, at}}`, `{brief: null, code}`, or `{status: "pending", requestId, retryAfterSec}` when no answer came
 in time (ask again; a request stays open 10 minutes). An answer is kept in memory only, 5 minutes, never on disk.
 
+**The assistant's features for the agents (`routing.assistant`, account).** `{url}`: an http(s) address (no login in it)
+where the agents' calls of the account's assistant features go. With it, every bound agent but the assistant itself can
+use **`zalo_inbox` `assistant`**: without `tool` it lists the tools it may use (`{tools: [{name, description,
+inputSchema}]}`), with `tool` and `args` it calls one (`{result}`, an error result marked as one). `threadId` names the
+conversation the agent acts in; the receiver decides per call what it may do (in a conversation, what the assistant would
+get there; without one, what the owner gets). Each request is a JSON POST signed like the webhook (`Authorization: Bearer
+<secret>`, `X-Zalo-Signature: sha256=<HMAC-SHA256 of the body>`, the account's webhook secret): `{op: "list", accountId,
+agent, sub?, threadId?}` or `{op: "call", accountId, agent, sub?, threadId?, tool, args}`; a refusal is `{code, message}`
+and reaches the agent as `<code>: <message>`. A list waits 20 s, a call 90 s (`ASSISTANT_UNREACHABLE` otherwise; a call
+may then have been done). Refusals by the engine: `NOT_BOUND`, `NOT_FOR_ASSISTANT` (the assistant's own connection),
+`ASSISTANT_OFF` (no key), `NOT_ROUTED` (per-agent privacy and a conversation never routed to the agent). Default: none
+(not offered). Bound agents are told about it in their MCP instructions.
+
 ### Renewing the saved login (`session.renew`)
 
 A QR login lasts about 90 days and Zalo never renews it: only a new QR scan by the account's phone does. An

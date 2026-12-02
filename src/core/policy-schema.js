@@ -21,6 +21,7 @@ import {
 } from "./deploy-policy.js";
 import { ACCOUNT_MARKS, checkAgents } from "./routing-policy.js";
 import { checkBriefAgents, checkGuidelines } from "./agent-guidelines.js";
+import { checkAssistant } from "./assistant-policy.js";
 import { checkRouting } from "./message-router.js";
 import { checkBotEvents, checkBots } from "./zbot/settings.js";
 
@@ -315,6 +316,9 @@ export const POLICY_KEYS = Object.freeze({
     // (src/core/agent-guidelines.js; `zalo_inbox` `guidelines` and `brief`).
     "routing.guidelines": { check: checkGuidelines, scopes: ["account"] },
     "routing.briefAgents": { check: checkBriefAgents, scopes: ["account"] },
+    // Where the agents' calls of the account's assistant features go (src/mcp/assistant-tools.js; `zalo_inbox`
+    // `assistant`), signed with the account's webhook secret.
+    "routing.assistant": { check: checkAssistant, scopes: ["account"] },
     // The account's Zalo Bots (src/core/zbot/settings.js): which run and how. Live; no block, no bot worker. Each is
     // one key (a block replaces the one before), and holds no secret: tokens come through the admin API.
     bots: { check: (v) => (checkBots(v).error ? { error: checkBots(v).error } : { value: v }), scopes: ["account"] },

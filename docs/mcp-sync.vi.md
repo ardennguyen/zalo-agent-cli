@@ -25,7 +25,10 @@ hoặc tìm kiếm thiếu tin tự nó không cho phép gửi yêu cầu xác n
 Tool trả ngay `jobId`, `state: "running"` và `phoneConfirmationRequired: true`.
 Báo chủ tài khoản xác nhận trong ứng dụng Zalo trên điện thoại. Gọi
 `zalo_sync_status` với `{"jobId":"<jobId vừa nhận>"}` mỗi vài giây. Bỏ jobId để
-xem job mới nhất hoặc `{"state":"idle"}`.
+xem job mới nhất hoặc `{"state":"idle"}`. Job messages còn có `eventLoop` (`maxMs`,
+`p99Ms`): lâu nhất mà event loop của daemon phải chờ trong lúc job chạy. Con số này thấp vì
+restore giải mã và lưu các lô trong một worker thread riêng; `store` trong kết quả cho biết
+các lô được lưu ở đâu, bao nhiêu transaction và transaction dài nhất.
 
 Messages nhận `days` (số nguyên dương, tối đa 36500) **hoặc** `from` (ngày UTC
 hợp lệ YYYY-MM-DD). Bỏ cả hai để lấy mọi lịch sử điện thoại còn giữ. Khoảng
@@ -96,8 +99,9 @@ daemon ngắt công việc và có thể để lại restore dở. Mất socket 
 server mới mỗi request nhưng giữ chung bộ theo dõi job). Hai tool chạy đúng các bước
 sync của daemon channel CLI, dùng phiên hiện tại cho mỗi lần chạy và giữ chung khóa
 stage với việc lấy lịch sử và self-heal (theo loại dữ liệu: các stage dùng socket chạy
-lần lượt, `media` và `cloud` mỗi loại chạy song song với chúng). Không thêm login, WebSocket, kết nối database
-hay writer thứ hai. Mất socket giữa restore thì chờ daemon tự kết nối lại và chạy tiếp,
+lần lượt, `media` và `cloud` mỗi loại chạy song song với chúng). Không thêm login hay WebSocket thứ hai; restore messages lưu các lô qua store worker của
+daemon (một worker thread có kết nối database riêng, ghi theo transaction ngắn), nên daemon
+vẫn phục vụ trong lúc chạy. Mất socket giữa restore thì chờ daemon tự kết nối lại và chạy tiếp,
 tối đa ba lần, rồi mới kết thúc dở, như CLI sync qua daemon.
 
 Tool dùng quyền MCP hiện có: cùng bearer token HTTP cho phép sync; stdio dùng

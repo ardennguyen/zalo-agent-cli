@@ -575,6 +575,8 @@ Tool trả ngay `jobId`, `state`, `phoneConfirmationRequired`. Messages vẫn g�
 prompt điện thoại. Gọi `zalo_sync_status` với `jobId` mỗi vài giây; bỏ ID xem
 job mới nhất hoặc idle. `completed` chỉ nghĩa runner đã trả: phải xem
 `result.reason`, số tin đã lưu và coverage để phân biệt restore đầy đủ/dở.
+Job messages có `eventLoop` (`maxMs`, `p99Ms`): lâu nhất event loop của daemon phải chờ khi
+job chạy (restore giải mã và lưu trong worker thread riêng, nên daemon vẫn phục vụ).
 Thử lại cùng `requestId` và tham số sẽ lấy job cũ khi còn được giữ.
 
 Job dùng socket và khóa chung với CLI sync/history/self-heal, giữ mười job gần
@@ -585,6 +587,8 @@ dùng CLI (`sync` chạy nó cùng các stage khác). [Hướng dẫn đầy đ�
 
 ### `zalo_search_messages`
 Tìm kiếm nội dung tin nhắn trên toàn bộ cơ sở dữ liệu SQLite cục bộ (`zalo.db`). Không tốn cuộc gọi mạng nào tới Zalo, trả về kết quả từ mới nhất đến cũ nhất, theo trang. **Mặc định không phân biệt dấu**, giống tìm kiếm của chính Zalo: `duoc` tìm ra `được` (từ khoá và văn bản đều được chuẩn hoá giống nhau: chữ thường, nguyên âm tiếng Việt về chữ cái gốc, `đ` thành `d`). Đặt `accents: "exact"` nếu cần khớp cả dấu (hoa/thường vẫn không phân biệt).
+
+Trong daemon (`mcp`, `listen`) mà chỉ mục tìm kiếm còn đang được dựng (lần đầu trên database của engine cũ, hoặc sau một restore lớn; dựng trong worker thread riêng, không giữ daemon), lệnh tìm chờ tối đa 20 giây rồi bị từ chối `SEARCH_INDEX_BUILDING` kèm tiến độ dựng: tìm lại sau một phút.
 
 **Tham số:**
 | Tên | Kiểu | Mô tả |

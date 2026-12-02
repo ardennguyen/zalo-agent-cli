@@ -24,7 +24,11 @@ coverage report or missing search result alone does not authorize a phone prompt
 The tool returns immediately with `jobId`, `state: "running"` and
 `phoneConfirmationRequired: true`. Tell the owner to approve the request in the
 Zalo phone app. Poll `zalo_sync_status` with `{"jobId":"<returned jobId>"}` every
-few seconds. Omitting jobId returns the latest job or `{"state":"idle"}`.
+few seconds. Omitting jobId returns the latest job or `{"state":"idle"}`. A messages
+job also carries `eventLoop` (`maxMs`, `p99Ms`): the longest the daemon's event loop
+waited while it ran. It stays low because the restore decodes and stores its batches in
+a worker thread of its own; its result's `store` says where the batches were stored,
+how many transactions it took and the longest one.
 
 Messages supports `days` (positive integer, up to 36500) **or** `from` (valid
 YYYY-MM-DD UTC date). Omit both for all history the phone still holds. The window
@@ -100,7 +104,9 @@ never arrived) before the restore ends partially, keeping what was stored.
 run the same sync stages as the CLI's daemon channel, use the current session for
 each run, and hold the same stage lock as history fetches and self-heal (by data
 class: the socket stages one at a time, `media` and `cloud` each beside them). No second
-login, WebSocket, database connection or writer is introduced. A socket lost during
+login or WebSocket is introduced; a messages restore stores its batches through the
+daemon's store worker (a worker thread with its own database connection, writing in
+short transactions), so the daemon keeps serving while it runs. A socket lost during
 a restore waits for the daemon's reconnect and resumes up to three times, then ends
 partially, as a daemon-routed CLI sync does.
 

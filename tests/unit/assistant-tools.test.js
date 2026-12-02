@@ -362,6 +362,47 @@ describe("zalo_inbox owner_access: acting outside the routes with the owner's pr
         assert.equal(runtime.mayRead(resolveCaller({ credential: DEV }, routing), OTHER), false);
     });
 
+    it("an OAuth owner's opening is confirmed by the receiver every time; refused or unreachable, nothing opens", async () => {
+        let verdict = { body: { ok: true } };
+        const { openFor, runtime, rx } = setup({
+            extra: isolated,
+            answer: (p) => (p.op === "verify" ? verdict : { body: {} }),
+        });
+        const routing = routingOf(isolated);
+        const who = resolveCaller(CLAUDE_OWNER, routing);
+        verdict = { status: 403, body: { code: "NOT_OWNER_REQUEST", message: "no longer the owner's" } };
+        assert.match((await openFor(CLAUDE_OWNER, { threadId: OTHER })).error, /NOT_OWNER_REQUEST/);
+        assert.equal(runtime.mayRead(who, OTHER), false, "SAGENT refused: nothing opened");
+        assert.equal(rx.seen[0].payload.op, "verify");
+        assert.deepEqual(rx.seen[0].payload.ownerRequest, {
+            kind: "oauth-owner",
+            grantId: GRANT,
+            by: "member-1",
+            threadId: OTHER,
+            senderId: OWN_ID,
+        });
+        verdict = new Error("down");
+        assert.match((await openFor(CLAUDE_OWNER, { threadId: OTHER })).error, /could not be confirmed/);
+        assert.equal(runtime.mayRead(who, OTHER), false);
+        verdict = { body: { ok: true } };
+        assert.equal((await openFor(CLAUDE_OWNER, { threadId: OTHER })).proof, "oauth-owner");
+        assert.equal(runtime.mayRead(who, OTHER), true);
+        assert.equal(rx.seen.length, 3, "asked on every opening");
+    });
+
+    it("an OAuth owner's window closes as soon as the mark is cleared", () => {
+        let marked = true;
+        const access = createOwnerAccess({ stillValid: (_who, proof) => proof.kind !== "oauth-owner" || marked });
+        const who = { agent: { slug: "claude" }, credential: CLAUDE_OWNER.credential };
+        access.open(who, OTHER, { kind: "oauth-owner", grantId: GRANT });
+        access.open(who, "5003", { kind: "message", msgId: "m9" });
+        assert.ok(access.proofFor(who, OTHER));
+        marked = false;
+        assert.equal(access.proofFor(who, OTHER), null, "closed with the mark");
+        assert.equal(access.proofFor(who, OTHER), null, "and stays closed");
+        assert.ok(access.proofFor(who, "5003"), "a message's window is not the mark's");
+    });
+
     it("an assistant call with the proof opens its conversation; a list looks without using the proof", async () => {
         const { as, runtime } = setup({ extra: isolated, buffered: [msg({})] });
         const who = resolveCaller({ credential: DEV }, routingOf(isolated));

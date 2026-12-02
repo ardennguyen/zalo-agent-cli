@@ -269,7 +269,7 @@ export function inboxHandler({
             access: ownerAccess,
         };
         if (action === "assistant") return assistantReply({ ...proofDeps, client: assistant, tool, args });
-        if (action === "owner_access") return ownerAccessReply(proofDeps);
+        if (action === "owner_access") return ownerAccessReply({ ...proofDeps, client: assistant });
         if (action === "guidelines") return guidelinesReply({ who, routing, router, threadId, senderId });
         if (action === "brief") {
             if (!threadId) return err("brief needs threadId.");

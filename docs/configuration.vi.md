@@ -485,7 +485,9 @@ cuộc trò chuyện ngoài các tuyến của nó, cần bằng chứng do chí
 
 - **chính kết nối đó**: một grant OAuth mà console đã đánh dấu là kết nối của chính chủ tài khoản (admin API `PUT
   /access/<ownId>/oauth/grants/<grantId>/owner {owner, by}`; SAGENT chỉ làm vậy cho người sở hữu tài khoản). Không cần
-  tin nhắn. Khóa API, token triển khai hay stdio không bao giờ là bằng chứng; hoặc
+  tin nhắn, nhưng dấu của engine không bao giờ tự đủ: bên nhận xác nhận lại chủ ở mỗi lệnh `assistant` và mỗi lần mở
+  `owner_access` (`{op: "verify", ...}`; bị từ chối hay không trả lời thì không mở gì), và cửa sổ mà kết nối đó đã mở
+  đóng ngay khi dấu bị xóa. Khóa API, token triển khai hay stdio không bao giờ là bằng chứng; hoặc
 - **`msgId` của yêu cầu của chủ**, không quá 30 phút, có trong bộ đệm của engine: tin của chủ trong My Documents có gắn
   thẻ cho Trợ lý (theo `routing.myDocuments`; khi routing tắt, bên nhận kiểm tra thẻ theo tên của nó, `tagCheck: true`),
   tin trong DM với một Zalo Bot của tài khoản từ người mà bot đó liên kết là chủ (`bots.<bot>.owners`; bot chưa liên kết

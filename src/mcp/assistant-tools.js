@@ -185,7 +185,7 @@ export function ownerProof({
 }
 
 /** How long a request waits for the receiver (a call may run a tool that takes a while). */
-export const ASSISTANT_TIMEOUT_MS = Object.freeze({ list: 20_000, call: 90_000 });
+export const ASSISTANT_TIMEOUT_MS = Object.freeze({ list: 20_000, verify: 20_000, call: 90_000 });
 /** The largest `args` passed on (JSON characters). */
 export const MAX_ASSISTANT_ARGS = 256 * 1024;
 /** The largest answer taken from the receiver (bytes). */
@@ -261,7 +261,7 @@ const callerFields = (who) =>
  * opened to the caller for a while (src/mcp/owner-access.js). A list (`consume` false) uses nothing.
  */
 function useProof({ who, access, p, consume }) {
-    if (!p.proof || !access || !consume || p.fromWindow) return null;
+    if (!p?.proof || !access || !consume || p.fromWindow) return null;
     if (p.fromMessage) access.use(p.proof.msgId);
     // An OAuth owner's connection opens a conversation once per window (each opening is audited).
     else if (p.proof.threadId && access.proofFor(who, p.proof.threadId)) return null;
@@ -334,10 +334,12 @@ export async function assistantReply({
     const ownerRequest = p.proof ?? null;
     // A call on a proven owner's request uses the proof: the conversation it names opens to the caller, outside its
     // routes, for a while. A list changes nothing and uses nothing, but may look there.
-    if (op === "call") useProof({ who, access, p, consume: true });
-    const listing = op === "list" && Boolean(ownerRequest?.threadId) && ownerRequest.threadId === String(threadId);
-    // Under per-agent privacy a conversation never routed to this agent is not its to act in either (unless opened).
-    if (threadId && who.agent && router?.enabled?.() && !router.mayRead(who, threadId) && !listing)
+    // A proving message is used by the call at once (one request each); the conversation opens only once the receiver
+    // answered (it checks an OAuth owner's connection again, SAGENT's own check).
+    if (op === "call" && p.fromMessage && access) access.use(ownerRequest.msgId);
+    const proven = Boolean(ownerRequest?.threadId) && ownerRequest.threadId === String(threadId);
+    // Under per-agent privacy a conversation never routed to this agent is not its to act in either (unless proven).
+    if (threadId && who.agent && router?.enabled?.() && !router.mayRead(who, threadId) && !proven)
         return err("NOT_ROUTED: this conversation was not routed to you.");
     const r = await client.request(routing.assistant.url, {
         op,
@@ -354,6 +356,7 @@ export async function assistantReply({
                       "have been done: read the state again (its list) before repeating it.",
         );
     if (r.code) return err(`${r.code}: ${r.message || "refused by the assistant."}`);
+    if (op === "call") useProof({ who, access, p: { ...p, fromMessage: false }, consume: true });
     const a = r.answer;
     if (op === "list")
         return ok({
@@ -373,13 +376,17 @@ export async function assistantReply({
  * owner's), open the conversation `threadId` names to the caller for 30 minutes: its Zalo tools there outside its
  * routes, and the assistant's tools with the owner's rights. The proving message is used up.
  *
- * @param {object} o - as {@link assistantReply}, without client, tool and args
- * @returns {object} an MCP tool result
+ * An OAuth owner's connection is confirmed by the receiver (SAGENT) on every opening (`op: "verify"`): the engine's
+ * own mark is never enough; refused or unreachable, nothing opens.
+ *
+ * @param {object} o - as {@link assistantReply}, without tool and args
+ * @returns {Promise<object>} an MCP tool result
  */
-export function ownerAccessReply({
+export async function ownerAccessReply({
     who,
     routing,
     router,
+    client = null,
     threadId,
     requestMsgId,
     lookup = null,
@@ -414,6 +421,21 @@ export function ownerAccessReply({
         );
     if (p.fromMessage && access.isUsed(p.proof.msgId))
         return err("PROOF_USED: this owner's message already proved a request; each proves one.");
+    if (p.proof.kind === "oauth-owner") {
+        if (!routing.assistant?.url || !client)
+            return err("NOT_OWNER_REQUEST: this connection cannot be confirmed as the owner's here (no assistant).");
+        const v = await client.request(routing.assistant.url, {
+            op: "verify",
+            ...callerFields(who),
+            threadId: String(threadId),
+            ownerRequest: p.proof,
+        });
+        if (v.unreachable)
+            return err(
+                `NOT_OWNER_REQUEST: the owner's connection could not be confirmed (${v.unreachable}); try again.`,
+            );
+        if (v.code) return err(`${v.code}: ${v.message || "the owner's connection was not confirmed."}`);
+    }
     // Already open (an OAuth owner's connection asking again): it stays open until its window ends.
     const opened = useProof({ who, access, p, consume: true }) ?? { threadId: String(threadId), until: null };
     const limited = Boolean(who.agent && router?.enabled?.());

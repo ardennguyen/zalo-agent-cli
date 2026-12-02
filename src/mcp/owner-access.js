@@ -26,8 +26,16 @@ export const OWNER_PROOFS_FILE = "owner-proofs.json";
  * @param {() => number} [o.now]
  * @param {(line: string) => void} [o.log]
  * @param {(ids: object) => void} [o.onOpen] - an audit sink (ids only)
+ * @param {(who: object, proof: object) => boolean} [o.stillValid] - whether an open window's proof still holds, asked on
+ *   every use (an OAuth owner's connection: the console's mark, read live; cleared, the window closes at once)
  */
-export function createOwnerAccess({ accountDir = null, now = Date.now, log = () => {}, onOpen = () => {} } = {}) {
+export function createOwnerAccess({
+    accountDir = null,
+    now = Date.now,
+    log = () => {},
+    onOpen = () => {},
+    stillValid = () => true,
+} = {}) {
     const file = accountDir ? join(accountDir, OWNER_PROOFS_FILE) : null;
     const windows = new Map(); // `${connection}\n${threadId}` -> {until, proof}
     let used = {};
@@ -67,7 +75,7 @@ export function createOwnerAccess({ accountDir = null, now = Date.now, log = () 
             const k = keyOf(who, threadId);
             const w = windows.get(k);
             if (!w) return null;
-            if (w.until <= now()) {
+            if (w.until <= now() || !stillValid(who, w.proof)) {
                 windows.delete(k);
                 return null;
             }

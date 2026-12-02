@@ -1514,14 +1514,17 @@ export function registerMCPCommands(program) {
             // below carries its `route`, and the tools give each agent its own view, guard and privacy.
             // The owner's proven requests (src/mcp/owner-access.js): what one opened, and the proving messages used.
             // Each opening also goes into the routing events (ids only).
+            // The owner's vouch on an OAuth grant (the console's, src/mcp/mcp-oauth.js setOwner), read live.
+            const grantStore = accountDir ? createOAuthStore({ file: join(accountDir, OAUTH_STATE_FILE) }) : null;
+            buffer.ownerGrantOf = (credential) => ownerGrantOf(grantStore, credential);
             buffer.ownerAccess = createOwnerAccess({
                 accountDir,
                 log: (line) => console.error(line),
                 onOpen: (ids) => buffer.router?.noteOwnerAccess?.(ids),
+                // A window an OAuth owner's connection opened closes as soon as the console clears its mark.
+                stillValid: (who, proof) =>
+                    proof.kind !== "oauth-owner" || buffer.ownerGrantOf(who.credential)?.grantId === proof.grantId,
             });
-            // The owner's vouch on an OAuth grant (the console's, src/mcp/mcp-oauth.js setOwner), read live.
-            const grantStore = accountDir ? createOAuthStore({ file: join(accountDir, OAUTH_STATE_FILE) }) : null;
-            buffer.ownerGrantOf = (credential) => ownerGrantOf(grantStore, credential);
             buffer.router = createRouterRuntime({
                 routingNow: () => resolveRouting({ config, accountId: activeAcc.ownId }),
                 getApi,

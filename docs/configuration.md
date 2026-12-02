@@ -501,7 +501,10 @@ conversation outside its routes, need a proof the engine checks itself; the call
 
 - **its own connection**: an OAuth grant the console marked as the account owner's own (admin API `PUT
   /access/<ownId>/oauth/grants/<grantId>/owner {owner, by}`; SAGENT does it only for the person who owns the account).
-  No message needed. An API key, the deploy token or stdio never is one; or
+  No message needed, but the engine's mark is never enough by itself: the receiver confirms the owner on every
+  `assistant` call and every `owner_access` opening (`{op: "verify", ...}`; refused or unreachable, nothing opens), and
+  a window such a connection opened closes as soon as the mark is cleared. An API key, the deploy token or stdio never
+  is one; or
 - **`msgId` of the owner's request**, at most 30 minutes old, found in the engine's own buffer: his message in My
   Documents tagged for the assistant (as `routing.myDocuments` judged it; with routing off the receiver checks the tag
   by its own names, `tagCheck: true`), his message in a DM with one of the account's Zalo Bots from the person that bot

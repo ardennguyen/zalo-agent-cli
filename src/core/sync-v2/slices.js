@@ -9,7 +9,7 @@
  * them.
  */
 import { performance } from "node:perf_hooks";
-import { runInTransaction } from "../db.js";
+import { runInTransaction, walStep } from "../db.js";
 
 /** Rows stored per transaction, at most; the event loop is handed back between slices. */
 export const STORE_SLICE = 500;
@@ -22,6 +22,19 @@ export const STORE_SLICE_MS = 50;
 
 /** Hand the event loop back: timers (pings, the lease guard) and I/O run before the next slice. */
 export const yieldLoop = () => new Promise((r) => setImmediate(r));
+
+/**
+ * Between two steps of stepped database work: hand the loop back, write back the WAL pages of the step just done
+ * (db.js `walStep`, a small `PASSIVE` checkpoint), and hand the loop back again. Without it the commit that takes the
+ * WAL past SQLite's mark copies every page at once, in one stretch of 200-380 ms.
+ *
+ * @returns {Promise<void>}
+ */
+export async function stepPause() {
+    await yieldLoop();
+    walStep();
+    await yieldLoop();
+}
 
 /**
  * Write `total` rows in slices: each at most `sliceRows` rows, and cut as soon as it has run for `sliceMs` (`write`
@@ -46,7 +59,7 @@ export async function writeInSlices(
         sliceRows = STORE_SLICE,
         sliceMs = STORE_SLICE_MS,
         now = () => performance.now(),
-        pause = yieldLoop,
+        pause = stepPause,
         aborted = () => false,
     },
 ) {
@@ -83,7 +96,7 @@ export const FILL_CHUNK = 500;
 export async function fillInSlices(
     items,
     fill,
-    { limit = FILL_CHUNK, sliceMs = STORE_SLICE_MS, now = () => performance.now(), pause = yieldLoop, onError } = {},
+    { limit = FILL_CHUNK, sliceMs = STORE_SLICE_MS, now = () => performance.now(), pause = stepPause, onError } = {},
 ) {
     const list = Array.isArray(items) ? items : [...items];
     let at = 0;

@@ -181,6 +181,7 @@ import {
 } from "../core/storage-quota.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, groupGoneSystemEvent, setGroupGoneSink } from "../core/group-exit.js";
+import { daemonConversationGoneSink, setConversationGoneSink } from "../core/conversation-gone.js";
 import { ZaloNotifier } from "../mcp/notifier.js";
 import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
@@ -1382,6 +1383,20 @@ export function registerMCPCommands(program) {
             // zalo_get_messages / zalo_wait_for_message read (not every MCP client is an agent: a person sees their usage).
             // group_gone (src/core/group-exit.js): to the log, the webhook and the live buffer, like storage_quota;
             // the thread-name cache drops a purged group and flags a kept one (zalo_search_threads).
+            // conversation_gone (src/core/conversation-gone.js): a conversation deleted, a group disbanded, left or
+            // removed from, ids only, for the consumers: the webhook (the same signed receiver as the messages) and
+            // the live buffer (zalo_get_messages / zalo_wait_for_message).
+            setConversationGoneSink(
+                daemonConversationGoneSink({
+                    accountId: activeAcc.ownId,
+                    // Read at each event: the delivery is set up (or turned off) apart from this.
+                    webhook: { enqueue: (key, payload) => webhookDelivery?.enqueue(key, payload) },
+                    buffer,
+                    // A hidden chat's is left out unless the policy shows hidden chats (an id is all it would carry).
+                    isHidden: (id) => hiddenPolicy.mode !== "include" && hidden.isHidden(id),
+                    log: (l) => console.error(`[mcp] ${l}`),
+                }),
+            );
             setGroupGoneSink((event) => {
                 console.error(`[mcp] ${describeGroupGone(event)}`);
                 webhookDelivery?.enqueue(null, event);

@@ -965,6 +965,10 @@ ${n.threadId}`,
         onAgentSend,
         viewFilter,
         mayRead,
+        /** Whether per-agent privacy applies to this caller (routing and isolation on, an agent bound). */
+        isolates: (who) => Boolean(cfgNow()?.enabled && cfgNow()?.isolation && who?.agent),
+        /** My Documents: open to every agent, as its sends there are (guardSend's ownerChat). */
+        isMyDocuments,
         hasOwnerAccess,
         /** Note an owner's proven request opening a conversation (src/mcp/owner-access.js), ids only. */
         noteOwnerAccess: (ids) => emit("ownerAccess", ids),

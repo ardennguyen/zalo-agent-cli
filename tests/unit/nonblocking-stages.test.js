@@ -15,6 +15,7 @@ import {
     clearThreadUpTo,
     configureSearchIndex,
     countThreadUpTo,
+    deleteThreadChunkUpTo,
     ensureSearchIndex,
     fillOpaqueSender,
     getMessageById,
@@ -25,13 +26,15 @@ import {
     runInTransaction,
     setWalAutocheckpoint,
     upsertThread,
+    walStep,
+    walStepStats,
 } from "../../src/core/db.js";
 import { awaitSearchIndex, resetSearchIndexBuilder, startSearchIndexBuilder } from "../../src/core/search-index.js";
 import { searchPage } from "../../src/core/search.js";
 import { clearConversationUpTo, settleConversationClears, storeLiveReaction } from "../../src/core/live-store.js";
 import { openDeadLinks, openDeadLinksCached } from "../../src/core/sync-v2/dead-links.js";
 import { drainReactions } from "../../src/core/sync-v2/reactions.js";
-import { fillInSlices } from "../../src/core/sync-v2/slices.js";
+import { fillInSlices, stepPause, yieldLoop } from "../../src/core/sync-v2/slices.js";
 import { runNameWrites } from "../../src/core/sync-v2/store-core.js";
 import { fillDeferredNames, queueDeferredNames } from "../../src/core/sync-v2/deferred-names.js";
 import { scopeOfDir } from "../../src/core/keystore/keyring.js";
@@ -341,5 +344,77 @@ describe("a sender's rows are filled in bounded steps", () => {
         });
         assert.equal(r.filled, 3000);
         assert.equal(getMessageById(`${a.id.slice(-6)}${100000}`).senderName, "Later");
+    });
+});
+
+describe("stepped work writes the WAL back in small steps", () => {
+    // SQLite checkpoints the WAL inside the commit that takes it past 1000 pages, on the committing thread: 200-380 ms
+    // in one stretch, every ~16 steps of a delete. Stepped work now checkpoints PASSIVE between its steps (stepPause),
+    // each step's pages only. Both ways run with SQLite's automatic checkpoints on, as a daemon's connection has them.
+    it("a large delete conversation: no stretch holds the loop for a checkpoint of the whole WAL", async () => {
+        // The old way, on a twin: the same 500-row chunks with the loop handed back, and SQLite checkpointing.
+        const twin = account(60_000);
+        const older = await watchLoop(async () => {
+            let n = 0;
+            for (;;) {
+                await yieldLoop();
+                const r = deleteThreadChunkUpTo(twin.threadId, T + 60_000, 500);
+                n += r.deleted;
+                if (r.deleted < 500) return n;
+            }
+        });
+        assert.equal(older.result, 60_000);
+        const a = account(60_000);
+        walStepStats({ reset: true });
+        const newer = await watchLoop(async () => {
+            const r = clearConversationUpTo({ threadId: a.threadId, at: T + 60_000 });
+            await settleConversationClears();
+            return r;
+        });
+        const steps = walStepStats({ reset: true });
+        assert.equal(newer.result.inSteps, true);
+        assert.equal(countThreadUpTo(a.threadId, T + 60_000), 0);
+        assert.ok(steps.steps >= 100, `a checkpoint step after each of the ~120 chunks (${steps.steps})`);
+        console.error(
+            `[loop] WAL steps: ${steps.steps}, longest ${steps.maxMs.toFixed(1)} ms; old way's longest stretch ` +
+                `${older.maxMs.toFixed(0)} ms`,
+        );
+        assert.ok(
+            steps.maxMs < older.maxMs / 2,
+            `the longest checkpoint step (${steps.maxMs.toFixed(0)} ms) is a small part of the old way's longest ` +
+                `stretch (${older.maxMs.toFixed(0)} ms)`,
+        );
+        assertWellUnder("a delete of 60,000 messages: SQLite's checkpoints / checkpoints in steps", newer, older, {
+            orThirdOfRun: true,
+        });
+        // Nothing is left behind: a last step finds every page of the WAL already in the database file.
+        const last = walStep();
+        assert.equal(last.checkpointed, last.log, "the WAL is written back in full: no reader or writer held it");
+    });
+
+    it("a fill of 60,000 rows takes a checkpoint step between its steps", async () => {
+        const opaque = "VNOISED0000000000000000000000093";
+        account(60_000, { senderId: opaque });
+        walStepStats({ reset: true });
+        const r = await fillInSlices([opaque], (id, limit) =>
+            fillOpaqueSender(id, "1000000000000000407", "N", { limit }),
+        );
+        const steps = walStepStats({ reset: true });
+        assert.equal(r.changed, 60_000);
+        assert.ok(steps.steps >= 1, `checkpointed between steps (${steps.steps})`);
+    });
+
+    it("leaves the checkpoints to a restore's store worker while it has turned them off here", async () => {
+        account(10);
+        const was = setWalAutocheckpoint(0);
+        try {
+            assert.equal(walStep(), null, "the main connection copies none of the worker's pages");
+            assert.notEqual(walStep({ always: true }), null, "the store worker's own steps always run");
+        } finally {
+            setWalAutocheckpoint(was);
+        }
+        walStepStats({ reset: true });
+        await stepPause();
+        assert.equal(walStepStats().steps, 1);
     });
 });

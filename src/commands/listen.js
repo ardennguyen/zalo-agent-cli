@@ -76,6 +76,7 @@ import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-
 import { checkDiskRoom, describeQuotaEvent, startStorageJobs, startUsageCache } from "../core/storage-quota.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, setGroupGoneSink } from "../core/group-exit.js";
+import { describeConversationGone, setConversationGoneSink } from "../core/conversation-gone.js";
 import { purgeDeadDeliveries, startWebhookDelivery } from "../core/webhook-outbox.js";
 import { createDaemonHealth, describeHealth } from "../core/daemon-health.js";
 import { describeSessionExpiry, sessionExpiryFor } from "../core/session-expiry.js";
@@ -727,6 +728,13 @@ export function registerListenCommand(program) {
             // group_gone (src/core/group-exit.js): our own exit seen live, a disband found by group info, a
             // keep -> purge switch acted on. Reported like any other event (stdout, webhook, JSONL), never gated.
             setGroupGoneSink((event) => emitEvent(event, describeGroupGone(event)));
+            // conversation_gone (src/core/conversation-gone.js): a conversation deleted, a group disbanded, left or
+            // removed from; ids only, reported like any other event.
+            setConversationGoneSink((e) => {
+                const { event, accountId = activeAcc.ownId, ...rest } = e;
+                const out = { event, accountId: String(accountId), ...rest };
+                emitEvent(out, describeConversationGone(out));
+            });
             // The usage, kept in memory and walked in the background (never on this loop), as `mcp start` keeps it.
             const usageCache = startUsageCache({
                 ownId: activeAcc.ownId,

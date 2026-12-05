@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { performance } from "node:perf_hooks";
 import { dirname } from "node:path";
 import { openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
 import { assertLeaseCurrent } from "./fleet-lease.js";
@@ -659,6 +660,51 @@ export function purgeMessagesThrough(cutoff) {
         }
         return { rows, reactions, files, floor: retentionFloor };
     })();
+}
+
+/** What the WAL steps of stepped work did on this thread's connection ({@link walStep}). */
+const walSteps = { steps: 0, maxMs: 0, totalMs: 0 };
+
+/**
+ * One small step of writing the WAL back into the database file, between two steps of stepped work (a large delete,
+ * a fill, a purge, an offline backlog, a restore's batches): a `PASSIVE` checkpoint, which never waits for another
+ * connection. Taken after every step, each copies the pages of one step only. Left to SQLite, the commit that takes
+ * the WAL past 1000 pages copies all of them at once, on the thread of whoever commits: 200-380 ms of a daemon's main
+ * loop in one stretch, every ~16 steps of a delete.
+ *
+ * Skipped, by default, while this connection's automatic checkpoints are off: a restore's store worker then owns the
+ * checkpoints of the WAL it fills (./sync-v2/store-client.js), and a step here would copy its pages. The store worker
+ * itself passes `always`.
+ *
+ * @param {{always?: boolean}} [opts]
+ * @returns {{ms: number, log: number, checkpointed: number, busy: number}|null} null when skipped
+ */
+export function walStep({ always = false } = {}) {
+    if (!db) return null;
+    try {
+        if (!always && Number(db.pragma("wal_autocheckpoint", { simple: true })) === 0) return null;
+        const t0 = performance.now();
+        const [r] = db.pragma("wal_checkpoint(PASSIVE)");
+        const ms = performance.now() - t0;
+        walSteps.steps++;
+        walSteps.totalMs += ms;
+        if (ms > walSteps.maxMs) walSteps.maxMs = ms;
+        return { ms, log: Number(r?.log) || 0, checkpointed: Number(r?.checkpointed) || 0, busy: Number(r?.busy) || 0 };
+    } catch {
+        return null; // the database was closed meanwhile, or is not in WAL mode
+    }
+}
+
+/**
+ * The WAL steps taken on this thread's connection since the last reset: how many, the longest and the total time.
+ *
+ * @param {{reset?: boolean}} [opts]
+ * @returns {{steps: number, maxMs: number, totalMs: number}}
+ */
+export function walStepStats({ reset = false } = {}) {
+    const out = { ...walSteps };
+    if (reset) Object.assign(walSteps, { steps: 0, maxMs: 0, totalMs: 0 });
+    return out;
 }
 
 /**
@@ -2655,6 +2701,28 @@ export function removeReminder(reminderId, threadIds) {
         .map((r) => r.threadId);
     const removed = db.prepare(`DELETE FROM reminders WHERE ${where}`).run(String(reminderId), ...ids).changes;
     return { removed, threadIds: hit };
+}
+
+/**
+ * The conversations the cache knows a poll or a reminder in (none when it does not know it). MCP per-agent privacy
+ * checks them for a call that gives only the poll's or the reminder's id.
+ *
+ * @param {"poll"|"reminder"} kind
+ * @param {string|number} itemId
+ * @returns {string[]}
+ */
+export function getBoardThreadsOf(kind, itemId) {
+    if (!db) throw new Error("Database not initialized");
+    const sql =
+        kind === "poll"
+            ? "SELECT DISTINCT threadId FROM board_items WHERE boardType = 3 AND itemId = ?"
+            : "SELECT DISTINCT threadId FROM reminders WHERE reminderId = ?";
+    return db
+        .prepare(sql)
+        .all(String(itemId))
+        .map((r) => r.threadId)
+        .filter(Boolean)
+        .map(String);
 }
 
 /** Reminders for a thread, or all of them, soonest start first. */

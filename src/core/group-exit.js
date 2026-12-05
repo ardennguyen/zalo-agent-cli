@@ -41,6 +41,8 @@ import { recordGroupInfoMembers } from "./known-ids.js";
 import { readStorageFile } from "./keystore/config.js";
 import { getMediaLinks } from "./media-deliver.js";
 import { policyFor } from "./policy-layer.js";
+import { stepPause } from "./sync-v2/slices.js";
+import { emitConversationGone, reasonOfGroupExit } from "./conversation-gone.js";
 
 /** What happens to a gone group's local history. */
 export const ON_LEAVE_MODES = Object.freeze(["purge", "keep"]);
@@ -222,9 +224,6 @@ function deliver(event) {
     }
 }
 
-/** Let timers and socket reads run (setImmediate: after the I/O that is waiting). */
-const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
-
 /** What a purge step yields between two chunks. */
 const CHUNK_DONE = "chunk";
 
@@ -311,7 +310,7 @@ export function purgeGroupHistorySync(threadId) {
  *   (tests)
  * @returns {Promise<ReturnType<typeof emptyCounts>>}
  */
-export async function purgeGroupHistory(threadId, { sliceMs = 25, pause = yieldToLoop, chunk = 500 } = {}) {
+export async function purgeGroupHistory(threadId, { sliceMs = 25, pause = stepPause, chunk = 500 } = {}) {
     const out = emptyCounts();
     let sliceStart = performance.now();
     const steps = purgeSteps(String(threadId), out, { chunk });
@@ -357,6 +356,16 @@ export function applyGroupExit({ ownId, threadId, reason, at = Date.now(), mode,
     if (running) return running;
     const job = (async () => {
         const marked = markGroupGone(id, { at, reason });
+        // The consumers' conversation_gone (./conversation-gone.js), at once, before any purge; a keep -> purge switch
+        // (`policy`) is no new exit.
+        if (source !== "policy")
+            emitConversationGone({
+                accountId: ownId,
+                threadId: id,
+                threadType: "group",
+                reason: reasonOfGroupExit(reason),
+                at: marked.leftAt,
+            });
         const { mode: chosen, source: modeSource } = mode ? { mode, source: "pinned" } : resolveGroupOnLeave(ownId);
         let purged = null;
         if (chosen === "purge") {

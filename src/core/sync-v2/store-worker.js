@@ -32,7 +32,7 @@
  * its rows); decoding runs beside them.
  */
 import { parentPort, workerData } from "node:worker_threads";
-import { attachWriterDb, closeDb } from "../db.js";
+import { attachWriterDb, closeDb, setWalAutocheckpoint, walStep } from "../db.js";
 import { createMainFirst } from "../worker-heartbeat.js";
 import { decodeBatch } from "../../zalo/transfer-sync/decode.js";
 import { createDecodePool } from "../../zalo/transfer-sync/decode-pool.js";
@@ -54,13 +54,24 @@ const { mainFirst, stats: holdOff } = createMainFirst(data.heartbeat, {
     ...(Number.isFinite(data.maxHoldOffMs) && { maxHoldOffMs: data.maxHoldOffMs }),
 });
 
-/** Between two write transactions: a short gap, and none starts while the main thread is held. */
+/**
+ * Between two write transactions: a short gap, the last transaction's WAL pages written back in a small step of their
+ * own (db.js `walStep`: SQLite's own checkpoint copies 1000 pages at once, inside the commit that crosses its mark, and
+ * that transaction then holds the database for hundreds of ms), and none starts while the main thread is held.
+ */
 const pause = async () => {
     await sleep(gapMs);
+    walStep({ always: true });
     await mainFirst();
 };
 
 attachWriterDb(data.db);
+// This connection checkpoints in steps between its transactions (pause), never inside a commit.
+try {
+    setWalAutocheckpoint(0);
+} catch {
+    /* not essential */
+}
 
 const codecsReady = (async () => {
     if (data.codecsModule) {
@@ -138,6 +149,8 @@ const handlers = {
         serial(async () => {
             held.clear();
             await pool?.close();
+            // The last transaction's pages, before the main connection takes the checkpoints back.
+            walStep({ always: true });
             closeDb();
             return {};
         }),

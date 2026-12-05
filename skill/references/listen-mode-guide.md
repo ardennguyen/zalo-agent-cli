@@ -116,11 +116,13 @@ A message the daemon got from the offline queue on (re)connect, rather than live
 {"event":"account_state","accountId":"...","state":"connected","previous":"connecting","at":"2026-01-01T00:00:00.000Z","detail":{"presence":"on-demand"}}
 {"event":"queue_overflow","accountId":"...","fromTs":0,"toTs":0,"queues":["510_1"],"direct":true,"groups":{"checked":12,"active":3,"added":40,"complete":true},"pending":true,"command":"zalo-agent sync --from 2026-01-01","at":0}
 {"event":"storage_quota","accountId":"...","level":"warn","scope":"account","usedBytes":0,"limitBytes":0,"overSince":null,"purgeAt":null}
+{"event":"conversation_gone","accountId":"...","threadId":"...","threadType":"dm|group","reason":"deleted|disbanded|left|removed","at":"2026-01-01T00:00:00.000Z"}
 ```
 - `account_state` `state`: `idle` (socket parked), `connecting`, `connected`, `kicked` (said just before exit 3), `yielded`, `login_needed` (while logging in again), `signed_out`, `maintenance`; `previous` is the state before; `detail.presence` the presence mode. `/status` carries the current one as `accountState`.
 - `queue_overflow`: `queues` the queues Zalo dropped from, `direct` whether 1-1 messages may be missing, `groups` the group repair (`null` when no group queue overflowed), `pending` whether a gap stays open, `command` the restore to run (or `null`).
 - `storage_quota` `level`: `warn` (past `quota.warnAt`), `over` (the grace period starts: `overSince`, `purgeAt`), `grace_ending` (`daysLeft`: 7, then 1), `purged` (adds `freedBytes`, `media`, `messages`), `ok` (back under the limit); a tenant's quota adds `scope: "tenant"` and `tenantId`. Caching goes on while over the limit; only after `quota.graceDays` (45) is anything purged.
 - `group_gone` (shown above): one per group exit, purged or kept.
+- `conversation_gone` (3.8.1): one when a conversation stops being the account's, for a consumer keeping its own copy: `deleted` (deleted live, on another device, in the zCloud queue, or by `zalo_conversation` `delete`; the same delete seen again says nothing), `disbanded`, `left`, `removed` (removed or blocked from the group; said before any purge). `threadType` is left out when the cache does not know the conversation; `at` is when it happened.
 
 The catalog, reminder and device events are opt-in (`--events catalog,reminder,devices`), as are `typing`, `online_status` (`--events online`) and `settings_changed` (`--events settings`). `control` carries the control's own data whole and no other field of it is promised; the device list arrives without its signed identity material (`encIdentity`, `encAccSign`).
 Route by `event` field in webhook receiver.

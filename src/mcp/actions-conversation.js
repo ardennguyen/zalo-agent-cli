@@ -7,6 +7,7 @@
 import { z } from "zod";
 import { MUTE_ACTION } from "../zalo/enums.js";
 import { getMessages, getOrphanThreads, markThreadGone } from "../core/db.js";
+import { emitConversationGone } from "../core/conversation-gone.js";
 import { markConversationRead, seenMessages, unreadMarkAnchor } from "../core/receipts.js";
 import { sendTyping } from "../core/typing.js";
 import { setBlockSharing } from "../core/block-sharing.js";
@@ -475,6 +476,14 @@ export const CONVERSATION_ACTIONS = {
                 );
             }
             await ctx.api.deleteChat(anchor, a.threadId, type);
+            // The consumers' conversation_gone (src/core/conversation-gone.js): the echo Zalo sends back falls under
+            // the marker raised below and says nothing.
+            emitConversationGone({
+                accountId: ctx.ownId(),
+                threadId: String(a.threadId),
+                threadType: ctx.threadTypeName(type),
+                reason: "deleted",
+            });
             // Zalo forgets it; the cache flags it, so its leftovers surface as orphaned (see `conv delete`).
             try {
                 markThreadGone(String(a.threadId));

@@ -184,6 +184,13 @@ const TOO_MANY_REQUESTS = 221;
  * group no longer exists (161), the account is not a member (164) or not allowed in it (166, and 167 as group info
  * answers it), the DM's peer is not a friend (-20017) or blocked this account (-20018). Asking again changes nothing
  * until the conversation comes back (a rejoin, a new message), so such a thread is `gone`, not failed.
+ *
+ * Where the codes come from (3.8.1 check): 161, 164, 166, -20017 and -20018 are the board errors Zalo
+ * names (group not found, not a member, not allowed, not a friend, blocked); 167 is the not-a-member answer measured
+ * live on a group the account had left (group info, leave). 166 also means "poll closed" to the poll calls, which
+ * this table never sees: it is read for the board and reminder lists only. Not observed on a board list live: a
+ * gone group's reminder list answers with an error whose data is "[]", which the list reads as an empty page, so
+ * such a group counts as done there, never failed.
  */
 export const BOARD_GONE_CODES = Object.freeze({
     161: "group-not-found",

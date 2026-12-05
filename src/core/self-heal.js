@@ -112,7 +112,7 @@ import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
 import { CMD_VERIFY, createQueueVerifier, idsOf } from "../zalo/queues/queue-verify.js";
 import { controlCursorsOf, readControls } from "../zalo/queues/control-queue.js";
 import { describeGap } from "./sync-v2/gap-advice.js";
-import { STORE_SLICE_MS, yieldLoop } from "./sync-v2/slices.js";
+import { STORE_SLICE_MS, stepPause } from "./sync-v2/slices.js";
 import { performance } from "node:perf_hooks";
 import { queueOverflowEvent, repairGroupsFromCloud } from "./overflow-repair.js";
 
@@ -451,7 +451,7 @@ export function createSelfHeal({
         let since = performance.now();
         for (const raw of rows) {
             if (performance.now() - since >= STORE_SLICE_MS) {
-                await yieldLoop();
+                await stepPause();
                 since = performance.now();
             }
             storeRow(queue, raw, ownId, cursorId, out);

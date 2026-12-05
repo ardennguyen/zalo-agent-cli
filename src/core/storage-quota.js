@@ -55,7 +55,7 @@ import * as cacheDb from "./db.js";
 import { checkLock } from "./lock.js";
 import { openDatabase } from "./sqlite.js";
 import { purgeKeptGoneGroups, purgeKeptGoneGroupsSync } from "./group-exit.js";
-import { STORE_SLICE_MS, yieldLoop } from "./sync-v2/slices.js";
+import { STORE_SLICE_MS, stepPause } from "./sync-v2/slices.js";
 import { performance } from "node:perf_hooks";
 
 const DAY_MS = 86_400_000;
@@ -1073,7 +1073,7 @@ export async function runStoragePassSliced({ goneGroups = "sync", ...args }) {
     for (;;) {
         const r = steps.next();
         if (r.done) return r.value;
-        await yieldLoop();
+        await stepPause();
     }
 }
 

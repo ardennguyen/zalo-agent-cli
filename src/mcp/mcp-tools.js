@@ -26,6 +26,7 @@ import {
     getMessagesInRange,
     getAllMessagesInRange,
     getMessageById,
+    getBoardThreadsOf,
     getMessageForAction,
     getDisplayName,
     getStoredName,
@@ -151,6 +152,7 @@ import {
 import { actionTool, confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { gateToolsByPresence } from "./tool-presence.js";
 import { allowUnknownInput, guardKnownIds } from "./known-id-guard.js";
+import { CONVERSATION_LISTS, ROUTED_THREADS, routedConversationList, routedRefusal } from "./routed-threads.js";
 import { REMOTE_FILE_HINT, fileItemSchema, fileResolver, fileSourceSchema } from "./file-input.js";
 import { FILE_META, fileTool } from "./file-tool.js";
 import { generateQrTransferImage, qrTransferCaption } from "../utils/bank-helpers.js";
@@ -583,6 +585,26 @@ function mapResultLists(result, fn) {
 }
 
 /**
+ * A tool reply with its JSON body passed through `fn`. Errors and non-JSON replies come back as they were.
+ *
+ * @param {object} result
+ * @param {(body: object) => object} fn
+ * @returns {object}
+ */
+function mapResultBody(result, fn) {
+    if (!result || result.isError) return result;
+    const content = (result.content ?? []).map((c) => {
+        if (c?.type !== "text" || typeof c.text !== "string" || !c.text.startsWith("{")) return c;
+        try {
+            return { ...c, text: JSON.stringify(fn(JSON.parse(c.text))) };
+        } catch {
+            return c;
+        }
+    });
+    return { ...result, content };
+}
+
+/**
  * One cached message as zalo_get_history returns it.
  * @param {object} m - a `messages` row
  * @returns {object}
@@ -749,6 +771,7 @@ function cacheHistory(threadId, limit, before, nameCache) {
 const SYSTEM_EVENTS_NOTE =
     "A system event arrives in the same list with `system: true` and `msgId` null, only to a read or wait that names no `threadId`; each has a `type` and a `text` to show a person. " +
     "`account_state`: the account's connection state changed (`state` idle, connecting, connected, kicked, yielded, login_needed, signed_out or maintenance, `previous`, `detail`); yielded and signed_out refuse every call until a person acts, as `text` says; a park and the wake that ends it are not in the buffer. " +
+    "`conversation_gone`: a conversation is no longer the account's (`threadId`, `threadType`, `reason` deleted, disbanded, left or removed, `at`); ids only, the same event as the webhook's. " +
     "`group_gone`: the account left, was removed or blocked from, or saw the disbanding of the group in `threadId` (`reason`, `leftAt`, `mode` purge or keep, `purged` counts). " +
     "`queue_overflow`: Zalo's offline queue overflowed and messages from `fromTs` to `toTs` were dropped (`queues`, `groups` repair counts, `pending`; when pending, `command` is the sync the owner runs, which taps the phone). " +
     "`session_expiring`: the account's saved login ends by itself on `expiresAt` (`daysLeft`, `threshold` 14, 7, 3, 1 or 0 once `expired`); the owner renews it with a QR login (`command`), or, while `renewUrl` is set (until `renewExpiresAt`), by scanning that one-time link with the account's phone; once it ends every call is refused until then. " +
@@ -940,8 +963,25 @@ export function registerTools(
             "zalo_get_messages",
             "zalo_wait_for_message",
         ];
-        const ISOLATED_READS = ["zalo_get_history", "zalo_view_media", "zalo_get_group_members", "zalo_coverage"];
         const ISOLATED_LISTS = ["zalo_search_messages", "zalo_list_conversations", "zalo_list_threads"];
+        // The cache's answers for a call naming a message, a poll or a reminder without its conversation.
+        const cached = (fn) => {
+            try {
+                return fn();
+            } catch {
+                return null; // no database (a bare server): unknown, refused under privacy
+            }
+        };
+        const look = {
+            messageThread: (msgId) => cached(() => getMessageById(String(msgId))?.threadId ?? null),
+            pollThreads: (pollId) => cached(() => getBoardThreadsOf("poll", pollId)) ?? [],
+            reminderThreads: (reminderId) => cached(() => getBoardThreadsOf("reminder", reminderId)) ?? [],
+        };
+        const isOwnChat = (threadId) => {
+            if (String(threadId).toLowerCase() === "me") return true;
+            if (ownIdOf(api) && String(threadId) === String(ownIdOf(api))) return true;
+            return Boolean(router?.isMyDocuments?.(threadId));
+        };
         server.registerTool = (name, meta, handler) => {
             const inner = name === "zalo_forward_message" ? trackAgentSend(handler) : handler;
             return raw(name, meta, async (...args) => {
@@ -950,16 +990,16 @@ export function registerTools(
                 });
                 try {
                     const who = callerOf(args[0]?.consumer ?? null);
-                    if (router?.enabled() && (ISOLATED_READS.includes(name) || ISOLATED_LISTS.includes(name)))
+                    if (router?.enabled() && (ROUTED_THREADS[name] || ISOLATED_LISTS.includes(name)))
                         await router.ready?.(who);
-                    // Per-agent privacy (Pro): a conversation never routed to this agent cannot be read.
-                    if (
-                        router &&
-                        ISOLATED_READS.includes(name) &&
-                        args[0]?.threadId &&
-                        !router.mayRead(who, args[0].threadId)
-                    )
-                        return err("NOT_ROUTED: this conversation was not routed to you.");
+                    // Per-agent privacy (Pro): a conversation never routed to this agent cannot be read or acted in,
+                    // by any tool (src/mcp/routed-threads.js); an owner_access window opens it as for a read or send.
+                    const isolated = Boolean(router?.isolates?.(who));
+                    const mayUse = (t) => router.mayRead(who, t);
+                    if (isolated && ROUTED_THREADS[name]) {
+                        const refusal = routedRefusal(name, args[0] ?? {}, { mayUse, look, isOwn: isOwnChat });
+                        if (refusal) return err(refusal);
+                    }
                     let result = await inner(...args);
                     if (SENT_BY_READS.includes(name)) result = annotateSentBy(result, buffer.sentBy);
                     if (router?.enabled()) {
@@ -971,6 +1011,8 @@ export function registerTools(
                             result = mapResultLists(result, (list) =>
                                 list.filter((m) => !m?.threadId || router.mayRead(who, m.threadId)),
                             );
+                        else if (isolated && name === "zalo_conversation" && CONVERSATION_LISTS.has(args[0]?.action))
+                            result = mapResultBody(result, (body) => routedConversationList(body, mayUse));
                     }
                     return result;
                 } finally {
@@ -1138,7 +1180,7 @@ export function registerTools(
                 // An explicit cursor is honored as given; 0 starts after what this consumer marked read.
                 const from = since > 0 ? since : buffer.readCursor(consumer);
                 const result = buffer.read(threadId, from, limit);
-                // A system event (account_state, group_gone, queue_overflow, session_expiring, session_renewed, storage_quota) is passed on as it is.
+                // A system event (account_state, conversation_gone, group_gone, queue_overflow, session_expiring, session_renewed, storage_quota) is passed on as it is.
                 const order = result.messages;
                 const system = new Map(order.filter((m) => m?.system).map((m) => [m._cursor, m]));
                 result.messages = order.filter((m) => !m?.system);
@@ -1917,7 +1959,9 @@ export function registerTools(
                 allowUnknown: allowUnknownInput(),
                 threadId: z
                     .string()
-                    .describe("The conversation: the other person's user id for a DM, the group id for a group."),
+                    .describe(
+                        "The conversation: the other person's user id for a DM, the group id for a group; `me` (or the account's own uid) for the owner's My Documents.",
+                    ),
                 threadType: z
                     .enum(["dm", "group"])
                     .optional()
@@ -1971,7 +2015,22 @@ export function registerTools(
                     .describe("Only the last period, ending now: 7d, 2w, 3m, 1y or 12h (replaces `since`)."),
             }),
         },
-        async ({ threadId, threadType: threadTypeIn, limit: limitIn, scan, lastMsgId, before, since, until, last }) => {
+        async ({
+            threadId: threadIdIn,
+            threadType: threadTypeInRaw,
+            limit: limitIn,
+            scan,
+            lastMsgId,
+            before,
+            since,
+            until,
+            last,
+        }) => {
+            // `me`, or the account's own uid, is My Documents (its threadId is loginInfo.send2me_id), as for a send.
+            const self = selfThread(api, threadIdIn, threadTypeInRaw);
+            if (self?.error) return err(self.error);
+            const threadId = self ? self.threadId : threadIdIn;
+            const threadTypeIn = self ? "dm" : threadTypeInRaw;
             if (isHiddenThread(threadId)) return err(HIDDEN_THREAD);
             const threadType = resolveThreadType(threadId, threadTypeIn);
             // No limit: every message. A limit is a page.
@@ -2978,7 +3037,7 @@ export function registerTools(
         {
             title: "Lookup Zalo User",
             description:
-                "Look up a Zalo user by phone number (`phone`), username (`username`) or user id (`userId`), or read this logged-in account's own profile (`self: true`). Use it to find someone's `userId`, which is also the `threadId` of your 1-1 conversation with them, before sending a message or a contact card. " +
+                "Look up a Zalo user by phone number (`phone`), username (`username`) or user id (`userId`), or read this logged-in account's own profile (`self: true`; its reply also has `myDocumentsId`, the threadId of the owner's My Documents, which `me` stands for). Use it to find someone's `userId`, which is also the `threadId` of your 1-1 conversation with them, before sending a message or a contact card. " +
                 "A found user's reply also has `mutualGroups`: `{count, groups: [{groupId, name}]}`, the groups you share with them as Zalo shows on a profile (friends and strangers alike; groups in hidden chats are left out unless hidden chats are included), or `{error}` when that read failed.",
             inputSchema: z
                 .object({
@@ -3010,9 +3069,17 @@ export function registerTools(
                     const p = info?.profile || info || {};
                     const ownId = ownIdOf(api) || p.userId || null;
                     if (p.displayName || p.zaloName) syncJobs?.onSelfName?.(p.displayName || p.zaloName);
+                    // My Documents (the owner's own chat): its threadId, which `me` stands for in every tool.
+                    let myDocumentsId = null;
+                    try {
+                        myDocumentsId = api.getContext?.()?.loginInfo?.send2me_id ?? null;
+                    } catch {
+                        /* no login context */
+                    }
                     return ok({
                         mode: "self",
                         ownId,
+                        myDocumentsId: myDocumentsId === null || myDocumentsId === "" ? null : String(myDocumentsId),
                         displayName: p.displayName || p.zaloName || null,
                         zaloName: p.zaloName || null,
                         phoneNumber: p.phoneNumber || null,

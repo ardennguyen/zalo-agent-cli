@@ -17,6 +17,7 @@ import {
     insertMessage,
     insertMessageIfAbsent,
     getThreadDeleteMarker,
+    getThreadType,
     runInTransaction,
     upsertThread,
     upsertReaction,
@@ -38,7 +39,8 @@ import {
     LIVE_GROUP_EVENT_PREFIX,
 } from "./db.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
-import { yieldLoop } from "./sync-v2/slices.js";
+import { stepPause } from "./sync-v2/slices.js";
+import { emitConversationGone } from "./conversation-gone.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
 import { aliasSnapshot } from "./contact-names.js";
 import { exitReasonOf } from "./group-exit.js";
@@ -611,6 +613,17 @@ export function conversationDeleteCut({ threadId, globalDelMsgId, clientDelMsgId
 export function clearConversationUpTo(d) {
     const where = conversationDeleteCut(d);
     const threadId = String(d.threadId);
+    // A delete newer than the conversation's marker is news for the consumers (conversation_gone); the same delete
+    // seen again (live, then in the cloud queue; a replay) raises nothing and says nothing.
+    if (where.cut > 0 && where.cut > (getThreadDeleteMarker(threadId) ?? 0)) {
+        let threadType = null;
+        try {
+            threadType = getThreadType(threadId);
+        } catch {
+            /* unknown: left out */
+        }
+        emitConversationGone({ threadId, threadType, reason: "deleted", at: Number(d.at) || where.cut });
+    }
     const count = where.cut > 0 ? countThreadUpTo(threadId, where.cut) : 0;
     if (count <= CLEAR_AT_ONCE_MAX) {
         const res = clearThreadUpTo(threadId, where.cut);
@@ -639,7 +652,8 @@ function queueChunkedClear(threadId, cut) {
     const job = prior
         .then(async () => {
             for (;;) {
-                await yieldLoop();
+                // The loop handed back, and the last chunk's WAL pages written back in a small step of their own.
+                await stepPause();
                 const r = deleteThreadChunkUpTo(threadId, cut, CLEAR_CHUNK);
                 for (const f of r.localPaths) dropMediaFile(f);
                 if (r.deleted < CLEAR_CHUNK) break;

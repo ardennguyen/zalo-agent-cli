@@ -19,6 +19,7 @@ import { tool } from "./support/mcp-send-harness.js";
 import { accountStateSystemEvent } from "../../src/core/account-state.js";
 import { pickName } from "../../src/core/contact-names.js";
 import { groupGoneSystemEvent } from "../../src/core/group-exit.js";
+import { conversationGoneSystemEvent } from "../../src/core/conversation-gone.js";
 import { queueOverflowSystemEvent } from "../../src/core/overflow-repair.js";
 import { quotaSystemEvent } from "../../src/core/storage-quota.js";
 
@@ -151,12 +152,19 @@ describe("the read and wait tools describe what the buffer really carries", () =
     const systemTypes = [
         accountStateSystemEvent({ accountId: "1", state: "connected" }).type,
         groupGoneSystemEvent({ threadId: "2", reason: "leave", mode: "keep" }).type,
+        conversationGoneSystemEvent({ event: "conversation_gone", threadId: "3", reason: "deleted" }).type,
         queueOverflowSystemEvent({ fromTs: 0, toTs: 1, queues: ["user"], pending: false }).type,
         quotaSystemEvent({ accountId: "1", level: "ok" }).type,
     ];
 
     it("name every system event type, not only storage_quota", () => {
-        assert.deepEqual([...systemTypes].sort(), ["account_state", "group_gone", "queue_overflow", "storage_quota"]);
+        assert.deepEqual([...systemTypes].sort(), [
+            "account_state",
+            "conversation_gone",
+            "group_gone",
+            "queue_overflow",
+            "storage_quota",
+        ]);
         for (const name of ["zalo_get_messages", "zalo_wait_for_message"]) {
             const d = tools.get(name).meta.description;
             for (const type of systemTypes) assert.ok(d.includes(`\`${type}\``), `${name}: ${type}`);

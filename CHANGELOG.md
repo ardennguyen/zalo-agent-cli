@@ -9,6 +9,23 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.8.1] — 2026-12-05
+
+#### Added
+
+- **`conversation_gone`: one event when a conversation stops being the account's**, for a consumer that keeps its own copy of the account's conversations (a companion): `{event: "conversation_gone", accountId, threadId, threadType: "dm"|"group", reason, at}`, ids only, `at` in ISO-8601 UTC. `reason` is `deleted` (the conversation was deleted: live, on another of the owner's devices, found in the zCloud queue, or by this server's own `zalo_conversation` `delete`), `disbanded` (the group was disbanded or dispersed), `left` (the account left it) or `removed` (removed, or removed and blocked, from it). A daemon (`mcp start`) sends it to its webhook, the same signed receiver and outbox as the message events, and to the live buffer as a system event (`zalo_get_messages`, `zalo_wait_for_message`); `listen` prints it and writes it to its JSONL and webhook. A group exit says it at once, before any purge; the same delete seen again (live, then in the cloud queue) says nothing; a hidden chat's is left out unless hidden chats are shown.
+- **`zalo_lookup_user` with `self: true` returns `myDocumentsId`**: the threadId of the owner's My Documents, which `me` stands for in the tools.
+- **`zalo_get_history` takes `me`** (or the account's own user id) for My Documents, as the send tools do.
+
+#### Changed
+
+- **Per-agent privacy covers every tool that acts in a conversation.** With `routing.isolation` on, an agent was kept out of conversations never routed to it for reading and sending only: `zalo_react`, `zalo_undo`, `zalo_delete_message`, `zalo_conversation` (pin, mute, archive, hide, read marks, delete...), `zalo_poll`, `zalo_note`, `zalo_reminder`, `zalo_group`, `zalo_label` `assign`/`unassign`, `zalo_cloud`, `zalo_sync`, `zalo_read` and `zalo_write` still acted there. Now every one of them uses the same grant as a read or a send (routed to the agent, a route naming the conversation or its label, the default route's or a service's open conversation, an `owner_access` window) and refuses any other conversation with `NOT_ROUTED` before anything reaches Zalo. A call naming a message, a poll or a reminder without its conversation (`zalo_undo` by `msgId`, `zalo_poll` `vote` by `pollId`, the source message of `zalo_forward_message`, `zalo_view_media` by `msgId`) is checked in the conversation the cache knows it in, and refused when the cache does not know it (name the conversation). My Documents stays open, as for a send. The lists of `zalo_conversation` (`pinned`, `archived`, `muted`, `hidden`) show only the caller's conversations. Without isolation nothing changes.
+
+#### Fixed
+
+- **WAL checkpoints no longer hold a daemon in one stretch during stepped work.** SQLite writes the WAL back inside the commit that takes it past 1000 pages, on the thread that commits: during a large conversation delete, a sender fill, a quota/retention purge, a group-exit purge or an offline backlog, every ~16th step held the main loop 200-380 ms for it. Each of those now writes back the pages of its last step between two steps (a `PASSIVE` checkpoint that never waits for another connection), with the loop handed back before and after. A restore's store worker does the same on its own connection between its transactions (its automatic checkpoints are off), and once more when it closes. Measured on a delete of 60,000 messages with SQLite's automatic checkpoints on (test server): the main loop's longest held stretch went from 588 ms to 38 ms, and the longest checkpoint step took 5 ms.
+- The board errors that mark a conversation `gone` for the boards stage (161, 164, 166, 167, -20017, -20018) were checked against the protocol references: no change. 167 is the not-a-member answer measured live; a gone group's reminder list answers an empty page, so it never counts as a failure.
+
 ## [3.8.0] — 2026-12-02
 
 #### Added
@@ -1246,7 +1263,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.8.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.8.1...v3.0-dev
+[3.8.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.8.1
 [3.8.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.8.0
 [3.7.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.7.3
 [3.7.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.7.2

@@ -447,6 +447,13 @@ export function decide(msg, ctx) {
         return fell("human");
     }
 
+    // 0. Content Zalo withheld (a Zalo Bot's `message.unsupported.received`: a sender in a protected group): no text, so
+    // never a call and never a turn for anyone; stored and listed with its `unsupported` flag.
+    if (msg.unsupported === true || msg.type === "unsupported") {
+        trace.push("content withheld by Zalo: never a call");
+        return result("nobody", "unsupported");
+    }
+
     // 1. A call. In a group the account's tag, when there is one, is left out first (`@Account #dev …`); a call needs
     // no tag (owner, 2026-12-06).
     const callText = msg.threadType === "group" && ctx.mentionsMe ? (ctx.bareText ?? msg.text) : msg.text;

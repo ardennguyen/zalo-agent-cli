@@ -20,6 +20,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **One owner list**: `routing.owners` also takes `bot:<bot name>:<id>` (the owner's id on one of the account's Zalo Bots), beside user ids, `ownerPhones` and a bot's own `owners`.
 - **The assistant receiver gets `actingFor`** (the engine's access decision: the owner's rights for a connection answering no call, else the caller's of the call it answers) instead of `ownerRequest`.
 - `POST /access/<ownId>/route-test` takes `mentionsMe`, `bareText` and `fromDevice` on its message.
+- **Content Zalo withholds is never a call.** A Zalo Bot's `message.unsupported.received` (a sender in a protected group) is stored and listed as before (`type: "unsupported"`, `unsupported: true`, empty `text`) but routed to nobody: no responder's call, routing on or off (the bot's handler, a route and the account's Companion no longer get it as a turn). `zalo_get_messages` says what it means.
+- Unlinking a Zalo Bot (`DELETE /access/<ownId>/bots/<bot>`) leaves another app's webhook alone when that app has taken the bot over (`webhookRemoved: null`). A Zalo Bot in poll mode no longer deletes a webhook another app set: it stops as `taken_over`.
 
 #### Removed
 
@@ -28,6 +30,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 #### Added
 
 - The protocol layer hands every client id it issues to an app hook, `api.onClientId(id)`.
+- **A Zalo Bot taken over by another app is noticed, never fought over.** A bot has one webhook URL at Zalo, and another app given the token replaced it silently: the daemon's bot went quiet with no word. The daemon now reads `getWebhookInfo` before it sets a bot's mode and while the bot runs (every 5 minutes ± 30 s, and at once after 30 minutes without updates following some; in poll mode also after a `getUpdates` refusal). A URL that is not its own (or, in webhook mode, none at all twice in a row) stops the bot: state **`taken_over`**, reason `another_app`, a `bot` event, and `takenOver: {at, host}` in `GET /access/<ownId>/bots` (the other URL's host only, never its path or query). Nothing is set or deleted at Zalo then, and a restart stays stopped (the mark is kept in the bot's sealed record). Only the owner takes the bot back: a first link or a new token through `POST /access/<ownId>/bots`, or the new **`POST /access/<ownId>/bots/<bot>/reclaim`** (sets the mode at Zalo once more, answers the bot's new state, audit `bot.reclaim`). The bot's status also shows `appliedAt` and `webhookCheckedAt`.
 
 #### Fixed
 

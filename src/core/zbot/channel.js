@@ -26,10 +26,11 @@ import { fork } from "node:child_process";
 import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BotApiError, MAX_TEXT, botTextLength, createBotClient, redactBotToken } from "./api.js";
-import { accountBots, publicAccountBot } from "./account-bots.js";
+import { accountBots, markBotApplied, markBotTakenOver, publicAccountBot } from "./account-bots.js";
 import { BOT_DEFAULTS, resolveBots } from "./settings.js";
 import { botSentRow, createSeenIds, normalizeBotUpdate, parseBotThreadId } from "./ingest.js";
 import { createBotState, createPacer } from "./send-state.js";
+import { TAKEN_OVER_REASON } from "./worker.js";
 
 /** The account states the bots run in (the login is healthy, connected or parked). */
 const HEALTHY = new Set(["connected", "idle"]);
@@ -144,6 +145,8 @@ const SEND_ERRORS = Object.freeze({
  */
 /** How long after a bot's send its echo in the account's own chats is recognized. */
 export const ECHO_WINDOW_MS = 60_000;
+/** How long `reclaim` waits for the worker to put the bot back before it answers (the `bot` event follows anyway). */
+export const RECLAIM_WAIT_MS = 10_000;
 
 /** A text as the echo check compares it: letters and digits only, lowercase (formatting may differ between the two). */
 export function echoKey(text) {
@@ -248,6 +251,11 @@ export function createBotChannel({
                     webhookUrl: b.webhookUrl,
                     webhookSecret: recs[b.slug].webhookSecret ?? null,
                     secretKey: recs[b.slug].webhookSecret ? String(recs[b.slug].updatedAt ?? "") : null,
+                    // Who holds the bot at Zalo (./worker.js): the owner's claim not carried out yet, another app's
+                    // takeover, the hash of the URL this engine registered last.
+                    pendingClaim: recs[b.slug].pendingClaim ?? null,
+                    takenOver: recs[b.slug].takenOver ?? null,
+                    appliedUrlHash: recs[b.slug].appliedUrlHash ?? null,
                 })),
             events: s.events ? { url: s.events.url, secret } : null,
         };
@@ -310,10 +318,58 @@ export function createBotChannel({
         else if (m.type === "status") {
             workerStatus = m.status ?? null;
             publishChanges();
+            settleWaiters();
+        } else if (m.type === "applied" || m.type === "takenOver") {
+            noteOwnership(m);
         } else if (m.type === "update") {
             const r = await handleUpdate({ slug: m.slug, update: m.update, source: m.source, eventId: m.eventId });
             child?.send({ type: "delivered", id: m.id, stored: r.stored, leaseLost: r.leaseLost === true });
         }
+    }
+
+    /** The worker set a bot's mode at Zalo, or found another app holding it: kept in the bot's record. */
+    function noteOwnership(m) {
+        const slug = String(m.slug ?? "");
+        let changedRec = null;
+        try {
+            changedRec =
+                m.type === "applied"
+                    ? markBotApplied(accountDir, slug, {
+                          tokenKey: m.tokenKey,
+                          urlHash: m.urlHash ?? null,
+                          claim: m.claim ?? null,
+                      })
+                    : markBotTakenOver(accountDir, slug, {
+                          tokenKey: m.tokenKey,
+                          host: m.host ?? null,
+                          claimDone: m.claimDone ?? null,
+                      });
+        } catch (e) {
+            log(`[bots] ${slug}: the bot's record was not updated (${e.message})`);
+            return;
+        }
+        if (!changedRec) return;
+        if (m.type === "takenOver")
+            log(
+                `[bots] ${slug}: taken over by another app (${m.host ?? "no webhook left"}); kept until the owner takes it back`,
+            );
+        child?.send(workerConfig());
+        publishChanges();
+    }
+
+    // `reclaim` waits for the worker's answer (a status where the bot left `taken_over`), at most RECLAIM_WAIT_MS.
+    const waiters = new Set();
+    function settleWaiters() {
+        for (const w of [...waiters]) if (w.done()) w.resolve();
+    }
+    function waitFor(done, ms) {
+        if (done()) return Promise.resolve();
+        return new Promise((resolve) => {
+            const w = { done, resolve: () => (clearTimeout(t), waiters.delete(w), resolve()) };
+            const t = setTimeout(() => w.resolve(), ms);
+            t.unref?.();
+            waiters.add(w);
+        });
     }
 
     // ── Ingest ──
@@ -615,19 +671,33 @@ export function createBotChannel({
                 const b = s.bots.find((x) => x.slug === slug) ?? null;
                 const rec = recs[slug] ?? null;
                 const w = ws.get(slug) ?? null;
+                // Another app holding the bot shows whatever the login does (the owner's notice must not wait for it);
+                // a claim not carried out yet is the worker's to report.
+                const taken = rec?.takenOver && !rec.pendingClaim ? rec.takenOver : null;
                 const st = !rec
                     ? "not_linked"
                     : !b
                       ? "not_configured"
                       : !b.enabled
                         ? "disabled"
-                        : !gate.open
-                          ? "idle"
-                          : (w?.state ?? "starting");
+                        : taken
+                          ? "taken_over"
+                          : !gate.open
+                            ? "idle"
+                            : (w?.state ?? "starting");
+                const view = rec ? publicAccountBot(slug, rec) : { bot: slug };
+                if (rec && st === "taken_over" && !view.takenOver) view.takenOver = w?.takenOver ?? null;
                 return {
-                    ...(rec ? publicAccountBot(slug, rec) : { bot: slug }),
+                    ...view,
                     state: st,
-                    ...(st === "idle" ? { reason: gate.reason } : w?.reason ? { reason: w.reason } : {}),
+                    ...(st === "idle"
+                        ? { reason: gate.reason }
+                        : st === "taken_over"
+                          ? { reason: TAKEN_OVER_REASON }
+                          : w?.reason
+                            ? { reason: w.reason }
+                            : {}),
+                    ...(w?.webhookCheckedAt ? { webhookCheckedAt: w.webhookCheckedAt } : {}),
                     mode: b?.mode ?? null,
                     handler: b?.handler ?? null,
                     tokenState: w?.tokenState ?? (rec ? "ok" : null),
@@ -666,6 +736,7 @@ export function createBotChannel({
                     mode: b.mode,
                     tokenState: b.tokenState,
                     ...(b.quota ? { quota: b.quota } : {}),
+                    ...(b.state === "taken_over" ? { takenOver: b.takenOver ?? { at: null, host: null } } : {}),
                     at: new Date(now()).toISOString(),
                 });
             } catch {
@@ -720,12 +791,23 @@ export function createBotChannel({
                 child?.send({ type: "nudge" });
                 return { nudged: Boolean(child), gate: { open: gate.open, reason: gate.open ? null : gate.reason } };
             }
+            if (action === "reclaim") {
+                // The record already carries the owner's claim (`POST /access/<ownId>/bots/<bot>/reclaim`): the
+                // worker applies it; the answer waits briefly for the bot to leave `taken_over`.
+                const slug = typeof p.bot === "string" ? p.bot : "";
+                reload();
+                const of = () => status().bots.find((x) => x.bot === slug) ?? null;
+                return waitFor(() => {
+                    const b = of();
+                    return !child || !b || !["taken_over", "starting"].includes(b.state);
+                }, RECLAIM_WAIT_MS).then(() => status());
+            }
             if (action === "forget") {
                 if (typeof p.bot === "string") state.forget(p.bot);
                 reload();
                 return status();
             }
-            throw new Error(`unknown bots action "${action}" (status, reload, nudge, forget)`);
+            throw new Error(`unknown bots action "${action}" (status, reload, nudge, reclaim, forget)`);
         },
         stop() {
             stopping = true;

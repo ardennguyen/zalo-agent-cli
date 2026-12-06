@@ -43,6 +43,13 @@ function scriptedClient(script = []) {
             if (next instanceof Error) throw next;
             return typeof next === "function" ? next() : next;
         },
+        // Who holds the webhook (read before the mode is set, and by the check): none, unless a test says.
+        info: { url: null, updated_at: null },
+        infoCalls: 0,
+        async getWebhookInfo() {
+            client.infoCalls += 1;
+            return client.info;
+        },
         async deleteWebhook() {
             calls.push(["deleteWebhook"]);
             return { url: "" };
@@ -231,7 +238,13 @@ describe("bot worker: polling", () => {
             w.stop();
             assert.equal(delivered[0].update.message.message_id, "after-504");
             const methods = api.requests.map((r) => r.method);
-            assert.deepEqual(methods.slice(0, 4), ["deleteWebhook", "getUpdates", "getUpdates", "getUpdates"]);
+            assert.deepEqual(methods.slice(0, 5), [
+                "getWebhookInfo",
+                "deleteWebhook",
+                "getUpdates",
+                "getUpdates",
+                "getUpdates",
+            ]);
             assert.deepEqual(
                 sleeps.filter((ms) => ms < 3600_000),
                 [],

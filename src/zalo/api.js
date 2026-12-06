@@ -28,7 +28,8 @@ import { createListener } from "./listener/listener.js";
  * @property {(key: string|string[]) => string[]} hosts - every base URL the key names, in the map's order
  * @property {(def: object, args?: object) => Promise<any>} call - run an endpoint definition (kernel/endpoint.js)
  * @property {() => number} now - the clock
- * @property {() => number} nextClientId - monotonic client ids: `max(now, last + 1)`
+ * @property {() => number} nextClientId - monotonic client ids: `max(now, last + 1)`; each is passed to
+ *   `api.onClientId(id)` when the app set one
  * @property {import("./kernel/session.js").UploadRegistry} uploads - `ctx.uploadCallbacks`
  * @property {object} api - the composed session object
  */
@@ -77,7 +78,20 @@ export function createApi(ctx, serviceMap, wsUrls, opts = {}) {
         hosts: (key) => hostsOf(api.zpwServiceMap ?? serviceMap, key),
         call: (def, args) => callEndpoint(s, def, args),
         now,
-        nextClientId: createClientIds(now),
+        nextClientId: (() => {
+            const next = createClientIds(now);
+            return () => {
+                const id = next();
+                // The app's hook (`api.onClientId`): it learns every id this session sends with, to tell its own
+                // sends from the owner's on another device. A hook that throws never fails the send.
+                try {
+                    api.onClientId?.(id);
+                } catch {
+                    /* the hook's own failure */
+                }
+                return id;
+            };
+        })(),
         uploads: ctx.uploadCallbacks,
         api,
     };

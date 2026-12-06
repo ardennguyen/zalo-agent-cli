@@ -96,7 +96,7 @@ function harness({ msgId = 424242, delayMs = 0 } = {}) {
     };
     const serviceMap = { chat: ["https://tt-chat-test.invalid"], group: ["https://tt-group-test.invalid"] };
     const api = createApi(ctx, serviceMap, [], { createListener: () => null });
-    return { send: api.sendMessage, sent };
+    return { send: api.sendMessage, sent, api };
 }
 
 /**
@@ -124,6 +124,19 @@ describe("sendMessage reports the clientId it put on the wire", () => {
             "the reported cliMsgId must be the clientId Zalo received",
         );
         assert.equal(String(result.message.msgId), "424242", "the rest of the response is untouched");
+    });
+
+    it("hands every clientId to the app's onClientId hook (the own-message flag), a throwing hook failing nothing", async () => {
+        const { send, sent, api } = harness();
+        const seen = [];
+        api.onClientId = (id) => seen.push(String(id));
+        await send("xin chào", THREAD_USER, THREAD_TYPE.USER);
+        assert.deepEqual(seen, [String(textRequest(sent).params.clientId)]);
+        api.onClientId = () => {
+            throw new Error("hook broke");
+        };
+        const r = await send("lần nữa", THREAD_USER, THREAD_TYPE.USER);
+        assert.ok(r.message.cliMsgId, "the send went out");
     });
 
     it("a group send reports it too", async () => {

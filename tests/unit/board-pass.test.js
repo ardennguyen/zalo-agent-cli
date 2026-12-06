@@ -177,6 +177,29 @@ describe("runBoardPass: conversations with no board for this account", () => {
         assert.equal(getSyncState("boardStale:g1"), null, "a gone thread is not flagged for the next pass");
     });
 
+    it("a group's board answering 112 (a group left, lost or disbanded, as measured live) is gone", async () => {
+        const api = refusingApi({ g1: 112 });
+        const r = await runBoardPass(api, { delayMs: 0 });
+        // Red before 3.9.0: 112 was not in the table, so every gone group failed on every pass.
+        assert.equal(r.stats.gone, 1);
+        assert.equal(r.stats.failed, 0);
+        assert.deepEqual(r.stats.goneCodes, { 112: 1 });
+        assert.equal(r.outcome, "ok");
+        assert.ok(!api.asked.includes("r:g1"), "its reminders are not asked");
+        assert.equal(getBoardGone("g1").code, 112);
+    });
+
+    it("112 outside a group's board is a failure, not gone: elsewhere it is Zalo's general answer", async () => {
+        upsertThread({ threadId: "u1", type: "dm", name: "Person 1", lastUpdate: 50 });
+        const api = refusingApi({ u1: 112 });
+        const r = await runBoardPass(api, { thread: "u1", boards: false, delayMs: 0 });
+        assert.equal(r.stats.gone, 0);
+        assert.equal(r.stats.failed, 1);
+        assert.deepEqual(r.stats.failCodes, { 112: 1 });
+        assert.equal(getBoardGone("u1"), null);
+        assert.equal(r.outcome, "partial");
+    });
+
     it("a real failure is still a failure, listed alone, and the stage is partial", async () => {
         const api = refusingApi({ g1: 164, g2: 500 });
         const r = await runBoardPass(api, { reminders: false, delayMs: 0 });

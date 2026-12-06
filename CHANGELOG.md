@@ -9,6 +9,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **A group the account left, lost or that was disbanded no longer fails the boards stage on every pass.** Measured live on a test account: such a group's board list answers code 112, not one of the codes the stage counted as `gone` (161, 164, 166, 167, -20017, -20018, none of which a board list answered). Every such group was a failure on every pass and the stage reported `partial`. 112 on a group's board now counts as `gone` (`goneCodes` `112`, reminders not asked, left out until the group comes back); 112 anywhere else stays a failure, since there it is Zalo's general answer. Also measured: such a group's reminder list answers an empty page (code -9), a DM's board answers normally for a peer that is not a friend, and empty for a peer this account blocked (blocking empties a DM's board; it stays empty after the unblock).
+
 ## [3.8.1] — 2026-12-05
 
 #### Added

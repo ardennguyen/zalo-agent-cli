@@ -7,17 +7,21 @@
  *     GET    /access/<ownId>                              everything below at once (no secret, no hash)
  *     GET    /access/<ownId>/oauth/settings               {mode, source, approverSet, publicUrl}
  *     PUT    /access/<ownId>/oauth/settings               {mode: off|automatic|specific}, applied live
- *     GET    /access/<ownId>/oauth/clients                OAuth clients: configured, registered and made here
+ *     GET    /access/<ownId>/oauth/clients                OAuth clients: configured, registered and made here (each
+ *                                                  with lastUsedAt and removeAfter: when the clean-up removes it)
  *     POST   /access/<ownId>/oauth/clients                {name, clientId?, redirectUris} -> 201, the secret once
  *     DELETE /access/<ownId>/oauth/clients/<clientId>     remove a registered or made client and its grants
- *     GET    /access/<ownId>/oauth/grants                 live grants (token families)
+ *     GET    /access/<ownId>/oauth/grants                 live grants (token families), with lastUsedAt and removeAfter
  *     DELETE /access/<ownId>/oauth/grants/<grantId>       revoke one grant: its refresh and access tokens stop
  *     PUT    /access/<ownId>/oauth/grants/<grantId>/owner retired in 3.9 (every approved connection acts for the
  *                                                  owner when it answers no call): 200 {retired: true}, nothing kept
  *     POST   /access/<ownId>/oauth/revoke-all             {clientId?} revoke every grant (of one client)
- *     GET    /access/<ownId>/api-keys                     named keys: id, label, dates
- *     POST   /access/<ownId>/api-keys                     {label, expiresAt?} -> 201, the key shown once
+ *     GET    /access/<ownId>/api-keys                     named keys: id, label, dates (lastUsedAt, removeAfter), keep
+ *     POST   /access/<ownId>/api-keys                     {label, expiresAt?, keep?} -> 201, the key shown once
+ *     PUT    /access/<ownId>/api-keys/<keyId>             {keep: true|false}: whether the clean-up may revoke it
  *     DELETE /access/<ownId>/api-keys/<keyId>             revoke one key
+ *     GET    /access/<ownId>/removals                     what the automatic clean-up removed lately, newest first
+ *                                                  (./access-removals.js)
  *     PUT    /access/<ownId>/webhook                      {url|null}: the account's `webhook` policy key
  *     POST   /access/<ownId>/webhook/secret               rotate: the new signing secret shown once
  *     DELETE /access/<ownId>/webhook/secret               back to the flag, environment or config secret
@@ -57,7 +61,8 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { getAccountDir } from "./credentials.js";
-import { ApiKeyError, createApiKey, listApiKeys, revokeApiKey } from "./api-keys.js";
+import { ApiKeyError, createApiKey, listApiKeys, revokeApiKey, setApiKeyKeep } from "./api-keys.js";
+import { listRemovals } from "./access-removals.js";
 import { approverPasswordProblem, approverStatus, removeApproverPassword, setApproverPassword } from "./approval.js";
 import { cloudKeyStatus, forgetCloudKey } from "./cloud-key-store.js";
 import { PolicyError, applyPolicy, audit } from "./policy-store.js";
@@ -151,6 +156,9 @@ export function createAccessApi({
                 confidential: Boolean(c.secret),
                 kind: "configured",
                 source: "config",
+                createdAt: null,
+                lastUsedAt: null,
+                removeAfter: null,
             })),
             ...oauthOf(dir)
                 .listClients()
@@ -248,6 +256,8 @@ export function createAccessApi({
                 clients: clientsOf(ownId, dir),
                 grants: oauthOf(dir).listGrants(),
             },
+            // What the automatic clean-up removed lately (./access-removals.js), newest first.
+            removals: listRemovals(dir),
             webhook: webhookView(ownId, dir),
             approver: approverStatus(dir),
             cloudKey: {
@@ -601,21 +611,37 @@ export function createAccessApi({
             if (rest === "/api-keys") {
                 if (only("GET", "POST")) return true;
                 if (method === "GET") return send(res, 200, { keys: listApiKeys(dir) });
-                const made = createApiKey(dir, { label: body.label, expiresAt: body.expiresAt ?? null });
+                if (body.keep !== undefined && typeof body.keep !== "boolean")
+                    return fail(res, 400, "API_KEY_INVALID", "keep must be true or false");
+                const made = createApiKey(dir, {
+                    label: body.label,
+                    expiresAt: body.expiresAt ?? null,
+                    keep: body.keep === true,
+                });
                 note(ctx, ownId, "apiKey.create", made.keyId);
                 log(`[admin] API key ${made.keyId} made for ${ownId} (${ctx.who} ${ctx.ip})`);
                 return send(res, 201, made);
             }
             r = /^\/api-keys\/([^/]+)$/.exec(rest);
             if (r) {
-                if (only("DELETE")) return true;
+                if (only("PUT", "DELETE")) return true;
                 const keyId = decodeURIComponent(r[1]);
                 if (!/^[0-9a-f]{12}$/.test(keyId))
                     return fail(res, 404, "API_KEY_NOT_FOUND", `no API key ${keyId} on this account`);
+                if (method === "PUT") {
+                    if (typeof body.keep !== "boolean")
+                        return fail(res, 400, "API_KEY_INVALID", 'the body is {"keep": true} or {"keep": false}');
+                    const out = setApiKeyKeep(dir, keyId, body.keep);
+                    note(ctx, ownId, "apiKey.keep", keyId);
+                    return send(res, 200, out);
+                }
                 const out = revokeApiKey(dir, keyId);
                 note(ctx, ownId, "apiKey.revoke", keyId);
                 return send(res, 200, out);
             }
+
+            // ── What the automatic clean-up removed ──
+            if (rest === "/removals") return only("GET") || send(res, 200, { removals: listRemovals(dir) });
 
             // ── Webhook ──
             if (rest === "/webhook") {

@@ -31,6 +31,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 - The protocol layer hands every client id it issues to an app hook, `api.onClientId(id)`.
 - **A Zalo Bot taken over by another app is noticed, never fought over.** A bot has one webhook URL at Zalo, and another app given the token replaced it silently: the daemon's bot went quiet with no word. The daemon now reads `getWebhookInfo` before it sets a bot's mode and while the bot runs (every 5 minutes ± 30 s, and at once after 30 minutes without updates following some; in poll mode also after a `getUpdates` refusal). A URL that is not its own (or, in webhook mode, none at all twice in a row) stops the bot: state **`taken_over`**, reason `another_app`, a `bot` event, and `takenOver: {at, host}` in `GET /access/<ownId>/bots` (the other URL's host only, never its path or query). Nothing is set or deleted at Zalo then, and a restart stays stopped (the mark is kept in the bot's sealed record). Only the owner takes the bot back: a first link or a new token through `POST /access/<ownId>/bots`, or the new **`POST /access/<ownId>/bots/<bot>/reclaim`** (sets the mode at Zalo once more, answers the bot's new state, audit `bot.reclaim`). The bot's status also shows `appliedAt` and `webhookCheckedAt`.
+- **Connected apps and API keys show when they were last used, and unused ones are cleaned up automatically** (no
+  setting). OAuth grants list `lastUsedAt` (an access token on `/mcp` or a refresh), clients and API keys too, written
+  at most once an hour. A running daemon cleans up shortly after start and then daily: a grant unused for 30 days is
+  revoked, a self-registered client with no live grant and unused for 30 days is removed (clients made through the
+  access API or configured never are), an API key unused for 90 days is revoked unless made with `keep` (`POST
+  .../api-keys` `{keep}`, `PUT .../api-keys/<keyId>` `{keep}`). Every grant, client and key lists `removeAfter`. Each
+  removal is audited with ids only and listed by the new `GET /access/<ownId>/removals` (and the summary's `removals`).
+- **Signing in again with the same app no longer leaves a stale twin.** An app that registers again with the same name
+  and redirect URIs and no secret gets its earlier client back, and its new grant replaces its earlier grant for the
+  same agent.
 
 #### Fixed
 

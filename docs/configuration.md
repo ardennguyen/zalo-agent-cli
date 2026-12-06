@@ -252,6 +252,19 @@ Admin API routes (the same admin credential; every refusal carries a stable `cod
     ones the account's daemon serves: its primary client from its own environment (`ZALO_MCP_OAUTH_CLIENT_ID[_<ownId>]`,
     the fleet's `<env-dir>/<ownId>.env` included) or `mcp-config.json`, and `oauth.clients[]`. Each listed client has a
     `source`: `config`, `dynamic` (registered itself) or `account` (made here).
+  - **Last used and automatic clean-up** (fixed behavior, no setting). Each grant lists `lastUsedAt` (its last access
+    token on `/mcp` or refresh; `null`: not used since it was approved) and each client and API key `lastUsedAt` too,
+    written at most once an hour, never per call. A running daemon cleans up shortly after it starts and then daily: a
+    grant not used for 30 days is revoked, a registered client (`dynamic`) left with no live grant and not used for 30
+    days is removed (a client made here or configured never is), and an API key not used for 90 days is revoked unless it
+    has `keep`. Each item lists `removeAfter`, the time it goes if it is not used again (`null`: never), so a console can
+    warn ahead. Every removal is one line in the policy audit log (ids only) and one entry in `GET .../removals` (and the
+    summary's `removals`), newest first, kept 90 days: `{at, kind: grant|client|apiKey, id, reason, clientId, name,
+    agent, lastUsedAt}`, `reason` being `unused`, `expired` (a grant whose refresh token ran out: also unused) or
+    `replaced`. An app that registers again with the same name and redirect URIs and no secret (an http loopback URI
+    with any port) gets its earlier client back, and the grant it then gets replaces (revokes) its earlier grant for the
+    same agent (`reason: replaced`); the same app signed in on two machines for the same agent therefore keeps one
+    sign-in.
   - `GET|PUT .../oauth/settings` (`{mode}`: `off`, `automatic` or `specific`) -> `{mode, source, approverSet,
     publicUrl}`, how AI apps sign in to the account's MCP server, applied by the running daemon at its next request (no
     restart). `off`: every OAuth route answers 404 as on a bearer-only server; the grants already given are kept but
@@ -270,9 +283,10 @@ Admin API routes (the same admin credential; every refusal carries a stable `cod
     redirectUris, createdAt}`: a confidential client (`client_secret_post` or `client_secret_basic` at `/token`) whose
     secret is shown this once; only its SHA-256 is kept. `409 CLIENT_EXISTS` for a taken id, `409 CLIENT_LIMIT` past 50.
     `DELETE .../oauth/clients/<clientId>` removes it and its grants.
-  - `GET|POST .../api-keys` (`{label, expiresAt?}` -> `201 {keyId, label, createdAt, expiresAt, key}`: the key, shaped
-    `zak_<keyId>_<secret>`, is shown once; only its SHA-256 is kept, sealed in `api-keys.json`), `DELETE
-    .../api-keys/<keyId>`. A key is a bearer for the account's MCP server beside `ZALO_MCP_AUTH_TOKEN` (the legacy key,
+  - `GET|POST .../api-keys` (`{label, expiresAt?, keep?}` -> `201 {keyId, label, createdAt, expiresAt, lastUsedAt,
+    keep, removeAfter, key}`: the key, shaped `zak_<keyId>_<secret>`, is shown once; only its SHA-256 is kept, sealed in
+    `api-keys.json`), `PUT .../api-keys/<keyId>` (`{keep: true|false}`: `keep` exempts a service's own key from the
+    clean-up), `DELETE .../api-keys/<keyId>`. A key is a bearer for the account's MCP server beside `ZALO_MCP_AUTH_TOKEN` (the legacy key,
     which keeps working); the first key turns the bearer check on for a server that had none.
   - `GET|PUT .../webhook` (`{url}` or `{url: null}`: the account's `webhook` policy key), `POST|DELETE
     .../webhook/secret` (rotate: the new secret is shown once and signs the next delivery, ahead of

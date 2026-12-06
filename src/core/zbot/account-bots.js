@@ -9,6 +9,10 @@
  *
  * Nothing here returns a token except {@link accountBotToken} and {@link accountBotSecret}, for the worker and the
  * send path; {@link publicAccountBot} is what every reply shows.
+ *
+ * Who holds the bot at Zalo (./worker.js) is kept here too: `pendingClaim` (the owner's act, a first link, a new token
+ * or `reclaim`, not carried out yet), `appliedAt` and `appliedUrlHash` (when and with which URL, hashed, this engine
+ * last set the bot's mode), `takenOver: {at, host}` (another app holds its webhook).
  */
 import fs from "node:fs";
 import { join } from "node:path";
@@ -63,13 +67,99 @@ export function linkAccountBot(accountDir, slug, fields) {
         if (!had && !fields.token) throw new BotApiError("a new bot needs its token", { kind: "bad_input" });
         const now = new Date().toISOString();
         const next = { linkedAt: now, ...had, ...fields, updatedAt: now };
-        if (fields.token && fields.token !== had?.token) next.tokenAt = now;
+        if (fields.token && fields.token !== had?.token) {
+            next.tokenAt = now;
+            // A first link or a new token is the owner's act: the bot is taken for this engine even when another app
+            // holds its webhook now (the one case besides `reclaim` that may replace another app's webhook).
+            next.pendingClaim = now;
+            delete next.takenOver;
+            delete next.appliedAt;
+        }
         for (const [k, v] of Object.entries(next)) if (v === null || v === undefined) delete next[k];
         all.bots[name] = next;
         writeSealedJson(fileOf(accountDir), scopeOfDir(accountDir), SPEC, { v: 1, bots: all.bots });
         out = { record: next, replaced: Boolean(had) };
     });
     return out;
+}
+
+/** Change a bot's ownership marks, never its `updatedAt` (that keys the webhook secret in the worker's config). */
+function updateMarks(accountDir, slug, fn) {
+    const name = checkBotSlug(slug);
+    if (!fs.existsSync(fileOf(accountDir))) return null;
+    let out = null;
+    withFileLock(`${fileOf(accountDir)}.lock`, () => {
+        const all = readAll(accountDir);
+        const rec = all.bots[name];
+        if (!rec) return;
+        const next = fn({ ...rec });
+        if (!next) return;
+        for (const [k, v] of Object.entries(next)) if (v === null || v === undefined) delete next[k];
+        all.bots[name] = next;
+        writeSealedJson(fileOf(accountDir), scopeOfDir(accountDir), SPEC, { v: 1, bots: all.bots });
+        out = next;
+    });
+    return out;
+}
+
+/** The key the worker knows a token by (the bot's `tokenKey`). */
+export const botTokenKey = (rec) => String(rec?.tokenAt ?? rec?.linkedAt ?? "");
+
+/**
+ * The engine put the bot's mode in place at Zalo (setWebhook or deleteWebhook): `appliedAt`, the hash of the URL it
+ * registered (`appliedUrlHash`, never the URL: a later edge URL change still knows the old one as its own), and the
+ * owner's claim it carried out is spent. Ignored when the token changed meanwhile.
+ *
+ * @param {string} accountDir
+ * @param {string} slug
+ * @param {{tokenKey: string, urlHash?: string|null, claim?: string|null}} o
+ * @returns {object|null} the record, or null when nothing changed
+ */
+export function markBotApplied(accountDir, slug, { tokenKey, urlHash = null, claim = null }) {
+    return updateMarks(accountDir, slug, (rec) => {
+        if (botTokenKey(rec) !== String(tokenKey)) return null;
+        rec.appliedAt = new Date().toISOString();
+        if (urlHash) rec.appliedUrlHash = urlHash;
+        if (claim && rec.pendingClaim === claim) delete rec.pendingClaim;
+        delete rec.takenOver;
+        return rec;
+    });
+}
+
+/**
+ * Another app holds the bot's webhook (or removed it): `takenOver: {at, host}`, `host` the other URL's host only (never
+ * its path or query, which may carry that app's secret), null when no URL is set. Ignored when the token changed
+ * meanwhile, or when the owner asked to take the bot back since (a claim newer than the one the worker carried out).
+ *
+ * @param {string} accountDir
+ * @param {string} slug
+ * @param {{tokenKey: string, host?: string|null, claimDone?: string|null}} o
+ * @returns {object|null}
+ */
+export function markBotTakenOver(accountDir, slug, { tokenKey, host = null, claimDone = null }) {
+    return updateMarks(accountDir, slug, (rec) => {
+        if (botTokenKey(rec) !== String(tokenKey)) return null;
+        if (rec.pendingClaim && rec.pendingClaim !== claimDone) return null;
+        if (rec.takenOver && rec.takenOver.host === (host ?? null)) return null;
+        rec.takenOver = { at: new Date().toISOString(), host: host ?? null };
+        return rec;
+    });
+}
+
+/**
+ * The owner takes the bot back (`POST /access/<ownId>/bots/<bot>/reclaim`): the takeover mark goes, and the worker sets
+ * the bot's mode at Zalo once more as for a first link, whoever holds the webhook now.
+ *
+ * @param {string} accountDir
+ * @param {string} slug
+ * @returns {object|null} the record, or null when no such bot is linked
+ */
+export function requestBotClaim(accountDir, slug) {
+    return updateMarks(accountDir, slug, (rec) => {
+        rec.pendingClaim = new Date().toISOString();
+        delete rec.takenOver;
+        return rec;
+    });
 }
 
 /**
@@ -134,5 +224,8 @@ export function publicAccountBot(slug, rec) {
         linkedAt: rec?.linkedAt ?? null,
         tokenAt: rec?.tokenAt ?? rec?.linkedAt ?? null,
         updatedAt: rec?.updatedAt ?? null,
+        // Since when this engine holds the bot at Zalo, and whether another app took it over (host only).
+        appliedAt: rec?.appliedAt ?? null,
+        takenOver: rec?.takenOver ? { at: rec.takenOver.at ?? null, host: rec.takenOver.host ?? null } : null,
     };
 }

@@ -39,8 +39,14 @@
  *     POST   /access/<ownId>/bots                         {bot, token, webhookSecret?, check?}: link a bot to the account
  *                                                  (or replace its token after a reset in Zalo): checked with getMe
  *                                                  unless check is false, sealed in the account folder; 201 new,
- *                                                  200 replaced. How it runs is the `bots` policy block.
- *     DELETE /access/<ownId>/bots/<bot>                   unlink it (its webhook removed at Zalo first, best effort)
+ *                                                  200 replaced. How it runs is the `bots` policy block. A new
+ *                                                  token takes the bot for this engine even when another app holds
+ *                                                  its webhook (the owner's act), and clears a takeover.
+ *     POST   /access/<ownId>/bots/<bot>/reclaim           take the bot back from another app that set its webhook
+ *                                                  (state `taken_over`): its mode set at Zalo once more, the answer
+ *                                                  the bot's new state ({bot, reclaimed, applied, state, ...})
+ *     DELETE /access/<ownId>/bots/<bot>                   unlink it (its webhook removed at Zalo first, best effort;
+ *                                                  never while another app holds it)
  *     GET    /access/<ownId>/cloud-key                    whether a zCloud key is stored (never the key)
  *     DELETE /access/<ownId>/cloud-key                    delete it
  *
@@ -63,7 +69,13 @@ import { agentsReport, resolveRouting } from "../mcp/agents.js";
 import { checkRouting, decide } from "./message-router.js";
 import { checkAgents } from "./routing-policy.js";
 import { BotApiError, checkBotToken, checkWebhookSecret, createBotClient } from "./zbot/api.js";
-import { accountBots, linkAccountBot, publicAccountBot, unlinkAccountBot } from "./zbot/account-bots.js";
+import {
+    accountBots,
+    linkAccountBot,
+    publicAccountBot,
+    requestBotClaim,
+    unlinkAccountBot,
+} from "./zbot/account-bots.js";
 import { checkBotSlug } from "./zbot/credentials.js";
 import { resolveBots } from "./zbot/settings.js";
 import { callViaDaemon } from "./daemon-channel.js";
@@ -302,7 +314,14 @@ export function createAccessApi({
                 const b = settings.bots.find((x) => x.slug === slug) ?? null;
                 return {
                     ...(recs[slug] ? publicAccountBot(slug, recs[slug]) : { bot: slug }),
-                    state: !recs[slug] ? "not_linked" : !b ? "not_configured" : "stopped",
+                    // Another app holding the bot is said with no daemon too (the mark is in the bot's record).
+                    state: !recs[slug]
+                        ? "not_linked"
+                        : !b
+                          ? "not_configured"
+                          : recs[slug].takenOver && !recs[slug].pendingClaim
+                            ? "taken_over"
+                            : "stopped",
                     mode: b?.mode ?? null,
                     handler: b?.handler ?? null,
                 };
@@ -677,6 +696,31 @@ export function createAccessApi({
                     applied: Boolean(daemon?.ok),
                 });
             }
+            r = /^\/bots\/([^/]+)\/reclaim$/.exec(rest);
+            if (r) {
+                if (only("POST")) return true;
+                let slug;
+                try {
+                    slug = checkBotSlug(decodeURIComponent(r[1]));
+                } catch (e) {
+                    return fail(res, 400, "INVALID_BOT", e.message);
+                }
+                if (!accountBots(dir)[slug])
+                    return fail(res, 404, "BOT_NOT_FOUND", `no bot ${slug} is linked to this account`);
+                // The owner's claim, kept in the record: the running worker applies it now, a daemon that starts later
+                // applies it then.
+                const rec = requestBotClaim(dir, slug);
+                note(ctx, ownId, "bot.reclaim", slug);
+                log(`[admin] bot ${slug} of ${ownId}: taken back from another app (${ctx.who} ${ctx.ip})`);
+                const daemon = await relay(ownId, "/bots", { action: "reclaim", bot: slug });
+                const live = daemon?.ok ? (daemon.bots ?? []).find((b) => b.bot === slug) : null;
+                const view = live ?? botsOffline(ownId, dir).bots.find((b) => b.bot === slug) ?? null;
+                return send(res, 200, {
+                    ...(view ?? publicAccountBot(slug, rec)),
+                    reclaimed: true,
+                    applied: Boolean(daemon?.ok),
+                });
+            }
             r = /^\/bots\/([^/]+)$/.exec(rest);
             if (r) {
                 if (only("DELETE")) return true;
@@ -690,14 +734,18 @@ export function createAccessApi({
                 if (!rec) return fail(res, 404, "BOT_NOT_FOUND", `no bot ${slug} is linked to this account`);
                 // A webhook left at Zalo would keep sending to the edge for a bot nobody runs: removed first.
                 let webhookRemoved = null;
-                try {
-                    // `removed: false`: Zalo had none set (its 400), not a failure.
-                    const r = await botClient(rec.token).deleteWebhook();
-                    webhookRemoved = r?.removed !== false;
-                } catch (e) {
-                    webhookRemoved = false;
-                    log(`[admin] bot ${slug}: the webhook was not removed at Zalo (${e.message})`);
-                }
+                if (rec.takenOver) {
+                    // Another app holds the bot's webhook now: it is that app's, never removed from here.
+                    log(`[admin] bot ${slug}: another app holds its webhook; left as it is`);
+                } else
+                    try {
+                        // `removed: false`: Zalo had none set (its 400), not a failure.
+                        const r = await botClient(rec.token).deleteWebhook();
+                        webhookRemoved = r?.removed !== false;
+                    } catch (e) {
+                        webhookRemoved = false;
+                        log(`[admin] bot ${slug}: the webhook was not removed at Zalo (${e.message})`);
+                    }
                 unlinkAccountBot(dir, slug);
                 note(ctx, ownId, "bot.unlink", slug);
                 const daemon = await relay(ownId, "/bots", { action: "forget", bot: slug });

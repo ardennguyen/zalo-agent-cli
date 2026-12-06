@@ -11,6 +11,8 @@
  * To the daemon:    {type: "ready"}
  *                   {type: "update", id, slug, update, source, eventId?}
  *                   {type: "status", status}
+ *                   {type: "applied", slug, tokenKey, mode, urlHash, claim}   the mode was set at Zalo
+ *                   {type: "takenOver", slug, tokenKey, host, claimDone}      another app holds the bot
  *                   {type: "log", line}
  *
  * Nothing it says holds a token: the client redacts every message it makes (./api.js), and the status names none.
@@ -61,6 +63,8 @@ export function runWorkerProcess(io) {
                 send({ type: "update", id, ...item });
             }),
         onStatus: (status) => send({ type: "status", status }),
+        onApplied: (m) => send({ type: "applied", ...m }),
+        onTakenOver: (m) => send({ type: "takenOver", ...m }),
         log: (line) => send({ type: "log", line }),
     });
     io.on("message", (m) => {

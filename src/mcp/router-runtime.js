@@ -521,7 +521,8 @@ export function createRouterRuntime({
             // Routing off: nothing is routed; the account's Companion, when there is one, answers by its rules, on a
             // call at the caller's level.
             const companion = companionOf();
-            if (!companion || n.type === "undo") return n;
+            // Content Zalo withheld (`unsupported`) is never a call: listed, nobody's turn.
+            if (!companion || n.type === "undo" || n.unsupported === true || n.type === "unsupported") return n;
             const c = openCall(companion.slug, n, callerOf(n, { botOwner }), { by: "companion" });
             return { ...n, calls: { [companion.slug]: callView(c) } };
         }

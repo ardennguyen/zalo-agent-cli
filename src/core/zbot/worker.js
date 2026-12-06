@@ -22,8 +22,19 @@
  * - **Back-off**: a poll loop's 1 s doubling to 5 s on a failure (every second away from an open poll can lose an
  *   event); the event stream's 1 s doubling to 60 s (the edge keeps the events). A 401 (token invalid or reset) stops
  *   that bot until its token changes.
+ * - **Another app takes the bot** (state `taken_over`, reason `another_app`). A bot has one webhook URL at Zalo, and a
+ *   new setWebhook replaces it with no word to the previous holder. So, never fighting over it:
+ *   - before setting the mode (setWebhook or deleteWebhook) the worker reads getWebhookInfo; a URL that is not ours
+ *     (not the bot's `webhookUrl`, nor the one this engine registered last, `appliedUrlHash`) stops the bot there,
+ *     unless the owner asked for the bot (`pendingClaim`: a first link, a new token, or `reclaim`);
+ *   - while it runs, getWebhookInfo every {@link CHECK_EVERY_MS} (jittered), and once when no update came for
+ *     {@link SILENCE_MS} after one did: a foreign URL, or (webhook mode) no URL twice in a row, stops the bot;
+ *   - in poll mode a getUpdates refusal (not 401, 408 or a gateway timeout) also reads getWebhookInfo (at most once a
+ *     minute); a URL set stops the bot, and nothing deletes it.
+ *   The daemon keeps the mark in the bot's record (`takenOver: {at, host}`, ./account-bots.js) so a restart stays
+ *   stopped; only the owner's claim takes the bot back.
  */
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { MAX_POLL_TIMEOUT } from "./api.js";
 
 /** The back-off bounds. */
@@ -33,6 +44,58 @@ export const BACKOFF_MAX_MS = 60_000;
 export const POLL_BACKOFF_MAX_MS = 5000;
 /** How long one pull waits at the edge for events (seconds). */
 export const STREAM_WAIT_SEC = 25;
+/** How often a running bot's webhook is read back from Zalo (getWebhookInfo), ± {@link CHECK_JITTER_MS}. */
+export const CHECK_EVERY_MS = 5 * 60_000;
+export const CHECK_JITTER_MS = 30_000;
+/** A bot that had updates and then none for this long is checked at once. */
+export const SILENCE_MS = 30 * 60_000;
+/** A webhook found missing is read again after this long before the bot counts as taken over. */
+export const RECHECK_MISSING_MS = 60_000;
+/** A poll-mode refusal reads getWebhookInfo at most this often. */
+export const REFUSAL_CHECK_GAP_MS = 60_000;
+/** The reason a taken-over bot's state carries. */
+export const TAKEN_OVER_REASON = "another_app";
+
+/**
+ * A webhook URL as the engine compares it: origin and path (no query, no trailing slash), or null.
+ *
+ * @param {unknown} url
+ * @returns {string|null}
+ */
+export function webhookEndpoint(url) {
+    if (!url) return null;
+    try {
+        const u = new URL(String(url));
+        return `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The hash a bot's record keeps of the URL this engine registered (never the URL itself).
+ *
+ * @param {unknown} url
+ * @returns {string|null}
+ */
+export function webhookUrlHash(url) {
+    const e = webhookEndpoint(url);
+    return e ? createHash("sha256").update(e).digest("hex").slice(0, 32) : null;
+}
+
+/**
+ * The host of another app's webhook URL (never its path or query), or null.
+ *
+ * @param {unknown} url
+ * @returns {string|null}
+ */
+export function webhookHost(url) {
+    try {
+        return url ? new URL(String(url)).hostname || null : null;
+    } catch {
+        return null;
+    }
+}
 
 /**
  * The account's event stream at the edge (webhook mode). One URL, two operations, each a signed JSON POST (the same
@@ -87,17 +150,31 @@ export function createEventStream({ url, secret, accountId, fetch: fetchImpl = g
  *   Promise<{stored: boolean, leaseLost?: boolean}>} deps.deliver - the daemon's ingest
  * @param {((cfg: {url: string, secret: string|null}) => ReturnType<typeof createEventStream>)|null} [deps.createStream]
  * @param {(status: object) => void} [deps.onStatus]
+ * @param {(m: {slug: string, tokenKey: string, mode: string, urlHash: string|null, claim: string|null}) => void}
+ *   [deps.onApplied] - the bot's mode was put in place at Zalo (the daemon records it)
+ * @param {(m: {slug: string, tokenKey: string, host: string|null, claimDone: string|null}) => void} [deps.onTakenOver]
+ *   - another app holds the bot's webhook (the daemon records it)
  * @param {(line: string) => void} [deps.log]
  * @param {() => number} [deps.now]
  * @param {(ms: number, signal: AbortSignal) => Promise<void>} [deps.sleep]
+ * @param {(fn: () => void, ms: number) => {cancel: () => void}} [deps.schedule] - the webhook check's timer
+ * @param {() => number} [deps.random] - the check's jitter
  */
 export function createBotWorker({
     createClient,
     deliver,
     createStream = null,
     onStatus = () => {},
+    onApplied = () => {},
+    onTakenOver = () => {},
     log = () => {},
     now = Date.now,
+    schedule = (fn, ms) => {
+        const t = setTimeout(fn, ms);
+        t.unref?.();
+        return { cancel: () => clearTimeout(t) };
+    },
+    random = Math.random,
     sleep = (ms, signal) =>
         new Promise((resolve) => {
             if (signal?.aborted) return resolve();
@@ -161,6 +238,8 @@ export function createBotWorker({
                 tokenState: s.tokenInvalid === s.cfg.tokenKey ? "invalid" : "ok",
                 ...(s.error ? { error: s.error } : {}),
                 ...(s.webhook ? { webhook: s.webhook } : {}),
+                ...(s.checkedAt ? { webhookCheckedAt: iso(s.checkedAt) } : {}),
+                ...(takenOver(s) ? { takenOver: takenOverView(s) } : {}),
             })),
             leaseLost,
         };
@@ -194,20 +273,150 @@ export function createBotWorker({
         report();
     }
 
-    /** Put the bot's mode in place at Zalo: deleteWebhook for polling, setWebhook for webhook mode. */
+    // ── Another app's webhook ──
+
+    /** An owner's claim (first link, new token, reclaim) not carried out yet. */
+    const freshClaim = (slot) => Boolean(slot.cfg.pendingClaim) && slot.cfg.pendingClaim !== slot.claimDone;
+    /** Whether the bot is stopped because another app holds it (the daemon's mark, or found here). */
+    function takenOver(slot) {
+        if (freshClaim(slot)) return false;
+        return Boolean(slot.cfg.takenOver) || Boolean(slot.takenOver);
+    }
+    const takenOverView = (slot) => {
+        const t = slot.takenOver ?? slot.cfg.takenOver ?? {};
+        return { at: t.at ?? null, host: t.host ?? null };
+    };
+    /** Whether a URL Zalo holds for the bot is this engine's own: the configured one, or the one it registered last. */
+    function ownUrl(slot, url) {
+        const e = webhookEndpoint(url);
+        if (!e) return false;
+        if (slot.cfg.webhookUrl && e === webhookEndpoint(slot.cfg.webhookUrl)) return true;
+        return Boolean(slot.cfg.appliedUrlHash) && webhookUrlHash(url) === slot.cfg.appliedUrlHash;
+    }
+    function markTakenOver(slot, url) {
+        const host = webhookHost(url);
+        slot.takenOver = { at: iso(now()), host };
+        slot.applied = null;
+        slot.missing = 0;
+        log(
+            `[bots] ${slot.slug}: another app ${url ? `receives this bot's messages (${host ?? "unknown host"})` : "removed this bot's webhook"}; stopped, nothing is set at Zalo until the owner takes it back`,
+        );
+        try {
+            onTakenOver({ slug: slot.slug, tokenKey: slot.cfg.tokenKey, host, claimDone: slot.claimDone ?? null });
+        } catch {
+            /* the daemon's record is best effort: the worker stays stopped either way */
+        }
+        setState(slot, "taken_over", { reason: TAKEN_OVER_REASON });
+        changed();
+    }
+
+    /** Whether the periodic check may read the bot's webhook now. */
+    const checkable = (slot) =>
+        !slot.stopped &&
+        !stopped &&
+        !slot.applying &&
+        slot.cfg.enabled &&
+        gate.open &&
+        slot.tokenInvalid !== slot.cfg.tokenKey &&
+        Boolean(slot.applied) &&
+        !takenOver(slot);
+
+    /** Read the bot's webhook back from Zalo; a foreign URL (or ours gone, twice) stops the bot. */
+    async function checkWebhook(slot) {
+        if (!checkable(slot)) return null;
+        const applied = slot.applied;
+        let info;
+        try {
+            info = await slot.client.getWebhookInfo();
+        } catch (e) {
+            if (e?.code === 401 && slot.applied === applied) {
+                slot.tokenInvalid = slot.cfg.tokenKey;
+                setState(slot, "token_invalid", { error: String(e?.message ?? e) });
+                changed();
+            } else log(`[bots] ${slot.slug}: the webhook check failed (${e?.message ?? e}); again later`);
+            return null;
+        }
+        if (!checkable(slot) || slot.applied !== applied) return null;
+        slot.checkedAt = now();
+        const url = info?.url ?? null;
+        if (slot.cfg.mode === "webhook") {
+            if (url && ownUrl(slot, url)) {
+                slot.missing = 0;
+                return "own";
+            }
+            if (!url) {
+                // Ours is gone (another app polling removes it): read once more before calling it a takeover.
+                slot.missing = (slot.missing ?? 0) + 1;
+                if (slot.missing < 2) {
+                    log(`[bots] ${slot.slug}: no webhook set at Zalo; checking again in ${RECHECK_MISSING_MS / 1000}s`);
+                    return "recheck";
+                }
+            }
+            markTakenOver(slot, url);
+            return "taken_over";
+        }
+        // Poll mode: this engine removed the webhook; one set since is another app's.
+        if (url && !ownUrl(slot, url)) {
+            markTakenOver(slot, url);
+            return "taken_over";
+        }
+        return "own";
+    }
+
+    /** The check's timer for a bot: every CHECK_EVERY_MS ± jitter, sooner after a silence or a missing webhook. */
+    function armCheck(slot, soon = null) {
+        if (slot.checkTimer || slot.stopped || stopped) return;
+        let ms = CHECK_EVERY_MS + Math.round((random() * 2 - 1) * CHECK_JITTER_MS);
+        if (slot.lastEventAt && slot.silenceFor !== slot.lastEventAt)
+            ms = Math.min(ms, Math.max(0, slot.lastEventAt + SILENCE_MS - now()));
+        if (soon !== null) ms = Math.min(ms, soon);
+        slot.checkTimer = schedule(() => {
+            slot.checkTimer = null;
+            if (slot.stopped || stopped) return;
+            if (slot.lastEventAt && now() - slot.lastEventAt >= SILENCE_MS) slot.silenceFor = slot.lastEventAt;
+            checkWebhook(slot)
+                .catch(() => null)
+                .then((r) => armCheck(slot, r === "recheck" ? RECHECK_MISSING_MS : null));
+        }, ms);
+    }
+    function disarmCheck(slot) {
+        slot.checkTimer?.cancel();
+        slot.checkTimer = null;
+    }
+
+    /**
+     * Put the bot's mode in place at Zalo: deleteWebhook for polling, setWebhook for webhook mode, after reading who
+     * holds the webhook now (getWebhookInfo). "taken_over" when another app holds it and the owner did not ask for it.
+     */
     async function applyMode(slot) {
         const cfg = slot.cfg;
         const key = `${cfg.mode}|${cfg.webhookUrl ?? ""}|${cfg.secretKey ?? ""}|${cfg.tokenKey}`;
-        if (slot.applied === key) return false;
+        const claim = freshClaim(slot) ? cfg.pendingClaim : null;
+        if (slot.applied === key && !claim) return false;
+        if (cfg.mode === "webhook" && !cfg.webhookSecret)
+            throw Object.assign(new Error("webhook mode needs the bot's webhook secret"), { config: true });
+        slot.applying = true;
+        try {
+            return await applyAtZalo(slot, cfg, key, claim);
+        } finally {
+            slot.applying = false;
+        }
+    }
+
+    async function applyAtZalo(slot, cfg, key, claim) {
+        const info = await slot.client.getWebhookInfo();
+        slot.checkedAt = now();
+        const foreign = Boolean(info?.url) && !ownUrl(slot, info.url);
+        if (foreign && !claim) {
+            markTakenOver(slot, info.url);
+            return "taken_over";
+        }
+        if (foreign) log(`[bots] ${slot.slug}: taken for this engine at the owner's request (another app held it)`);
         if (cfg.mode === "poll") {
             await slot.client.deleteWebhook();
             slot.webhook = null;
             log(`[bots] ${slot.slug}: polling (webhook removed at Zalo)`);
         } else {
-            if (!cfg.webhookSecret)
-                throw Object.assign(new Error("webhook mode needs the bot's webhook secret"), {
-                    config: true,
-                });
             const r = await slot.client.setWebhook({ url: cfg.webhookUrl, secretToken: cfg.webhookSecret });
             const v = r?.verification ?? {};
             slot.webhook = {
@@ -220,6 +429,20 @@ export function createBotWorker({
             log(`[bots] ${slot.slug}: webhook set (${slot.webhook.outcome ?? "no verification"})`);
         }
         slot.applied = key;
+        slot.takenOver = null;
+        slot.missing = 0;
+        if (claim) slot.claimDone = claim;
+        try {
+            onApplied({
+                slug: slot.slug,
+                tokenKey: cfg.tokenKey,
+                mode: cfg.mode,
+                urlHash: cfg.mode === "webhook" ? webhookUrlHash(cfg.webhookUrl) : null,
+                claim,
+            });
+        } catch {
+            /* the daemon's record is best effort */
+        }
         return true;
     }
 
@@ -258,8 +481,17 @@ export function createBotWorker({
                 await waitChange(seen);
                 continue;
             }
+            if (takenOver(slot)) {
+                // Never fought over: only the owner's claim (a config with a new `pendingClaim`) takes it back.
+                slot.applied = null;
+                setState(slot, "taken_over", { reason: TAKEN_OVER_REASON });
+                await waitChange(seen);
+                continue;
+            }
             try {
                 const applied = await applyMode(slot);
+                if (applied === "taken_over") continue;
+                armCheck(slot);
                 if (cfg.mode === "webhook") {
                     // The account's stream loop starts pulling for this bot.
                     if (applied) changed();
@@ -293,6 +525,18 @@ export function createBotWorker({
                     setState(slot, "error", { error: msg });
                     await waitChange(seen);
                     continue;
+                }
+                // Poll mode: getUpdates does not work while a webhook is set, so a refusal may be another app's
+                // webhook. Read it (at most once a minute); one set stops the bot, and nothing deletes it.
+                if (
+                    cfg.mode === "poll" &&
+                    slot.applied &&
+                    Number.isInteger(e?.code) &&
+                    now() - (slot.refusalCheckAt ?? 0) >= REFUSAL_CHECK_GAP_MS
+                ) {
+                    slot.refusalCheckAt = now();
+                    await checkWebhook(slot).catch(() => null);
+                    if (takenOver(slot)) continue;
                 }
                 backoff = Math.min(Math.max(BACKOFF_MIN_MS, backoff * 2), POLL_BACKOFF_MAX_MS);
                 setState(slot, "backoff", { error: msg });
@@ -392,7 +636,10 @@ export function createBotWorker({
     function stopAll(why) {
         if (stopped) return;
         stopped = true;
-        for (const s of slots.values()) s.stopped = true;
+        for (const s of slots.values()) {
+            s.stopped = true;
+            disarmCheck(s);
+        }
         log(`[bots] worker stopped: ${why}`);
         changed();
         report();
@@ -403,8 +650,9 @@ export function createBotWorker({
          * The bots to run and how (each with its token: kept in this process only), and the event stream.
          *
          * @param {{bots: Array<{slug: string, token: string, tokenKey: string, mode: string, enabled: boolean,
-         *   pollTimeout: number, webhookUrl?: string|null, webhookSecret?: string|null, secretKey?: string|null}>,
-         *   events?: {url: string, secret: string|null}|null}} c
+         *   pollTimeout: number, webhookUrl?: string|null, webhookSecret?: string|null, secretKey?: string|null,
+         *   pendingClaim?: string|null, takenOver?: {at: string, host: string|null}|null,
+         *   appliedUrlHash?: string|null}>, events?: {url: string, secret: string|null}|null}} c
          */
         configure(c) {
             if (stopped) return;
@@ -413,6 +661,7 @@ export function createBotWorker({
             for (const [slug, slot] of slots) {
                 if (!want.has(slug)) {
                     slot.stopped = true;
+                    disarmCheck(slot);
                     slots.delete(slug);
                 }
             }
@@ -423,7 +672,10 @@ export function createBotWorker({
                     slot.cfg = cfg;
                     continue;
                 }
-                if (slot) slot.stopped = true;
+                if (slot) {
+                    slot.stopped = true;
+                    disarmCheck(slot);
+                }
                 const next = {
                     slug,
                     cfg,
@@ -438,6 +690,12 @@ export function createBotWorker({
                     tokenInvalid: null,
                     webhook: null,
                     stopped: false,
+                    takenOver: null, // {at, host}: found here, before the daemon's config carries it
+                    claimDone: null, // the owner's claim (pendingClaim) this slot carried out
+                    checkTimer: null,
+                    checkedAt: null,
+                    missing: 0,
+                    applying: false,
                 };
                 slots.set(slug, next);
                 void botLoop(next);

@@ -7,7 +7,7 @@
 
 import { createWebhookSecretSource } from "../core/webhook-secret.js";
 import { createHmac } from "crypto";
-import { readFileSync } from "fs";
+import { readFileSync, rmSync } from "fs";
 import { join } from "path";
 import { getApi, clearSession, renewLoginWithQR } from "../core/zalo-client.js";
 import { withoutMentions } from "../core/message-router.js";
@@ -117,7 +117,13 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { createDeliveredReceipts } from "../zalo/receipts.js";
 import { MessageBuffer } from "../mcp/message-buffer.js";
 import { ThreadFilter } from "../mcp/thread-filter.js";
-import { createAgentSends, ownMyDocumentsView, selfMessageRoute } from "../mcp/self-messages.js";
+import {
+    createAgentSends,
+    createEngineIds,
+    ownMessageOrigin,
+    ownMyDocumentsView,
+    selfMessageRoute,
+} from "../mcp/self-messages.js";
 import {
     PRESENCE_FILE,
     createAgentPresence,
@@ -165,8 +171,7 @@ import { registerMCPAgentsCommand } from "./mcp-agents.js";
 import { createMCPServer } from "../mcp/mcp-server.js";
 import { registerTools } from "../mcp/mcp-tools.js";
 import { createHTTPServer } from "../mcp/mcp-http-transport.js";
-import { OAUTH_STATE_FILE, createOAuthStore, oauthStartCheck, ownerGrantOf } from "../mcp/mcp-oauth.js";
-import { createOwnerAccess } from "../mcp/owner-access.js";
+import { oauthStartCheck } from "../mcp/mcp-oauth.js";
 import { createAdminApi, resolveAdminCredentials } from "../core/admin-api.js";
 import { createExportApi } from "../core/data-export.js";
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
@@ -877,6 +882,8 @@ export function registerMCPCommands(program) {
             // The agents' own zalo_send_message calls, so their echo in My Documents is never handed back to them
             // (src/mcp/self-messages.js); every server this daemon builds shares the one buffer, so it lives on it.
             buffer.agentSends = createAgentSends();
+            // The client ids this daemon's session gives its own sends: the own-message flag (`sentFrom`).
+            buffer.engineIds = createEngineIds();
             // The agents of the account (src/mcp/agents.js): each one's presence, written for the console, and which
             // agent sent which message (sealed in the account folder).
             buffer.agentPresence = createAgentPresence({ file: join(accountDir, PRESENCE_FILE) });
@@ -1526,21 +1533,15 @@ export function registerMCPCommands(program) {
              * dropped under `exclude`; under `contentless` the buffer keeps it (the tools show it without content)
              * and the notifier, whose preview names the sender, is skipped.
              */
-            // The Companion Router (src/mcp/router-runtime.js): off unless routing.enabled; then every message delivered
-            // below carries its `route`, and the tools give each agent its own view, guard and privacy.
-            // The owner's proven requests (src/mcp/owner-access.js): what one opened, and the proving messages used.
-            // Each opening also goes into the routing events (ids only).
-            // The owner's vouch on an OAuth grant (the console's, src/mcp/mcp-oauth.js setOwner), read live.
-            const grantStore = accountDir ? createOAuthStore({ file: join(accountDir, OAUTH_STATE_FILE) }) : null;
-            buffer.ownerGrantOf = (credential) => ownerGrantOf(grantStore, credential);
-            buffer.ownerAccess = createOwnerAccess({
-                accountDir,
-                log: (line) => console.error(line),
-                onOpen: (ids) => buffer.router?.noteOwnerAccess?.(ids),
-                // A window an OAuth owner's connection opened closes as soon as the console clears its mark.
-                stillValid: (who, proof) =>
-                    proof.kind !== "oauth-owner" || buffer.ownerGrantOf(who.credential)?.grantId === proof.grantId,
-            });
+            // The Companion Router and the call model (src/mcp/router-runtime.js): with routing on every message
+            // delivered below carries its `route`; each responder it reaches gets a call (`calls`), and the tools give
+            // each caller its own view and one access decision. The owner-proof store of 3.8 (owner-proofs.json) is
+            // gone: a leftover file is removed (it held message ids only).
+            try {
+                if (accountDir) rmSync(join(accountDir, "owner-proofs.json"), { force: true });
+            } catch {
+                /* not there, or not ours to remove: nothing reads it any more */
+            }
             buffer.router = createRouterRuntime({
                 routingNow: () => resolveRouting({ config, accountId: activeAcc.ownId }),
                 getApi,
@@ -1565,7 +1566,6 @@ export function registerMCPCommands(program) {
                 findBuffered: (threadId, msgId) =>
                     buffer.read(String(threadId), 0).messages.find((m) => String(m?.msgId) === String(msgId)) ?? null,
                 deliver: ({ _cursor, ...m }) => buffer.push(m.threadId, m),
-                ownerAccess: buffer.ownerAccess,
             });
             health.setSource("routing", () => buffer.router.eventsHead());
             // The account's assistant features for its agents (`zalo_inbox` `assistant`, src/mcp/assistant-tools.js):
@@ -1637,15 +1637,23 @@ export function registerMCPCommands(program) {
             });
             const deliverToAgents = (
                 n,
-                { notify = true, mentionsMe = false, bareText = null, botTarget = null, botOwner = false } = {},
+                {
+                    notify = true,
+                    mentionsMe = false,
+                    bareText = null,
+                    botTarget = null,
+                    botOwner = false,
+                    own = false,
+                } = {},
             ) => {
                 const isHidden = hiddenPolicy.mode !== "include" && hidden.isHidden(n.threadId);
                 if (isHidden && hiddenPolicy.mode === "exclude") return;
-                // Hidden chats are never routed, logged or forwarded (routing runs after the hidden-chat policy).
-                const routed =
-                    isHidden || !buffer.router.enabled()
-                        ? Promise.resolve(n)
-                        : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget, botOwner });
+                // Hidden chats are never routed, logged or forwarded (routing runs after the hidden-chat policy); the
+                // owner's own messages there call nobody.
+                if (isHidden && own) return;
+                const routed = isHidden
+                    ? Promise.resolve(n)
+                    : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget, botOwner, own });
                 routed
                     .then((m) => {
                         if (!m) return;
@@ -1897,17 +1905,58 @@ export function registerMCPCommands(program) {
              * @param {object|null} info
              * @param {{catchUp?: boolean}} [opts]
              */
-            function deliverOwnMyDocuments(msg, info, { catchUp = false } = {}) {
+            function deliverOwnMyDocuments(msg, info, { catchUp = false, sentFrom = "device" } = {}) {
                 ownMyDocumentsView(msg, info, { normalize: normalizeMessage, agentSends: buffer.agentSends })
                     .then((view) => {
                         if (!view) return;
-                        const normalized = catchUp ? { ...view, catchUp: true } : view;
+                        const normalized = catchUp ? { ...view, sentFrom, catchUp: true } : { ...view, sentFrom };
                         if (!filter.shouldWatch(normalized.threadId, normalized.threadType)) return;
                         if (!filter.shouldKeep(normalized)) return;
                         deliverToAgents(normalized);
                         console.error(`${DEBUG_MARK}[mcp] Buffered own My Documents msg in ${normalized.threadId}`);
                     })
                     .catch((e) => console.error(`[mcp] own My Documents message not delivered: ${e.message}`));
+            }
+
+            /**
+             * One of the account's own messages, by where it came from (`sentFrom`, src/mcp/self-messages.js
+             * ownMessageOrigin): `@agents` is answered in My Documents; the owner's own My Documents reach the
+             * responders as before; elsewhere a message he typed on a device reaches a responder only when it calls one
+             * (`@dev …`, `#sagent`, a reply to its message), as anyone's call would, in a group without tagging the
+             * account. A message the engine sent reaches nobody.
+             * @param {object} msg - the listener message
+             * @param {object|null} info - its classification
+             */
+            function deliverOwn(msg, info) {
+                const own = normalizeMessage(msg, info);
+                ownMessageOrigin(own, {
+                    agentSends: buffer.agentSends,
+                    engineIds: buffer.engineIds,
+                    sentBy: buffer.sentBy,
+                })
+                    .then(async (sentFrom) => {
+                        const byEngine = sentFrom === "engine";
+                        if ((await buffer.router?.onOwn(own, { byAgent: byEngine })) === "answered") return;
+                        if (byEngine) return;
+                        const self = routeSelf(msg);
+                        if (self === "agents") {
+                            deliverOwnMyDocuments(msg, info, { sentFrom });
+                            return;
+                        }
+                        const view = { ...own, isSelf: true, sentFrom, senderId: String(activeAcc.ownId) };
+                        if (!filter.shouldWatch(view.threadId, view.threadType)) return;
+                        if (!filter.shouldKeep(view)) return;
+                        // The account's own tag in a group is left out before the call is read.
+                        const mine = (Array.isArray(msg.data?.mentions) ? msg.data.mentions : []).filter(
+                            (x) => String(x?.uid) === String(activeAcc.ownId) || String(x?.uid) === "-1",
+                        );
+                        deliverToAgents(view, {
+                            own: true,
+                            mentionsMe: mine.length > 0,
+                            bareText: mine.length ? withoutMentions(view.text, mine) : null,
+                        });
+                    })
+                    .catch((e) => console.error(`[mcp] own message not seen by the router: ${e.message}`));
             }
 
             /**
@@ -1932,6 +1981,8 @@ export function registerMCPCommands(program) {
              * @param {object} api - session object
              */
             function attachListenerHandlers(api) {
+                // Every client id this session gives a send is remembered: its echo is the engine's, not the owner's.
+                api.onClientId = (id) => buffer.engineIds.note(id);
                 health.attach(api.listener);
                 daemonAliases.attach(api.listener);
                 api.listener.on("message", (msg) => {
@@ -1971,21 +2022,11 @@ export function registerMCPCommands(program) {
                     }).catch((e) => console.error(`[mcp] identity refresh failed: ${e.message}`));
                     if (stored.info.hasAttachment) fetchMedia(String(msg.threadId));
 
-                    // Self-sent messages stay away from the agents, except the owner's own My Documents when the
-                    // account's ownMyDocuments setting is on (src/mcp/self-messages.js).
-                    const self = routeSelf(msg);
-                    if (msg?.isSelf && buffer.router?.enabled()) {
-                        // The owner writing from his phone, PC or web: the human pause, and `@agents` (answered in My Documents).
-                        const own = normalizeMessage(msg, stored.info);
-                        buffer.agentSends
-                            .wasSentByAgent(own)
-                            .then((byAgent) => buffer.router.onOwn(own, { byAgent }))
-                            .catch((e) => console.error(`[mcp] own message not seen by the router: ${e.message}`));
-                        if (/^\s*@agents(\s|$)/i.test(String(own.text ?? ""))) return;
-                    }
-                    if (self === "drop") return;
-                    if (self === "agents") {
-                        deliverOwnMyDocuments(msg, stored.info);
+                    // The account's own messages (the own-message flag, src/mcp/self-messages.js): one the engine sent
+                    // (an agent's tool call, a notice) never reaches the responders; one the owner typed on a device
+                    // reaches them in his My Documents (ownMyDocuments, or routing on) or when it calls a responder.
+                    if (msg?.isSelf) {
+                        deliverOwn(msg, stored.info);
                         return;
                     }
 

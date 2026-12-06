@@ -1,12 +1,14 @@
 /**
- * Per-agent privacy on every tool that acts in a conversation (routing `isolation`): the conversations a call names,
- * per tool ({@link ROUTED_THREADS}), each checked with the router's grant (`mayRead`: routed to the agent, a route
- * naming it or its label, the default route's or a service's open conversation, an owner_access window). A call naming
- * one the caller may not use is refused `NOT_ROUTED` before its handler runs, whatever it would do there: read, react,
- * recall, delete, pin, mute, vote. The send tools have their own guard (router.guard) and are not listed here.
+ * The call model on every tool (src/core/access.js): what each tool call needs (`read`, `reply` or `full`, by tool and
+ * action, {@link toolNeed}) and the conversations it names ({@link ROUTED_THREADS}). Each conversation named is checked
+ * with the router's one access decision before the handler runs; a tool that names none acts account-wide (a profile,
+ * a friend action, a lookup) and is checked as such ({@link ACCOUNT_TOOLS}); a list is filtered to what the caller may
+ * read ({@link LIST_TOOLS}). A connection answering no call acts for the owner; a responder answering a call has that
+ * caller's rights in its conversation, and outside it what that caller's rule allows there (rule 5).
  *
  * A call that names a message, a poll or a reminder without its conversation is checked against the conversation the
- * local cache knows for it; one the cache does not know is refused under privacy (the caller can name the conversation).
+ * local cache knows for it; one the cache does not know is refused while the caller is limited (it can name the
+ * conversation).
  */
 import { readThreadIds } from "../core/hidden-chats.js";
 import { CONVERSATION_UNCHECKED, GROUP_NOT_OURS } from "./known-id-guard.js";
@@ -88,30 +90,173 @@ export const ROUTED_THREADS = {
 /** The zalo_conversation actions whose reply lists conversations: filtered to the caller's. */
 export const CONVERSATION_LISTS = new Set(["pinned", "archived", "muted", "hidden"]);
 
+/** The lists filtered to the conversations the caller may read (each item's `threadId`). */
+export const LIST_TOOLS = new Set([
+    "zalo_search_messages",
+    "zalo_list_conversations",
+    "zalo_list_threads",
+    "zalo_search_threads",
+]);
+
 /**
- * The refusal of a call naming a conversation the caller may not use, or null.
+ * Tools no access decision applies to: the caller's own message view (filtered by the router, `viewFilter`), its read
+ * cursor, its own agent state and the upload store on this machine.
+ */
+export const UNCHECKED_TOOLS = new Set([
+    "zalo_get_messages",
+    "zalo_wait_for_message",
+    "zalo_mark_read",
+    "zalo_inbox",
+    "zalo_file",
+    "zalo_sync_status",
+]);
+
+/**
+ * Tools (or calls of them) that act account-wide when they name no conversation: checked as "elsewhere" for every
+ * open call. Every tool not listed in {@link ROUTED_THREADS}, {@link LIST_TOOLS} or {@link UNCHECKED_TOOLS} is one.
+ */
+export const ACCOUNT_TOOLS = new Set([
+    "zalo_lookup_user",
+    "zalo_friend",
+    "zalo_profile",
+    "zalo_auto_reply",
+    "zalo_quick_message",
+    "zalo_catalog",
+    "zalo_bank",
+    "zalo_sticker",
+    "zalo_link",
+    "zalo_official",
+    "zalo_cloud",
+    "zalo_sync",
+    "zalo_label",
+    "zalo_group",
+    "zalo_conversation",
+    "zalo_reminder",
+    "zalo_note",
+    "zalo_poll",
+    "zalo_read",
+    "zalo_write",
+    "zalo_coverage",
+]);
+
+/** The actions that only read, on the tools that take an `action`. Anything else changes something (`full`). */
+const READ_ACTIONS = new Set([
+    "list",
+    "get",
+    "find",
+    "search",
+    "detail",
+    "preview",
+    "scan",
+    "summary",
+    "plan",
+    "pinned",
+    "archived",
+    "muted",
+    "hidden",
+    "auto_delete_status",
+    "online",
+    "last_online",
+    "common_groups",
+    "blocked",
+    "pending",
+    "link_info",
+    "link_preview",
+    "invite_info",
+    "invite_boxes",
+    "members",
+    "members_info",
+    "info",
+    "banks",
+    "accounts",
+    "products",
+    "active",
+    "devices",
+    "usage",
+    "avatars",
+    "full_avatar",
+    "avatar_url",
+    "find_phones",
+    "requests",
+    "sent",
+]);
+/** The actions that are answering in a conversation (`reply`): showing as typing, marking it read. */
+const REPLY_ACTIONS = new Set(["typing", "read", "seen"]);
+
+/** What a tool always needs, when it takes no `action`. */
+const TOOL_NEEDS = {
+    zalo_send_message: "reply",
+    zalo_forward_message: "reply",
+    zalo_react: "reply",
+    zalo_undo: "reply",
+    zalo_get_history: "read",
+    zalo_view_media: "read",
+    zalo_get_group_members: "read",
+    zalo_coverage: "read",
+    zalo_lookup_user: "read",
+    zalo_read: "read",
+    zalo_write: "full",
+    zalo_delete_message: "full",
+    zalo_sync: "full",
+    zalo_official: "full",
+    zalo_list_threads: "read",
+    zalo_list_conversations: "read",
+    zalo_search_threads: "read",
+    zalo_search_messages: "read",
+};
+
+/**
+ * What one tool call needs: `read`, `reply` or `full`.
+ *
+ * @param {string} tool
+ * @param {object} [args]
+ * @returns {"read"|"reply"|"full"}
+ */
+export function toolNeed(tool, args = {}) {
+    if (TOOL_NEEDS[tool]) return TOOL_NEEDS[tool];
+    const action = typeof args?.action === "string" ? args.action : null;
+    if (!action) return "full";
+    if (REPLY_ACTIONS.has(action) && tool === "zalo_conversation") return "reply";
+    if (tool === "zalo_profile" && action === "settings") return "read";
+    if (tool === "zalo_profile" && action === "presence_resume") return "read";
+    return READ_ACTIONS.has(action) ? "read" : "full";
+}
+
+/**
+ * The refusal of a tool call the caller may not make, or null. Each conversation it names is checked; one it names
+ * whose conversation the cache does not know is refused while the caller is limited; a call naming none is checked as
+ * account-wide when the tool acts account-wide.
  *
  * @param {string} tool
  * @param {object} args
  * @param {object} ctx
- * @param {(threadId: string) => boolean} ctx.mayUse - the router's grant for this caller
+ * @param {(threadId: string|null, need: string) => {ok: boolean, code?: string, message?: string}} ctx.check - the
+ *   router's access decision for this caller
  * @param {{messageThread: Function, pollThreads: Function, reminderThreads: Function}} ctx.look - the cache's lookups
- * @param {(threadId: string) => boolean} [ctx.isOwn] - My Documents (open to every agent, as sends there are)
- * @returns {string|null}
+ * @param {boolean} [ctx.limited] - the caller has open calls (an unknown conversation is refused only then)
+ * @returns {string|null} the error text (`CODE: message`)
  */
-export function routedRefusal(tool, args, { mayUse, look, isOwn = () => false }) {
-    const names = ROUTED_THREADS[tool];
-    if (!names) return null;
-    for (const t of names(args ?? {}, look)) {
-        if (t === null || t === undefined) continue;
+export function accessRefusal(tool, args, { check, look, limited = false }) {
+    if (UNCHECKED_TOOLS.has(tool) || LIST_TOOLS.has(tool)) return null;
+    // A conversation list (pinned, archived, muted, hidden) is filtered to what the caller may read, like the lists.
+    if (tool === "zalo_conversation" && CONVERSATION_LISTS.has(args?.action)) return null;
+    const need = toolNeed(tool, args ?? {});
+    const names = ROUTED_THREADS[tool] ? ROUTED_THREADS[tool](args ?? {}, look) : [];
+    const threads = names.filter((t) => t !== null && t !== undefined);
+    for (const t of threads) {
         if (typeof t === "object") {
+            if (!limited) continue;
             return (
-                `NOT_ROUTED: the conversation of ${t.unknown} is not known here, and only conversations routed to you ` +
-                "may be used; name the conversation (threadId or groupId)."
+                `OUTSIDE_CALL: the conversation of ${t.unknown} is not known here, and while you answer a call only ` +
+                "its conversation may be used; name the conversation (threadId or groupId)."
             );
         }
-        if (isOwn(t)) continue;
-        if (!mayUse(t)) return "NOT_ROUTED: this conversation was not routed to you; nothing was done.";
+        const d = check(t, need);
+        if (!d.ok) return `${d.code}: ${d.message}`;
+    }
+    if (!threads.length && (ACCOUNT_TOOLS.has(tool) || !ROUTED_THREADS[tool])) {
+        const d = check(null, need);
+        if (!d.ok) return `${d.code}: ${d.message}`;
     }
     return null;
 }

@@ -1,5 +1,5 @@
 /**
- * The Companion Router's console side in the daemon: routing events (ids only), the claims card's actions, and the staff
+ * The Companion Router's console side in the daemon: routing events (ids only), the claims card (gone), and the staff
  * inbox (option A): a staff member sees, reads and answers only the conversations routed to him or held by him.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
@@ -83,23 +83,25 @@ describe("routing events", () => {
         await runtime.onIncoming(msg({ text: "#ticket my order", msgId: "m1" }));
         await runtime.onIncoming(msg({ threadId: OTHER, senderId: OTHER, msgId: "m2" }));
         const head = runtime.eventsHead();
-        assert.equal(head.seq, 2);
+        assert.equal(head.seq, 3);
         const all = await runtime.serve({ action: "events" });
         assert.deepEqual(
-            all.events.map((e) => [e.kind, e.threadId, e.to, e.by, e.msgId]),
+            all.events.map((e) => [e.kind, e.threadId, e.to ?? e.responder, e.by, e.msgId]),
             [
                 ["routed", CUSTOMER, "staff:lan", "trigger", "m1"],
+                ["callOpened", OTHER, "ai", "rule", "m2"],
                 ["routed", OTHER, "ai", "rule", "m2"],
             ],
         );
+        assert.equal(all.events[1].level, "full", "the call's level (no access block: nobody is limited)");
         assert.equal(JSON.stringify(all).includes("my order"), false, "no message text in an event");
         const later = await runtime.serve({ action: "events", bootId: head.bootId, since: 1 });
         assert.deepEqual(
             later.events.map((e) => e.seq),
-            [2],
+            [2, 3],
         );
         // Another boot's position reads everything this boot has.
-        assert.equal((await runtime.serve({ action: "events", bootId: "other", since: 2 })).events.length, 2);
+        assert.equal((await runtime.serve({ action: "events", bootId: "other", since: 2 })).events.length, 3);
     });
 });
 
@@ -285,16 +287,24 @@ describe("routing events across a restart", () => {
         // Restarted: the same events and position, so the controller publishes nothing twice.
         const again = make(2);
         assert.deepEqual(again.eventsHead(), head);
-        assert.equal((await again.serve({ action: "events", bootId: head.bootId, since: 0 })).events.length, 1);
+        assert.deepEqual(
+            (await again.serve({ action: "events", bootId: head.bootId, since: 0 })).events.map((e) => e.kind),
+            ["callOpened", "routed"],
+        );
+        // The call was kept too (routing-state.json): the same caller's next message keeps it going, no new call.
         await again.onIncoming(msg({ msgId: "m2" }));
         assert.equal(again.eventsHead().seq, head.seq + 1);
 
-        // Past the plan's retention, events are dropped at the next write.
+        // Past the plan's retention, events are dropped at the next write (the call ended meanwhile: a new one).
         t += 3 * 24 * 60 * 60_000;
         await again.onIncoming(msg({ msgId: "m3" }));
         assert.deepEqual(
-            (await again.serve({ action: "events" })).events.map((e) => e.msgId),
-            ["m3"],
+            (await again.serve({ action: "events" })).events.map((e) => [e.kind, e.msgId ?? e.reason]),
+            [
+                ["callClosed", "safety"],
+                ["callOpened", "m3"],
+                ["routed", "m3"],
+            ],
         );
     });
 });

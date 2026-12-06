@@ -1,8 +1,8 @@
 /**
- * Per-agent privacy (routing `isolation`) on every tool that acts in a conversation: a call naming one that was never
- * routed to the caller is refused NOT_ROUTED before anything reaches Zalo, whether it names the conversation or only a
- * message, a poll or a reminder in it; an owner_access window opens it as for a read or a send; without isolation
- * nothing changes. The lists of zalo_conversation show only the caller's conversations.
+ * The call model on every tool that acts in a conversation (3.9.0): while an agent answers calls, a tool call naming
+ * a conversation outside them is refused OUTSIDE_CALL before anything reaches Zalo, whether it names the conversation
+ * or only a message, a poll or a reminder in it; inside a call the caller's level decides (CALLER_LEVEL). With no call
+ * open the agent acts for the owner. The lists of zalo_conversation show only what the caller may read.
  */
 import { SANDBOX_HOME, SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
@@ -15,16 +15,16 @@ import { checkAgents } from "../../src/core/routing-policy.js";
 import { createRouterRuntime } from "../../src/mcp/router-runtime.js";
 import { createAgentPresence, createSentByStore, resolveRouting } from "../../src/mcp/agents.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
-import { ROUTED_THREADS, routedConversationList, routedRefusal } from "../../src/mcp/routed-threads.js";
+import { ROUTED_THREADS, accessRefusal, routedConversationList } from "../../src/mcp/routed-threads.js";
 
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
 
 const OWN_ID = "1001";
 const MYDOCS = "9009";
-const MINE = "5001"; // routed to dev by a route naming it
-const OTHERS = "5002"; // never routed to dev
-const MY_GROUP = "8001"; // routed to dev
-const OTHER_GROUP = "8002"; // never routed to dev
+const MINE = "5001"; // a customer's call to dev (reply)
+const OTHERS = "5002"; // no call
+const MY_GROUP = "8001"; // a team group's call to dev (full)
+const OTHER_GROUP = "8002"; // no call
 const DEV = { credential: "apikey:ba9876543210" };
 const AGENTS = checkAgents([
     { slug: "ai", name: "AI", credential: "apikey:0123456789ab", kind: "companion" },
@@ -32,9 +32,15 @@ const AGENTS = checkAgents([
 ]).value;
 const ROUTING = {
     enabled: true,
-    isolation: true,
     routes: [{ id: "mine", target: "dev", match: { threads: [MINE, MY_GROUP] } }],
     default: { target: "ai" },
+    access: {
+        groups: [
+            { id: "me", who: "owner", level: "full" },
+            { id: "team", who: "groups", groups: [MY_GROUP], level: "full" },
+        ],
+        default: "reply",
+    },
 };
 
 const DIR = mkdtempSync(join(SANDBOX_HOME, "routing-privacy-"));
@@ -71,14 +77,18 @@ function seed() {
     upsertReminder({ id: `${OTHER_GROUP}:r9`, reminderId: "r9", threadId: OTHER_GROUP, threadType: "group" });
 }
 
-/** The tools of one daemon with routing on, as `who`; `calls` lists what reached the session. */
-function tools({ routing = ROUTING, who = DEV, ownerAccess = null } = {}) {
+/**
+ * The tools of one daemon with routing on, as `who`; `calls` lists what reached the session. With `open`, dev answers
+ * a call in MINE (the customer's, reply) and one in MY_GROUP (the team's, full).
+ */
+async function tools({ routing = ROUTING, who = DEV, open = true } = {}) {
     seed();
     const calls = [];
     const api = {
         getOwnId: () => OWN_ID,
         getContext: () => ({ loginInfo: { send2me_id: MYDOCS } }),
         getLabels: async () => ({ labelData: [] }),
+        sendMessage: async (_c, threadId) => (calls.push(["sendMessage", String(threadId)]), { msgId: "s1" }),
         addReaction: async (_r, dest) => (calls.push(["addReaction", dest.threadId]), {}),
         setMute: async (_o, threadId) => (calls.push(["setMute", String(threadId)]), {}),
         votePoll: async (pollId) => (calls.push(["votePoll", String(pollId)]), {}),
@@ -103,9 +113,15 @@ function tools({ routing = ROUTING, who = DEV, ownerAccess = null } = {}) {
         presence: createAgentPresence(),
         sentBy: createSentByStore(null),
         lang: "en",
-        ownerAccess,
         log: () => {},
     });
+    if (open) {
+        const dm = { threadId: MINE, threadType: "dm", senderId: MINE, text: "hi", type: "text", msgId: "m1" };
+        const g = { threadId: MY_GROUP, threadType: "group", senderId: "5009", text: "hi", type: "text", msgId: "m2" };
+        const limited = Boolean(routing.access);
+        assert.equal((await runtime.onIncoming(dm)).calls.dev.level, limited ? "reply" : "full");
+        assert.equal((await runtime.onIncoming(g)).calls.dev.level, "full");
+    }
     const registered = new Map();
     const server = { caller: who, registerTool: (n, _meta, h) => registered.set(n, h) };
     const buffer = {
@@ -135,15 +151,16 @@ function tools({ routing = ROUTING, who = DEV, ownerAccess = null } = {}) {
             return { text };
         }
     };
-    return { call, calls };
+    return { call, calls, runtime };
 }
-const notRouted = (r) => /NOT_ROUTED/.test(r.error ?? "");
+const outside = (r) => /^Error: OUTSIDE_CALL/.test(r.error ?? "");
+const level = (r) => /^Error: CALLER_LEVEL/.test(r.error ?? "");
 
-describe("per-agent privacy on the tools that act in a conversation", () => {
-    it("zalo_react: refused where the conversation was never routed, sent where it was", async () => {
-        const { call, calls } = tools();
+describe("the call model on the tools that act in a conversation", () => {
+    it("zalo_react: refused outside the calls, sent inside one", async () => {
+        const { call, calls } = await tools();
         const r = await call("zalo_react", { msgId: "7100000000002", threadId: OTHERS, reaction: ":>" });
-        assert.equal(notRouted(r), true, r.error);
+        assert.equal(outside(r), true, r.error);
         assert.deepEqual(calls, [], "nothing reached Zalo");
         const ok = await call("zalo_react", { msgId: "7100000000001", threadId: MINE, reaction: ":>" });
         assert.equal(ok.error, undefined, ok.error);
@@ -151,78 +168,87 @@ describe("per-agent privacy on the tools that act in a conversation", () => {
     });
 
     it("a message named without its conversation is checked in the conversation the cache knows it in", async () => {
-        const { call, calls } = tools();
-        // zalo_undo and zalo_delete_message by msgId only (dryRun: nothing would be sent anyway).
+        const { call, calls } = await tools();
         for (const tool of ["zalo_undo", "zalo_delete_message", "zalo_react"]) {
             const r = await call(tool, { msgId: "7100000000002", dryRun: true, reaction: ":>" });
-            assert.equal(notRouted(r), true, `${tool}: ${r.error}`);
+            assert.equal(outside(r), true, `${tool}: ${r.error}`);
         }
-        const mine = await call("zalo_undo", { msgId: "7100000000001", dryRun: true });
-        assert.equal(notRouted(mine), false, mine.error);
+        const undo = await call("zalo_undo", { msgId: "7100000000001", dryRun: true });
+        assert.equal(Boolean(outside(undo) || level(undo)), false, undo.error);
+        // Deleting needs full; the customer's rule is reply.
+        assert.equal(level(await call("zalo_delete_message", { msgId: "7100000000001", dryRun: true })), true);
         // A message the cache does not know: its conversation cannot be checked, so it is refused.
         const unknown = await call("zalo_delete_message", { msgId: "7100000000999", dryRun: true });
-        assert.match(unknown.error ?? "", /NOT_ROUTED: the conversation of message 7100000000999 is not known/);
-        // Forwarding a message out of a conversation never routed to the caller, into its own.
+        assert.match(unknown.error ?? "", /OUTSIDE_CALL: the conversation of message 7100000000999 is not known/);
+        // Forwarding a message out of a conversation outside the calls, into one of them.
         const fwd = await call("zalo_forward_message", { msgId: "7100000000002", threadId: MINE });
-        assert.equal(notRouted(fwd), true, fwd.error);
+        assert.equal(outside(fwd), true, fwd.error);
         assert.deepEqual(calls, []);
     });
 
-    it("zalo_conversation: every action naming a conversation, and its lists show only the caller's", async () => {
-        const { call, calls } = tools();
-        assert.equal(notRouted(await call("zalo_conversation", { action: "mute", threadId: OTHERS })), true);
+    it("zalo_conversation: every action naming a conversation, and its lists show only what the caller may read", async () => {
+        const { call, calls } = await tools();
+        assert.equal(outside(await call("zalo_conversation", { action: "mute", threadId: OTHERS })), true);
         assert.equal(
-            notRouted(await call("zalo_conversation", { action: "hide", threadIds: [MINE, OTHERS], dryRun: true })),
+            outside(await call("zalo_conversation", { action: "hide", threadIds: [MY_GROUP, OTHERS], dryRun: true })),
             true,
             "one conversation of several is enough",
         );
-        assert.equal(notRouted(await call("zalo_conversation", { action: "forget", orphans: true })), true);
+        assert.equal(outside(await call("zalo_conversation", { action: "forget", orphans: true })), true);
+        assert.equal(level(await call("zalo_conversation", { action: "mute", threadId: MINE })), true, "reply only");
         assert.deepEqual(calls, []);
-        const mute = await call("zalo_conversation", { action: "mute", threadId: MINE });
+        const mute = await call("zalo_conversation", { action: "mute", threadId: MY_GROUP });
         assert.equal(mute.error, undefined, mute.error);
-        assert.deepEqual(calls, [["setMute", MINE]]);
+        assert.deepEqual(calls, [["setMute", MY_GROUP]]);
         const pinned = await call("zalo_conversation", { action: "pinned" });
         assert.deepEqual(pinned.conversations, [MINE, MY_GROUP]);
         assert.equal(pinned.count, 2);
     });
 
     it("zalo_poll and zalo_reminder: checked in the group the cache knows the poll or reminder in", async () => {
-        const { call, calls } = tools();
-        assert.equal(notRouted(await call("zalo_poll", { action: "vote", pollId: "42", optionIds: [1] })), true);
-        assert.equal(notRouted(await call("zalo_poll", { action: "info", pollId: "42" })), true);
+        const { call, calls } = await tools();
+        assert.equal(outside(await call("zalo_poll", { action: "vote", pollId: "42", optionIds: [1] })), true);
+        assert.equal(outside(await call("zalo_poll", { action: "info", pollId: "42" })), true);
         assert.equal(
-            notRouted(
+            outside(
                 await call("zalo_poll", { action: "create", groupId: OTHER_GROUP, question: "Q", options: ["a", "b"] }),
             ),
             true,
         );
         assert.match((await call("zalo_poll", { action: "info", pollId: "77" })).error ?? "", /poll 77 is not known/);
-        assert.equal(notRouted(await call("zalo_reminder", { action: "info", reminderId: "r9" })), true);
-        assert.equal(notRouted(await call("zalo_note", { action: "list", groupId: OTHER_GROUP })), true);
-        assert.equal(notRouted(await call("zalo_group", { action: "info", groupId: OTHER_GROUP })), true);
+        assert.equal(outside(await call("zalo_reminder", { action: "info", reminderId: "r9" })), true);
+        assert.equal(outside(await call("zalo_note", { action: "list", groupId: OTHER_GROUP })), true);
+        assert.equal(outside(await call("zalo_group", { action: "info", groupId: OTHER_GROUP })), true);
         assert.deepEqual(calls, []);
         const vote = await call("zalo_poll", { action: "vote", pollId: "41", optionIds: [1] });
         assert.equal(vote.error, undefined, vote.error);
         assert.deepEqual(calls, [["votePoll", "41"]]);
     });
 
-    it("an owner_access window opens the conversation to every tool, as for a read or a send", async () => {
-        const ownerAccess = { proofFor: (who, threadId) => (String(threadId) === OTHERS ? { until: Infinity } : null) };
-        const { call, calls } = tools({ ownerAccess });
-        const r = await call("zalo_react", { msgId: "7100000000002", threadId: OTHERS, reaction: ":>" });
+    it("no call open: the agent acts for the owner; a send to My Documents is always allowed", async () => {
+        const free = await tools({ open: false });
+        const r = await free.call("zalo_conversation", { action: "mute", threadId: OTHERS });
         assert.equal(r.error, undefined, r.error);
-        assert.deepEqual(calls, [["addReaction", OTHERS]]);
-        assert.equal(notRouted(await call("zalo_conversation", { action: "mute", threadId: OTHER_GROUP })), true);
+        assert.deepEqual(free.calls, [["setMute", OTHERS]]);
+        const busy = await tools();
+        const md = await busy.call("zalo_send_message", {
+            threadId: MYDOCS,
+            text: "a customer asked",
+            format: "plain",
+        });
+        assert.equal(md.error, undefined, md.error);
+        assert.deepEqual(busy.calls, [["sendMessage", MYDOCS]]);
+        // Done: the calls close, and the agent acts for the owner again.
+        await busy.call("zalo_inbox", { action: "done" });
+        const after = await busy.call("zalo_conversation", { action: "mute", threadId: OTHERS });
+        assert.equal(after.error, undefined, after.error);
     });
 
-    it("changes nothing without isolation, and My Documents stays open as for a send", async () => {
-        const { call, calls } = tools({ routing: { ...ROUTING, isolation: false } });
+    it("without an access block nobody is limited by a level, and rule 5 lets a full caller's call reach on", async () => {
+        const { call, calls } = await tools({ routing: { ...ROUTING, access: undefined } });
         const r = await call("zalo_conversation", { action: "mute", threadId: OTHERS });
         assert.equal(r.error, undefined, r.error);
         assert.deepEqual(calls, [["setMute", OTHERS]]);
-        const iso = tools();
-        const md = await iso.call("zalo_conversation", { action: "mute", threadId: MYDOCS });
-        assert.equal(notRouted(md), false, md.error);
     });
 });
 
@@ -246,19 +272,17 @@ describe("the table of conversations a call names", () => {
             "zalo_write",
         ])
             assert.equal(typeof ROUTED_THREADS[t], "function", t);
-        assert.equal(ROUTED_THREADS.zalo_send_message, undefined, "sends have their own guard");
+        assert.equal(ROUTED_THREADS.zalo_send_message, undefined, "sends have their own check");
     });
 
     it("names zalo_write's conversations inside its arguments, and lets lists through", () => {
         const mayUse = (t) => t === MINE;
-        assert.match(routedRefusal("zalo_write", { args: { groupId: OTHER_GROUP } }, { mayUse, look }), /NOT_ROUTED/);
-        assert.equal(routedRefusal("zalo_write", { args: { groupId: MINE } }, { mayUse, look }), null);
-        assert.equal(routedRefusal("zalo_conversation", { action: "muted" }, { mayUse, look }), null);
-        assert.equal(routedRefusal("zalo_label", { action: "list" }, { mayUse, look }), null);
-        assert.match(
-            routedRefusal("zalo_label", { action: "assign", threadIds: [OTHERS] }, { mayUse, look }),
-            /NOT_ROUTED/,
-        );
+        const check = (t) => (t === MINE ? { ok: true } : { ok: false, code: "OUTSIDE_CALL", message: "no" });
+        const ctx = { check, look, limited: true };
+        assert.match(accessRefusal("zalo_write", { args: { groupId: OTHER_GROUP } }, ctx), /OUTSIDE_CALL/);
+        assert.equal(accessRefusal("zalo_write", { args: { groupId: MINE } }, ctx), null);
+        assert.equal(accessRefusal("zalo_conversation", { action: "muted" }, ctx), null);
+        assert.match(accessRefusal("zalo_label", { action: "assign", threadIds: [OTHERS] }, ctx), /OUTSIDE_CALL/);
         const archived = routedConversationList({ data: { items: [{ id: MINE }, { id: OTHERS }] } }, mayUse);
         assert.deepEqual(archived.data.items, [{ id: MINE }]);
     });

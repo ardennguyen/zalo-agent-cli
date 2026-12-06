@@ -1064,6 +1064,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | a message's author, as an input | `senderId` | `zalo_search_messages` and `zalo_delete_message`; never `uidFrom` |
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
 | the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerIds` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
+| an open call (3.9) | `callId` | `c` + 12 hex; a routed message's `call.id`; an optional input of every tool (the call a tool call is made for) and of `zalo_inbox` `done`, `brief`, `assistant`; a send's reply names it |
 
 Rules for whoever adds or changes an MCP tool:
 

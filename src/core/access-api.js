@@ -12,8 +12,8 @@
  *     DELETE /access/<ownId>/oauth/clients/<clientId>     remove a registered or made client and its grants
  *     GET    /access/<ownId>/oauth/grants                 live grants (token families)
  *     DELETE /access/<ownId>/oauth/grants/<grantId>       revoke one grant: its refresh and access tokens stop
- *     PUT    /access/<ownId>/oauth/grants/<grantId>/owner {owner: bool, by?}: the console vouches (or stops
- *                                                  vouching) that this grant is the account owner's own connection
+ *     PUT    /access/<ownId>/oauth/grants/<grantId>/owner retired in 3.9 (every approved connection acts for the
+ *                                                  owner when it answers no call): 200 {retired: true}, nothing kept
  *     POST   /access/<ownId>/oauth/revoke-all             {clientId?} revoke every grant (of one client)
  *     GET    /access/<ownId>/api-keys                     named keys: id, label, dates
  *     POST   /access/<ownId>/api-keys                     {label, expiresAt?} -> 201, the key shown once
@@ -27,8 +27,9 @@
  *     GET    /access/<ownId>/agents                       the account's agents (routing.agents), their presence and
  *                                                  marks, and its credentials with the agent each is bound to
  *     POST   /access/<ownId>/routing                      {action, ...}: the running daemon's routing for the console:
- *                                                  events, a companion rule's hand-off (pass: one message and
- *                                                  the one it quotes), the staff inbox (inbox, thread, send);
+ *                                                  events, the open calls (calls), a companion rule's hand-off
+ *                                                  (pass: one message and the one it quotes), the staff inbox
+ *                                                  (inbox, thread, send);
  *                                                  409 when no daemon
  *     POST   /access/<ownId>/route-test                   {message, routing?, agents?}: who would get the message and
  *                                                  why (the routes as saved, or the unsaved ones given); changes nothing
@@ -85,7 +86,7 @@ import {
 const ACCOUNT_ID = /^[1-9][0-9]{0,30}$/;
 const ID = /^[A-Za-z0-9_.-]{1,128}$/;
 /** What the console may ask a daemon's Companion Router (src/mcp/router-runtime.js `serve`). */
-const ROUTING_ACTIONS = Object.freeze(["events", "pass", "inbox", "thread", "send", "brief"]);
+const ROUTING_ACTIONS = Object.freeze(["events", "calls", "pass", "inbox", "thread", "send", "brief"]);
 /** A client id the owner chooses for a client made here. */
 const NEW_CLIENT_ID = /^[A-Za-z0-9._-]{3,64}$/;
 
@@ -490,7 +491,7 @@ export function createAccessApi({
                 const out = { ...r };
                 delete out.ok;
                 if (out.refused) return fail(res, 409, out.code || "ROUTING_REFUSED", out.message || "refused", out);
-                if (!["events", "claims", "inbox", "thread"].includes(action)) note(ctx, ownId, `routing.${action}`);
+                if (!["events", "calls", "inbox", "thread"].includes(action)) note(ctx, ownId, `routing.${action}`);
                 return send(res, 200, out);
             }
             if (rest === "/route-test") {
@@ -531,6 +532,11 @@ export function createAccessApi({
                         agents,
                         now: at,
                         myDocuments: m.myDocuments === true,
+                        // A group message tagging the account: its calls are read without the tag (3.9).
+                        mentionsMe: m.mentionsMe === true,
+                        bareText: typeof m.bareText === "string" ? m.bareText.slice(0, 4000) : null,
+                        // The owner typing on a device outside My Documents: only a call goes anywhere (3.9).
+                        ownCallsOnly: m.fromOwner === true && m.fromDevice === true && m.myDocuments !== true,
                         labelsOf: () => (Array.isArray(m.labels) ? m.labels.map(String) : []),
                     },
                 );
@@ -548,15 +554,10 @@ export function createAccessApi({
             r = /^\/oauth\/grants\/([^/]+)\/owner$/.exec(rest);
             if (r) {
                 if (only("PUT")) return true;
+                // Retired (3.9): an approved connection acts for the owner unless it answers a call, so the
+                // console's mark means nothing now. An older console still gets its 200.
                 const grantId = decodeURIComponent(r[1]);
-                if (typeof body.owner !== "boolean") return fail(res, 400, "INVALID_OWNER", "owner is true or false");
-                const by = body.by === undefined || body.by === null ? null : body.by;
-                if (by !== null && (typeof by !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(by)))
-                    return fail(res, 400, "INVALID_OWNER", "by is an opaque reference (letters, digits, - and _)");
-                if (!/^[0-9a-f]{24}$/.test(grantId) || !oauthOf(dir).setOwner(grantId, body.owner, by))
-                    return fail(res, 404, "GRANT_NOT_FOUND", `no grant ${grantId} on this account`);
-                note(ctx, ownId, body.owner ? "oauth.grant.owner" : "oauth.grant.notOwner", grantId);
-                return send(res, 200, { grantId, owner: body.owner });
+                return send(res, 200, { grantId, owner: false, retired: true });
             }
             r = /^\/oauth\/grants\/([^/]+)$/.exec(rest);
             if (r) {

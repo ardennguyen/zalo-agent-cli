@@ -9,6 +9,26 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Changed
+
+- **The call model: a call is the permission** (replaces per-agent privacy, claims and the owner's proofs). A message that calls an agent (a route's trigger, `@agent` or `#agent`, a reply to its message) or that the routes hand to it (a route of the table, the default route, a Zalo Bot's handler, a companion rule's hand-off) opens a **call** for that agent in that conversation, at the **caller's level** from the account's Behaviour groups, the new **`routing.access`** (`{groups: [{id, who: owner|people|groups|everyone, users?, phones?, groups?, level: none|read|reply|full}], default}`; without it the owner is `full` and every other caller `reply`). While a call is open the agent acts there at that level, and elsewhere only as far as that caller's rule reaches (an owner's call the owner's level, a `full` caller `full`, anyone else nothing; the lowest open call wins). **An agent or connection answering no call acts for the owner.** An observer's call is capped at `read`, the absence notifier's at `reply`; a hand-off lifts `read` to `reply`.
+- **One access decision for every tool and list.** Each conversation a tool call names (or the one the cache knows for a message, poll or reminder), account-wide calls (profiles, friend actions, lookups), the lists and searches (filtered), and the Zalo Bot conversations' history and typing all use it. Refusals: `OUTSIDE_CALL`, `CALLER_LEVEL`, `CALL_CLOSED` (they replace `NOT_ROUTED` on the tools; the staff inbox keeps it). Every tool takes an optional **`callId`**; a send's reply names the call it answered.
+- **Calls close** by `zalo_inbox` **`done`**, the owner's `@end` in that conversation, the agent leaving the account, or the safety stop (30 minutes idle, 6 hours at most). Open calls are kept in `routing-state.json` (version 2); a 3.8 state is read, its permanent conversation grants and claims dropped.
+- **Messages carry their calls**: `call: {id, level, owner, group, by}` for the agent reading it, `calls: {<slug>: …}` in the webhook. With routing off the account's Companion still gets a call for every message. `zalo_inbox` gains `calls` and `done`; `whoami` lists the open calls and `actsFor`. The console's routing actions add `calls`; routing events add `callOpened` and `callClosed`.
+- **The account's own messages carry `sentFrom`** (`engine` for what this engine sent, `device` for what the owner typed on a device). A device message outside My Documents reaches an agent only when it calls one, routing on or off.
+- **Calls in groups need no tag of the account**; with a tag, the call is read after it. A Zalo Bot's handler is now a route after the triggers and the table, before the default.
+- **One owner list**: `routing.owners` also takes `bot:<bot name>:<id>` (the owner's id on one of the account's Zalo Bots), beside user ids, `ownerPhones` and a bot's own `owners`.
+- **The assistant receiver gets `actingFor`** (the engine's access decision: the owner's rights for a connection answering no call, else the caller's of the call it answers) instead of `ownerRequest`.
+- `POST /access/<ownId>/route-test` takes `mentionsMe`, `bareText` and `fromDevice` on its message.
+
+#### Removed
+
+- `routing.isolation` and `routing.claims` (accepted and ignored), the human pause, sticky focus and claims (`routing.settings` durations ignored), `zalo_inbox` `owner_access` and `msgId`, the owner's proofs (`ownerRequest`, the `verify` op, `PROOF_USED`, `NOT_OWNER_REQUEST`; a leftover `owner-proofs.json` is removed), and the console's owner mark on an OAuth grant (`PUT /access/<ownId>/oauth/grants/<grantId>/owner` answers 200 `{retired: true}` and keeps nothing; grants no longer list `owner`).
+
+#### Added
+
+- The protocol layer hands every client id it issues to an app hook, `api.onClientId(id)`.
+
 #### Fixed
 
 - **A group the account left, lost or that was disbanded no longer fails the boards stage on every pass.** Measured live on a test account: such a group's board list answers code 112, not one of the codes the stage counted as `gone` (161, 164, 166, 167, -20017, -20018, none of which a board list answered). Every such group was a failure on every pass and the stage reported `partial`. 112 on a group's board now counts as `gone` (`goneCodes` `112`, reminders not asked, left out until the group comes back); 112 anywhere else stays a failure, since there it is Zalo's general answer. Also measured: such a group's reminder list answers an empty page (code -9), a DM's board answers normally for a peer that is not a friend, and empty for a peer this account blocked (blocking empties a DM's board; it stays empty after the unblock).

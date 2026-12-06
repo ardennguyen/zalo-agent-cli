@@ -85,14 +85,20 @@ export function botSendRefusal(args) {
  * @param {(args: object) => Promise<object>} deps.history - zalo_get_history of a bot conversation (the store)
  * @param {((args: object) => Promise<object>)|null} [deps.typing] - zalo_conversation `typing` in a bot conversation
  * @param {(message: string) => object} deps.err - the tool error reply
+ * @param {((tool: string, args: object) => string|null)|null} [deps.check] - the call model's refusal of a call
  */
-export function gateBotThreads(server, { send, history, typing = null, err }) {
+export function gateBotThreads(server, { send, history, typing = null, err, check = null }) {
     if (typeof server?.registerTool !== "function") return;
     const raw = server.registerTool.bind(server);
     server.registerTool = (name, meta, handler) =>
         raw(name, meta, async (args, extra) => {
             if (!namesBotId(args)) return handler(args, extra);
             if (name === "zalo_send_message") return send(args, extra);
+            // History and typing are answered here, ahead of the other wrappers: the call model's check runs first.
+            if (name === "zalo_get_history" || (name === "zalo_conversation" && args?.action === "typing")) {
+                const refusal = typeof check === "function" ? check(name, args) : null;
+                if (refusal) return err(refusal);
+            }
             if (name === "zalo_get_history") return history(args);
             if (name === "zalo_conversation" && args?.action === "typing" && typing) return typing(args);
             // A bot's ids are its own: the check that an id is known to the personal account does not apply.

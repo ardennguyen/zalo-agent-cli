@@ -165,11 +165,15 @@ describe("routing: the channel condition and the bot's handler", () => {
         assert.equal(d({ ...personal, threadType: "group" }).to, "human");
     });
 
-    it("a bot's handler naming an agent wins over every route; routes run without one", () => {
-        const d = decide(botMsg("shop", "#order x"), { cfg, agents: AGENTS, botTarget: "dev" });
-        assert.equal(d.to, "dev");
-        assert.equal(d.by, "bot");
-        assert.equal(decide(botMsg("shop", "#order x"), { cfg, agents: AGENTS, botTarget: null }).to, "sales");
+    it("a bot's handler is a route after the calls and the table, before the default (3.9.0)", () => {
+        const call = decide(botMsg("shop", "#order x"), { cfg, agents: AGENTS, botTarget: "dev" });
+        assert.deepEqual([call.to, call.by], ["sales", "trigger"], "a call wins over the handler");
+        const rule = decide(botMsg("shop"), { cfg, agents: AGENTS, botTarget: "dev" });
+        assert.deepEqual([rule.to, rule.by], ["ai", "rule"], "so does a rule of the table");
+        const bare = checkRouting({ enabled: true, routes: [cfg.routes[2]], default: { target: "human" } }).value;
+        const handled = decide(botMsg("shop"), { cfg: bare, agents: AGENTS, botTarget: "dev" });
+        assert.deepEqual([handled.to, handled.by], ["dev", "bot"]);
+        assert.equal(decide(botMsg("shop"), { cfg: bare, agents: AGENTS, botTarget: null }).to, "human");
         // Only a bot's message takes a handler.
         const personal = { threadId: "5001", threadType: "dm", senderId: "5001", text: "hi", type: "text" };
         assert.equal(decide(personal, { cfg, agents: AGENTS, botTarget: "ai" }).to, "dev");
@@ -182,7 +186,13 @@ describe("routing: the channel condition and the bot's handler", () => {
                     policy: {
                         routing: {
                             enabled: true,
-                            routes: [{ id: "b", target: "sales", match: { channel: "bot:*" } }],
+                            routes: [
+                                {
+                                    id: "b",
+                                    target: "sales",
+                                    match: { channel: "bot:*", trigger: { word: "#order", who: "anyone" } },
+                                },
+                            ],
                             agents: [
                                 { slug: "ai", name: "AI", kind: "companion", credential: "apikey:0123456789ab" },
                                 { slug: "sales", name: "Sales", credential: "apikey:ba9876543210" },
@@ -194,13 +204,13 @@ describe("routing: the channel condition and the bot's handler", () => {
             ids: () => ({ ownId: "1001", send2meId: null }),
             presenceOf: () => ({ state: "listening" }),
         });
-        const routed = await runtime.onIncoming({ ...botMsg("shop", "secret words"), msgId: "zb:shop:m1" });
+        const routed = await runtime.onIncoming({ ...botMsg("shop", "#order secret words"), msgId: "zb:shop:m1" });
         assert.equal(routed.route.to, "sales");
         const handled = await runtime.onIncoming({ ...botMsg("shop"), msgId: "zb:shop:m2" }, { botTarget: "ai" });
         assert.deepEqual([handled.route.to, handled.route.by], ["ai", "bot"]);
         const ev = await runtime.serve({ action: "events" });
         assert.deepEqual(
-            ev.events.map((e) => [e.to, e.channel]),
+            ev.events.filter((e) => e.kind === "routed").map((e) => [e.to, e.channel]),
             [
                 ["sales", "bot:shop"],
                 ["ai", "bot:shop"],

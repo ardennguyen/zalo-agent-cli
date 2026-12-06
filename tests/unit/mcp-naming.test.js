@@ -56,6 +56,7 @@ const ALLOWED = {
     productIds: "several catalog products",
     bankAccountId: "a bank account saved on this Zalo account",
     stickerIds: "stickers",
+    callId: "a call the caller answers (zalo_inbox, and every tool while it answers one)",
 };
 
 /** Names that mean one of the above under another spelling; an input must never use them. */

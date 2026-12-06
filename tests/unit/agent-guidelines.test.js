@@ -266,11 +266,16 @@ describe("zalo_inbox guidelines", () => {
         assert.deepEqual(r.guidelines, []);
     });
 
-    it("refuses a conversation never routed to the agent under per-agent privacy", async () => {
-        const { as, runtime } = setup({ extra: { isolation: true, routes: [] } });
-        const r = await as(DEV, { action: "guidelines", threadId: CUSTOMER });
-        assert.match(r.error, /NOT_ROUTED/);
-        runtime.claims.noteRouted("dev", CUSTOMER, 60_000);
+    it("refuses a conversation outside the agent's calls while it answers one (the call model)", async () => {
+        const { as, runtime } = setup({ extra: { access: { groups: [], default: "reply" } } });
+        assert.equal(
+            (await as(DEV, { action: "guidelines", threadId: GROUP })).error,
+            undefined,
+            "no call: the owner's",
+        );
+        await runtime.onIncoming(msg({ msgId: "g1" }));
+        const r = await as(DEV, { action: "guidelines", threadId: GROUP });
+        assert.match(r.error, /OUTSIDE_CALL/);
         assert.equal((await as(DEV, { action: "guidelines", threadId: CUSTOMER })).error, undefined);
     });
 });
@@ -307,12 +312,16 @@ describe("zalo_inbox brief", () => {
         assert.match((await as("open", { action: "brief", threadId: CUSTOMER })).error, /NOT_BOUND/);
     });
 
-    it("is NOT_ROUTED for a conversation the agent's route does not cover", async () => {
-        const { as } = setup({ extra: { briefAgents: ["sales"] }, briefProvider: async () => ({ text: "b" }) });
-        assert.match((await as(SALES, { action: "brief", threadId: CUSTOMER })).error, /NOT_ROUTED/);
+    it("is OUTSIDE_CALL for a conversation outside the call the agent answers", async () => {
+        const { as, runtime } = setup({
+            extra: { briefAgents: ["dev"], access: { groups: [], default: "reply" } },
+            briefProvider: async () => ({ text: "b" }),
+        });
+        await runtime.onIncoming(msg({ msgId: "b0" }));
+        assert.match((await as(DEV, { action: "brief", threadId: GROUP })).error, /OUTSIDE_CALL/);
     });
 
-    it("returns the provider's brief to an allowed agent whose route covers the conversation, and keeps it a while", async () => {
+    it("returns the provider's brief to an allowed agent that may read the conversation, and keeps it a while", async () => {
         const asked = [];
         const { as, runtime } = setup({
             extra: { briefAgents: ["dev"] },
@@ -321,11 +330,6 @@ describe("zalo_inbox brief", () => {
                 return { text: "She ordered twice; prefers mornings.", rev: "abc" };
             },
         });
-        assert.match(
-            (await as(DEV, { action: "brief", threadId: CUSTOMER })).error,
-            /NOT_ROUTED/,
-            "nothing routed yet",
-        );
         await runtime.onIncoming(msg({ msgId: "b1" }));
         const r = await as(DEV, { action: "brief", threadId: CUSTOMER });
         assert.equal(r.brief.text, "She ordered twice; prefers mornings.");

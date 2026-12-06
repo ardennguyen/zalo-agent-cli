@@ -10,7 +10,7 @@ import { createHmac } from "crypto";
 import { readFileSync, rmSync } from "fs";
 import { join } from "path";
 import { getApi, clearSession, renewLoginWithQR } from "../core/zalo-client.js";
-import { withoutMentions } from "../core/message-router.js";
+import { leadingMentions, withoutMentions } from "../core/message-router.js";
 import { liveApi } from "../core/live-api.js";
 import { cachedReplyTo, quotedReply, resolveReplyTo } from "../core/cached-message.js";
 import { parseAccountId, selectDaemonAccount, loginDaemonAccount } from "../core/daemon-account.js";
@@ -1946,14 +1946,17 @@ export function registerMCPCommands(program) {
                         const view = { ...own, isSelf: true, sentFrom, senderId: String(activeAcc.ownId) };
                         if (!filter.shouldWatch(view.threadId, view.threadType)) return;
                         if (!filter.shouldKeep(view)) return;
-                        // The account's own tag in a group is left out before the call is read.
-                        const mine = (Array.isArray(msg.data?.mentions) ? msg.data.mentions : []).filter(
+                        // The account's own tag in a group, and the mentions the text starts with (a quote-reply's
+                        // @Name), are left out before the call is read.
+                        const all = Array.isArray(msg.data?.mentions) ? msg.data.mentions : [];
+                        const mine = all.filter(
                             (x) => String(x?.uid) === String(activeAcc.ownId) || String(x?.uid) === "-1",
                         );
+                        const skip = [...new Set([...mine, ...leadingMentions(view.text, all)])];
                         deliverToAgents(view, {
                             own: true,
                             mentionsMe: mine.length > 0,
-                            bareText: mine.length ? withoutMentions(view.text, mine) : null,
+                            bareText: skip.length ? withoutMentions(view.text, skip) : null,
                         });
                     })
                     .catch((e) => console.error(`[mcp] own message not seen by the router: ${e.message}`));
@@ -2049,12 +2052,15 @@ export function registerMCPCommands(program) {
                     }
 
                     // Whether a group message mentions the account (or @All): a route condition, never stored.
-                    const mine = (Array.isArray(msg.data?.mentions) ? msg.data.mentions : []).filter(
+                    // Its call is read without the account's tag and the mentions the text starts with.
+                    const all = Array.isArray(msg.data?.mentions) ? msg.data.mentions : [];
+                    const mine = all.filter(
                         (x) => String(x?.uid) === String(activeAcc.ownId) || String(x?.uid) === "-1",
                     );
+                    const skip = [...new Set([...mine, ...leadingMentions(normalized.text, all)])];
                     deliverToAgents(normalized, {
                         mentionsMe: mine.length > 0,
-                        bareText: mine.length ? withoutMentions(normalized.text, mine) : null,
+                        bareText: skip.length ? withoutMentions(normalized.text, skip) : null,
                     });
                     console.error(
                         `${DEBUG_MARK}[mcp] Buffered ${normalized.threadType} msg from ${normalized.threadId}`,

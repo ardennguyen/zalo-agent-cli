@@ -393,13 +393,13 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
 
 **Phân công.** Với `routing.enabled: true` mỗi tin đến có đúng một người xử lý, do engine quyết định một lần
 (src/core/message-router.js) và gắn vào tin dưới dạng `route: {to, by, ruleId, observers, ownership}` (cả trong
-webhook). Trước hết là các **lệnh gọi**: **từ kích hoạt** của một luồng (`@từ` ở đầu tin hoặc `#hashtag` ở bất kỳ đâu,
+webhook). Trước hết là các **lệnh gọi**: **từ kích hoạt** của một luồng (`@từ` hoặc `#hashtag` ở vị trí gọi,
 từ chủ, hoặc từ bất kỳ ai nếu luồng cho phép; từ kích hoạt được bỏ khỏi `text` và giữ trong `rawText`), tên ngắn của
 chính agent (`@dev …` hoặc `#dev`, từ chủ, hoặc từ bất kỳ ai nếu một luồng tới agent đó cho mọi người dùng từ kích hoạt
 của nó), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã phân cho agent đó. Trong nhóm, lệnh gọi không cần
 gắn thẻ tài khoản; khi tài khoản được gắn thẻ, thẻ đó được bỏ đi trước khi đọc lệnh gọi. Sau đó là bảng **luồng** (khớp
 đầu tiên: `threads`, `threadType`, `myDocuments`, `senders`, nhãn Zalo `labels`, `kinds`, khung giờ `window`,
-`mentionsAccount` cho tin nhóm nhắc tới tài khoản hoặc @All), rồi người xử lý riêng của một Zalo Bot (bot có `handler`
+`mentionsAccount` cho tin nhóm nhắc tới tài khoản hoặc @All; xem **Luồng nhận ai** bên dưới), rồi người xử lý riêng của một Zalo Bot (bot có `handler`
 là một agent: `route.by: "bot"`), rồi **mặc định**. **`@end`** của chủ đóng mọi cuộc gọi đang mở trong cuộc trò chuyện
 đó. Mỗi tin được phân cho một agent mở một cuộc gọi (bên dưới). Trạng thái hiện diện không bao giờ làm tin
 đổi hướng. **Dịch vụ** luôn nhận tin. **Client** đang ngoại tuyến vẫn giữ tin của nó: tin được phân cho nó với
@@ -429,7 +429,7 @@ bên cạnh được tính là `device`.
 
 **`routing.myDocuments`** (tài khoản) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: tin của chủ
 trong My Documents đi đâu. My Documents cũng là thư mục ghi chú và tệp của chủ, nên khi có khóa này chỉ tin được gắn thẻ
-mới tới agent: với handler là một agent, `@<từ>` ở đầu tin hoặc `#<từ>` ở bất kỳ đâu (slug của agent hoặc một từ trong
+mới tới agent: với handler là một agent, `@<từ>` hoặc `#<từ>` ở vị trí gọi (slug của agent hoặc một từ trong
 `words`, so sánh bỏ `@`/`#`, khoảng trắng và hoa thường); với `routes`, từ kích hoạt của một luồng hoặc `@<agent>`. Mọi
 tin khác, kể cả tin trả lời, tới `nobody` (`route.by: "myDocuments"`, chỉ được ghi nhận). Không đặt: My Documents được
 định tuyến như mọi cuộc trò chuyện. `owners` của một Zalo Bot (`bots.<tên>.owners`) làm tin của chủ gửi bot được tính
@@ -450,6 +450,32 @@ là của chủ với `senders: owner`.
 }
 ```
 
+- **Luồng nhận ai (3.9.0).** **`who`** của từ kích hoạt: `owner` (mặc định), `anyone`, `people` (kèm `users` và/hoặc
+  `phones`, tra qua tài khoản như `ownerPhones`) hoặc `labels` (kèm `labels`: nhãn Zalo trên tin nhắn riêng của người
+  gửi, dù họ viết ở đâu); chủ luôn dùng được từ kích hoạt, và `@slug`/`#slug` của chính agent mở cho đúng những người
+  gửi mà từ kích hoạt của một luồng tới agent đó cho phép. **`match.senders`**: một danh sách (`owner`, `anyone`, user
+  id) hoặc `{users, phones}`. **`match.labels`** (nhãn Zalo của cuộc trò chuyện, tối đa 50): mỗi nhãn là `{id, text}`
+  hoặc chỉ phần chữ. Nhãn được khớp **theo id trước**, nên đổi tên nhãn trong Zalo vẫn giữ luồng; theo chữ (không phân
+  biệt hoa thường) khi luồng không ghi id, hoặc id đó không còn là nhãn của tài khoản; nhãn có id mà tài khoản vẫn còn
+  thì không bao giờ khớp một nhãn khác cùng chữ. Ví dụ:
+  `{"id": "partners", "target": "dev", "match": {"labels": [{"id": "5", "text": "Partner"}], "trigger": {"word": "#dev", "who": "labels", "labels": [{"id": "3", "text": "VIP"}]}}}`.
+  Hộp thử của console (`route-test`) nhận `labels` (của cuộc trò chuyện) và `senderLabels` (của tin nhắn riêng người gửi).
+- **Từ kích hoạt chỉ là lệnh gọi khi ở vị trí gọi (3.9.0)**, một quy tắc chung cho `@từ` và `#tag`. Trước hết bỏ
+  qua các lượt nhắc tên ở đầu tin (theo dữ liệu nhắc tên của Zalo: trả lời trích dẫn trong nhóm bắt đầu bằng @Tên của
+  người được trích; có thể có nhiều lượt liền nhau), và thẻ của chính tài khoản ở bất kỳ chỗ nào. Sau đó lệnh gọi là
+  **`@từ` hoặc `#tag` đầu tiên trong 3 từ đầu** (`CALL_WINDOW_WORDS`), cùng các từ kích hoạt đứng ngay sau nó
+  (`@dev #dev`), cộng với **chuỗi `#tag` ở cuối tin** (sau nó chỉ còn tag, khoảng trắng và dấu câu). Vậy `#dev chào`,
+  `Hi #dev, can you…`, `Chào anh @dev …`, `chào #dev`, `… cảm ơn #dev #gấp` là lệnh gọi; từ kích hoạt nằm sâu hơn trong
+  câu (`khi khách hỏi thì trả lời kèm #dev`) là đang nói về luồng, không bao giờ là lệnh gọi; từ trong dấu ngoặc kép,
+  dấu backtick, hoặc trong tin được trả lời cũng vậy. Khi các từ ở vị trí gọi nêu **hai người xử lý khác nhau trở
+  lên** (`#dev #helper giúp với`), tin không gọi ai: nó đi theo bảng luồng và mặc định (trace `several responders
+  named: not a call`); hai từ kích hoạt của cùng một người xử lý vẫn là một lệnh gọi. Từ kích hoạt là từ đầu tiên thì
+  được bỏ khỏi `text` (`strip`); từ ở sau thì giữ nguyên. Hộp thử của console (`route-test`) nhận `mentions` (các
+  khoảng `{pos, len}`) để bỏ qua các lượt nhắc tên ở đầu như vậy.
+- **Tin đã phân cho người khác** (I8): mỗi tin đã phân công có `route.to` (người xử lý được chọn) và `route.by`
+  (`trigger`, `reply`, `rule`, `bot`, `default`, `fallback`, ...); tin phân cho agent khác không có cuộc gọi cho Trợ lý
+  và không nằm trong khung nhìn riêng của nó. Quy tắc của Trợ lý định đánh thức với tin như vậy đọc `route.to` và im
+  lặng trừ khi nó là Trợ lý (hoặc `route.by` là `default`, người xử lý của luồng mặc định).
 - Mỗi agent đọc tin của mình: `zalo_get_messages` và `zalo_wait_for_message` nhận `view: "mine"` (mặc định khi bật phân
   luồng: tin phân cho nó, tin nó quan sát có `role: "observe"`) hoặc `"all"` (thêm mọi tin khác nó được đọc lúc này, mỗi
   tin có `forMe`).
@@ -488,16 +514,24 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   "groups": [
     {"id": "me", "who": "owner", "level": "full"},
     {"id": "vip", "who": "people", "users": ["<user id>"], "phones": ["0901234567"], "level": "reply"},
-    {"id": "team", "who": "groups", "groups": ["<group id>"], "level": "full"},
+    {"id": "whole", "who": "labels", "labels": [{"id": "3", "text": "Khách sỉ"}], "level": "reply"},
+    {"id": "team", "who": "everyone", "where": {"kind": "threads", "threads": ["<group id>"]}, "level": "full"},
+    {"id": "dms", "who": "everyone", "where": {"kind": "dm"}, "level": "reply"},
     {"id": "all", "who": "everyone", "level": "read"}
   ],
   "default": "read"
 }
 ```
 
-- **`who`**: `owner` (danh sách chủ bên dưới; chủ luôn nhận mức của nhóm này dù nó đứng ở đâu, `full` nếu không có),
-  `people` (`users`, và `phones` tra qua tài khoản như `ownerPhones`), `groups` (id các cuộc trò chuyện nhóm),
-  `everyone`. **`level`**: `none`, `read`, `reply` hoặc `full`. **`default`**: mức của người gọi không khớp nhóm nào
+- Mỗi nhóm hỏi **ai** viết tin và **ở đâu** (3.9.0). **`who`**: `owner` (danh sách chủ bên dưới; chủ luôn nhận mức của
+  nhóm owner đầu tiên có `where` chứa cuộc trò chuyện, dù nó đứng ở đâu, `full` nếu không có), `people` (`users`, và
+  `phones` tra qua tài khoản như `ownerPhones`), `labels` (`labels`, mỗi nhãn `{id, text}` hoặc phần chữ: nhãn Zalo trên
+  tin nhắn riêng của người gửi, dù họ viết ở đâu; khớp theo id trước, như luồng khớp nhãn), `everyone`. **`where`**
+  (mặc định `{"kind": "any"}`): `any`, `dm` (mọi tin nhắn riêng), `group` (mọi nhóm), `threads` (`threads`: các cuộc trò
+  chuyện liệt kê, riêng hay nhóm đều được) hoặc `labels` (`labels`: cuộc trò chuyện có một trong các nhãn đó).
+  **`who: "groups"`** kèm `groups` (id cuộc trò chuyện) vẫn được đọc như `who: "everyone"` với
+  `where: {"kind": "threads"}`; cách viết này **đã lỗi thời** và không nhận `where`. **`level`**: `none`, `read`,
+  `reply` hoặc `full`. **`default`**: mức của người gọi không khớp nhóm nào
   (`read` nếu không đặt). Tối đa 100 nhóm; `id` gồm 1 tới 64 chữ, số, `_` hoặc `-`. **Không có khối này thì chủ là
   `full`, mọi người gọi khác là `reply`** (được trả lời trong chính cuộc trò chuyện của lời gọi, không gì ngoài đó). Khối không hợp lệ thì đóng chặt (không nhóm nào,
   `default: read`) và được ghi log.
@@ -546,28 +580,42 @@ một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người g
     {"id": "tone", "title": "Giọng văn", "text": "Câu ngắn, lịch sự.", "scope": "all"},
     {"id": "dev1", "title": "Ticket", "text": "Luôn gắn link ticket.", "scope": "agent:dev"},
     {"id": "vip", "title": "VIP", "text": "Ưu tiên trả lời khách VIP.", "scope": "group:g1"},
-    {"id": "own", "title": "Chỉ Trợ lý", "text": "…", "scope": "chat:<id cuộc trò chuyện>", "routed": false}
+    {"id": "own", "title": "Chỉ Trợ lý", "text": "…", "scope": "chat:<id cuộc trò chuyện>", "routed": false},
+    {"id": "whole", "title": "Khách sỉ", "text": "Báo giá sỉ.",
+     "scope": {"who": {"kind": "labels", "labels": [{"id": "3", "text": "Khách sỉ"}]}, "where": {"kind": "dm"}}}
   ],
   "groups": [
     {"id": "g0", "who": "owner"},
     {"id": "g1", "who": "people", "users": ["<user id>"], "phones": ["0901234567"]},
-    {"id": "g2", "who": "groups", "groups": ["<id nhóm>"]},
+    {"id": "g2", "who": "everyone", "where": {"kind": "threads", "threads": ["<id nhóm>"]}},
     {"id": "g3", "who": "everyone"}
   ]
 }
 ```
 
 - **Phạm vi**: `all` (cả tài khoản), `agents` (mọi agent gắn với tài khoản), `agent:<slug>` (một agent),
-  `chat:<id cuộc trò chuyện>`, `group:<id nhóm quyền>`. **`routed`** (mặc định `true`): `false` giữ một quy tắc `all`,
-  `chat` hoặc `group` chỉ cho Trợ lý; `agents` và `agent:` vốn dành cho các agent. Bản thân Trợ lý (agent loại
+  `chat:<id cuộc trò chuyện>`, `group:<id nhóm quyền>`, và (3.9.0) một **đối tượng** `{who, where}`: `who`
+  `{kind: owner | people | labels | everyone, users?, phones?, labels?}` (hoặc chỉ tên loại, `"owner"`; mặc định
+  everyone) và `where` như ở nhóm Hành vi (mặc định any). **`routed`** (mặc định `true`): `false` giữ một quy tắc `all`,
+  `chat`, `group` hoặc đối tượng chỉ cho Trợ lý; `agents` và `agent:` vốn dành cho các agent. Bản thân Trợ lý (agent loại
   `companion`) không nhận quy tắc qua engine: quy tắc của nó đi cùng cài đặt riêng.
-- **Nhóm quyền**: `owner` (chủ: `routing.owners`, các id tìm được cho `routing.ownerPhones`, chính tài khoản), `people`
-  (`users`, và `phones` tra qua tài khoản như `ownerPhones`), `groups` (id cuộc trò chuyện nhóm), `everyone`. Người gửi
-  quyết định nhóm (tin riêng: người kia; tin nhóm: người gửi, nếu không có thì chính nhóm).
+- **Nhóm quyền**: cùng dạng với các nhóm của `routing.access` nhưng không có `level`: `who` `owner` (chủ:
+  `routing.owners`, các id tìm được cho `routing.ownerPhones`, chính tài khoản), `people` (`users`, và `phones` tra qua
+  tài khoản như `ownerPhones`), `labels`, `everyone` (cách viết cũ `groups` vẫn đọc được, đã lỗi thời), và `where`.
+  Người gửi quyết định nhóm (tin riêng: người kia; tin nhóm: người gửi, nếu không có thì chính nhóm).
+- **Thứ tự (I3)**: hẹp trước, cùng mức thì theo thứ tự trong danh sách: của một cuộc trò chuyện (`chat:`, đối tượng có
+  `where` là `threads`), của một người hoặc một nhãn (đối tượng có `who` là `owner`, `people` hoặc `labels`, hoặc
+  `where` là `labels`), của một nhóm quyền (`group:`), của riêng agent (`agent:`), rồi của mọi agent và cả tài khoản
+  (`agents`, `all`, đối tượng mọi người ở mọi cuộc trò chuyện, mọi tin riêng hoặc mọi nhóm). Trợ lý dùng cùng thứ tự
+  (ở đó quy tắc được kích hoạt và quy tắc của một việc đứng đầu); các ca mẫu cả hai cùng kiểm là
+  `docs/guideline-order.fixtures.json`. Khi hai quy tắc mâu thuẫn, quy tắc hẹp hơn (đứng trước) thắng. Quy tắc không
+  bao giờ nới rộng những gì nhóm Hành vi của người gửi cho phép.
 - **Khi kết nối**, chỉ dẫn MCP của agent có phần `YOUR GUIDELINES` với các quy tắc của cả tài khoản và của riêng nó
-  (không bao giờ của một cuộc trò chuyện), cắt ở `instructionsMax`; tên các quy tắc không vừa được liệt kê.
-- **`zalo_inbox` `guidelines`** (`threadId`, `senderId` tùy chọn) trả các quy tắc đang áp dụng cho agent gọi, từ rộng
-  tới hẹp (tài khoản, agent, nhóm quyền, cuộc trò chuyện), kèm `group` của cuộc trò chuyện và `rev` (12 ký tự hex, đổi
+  (không bao giờ của một cuộc trò chuyện), hẹp trước, cắt ở `instructionsMax` (cả quy tắc, nên quy tắc rộng nhất bị bỏ
+  trước); tên các quy tắc không vừa được liệt kê. Phần này nói rằng quy tắc không bao giờ nới rộng những gì quyền của
+  người gửi cho phép, và khi hai quy tắc mâu thuẫn thì làm theo quy tắc hẹp hơn, đứng trước.
+- **`zalo_inbox` `guidelines`** (`threadId`, `threadType`, `senderId` tùy chọn) trả các quy tắc đang áp dụng cho agent
+  gọi, hẹp trước (thứ tự ở trên), kèm `group` của cuộc trò chuyện và `rev` (12 ký tự hex, đổi
   khi một quy tắc được thêm, xóa hoặc sửa). Cuộc trò chuyện người gọi không được đọc lúc này bị từ chối bằng mã của quyết định
   quyền (`OUTSIDE_CALL`, `CALLER_LEVEL`, `CALL_CLOSED`); kết nối chưa gắn agent không nhận gì.
 - **Mỗi tin đã phân công** mà agent đọc (`zalo_get_messages`, `zalo_wait_for_message`) có `route.guidelines: [ids]` và

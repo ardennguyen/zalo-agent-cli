@@ -71,7 +71,8 @@ import { describeWebhookUrl, webhookHeaders } from "./webhook-outbox.js";
 import { envForAccount, resolvePrimaryOAuthClient, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { resolvePublicUrl } from "./deploy-policy.js";
 import { agentsReport, resolveRouting } from "../mcp/agents.js";
-import { checkRouting, decide } from "./message-router.js";
+import { checkRouting, decide, leadingMentions, withoutMentions } from "./message-router.js";
+import { labelOf } from "./audience.js";
 import { checkAgents } from "./routing-policy.js";
 import { BotApiError, checkBotToken, checkWebhookSecret, createBotClient } from "./zbot/api.js";
 import {
@@ -563,10 +564,28 @@ export function createAccessApi({
                         myDocuments: m.myDocuments === true,
                         // A group message tagging the account: its calls are read without the tag (3.9).
                         mentionsMe: m.mentionsMe === true,
-                        bareText: typeof m.bareText === "string" ? m.bareText.slice(0, 4000) : null,
+                        // `mentions` ({pos, len} spans): the ones the text starts with are left out before the call
+                        // is read, as the daemon does (a quote-reply's @Name); `bareText` wins when given.
+                        bareText:
+                            typeof m.bareText === "string"
+                                ? m.bareText.slice(0, 4000)
+                                : Array.isArray(m.mentions) && typeof m.text === "string"
+                                  ? withoutMentions(
+                                        m.text.slice(0, 4000),
+                                        leadingMentions(m.text.slice(0, 4000), m.mentions.slice(0, 50)),
+                                    )
+                                  : null,
                         // The owner typing on a device outside My Documents: only a call goes anywhere (3.9).
                         ownCallsOnly: m.fromOwner === true && m.fromDevice === true && m.myDocuments !== true,
-                        labelsOf: () => (Array.isArray(m.labels) ? m.labels.map(String) : []),
+                        // `labels`: the conversation's Zalo labels; `senderLabels`: those on the sender's DM (a
+                        // trigger for people with a label). Each `{id, text}` or the text.
+                        labelsOf: (t) => {
+                            const list = (v) => (Array.isArray(v) ? v.slice(0, 50).map(labelOf).filter(Boolean) : []);
+                            const out = [];
+                            if (t === m.threadId) out.push(...list(m.labels));
+                            if (typeof m.senderId === "string" && t === m.senderId) out.push(...list(m.senderLabels));
+                            return out;
+                        },
                     },
                 );
                 return send(res, 200, {

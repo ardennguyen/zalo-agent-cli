@@ -24,7 +24,12 @@
  *                        only). Unset: My Documents is routed like any chat.
  *
  * A target is an agent slug, `human` (the owner in the Zalo apps), `nobody`, or `staff:<id>`.
+ *
+ * Who a route takes (./audience.js): `match.senders` (`owner`, `anyone`, user ids; or `{users, phones}`),
+ * `match.labels` (Zalo labels of the conversation, `{id, text}` or the text, matched by id first) and a trigger's
+ * `who` (`owner`, `anyone`, `people` with `users`/`phones`, `labels`: the label on the sender's DM).
  */
+import { anyLabel, checkLabels } from "./audience.js";
 
 /** The defaults in effect when a setting is unset (shown as such in the console). */
 export const ROUTING_DEFAULTS = Object.freeze({
@@ -44,6 +49,10 @@ const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const CHANNEL = /^(personal|bot:\*|bot:[a-z0-9][a-z0-9_-]{0,31})$/;
 /** The owner as one of the account's Zalo Bots sees him: `bot:<bot name>:<the id that bot sees>`. */
 const BOT_OWNER = /^bot:[a-z0-9][a-z0-9_-]{0,31}:[A-Za-z0-9._~@+=-]{1,128}$/;
+/** Who may use a trigger: the owner, anyone, some people, or people whose DM carries a Zalo label. */
+export const TRIGGER_WHO = Object.freeze(["owner", "anyone", "people", "labels"]);
+const phoneOf = (p) => String(p ?? "").replace(/[\s.()-]/g, "");
+const PHONE = /^\+?\d{8,15}$/;
 
 const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const durationMs = (v) => {
@@ -69,6 +78,25 @@ function checkChain(v, at) {
         else return { error: `${at} has a step that is not an agent, human, staff:<id> or {autoReply}` };
     }
     return { value: out };
+}
+
+/**
+ * Check a list of user ids and a list of phone numbers (`users`, `phones`).
+ * @param {unknown} users
+ * @param {unknown} phones
+ * @param {string} at
+ * @returns {{value: {users: string[], phones: string[]}} | {error: string}}
+ */
+function checkPeople(users, phones, at) {
+    if (users !== undefined && users !== null && (!Array.isArray(users) || users.length > 5000))
+        return { error: `${at}.users is not a list of at most 5000 user ids` };
+    if (phones !== undefined && phones !== null && (!Array.isArray(phones) || phones.length > 200))
+        return { error: `${at}.phones is not a list of at most 200 phone numbers` };
+    const u = words(users);
+    if (u.some((x) => !UID.test(x))) return { error: `${at}.users holds something that is not a user id` };
+    const p = words(phones).map(phoneOf);
+    if (p.some((x) => !PHONE.test(x))) return { error: `${at}.phones holds something that is not a phone number` };
+    return { value: { users: [...new Set(u)], phones: [...new Set(p)] } };
 }
 
 /**
@@ -99,13 +127,27 @@ function checkRoute(r, i) {
             return { error: `${at}.match.channel is not personal, bot:<name> or bot:* (or a list of them)` };
         match.channel = [...new Set(list)];
     }
+    // The sender: `owner`, `anyone` and user ids as a list, or `{users, phones}` (phones looked up through the account).
     if (m.senders !== undefined) {
-        const s = words(m.senders);
-        if (s.some((x) => x !== "owner" && x !== "anyone" && !UID.test(x)))
-            return { error: `${at}.match.senders holds something that is not owner, anyone or a user id` };
-        match.senders = s;
+        if (isObj(m.senders)) {
+            const bad = Object.keys(m.senders).find((k) => !["users", "phones"].includes(k));
+            if (bad) return { error: `${at}.match.senders has an unknown field "${bad}"` };
+            const p = checkPeople(m.senders.users, m.senders.phones, `${at}.match.senders`);
+            if (p.error) return p;
+            match.senders = p.value.users;
+            match.senderPhones = p.value.phones;
+        } else {
+            const s = words(m.senders);
+            if (s.some((x) => x !== "owner" && x !== "anyone" && !UID.test(x)))
+                return { error: `${at}.match.senders holds something that is not owner, anyone or a user id` };
+            match.senders = s;
+        }
     }
-    if (m.labels !== undefined) match.labels = words(m.labels).slice(0, 20);
+    if (m.labels !== undefined) {
+        const l = checkLabels(m.labels, `${at}.match.labels`);
+        if (l.error) return l;
+        match.labels = l.value;
+    }
     if (m.mentionsAccount !== undefined) match.mentionsAccount = m.mentionsAccount === true;
     if (m.kinds !== undefined) {
         const k = words(m.kinds);
@@ -120,8 +162,23 @@ function checkRoute(r, i) {
         // `anyone` may use any form (`#tag`, `@word`): in a group a trigger counts only after the account is tagged, so
         // it cannot be taken for a person's mention (owner, 2026-11-30; until then customers had hashtags only).
         if (!/^[@#/]?[\p{L}\p{N}_-]{1,32}:?$/u.test(word)) return { error: `${at}.match.trigger.word is not one word` };
-        if (!["owner", "anyone"].includes(who)) return { error: `${at}.match.trigger.who is not owner or anyone` };
-        // The forms the word works in (owner, 2026-11-30): `@word` at the start, `#word` anywhere, or both, chosen in
+        if (!TRIGGER_WHO.includes(who))
+            return { error: `${at}.match.trigger.who is not one of ${TRIGGER_WHO.join(", ")}` };
+        // Some people (`users`, `phones`) or people whose DM carries a Zalo label (`labels`); the owner always may.
+        let people = { users: [], phones: [] };
+        let labels = [];
+        if (who === "people") {
+            const p = checkPeople(t.users, t.phones, `${at}.match.trigger`);
+            if (p.error) return p;
+            people = p.value;
+        } else if (t.users !== undefined || t.phones !== undefined)
+            return { error: `${at}.match.trigger.users and phones go with who people` };
+        if (who === "labels") {
+            const l = checkLabels(t.labels, `${at}.match.trigger.labels`);
+            if (l.error) return l;
+            labels = l.value;
+        } else if (t.labels !== undefined) return { error: `${at}.match.trigger.labels go with who labels` };
+        // The forms the word works in (owner, 2026-11-30): `@word` at the start, `#word` in call position, or both, chosen in
         // the console; a word saved with its sign keeps that one form, and a bare word without forms is a plain word.
         const sign = /^[@#/]/.test(word) ? word[0] : "";
         const bare = sign ? word.slice(1) : word;
@@ -133,6 +190,8 @@ function checkRoute(r, i) {
             forms,
             bare: bare.toLowerCase().replace(/:$/, ""),
             who,
+            ...(who === "people" ? people : {}),
+            ...(who === "labels" ? { labels } : {}),
             strip: t.strip !== false,
         };
     }
@@ -325,9 +384,82 @@ export function withoutMentions(text, mentions) {
     return out.trim();
 }
 
-/** The hashtags in a text, lowercase. */
+/** The hashtags in a text, lowercase (anywhere; a call reads only {@link callWords}). */
 export const hashtags = (text) =>
     [...String(text ?? "").matchAll(/(^|\s)(#[\p{L}\p{N}_-]{1,32})/gu)].map((m) => m[2].toLowerCase());
+
+/**
+ * How many words from the start a call may be: the first `@word` or `#tag` among the first three words of a message
+ * (after the leading mentions of people and the account's tag) starts its call, so "Hi #dev, can you…" and "Chào anh
+ * @dev …" call; one further into a sentence talks about a route and never calls.
+ */
+export const CALL_WINDOW_WORDS = 3;
+
+const CALL_WORD = /^[@#][\p{L}\p{N}_-]{1,32}$/u;
+const TAG = /^#[\p{L}\p{N}_-]{1,32}$/u;
+const PUNCT_ONLY = /^[\p{P}\p{S}]+$/u;
+/** Quoted spans, never a call: double and curly quotes, guillemets, code spans and blocks. */
+const QUOTED = [
+    /```[\s\S]*?```/g,
+    /`[^`\n]*`/g,
+    /"[^"\n]*"/g,
+    /\u201c[^\u201d]*\u201d/g,
+    /\u2018[^\u2019]*\u2019/g,
+    /\u00ab[^\u00bb]*\u00bb/g,
+];
+
+/**
+ * The `@word`s and `#tag`s of a text in **call position**, lowercase, without trailing punctuation: the first one among
+ * the first {@link CALL_WINDOW_WORDS} words with the ones right after it (`@dev #dev`), and the run of `#tag`s the text
+ * ends with (only tags, spaces and punctuation after them). A trigger further into a sentence talks about a route
+ * ("reply with #dev when you need it"), and one in quotes or backticks is quoted: neither is a call. A replied-to
+ * message's text is never read here (it is not part of `text`). Leading mentions are left out before (see
+ * {@link leadingMentions}).
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function callWords(text) {
+    let t = String(text ?? "");
+    for (const q of QUOTED) t = t.replace(q, " ");
+    const tokens = t
+        .split(/\s+/u)
+        .filter(Boolean)
+        .map((w) => w.replace(/^[([{]+/u, "").replace(/[.,!?;:\u2026)\]}]+$/u, ""))
+        .filter((w) => w && !PUNCT_ONLY.test(w));
+    const out = [];
+    let i = 0;
+    while (i < tokens.length && i < CALL_WINDOW_WORDS && !CALL_WORD.test(tokens[i])) i++;
+    if (i < CALL_WINDOW_WORDS) for (; i < tokens.length && CALL_WORD.test(tokens[i]); i++) out.push(tokens[i]);
+    const tail = [];
+    for (let j = tokens.length - 1; j >= i && TAG.test(tokens[j]); j--) tail.unshift(tokens[j]);
+    return [...new Set([...out, ...tail].map((w) => w.toLowerCase()))];
+}
+
+/**
+ * The mentions a text starts with (Zalo's `{pos, len}` spans, people or the account, one after another with only
+ * spaces or punctuation between): a quote-reply in a group starts with the quoted person's @Name. A call is read after
+ * them.
+ *
+ * @param {string} text
+ * @param {Array<{pos?: number, len?: number}>} mentions
+ * @returns {Array<{pos: number, len: number}>}
+ */
+export function leadingMentions(text, mentions) {
+    const s = String(text ?? "");
+    const spans = (Array.isArray(mentions) ? mentions : [])
+        .filter((m) => Number.isInteger(m?.pos) && Number.isInteger(m?.len) && m.pos >= 0 && m.len > 0)
+        .sort((a, b) => a.pos - b.pos);
+    const out = [];
+    let at = 0;
+    for (const m of spans) {
+        if (m.pos < at) continue;
+        if (!/^[\s\p{P}]*$/u.test(s.slice(at, m.pos))) break;
+        out.push(m);
+        at = m.pos + m.len;
+    }
+    return out;
+}
 
 /**
  * Whether a sender is the owner (rule 6, one owner list): the account itself, an id of `routing.owners`, an id found
@@ -351,8 +483,9 @@ export function isOwnerSender(msg, { cfg, ownerIds = null, botOwner = false } = 
 
 /**
  * Which handler gets one incoming message, and why. A message that calls a responder goes to it: a route's trigger
- * (`@word` at the start, `#word` anywhere, or a plain word), `@<agent>`, or a reply quoting a message of the responder
- * (or one routed to it). In a group the account need not be tagged first (owner, 2026-12-06); when it is, its tag is
+ * (`@word` or `#word` in call position ({@link callWords}: among the first words, or tags at the end; never further
+ * into a sentence or in quotes), or a plain word first), `@<agent>`, or a reply quoting a message of the responder
+ * (or one routed to it). Words that name two or more different responders call none of them. In a group the account need not be tagged first (owner, 2026-12-06); when it is, its tag is
  * left out before the call is read (`ctx.bareText`). With no call, the route rules decide: the table, a Zalo Bot's own
  * handler, then the default route.
  *
@@ -372,7 +505,11 @@ export function isOwnerSender(msg, { cfg, ownerIds = null, botOwner = false } = 
  * @param {boolean} [ctx.ownCallsOnly] - the account's own message typed on a device, outside My Documents
  * @param {Set<string>} [ctx.ownerIds] - the ids found for the owner's phone numbers
  * @param {number} [ctx.now]
- * @param {(threadId: string) => string[]} [ctx.labelsOf] - the conversation's Zalo labels
+ * @param {(threadId: string) => Array<{id?: string, text?: string}|string>} [ctx.labelsOf] - a conversation's Zalo
+ *   labels (a DM's conversation id is the person's user id)
+ * @param {Set<string>|null} [ctx.labelIds] - the ids of every Zalo label of the account (a label named by an id the
+ *   account has never matches by its text)
+ * @param {(phones: string[]) => Set<string>} [ctx.idsForPhones] - the ids this account sees for some phone numbers
  * @param {(msgId: string) => {agent: string|null, at: string}|null} [ctx.sentByOf] - who sent a message
  * @param {object} [ctx.state] - {routedMessage(msgId)}: the responder a message was routed to
  * @param {(slug: string) => {state: string, lastSeen?: string|null, since?: string}} [ctx.presenceOf]
@@ -386,6 +523,24 @@ export function decide(msg, ctx) {
     const trace = [];
     const fromOwner = isOwnerSender(msg, { cfg, ownerIds: ctx.ownerIds, botOwner: ctx.botOwner });
     const thread = String(msg.threadId);
+    const labelIds = ctx.labelIds ?? null;
+    // The sender as a person: a group message's sender, a DM's other person.
+    const senderId =
+        msg.senderId !== undefined && msg.senderId !== null && msg.senderId !== ""
+            ? String(msg.senderId)
+            : msg.threadType === "dm"
+              ? thread
+              : null;
+    const isPerson = (users = [], phones = []) =>
+        Boolean(senderId) &&
+        (users.includes(senderId) ||
+            (phones.length > 0 && typeof ctx.idsForPhones === "function" && ctx.idsForPhones(phones).has(senderId)));
+    // Whether the sender may use a trigger: the owner always; `anyone`; listed people; people with a label on their DM.
+    const mayCall = (t) =>
+        fromOwner ||
+        t.who === "anyone" ||
+        (t.who === "people" && isPerson(t.users, t.phones)) ||
+        (t.who === "labels" && Boolean(senderId) && anyLabel(t.labels, labelsOf(senderId) ?? [], labelIds));
     const ownershipOf = (r) =>
         r?.ownership && r.ownership !== "auto" ? r.ownership : msg.threadType === "group" ? "message" : "thread";
     const result = (to, by, extra = {}) =>
@@ -456,7 +611,7 @@ export function decide(msg, ctx) {
 
     // 1. A call. In a group the account's tag, when there is one, is left out first (`@Account #dev …`); a call needs
     // no tag (owner, 2026-12-06).
-    const callText = msg.threadType === "group" && ctx.mentionsMe ? (ctx.bareText ?? msg.text) : msg.text;
+    const callText = typeof ctx.bareText === "string" ? ctx.bareText : msg.text;
     const { word, rest } = leadingWord(callText ?? "");
     if (fromOwner && word === "@agents") {
         trace.push("@agents");
@@ -467,7 +622,11 @@ export function decide(msg, ctx) {
         trace.push("@end: the calls here end");
         return result("system", "end");
     }
-    const tags = hashtags(callText ?? "");
+    // Only triggers in call position count (callWords: near the start, or tags at the end; never further into a
+    // sentence, never in quotes).
+    const calls = callWords(callText ?? "");
+    const tags = calls.filter((w) => w.startsWith("#"));
+    const ats = calls.filter((w) => w.startsWith("@"));
     // The owner's own My Documents with a handler set (`cfg.myDocuments`): only a tagged message is for an agent; the
     // rest is his notes and files, observed only (owner, 2026-12-02).
     const md = ctx.myDocuments && cfg.myDocuments ? cfg.myDocuments : null;
@@ -477,7 +636,7 @@ export function decide(msg, ctx) {
             : (agents.find((a) => a.kind === "companion")?.slug ?? null);
         if (slug) {
             const words = new Set([bareWord(slug), ...md.words]);
-            const viaAt = word.startsWith("@") && words.has(bareWord(word));
+            const viaAt = ats.some((t) => words.has(bareWord(t)));
             const viaTag = tags.some((t) => words.has(bareWord(t)));
             if (viaAt || viaTag) {
                 trace.push(`my documents: tagged for ${slug}`);
@@ -488,31 +647,55 @@ export function decide(msg, ctx) {
         }
         trace.push("my documents: no agent for the handler, the routes decide");
     }
-    for (const r of cfg.routes) {
+    // The responders the call-position words name (a route's trigger or an agent's short name). Two or more different
+    // ones: the message talks about them, it calls none of them (owner, 2026-12-06).
+    const isPlainTrigger = (t) => !t.forms?.some((f) => f === "@" || f === "#");
+    const namedBy = (w, first) => {
+        const out = new Set();
+        const sign = w.startsWith("#") || w.startsWith("@") ? w[0] : "";
+        const bare = bareWord(w);
+        for (const r of cfg.routes) {
+            if (!r.enabled || !r.match.trigger) continue;
+            const t = r.match.trigger;
+            const tb = t.bare ?? t.word.replace(/^[@#/]/, "");
+            if (sign && t.forms?.includes(sign) && tb === bare) out.add(r.target);
+            if (first && isPlainTrigger(t) && (w === t.word || w === `${t.word}:`)) out.add(r.target);
+        }
+        if (sign && agentOf(bare)) out.add(bare);
+        return out;
+    };
+    const named = new Set([...namedBy(word, true), ...calls.flatMap((t) => [...namedBy(t, false)])]);
+    const several = named.size > 1;
+    if (several) trace.push("several responders named: not a call");
+    for (const r of several ? [] : cfg.routes) {
         if (!r.enabled || !r.match.trigger) continue;
         const t = r.match.trigger;
-        const mayUse = t.who === "anyone" || fromOwner;
+        const mayUse = mayCall(t);
         const w = t.bare ?? t.word.replace(/^[@#/]/, "");
         const lead = (x) => word === x || word === `${x}:`;
         const viaTag = t.forms?.includes("#") && tags.includes(`#${w}`);
-        const viaAt = t.forms?.includes("@") && lead(`@${w}`);
+        const viaAt = t.forms?.includes("@") && ats.includes(`@${w}`);
         const viaWord = !t.forms?.some((f) => f === "@" || f === "#") && lead(t.word);
         const hit = viaTag || viaAt || viaWord;
         if (!hit || !mayUse || !otherConditions(r, { skipTrigger: true })) continue;
         trace.push(`trigger ${t.word} (${r.id})`);
         const out = result(r.target, "trigger", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) });
-        return t.strip && !viaTag ? { ...out, text: rest } : out;
+        // A trigger that is the first word is taken out of the text (`strip`); one later on stays where it is.
+        const isFirst = viaWord || lead(`@${w}`);
+        return t.strip && !viaTag && isFirst ? { ...out, text: rest } : out;
     }
-    // The agent's own short name as a call: `@dev …` or `#dev`, from the owner, or from anyone when a route to that
-    // agent lets anyone use its trigger (owner, 2026-11-30).
+    // The agent's own short name as a call: `@dev …` or `#dev`, from the owner, or from a sender a route to that agent
+    // lets use its trigger (anyone, the people or the labels it names; owner, 2026-11-30).
     const openTo = (slug) =>
-        cfg.routes.some((r) => r.enabled && r.target === slug && r.match.trigger?.who === "anyone");
-    const atSlug = word.startsWith("@") && agentOf(bareWord(word)) ? bareWord(word) : null;
-    const tagSlug = tags.map((t) => bareWord(t)).find((t) => agentOf(t)) ?? null;
-    const named = atSlug ?? tagSlug;
-    if (named && (fromOwner || openTo(named))) {
-        trace.push(`trigger ${atSlug ? "@" : "#"}${named}`);
-        return atSlug ? { ...result(named, "trigger"), text: rest } : result(named, "trigger");
+        cfg.routes.some((r) => r.enabled && r.target === slug && r.match.trigger && mayCall(r.match.trigger));
+    const atSlug = several ? null : (ats.map((t) => bareWord(t)).find((t) => agentOf(t)) ?? null);
+    const tagSlug = several ? null : (tags.map((t) => bareWord(t)).find((t) => agentOf(t)) ?? null);
+    const slugCalled = atSlug ?? tagSlug;
+    if (slugCalled && (fromOwner || openTo(slugCalled))) {
+        trace.push(`trigger ${atSlug ? "@" : "#"}${slugCalled}`);
+        return atSlug && bareWord(word) === atSlug
+            ? { ...result(slugCalled, "trigger"), text: rest }
+            : result(slugCalled, "trigger");
     }
     // My Documents by the routes: a route's trigger or `@<agent>` (above), nothing else.
     if (md) {
@@ -524,7 +707,7 @@ export function decide(msg, ctx) {
     // to it. No time limit on the way back (owner, 2026-11-30).
     const qid = msg.replyTo?.msgId ? String(msg.replyTo.msgId) : null;
     const quoted = qid ? (sentByOf(qid) ?? state.routedMessage?.(qid) ?? null) : null;
-    const quotedAgent = quoted?.agent ? agentOf(quoted.agent) : null;
+    const quotedAgent = quoted?.agent && !several ? agentOf(quoted.agent) : null;
     if (quotedAgent && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since)) {
         trace.push(`reply to ${quoted.agent}`);
         return result(quoted.agent, "reply");
@@ -544,16 +727,14 @@ export function decide(msg, ctx) {
         if (m.threadType && m.threadType !== msg.threadType) return false;
         if (m.myDocuments !== undefined && m.myDocuments !== Boolean(ctx.myDocuments)) return false;
         if (m.channel && !m.channel.some((c) => channelMatches(c, msg))) return false;
-        if (m.senders && m.senders.length) {
-            const ok = m.senders.some(
-                (s) => s === "anyone" || (s === "owner" ? fromOwner : String(msg.senderId) === s),
-            );
+        if ((m.senders && m.senders.length) || (m.senderPhones && m.senderPhones.length)) {
+            const ok =
+                (m.senders ?? []).some(
+                    (s) => s === "anyone" || (s === "owner" ? fromOwner : String(msg.senderId) === s),
+                ) || isPerson([], m.senderPhones ?? []);
             if (!ok) return false;
         }
-        if (m.labels && m.labels.length) {
-            const have = labelsOf(thread).map((l) => String(l).toLowerCase());
-            if (!m.labels.some((l) => have.includes(l.toLowerCase()))) return false;
-        }
+        if (m.labels && m.labels.length && !anyLabel(m.labels, labelsOf(thread) ?? [], labelIds)) return false;
         if (m.kinds && m.kinds.length && !m.kinds.includes(kindOf(msg))) return false;
         if (m.mentionsAccount !== undefined && m.mentionsAccount !== Boolean(ctx.mentionsMe)) return false;
         if (m.window && !inWindow(m.window, now)) return false;
@@ -745,7 +926,11 @@ export function agentsListText(agents, lang = "vi") {
     );
     const foot =
         lang === "en"
-            ? "Write @<name> at the start of a message to talk to one; @end ends the focus."
-            : "Gõ @<tên> ở đầu tin để nói với một trợ lý; @end để kết thúc.";
+            ? "Write @<name> at the start of a message to talk to one. @end (yours) ends the calls open in this " +
+              "conversation early; an agent ends its own call with zalo_inbox done, and a call ends by itself after " +
+              "30 minutes idle (6 hours at most)."
+            : "Gõ @<tên> ở đầu tin để nói với một trợ lý. @end (của bạn) kết thúc sớm các cuộc gọi đang mở trong " +
+              "cuộc trò chuyện này; trợ lý tự kết thúc cuộc gọi của nó bằng zalo_inbox done, và cuộc gọi tự kết thúc " +
+              "sau 30 phút không hoạt động (tối đa 6 giờ).";
     return [head, ...(lines.length ? lines : ["–"]), foot].join("\n");
 }

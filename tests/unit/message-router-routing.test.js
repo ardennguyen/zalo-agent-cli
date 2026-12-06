@@ -6,7 +6,16 @@ import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { checkRouting, decide, inWindow, agentsListText, withoutMentions } from "../../src/core/message-router.js";
+import {
+    CALL_WINDOW_WORDS,
+    callWords,
+    leadingMentions,
+    checkRouting,
+    decide,
+    inWindow,
+    agentsListText,
+    withoutMentions,
+} from "../../src/core/message-router.js";
 import { checkAgents } from "../../src/core/routing-policy.js";
 import { validatePolicy } from "../../src/core/policy-schema.js";
 import { createRouterRuntime } from "../../src/mcp/router-runtime.js";
@@ -144,8 +153,146 @@ describe("decide: one handler per message, with the reason", () => {
 
     it("a customer typing @dev is not routed by it; a customer's #ticket is, the hashtag kept", () => {
         assert.equal(decide(msg({ text: "@dev hi" }), { ...base, cfg: cfg() }).to, "ai");
-        const t = decide(msg({ text: "my order #ticket please" }), { ...base, cfg: cfg() });
+        const t = decide(msg({ text: "my order is late #ticket" }), { ...base, cfg: cfg() });
         assert.deepEqual([t.to, t.by, t.text], ["staff:lan", "trigger", undefined]);
+    });
+
+    describe("a call is a trigger in call position (owner, 2026-12-06)", () => {
+        // `dev` for anyone in both forms, `#fix` also the dev's, `helper` an agent's own short name, `ai` the companion;
+        // DMs go to the companion by a rule, groups to the default (human).
+        const agents = checkAgents([
+            ...AGENTS.map((a) => ({
+                slug: a.slug,
+                name: a.name,
+                credential: a.credential,
+                ...(a.kind === "companion" ? { kind: a.kind } : {}),
+            })),
+            { slug: "helper", name: "Helper", credential: "apikey:aaaaaaaaaaaa" },
+        ]).value;
+        const c = cfg({
+            routes: [
+                { id: "dev", target: "dev", match: { trigger: { word: "dev", forms: ["@", "#"], who: "anyone" } } },
+                { id: "devfix", target: "dev", match: { trigger: { word: "#fix", who: "anyone" } } },
+                { id: "dms", target: "ai", match: { threadType: "dm" } },
+            ],
+        });
+        const ctx = { ...base, cfg: c, agents };
+        const to = (text, o = {}, extra = {}) => decide(msg({ text, ...o }), { ...ctx, ...extra });
+        const owner = { threadId: OWNER, senderId: OWNER };
+
+        it("reads the first trigger among the first words with the ones after it, and a trailing run of tags", () => {
+            assert.equal(CALL_WINDOW_WORDS, 3);
+            assert.deepEqual(callWords("#dev hello"), ["#dev"]);
+            assert.deepEqual(callWords("Hi #dev, can you look at this"), ["#dev"]);
+            assert.deepEqual(callWords("Chào anh @dev giúp em với"), ["@dev"]);
+            assert.deepEqual(callWords("@helper #helper please check"), ["@helper", "#helper"]);
+            assert.deepEqual(callWords("hello #dev #urgent"), ["#dev", "#urgent"]);
+            assert.deepEqual(callWords("thanks a lot for all of this #dev #urgent"), ["#dev", "#urgent"]);
+            assert.deepEqual(callWords("hello #dev!"), ["#dev"]);
+            assert.deepEqual(callWords("thanks for this #dev 🙏"), ["#dev"]);
+            assert.deepEqual(callWords("I told them #dev was busy"), [], "the fourth word is past the window");
+            assert.deepEqual(callWords('reply with "#dev" to call'), []);
+            assert.deepEqual(callWords("reply with `#dev` to call"), []);
+            assert.deepEqual(callWords('hello "#dev"'), []);
+            assert.deepEqual(callWords("hello \u201c#dev\u201d"), []);
+        });
+
+        it("skips the mentions a text starts with, never one further on", () => {
+            const text = "@Lan @Shop @helper #helper can you check this";
+            const spans = [
+                { pos: 0, len: 4, uid: "5002" },
+                { pos: 5, len: 5, uid: "1001" },
+            ];
+            assert.deepEqual(leadingMentions(text, spans), spans);
+            assert.deepEqual(leadingMentions("thanks @Lan", [{ pos: 7, len: 4 }]), []);
+            assert.equal(withoutMentions(text, leadingMentions(text, spans)), "@helper #helper can you check this");
+        });
+
+        it("the quote-reply shape: a person's mention, the account's tag, then @agent #agent calls the agent", () => {
+            const text = "@Lan @Shop @helper #helper can you check this";
+            const spans = [
+                { pos: 0, len: 4, uid: "5002" },
+                { pos: 5, len: 5, uid: "1001" },
+            ];
+            const d = to(
+                text,
+                { ...owner, threadId: "g9", threadType: "group" },
+                { mentionsMe: true, bareText: withoutMentions(text, leadingMentions(text, spans)) },
+            );
+            assert.deepEqual([d.to, d.by], ["helper", "trigger"]);
+            // A greeting before the agent still counts once the names are skipped; unskipped, the names would take
+            // the call position and call nobody.
+            const long = "@Lan @Shop chào anh @helper";
+            const longSpans = [
+                { pos: 0, len: 4, uid: "5002" },
+                { pos: 5, len: 5, uid: "1001" },
+            ];
+            const g = { ...owner, threadId: "g9", threadType: "group" };
+            assert.equal(to(long, g, { mentionsMe: true, bareText: withoutMentions(long, longSpans) }).to, "helper");
+            assert.equal(to(long, g).to, "human", "unskipped: the names take the call position");
+        });
+
+        it("customer forms keep working: #dev hello, Hi #dev …, hello #dev, hello #dev #urgent", () => {
+            for (const text of ["#dev hello", "Hi #dev, can you check my order", "hello #dev", "hello #dev #urgent"]) {
+                const d = to(text);
+                assert.deepEqual([d.to, d.by], ["dev", "trigger"], text);
+            }
+            const g = to(
+                "@Shop #dev help",
+                { threadType: "group", threadId: "g9" },
+                { mentionsMe: true, bareText: "#dev help" },
+            );
+            assert.equal(g.to, "dev");
+        });
+
+        it("a greeting, then @companion, then a long message that names other triggers mid-text: the companion", () => {
+            const text =
+                "Hi @ai, please note for later: when a customer asks for help, reply with #dev or @dev for the " +
+                "developer, or #helper for the helper, and keep the tone short and friendly as always";
+            const d = to(text, owner);
+            assert.deepEqual([d.to, d.by], ["ai", "trigger"]);
+        });
+
+        it("the owner's long sentence that mentions #dev and #helper mid-text is not a call", () => {
+            const text =
+                "From now on, when a customer needs one, reply with #dev or @dev for the developer, " +
+                "or @helper and/or #helper for the helper, then carry on as usual";
+            const d = to(text, owner);
+            assert.deepEqual([d.to, d.by], ["ai", "rule"]);
+            assert.equal(
+                d.trace.some((x) => x.startsWith("trigger")),
+                false,
+            );
+            for (const t of [
+                "I told them #dev was busy",
+                'reply with "#dev" when you need it',
+                "we hired a new #helper agent",
+            ]) {
+                assert.deepEqual([to(t).to, to(t).by], ["ai", "rule"], t);
+            }
+        });
+
+        it("a trailing tag calls", () => {
+            const d = to("my order has not arrived yet, please check #dev");
+            assert.deepEqual([d.to, d.by], ["dev", "trigger"]);
+        });
+
+        it("call-position triggers naming two different responders call none; the same responder twice is one call", () => {
+            for (const text of ["#dev #helper please", "@dev hello #helper"]) {
+                const d = to(text, owner);
+                assert.deepEqual([d.to, d.by], ["ai", "rule"], text);
+                assert.ok(d.trace.includes("several responders named: not a call"), text);
+            }
+            for (const text of ["#dev hello #dev", "@dev look at this #fix", "hello #dev #fix"]) {
+                const d = to(text, owner);
+                assert.deepEqual([d.to, d.by], ["dev", "trigger"], text);
+            }
+        });
+
+        it("a replied-to message's text never counts, only the reply's own", () => {
+            const d = to("ok, thanks", { replyTo: { msgId: "q1", text: "#dev please" } });
+            assert.equal(d.to, "ai");
+        });
     });
 
     it("labels, thread type and time windows pick the route; the default catches the rest", () => {
@@ -275,6 +422,14 @@ describe("decide: one handler per message, with the reason", () => {
             agentsListText([{ slug: "dev", name: "Dev", presence: { state: "away" } }], "en"),
             /Dev \(@dev\): away/,
         );
+        // Routing holds no conversation: the help names how calls end, never a "focus".
+        for (const lang of ["en", "vi"]) {
+            const text = agentsListText([], lang);
+            assert.match(text, /@end/);
+            assert.match(text, /zalo_inbox done/);
+            assert.match(text, /30/);
+            assert.equal(/focus/i.test(text), false, lang);
+        }
     });
 });
 
@@ -665,7 +820,8 @@ describe("the owner's own channels (owner, 2026-12-02)", () => {
         assert.equal(d("@AI: nhắc anh").to, "ai");
         assert.equal(d("mua sữa #trợlý").to, "ai", "a hashtag of a name, spaces left out");
         assert.equal(d("ghi chú cho mình").to, "nobody", "an untagged note is observed only");
-        assert.equal(d("nhờ @ai sau").to, "nobody", "@ only at the start");
+        assert.equal(d("nhờ @ai sau").to, "ai", "@ among the first words is a call");
+        assert.equal(d("mai nhớ hỏi lại @ai sau").to, "nobody", "@ further into a sentence is not");
         assert.equal(d("@dev xem lỗi").to, "nobody", "another agent's trigger: the companion handles My Documents");
         assert.equal(d("ừ", { replyTo: { msgId: "m1" } }).to, "nobody", "a reply needs the tag too");
         assert.equal(d("@agents").by, "agents", "the owner's @agents still answers");

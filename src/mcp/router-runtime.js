@@ -215,7 +215,8 @@ export function createRouterRuntime({
         }
     }
     // `loaded`: read at least once since the daemon started (until then a route naming a label matches nothing).
-    const labels = { at: 0, byThread: new Map(), loading: null, loaded: false };
+    // `byThread`: each conversation's labels as `{id, text}`; `ids`: every label id of the account.
+    const labels = { at: 0, byThread: new Map(), ids: new Set(), loading: null, loaded: false };
     const lastNotice = new Map();
     const staffForwards = new Map(); // forwarded msgId/cliMsgId -> {threadId, threadType, staffId}
     const staffOpen = new Map(); // staff zaloUserId -> {threadId, threadType, staffId, until}
@@ -235,7 +236,12 @@ export function createRouterRuntime({
     let ownersLoading = false;
     const groupPhones = () => [
         ...(routingNow()?.guidelines?.groups ?? []).flatMap((g) => g.phones ?? []),
+        ...(routingNow()?.guidelines?.items ?? []).flatMap((g) => g.scope?.who?.phones ?? []),
         ...(accessNow()?.groups ?? []).flatMap((g) => g.phones ?? []),
+        ...(cfgNow()?.routes ?? []).flatMap((r) => [
+            ...(r.match?.senderPhones ?? []),
+            ...(r.match?.trigger?.phones ?? []),
+        ]),
     ];
     function refreshOwners() {
         const phones = [...new Set([...(cfgNow()?.ownerPhones ?? []), ...groupPhones()])];
@@ -306,8 +312,10 @@ export function createRouterRuntime({
             }
     }
 
-    /** A conversation's Zalo labels, as last read (refreshLabels). */
+    /** A conversation's Zalo labels (`{id, text}`), as last read (refreshLabels). */
     const labelOf = (t) => labels.byThread.get(String(t)) ?? [];
+    /** Every label id of the account, once read (null before: a label named by id may still match by its text). */
+    const labelIdsNow = () => (labels.loaded ? labels.ids : null);
 
     function refreshLabels() {
         if (labels.loading || now() - labels.at < LABELS_TTL_MS) return;
@@ -316,14 +324,19 @@ export function createRouterRuntime({
         labels.loading = Promise.resolve(api.getLabels())
             .then((r) => {
                 const byThread = new Map();
+                const idsSeen = new Set();
                 for (const l of r?.labelData ?? r?.labels ?? []) {
+                    const id = l?.id === undefined || l?.id === null ? null : String(l.id);
+                    if (id) idsSeen.add(id);
+                    const label = { ...(id ? { id } : {}), text: String(l?.text ?? l?.name ?? "") };
                     for (const t of l?.conversations ?? []) {
                         const key = String(t).replace(/^g/, "");
                         if (!byThread.has(key)) byThread.set(key, []);
-                        byThread.get(key).push(String(l.text ?? l.name ?? ""));
+                        byThread.get(key).push(label);
                     }
                 }
                 labels.byThread = byThread;
+                labels.ids = idsSeen;
                 labels.at = now();
                 labels.loaded = true;
             })
@@ -338,16 +351,36 @@ export function createRouterRuntime({
     }
 
     /**
-     * Wait for the account's labels the first time they matter (at most LABELS_WAIT_MS): when an enabled route naming a
-     * Zalo label exists and the labels were not read yet since the daemon started. Without this, right after a start a
-     * route naming a label matched no conversation and its messages went to the default route.
+     * Whether a setting in force names a Zalo label: a route (its conversation labels or its trigger's), a Behaviour
+     * group (`routing.access`), a guideline group or a guideline's audience.
+     *
+     * @returns {boolean}
+     */
+    function usesLabels() {
+        const cfg = cfgNow();
+        const named = (g) => g?.who === "labels" || g?.where?.kind === "labels";
+        if (
+            cfg?.enabled &&
+            (cfg.routes ?? []).some(
+                (r) => r.enabled !== false && (r.match?.labels?.length || r.match?.trigger?.who === "labels"),
+            )
+        )
+            return true;
+        if ((accessNow()?.groups ?? []).some(named)) return true;
+        const g = routingNow()?.guidelines;
+        if ((g?.groups ?? []).some(named)) return true;
+        return (g?.items ?? []).some((x) => x.scope?.who?.kind === "labels" || x.scope?.where?.kind === "labels");
+    }
+
+    /**
+     * Wait for the account's labels the first time they matter (at most LABELS_WAIT_MS): when a setting in force names
+     * a Zalo label ({@link usesLabels}) and the labels were not read yet since the daemon started. Without this, right
+     * after a start a route naming a label matched no conversation and its messages went to the default route.
      *
      * @returns {Promise<void>}
      */
     async function labelsFirst() {
-        const cfg = cfgNow();
-        if (!cfg?.enabled || labels.loaded) return;
-        if (!(cfg.routes ?? []).some((r) => r.enabled !== false && r.match?.labels?.length)) return;
+        if (labels.loaded || !usesLabels()) return;
         refreshLabels();
         if (!labels.loading) return;
         let timer;
@@ -421,8 +454,10 @@ export function createRouterRuntime({
             botOwner,
             ownCallsOnly,
             ownerIds: ownerIds(),
+            idsForPhones,
             myDocuments: isMyDocuments(msg.threadId),
             labelsOf: labelsOf ?? labelOf,
+            labelIds: labelsOf ? null : labelIdsNow(),
             sentByOf: (id) => sentBy?.lookup({ msgId: id }) ?? null,
             state: memory,
             presenceOf,
@@ -464,7 +499,10 @@ export function createRouterRuntime({
             owner,
             userId: callerId ?? (n.threadType === "dm" ? String(n.threadId) : null),
             threadId: String(n.threadId),
+            threadType: n.threadType === "group" ? "group" : n.threadType === "dm" ? "dm" : null,
             idsForPhones,
+            labelsOf: labelOf,
+            labelIds: labelIdsNow(),
         });
         return { owner, callerId, level, group };
     }
@@ -523,6 +561,11 @@ export function createRouterRuntime({
             const companion = companionOf();
             // Content Zalo withheld (`unsupported`) is never a call: listed, nobody's turn.
             if (!companion || n.type === "undo" || n.unsupported === true || n.type === "unsupported") return n;
+            // A Behaviour group naming a Zalo label matches by the labels read.
+            if (usesLabels()) {
+                await labelsFirst();
+                refreshLabels();
+            }
             const c = openCall(companion.slug, n, callerOf(n, { botOwner }), { by: "companion" });
             return { ...n, calls: { [companion.slug]: callView(c) } };
         }
@@ -769,7 +812,7 @@ export function createRouterRuntime({
      * @param {{senderId?: string|null, isSelf?: boolean}} [opts]
      * @returns {string|null}
      */
-    function groupOf(threadId, { senderId = null, isSelf = false } = {}) {
+    function groupOf(threadId, { senderId = null, isSelf = false, threadType = null } = {}) {
         const groups = routingNow()?.guidelines?.groups ?? [];
         if (!groups.length || threadId === null || threadId === undefined) return null;
         const own = ids()?.ownId;
@@ -778,8 +821,11 @@ export function createRouterRuntime({
         return permissionGroupOf(groups, {
             userId: userId === null ? null : String(userId),
             groupId: String(threadId),
+            threadType,
             isOwner: (uid) => isOwner({ senderId: uid }),
             idsForPhones,
+            labelsOf: labelOf,
+            labelIds: labelIdsNow(),
         });
     }
 
@@ -787,14 +833,26 @@ export function createRouterRuntime({
      * The guidelines that apply to an agent, in a conversation when one is named.
      *
      * @param {object|null} agent
-     * @param {{threadId?: string|null, senderId?: string|null, isSelf?: boolean}} [where]
+     * @param {{threadId?: string|null, senderId?: string|null, isSelf?: boolean, threadType?: string|null}} [where]
      * @returns {{group: string|null, rev: string, guidelines: object[]}}
      */
-    function guidelinesOf(agent, { threadId = null, senderId = null, isSelf = false } = {}) {
+    function guidelinesOf(agent, { threadId = null, senderId = null, isSelf = false, threadType = null } = {}) {
         const all = routingNow()?.guidelines;
         if (!agent || !all?.items?.length) return { group: null, rev: "", guidelines: [] };
-        const group = threadId === null ? null : groupOf(threadId, { senderId, isSelf });
-        const list = guidelinesFor(all, agent, { threadId, group });
+        const type = threadType === "group" || threadType === "dm" ? threadType : null;
+        const group = threadId === null ? null : groupOf(threadId, { senderId, isSelf, threadType: type });
+        const own = ids()?.ownId;
+        const sender = isSelf && own ? String(own) : senderId;
+        const list = guidelinesFor(all, agent, {
+            threadId,
+            group,
+            threadType: type,
+            senderId: sender,
+            owner: isSelf || (sender ? isOwner({ senderId: sender }) : false),
+            idsForPhones,
+            labelsOf: labelOf,
+            labelIds: labelIdsNow(),
+        });
         return { group, rev: guidelinesRev(list), guidelines: list };
     }
 
@@ -965,6 +1023,7 @@ export function createRouterRuntime({
                 threadId: String(m.threadId),
                 senderId: m.senderId ?? null,
                 isSelf: Boolean(m.isSelf),
+                threadType: m.threadType ?? null,
             });
             return { ...m, route: { ...m.route, guidelines: g.guidelines.map((x) => x.id), guidelinesRev: g.rev } };
         });
@@ -1122,7 +1181,7 @@ export function createRouterRuntime({
         isOwner,
         /** My Documents: the owner's own chat (a send there is telling him). */
         isMyDocuments,
-        /** Before a routing decision: a route naming a label matches by the labels read. */
+        /** Before a routing decision: a setting naming a label matches by the labels read. */
         ready: () => labelsFirst(),
         enabled: on,
         presenceOf,

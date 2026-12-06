@@ -393,13 +393,13 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
 
 **Routing.** With `routing.enabled: true` every incoming message gets one handler, decided once by the engine
 (src/core/message-router.js) and carried on the message as `route: {to, by, ruleId, observers, ownership}` (also in the
-webhook). First the **calls**: a route's **trigger** (`@word` at the start or a `#hashtag` anywhere, from the owner, or
+webhook). First the **calls**: a route's **trigger** (`@word` or `#hashtag` in call position, from the owner, or
 from anyone when the route allows it; the trigger is removed from `text` and kept in `rawText`), the agent's own short
 name (`@dev …` or `#dev`, from the owner, or from anyone when a route to that agent lets anyone use its trigger), and
 **a reply** quoting a message an agent sent or one that was routed to it. In a group a call needs no tag of the
 account; when the account is tagged, its tag is left out before the call is read. Then the **routes** table (first
 match: `threads`, `threadType`, `myDocuments`, `senders`, Zalo `labels`, `kinds`, a time `window`, `mentionsAccount` for
-a group message that mentions the account or @All), then a Zalo Bot's own handler (a bot whose `handler` names an agent:
+a group message that mentions the account or @All; see **Who a route takes** below), then a Zalo Bot's own handler (a bot whose `handler` names an agent:
 `route.by: "bot"`), then the **default**. The owner's **`@end`** closes every call open in that conversation. Each
 message routed to an agent opens a call (below). Presence never moves a message. A
 **service** is always routed to. A **client** that is offline keeps its message: it is routed to it with
@@ -429,7 +429,7 @@ another process beside it counts as `device`.
 
 **`routing.myDocuments`** (account) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: where the
 owner's own messages in My Documents go. My Documents is also his folder of notes and files, so with this key only a
-tagged message goes to an agent: with an agent handler, `@<word>` at the start or `#<word>` anywhere (the agent's slug
+tagged message goes to an agent: with an agent handler, `@<word>` or `#<word>` in call position (the agent's slug
 or one of `words`, compared without `@`/`#`, spaces or case); with `routes`, a route's trigger or `@<agent>`. Anything
 else, a reply included, goes to `nobody` (`route.by: "myDocuments"`, observed only). Unset: My Documents is routed
 like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's messages the owner's for `senders: owner`.
@@ -449,6 +449,32 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
 }
 ```
 
+- **Who a route takes (3.9.0).** A trigger's **`who`**: `owner` (default), `anyone`, `people` (with `users` and/or
+  `phones`, looked up through the account like `ownerPhones`) or `labels` (with `labels`: the Zalo label on the sender's
+  own DM, wherever he writes); the owner may always use a trigger, and the agent's own `@slug`/`#slug` opens to the same
+  senders as a trigger of a route to it. **`match.senders`**: a list (`owner`, `anyone`, user ids) or `{users, phones}`.
+  **`match.labels`** (the conversation's Zalo labels, at most 50): each `{id, text}` or the text alone. A label is
+  matched **by id first**, so renaming it in Zalo keeps the route; by its text (any case) when the route names no id,
+  or its id is no longer one of the account's labels; a label whose id the account still has never matches another
+  label of the same text. Example:
+  `{"id": "partners", "target": "dev", "match": {"labels": [{"id": "5", "text": "Partner"}], "trigger": {"word": "#dev", "who": "labels", "labels": [{"id": "3", "text": "VIP"}]}}}`.
+  The console's test box (`route-test`) takes `labels` (the conversation's) and `senderLabels` (the sender's DM's).
+- **A trigger calls only in call position (3.9.0)**, the same rule for `@word` and `#tag`. First the mentions the
+  message starts with are skipped (Zalo's mention data: a quote-reply in a group starts with the quoted person's
+  @Name; several may lead), and the account's own tag wherever it is. Then the call is **the first `@word` or `#tag`
+  among the first 3 words** (`CALL_WINDOW_WORDS`), with the triggers right after it (`@dev #dev`), plus **a run of
+  `#tag`s at the very end** (only tags, spaces and punctuation after them). So `#dev hello`, `Hi #dev, can you…`,
+  `Chào anh @dev …`, `hello #dev`, `… thanks #dev #urgent` call; a trigger further into a sentence (`when a customer
+  asks, reply with #dev`) talks about the route and never calls; nor does one in quotes or backticks, or in the
+  replied-to message. When the call-position triggers name **two or more different responders** (`#dev #helper
+  please`), the message calls none of them: it goes to the routes table and the default (trace `several responders
+  named: not a call`); two triggers of the same responder are one call. A trigger that is the first word is taken out
+  of `text` (`strip`); one further on stays. The console's test box (`route-test`) takes `mentions` (`{pos, len}`
+  spans) to skip the leading ones the same way.
+- **A message routed elsewhere** (I8): every routed message carries `route.to` (the responder chosen) and `route.by`
+  (`trigger`, `reply`, `rule`, `bot`, `default`, `fallback`, ...); a message routed to another agent carries no call
+  for the Companion and is not in its own view. A Companion rule that would wake on such a message reads `route.to`
+  and stays quiet unless it names the Companion (or `route.by` is `default`, the default route's responder).
 - Each agent reads its own messages: `zalo_get_messages` and `zalo_wait_for_message` take `view: "mine"` (default with
   routing on: the messages routed to it, observed ones marked `role: "observe"`) or `"all"` (adds every other message it
   may read now, each marked `forMe`).
@@ -488,16 +514,23 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   "groups": [
     {"id": "me", "who": "owner", "level": "full"},
     {"id": "vip", "who": "people", "users": ["<user id>"], "phones": ["0901234567"], "level": "reply"},
-    {"id": "team", "who": "groups", "groups": ["<group id>"], "level": "full"},
+    {"id": "whole", "who": "labels", "labels": [{"id": "3", "text": "Wholesale"}], "level": "reply"},
+    {"id": "team", "who": "everyone", "where": {"kind": "threads", "threads": ["<group id>"]}, "level": "full"},
+    {"id": "dms", "who": "everyone", "where": {"kind": "dm"}, "level": "reply"},
     {"id": "all", "who": "everyone", "level": "read"}
   ],
   "default": "read"
 }
 ```
 
-- **`who`**: `owner` (the owner list below; the owner always gets this group's level, wherever it sits, `full` without
-  one), `people` (`users`, and `phones` looked up through the account like `ownerPhones`), `groups` (group conversation
-  ids), `everyone`. **`level`**: `none`, `read`, `reply` or `full`. **`default`**: the level of a caller no group
+- Each group asks **who** wrote the message and **where** (3.9.0). **`who`**: `owner` (the owner list below; the owner
+  always gets the level of the first owner group whose `where` takes the conversation, wherever it sits, `full` without
+  one), `people` (`users`, and `phones` looked up through the account like `ownerPhones`), `labels` (`labels`, each
+  `{id, text}` or the text: the Zalo label on the sender's own DM, wherever he writes; matched by id first, as routes
+  match labels), `everyone`. **`where`** (default `{"kind": "any"}`): `any`, `dm` (every DM), `group` (every group),
+  `threads` (`threads`: the conversations listed, DMs or groups alike) or `labels` (`labels`: conversations carrying one
+  of them). **`who: "groups"`** with `groups` (conversation ids) is still read as `who: "everyone"` with
+  `where: {"kind": "threads"}`; it is **deprecated** and takes no `where`. **`level`**: `none`, `read`, `reply` or `full`. **`default`**: the level of a caller no group
   matches (`read` when unset). At most 100 groups; `id` is 1 to 64 letters, digits, `_` or `-`. **Without the block
   the owner is `full` and every other caller `reply`** (answered in the call's conversation, nothing beyond it). A block that does not check fails closed (no
   groups, `default: read`) and is said in the log.
@@ -546,29 +579,43 @@ assistant can reach the other agents bound to the account too. The block holds `
     {"id": "tone", "title": "Tone", "text": "Short, polite sentences.", "scope": "all"},
     {"id": "dev1", "title": "Tickets", "text": "Link every ticket.", "scope": "agent:dev"},
     {"id": "vip", "title": "VIP", "text": "Answer VIPs first.", "scope": "group:g1"},
-    {"id": "own", "title": "Assistant only", "text": "…", "scope": "chat:<conversation id>", "routed": false}
+    {"id": "own", "title": "Assistant only", "text": "…", "scope": "chat:<conversation id>", "routed": false},
+    {"id": "whole", "title": "Wholesale", "text": "Quote wholesale prices.",
+     "scope": {"who": {"kind": "labels", "labels": [{"id": "3", "text": "Wholesale"}]}, "where": {"kind": "dm"}}}
   ],
   "groups": [
     {"id": "g0", "who": "owner"},
     {"id": "g1", "who": "people", "users": ["<user id>"], "phones": ["0901234567"]},
-    {"id": "g2", "who": "groups", "groups": ["<group id>"]},
+    {"id": "g2", "who": "everyone", "where": {"kind": "threads", "threads": ["<group id>"]}},
     {"id": "g3", "who": "everyone"}
   ]
 }
 ```
 
 - **Scopes**: `all` (the whole account), `agents` (every agent bound to the account), `agent:<slug>` (one agent),
-  `chat:<conversation id>`, `group:<permission group id>`. **`routed`** (default `true`): `false` keeps an `all`, `chat`
-  or `group` guideline for the assistant only; `agents` and `agent:` are for the agents by definition. The assistant
+  `chat:<conversation id>`, `group:<permission group id>`, and (3.9.0) an **audience** `{who, where}`: `who`
+  `{kind: owner | people | labels | everyone, users?, phones?, labels?}` (or the kind alone, `"owner"`; default
+  everyone) and `where` as on the Behaviour groups (default any). **`routed`** (default `true`): `false` keeps an `all`,
+  `chat`, `group` or audience guideline for the assistant only; `agents` and `agent:` are for the agents by definition. The assistant
   itself (an agent of kind `companion`) gets none through the engine: its rules come with its own settings.
-- **Permission groups**: `owner` (the owner: `routing.owners`, the ids found for `routing.ownerPhones`, the account
-  itself), `people` (`users`, and `phones` looked up through the account like `ownerPhones`), `groups` (group
-  conversation ids), `everyone`. A conversation's sender decides it (a DM: the other person; a group message: its sender,
-  else the group itself).
+- **Permission groups**: the same shape as the `routing.access` groups without a `level`: `who` `owner` (the owner:
+  `routing.owners`, the ids found for `routing.ownerPhones`, the account itself), `people` (`users`, and `phones` looked
+  up through the account like `ownerPhones`), `labels`, `everyone` (the older `groups` still read, deprecated), and
+  `where`. A conversation's sender decides it (a DM: the other person; a group message: its sender, else the group
+  itself).
+- **Order (I3)**: narrowest first, the list's order within a level: a conversation's (`chat:`, an audience whose
+  `where` is `threads`), a person's or a label's (an audience whose `who` is `owner`, `people` or `labels`, or whose
+  `where` is `labels`), a permission group's (`group:`), the agent's own (`agent:`), then every agent's and the whole
+  account's (`agents`, `all`, an audience of everyone in every conversation, every DM or every group). The assistant
+  follows the same order (a triggered guideline and a task's come first there); the golden cases both check are
+  `docs/guideline-order.fixtures.json`. When two conflict, the narrower one (listed first) wins. Guidelines never widen
+  what the sender's Behaviour group allows.
 - **On connect** an agent's MCP instructions carry a `YOUR GUIDELINES` section with the account-wide and its own
-  guidelines (never a conversation's), cut at `instructionsMax`; the titles that did not fit are named.
-- **`zalo_inbox` `guidelines`** (`threadId`, `senderId` optional) returns those in force for the caller, broad to narrow
-  (account, agent, permission group, conversation), with the conversation's `group` and a `rev` (12 hex characters that
+  guidelines (never a conversation's), narrowest first, cut at `instructionsMax` (whole guidelines, so the broadest are
+  left out first); the titles that did not fit are named. The section says that guidelines never widen what the
+  sender's permission allows, and that when two conflict the narrower one, listed first, wins.
+- **`zalo_inbox` `guidelines`** (`threadId`, `threadType`, `senderId` optional) returns those in force for the caller,
+  narrowest first (the order above), with the conversation's `group` and a `rev` (12 hex characters that
   change when one of them is added, removed or edited). A conversation the caller may not read now is refused with the access decision's code (`OUTSIDE_CALL`,
   `CALLER_LEVEL`, `CALL_CLOSED`); an unbound connection gets none.
 - **Every routed message** an agent reads (`zalo_get_messages`, `zalo_wait_for_message`) carries

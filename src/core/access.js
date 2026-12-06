@@ -9,25 +9,32 @@
  *         "groups": [
  *           {"id": "me",  "who": "owner", "level": "full"},
  *           {"id": "g1",  "who": "people", "users": ["1234567"], "phones": ["0901234567"], "level": "reply"},
- *           {"id": "g2",  "who": "groups", "groups": ["7654321"], "level": "read"},
+ *           {"id": "g2",  "who": "labels", "labels": [{"id": "3", "text": "VIP"}], "level": "reply"},
+ *           {"id": "g3",  "who": "everyone", "where": {"kind": "threads", "threads": ["7654321"]}, "level": "read"},
  *           {"id": "all", "who": "everyone", "level": "read"}
  *         ],
  *         "default": "read"
  *       }
  *     }
  *
- * The groups are the account's Behaviour groups ("Tôi", "Những người này", "Những nhóm này", "Mọi người khác") in
- * order, first match wins, each with its Zalo level: `none` (Không), `read` (Chỉ đọc), `reply` (Đọc và trả lời) or
- * `full` (Toàn quyền). The owner always gets the `owner` group's level (`full` when there is none), wherever that group
- * sits in the list; `default` is the level of a caller no group matches (`read` when unset). Without the block no
+ * The groups are the account's Behaviour groups in order, first match wins. Each asks two questions (./audience.js):
+ * **who** wrote it (`owner`, `people`: `users` and `phones`, `labels`: the Zalo label on the sender's DM, `everyone`)
+ * and **where** (`where`: `{kind: any | dm | group | threads | labels}`, default `any`). `who: "groups"` (a list of
+ * conversations in `groups`) is the older spelling of `who: "everyone"` with `where: {kind: "threads"}`, still read
+ * (deprecated). Each group has its Zalo level: `none` (Không), `read` (Chỉ đọc), `reply` (Đọc và trả lời) or
+ * `full` (Toàn quyền). The owner always gets the level of the first `owner` group whose `where` takes the conversation
+ * (`full` when there is none), wherever that group sits in the list; `default` is the level of a caller no group matches (`read` when unset). Without the block no
  * caller is limited by a level (every level is `full`), as before the call model.
  *
- * This module imports nothing of the engine: the policy schema (./policy-schema.js) checks the same shape with it.
+ * This module imports nothing of the engine but the pure ./audience.js: the policy schema (./policy-schema.js) checks
+ * the same shape with it.
  */
+import { anyLabel, checkLabels, checkWhere, whereMatches } from "./audience.js";
 
 /** The Zalo levels, lowest first. */
 export const LEVELS = Object.freeze(["none", "read", "reply", "full"]);
-export const ACCESS_WHO = Object.freeze(["owner", "people", "groups", "everyone"]);
+/** `groups` is the older spelling of `everyone` + `where: {kind: "threads"}` (deprecated, still read). */
+export const ACCESS_WHO = Object.freeze(["owner", "people", "labels", "everyone", "groups"]);
 export const MAX_ACCESS_GROUPS = 100;
 /** The level of a caller no group matches, when the block sets none ("Mọi người khác" defaults to read). */
 export const DEFAULT_LEVEL = "read";
@@ -85,7 +92,9 @@ export function checkAccess(value) {
     for (const [i, g] of raw.entries()) {
         const at = `groups[${i}]`;
         if (!isObj(g)) return { error: `${at} is not an object` };
-        const bad = Object.keys(g).find((k) => !["id", "who", "users", "phones", "groups", "level"].includes(k));
+        const bad = Object.keys(g).find(
+            (k) => !["id", "who", "users", "phones", "groups", "labels", "where", "level"].includes(k),
+        );
         if (bad) return { error: `${at} has an unknown field "${bad}"` };
         const id = String(g.id ?? "").trim();
         if (!ID.test(id)) return { error: `${at}.id is not 1 to 64 letters, digits, _ or -` };
@@ -100,6 +109,12 @@ export function checkAccess(value) {
         if (phones.error) return phones;
         const threads = idList(g.groups, (s) => CHAT.test(s), `${at}.groups`);
         if (threads.error) return threads;
+        const labels = checkLabels(g.labels, `${at}.labels`);
+        if (labels.error) return labels;
+        const where = checkWhere(g.where, `${at}.where`);
+        if (where.error) return where;
+        if (who === "groups" && where.value.kind !== "any")
+            return { error: `${at}: who "groups" takes no where (write who "everyone" with where threads)` };
         ids.add(id);
         groups.push({
             id,
@@ -108,11 +123,40 @@ export function checkAccess(value) {
             users: users.value,
             phones: [...new Set(phones.value.map((p) => p.replace(/[\s.()-]/g, "")))],
             groups: threads.value,
+            labels: labels.value,
+            where: where.value,
         });
     }
     const def = value.default === undefined || value.default === null ? DEFAULT_LEVEL : String(value.default);
     if (!LEVELS.includes(def)) return { error: `default is not one of ${LEVELS.join(", ")}` };
     return { value: { groups, default: def } };
+}
+
+/**
+ * Whether one group's who and where take a message (the owner's own group aside: see {@link callerLevel}).
+ *
+ * @param {object} g - one of checkAccess' groups (or the guideline groups, which have the same shape)
+ * @param {{owner?: boolean, userId?: string|null, threadId?: string|null, threadType?: string|null,
+ *   idsForPhones?: (phones: string[]) => Set<string>, labelsOf?: (threadId: string) => Array<object|string>,
+ *   labelIds?: Set<string>|null}} at
+ * @returns {boolean}
+ */
+export function groupMatches(g, at) {
+    const uid = at.userId === null || at.userId === undefined ? null : String(at.userId);
+    const tid = at.threadId === null || at.threadId === undefined ? null : String(at.threadId);
+    // The older `who: "groups"`: everyone, in the listed conversations.
+    if (g.who === "groups") return Boolean(tid) && (g.groups ?? []).includes(tid);
+    if (!whereMatches(g.where, { ...at, threadId: tid })) return false;
+    if (g.who === "everyone") return true;
+    if (g.who === "owner") return at.owner === true;
+    if (!uid) return false;
+    if (g.who === "people") {
+        if ((g.users ?? []).includes(uid)) return true;
+        return Boolean(g.phones?.length) && typeof at.idsForPhones === "function" && at.idsForPhones(g.phones).has(uid);
+    }
+    // The Zalo label on the sender's DM (a DM's conversation id is the person's user id).
+    if (g.who === "labels") return anyLabel(g.labels, at.labelsOf?.(uid) ?? [], at.labelIds ?? null);
+    return false;
 }
 
 /**
@@ -122,29 +166,29 @@ export function checkAccess(value) {
  * @param {object} who
  * @param {boolean} who.owner - the caller is the owner (the account itself or one of the owner list's identities)
  * @param {string|null} [who.userId] - the caller (a group message's sender, a DM's peer)
- * @param {string|null} [who.threadId] - the conversation (for `groups`)
+ * @param {string|null} [who.threadId] - the conversation (for `where` and the older `groups`)
+ * @param {string|null} [who.threadType] - `dm` or `group` (for `where` `dm` and `group`)
  * @param {(phones: string[]) => Set<string>} [who.idsForPhones] - the ids this account sees for some phone numbers
+ * @param {(threadId: string) => Array<object|string>} [who.labelsOf] - a conversation's Zalo labels
+ * @param {Set<string>|null} [who.labelIds] - the ids of every Zalo label of the account
  * @returns {{level: string, group: string|null}}
  */
-export function callerLevel(access, { owner, userId = null, threadId = null, idsForPhones } = {}) {
+export function callerLevel(
+    access,
+    { owner, userId = null, threadId = null, threadType = null, idsForPhones, labelsOf, labelIds = null } = {},
+) {
     // No block: the owner is `full`; anyone else may be answered in the call's own conversation (`reply`) and, by
     // rule 5, reaches nothing beyond it. A stranger's call never opens the account.
     if (!access) return { level: owner ? "full" : "reply", group: null };
+    const at = { owner: Boolean(owner), userId, threadId, threadType, idsForPhones, labelsOf, labelIds };
     if (owner) {
-        const g = access.groups.find((x) => x.who === "owner");
+        // The owner gets the first owner group whose `where` takes the conversation, wherever it sits; none: `full`.
+        const g = access.groups.find((x) => x.who === "owner" && groupMatches(x, at));
         return { level: g ? g.level : "full", group: g ? g.id : null };
     }
-    const uid = userId === null || userId === undefined ? null : String(userId);
-    const tid = threadId === null || threadId === undefined ? null : String(threadId);
     for (const g of access.groups) {
         if (g.who === "owner") continue;
-        if (g.who === "everyone") return { level: g.level, group: g.id };
-        if (g.who === "groups" && tid && g.groups.includes(tid)) return { level: g.level, group: g.id };
-        if (g.who === "people" && uid) {
-            if (g.users.includes(uid)) return { level: g.level, group: g.id };
-            if (g.phones.length && typeof idsForPhones === "function" && idsForPhones(g.phones).has(uid))
-                return { level: g.level, group: g.id };
-        }
+        if (groupMatches(g, at)) return { level: g.level, group: g.id };
     }
     return { level: access.default, group: null };
 }

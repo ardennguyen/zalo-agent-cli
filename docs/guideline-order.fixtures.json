@@ -1,0 +1,151 @@
+{
+  "_spec": [
+    "Guideline order and cut (I3), shared by the engine (src/core/agent-guidelines.js) and the Companion: copy this file, never edit a copy.",
+    "Order: narrowest first, the list's order within a level. Levels, narrowest first: triggered, task, chat, person, group, agent, all.",
+    "Level of a scope: chat:<id> and an audience whose where is threads -> chat; an audience whose who is owner, people or labels, or whose where is labels -> person; group:<id> -> group; agent:<slug> -> agent; all, agents and an audience of everyone in any conversation, every DM or every group -> all. A guideline a trigger named for the message (context.triggered) is triggered, whatever its scope. The engine has no task scope.",
+    "Cut: walk the ordered list; keep a guideline while used + size <= max, else leave it out and try the next. So the broadest go first.",
+    "Each guideline's cost is its `size` here (a text of that many ASCII characters); each implementation measures its own block in production.",
+    "Labels: {id, text} or the text. A wanted label matches a conversation's label by id first; by text (any case) when the wanted label has no id, or its id is not in context.labelIds. A DM's labels are the person's (who labels reads the sender's DM).",
+    "context: agent (slug), threadId, threadType (dm|group), senderId (left out: a DM's other person), owner (the sender is the owner), labels (conversation id -> its labels), labelIds (every label id of the account), phones (phone -> the user id the account sees), triggered (guideline ids), max.",
+    "expected: group (the conversation's permission group, the first of groups that matches), order (ids), levels (one per id in order), kept, left."
+  ],
+  "groups": [
+    { "id": "g-owner", "who": "owner" },
+    { "id": "g-whole", "who": "labels", "labels": [{ "id": "3", "text": "Wholesale" }] },
+    { "id": "g-x", "who": "everyone", "where": { "kind": "threads", "threads": ["8001"] } },
+    { "id": "g-rest", "who": "everyone" }
+  ],
+  "guidelines": [
+    { "id": "acct", "scope": "all", "size": 10 },
+    { "id": "agents", "scope": "agents", "size": 10 },
+    { "id": "own", "scope": "all", "routed": false, "size": 10 },
+    { "id": "dev", "scope": "agent:dev", "size": 30 },
+    { "id": "sales", "scope": "agent:sales", "size": 10 },
+    { "id": "objall", "scope": { "who": "everyone" }, "size": 10 },
+    { "id": "dmonly", "scope": { "where": { "kind": "dm" } }, "size": 10 },
+    { "id": "grponly", "scope": { "where": { "kind": "group" } }, "size": 10 },
+    { "id": "grp-x", "scope": "group:g-x", "size": 10 },
+    { "id": "grp-whole", "scope": "group:g-whole", "size": 10 },
+    { "id": "lbl", "scope": { "who": { "kind": "labels", "labels": [{ "id": "3", "text": "Wholesale" }] } }, "size": 10 },
+    { "id": "person", "scope": { "who": { "kind": "people", "users": ["5001"] } }, "size": 10 },
+    { "id": "phone", "scope": { "who": { "kind": "people", "phones": ["0901234567"] } }, "size": 10 },
+    { "id": "inlabeled", "scope": { "where": { "kind": "labels", "labels": [{ "text": "Partner" }] } }, "size": 10 },
+    { "id": "chatx", "scope": "chat:8001", "size": 10 },
+    { "id": "objchat", "scope": { "where": { "kind": "threads", "threads": ["8001"] } }, "size": 10 },
+    { "id": "ownerobj", "scope": { "who": "owner" }, "size": 10 }
+  ],
+  "cases": [
+    {
+      "name": "a wholesale customer in group X: conversation, person and label, permission group, agent, account; the cut drops the broadest",
+      "context": {
+        "agent": "dev",
+        "threadId": "8001",
+        "threadType": "group",
+        "senderId": "5001",
+        "owner": false,
+        "labels": { "5001": [{ "id": "3", "text": "Wholesale" }] },
+        "labelIds": ["3", "9"],
+        "phones": { "0901234567": "5003" },
+        "triggered": [],
+        "max": 75
+      },
+      "expected": {
+        "group": "g-whole",
+        "order": ["chatx", "objchat", "lbl", "person", "grp-whole", "dev", "acct", "agents", "objall", "grponly"],
+        "levels": ["chat", "chat", "person", "person", "group", "agent", "all", "all", "all", "all"],
+        "kept": ["chatx", "objchat", "lbl", "person", "grp-whole", "acct", "agents"],
+        "left": ["dev", "objall", "grponly"]
+      }
+    },
+    {
+      "name": "no conversation (the MCP instructions on connect): the agent's own, then the account's",
+      "context": { "agent": "dev", "threadId": null, "threadType": null, "owner": false, "max": 40 },
+      "expected": {
+        "group": null,
+        "order": ["dev", "acct", "agents", "objall"],
+        "levels": ["agent", "all", "all", "all"],
+        "kept": ["dev", "acct"],
+        "left": ["agents", "objall"]
+      }
+    },
+    {
+      "name": "a guideline a trigger named comes first, whatever its scope",
+      "context": {
+        "agent": "dev",
+        "threadId": "8001",
+        "threadType": "group",
+        "senderId": "5001",
+        "owner": false,
+        "labels": { "5001": [{ "id": "3", "text": "Wholesale" }] },
+        "labelIds": ["3", "9"],
+        "triggered": ["grponly"],
+        "max": 1000
+      },
+      "expected": {
+        "group": "g-whole",
+        "order": ["grponly", "chatx", "objchat", "lbl", "person", "grp-whole", "dev", "acct", "agents", "objall"],
+        "levels": ["triggered", "chat", "chat", "person", "person", "group", "agent", "all", "all", "all"],
+        "kept": ["grponly", "chatx", "objchat", "lbl", "person", "grp-whole", "dev", "acct", "agents", "objall"],
+        "left": []
+      }
+    },
+    {
+      "name": "a label renamed in Zalo still matches by id; a label named without an id matches by its text, any case",
+      "context": {
+        "agent": "sales",
+        "threadId": "5002",
+        "threadType": "dm",
+        "owner": false,
+        "labels": { "5002": [{ "id": "3", "text": "Wholesale VIP" }, { "id": "9", "text": "partner" }] },
+        "labelIds": ["3", "9"],
+        "max": 1000
+      },
+      "expected": {
+        "group": "g-whole",
+        "order": ["lbl", "inlabeled", "grp-whole", "sales", "acct", "agents", "objall", "dmonly"],
+        "levels": ["person", "person", "group", "agent", "all", "all", "all", "all"],
+        "kept": ["lbl", "inlabeled", "grp-whole", "sales", "acct", "agents", "objall", "dmonly"],
+        "left": []
+      }
+    },
+    {
+      "name": "another label of the same text is not the label named by id; a person named by phone matches by the id found for it",
+      "context": {
+        "agent": "sales",
+        "threadId": "5004",
+        "threadType": "dm",
+        "senderId": "5004",
+        "owner": false,
+        "labels": { "5004": [{ "id": "7", "text": "Wholesale" }] },
+        "labelIds": ["3", "7"],
+        "phones": { "0901234567": "5004" },
+        "max": 1000
+      },
+      "expected": {
+        "group": "g-rest",
+        "order": ["phone", "sales", "acct", "agents", "objall", "dmonly"],
+        "levels": ["person", "agent", "all", "all", "all", "all"],
+        "kept": ["phone", "sales", "acct", "agents", "objall", "dmonly"],
+        "left": []
+      }
+    },
+    {
+      "name": "the owner in his DM: the owner's audience is a person's level",
+      "context": {
+        "agent": "dev",
+        "threadId": "9001",
+        "threadType": "dm",
+        "senderId": "9001",
+        "owner": true,
+        "max": 1000
+      },
+      "expected": {
+        "group": "g-owner",
+        "order": ["ownerobj", "dev", "acct", "agents", "objall", "dmonly"],
+        "levels": ["person", "agent", "all", "all", "all", "all"],
+        "kept": ["ownerobj", "dev", "acct", "agents", "objall", "dmonly"],
+        "left": []
+      }
+    }
+  ]
+}

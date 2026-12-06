@@ -71,7 +71,7 @@ export function agentsWithPresence(routing, presence) {
  *
  * @returns {object} an MCP tool result
  */
-function guidelinesReply({ who, routing, router, threadId, senderId }) {
+function guidelinesReply({ who, routing, router, threadId, senderId, threadType }) {
     if (!who.agent)
         return ok({
             action: "guidelines",
@@ -93,7 +93,7 @@ function guidelinesReply({ who, routing, router, threadId, senderId }) {
     }
     const t = threadId ?? null;
     let r;
-    if (router) r = router.guidelinesOf(who.agent, { threadId: t, senderId: senderId ?? null });
+    if (router) r = router.guidelinesOf(who.agent, { threadId: t, senderId: senderId ?? null, threadType });
     else {
         const owners = new Set(routing.cfg?.owners ?? []);
         const group =
@@ -102,9 +102,17 @@ function guidelinesReply({ who, routing, router, threadId, senderId }) {
                 : permissionGroupOf(routing.guidelines?.groups ?? [], {
                       userId: senderId ?? t,
                       groupId: t,
+                      threadType,
                       isOwner: (uid) => owners.has(uid),
                   });
-        const list = guidelinesFor(routing.guidelines, who.agent, { threadId: t, group });
+        const sender = senderId ?? null;
+        const list = guidelinesFor(routing.guidelines, who.agent, {
+            threadId: t,
+            group,
+            threadType,
+            senderId: sender,
+            owner: sender ? owners.has(String(sender)) : false,
+        });
         r = { group, rev: guidelinesRev(list), guidelines: list };
     }
     return ok({
@@ -142,8 +150,9 @@ export const INBOX_META = {
         "(`callId`, or every call in `threadId`, or all of them); a call also ends by itself after a long silence. " +
         "`calls`: your open calls. With the account's Companion Router on, `route_test` says who would get a message " +
         "(`threadId`, `threadType`, `text`, `senderId`) and why, changing nothing. `guidelines`: the account owner's " +
-        "guidelines for you (the account's and yours; with `threadId`, and `senderId` in a group, also the " +
-        "conversation's and its senders' group's), with their `rev`; a routed message's `route.guidelines` lists the " +
+        "guidelines for you, narrowest first (the account's and yours; with `threadId`, `threadType`, and `senderId` " +
+        "in a group, also the conversation's, its sender's and its senders' group's), with their `rev`; when two " +
+        "conflict, follow the one listed first; a routed message's `route.guidelines` lists the " +
         "ids in force there and `route.guidelinesRev` changes when they do, so read them again then. `brief` " +
         "(`threadId`): the assistant's Chat history brief of a conversation you may read, only when the owner allows it " +
         "for you (BRIEF_OFF otherwise); `status: pending` means ask again after `retryAfterSec`. `assistant`: the " +
@@ -252,7 +261,7 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
         }
         if (action === "assistant")
             return assistantReply({ who, routing, router, client: assistant, threadId, tool, args, callId });
-        if (action === "guidelines") return guidelinesReply({ who, routing, router, threadId, senderId });
+        if (action === "guidelines") return guidelinesReply({ who, routing, router, threadId, senderId, threadType });
         if (action === "brief") {
             if (!threadId) return err("brief needs threadId.");
             if (!who.agent) return err("NOT_BOUND: your connection is not bound to an agent of this account.");

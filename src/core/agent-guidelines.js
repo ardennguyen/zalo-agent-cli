@@ -9,25 +9,40 @@
  *         {"id": "r1", "title": "Tone", "text": "Answer in short sentences.", "scope": "all"},
  *         {"id": "r2", "title": "Dev only", "text": "…", "scope": "agent:dev"},
  *         {"id": "r3", "title": "Customers", "text": "…", "scope": "group:g1"},
- *         {"id": "r4", "title": "This chat", "text": "…", "scope": "chat:1234567", "routed": false}
+ *         {"id": "r4", "title": "This chat", "text": "…", "scope": "chat:1234567", "routed": false},
+ *         {"id": "r5", "title": "Wholesale", "text": "…",
+ *          "scope": {"who": {"kind": "labels", "labels": [{"id": "3", "text": "Wholesale"}]}, "where": {"kind": "dm"}}}
  *       ],
  *       "groups": [
  *         {"id": "g0", "who": "owner"},
  *         {"id": "g1", "who": "people", "users": ["1234567"], "phones": ["0901234567"]},
- *         {"id": "g2", "who": "groups", "groups": ["7654321"]},
+ *         {"id": "g2", "who": "everyone", "where": {"kind": "threads", "threads": ["7654321"]}},
  *         {"id": "g3", "who": "everyone"}
  *       ],
  *       "instructionsMax": 4000
  *     }
  *
- * Scopes: `all` (the whole account), `agents` (every routed agent), `agent:<slug>` (one agent), `chat:<conversation id>`
- * and `group:<permission group id>`. `routed: false` keeps an `all`, `chat` or `group` guideline from the routed agents
- * (it is the assistant's own). `groups` are the account's permission groups in order: the first that matches a
- * conversation is its group, as the assistant matches its senders.
+ * Scopes: `all` (the whole account), `agents` (every routed agent), `agent:<slug>` (one agent), `chat:<conversation id>`,
+ * `group:<permission group id>`, and an audience object `{who, where}` (./audience.js): `who` `{kind: owner | people |
+ * labels | everyone, users?, phones?, labels?}` (default everyone), `where` `{kind: any | dm | group | threads |
+ * labels, threads?, labels?}` (default any). `routed: false` keeps an `all`, `chat`, `group` or audience guideline from
+ * the routed agents (it is the assistant's own). `groups` are the account's permission groups in order, the same shape
+ * as the `routing.access` groups without a level: the first that matches a conversation is its group, as the assistant
+ * matches its senders.
  *
- * This module imports nothing of the engine: the policy schema (./policy-schema.js) checks the same shape with it.
+ * **Order (I3, the same in the engine and the Companion; docs/guideline-order.fixtures.json):** narrowest first, the
+ * list's order within a level: a triggered guideline, a task's, a conversation's (`chat:`, `where` threads), a person's
+ * or a label's (`who` owner, people or labels, `where` labels), a permission group's (`group:`), one agent's
+ * (`agent:`), then every agent's and the whole account's (`agents`, `all`, an audience of everyone in every
+ * conversation, every DM or every group). A cut keeps whole guidelines in that order while they fit, so the broadest
+ * go first.
+ *
+ * This module imports nothing of the engine but the pure ./access.js and ./audience.js: the policy schema
+ * (./policy-schema.js) checks the same shape with it.
  */
 import { createHash } from "node:crypto";
+import { groupMatches } from "./access.js";
+import { checkLabels, checkWhere } from "./audience.js";
 
 export const MAX_GUIDELINES = 400;
 export const MAX_GUIDELINE_GROUPS = 100;
@@ -37,7 +52,12 @@ export const MAX_BRIEF_AGENTS = 50;
 /** The cap of the guidelines section of an agent's MCP instructions when the policy sets none (characters). */
 export const DEFAULT_INSTRUCTIONS_MAX = 4000;
 export const INSTRUCTIONS_MAX_RANGE = Object.freeze([500, 16_000]);
-export const GROUP_WHO = Object.freeze(["owner", "people", "groups", "everyone"]);
+/** `groups` is the older spelling of `everyone` + `where: {kind: "threads"}` (deprecated, still read). */
+export const GROUP_WHO = Object.freeze(["owner", "people", "labels", "everyone", "groups"]);
+/** An audience scope's `who` kinds. */
+export const SCOPE_WHO = Object.freeze(["owner", "people", "labels", "everyone"]);
+/** The precedence levels, narrowest first (I3). The engine has no task guidelines: `task` is the Companion's. */
+export const GUIDELINE_LEVELS = Object.freeze(["triggered", "task", "chat", "person", "group", "agent", "all"]);
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SLUG = /^[a-z][a-z0-9-]{0,23}$/;
@@ -46,14 +66,17 @@ const UID = /^[0-9]{1,30}$/;
 const TITLE_MAX = 200;
 const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const printable = (text) => [...text].every((c) => c.codePointAt(0) >= 32 && c.codePointAt(0) !== 127);
+const phoneOf = (p) => p.replace(/[\s.()-]/g, "");
+const PHONE_OK = (s) => /^\+?\d{8,15}$/.test(phoneOf(s));
 
 /**
- * Check one scope.
+ * Check one scope written as a string.
  *
  * @param {unknown} raw
  * @returns {string|null} the scope, or null when it is none of the five
  */
 export function checkScope(raw) {
+    if (isObj(raw)) return null;
     const s = String(raw ?? "").trim();
     if (s === "all" || s === "agents") return s;
     if (s.startsWith("agent:") && SLUG.test(s.slice(6))) return s;
@@ -73,6 +96,65 @@ const idList = (v, test, at, max = 5000) => {
     }
     return { value: [...new Set(out)] };
 };
+
+/**
+ * Check an audience scope `{who, where}`. `who` may be a kind alone (`"owner"`); left out it is everyone, and `where`
+ * left out is any conversation.
+ *
+ * @param {unknown} raw
+ * @param {string} at
+ * @returns {{value: {who: object, where: object}} | {error: string}}
+ */
+export function checkAudienceScope(raw, at) {
+    if (!isObj(raw)) return { error: `${at} is not an object {who, where}` };
+    const bad = Object.keys(raw).find((k) => !["who", "where"].includes(k));
+    if (bad) return { error: `${at} has an unknown field "${bad}"` };
+    const w = raw.who === undefined || raw.who === null ? { kind: "everyone" } : raw.who;
+    const who = typeof w === "string" ? { kind: w } : w;
+    if (!isObj(who)) return { error: `${at}.who is not an object {kind, users?, phones?, labels?}` };
+    const wbad = Object.keys(who).find((k) => !["kind", "users", "phones", "labels"].includes(k));
+    if (wbad) return { error: `${at}.who has an unknown field "${wbad}"` };
+    const kind = String(who.kind ?? "");
+    if (!SCOPE_WHO.includes(kind)) return { error: `${at}.who.kind is not one of ${SCOPE_WHO.join(", ")}` };
+    let whoOut = { kind };
+    if (kind === "people") {
+        const users = idList(who.users, (s) => UID.test(s), `${at}.who.users`);
+        if (users.error) return users;
+        const phones = idList(who.phones, PHONE_OK, `${at}.who.phones`, 200);
+        if (phones.error) return phones;
+        whoOut = { kind, users: users.value, phones: [...new Set(phones.value.map(phoneOf))] };
+    } else if (kind === "labels") {
+        const labels = checkLabels(who.labels, `${at}.who.labels`);
+        if (labels.error) return labels;
+        whoOut = { kind, labels: labels.value };
+    } else if (who.users !== undefined || who.phones !== undefined || who.labels !== undefined)
+        return { error: `${at}.who: ${kind} takes no users, phones or labels` };
+    const where = checkWhere(raw.where, `${at}.where`);
+    if (where.error) return where;
+    return { value: { who: whoOut, where: where.value } };
+}
+
+/**
+ * The precedence level of a guideline's scope (I3): one of {@link GUIDELINE_LEVELS} but `triggered` (that one comes
+ * from the message, not the scope) and `task` (the Companion's).
+ *
+ * @param {string|{who: object, where: object}} scope
+ * @returns {string}
+ */
+export function scopeLevel(scope) {
+    if (isObj(scope)) {
+        const who = scope.who?.kind ?? "everyone";
+        const where = scope.where?.kind ?? "any";
+        if (where === "threads") return "chat";
+        if (who !== "everyone" || where === "labels") return "person";
+        return "all";
+    }
+    const s = String(scope ?? "");
+    if (s.startsWith("chat:")) return "chat";
+    if (s.startsWith("group:")) return "group";
+    if (s.startsWith("agent:")) return "agent";
+    return "all";
+}
 
 /**
  * Check and normalize a `routing.guidelines` block. Every field but an item's `id`, `title`, `text` and `scope` has a
@@ -105,14 +187,21 @@ export function checkGuidelines(value) {
         const text = typeof g.text === "string" ? g.text.trim() : "";
         if (!text || text.length > MAX_GUIDELINE_TEXT)
             return { error: `${at}.text is not 1 to ${MAX_GUIDELINE_TEXT} characters` };
-        const scope = checkScope(g.scope);
+        let scope;
+        if (isObj(g.scope)) {
+            const a = checkAudienceScope(g.scope, `${at}.scope`);
+            if (a.error) return a;
+            scope = a.value;
+        } else scope = checkScope(g.scope);
         if (!scope)
             return {
-                error: `${at}.scope is not all, agents, agent:<slug>, chat:<conversation id> or group:<permission group id>`,
+                error:
+                    `${at}.scope is not all, agents, agent:<slug>, chat:<conversation id>, ` +
+                    "group:<permission group id> or an audience {who, where}",
             };
         if (g.routed !== undefined && typeof g.routed !== "boolean")
             return { error: `${at}.routed is not true or false` };
-        if (g.routed === false && (scope === "agents" || scope.startsWith("agent:")))
+        if (g.routed === false && typeof scope === "string" && (scope === "agents" || scope.startsWith("agent:")))
             return { error: `${at}.routed is false on a scope that is only for routed agents` };
         total += text.length;
         if (total > MAX_GUIDELINES_TOTAL)
@@ -128,7 +217,9 @@ export function checkGuidelines(value) {
     for (const [i, g] of rawGroups.entries()) {
         const at = `groups[${i}]`;
         if (!isObj(g)) return { error: `${at} is not an object` };
-        const bad = Object.keys(g).find((k) => !["id", "who", "users", "phones", "groups"].includes(k));
+        const bad = Object.keys(g).find(
+            (k) => !["id", "who", "users", "phones", "groups", "labels", "where"].includes(k),
+        );
         if (bad) return { error: `${at} has an unknown field "${bad}"` };
         const id = String(g.id ?? "").trim();
         if (!ID.test(id)) return { error: `${at}.id is not 1 to 64 letters, digits, _ or -` };
@@ -137,17 +228,25 @@ export function checkGuidelines(value) {
         if (!GROUP_WHO.includes(who)) return { error: `${at}.who is not one of ${GROUP_WHO.join(", ")}` };
         const users = idList(g.users, (s) => UID.test(s), `${at}.users`);
         if (users.error) return users;
-        const phones = idList(g.phones, (s) => /^\+?\d{8,15}$/.test(s.replace(/[\s.()-]/g, "")), `${at}.phones`, 200);
+        const phones = idList(g.phones, PHONE_OK, `${at}.phones`, 200);
         if (phones.error) return phones;
         const threads = idList(g.groups, (s) => CHAT.test(s), `${at}.groups`);
         if (threads.error) return threads;
+        const labels = checkLabels(g.labels, `${at}.labels`);
+        if (labels.error) return labels;
+        const where = checkWhere(g.where, `${at}.where`);
+        if (where.error) return where;
+        if (who === "groups" && where.value.kind !== "any")
+            return { error: `${at}: who "groups" takes no where (write who "everyone" with where threads)` };
         gids.add(id);
         groups.push({
             id,
             who,
             users: users.value,
-            phones: [...new Set(phones.value.map((p) => p.replace(/[\s.()-]/g, "")))],
+            phones: [...new Set(phones.value.map(phoneOf))],
             groups: threads.value,
+            labels: labels.value,
+            where: where.value,
         });
     }
     let instructionsMax = DEFAULT_INSTRUCTIONS_MAX;
@@ -189,55 +288,120 @@ export const NO_GUIDELINES = Object.freeze({
  * The permission group of a conversation: the first of `groups` that matches.
  *
  * @param {object[]} groups
- * @param {{userId?: string|null, groupId?: string|null, isOwner?: (userId: string) => boolean,
- *   idsForPhones?: (phones: string[]) => Set<string>}} who - `userId`: the sender (or the DM peer); `groupId`: the
- *   conversation
+ * @param {{userId?: string|null, groupId?: string|null, threadType?: string|null,
+ *   isOwner?: (userId: string) => boolean, idsForPhones?: (phones: string[]) => Set<string>,
+ *   labelsOf?: (threadId: string) => Array<object|string>, labelIds?: Set<string>|null}} who - `userId`: the sender (or
+ *   the DM peer); `groupId`: the conversation; `threadType`: `dm` or `group`
  * @returns {string|null} the group's id
  */
-export function permissionGroupOf(groups, { userId = null, groupId = null, isOwner = () => false, idsForPhones } = {}) {
+export function permissionGroupOf(
+    groups,
+    {
+        userId = null,
+        groupId = null,
+        threadType = null,
+        isOwner = () => false,
+        idsForPhones,
+        labelsOf,
+        labelIds = null,
+    } = {},
+) {
     const uid = userId === null || userId === undefined ? null : String(userId);
-    const gid = groupId === null || groupId === undefined ? null : String(groupId);
-    for (const g of groups ?? []) {
-        if (g.who === "everyone") return g.id;
-        if (g.who === "owner" && uid && isOwner(uid)) return g.id;
-        if (g.who === "groups" && gid && g.groups.includes(gid)) return g.id;
-        if (g.who === "people" && uid) {
-            if (g.users.includes(uid)) return g.id;
-            if (g.phones.length && typeof idsForPhones === "function" && idsForPhones(g.phones).has(uid)) return g.id;
-        }
-    }
+    const at = {
+        owner: Boolean(uid) && isOwner(uid) === true,
+        userId: uid,
+        threadId: groupId,
+        threadType,
+        idsForPhones,
+        labelsOf,
+        labelIds,
+    };
+    for (const g of groups ?? []) if (groupMatches(g, at)) return g.id;
     return null;
 }
 
-const SCOPE_ORDER = (scope) =>
-    scope === "all" || scope === "agents" ? 0 : scope.startsWith("agent:") ? 1 : scope.startsWith("group:") ? 2 : 3;
+/**
+ * Cut an ordered list of guidelines to a budget: whole guidelines, in order, each kept while it fits what is left; one
+ * that does not fit is left out and the next is tried. With the list narrowest first, the broadest go first (I3).
+ *
+ * @template T
+ * @param {T[]} list - in order (narrowest first)
+ * @param {number} max - the budget
+ * @param {(g: T) => number} sizeOf - one guideline's cost in the budget's unit
+ * @returns {{kept: T[], left: T[], used: number}}
+ */
+export function cutGuidelines(list, max, sizeOf) {
+    const kept = [];
+    const left = [];
+    let used = 0;
+    for (const g of list) {
+        const n = sizeOf(g);
+        if (used + n > max) {
+            left.push(g);
+            continue;
+        }
+        kept.push(g);
+        used += n;
+    }
+    return { kept, left, used };
+}
 
 /**
- * The guidelines that apply to one agent: the account-wide and agent ones, and with a conversation its permission
- * group's and its own. Broad to narrow (account, agent, group, chat), each in the policy's order. The assistant itself
- * (an agent of kind `companion`) gets none here: its rules come with its own settings.
+ * The guidelines that apply to one agent, narrowest first (I3: triggered, conversation, person or label, permission
+ * group, the agent's own, every agent's and the account's), each level in the policy's order. Without a conversation:
+ * the account-wide and agent ones. The assistant itself (an agent of kind `companion`) gets none here: its rules come
+ * with its own settings.
  *
  * @param {{items: object[], groups: object[]}} guidelines - checkGuidelines' value
  * @param {{slug: string, kind?: string}|null} agent
- * @param {{threadId?: string|null, group?: string|null}} [where] - `group`: the conversation's permission group
+ * @param {object} [where]
+ * @param {string|null} [where.threadId]
+ * @param {string|null} [where.group] - the conversation's permission group
+ * @param {string|null} [where.threadType] - `dm` or `group`
+ * @param {string|null} [where.senderId] - the sender (left out: a DM's other person)
+ * @param {boolean} [where.owner] - the sender is the owner
+ * @param {(phones: string[]) => Set<string>} [where.idsForPhones]
+ * @param {(threadId: string) => Array<object|string>} [where.labelsOf] - a conversation's Zalo labels
+ * @param {Set<string>|null} [where.labelIds] - the ids of every Zalo label of the account
+ * @param {string[]} [where.triggered] - the ids of the guidelines a trigger named for this message (ranked first)
  * @returns {object[]}
  */
-export function guidelinesFor(guidelines, agent, { threadId = null, group = null } = {}) {
+export function guidelinesFor(
+    guidelines,
+    agent,
+    {
+        threadId = null,
+        group = null,
+        threadType = null,
+        senderId = null,
+        owner = false,
+        idsForPhones,
+        labelsOf,
+        labelIds = null,
+        triggered = [],
+    } = {},
+) {
     if (!agent || agent.kind === "companion" || !guidelines?.items?.length) return [];
     const thread = threadId === null || threadId === undefined ? null : String(threadId);
+    const userId =
+        senderId !== null && senderId !== undefined ? String(senderId) : threadType !== "group" ? thread : null;
+    const at = { owner: owner === true, userId, threadId: thread, threadType, idsForPhones, labelsOf, labelIds };
     const applies = (g) => {
         if (g.scope === "agents") return true;
-        if (g.scope.startsWith("agent:")) return g.scope.slice(6) === agent.slug;
+        if (typeof g.scope === "string" && g.scope.startsWith("agent:")) return g.scope.slice(6) === agent.slug;
         if (!g.routed) return false;
+        if (isObj(g.scope)) return groupMatches({ ...g.scope.who, who: g.scope.who.kind, where: g.scope.where }, at);
         if (g.scope === "all") return true;
         if (g.scope.startsWith("chat:")) return thread !== null && g.scope.slice(5) === thread;
         if (g.scope.startsWith("group:")) return group !== null && g.scope.slice(6) === group;
         return false;
     };
+    const fired = new Set((triggered ?? []).map(String));
+    const rank = (g) => (fired.has(g.id) ? 0 : GUIDELINE_LEVELS.indexOf(scopeLevel(g.scope)));
     return guidelines.items
-        .map((g, i) => ({ g, i }))
+        .map((g, i) => ({ g, i, r: rank(g) }))
         .filter(({ g }) => applies(g))
-        .sort((a, b) => SCOPE_ORDER(a.g.scope) - SCOPE_ORDER(b.g.scope) || a.i - b.i)
+        .sort((a, b) => a.r - b.r || a.i - b.i)
         .map(({ g }) => g);
 }
 
@@ -256,7 +420,8 @@ export function guidelinesRev(list) {
 
 /**
  * The guidelines section of an agent's MCP instructions: the account-wide and agent ones (those of a conversation come
- * with `zalo_inbox` `guidelines`), cut at `instructionsMax` characters; what did not fit is named by its title.
+ * with `zalo_inbox` `guidelines`), narrowest first, cut at `instructionsMax` characters (the broadest go first); what
+ * did not fit is named by its title.
  *
  * @param {{items: object[], groups: object[], instructionsMax: number}} guidelines
  * @param {{slug: string, kind?: string}|null} agent
@@ -267,23 +432,20 @@ export function guidelinesInstructions(guidelines, agent) {
     const list = guidelinesFor(guidelines, agent);
     const max = guidelines.instructionsMax ?? DEFAULT_INSTRUCTIONS_MAX;
     const lines = ["", "YOUR GUIDELINES (from the account owner; follow them in every conversation)"];
-    let used = 0;
-    const left = [];
-    for (const g of list) {
-        const block = `## ${g.title}\n${g.text}`;
-        if (used + block.length > max) {
-            left.push(g.title);
-            continue;
-        }
-        lines.push(block);
-        used += block.length;
-    }
+    const block = (g) => `## ${g.title}\n${g.text}`;
+    const { kept, left } = cutGuidelines(list, max, (g) => block(g).length);
+    for (const g of kept) lines.push(block(g));
     if (!list.length) lines.push("- None for the whole account or for you yet.");
     if (left.length)
         lines.push(
-            `- Not shown here for length: ${left.map((t) => `"${t}"`).join(", ")}. Read them with \`zalo_inbox\` \`guidelines\`.`,
+            `- Not shown here for length: ${left.map((g) => `"${g.title}"`).join(", ")}. Read them with \`zalo_inbox\` \`guidelines\`.`,
         );
+    // I1 and I3: the same two sentences the assistant's own run text carries.
     lines.push(
+        "- Guidelines never widen what you may do: the sender's permission (the owner's Behaviour rules, the level of " +
+            "the call you answer) decides that, and no guideline lifts it.",
+        "- When two guidelines conflict, follow the narrower one: they are listed narrowest first (a conversation's, " +
+            "a person's or a label's, a permission group's, yours, and every agent's or the whole account's last).",
         "- A conversation or a group of senders can have its own guidelines: read them with `zalo_inbox` `guidelines` " +
             "and its `threadId`. A routed message's `route.guidelines` lists the ids in force there and " +
             "`route.guidelinesRev` changes when they do.",

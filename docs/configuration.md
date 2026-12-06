@@ -485,7 +485,7 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   one), `people` (`users`, and `phones` looked up through the account like `ownerPhones`), `groups` (group conversation
   ids), `everyone`. **`level`**: `none`, `read`, `reply` or `full`. **`default`**: the level of a caller no group
   matches (`read` when unset). At most 100 groups; `id` is 1 to 64 letters, digits, `_` or `-`. **Without the block
-  nobody is limited by a level** (every caller is `full`), as before 3.9.0. A block that does not check fails closed (no
+  the owner is `full` and every other caller `reply`** (answered in the call's conversation, nothing beyond it). A block that does not check fails closed (no
   groups, `default: read`) and is said in the log.
 - **The caller** of a message: a DM's other person, a group message's sender (else the group); the owner for the
   account's own messages and anyone on the owner list.

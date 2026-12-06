@@ -485,8 +485,8 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
 - **`who`**: `owner` (danh sách chủ bên dưới; chủ luôn nhận mức của nhóm này dù nó đứng ở đâu, `full` nếu không có),
   `people` (`users`, và `phones` tra qua tài khoản như `ownerPhones`), `groups` (id các cuộc trò chuyện nhóm),
   `everyone`. **`level`**: `none`, `read`, `reply` hoặc `full`. **`default`**: mức của người gọi không khớp nhóm nào
-  (`read` nếu không đặt). Tối đa 100 nhóm; `id` gồm 1 tới 64 chữ, số, `_` hoặc `-`. **Không có khối này thì không ai bị
-  giới hạn theo mức** (mọi người gọi đều `full`), như trước 3.9.0. Khối không hợp lệ thì đóng chặt (không nhóm nào,
+  (`read` nếu không đặt). Tối đa 100 nhóm; `id` gồm 1 tới 64 chữ, số, `_` hoặc `-`. **Không có khối này thì chủ là
+  `full`, mọi người gọi khác là `reply`** (được trả lời trong chính cuộc trò chuyện của lời gọi, không gì ngoài đó). Khối không hợp lệ thì đóng chặt (không nhóm nào,
   `default: read`) và được ghi log.
 - **Người gọi** của một tin: người kia trong tin nhắn riêng, người gửi trong nhóm (nếu không có thì chính nhóm); là chủ
   với tin của chính tài khoản và mọi người trong danh sách chủ.

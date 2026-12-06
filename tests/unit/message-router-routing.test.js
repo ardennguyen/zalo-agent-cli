@@ -381,8 +381,11 @@ describe("the runtime in the daemon", () => {
                 ["m2", false],
             ],
         );
-        // The companion answers the customer's call (no access block: full), so "all" reaches on too.
-        assert.equal(runtime.viewFilter([a, g], ai, "all").length, 2);
+        // The companion answers the customer's call (no access block: reply), so rule 5 keeps "all" to that conversation.
+        assert.deepEqual(
+            runtime.viewFilter([a, g], ai, "all").map((x) => x.msgId),
+            ["m1"],
+        );
     });
 
     it("an agent turned off: the auto-reply step answers the customer once, the owner is told in My Documents", async () => {

@@ -118,7 +118,7 @@ export function checkAccess(value) {
 /**
  * A caller's Behaviour group and level.
  *
- * @param {{groups: object[], default: string}|null} access - checkAccess' value (null: no block, nobody is limited)
+ * @param {{groups: object[], default: string}|null} access - checkAccess' value (null: no block: the owner `full`, every other caller `reply`)
  * @param {object} who
  * @param {boolean} who.owner - the caller is the owner (the account itself or one of the owner list's identities)
  * @param {string|null} [who.userId] - the caller (a group message's sender, a DM's peer)
@@ -127,7 +127,9 @@ export function checkAccess(value) {
  * @returns {{level: string, group: string|null}}
  */
 export function callerLevel(access, { owner, userId = null, threadId = null, idsForPhones } = {}) {
-    if (!access) return { level: "full", group: null };
+    // No block: the owner is `full`; anyone else may be answered in the call's own conversation (`reply`) and, by
+    // rule 5, reaches nothing beyond it. A stranger's call never opens the account.
+    if (!access) return { level: owner ? "full" : "reply", group: null };
     if (owner) {
         const g = access.groups.find((x) => x.who === "owner");
         return { level: g ? g.level : "full", group: g ? g.id : null };

@@ -118,9 +118,10 @@ async function tools({ routing = ROUTING, who = DEV, open = true } = {}) {
     if (open) {
         const dm = { threadId: MINE, threadType: "dm", senderId: MINE, text: "hi", type: "text", msgId: "m1" };
         const g = { threadId: MY_GROUP, threadType: "group", senderId: "5009", text: "hi", type: "text", msgId: "m2" };
+        // No access block: a caller who is not the owner is reply.
         const limited = Boolean(routing.access);
-        assert.equal((await runtime.onIncoming(dm)).calls.dev.level, limited ? "reply" : "full");
-        assert.equal((await runtime.onIncoming(g)).calls.dev.level, "full");
+        assert.equal((await runtime.onIncoming(dm)).calls.dev.level, "reply");
+        assert.equal((await runtime.onIncoming(g)).calls.dev.level, limited ? "full" : "reply");
     }
     const registered = new Map();
     const server = { caller: who, registerTool: (n, _meta, h) => registered.set(n, h) };
@@ -244,11 +245,15 @@ describe("the call model on the tools that act in a conversation", () => {
         assert.equal(after.error, undefined, after.error);
     });
 
-    it("without an access block nobody is limited by a level, and rule 5 lets a full caller's call reach on", async () => {
-        const { call, calls } = await tools({ routing: { ...ROUTING, access: undefined } });
-        const r = await call("zalo_conversation", { action: "mute", threadId: OTHERS });
+    it("without an access block a stranger's call reaches no other conversation; with no call it acts for the owner", async () => {
+        const busy = await tools({ routing: { ...ROUTING, access: undefined } });
+        const refused = await busy.call("zalo_conversation", { action: "mute", threadId: OTHERS });
+        assert.equal(outside(refused), true, refused.error);
+        assert.deepEqual(busy.calls, []);
+        const idle = await tools({ routing: { ...ROUTING, access: undefined }, open: false });
+        const r = await idle.call("zalo_conversation", { action: "mute", threadId: OTHERS });
         assert.equal(r.error, undefined, r.error);
-        assert.deepEqual(calls, [["setMute", OTHERS]]);
+        assert.deepEqual(idle.calls, [["setMute", OTHERS]]);
     });
 });
 

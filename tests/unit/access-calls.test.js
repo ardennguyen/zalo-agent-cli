@@ -89,8 +89,9 @@ describe("routing.access: the Behaviour levels", () => {
         }).value;
         const idsForPhones = (phones) => new Set(phones.includes("0901234567") ? [STRANGER] : []);
         assert.equal(callerLevel(byPhone, { owner: false, userId: STRANGER, idsForPhones }).level, "full");
-        // No block: nobody is limited; an owner group missing: the owner is full.
-        assert.equal(callerLevel(null, { owner: false, userId: STRANGER }).level, "full");
+        // No block: the owner is full, anyone else reply (answered there, nothing beyond); an owner group missing: full.
+        assert.equal(callerLevel(null, { owner: false, userId: STRANGER }).level, "reply");
+        assert.equal(callerLevel(null, { owner: true }).level, "full");
         assert.equal(ownerLevelOf(checkAccess({ groups: [], default: "none" }).value), "full");
         assert.equal(ownerLevelOf(checkAccess({ groups: [{ id: "o", who: "owner", level: "reply" }] }).value), "reply");
     });

@@ -93,7 +93,7 @@ describe("routing events", () => {
                 ["routed", OTHER, "ai", "rule", "m2"],
             ],
         );
-        assert.equal(all.events[1].level, "full", "the call's level (no access block: nobody is limited)");
+        assert.equal(all.events[1].level, "reply", "the call's level (no access block: a non-owner caller is reply)");
         assert.equal(JSON.stringify(all).includes("my order"), false, "no message text in an event");
         const later = await runtime.serve({ action: "events", bootId: head.bootId, since: 1 });
         assert.deepEqual(

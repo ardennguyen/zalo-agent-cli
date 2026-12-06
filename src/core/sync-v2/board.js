@@ -182,17 +182,26 @@ const TOO_MANY_REQUESTS = 221;
 /**
  * Board and reminder answers that say this account has no board in the conversation at all, as Zalo names them: the
  * group no longer exists (161), the account is not a member (164) or not allowed in it (166, and 167 as group info
- * answers it), the DM's peer is not a friend (-20017) or blocked this account (-20018). Asking again changes nothing
- * until the conversation comes back (a rejoin, a new message), so such a thread is `gone`, not failed.
+ * answers it), the DM's peer is not a friend (-20017) or blocked this account (-20018), and, for a group's board only,
+ * 112 (what a group the account left or lost, or that was disbanded, answers). Asking again changes nothing until the
+ * conversation comes back (a rejoin, a new message), so such a thread is `gone`, not failed.
  *
- * Where the codes come from (3.8.1 check): 161, 164, 166, -20017 and -20018 are the board errors Zalo
- * names (group not found, not a member, not allowed, not a friend, blocked); 167 is the not-a-member answer measured
- * live on a group the account had left (group info, leave). 166 also means "poll closed" to the poll calls, which
- * this table never sees: it is read for the board and reminder lists only. Not observed on a board list live: a
- * gone group's reminder list answers with an error whose data is "[]", which the list reads as an empty page, so
- * such a group counts as done there, never failed.
+ * Where the codes come from: 161, 164, 166, -20017 and -20018 are the board errors Zalo names (group not found, not a
+ * member, not allowed, not a friend, blocked); 167 is the not-a-member answer measured live on a group the account had
+ * left (group info, leave). 166 also means "poll closed" to the poll calls, which this table never sees: it is read for
+ * the board and reminder lists only.
+ *
+ * Measured live on a board list (2026-12-06, a test account): every group the account left, or that was disbanded,
+ * or that it no longer has for a reason not recorded, answers the board list with 112 (Zalo's "unknown error"; the
+ * group's poll detail answers 112 too), while every group it is still in answers its board. Their reminder list
+ * answers -9 with data "[]", which the list reads as an empty page (a live group's empty list is -1 with "[]"); the
+ * board's 112 comes first, so the reminders are not asked. 112 counts only for a group: elsewhere it is Zalo's
+ * general "try again" answer. A DM's board answered normally for a peer that is not a friend and for a peer this
+ * account blocked (an empty board: the block emptied it, and it stayed empty after the unblock). 161, 164, 166, 167,
+ * -20017 and -20018 were not seen on a board list.
  */
 export const BOARD_GONE_CODES = Object.freeze({
+    112: "group-gone",
     161: "group-not-found",
     164: "not-member",
     166: "not-allowed",
@@ -201,15 +210,20 @@ export const BOARD_GONE_CODES = Object.freeze({
     "-20018": "blocked",
 });
 
+/** Codes in BOARD_GONE_CODES that mean "gone" only for a group's board (112 is a general answer elsewhere). */
+const GROUP_ONLY_GONE_CODES = new Set([112]);
+
 /**
  * The Zalo code of an answer that means the conversation has no board for this account, or null.
  *
  * @param {unknown} e - a thrown board or reminder call
+ * @param {{group?: boolean}} [where] - whether the call was about a group (112 counts only there)
  * @returns {number|null}
  */
-export function boardGoneCode(e) {
+export function boardGoneCode(e, { group = false } = {}) {
     const code = Number(e?.code);
-    return Number.isInteger(code) && Object.hasOwn(BOARD_GONE_CODES, String(code)) ? code : null;
+    if (!Number.isInteger(code) || !Object.hasOwn(BOARD_GONE_CODES, String(code))) return null;
+    return GROUP_ONLY_GONE_CODES.has(code) && !group ? null : code;
 }
 
 /** The id a board item or reminder is known by, for the "did the page move" check. */
@@ -314,7 +328,7 @@ export async function syncBoards(opts = {}) {
             // and its other calls are not sent.
             let goneCode = null;
             const noteHere = (what, e) => {
-                const code = boardGoneCode(e);
+                const code = boardGoneCode(e, { group: isGroup });
                 if (code !== null && !String(what).endsWith("-write")) {
                     goneCode ??= code;
                     return;

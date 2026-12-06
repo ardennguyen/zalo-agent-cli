@@ -27,6 +27,7 @@ import { checkRouting } from "./message-router.js";
 import { checkAccess } from "./access.js";
 import { checkBotEvents, checkBots } from "./zbot/settings.js";
 import { checkSupportContent } from "./log-privacy.js";
+import { checkPageBrand } from "../utils/page-kit.js";
 
 const CONFIRM_MODES = ["agent", "human", "off"];
 const TRUE = ["1", "true", "on", "yes"];
@@ -329,6 +330,9 @@ export const POLICY_KEYS = Object.freeze({
     // Support access to the account's private log content (src/core/log-privacy.js): while `until` is ahead, its
     // daemon's log shows what `priv()` wraps, each such line marked `[support-content]`. Live; the clock ends it.
     "logging.supportContent": { check: (v) => checkSupportContent(v), scopes: ["account"] },
+    // The product the browser pages show in their header and title (src/utils/page-kit.js checkPageBrand): the one-time
+    // secure pages (an app's consent, an approval, the PIN). Read on every page; unset, "zalo-agent-cli" and its mark.
+    "pages.brand": { check: checkPageBrand },
     // The account's Zalo Bots (src/core/zbot/settings.js): which run and how. Live; no block, no bot worker. Each is
     // one key (a block replaces the one before), and holds no secret: tokens come through the admin API.
     bots: { check: (v) => (checkBots(v).error ? { error: checkBots(v).error } : { value: v }), scopes: ["account"] },

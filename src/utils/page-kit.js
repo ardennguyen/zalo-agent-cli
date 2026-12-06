@@ -9,8 +9,12 @@
  *   that does not match `<html lang>`, so a page without its script still reads in the server's default language.
  * - Nothing is loaded from elsewhere: no font, image or script by URL. The one style and the one script of a page
  *   carry the per-response nonce its CSP names (`pageHeaders`), and no element has an inline handler.
+ * - The header shows the product: "zalo-agent-cli" and its mark by default, or the deployment's own brand (the runtime
+ *   policy's `pages.brand`, checkPageBrand): a name, a mark from an SVG or a `data:image/...` URI (always shown as an
+ *   image, so nothing in it runs or loads), and its colors.
  */
 
+import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 
 /** Where the visitor's language choice is saved, shared by every page. */
@@ -56,6 +60,25 @@ export function requestedLang(url) {
 }
 
 /**
+ * The language a browser asks for in its Accept-Language header: the first of English and Vietnamese by preference,
+ * else English.
+ * @param {string|undefined|null} header
+ * @returns {"en"|"vi"}
+ */
+export function acceptedLang(header) {
+    const ranked = String(header ?? "")
+        .split(",")
+        .map((part, i) => {
+            const [tag, ...params] = part.trim().toLowerCase().split(";");
+            const q = params.map((p) => /^\s*q=([0-9.]+)\s*$/.exec(p)).find(Boolean);
+            return { lang: tag.split("-")[0], q: q ? Number(q[1]) : 1, i };
+        })
+        .filter((x) => PAGE_LANGS.includes(x.lang) && x.q > 0)
+        .sort((a, b) => b.q - a.q || a.i - b.i);
+    return ranked[0]?.lang ?? "en";
+}
+
+/**
  * Markup for a text in both languages; each is escaped.
  * @param {string} en
  * @param {string} [vi] - defaults to the English text
@@ -82,7 +105,7 @@ body{margin:0;padding:24px 16px;display:flex;flex-direction:column;align-items:c
   -webkit-text-size-adjust:100%}
 html[lang="en"] .l-vi,html[lang="vi"] .l-en{display:none!important}
 .brand{display:flex;align-items:center;gap:8px;font-size:18px;font-weight:600;letter-spacing:-.2px;color:var(--brand)}
-.brand svg{display:block;width:28px;height:28px}
+.brand svg,.brand img{display:block;width:28px;height:28px}
 .card{width:100%;max-width:400px;padding:28px 24px 20px;background:var(--card);border:1px solid var(--line);
   border-radius:12px;text-align:center}
 .card.wide{max-width:440px;text-align:left}
@@ -110,10 +133,12 @@ dl.facts{margin:0 0 18px;padding:0;border:1px solid var(--line);border-radius:10
 form{margin:0}
 label{display:block;margin:0 0 6px;font-size:14px;font-weight:600;text-align:left}
 .field{margin:0 0 14px}
-input{display:block;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--field);
-  color:var(--text);font:inherit;font-size:16px}
+input,select{display:block;width:100%;max-width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;
+  background:var(--field);color:var(--text);font:inherit;font-size:16px}
+select{text-overflow:ellipsis}
+.hint{margin:6px 0 0;color:var(--muted);font-size:13px;text-align:left}
 input.pin{letter-spacing:.5em;font-variant-numeric:tabular-nums;text-align:center}
-input:focus,button:focus-visible{outline:3px solid var(--focus);outline-offset:1px}
+input:focus,select:focus,button:focus-visible{outline:3px solid var(--focus);outline-offset:1px}
 .actions{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 0}
 .actions button{flex:1 1 140px}
 button{padding:10px 18px;border:1px solid transparent;border-radius:8px;background:var(--brand);color:var(--brand-ink);
@@ -137,8 +162,85 @@ const MARK =
     `fill="currentColor"/><circle cx="16" cy="16" r="1.5" fill="currentColor"/><circle cx="20" cy="16" r="1.5" ` +
     `fill="currentColor"/></svg>`;
 
-/** The header above the card. */
-export const BRAND = `<div class="brand">${MARK}<span>zalo-agent-cli</span></div>`;
+/** The product name in the header when no brand is set. */
+export const DEFAULT_BRAND_NAME = "zalo-agent-cli";
+
+/** The header above the card, by default. */
+export const BRAND = `<div class="brand">${MARK}<span>${DEFAULT_BRAND_NAME}</span></div>`;
+
+/** The longest brand name, the largest SVG mark and the largest `data:` URI mark `pages.brand` takes. */
+export const BRAND_LIMITS = Object.freeze({ name: 40, svg: 16 * 1024, dataUri: 48 * 1024 });
+
+const BRAND_FIELDS = ["name", "mark", "color", "colorDark"];
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+const DATA_URI = /^data:image\/(?:svg\+xml|png|webp|jpeg|gif)(?:;base64)?,[A-Za-z0-9+/=%._~-]+$/;
+const SVG_DOC = /^(?:<\?xml[^>]*\?>\s*)?<svg[\s>][\s\S]*<\/svg>$/i;
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Check a `pages.brand` value: `{name, mark?, color?, colorDark?}`. `name` is plain text (1-40 characters); `mark` is
+ * an SVG document (`<svg ...>...</svg>`, at most 16 KB) or a `data:image/(svg+xml|png|webp|jpeg|gif)` URI (at most
+ * 48 KB); `color` and `colorDark` are `#rgb` or `#rrggbb` (`color` alone is used in both themes). The value comes back
+ * normalized, an SVG mark as a `data:` URI: a mark is always shown as an image, never as markup, so nothing in it runs
+ * or loads.
+ *
+ * @param {unknown} value
+ * @returns {{value: {name: string, mark?: string, color?: string, colorDark?: string}}|{error: string}}
+ */
+export function checkPageBrand(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return { error: "is not an object {name, mark?, color?, colorDark?}" };
+    const extra = Object.keys(value).find((k) => !BRAND_FIELDS.includes(k));
+    if (extra) return { error: `has an unknown field "${extra}" (one of ${BRAND_FIELDS.join(", ")})` };
+    const name = typeof value.name === "string" ? value.name.trim() : "";
+    if (!name || name.length > BRAND_LIMITS.name || CONTROL.test(name))
+        return { error: `.name is not a text of 1 to ${BRAND_LIMITS.name} characters` };
+    const out = { name };
+    if (value.mark !== undefined && value.mark !== null) {
+        const mark = typeof value.mark === "string" ? value.mark.trim() : "";
+        if (mark.startsWith("data:")) {
+            if (mark.length > BRAND_LIMITS.dataUri || !DATA_URI.test(mark))
+                return {
+                    error:
+                        ".mark is not a data:image/(svg+xml|png|webp|jpeg|gif) URI of at most " +
+                        `${BRAND_LIMITS.dataUri / 1024} KB`,
+                };
+            out.mark = mark;
+        } else {
+            if (!SVG_DOC.test(mark) || Buffer.byteLength(mark) > BRAND_LIMITS.svg)
+                return { error: `.mark is not an SVG (<svg ...>...</svg>) of at most ${BRAND_LIMITS.svg / 1024} KB` };
+            out.mark = `data:image/svg+xml;base64,${Buffer.from(mark).toString("base64")}`;
+        }
+    }
+    for (const k of ["color", "colorDark"]) {
+        if (value[k] === undefined || value[k] === null) continue;
+        if (typeof value[k] !== "string" || !HEX_COLOR.test(value[k].trim()))
+            return { error: `.${k} is not a color #rgb or #rrggbb` };
+        out[k] = value[k].trim().toLowerCase();
+    }
+    return { value: out };
+}
+
+/**
+ * The header of a brand (null: the default one).
+ * @param {{name: string, mark?: string}|null} [brand] - as checkPageBrand returns it
+ * @returns {string}
+ */
+export function brandHeader(brand) {
+    if (!brand?.name) return BRAND;
+    const mark = brand.mark ? `<img src="${esc(brand.mark)}" alt="" width="28" height="28">` : MARK;
+    return `<div class="brand">${mark}<span>${esc(brand.name)}</span></div>`;
+}
+
+/** A brand's colors over the shared style ("" for none). */
+function brandStyle(brand) {
+    const light = brand?.color;
+    const dark = brand?.colorDark ?? light;
+    return (
+        (light ? `:root{--brand:${light}}` : "") +
+        (dark ? `@media (prefers-color-scheme:dark){:root{--brand:${dark}}}` : "")
+    );
+}
 
 const icon = (paths) =>
     `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false" fill="none" ` +
@@ -203,6 +305,8 @@ apply([asked,saved(),browser].find(ok));
  * @param {string} [o.head] - more head markup (a refresh meta)
  * @param {string} [o.script] - the page's own script, before the language script
  * @param {boolean} [o.bare] - `body` brings its own cards and switch
+ * @param {{name: string, mark?: string, color?: string, colorDark?: string}|null} [o.brand] - the deployment's brand
+ *   (checkPageBrand; null: the default header). A brand's name also follows the title, after " · ".
  * @returns {string}
  */
 export function renderPage({
@@ -215,8 +319,10 @@ export function renderPage({
     head = "",
     script = "",
     bare = false,
+    brand = null,
 }) {
     const l = PAGE_LANGS.includes(lang) ? lang : "en";
+    if (brand?.name) title = { en: `${title.en} · ${brand.name}`, vi: `${title.vi} · ${brand.name}` };
     const main = bare ? body : `<main class="card${cardClass ? ` ${cardClass}` : ""}">${body}${LANGUAGE_SWITCH}</main>`;
     return (
         `<!DOCTYPE html>
@@ -225,10 +331,10 @@ export function renderPage({
         `<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">` +
         `<meta name="color-scheme" content="light dark">${head}
 ` +
-        `<title>${esc(title[l])}</title><style nonce="${nonce}">${KIT_STYLE}${style}</style></head>
+        `<title>${esc(title[l])}</title><style nonce="${nonce}">${KIT_STYLE}${brandStyle(brand)}${style}</style></head>
 ` +
         `<body data-title-en="${esc(title.en)}" data-title-vi="${esc(title.vi)}">
-${BRAND}
+${brandHeader(brand)}
 ${main}
 ` +
         `<script nonce="${nonce}">
@@ -251,10 +357,12 @@ ${
  * @param {object} [o]
  * @param {boolean} [o.img] - its own images (`img-src 'self'`)
  * @param {boolean} [o.connect] - its own polls (`connect-src 'self'`)
+ * @param {boolean} [o.dataImg] - an image from a `data:` URI (a brand's mark)
  * @param {string[]} [o.formAction] - where its forms may post or be redirected (default `'self'`)
  * @returns {Record<string, string>}
  */
-export function pageHeaders(nonce, { img = false, connect = false, formAction = ["'self'"] } = {}) {
+export function pageHeaders(nonce, { img = false, connect = false, dataImg = false, formAction = ["'self'"] } = {}) {
+    const imgSrc = [...(img ? ["'self'"] : []), ...(dataImg ? ["data:"] : [])];
     return {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store, max-age=0",
@@ -264,7 +372,7 @@ export function pageHeaders(nonce, { img = false, connect = false, formAction = 
         "Referrer-Policy": "no-referrer",
         "Content-Security-Policy":
             "default-src 'none'; " +
-            (img ? "img-src 'self'; " : "") +
+            (imgSrc.length ? `img-src ${imgSrc.join(" ")}; ` : "") +
             (connect ? "connect-src 'self'; " : "") +
             `style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; form-action ${formAction.join(" ")}; ` +
             "frame-ancestors 'none'; base-uri 'none'",

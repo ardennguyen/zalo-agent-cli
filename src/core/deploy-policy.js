@@ -27,6 +27,7 @@
  */
 
 import { policyFor } from "./policy-layer.js";
+import { checkPageBrand } from "../utils/page-kit.js";
 
 /** The hiddenChats policies. */
 export const HIDDEN_CHAT_MODES = Object.freeze(["exclude", "contentless", "include"]);
@@ -186,6 +187,25 @@ export function resolveReadMarks({ config, env = process.env, accountId, policy 
         warnOnce(source, value, READ_MARK_MODES.join(" or "));
     }
     return { mode: "off", source: "default" };
+}
+
+/**
+ * The brand the account's browser pages show (`pages.brand` in the runtime policy, tenant < user < account): its name,
+ * mark and colors, or null for the default ("zalo-agent-cli" and its mark), with where it came from.
+ *
+ * @param {string|null|undefined} accountId
+ * @param {{policy?: object|null}} [opts] - `policy`: pin the live policy (tests)
+ * @returns {{brand: {name: string, mark?: string, color?: string, colorDark?: string}|null, source: string}}
+ */
+export function resolvePageBrand(accountId, { policy } = {}) {
+    const v = livePolicy(policy, accountId ?? undefined)?.pages?.brand;
+    if (v === undefined || v === null) return { brand: null, source: "default" };
+    const r = checkPageBrand(v);
+    if (r.error) {
+        warnOnce("policy:pages.brand", "(value)", "a brand {name, mark?, color?, colorDark?}");
+        return { brand: null, source: "default" };
+    }
+    return { brand: r.value, source: "policy:pages.brand" };
 }
 
 /** The deprecated names of `publicUrl`, as they were released in 2.x for the OAuth issuer alone. */

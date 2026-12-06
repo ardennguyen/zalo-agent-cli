@@ -1074,7 +1074,7 @@ describe("binding a /mcp grant to an agent on the approve page", () => {
         assert.match(page.text, /value="\+new"/);
         const answer = await req(s.port, pagePath, {
             method: "POST",
-            form: { decision: "approve", secret: PASSWORD, agent: "+new", agentNew: "Demo Dev" },
+            form: { decision: "approve", secret: PASSWORD, agent: "+new", agent_label: "Demo Dev" },
         });
         const code = new URL(answer.headers.location).searchParams.get("code");
         const res = await tokenRequest(s.port, {

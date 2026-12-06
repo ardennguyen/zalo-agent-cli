@@ -57,7 +57,7 @@ máy chủ đang chạy. Tệp và biến môi trường chỉ được đọc m
 Chính sách nhận `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `readMarks`, `routing.*`, `approval.*`, `media.deliver`, `media.inlineMaxBytes`,
 `media.allowDeliver`, `media.linkTtl`, `media.tempfileTtl`, `media.linkAuth`, `media.linkRateLimit`,
 `media.capability.*`, `media.autoOpen`, `webhook`, `webhookBatchSize`, `webhookMaxAge`, `quota.*`, `retention.*`,
-`groups.onLeave`, `presence.*`, `session.renew.*`, `bots`, `botEvents` và `logging.supportContent` (chỉ trong chính sách riêng của tài khoản) và các giới hạn `uploads.*` (trừ `uploads.localPaths`, `localPathRoots` và `allowPrivateUrls`) (`presence.alwaysOn.*` chỉ có trong chính sách của tenant hoặc người dùng;
+`groups.onLeave`, `presence.*`, `session.renew.*`, `pages.brand`, `bots`, `botEvents` và `logging.supportContent` (chỉ trong chính sách riêng của tài khoản) và các giới hạn `uploads.*` (trừ `uploads.localPaths`, `localPathRoots` và `allowPrivateUrls`) (`presence.alwaysOn.*` chỉ có trong chính sách của tenant hoặc người dùng;
 `quota.tenant.*` chỉ có trong chính sách của tenant). Khóa chỉ đọc khi khởi động (`httpPort`, `host`, `publicUrl`, `tls`,
 `oauth`, `trustedProxies`, `admin`, `media.downloadDir`, bộ cung cấp khóa và các tùy chọn của nó, `accounts`) và mọi bí
 mật (`webhookSecret`) bị từ chối với `restartRequired`; khóa khác bị từ chối vì không biết. Các tệp được niêm phong bằng
@@ -681,6 +681,26 @@ nội dung đó trong một thời gian giới hạn:
 - Quyền của tài khoản khác không bao giờ làm hiện nội dung của tài khoản này. Một tiến trình phục vụ nhiều tài khoản
   (fleet controller) chỉ hiện nội dung của một dòng khi dòng đó gắn với một tài khoản mà nó biết đang có quyền; nếu không
   thì che.
+
+### Thương hiệu trên các trang trình duyệt (`pages.brand`)
+
+Các trang bảo mật dùng một lần (đồng ý cho ứng dụng kết nối, duyệt một thao tác, mã PIN trò chuyện ẩn) có phần đầu trang
+mang biểu tượng và tên sản phẩm, và tên đó đứng sau tiêu đề trang. Khi chưa đặt, đó là **zalo-agent-cli** với biểu
+tượng bong bóng chat, và tiêu đề là tiêu đề riêng của trang. Một hệ thống phục vụ engine dưới tên sản phẩm của mình đặt
+`pages.brand` trong chính sách chạy (tenant < người dùng < tài khoản, áp dụng ngay: trang kế tiếp hiện nó):
+
+```json
+{ "pages": { "brand": { "name": "Example Desk", "mark": "<svg viewBox=\"0 0 32 32\">...</svg>", "color": "#0068ff", "colorDark": "#4d94ff" } } }
+```
+
+| Trường | Giá trị |
+|---|---|
+| `name` | bắt buộc: văn bản thuần, 1-40 ký tự, hiện ở đầu trang và sau tiêu đề (" · Example Desk") |
+| `mark` | không bắt buộc: một tài liệu SVG (`<svg ...>...</svg>`, tối đa 16 KB) hoặc một URI `data:image/(svg+xml\|png\|webp\|jpeg\|gif)` (tối đa 48 KB). Được lưu dưới dạng URI `data:` và luôn hiện như một ảnh, nên không gì bên trong được chạy hay tải; CSP của trang khi đó cho phép `img-src data:`. Chưa đặt: biểu tượng mặc định |
+| `color`, `colorDark` | không bắt buộc: `#rgb` hoặc `#rrggbb`, màu thương hiệu của đầu trang, nút và liên kết ở giao diện sáng và tối (chỉ có `color` thì dùng cho cả hai). Chưa đặt: màu xanh mặc định |
+
+`zalo-agent policy set pages.brand '{"name":"Example Desk"}'` đặt giá trị; `policy unset pages.brand` trở về mặc
+định. Giá trị không đúng các dạng trên bị từ chối, kèm tên trường sai. Trang đăng nhập QR giữ mặc định.
 
 ### Gia hạn phiên đăng nhập đã lưu (`session.renew`)
 

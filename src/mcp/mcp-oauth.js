@@ -1206,10 +1206,13 @@ export function mountOAuth(app, ctx) {
                     ...(chosen && !agent
                         ? {
                               agt: chosen,
+                              // A name only for a new agent: one typed beside an existing agent is ignored.
                               agn:
-                                  String(agentNew ?? "")
-                                      .trim()
-                                      .slice(0, 40) || null,
+                                  picked === "+new"
+                                      ? String(agentNew ?? "")
+                                            .trim()
+                                            .slice(0, 40) || null
+                                      : null,
                           }
                         : {}),
                 });

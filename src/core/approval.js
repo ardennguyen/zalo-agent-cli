@@ -69,8 +69,9 @@ function writeJson(dir, name, value) {
 export function approverPasswordProblem(password) {
     const text = String(password ?? "");
     if (text.length < APPROVER_MIN_LENGTH)
-        return `The approver password needs at least ${APPROVER_MIN_LENGTH} characters.`;
-    if (text.length > APPROVER_MAX_LENGTH) return `The approver password is at most ${APPROVER_MAX_LENGTH} characters.`;
+        return `The confirmation password needs at least ${APPROVER_MIN_LENGTH} characters.`;
+    if (text.length > APPROVER_MAX_LENGTH)
+        return `The confirmation password is at most ${APPROVER_MAX_LENGTH} characters.`;
     return null;
 }
 
@@ -206,11 +207,11 @@ export async function verifyApproverPassword(accountDir, typed, { now = Date.now
  */
 export function approverFailureLine(r) {
     if (r.reason === "none")
-        return "No approver password is set: the owner sets one with `zalo-agent mcp approver set`.";
+        return "No confirmation password is set: the owner sets one with `zalo-agent mcp approver set`.";
     if (r.reason === "locked")
         return `Too many wrong passwords: try again in ${Math.ceil((r.retryAfterMs ?? 0) / 1000)} s.`;
     return (
-        `Wrong approver password (${r.failures} failed${r.failures === 1 ? "" : " in a row"}).` +
+        `Wrong confirmation password (${r.failures} failed${r.failures === 1 ? "" : " in a row"}).` +
         (r.failures >= PIN_FREE_TRIES && r.retryAfterMs
             ? ` Wait ${Math.ceil(r.retryAfterMs / 1000)} s before the next try.`
             : "")

@@ -3,7 +3,8 @@
  * Uses stateless mode — each POST /mcp request creates a fresh server+transport.
  */
 
-import { createApiKeyChecker } from "../core/api-keys.js";
+import { createApiKeyChecker, sweepApiKeys } from "../core/api-keys.js";
+import { recordRemovals, startAccessCleanup } from "../core/access-removals.js";
 import express from "express";
 import { renderPrometheus } from "../core/daemon-health.js";
 import { batchParams, waitResult } from "./wait-result.js";
@@ -291,7 +292,16 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
         approver:
             deps.oauthApprover ||
             (() => approverFor({ mode: "password", throughAgent: true, accountDir: deps.accountDir || null })),
+        onRemoved: (removed) => recordRemovals(deps.accountDir || null, removed),
     });
+    // The account's automatic clean-up (src/core/access-removals.js): unused grants, registered clients and API keys,
+    // once shortly after start and then daily. Stopped when the server closes.
+    const cleanup = deps.accountDir
+        ? startAccessCleanup({
+              accountDir: deps.accountDir,
+              sweeps: [() => oauthServer.sweep?.() ?? [], () => sweepApiKeys(deps.accountDir)],
+          })
+        : null;
     const notFound = (_req, res) => res.status(404).json({ error: "not_found" });
     // No OpenID Connect here (no id_token, no JWKS): the discovery document is not pretended.
     app.get("/.well-known/openid-configuration", notFound);
@@ -537,10 +547,13 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
                 }
             });
         }
+        primary.on("close", () => cleanup?.stop());
         return primary;
     }
 
-    return app.listen(port, host, () => {
+    const plain = app.listen(port, host, () => {
         console.error(`MCP HTTP server listening on ${host}:${port}`);
     });
+    plain.on("close", () => cleanup?.stop());
+    return plain;
 }

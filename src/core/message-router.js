@@ -1,21 +1,21 @@
 /**
- * The Companion Router's decisions (docs/agent-routing.md §2): which handler gets an incoming message, who holds a
- * conversation (claims, the owner's human pause, sticky focus), and whether a send may go out. Pure where it can be:
- * {@link decide} reads state through the context it is given and returns the effects for the caller to apply, so the
- * console's test box and the daemon run the same function.
+ * The Companion Router's decisions: which responder gets an incoming message, and why. Pure: {@link decide} reads state
+ * through the context it is given, so the console's test box and the daemon run the same function. Who may then do
+ * what is the call model's (src/core/access.js, src/mcp/calls.js): a message routed to a responder opens a call.
  *
  * Settings (the live policy's `routing.*`, checked by {@link checkRouting}):
  *
- *     enabled            routing on (off: every caller sees every message, as before)
- *     claims             claims, human pause, reply affinity, sticky focus and fallback (the Companion Router add-on)
- *     isolation          per-agent privacy: read tools limited to routed conversations (Companion Router Pro)
- *     owners             other Zalo user ids of the owner (his own messages count as the owner's anyway)
+ *     enabled            routing on (off: no route is decided; every caller sees every message, as before)
+ *     claims, isolation  accepted and ignored since 3.9.0 (reply calls and fallback are standard; the open calls
+ *                        decide who may use a conversation)
+ *     owners             the owner list (rule 6): other Zalo user ids of the owner, and `bot:<name>:<id>` for the id a
+ *                        Zalo Bot sees him by (the account's own messages count as the owner's anyway)
  *     ownerPhones        the phone numbers of the owner's other Zalo accounts: the daemon looks each up through this
  *                        account (the id it sees for him) and counts it as the owner's (owner, 2026-11-30)
  *     routes             the ordered table, first match wins
  *     default            {target, fallback}: when no route matches
  *     staff              [{id, name, mark?, zaloUserId?, channels: ["console"|"zalo"]}]
- *     settings           claimTtl, humanPause, stickyTtl, affinityTtl, fallbackAfter (durations; unset: the defaults)
+ *     settings           durations kept for older policies (unset: the defaults); none is in effect any more
  *     awayNotice         the owner's guidance for the absence notice the default route's agent writes (null: none)
  *     myDocuments        {handler: companion | routes | agent:<slug>, words}: where the owner's own My Documents messages
  *                        go. My Documents is also his folder of notes and files, so only a tagged message is for an
@@ -24,7 +24,12 @@
  *                        only). Unset: My Documents is routed like any chat.
  *
  * A target is an agent slug, `human` (the owner in the Zalo apps), `nobody`, or `staff:<id>`.
+ *
+ * Who a route takes (./audience.js): `match.senders` (`owner`, `anyone`, user ids; or `{users, phones}`),
+ * `match.labels` (Zalo labels of the conversation, `{id, text}` or the text, matched by id first) and a trigger's
+ * `who` (`owner`, `anyone`, `people` with `users`/`phones`, `labels`: the label on the sender's DM).
  */
+import { anyLabel, checkLabels } from "./audience.js";
 
 /** The defaults in effect when a setting is unset (shown as such in the console). */
 export const ROUTING_DEFAULTS = Object.freeze({
@@ -42,6 +47,12 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const UID = /^[0-9]{1,30}$/;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const CHANNEL = /^(personal|bot:\*|bot:[a-z0-9][a-z0-9_-]{0,31})$/;
+/** The owner as one of the account's Zalo Bots sees him: `bot:<bot name>:<the id that bot sees>`. */
+const BOT_OWNER = /^bot:[a-z0-9][a-z0-9_-]{0,31}:[A-Za-z0-9._~@+=-]{1,128}$/;
+/** Who may use a trigger: the owner, anyone, some people, or people whose DM carries a Zalo label. */
+export const TRIGGER_WHO = Object.freeze(["owner", "anyone", "people", "labels"]);
+const phoneOf = (p) => String(p ?? "").replace(/[\s.()-]/g, "");
+const PHONE = /^\+?\d{8,15}$/;
 
 const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const durationMs = (v) => {
@@ -67,6 +78,25 @@ function checkChain(v, at) {
         else return { error: `${at} has a step that is not an agent, human, staff:<id> or {autoReply}` };
     }
     return { value: out };
+}
+
+/**
+ * Check a list of user ids and a list of phone numbers (`users`, `phones`).
+ * @param {unknown} users
+ * @param {unknown} phones
+ * @param {string} at
+ * @returns {{value: {users: string[], phones: string[]}} | {error: string}}
+ */
+function checkPeople(users, phones, at) {
+    if (users !== undefined && users !== null && (!Array.isArray(users) || users.length > 5000))
+        return { error: `${at}.users is not a list of at most 5000 user ids` };
+    if (phones !== undefined && phones !== null && (!Array.isArray(phones) || phones.length > 200))
+        return { error: `${at}.phones is not a list of at most 200 phone numbers` };
+    const u = words(users);
+    if (u.some((x) => !UID.test(x))) return { error: `${at}.users holds something that is not a user id` };
+    const p = words(phones).map(phoneOf);
+    if (p.some((x) => !PHONE.test(x))) return { error: `${at}.phones holds something that is not a phone number` };
+    return { value: { users: [...new Set(u)], phones: [...new Set(p)] } };
 }
 
 /**
@@ -97,13 +127,27 @@ function checkRoute(r, i) {
             return { error: `${at}.match.channel is not personal, bot:<name> or bot:* (or a list of them)` };
         match.channel = [...new Set(list)];
     }
+    // The sender: `owner`, `anyone` and user ids as a list, or `{users, phones}` (phones looked up through the account).
     if (m.senders !== undefined) {
-        const s = words(m.senders);
-        if (s.some((x) => x !== "owner" && x !== "anyone" && !UID.test(x)))
-            return { error: `${at}.match.senders holds something that is not owner, anyone or a user id` };
-        match.senders = s;
+        if (isObj(m.senders)) {
+            const bad = Object.keys(m.senders).find((k) => !["users", "phones"].includes(k));
+            if (bad) return { error: `${at}.match.senders has an unknown field "${bad}"` };
+            const p = checkPeople(m.senders.users, m.senders.phones, `${at}.match.senders`);
+            if (p.error) return p;
+            match.senders = p.value.users;
+            match.senderPhones = p.value.phones;
+        } else {
+            const s = words(m.senders);
+            if (s.some((x) => x !== "owner" && x !== "anyone" && !UID.test(x)))
+                return { error: `${at}.match.senders holds something that is not owner, anyone or a user id` };
+            match.senders = s;
+        }
     }
-    if (m.labels !== undefined) match.labels = words(m.labels).slice(0, 20);
+    if (m.labels !== undefined) {
+        const l = checkLabels(m.labels, `${at}.match.labels`);
+        if (l.error) return l;
+        match.labels = l.value;
+    }
     if (m.mentionsAccount !== undefined) match.mentionsAccount = m.mentionsAccount === true;
     if (m.kinds !== undefined) {
         const k = words(m.kinds);
@@ -118,8 +162,23 @@ function checkRoute(r, i) {
         // `anyone` may use any form (`#tag`, `@word`): in a group a trigger counts only after the account is tagged, so
         // it cannot be taken for a person's mention (owner, 2026-11-30; until then customers had hashtags only).
         if (!/^[@#/]?[\p{L}\p{N}_-]{1,32}:?$/u.test(word)) return { error: `${at}.match.trigger.word is not one word` };
-        if (!["owner", "anyone"].includes(who)) return { error: `${at}.match.trigger.who is not owner or anyone` };
-        // The forms the word works in (owner, 2026-11-30): `@word` at the start, `#word` anywhere, or both, chosen in
+        if (!TRIGGER_WHO.includes(who))
+            return { error: `${at}.match.trigger.who is not one of ${TRIGGER_WHO.join(", ")}` };
+        // Some people (`users`, `phones`) or people whose DM carries a Zalo label (`labels`); the owner always may.
+        let people = { users: [], phones: [] };
+        let labels = [];
+        if (who === "people") {
+            const p = checkPeople(t.users, t.phones, `${at}.match.trigger`);
+            if (p.error) return p;
+            people = p.value;
+        } else if (t.users !== undefined || t.phones !== undefined)
+            return { error: `${at}.match.trigger.users and phones go with who people` };
+        if (who === "labels") {
+            const l = checkLabels(t.labels, `${at}.match.trigger.labels`);
+            if (l.error) return l;
+            labels = l.value;
+        } else if (t.labels !== undefined) return { error: `${at}.match.trigger.labels go with who labels` };
+        // The forms the word works in (owner, 2026-11-30): `@word` at the start, `#word` in call position, or both, chosen in
         // the console; a word saved with its sign keeps that one form, and a bare word without forms is a plain word.
         const sign = /^[@#/]/.test(word) ? word[0] : "";
         const bare = sign ? word.slice(1) : word;
@@ -131,6 +190,8 @@ function checkRoute(r, i) {
             forms,
             bare: bare.toLowerCase().replace(/:$/, ""),
             who,
+            ...(who === "people" ? people : {}),
+            ...(who === "labels" ? { labels } : {}),
             strip: t.strip !== false,
         };
     }
@@ -240,7 +301,9 @@ export function checkRouting(value) {
             enabled: v.enabled === true,
             claims: v.claims === true,
             isolation: v.isolation === true,
-            owners: words(v.owners).filter((x) => UID.test(x)),
+            owners: words(v.owners)
+                .filter((x) => UID.test(x) || BOT_OWNER.test(x))
+                .slice(0, 200),
             ownerPhones: words(v.ownerPhones)
                 .map((x) => x.replace(/[\s.()-]/g, ""))
                 .filter((x) => /^\+?\d{8,15}$/.test(x))
@@ -321,12 +384,113 @@ export function withoutMentions(text, mentions) {
     return out.trim();
 }
 
-/** The hashtags in a text, lowercase. */
+/** The hashtags in a text, lowercase (anywhere; a call reads only {@link callWords}). */
 export const hashtags = (text) =>
     [...String(text ?? "").matchAll(/(^|\s)(#[\p{L}\p{N}_-]{1,32})/gu)].map((m) => m[2].toLowerCase());
 
 /**
- * Which handler gets one incoming message, and why (docs/agent-routing.md §2.9).
+ * How many words from the start a call may be: the first `@word` or `#tag` among the first three words of a message
+ * (after the leading mentions of people and the account's tag) starts its call, so "Hi #dev, can you…" and "Chào anh
+ * @dev …" call; one further into a sentence talks about a route and never calls.
+ */
+export const CALL_WINDOW_WORDS = 3;
+
+const CALL_WORD = /^[@#][\p{L}\p{N}_-]{1,32}$/u;
+const TAG = /^#[\p{L}\p{N}_-]{1,32}$/u;
+const PUNCT_ONLY = /^[\p{P}\p{S}]+$/u;
+/** Quoted spans, never a call: double and curly quotes, guillemets, code spans and blocks. */
+const QUOTED = [
+    /```[\s\S]*?```/g,
+    /`[^`\n]*`/g,
+    /"[^"\n]*"/g,
+    /\u201c[^\u201d]*\u201d/g,
+    /\u2018[^\u2019]*\u2019/g,
+    /\u00ab[^\u00bb]*\u00bb/g,
+];
+
+/**
+ * The `@word`s and `#tag`s of a text in **call position**, lowercase, without trailing punctuation: the first one among
+ * the first {@link CALL_WINDOW_WORDS} words with the ones right after it (`@dev #dev`), and the run of `#tag`s the text
+ * ends with (only tags, spaces and punctuation after them). A trigger further into a sentence talks about a route
+ * ("reply with #dev when you need it"), and one in quotes or backticks is quoted: neither is a call. A replied-to
+ * message's text is never read here (it is not part of `text`). Leading mentions are left out before (see
+ * {@link leadingMentions}).
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function callWords(text) {
+    let t = String(text ?? "");
+    for (const q of QUOTED) t = t.replace(q, " ");
+    const tokens = t
+        .split(/\s+/u)
+        .filter(Boolean)
+        .map((w) => w.replace(/^[([{]+/u, "").replace(/[.,!?;:\u2026)\]}]+$/u, ""))
+        .filter((w) => w && !PUNCT_ONLY.test(w));
+    const out = [];
+    let i = 0;
+    while (i < tokens.length && i < CALL_WINDOW_WORDS && !CALL_WORD.test(tokens[i])) i++;
+    if (i < CALL_WINDOW_WORDS) for (; i < tokens.length && CALL_WORD.test(tokens[i]); i++) out.push(tokens[i]);
+    const tail = [];
+    for (let j = tokens.length - 1; j >= i && TAG.test(tokens[j]); j--) tail.unshift(tokens[j]);
+    return [...new Set([...out, ...tail].map((w) => w.toLowerCase()))];
+}
+
+/**
+ * The mentions a text starts with (Zalo's `{pos, len}` spans, people or the account, one after another with only
+ * spaces or punctuation between): a quote-reply in a group starts with the quoted person's @Name. A call is read after
+ * them.
+ *
+ * @param {string} text
+ * @param {Array<{pos?: number, len?: number}>} mentions
+ * @returns {Array<{pos: number, len: number}>}
+ */
+export function leadingMentions(text, mentions) {
+    const s = String(text ?? "");
+    const spans = (Array.isArray(mentions) ? mentions : [])
+        .filter((m) => Number.isInteger(m?.pos) && Number.isInteger(m?.len) && m.pos >= 0 && m.len > 0)
+        .sort((a, b) => a.pos - b.pos);
+    const out = [];
+    let at = 0;
+    for (const m of spans) {
+        if (m.pos < at) continue;
+        if (!/^[\s\p{P}]*$/u.test(s.slice(at, m.pos))) break;
+        out.push(m);
+        at = m.pos + m.len;
+    }
+    return out;
+}
+
+/**
+ * Whether a sender is the owner (rule 6, one owner list): the account itself, an id of `routing.owners`, an id found
+ * for one of `routing.ownerPhones` (`ownerIds`), or on a Zalo Bot the sender its owner list names (`bot:<name>:<id>`
+ * in `routing.owners`, or the bot's own `owners` setting, passed as `botOwner`).
+ *
+ * @param {object} msg - {senderId, isSelf, channel?: {kind, bot}}
+ * @param {{cfg: object, ownerIds?: Set<string>, botOwner?: boolean}} ctx
+ * @returns {boolean}
+ */
+export function isOwnerSender(msg, { cfg, ownerIds = null, botOwner = false } = {}) {
+    if (msg?.isSelf) return true;
+    const sender = msg?.senderId === undefined || msg?.senderId === null ? "" : String(msg.senderId);
+    if (msg?.channel?.kind === "bot") {
+        if (botOwner === true) return true;
+        return Boolean(sender) && (cfg?.owners ?? []).includes(`bot:${msg.channel.bot}:${sender}`);
+    }
+    if (!sender) return false;
+    return (cfg?.owners ?? []).includes(sender) || Boolean(ownerIds?.has?.(sender));
+}
+
+/**
+ * Which handler gets one incoming message, and why. A message that calls a responder goes to it: a route's trigger
+ * (`@word` or `#word` in call position ({@link callWords}: among the first words, or tags at the end; never further
+ * into a sentence or in quotes), or a plain word first), `@<agent>`, or a reply quoting a message of the responder
+ * (or one routed to it). Words that name two or more different responders call none of them. In a group the account need not be tagged first (owner, 2026-12-06); when it is, its tag is
+ * left out before the call is read (`ctx.bareText`). With no call, the route rules decide: the table, a Zalo Bot's own
+ * handler, then the default route.
+ *
+ * The account's own messages typed on a device (`ctx.ownCallsOnly`) are routed only when they call a responder; any
+ * other is the owner talking to people, and goes to nobody.
  *
  * @param {object} msg - a normalized message: threadId, threadType (dm|group), senderId, text, type, replyTo, isSelf
  * @param {object} ctx
@@ -334,31 +498,49 @@ export const hashtags = (text) =>
  * @param {Array<object>} ctx.agents - checked agents (src/core/routing-policy.js)
  * @param {boolean} [ctx.myDocuments] - the message is in the account's own My Documents
  * @param {boolean} [ctx.mentionsMe] - the message mentions the account (or @All) in a group
- * @param {string|null} [ctx.bareText] - a group message's text without the account's tag (its triggers are read there)
- * @param {string|null} [ctx.botTarget] - a Zalo Bot message whose bot's handler names an agent: that agent
+ * @param {string|null} [ctx.bareText] - a group message's text without the account's tag (its calls are read there)
+ * @param {string|null} [ctx.botTarget] - a Zalo Bot message whose bot's handler names an agent: that agent, the
+ *   bot's route when no call and no rule of the table takes the message
  * @param {boolean} [ctx.botOwner] - a Zalo Bot message from the sender its bot's settings name as the owner
+ * @param {boolean} [ctx.ownCallsOnly] - the account's own message typed on a device, outside My Documents
+ * @param {Set<string>} [ctx.ownerIds] - the ids found for the owner's phone numbers
  * @param {number} [ctx.now]
- * @param {(threadId: string) => string[]} [ctx.labelsOf] - the conversation's Zalo labels
- * @param {(msgId: string) => {agent: string|null, at: string}|null} [ctx.sentByOf] - who sent a message (affinity)
- * @param {object} [ctx.state] - {humanUntil(threadId), sticky(threadId), holder(threadId, msgId)}
+ * @param {(threadId: string) => Array<{id?: string, text?: string}|string>} [ctx.labelsOf] - a conversation's Zalo
+ *   labels (a DM's conversation id is the person's user id)
+ * @param {Set<string>|null} [ctx.labelIds] - the ids of every Zalo label of the account (a label named by an id the
+ *   account has never matches by its text)
+ * @param {(phones: string[]) => Set<string>} [ctx.idsForPhones] - the ids this account sees for some phone numbers
+ * @param {(msgId: string) => {agent: string|null, at: string}|null} [ctx.sentByOf] - who sent a message
+ * @param {object} [ctx.state] - {routedMessage(msgId)}: the responder a message was routed to
  * @param {(slug: string) => {state: string, lastSeen?: string|null, since?: string}} [ctx.presenceOf]
  * @param {(slug: string) => {online: boolean, since: number}} [ctx.connectionOf] - a client agent's connection
  *   (src/mcp/agents.js connectionState); unset: every agent counts as connected
  * @returns {{to: string, by: string, ruleId: string|null, observers: string[], ownership: string, before?: string,
- *   reason?: "disabled", queued?: boolean, text?: string, effects: object, trace: string[], notice?: object}}
+ *   reason?: "disabled", queued?: boolean, text?: string, owner: boolean, trace: string[], notice?: object}}
  */
 export function decide(msg, ctx) {
     const { cfg, agents = [], now = Date.now(), labelsOf = () => [], sentByOf = () => null, state = {} } = ctx;
     const trace = [];
-    // The owner: the account itself, an id the settings name, or one found from his other accounts' phones (ctx.ownerIds).
-    const fromOwner =
-        Boolean(msg.isSelf) ||
-        // A Zalo Bot's sender the bot's settings name as the owner (its `owners`, the console's "This is me").
-        (msg.channel?.kind === "bot" && ctx.botOwner === true) ||
-        (msg.senderId &&
-            (cfg.owners.includes(String(msg.senderId)) || (ctx.ownerIds?.has?.(String(msg.senderId)) ?? false)));
+    const fromOwner = isOwnerSender(msg, { cfg, ownerIds: ctx.ownerIds, botOwner: ctx.botOwner });
     const thread = String(msg.threadId);
-    const effects = {};
+    const labelIds = ctx.labelIds ?? null;
+    // The sender as a person: a group message's sender, a DM's other person.
+    const senderId =
+        msg.senderId !== undefined && msg.senderId !== null && msg.senderId !== ""
+            ? String(msg.senderId)
+            : msg.threadType === "dm"
+              ? thread
+              : null;
+    const isPerson = (users = [], phones = []) =>
+        Boolean(senderId) &&
+        (users.includes(senderId) ||
+            (phones.length > 0 && typeof ctx.idsForPhones === "function" && ctx.idsForPhones(phones).has(senderId)));
+    // Whether the sender may use a trigger: the owner always; `anyone`; listed people; people with a label on their DM.
+    const mayCall = (t) =>
+        fromOwner ||
+        t.who === "anyone" ||
+        (t.who === "people" && isPerson(t.users, t.phones)) ||
+        (t.who === "labels" && Boolean(senderId) && anyLabel(t.labels, labelsOf(senderId) ?? [], labelIds));
     const ownershipOf = (r) =>
         r?.ownership && r.ownership !== "auto" ? r.ownership : msg.threadType === "group" ? "message" : "thread";
     const result = (to, by, extra = {}) =>
@@ -379,7 +561,7 @@ export function decide(msg, ctx) {
     // default route's target, down the default route's list, and only then to the owner (human), who is always told.
     function withFallback(r) {
         r.trace = trace;
-        r.effects = effects;
+        r.owner = fromOwner;
         const a = agentOf(r.to);
         if (!a) return r;
         if (!turnedOff(a)) {
@@ -393,7 +575,6 @@ export function decide(msg, ctx) {
             }
             return r;
         }
-        if (!cfg.claims) return r;
         trace.push(`${a.slug} is turned off: fallback`);
         const route = r.ruleId ? cfg.routes.find((x) => x.id === r.ruleId) : null;
         const fell = (to, extra = {}) => ({
@@ -421,28 +602,31 @@ export function decide(msg, ctx) {
         return fell("human");
     }
 
-    // 0. A Zalo Bot whose handler names an agent (its own, or the account's companion): the handler decides, ahead of
-    // every trigger and route. A bot whose handler is `routes` (ctx.botTarget null) goes through the table below.
-    if (msg.channel?.kind === "bot" && ctx.botTarget) {
-        trace.push(`bot ${msg.channel.bot}: handler ${ctx.botTarget}`);
-        return result(ctx.botTarget, "bot");
+    // 0. Content Zalo withheld (a Zalo Bot's `message.unsupported.received`: a sender in a protected group): no text, so
+    // never a call and never a turn for anyone; stored and listed with its `unsupported` flag.
+    if (msg.unsupported === true || msg.type === "unsupported") {
+        trace.push("content withheld by Zalo: never a call");
+        return result("nobody", "unsupported");
     }
 
-    // (1. The owner's pause is no more: agents stay ready whenever he needs them; owner, 2026-11-30.)
-
-    // 2. An explicit trigger. In a group it counts only after the account is tagged (`@Account #dev …`, `@Account @dev
-    // …`; owner, 2026-11-30): `ctx.bareText` is the text without that tag. A direct message needs no tag.
-    const triggerText = msg.threadType !== "group" ? msg.text : ctx.mentionsMe ? (ctx.bareText ?? msg.text) : null;
-    const { word, rest } = leadingWord(triggerText ?? "");
+    // 1. A call. In a group the account's tag, when there is one, is left out first (`@Account #dev …`); a call needs
+    // no tag (owner, 2026-12-06).
+    const callText = typeof ctx.bareText === "string" ? ctx.bareText : msg.text;
+    const { word, rest } = leadingWord(callText ?? "");
     if (fromOwner && word === "@agents") {
         trace.push("@agents");
         return { ...result("system", "agents"), text: rest };
     }
+    // `@end` from the owner ends the calls open in this conversation (the daemon closes them).
     if (fromOwner && word === "@end") {
-        effects.sticky = "clear";
-        trace.push("@end: focus cleared");
+        trace.push("@end: the calls here end");
+        return result("system", "end");
     }
-    const tags = triggerText === null ? [] : hashtags(triggerText);
+    // Only triggers in call position count (callWords: near the start, or tags at the end; never further into a
+    // sentence, never in quotes).
+    const calls = callWords(callText ?? "");
+    const tags = calls.filter((w) => w.startsWith("#"));
+    const ats = calls.filter((w) => w.startsWith("@"));
     // The owner's own My Documents with a handler set (`cfg.myDocuments`): only a tagged message is for an agent; the
     // rest is his notes and files, observed only (owner, 2026-12-02).
     const md = ctx.myDocuments && cfg.myDocuments ? cfg.myDocuments : null;
@@ -452,7 +636,7 @@ export function decide(msg, ctx) {
             : (agents.find((a) => a.kind === "companion")?.slug ?? null);
         if (slug) {
             const words = new Set([bareWord(slug), ...md.words]);
-            const viaAt = word.startsWith("@") && words.has(bareWord(word));
+            const viaAt = ats.some((t) => words.has(bareWord(t)));
             const viaTag = tags.some((t) => words.has(bareWord(t)));
             if (viaAt || viaTag) {
                 trace.push(`my documents: tagged for ${slug}`);
@@ -463,29 +647,55 @@ export function decide(msg, ctx) {
         }
         trace.push("my documents: no agent for the handler, the routes decide");
     }
-    for (const r of cfg.routes) {
+    // The responders the call-position words name (a route's trigger or an agent's short name). Two or more different
+    // ones: the message talks about them, it calls none of them (owner, 2026-12-06).
+    const isPlainTrigger = (t) => !t.forms?.some((f) => f === "@" || f === "#");
+    const namedBy = (w, first) => {
+        const out = new Set();
+        const sign = w.startsWith("#") || w.startsWith("@") ? w[0] : "";
+        const bare = bareWord(w);
+        for (const r of cfg.routes) {
+            if (!r.enabled || !r.match.trigger) continue;
+            const t = r.match.trigger;
+            const tb = t.bare ?? t.word.replace(/^[@#/]/, "");
+            if (sign && t.forms?.includes(sign) && tb === bare) out.add(r.target);
+            if (first && isPlainTrigger(t) && (w === t.word || w === `${t.word}:`)) out.add(r.target);
+        }
+        if (sign && agentOf(bare)) out.add(bare);
+        return out;
+    };
+    const named = new Set([...namedBy(word, true), ...calls.flatMap((t) => [...namedBy(t, false)])]);
+    const several = named.size > 1;
+    if (several) trace.push("several responders named: not a call");
+    for (const r of several ? [] : cfg.routes) {
         if (!r.enabled || !r.match.trigger) continue;
         const t = r.match.trigger;
-        const mayUse = t.who === "anyone" || fromOwner;
+        const mayUse = mayCall(t);
         const w = t.bare ?? t.word.replace(/^[@#/]/, "");
         const lead = (x) => word === x || word === `${x}:`;
         const viaTag = t.forms?.includes("#") && tags.includes(`#${w}`);
-        const viaAt = t.forms?.includes("@") && lead(`@${w}`);
+        const viaAt = t.forms?.includes("@") && ats.includes(`@${w}`);
         const viaWord = !t.forms?.some((f) => f === "@" || f === "#") && lead(t.word);
         const hit = viaTag || viaAt || viaWord;
         if (!hit || !mayUse || !otherConditions(r, { skipTrigger: true })) continue;
         trace.push(`trigger ${t.word} (${r.id})`);
         const out = result(r.target, "trigger", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) });
-        return t.strip && !viaTag ? { ...out, text: rest } : out;
+        // A trigger that is the first word is taken out of the text (`strip`); one later on stays where it is.
+        const isFirst = viaWord || lead(`@${w}`);
+        return t.strip && !viaTag && isFirst ? { ...out, text: rest } : out;
     }
-    // The agent's own slug as a trigger: `@dev …`, from the owner, or from anyone when a route to that agent lets anyone
-    // use its trigger (owner, 2026-11-30).
+    // The agent's own short name as a call: `@dev …` or `#dev`, from the owner, or from a sender a route to that agent
+    // lets use its trigger (anyone, the people or the labels it names; owner, 2026-11-30).
     const openTo = (slug) =>
-        cfg.routes.some((r) => r.enabled && r.target === slug && r.match.trigger?.who === "anyone");
-    if (word.startsWith("@") && agentOf(word.slice(1)) && (fromOwner || openTo(word.slice(1)))) {
-        const slug = word.slice(1);
-        trace.push(`trigger @${slug}`);
-        return { ...result(slug, "trigger"), text: rest };
+        cfg.routes.some((r) => r.enabled && r.target === slug && r.match.trigger && mayCall(r.match.trigger));
+    const atSlug = several ? null : (ats.map((t) => bareWord(t)).find((t) => agentOf(t)) ?? null);
+    const tagSlug = several ? null : (tags.map((t) => bareWord(t)).find((t) => agentOf(t)) ?? null);
+    const slugCalled = atSlug ?? tagSlug;
+    if (slugCalled && (fromOwner || openTo(slugCalled))) {
+        trace.push(`trigger ${atSlug ? "@" : "#"}${slugCalled}`);
+        return atSlug && bareWord(word) === atSlug
+            ? { ...result(slugCalled, "trigger"), text: rest }
+            : result(slugCalled, "trigger");
     }
     // My Documents by the routes: a route's trigger or `@<agent>` (above), nothing else.
     if (md) {
@@ -493,23 +703,23 @@ export function decide(msg, ctx) {
         return result("nobody", "myDocuments");
     }
 
-    if (cfg.claims) {
-        // 3. (Sticky focus was removed: no conversation is held for an agent; owner, 2026-11-30.)
-        // 4. Reply affinity: a reply to an agent's message, or to a message routed to an agent (the one carrying its
-        // `#tag`), goes to that agent. Routing never holds a conversation: each message is routed on its own (owner,
-        // 2026-11-30); only a claim made by hand (the console, `zalo_inbox claim`/`handoff`) holds one.
-        const qid = msg.replyTo?.msgId ? String(msg.replyTo.msgId) : null;
-        const quoted = qid ? (sentByOf(qid) ?? state.routedMessage?.(qid) ?? null) : null;
-        // No time limit on the way back (owner, 2026-11-30).
-        const quotedAgent = quoted?.agent ? agentOf(quoted.agent) : null;
-        if (quotedAgent && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since)) {
-            trace.push(`reply to ${quoted.agent}`);
-            return result(quoted.agent, "reply");
-        }
-        // (5. Claims are no more: routing holds no conversation; owner, 2026-11-30.)
+    // 2. A reply quoting a responder's message, or a message routed to it (the one carrying its `#tag`), is a new call
+    // to it. No time limit on the way back (owner, 2026-11-30).
+    const qid = msg.replyTo?.msgId ? String(msg.replyTo.msgId) : null;
+    const quoted = qid ? (sentByOf(qid) ?? state.routedMessage?.(qid) ?? null) : null;
+    const quotedAgent = quoted?.agent && !several ? agentOf(quoted.agent) : null;
+    if (quotedAgent && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since)) {
+        trace.push(`reply to ${quoted.agent}`);
+        return result(quoted.agent, "reply");
     }
 
-    // 6. The routes table.
+    // The owner's own words to people are not for the responders: only his calls are routed.
+    if (ctx.ownCallsOnly) {
+        trace.push("the owner's own message, no call");
+        return result("nobody", "own");
+    }
+
+    // 3. The routes table.
     function otherConditions(r, { skipTrigger = false } = {}) {
         const m = r.match;
         if (!skipTrigger && m.trigger) return false;
@@ -517,16 +727,14 @@ export function decide(msg, ctx) {
         if (m.threadType && m.threadType !== msg.threadType) return false;
         if (m.myDocuments !== undefined && m.myDocuments !== Boolean(ctx.myDocuments)) return false;
         if (m.channel && !m.channel.some((c) => channelMatches(c, msg))) return false;
-        if (m.senders && m.senders.length) {
-            const ok = m.senders.some(
-                (s) => s === "anyone" || (s === "owner" ? fromOwner : String(msg.senderId) === s),
-            );
+        if ((m.senders && m.senders.length) || (m.senderPhones && m.senderPhones.length)) {
+            const ok =
+                (m.senders ?? []).some(
+                    (s) => s === "anyone" || (s === "owner" ? fromOwner : String(msg.senderId) === s),
+                ) || isPerson([], m.senderPhones ?? []);
             if (!ok) return false;
         }
-        if (m.labels && m.labels.length) {
-            const have = labelsOf(thread).map((l) => String(l).toLowerCase());
-            if (!m.labels.some((l) => have.includes(l.toLowerCase()))) return false;
-        }
+        if (m.labels && m.labels.length && !anyLabel(m.labels, labelsOf(thread) ?? [], labelIds)) return false;
         if (m.kinds && m.kinds.length && !m.kinds.includes(kindOf(msg))) return false;
         if (m.mentionsAccount !== undefined && m.mentionsAccount !== Boolean(ctx.mentionsMe)) return false;
         if (m.window && !inWindow(m.window, now)) return false;
@@ -538,7 +746,13 @@ export function decide(msg, ctx) {
         return result(r.target, "rule", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) });
     }
 
-    // 7. The default route.
+    // 4. A Zalo Bot's own handler (its "answers with"): a route like any other, after the calls and the table (rule 7).
+    if (msg.channel?.kind === "bot" && ctx.botTarget) {
+        trace.push(`bot ${msg.channel.bot}: handler ${ctx.botTarget}`);
+        return result(ctx.botTarget, "bot");
+    }
+
+    // 5. The default route.
     trace.push("default");
     return result(cfg.default.target, "default");
 }
@@ -570,18 +784,21 @@ export function kindOf(msg) {
     return "file";
 }
 
+/** How long a conversation stays in a staff member's inbox after the last message routed to him. */
+export const STAFF_INBOX_MS = 7 * 24 * 3600_000;
+/** How long the responder a message was routed to is remembered (a reply quoting it goes back to it). */
+export const ROUTED_MESSAGE_MS = 100 * 365 * 24 * 3600_000;
+
 /**
- * Claims, the owner's human pause and sticky focus of one account (in memory, per daemon).
+ * What routing remembers of one account (in memory, saved by the daemon): the responder each message was routed to
+ * (a reply quoting it is a new call to that responder) and each staff member's inbox (the conversations routed to him
+ * lately). It grants nothing: who may use a conversation is the open calls' business (src/mcp/calls.js).
  *
- * @param {{now?: () => number}} [opts]
+ * @param {{now?: () => number, onChange?: () => void}} [opts]
  */
-export function createClaims({ now = Date.now, onChange = () => {} } = {}) {
-    const threads = new Map(); // threadId -> {holder, state, until, note}
-    const messages = new Map(); // msgId -> {holder, until}
-    const human = new Map(); // threadId -> until
-    const sticky = new Map(); // threadId -> {agent, until}
-    const routed = new Map(); // agent -> Map(threadId -> until), for isolation
-    const routedMsgs = new Map(); // msgId -> {agent, at, until}: the agent a message was routed to (reply affinity)
+export function createRoutingMemory({ now = Date.now, onChange = () => {} } = {}) {
+    const routedMsgs = new Map(); // msgId -> {agent, at, until}
+    const staff = new Map(); // `staff:<id>` -> Map(threadId -> until)
     const live = (m, k) => {
         const e = m.get(k);
         if (e && (e.until ?? e) <= now()) {
@@ -591,224 +808,90 @@ export function createClaims({ now = Date.now, onChange = () => {} } = {}) {
         return e ?? null;
     };
     return {
-        humanUntil: (thread) => live(human, String(thread)) ?? 0,
-        startHuman(thread, ms) {
+        /** Remember the responder a message was routed to, so a reply quoting it goes there too. */
+        noteMessage(msgId, agent, ms = ROUTED_MESSAGE_MS) {
             onChange();
-            human.set(String(thread), now() + ms);
+            routedMsgs.set(String(msgId), { agent, at: new Date(now()).toISOString(), until: now() + ms });
+            if (routedMsgs.size > 50_000) routedMsgs.delete(routedMsgs.keys().next().value);
         },
-        endHuman(thread) {
+        /** The responder a message was routed to ({agent, at}), or null. */
+        routedMessage(msgId) {
+            const e = live(routedMsgs, String(msgId));
+            return e ? { agent: e.agent, at: e.at } : null;
+        },
+        /** A conversation routed to a staff member: in his inbox for a while. */
+        noteStaff(staffKey, threadId, ms = STAFF_INBOX_MS) {
             onChange();
-            human.delete(String(thread));
+            if (!staff.has(staffKey)) staff.set(staffKey, new Map());
+            staff.get(staffKey).set(String(threadId), now() + ms);
         },
-        sticky: (thread) => live(sticky, String(thread))?.agent ?? null,
-        setSticky(thread, agent, ms) {
-            onChange();
-            if (agent === null) sticky.delete(String(thread));
-            else sticky.set(String(thread), { agent, until: now() + ms });
+        /** Whether a conversation is in a staff member's inbox. */
+        staffHas(staffKey, threadId) {
+            return (staff.get(staffKey)?.get(String(threadId)) ?? 0) > now();
         },
-        holder(thread, msgId = null) {
-            if (msgId) {
-                const m = live(messages, String(msgId));
-                if (m) return m.holder;
-            }
-            return live(threads, String(thread))?.holder ?? null;
-        },
-        claimOf: (thread) => live(threads, String(thread)),
-        assign(thread, holder, { ms, ownership = "thread", msgId = null, held = false, note = null } = {}) {
-            onChange();
-            if (ownership === "message" && msgId) messages.set(String(msgId), { holder, until: now() + ms });
-            else threads.set(String(thread), { holder, state: held ? "held" : "assigned", until: now() + ms, note });
-        },
-        release(thread, holder = null) {
-            const c = live(threads, String(thread));
-            if (!c || (holder && c.holder !== holder)) return false;
-            threads.delete(String(thread));
-            onChange();
-            return true;
+        /** A staff member's inbox: its conversations, with until when each stays there. */
+        staffInbox(staffKey) {
+            const t = now();
+            return [...(staff.get(staffKey) ?? new Map())]
+                .filter(([, until]) => until > t)
+                .map(([threadId, until]) => ({ threadId, until: new Date(until).toISOString() }));
         },
         /**
-         * Forget everything routed to or held by an agent that left the account (owner, 2026-11-30): its readable
-         * conversations, the messages routed to it, its claims and focus. A later agent with the same short name starts
-         * with none of them.
+         * Forget everything routed to an agent that left the account (owner, 2026-11-30). A later agent with the same
+         * short name starts with none of it.
          *
          * @param {string} agent
          * @returns {boolean} whether anything was forgotten
          */
         forgetAgent(agent) {
-            let changed = routed.delete(agent);
+            let changed = false;
             for (const [k, e] of routedMsgs) if (e.agent === agent && routedMsgs.delete(k)) changed = true;
-            for (const [k, e] of threads) if (e.holder === agent && threads.delete(k)) changed = true;
-            for (const [k, e] of messages) if (e.holder === agent && messages.delete(k)) changed = true;
-            for (const [k, e] of sticky) if (e.agent === agent && sticky.delete(k)) changed = true;
             if (changed) onChange();
             return changed;
         },
-        /** Every agent short name something is kept for (routed conversations or messages, claims, focus). */
+        /** Every agent short name something is kept for. */
         agentsHeld() {
-            const out = new Set(routed.keys());
-            for (const e of routedMsgs.values()) out.add(e.agent);
-            for (const e of threads.values()) out.add(e.holder);
-            for (const e of messages.values()) out.add(e.holder);
-            for (const e of sticky.values()) out.add(e.agent);
-            return out;
-        },
-        /** Remember the agent a message was routed to, so a reply quoting it goes there too. */
-        noteMessage(msgId, agent, ms) {
-            onChange();
-            routedMsgs.set(String(msgId), { agent, at: new Date(now()).toISOString(), until: now() + ms });
-            if (routedMsgs.size > 50_000) routedMsgs.delete(routedMsgs.keys().next().value);
-        },
-        /** The agent a message was routed to ({agent, at}), or null. */
-        routedMessage(msgId) {
-            const e = live(routedMsgs, String(msgId));
-            return e ? { agent: e.agent, at: e.at } : null;
-        },
-        noteRouted(agent, thread, ms) {
-            onChange();
-            if (!routed.has(agent)) routed.set(agent, new Map());
-            routed.get(agent).set(String(thread), now() + ms);
-        },
-        /** Whether a conversation was routed lately to, or is claimed by, an agent other than `agent`. */
-        routedElsewhere(agent, thread) {
-            const t = now();
-            const id = String(thread);
-            for (const [a, m] of routed) if (a !== agent && (m.get(id) ?? 0) > t) return true;
-            const c = live(threads, id);
-            return Boolean(c && c.holder !== agent);
-        },
-        /** The conversations an agent may read under per-agent privacy: routed to it lately, or claimed by it. */
-        allowedThreads(agent) {
-            const out = new Set();
-            for (const [t, until] of routed.get(agent) ?? []) if (until > now()) out.add(t);
-            for (const [t, c] of threads) if (c.holder === agent && c.until > now()) out.add(t);
-            return out;
+            return new Set([...routedMsgs.values()].map((e) => e.agent));
         },
         /** Everything still running, to save (expired entries are left out). */
         snapshot() {
             const t = now();
             const keep = (m) => [...m.entries()].filter(([, e]) => (e.until ?? e) > t);
             return {
-                v: 1,
-                threads: keep(threads),
-                messages: keep(messages),
-                human: keep(human),
-                sticky: keep(sticky),
                 routedMsgs: keep(routedMsgs),
-                routed: [...routed.entries()].map(([a, m]) => [a, keep(m)]),
+                staff: [...staff.entries()].map(([k, m]) => [k, keep(m)]),
             };
         },
-        /** Put a saved snapshot back, leaving out what expired meanwhile. */
+        /**
+         * Put a saved state back, leaving out what expired meanwhile. A state saved before the call model (`v: 1`)
+         * keeps only its routed messages and staff conversations: its permanent conversation grants, claims, pauses and
+         * focus are dropped (3.9.0).
+         */
         restore(snap) {
-            if (!snap || snap.v !== 1) return;
+            if (!snap || (snap.v !== 1 && snap.v !== 2)) return;
             const t = now();
             const put = (m, list) => {
                 for (const [k, e] of Array.isArray(list) ? list : []) if ((e?.until ?? e) > t) m.set(k, e);
             };
-            put(threads, snap.threads);
-            put(messages, snap.messages);
-            put(human, snap.human);
-            put(sticky, snap.sticky);
             put(routedMsgs, snap.routedMsgs);
-            for (const [a, list] of Array.isArray(snap.routed) ? snap.routed : []) {
+            if (snap.v === 1) {
+                // The staff inbox was the staff's permanent grants: kept, for the inbox's own time from now.
+                for (const [a, list] of Array.isArray(snap.routed) ? snap.routed : []) {
+                    if (!String(a).startsWith("staff:")) continue;
+                    const m = new Map();
+                    for (const [threadId, until] of Array.isArray(list) ? list : [])
+                        if (until > t) m.set(String(threadId), t + STAFF_INBOX_MS);
+                    if (m.size) staff.set(a, m);
+                }
+                return;
+            }
+            for (const [k, list] of Array.isArray(snap.staff) ? snap.staff : []) {
                 const m = new Map();
                 put(m, list);
-                if (m.size) routed.set(a, m);
+                if (m.size) staff.set(k, m);
             }
         },
-        list() {
-            const t = now();
-            return [...threads.entries()]
-                .filter(([, c]) => c.until > t)
-                .map(([threadId, c]) => ({ threadId, ...c, until: new Date(c.until).toISOString() }));
-        },
-        /** The conversations the owner answers himself now (the human pause), with when each pause ends. */
-        humanList() {
-            const t = now();
-            return [...human.entries()]
-                .filter(([, until]) => until > t)
-                .map(([threadId, until]) => ({ threadId, until: new Date(until).toISOString() }));
-        },
-        /** The conversations routed to (or claimed by) one handler, with when each was last routed there. */
-        routedTo(agent) {
-            const t = now();
-            const out = new Map();
-            for (const [threadId, until] of routed.get(agent) ?? [])
-                if (until > t) out.set(threadId, { threadId, until });
-            for (const [threadId, c] of threads)
-                if (c.holder === agent && c.until > t && !out.has(threadId))
-                    out.set(threadId, { threadId, until: null });
-            return [...out.values()].map((e) => ({
-                threadId: e.threadId,
-                until: e.until === null ? null : new Date(e.until).toISOString(),
-                claim: live(threads, e.threadId)
-                    ? { ...threads.get(e.threadId), until: new Date(threads.get(e.threadId).until).toISOString() }
-                    : null,
-            }));
-        },
     };
-}
-
-/**
- * Whether an enabled route names a conversation for an agent (its target or an observer): the route lists the
- * conversation (`match.threads`) or one of its Zalo labels (`match.labels`). Under per-agent privacy such a
- * conversation is the agent's own: it reads and writes there before any message was routed to it, as an agent posting
- * its scheduled reports to a group must (owner, 2026-11-30). A route naming neither grants nothing.
- *
- * @param {object} cfg - the checked routing
- * @param {string} slug
- * @param {string} threadId
- * @param {(threadId: string) => string[]} [labelsOf] - the conversation's Zalo labels
- * @returns {boolean}
- */
-export function routeGrants(cfg, slug, threadId, labelsOf = () => []) {
-    const id = String(threadId);
-    let have = null;
-    for (const r of cfg?.routes ?? []) {
-        if (r.enabled === false || (r.target !== slug && !(r.observers ?? []).includes(slug))) continue;
-        if ((r.match?.threads ?? []).map(String).includes(id)) return true;
-        if (r.match?.labels?.length) {
-            have ??= labelsOf(id).map((l) => String(l).toLowerCase());
-            if (r.match.labels.some((l) => have.includes(String(l).toLowerCase()))) return true;
-        }
-    }
-    return false;
-}
-
-/**
- * Whether a send by an agent may go out (docs/agent-routing.md §3.4): refused while the owner answers himself
- * (HUMAN_ACTIVE), when another agent holds the conversation or the quoted message (CLAIMED), or, under per-agent privacy,
- * when the conversation was never routed to it (NOT_ROUTED; a service or the default route's agent only when it was
- * routed to another agent).
- *
- * @param {object} p
- * @param {object} p.cfg
- * @param {ReturnType<typeof createClaims>} p.claims
- * @param {object|null} p.agent - the caller's agent
- * @param {string} p.threadId
- * @param {string|null} [p.quoteMsgId]
- * @param {boolean} [p.ownerChat] - My Documents: never guarded
- * @param {(threadId: string) => string[]} [p.labelsOf] - the conversation's Zalo labels (routes naming a label)
- * @returns {{ok: true} | {ok: false, code: string, message: string, holder?: string, until?: string}}
- */
-export function guardSend({ cfg, claims, agent, threadId, ownerChat = false, labelsOf = () => [] }) {
-    if (!cfg?.enabled || !agent || ownerChat) return { ok: true };
-    // Per-agent privacy keeps an agent out of conversations routed to other agents. A service (the companion) and the
-    // default route's agent are refused only there: a conversation nobody else holds is theirs to write to, as the owner
-    // asks them (owner, 2026-11-27: the companion told to message a friend was refused), and the send claims it for them.
-    if (
-        cfg.isolation &&
-        !claims.allowedThreads(agent.slug).has(String(threadId)) &&
-        !routeGrants(cfg, agent.slug, threadId, labelsOf)
-    ) {
-        const open = agent.type === "service" || cfg.default?.target === agent.slug;
-        if (!open || claims.routedElsewhere(agent.slug, threadId))
-            return {
-                ok: false,
-                code: "NOT_ROUTED",
-                message: "This conversation was not routed to you; nothing was sent.",
-            };
-    }
-    return { ok: true };
 }
 
 /**
@@ -843,7 +926,11 @@ export function agentsListText(agents, lang = "vi") {
     );
     const foot =
         lang === "en"
-            ? "Write @<name> at the start of a message to talk to one; @end ends the focus."
-            : "Gõ @<tên> ở đầu tin để nói với một trợ lý; @end để kết thúc.";
+            ? "Write @<name> at the start of a message to talk to one. @end (yours) ends the calls open in this " +
+              "conversation early; an agent ends its own call with zalo_inbox done, and a call ends by itself after " +
+              "30 minutes idle (6 hours at most)."
+            : "Gõ @<tên> ở đầu tin để nói với một trợ lý. @end (của bạn) kết thúc sớm các cuộc gọi đang mở trong " +
+              "cuộc trò chuyện này; trợ lý tự kết thúc cuộc gọi của nó bằng zalo_inbox done, và cuộc gọi tự kết thúc " +
+              "sau 30 phút không hoạt động (tối đa 6 giờ).";
     return [head, ...(lines.length ? lines : ["–"]), foot].join("\n");
 }

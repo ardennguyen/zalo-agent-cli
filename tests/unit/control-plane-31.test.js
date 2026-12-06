@@ -450,12 +450,24 @@ describe("access: named API keys", () => {
             "createdAt",
             "expired",
             "expiresAt",
+            "keep",
             "keyId",
             "label",
+            "lastUsedAt",
+            "removeAfter",
         ]);
+        assert.equal(list.body.keys[0].lastUsedAt, null, "not used yet");
+        assert.equal(list.body.keys[0].keep, false);
+        assert.equal(
+            Date.parse(list.body.keys[0].removeAfter) - Date.parse(list.body.keys[0].createdAt),
+            90 * 86_400_000,
+            "an unused key goes 90 days after it was made",
+        );
         assert.equal(JSON.stringify(list.body).includes(made.body.key), false);
         // The key is a bearer for the account's server (/status sits behind the bearer check), not for the admin API.
         assert.equal((await call("/status", { token: made.body.key })).status !== 401, true);
+        const used = (await call(`/zalo/admin/access/${id}/api-keys`)).body.keys[0];
+        assert.ok(Date.parse(used.lastUsedAt) >= Date.parse(used.createdAt), "its use was written down");
         assert.equal((await call("/status", { token: AGENT })).status !== 401, true, "the legacy token still works");
         assert.equal((await call(`/zalo/admin/access/${id}`, { token: made.body.key })).status, 401);
         const gone = await call(`/zalo/admin/access/${id}/api-keys/${made.body.keyId}`, { method: "DELETE" });

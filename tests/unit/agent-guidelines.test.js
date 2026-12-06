@@ -70,7 +70,15 @@ describe("routing.guidelines and routing.briefAgents: the checks", () => {
         assert.equal(r.value.instructionsMax, DEFAULT_INSTRUCTIONS_MAX);
         assert.equal(r.value.items.find((g) => g.id === "tone").routed, true);
         assert.equal(r.value.items.find((g) => g.id === "own").routed, false);
-        assert.deepEqual(r.value.groups[2], { id: "g-groups", who: "groups", users: [], phones: [], groups: [GROUP] });
+        assert.deepEqual(r.value.groups[2], {
+            id: "g-groups",
+            who: "groups",
+            users: [],
+            phones: [],
+            groups: [GROUP],
+            labels: [],
+            where: { kind: "any" },
+        });
         assert.deepEqual(checkBriefAgents(["dev", "dev", "sales"]).value, ["dev", "sales"]);
     });
 
@@ -132,21 +140,21 @@ describe("which guidelines reach which agent", () => {
         assert.equal(byPhone, "g-vip", "a person named by phone matches once the phone's id is known");
     });
 
-    it("gives a routed agent the account's, the agents', its own, its group's and its chat's, broad to narrow", () => {
+    it("gives a routed agent the account's, the agents', its own, its group's and its chat's, narrow first (I3)", () => {
         const dev = agent("dev");
-        assert.deepEqual(ids(guidelinesFor(all, dev)), ["tone", "agents", "dev1"]);
+        assert.deepEqual(ids(guidelinesFor(all, dev)), ["dev1", "tone", "agents"]);
         assert.deepEqual(ids(guidelinesFor(all, dev, { threadId: CUSTOMER, group: "g-rest" })), [
+            "chat1",
+            "rest",
+            "dev1",
             "tone",
             "agents",
-            "dev1",
-            "rest",
-            "chat1",
         ]);
         // Another agent gets neither the dev's own nor a guideline kept for the assistant (routed: false).
         assert.deepEqual(ids(guidelinesFor(all, agent("sales"), { threadId: VIP, group: "g-vip" })), [
+            "vip",
             "tone",
             "agents",
-            "vip",
         ]);
         // The assistant's rules come with its own settings.
         assert.deepEqual(guidelinesFor(all, agent("ai"), { threadId: CUSTOMER, group: "g-rest" }), []);
@@ -249,11 +257,11 @@ describe("zalo_inbox guidelines", () => {
         const { as } = setup();
         const r = await as(DEV, { action: "guidelines", threadId: CUSTOMER });
         assert.equal(r.group, "g-rest");
-        assert.deepEqual(ids(r.guidelines), ["tone", "agents", "dev1", "rest", "chat1"]);
-        assert.equal(r.guidelines[4].text, "Call her Ms. Example.");
+        assert.deepEqual(ids(r.guidelines), ["chat1", "rest", "dev1", "tone", "agents"]);
+        assert.equal(r.guidelines[0].text, "Call her Ms. Example.");
         assert.match(r.rev, /^[0-9a-f]{12}$/);
         const none = await as(DEV, { action: "guidelines" });
-        assert.deepEqual(ids(none.guidelines), ["tone", "agents", "dev1"]);
+        assert.deepEqual(ids(none.guidelines), ["dev1", "tone", "agents"]);
         assert.notEqual(none.rev, r.rev);
         const inGroup = await as(DEV, { action: "guidelines", threadId: GROUP, senderId: VIP });
         assert.equal(inGroup.group, "g-vip", "a VIP writing in a group: the first matching group is the VIP's");
@@ -266,11 +274,16 @@ describe("zalo_inbox guidelines", () => {
         assert.deepEqual(r.guidelines, []);
     });
 
-    it("refuses a conversation never routed to the agent under per-agent privacy", async () => {
-        const { as, runtime } = setup({ extra: { isolation: true, routes: [] } });
-        const r = await as(DEV, { action: "guidelines", threadId: CUSTOMER });
-        assert.match(r.error, /NOT_ROUTED/);
-        runtime.claims.noteRouted("dev", CUSTOMER, 60_000);
+    it("refuses a conversation outside the agent's calls while it answers one (the call model)", async () => {
+        const { as, runtime } = setup({ extra: { access: { groups: [], default: "reply" } } });
+        assert.equal(
+            (await as(DEV, { action: "guidelines", threadId: GROUP })).error,
+            undefined,
+            "no call: the owner's",
+        );
+        await runtime.onIncoming(msg({ msgId: "g1" }));
+        const r = await as(DEV, { action: "guidelines", threadId: GROUP });
+        assert.match(r.error, /OUTSIDE_CALL/);
         assert.equal((await as(DEV, { action: "guidelines", threadId: CUSTOMER })).error, undefined);
     });
 });
@@ -282,12 +295,12 @@ describe("route.guidelines on the messages an agent reads", () => {
         assert.equal(routed.route.to, "dev");
         const routing = routingOf();
         const [forDev] = runtime.viewFilter([routed], resolveCaller({ credential: DEV }, routing));
-        assert.deepEqual(forDev.route.guidelines, ["tone", "agents", "dev1", "rest", "chat1"]);
+        assert.deepEqual(forDev.route.guidelines, ["chat1", "rest", "dev1", "tone", "agents"]);
         assert.match(forDev.route.guidelinesRev, /^[0-9a-f]{12}$/);
         assert.equal(JSON.stringify(forDev).includes("Ms. Example"), false, "ids only");
         // Another agent viewing everything gets its own list.
         const [forSales] = runtime.viewFilter([routed], resolveCaller({ credential: SALES }, routing), "all");
-        assert.deepEqual(forSales.route.guidelines, ["tone", "agents", "rest", "chat1"]);
+        assert.deepEqual(forSales.route.guidelines, ["chat1", "rest", "tone", "agents"]);
         assert.equal(routed.route.guidelines, undefined, "the buffered message itself is not changed");
     });
 
@@ -307,12 +320,16 @@ describe("zalo_inbox brief", () => {
         assert.match((await as("open", { action: "brief", threadId: CUSTOMER })).error, /NOT_BOUND/);
     });
 
-    it("is NOT_ROUTED for a conversation the agent's route does not cover", async () => {
-        const { as } = setup({ extra: { briefAgents: ["sales"] }, briefProvider: async () => ({ text: "b" }) });
-        assert.match((await as(SALES, { action: "brief", threadId: CUSTOMER })).error, /NOT_ROUTED/);
+    it("is OUTSIDE_CALL for a conversation outside the call the agent answers", async () => {
+        const { as, runtime } = setup({
+            extra: { briefAgents: ["dev"], access: { groups: [], default: "reply" } },
+            briefProvider: async () => ({ text: "b" }),
+        });
+        await runtime.onIncoming(msg({ msgId: "b0" }));
+        assert.match((await as(DEV, { action: "brief", threadId: GROUP })).error, /OUTSIDE_CALL/);
     });
 
-    it("returns the provider's brief to an allowed agent whose route covers the conversation, and keeps it a while", async () => {
+    it("returns the provider's brief to an allowed agent that may read the conversation, and keeps it a while", async () => {
         const asked = [];
         const { as, runtime } = setup({
             extra: { briefAgents: ["dev"] },
@@ -321,11 +338,6 @@ describe("zalo_inbox brief", () => {
                 return { text: "She ordered twice; prefers mornings.", rev: "abc" };
             },
         });
-        assert.match(
-            (await as(DEV, { action: "brief", threadId: CUSTOMER })).error,
-            /NOT_ROUTED/,
-            "nothing routed yet",
-        );
         await runtime.onIncoming(msg({ msgId: "b1" }));
         const r = await as(DEV, { action: "brief", threadId: CUSTOMER });
         assert.equal(r.brief.text, "She ordered twice; prefers mornings.");

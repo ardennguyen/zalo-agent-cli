@@ -7,17 +7,21 @@
  *     GET    /access/<ownId>                              everything below at once (no secret, no hash)
  *     GET    /access/<ownId>/oauth/settings               {mode, source, approverSet, publicUrl}
  *     PUT    /access/<ownId>/oauth/settings               {mode: off|automatic|specific}, applied live
- *     GET    /access/<ownId>/oauth/clients                OAuth clients: configured, registered and made here
+ *     GET    /access/<ownId>/oauth/clients                OAuth clients: configured, registered and made here (each
+ *                                                  with lastUsedAt and removeAfter: when the clean-up removes it)
  *     POST   /access/<ownId>/oauth/clients                {name, clientId?, redirectUris} -> 201, the secret once
  *     DELETE /access/<ownId>/oauth/clients/<clientId>     remove a registered or made client and its grants
- *     GET    /access/<ownId>/oauth/grants                 live grants (token families)
+ *     GET    /access/<ownId>/oauth/grants                 live grants (token families), with lastUsedAt and removeAfter
  *     DELETE /access/<ownId>/oauth/grants/<grantId>       revoke one grant: its refresh and access tokens stop
- *     PUT    /access/<ownId>/oauth/grants/<grantId>/owner {owner: bool, by?}: the console vouches (or stops
- *                                                  vouching) that this grant is the account owner's own connection
+ *     PUT    /access/<ownId>/oauth/grants/<grantId>/owner retired in 3.9 (every approved connection acts for the
+ *                                                  owner when it answers no call): 200 {retired: true}, nothing kept
  *     POST   /access/<ownId>/oauth/revoke-all             {clientId?} revoke every grant (of one client)
- *     GET    /access/<ownId>/api-keys                     named keys: id, label, dates
- *     POST   /access/<ownId>/api-keys                     {label, expiresAt?} -> 201, the key shown once
+ *     GET    /access/<ownId>/api-keys                     named keys: id, label, dates (lastUsedAt, removeAfter), keep
+ *     POST   /access/<ownId>/api-keys                     {label, expiresAt?, keep?} -> 201, the key shown once
+ *     PUT    /access/<ownId>/api-keys/<keyId>             {keep: true|false}: whether the clean-up may revoke it
  *     DELETE /access/<ownId>/api-keys/<keyId>             revoke one key
+ *     GET    /access/<ownId>/removals                     what the automatic clean-up removed lately, newest first
+ *                                                  (./access-removals.js)
  *     PUT    /access/<ownId>/webhook                      {url|null}: the account's `webhook` policy key
  *     POST   /access/<ownId>/webhook/secret               rotate: the new signing secret shown once
  *     DELETE /access/<ownId>/webhook/secret               back to the flag, environment or config secret
@@ -27,8 +31,9 @@
  *     GET    /access/<ownId>/agents                       the account's agents (routing.agents), their presence and
  *                                                  marks, and its credentials with the agent each is bound to
  *     POST   /access/<ownId>/routing                      {action, ...}: the running daemon's routing for the console:
- *                                                  events, a companion rule's hand-off (pass: one message and
- *                                                  the one it quotes), the staff inbox (inbox, thread, send);
+ *                                                  events, the open calls (calls), a companion rule's hand-off
+ *                                                  (pass: one message and the one it quotes), the staff inbox
+ *                                                  (inbox, thread, send);
  *                                                  409 when no daemon
  *     POST   /access/<ownId>/route-test                   {message, routing?, agents?}: who would get the message and
  *                                                  why (the routes as saved, or the unsaved ones given); changes nothing
@@ -38,8 +43,14 @@
  *     POST   /access/<ownId>/bots                         {bot, token, webhookSecret?, check?}: link a bot to the account
  *                                                  (or replace its token after a reset in Zalo): checked with getMe
  *                                                  unless check is false, sealed in the account folder; 201 new,
- *                                                  200 replaced. How it runs is the `bots` policy block.
- *     DELETE /access/<ownId>/bots/<bot>                   unlink it (its webhook removed at Zalo first, best effort)
+ *                                                  200 replaced. How it runs is the `bots` policy block. A new
+ *                                                  token takes the bot for this engine even when another app holds
+ *                                                  its webhook (the owner's act), and clears a takeover.
+ *     POST   /access/<ownId>/bots/<bot>/reclaim           take the bot back from another app that set its webhook
+ *                                                  (state `taken_over`): its mode set at Zalo once more, the answer
+ *                                                  the bot's new state ({bot, reclaimed, applied, state, ...})
+ *     DELETE /access/<ownId>/bots/<bot>                   unlink it (its webhook removed at Zalo first, best effort;
+ *                                                  never while another app holds it)
  *     GET    /access/<ownId>/cloud-key                    whether a zCloud key is stored (never the key)
  *     DELETE /access/<ownId>/cloud-key                    delete it
  *
@@ -50,7 +61,8 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { getAccountDir } from "./credentials.js";
-import { ApiKeyError, createApiKey, listApiKeys, revokeApiKey } from "./api-keys.js";
+import { ApiKeyError, createApiKey, listApiKeys, revokeApiKey, setApiKeyKeep } from "./api-keys.js";
+import { listRemovals } from "./access-removals.js";
 import { approverPasswordProblem, approverStatus, removeApproverPassword, setApproverPassword } from "./approval.js";
 import { cloudKeyStatus, forgetCloudKey } from "./cloud-key-store.js";
 import { PolicyError, applyPolicy, audit } from "./policy-store.js";
@@ -59,10 +71,17 @@ import { describeWebhookUrl, webhookHeaders } from "./webhook-outbox.js";
 import { envForAccount, resolvePrimaryOAuthClient, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { resolvePublicUrl } from "./deploy-policy.js";
 import { agentsReport, resolveRouting } from "../mcp/agents.js";
-import { checkRouting, decide } from "./message-router.js";
+import { checkRouting, decide, leadingMentions, withoutMentions } from "./message-router.js";
+import { labelOf } from "./audience.js";
 import { checkAgents } from "./routing-policy.js";
 import { BotApiError, checkBotToken, checkWebhookSecret, createBotClient } from "./zbot/api.js";
-import { accountBots, linkAccountBot, publicAccountBot, unlinkAccountBot } from "./zbot/account-bots.js";
+import {
+    accountBots,
+    linkAccountBot,
+    publicAccountBot,
+    requestBotClaim,
+    unlinkAccountBot,
+} from "./zbot/account-bots.js";
 import { checkBotSlug } from "./zbot/credentials.js";
 import { resolveBots } from "./zbot/settings.js";
 import { callViaDaemon } from "./daemon-channel.js";
@@ -85,7 +104,7 @@ import {
 const ACCOUNT_ID = /^[1-9][0-9]{0,30}$/;
 const ID = /^[A-Za-z0-9_.-]{1,128}$/;
 /** What the console may ask a daemon's Companion Router (src/mcp/router-runtime.js `serve`). */
-const ROUTING_ACTIONS = Object.freeze(["events", "pass", "inbox", "thread", "send", "brief"]);
+const ROUTING_ACTIONS = Object.freeze(["events", "calls", "pass", "inbox", "thread", "send", "brief"]);
 /** A client id the owner chooses for a client made here. */
 const NEW_CLIENT_ID = /^[A-Za-z0-9._-]{3,64}$/;
 
@@ -138,6 +157,9 @@ export function createAccessApi({
                 confidential: Boolean(c.secret),
                 kind: "configured",
                 source: "config",
+                createdAt: null,
+                lastUsedAt: null,
+                removeAfter: null,
             })),
             ...oauthOf(dir)
                 .listClients()
@@ -235,6 +257,8 @@ export function createAccessApi({
                 clients: clientsOf(ownId, dir),
                 grants: oauthOf(dir).listGrants(),
             },
+            // What the automatic clean-up removed lately (./access-removals.js), newest first.
+            removals: listRemovals(dir),
             webhook: webhookView(ownId, dir),
             approver: approverStatus(dir),
             cloudKey: {
@@ -301,7 +325,14 @@ export function createAccessApi({
                 const b = settings.bots.find((x) => x.slug === slug) ?? null;
                 return {
                     ...(recs[slug] ? publicAccountBot(slug, recs[slug]) : { bot: slug }),
-                    state: !recs[slug] ? "not_linked" : !b ? "not_configured" : "stopped",
+                    // Another app holding the bot is said with no daemon too (the mark is in the bot's record).
+                    state: !recs[slug]
+                        ? "not_linked"
+                        : !b
+                          ? "not_configured"
+                          : recs[slug].takenOver && !recs[slug].pendingClaim
+                            ? "taken_over"
+                            : "stopped",
                     mode: b?.mode ?? null,
                     handler: b?.handler ?? null,
                 };
@@ -490,7 +521,7 @@ export function createAccessApi({
                 const out = { ...r };
                 delete out.ok;
                 if (out.refused) return fail(res, 409, out.code || "ROUTING_REFUSED", out.message || "refused", out);
-                if (!["events", "claims", "inbox", "thread"].includes(action)) note(ctx, ownId, `routing.${action}`);
+                if (!["events", "calls", "inbox", "thread"].includes(action)) note(ctx, ownId, `routing.${action}`);
                 return send(res, 200, out);
             }
             if (rest === "/route-test") {
@@ -531,7 +562,30 @@ export function createAccessApi({
                         agents,
                         now: at,
                         myDocuments: m.myDocuments === true,
-                        labelsOf: () => (Array.isArray(m.labels) ? m.labels.map(String) : []),
+                        // A group message tagging the account: its calls are read without the tag (3.9).
+                        mentionsMe: m.mentionsMe === true,
+                        // `mentions` ({pos, len} spans): the ones the text starts with are left out before the call
+                        // is read, as the daemon does (a quote-reply's @Name); `bareText` wins when given.
+                        bareText:
+                            typeof m.bareText === "string"
+                                ? m.bareText.slice(0, 4000)
+                                : Array.isArray(m.mentions) && typeof m.text === "string"
+                                  ? withoutMentions(
+                                        m.text.slice(0, 4000),
+                                        leadingMentions(m.text.slice(0, 4000), m.mentions.slice(0, 50)),
+                                    )
+                                  : null,
+                        // The owner typing on a device outside My Documents: only a call goes anywhere (3.9).
+                        ownCallsOnly: m.fromOwner === true && m.fromDevice === true && m.myDocuments !== true,
+                        // `labels`: the conversation's Zalo labels; `senderLabels`: those on the sender's DM (a
+                        // trigger for people with a label). Each `{id, text}` or the text.
+                        labelsOf: (t) => {
+                            const list = (v) => (Array.isArray(v) ? v.slice(0, 50).map(labelOf).filter(Boolean) : []);
+                            const out = [];
+                            if (t === m.threadId) out.push(...list(m.labels));
+                            if (typeof m.senderId === "string" && t === m.senderId) out.push(...list(m.senderLabels));
+                            return out;
+                        },
                     },
                 );
                 return send(res, 200, {
@@ -548,15 +602,10 @@ export function createAccessApi({
             r = /^\/oauth\/grants\/([^/]+)\/owner$/.exec(rest);
             if (r) {
                 if (only("PUT")) return true;
+                // Retired (3.9): an approved connection acts for the owner unless it answers a call, so the
+                // console's mark means nothing now. An older console still gets its 200.
                 const grantId = decodeURIComponent(r[1]);
-                if (typeof body.owner !== "boolean") return fail(res, 400, "INVALID_OWNER", "owner is true or false");
-                const by = body.by === undefined || body.by === null ? null : body.by;
-                if (by !== null && (typeof by !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(by)))
-                    return fail(res, 400, "INVALID_OWNER", "by is an opaque reference (letters, digits, - and _)");
-                if (!/^[0-9a-f]{24}$/.test(grantId) || !oauthOf(dir).setOwner(grantId, body.owner, by))
-                    return fail(res, 404, "GRANT_NOT_FOUND", `no grant ${grantId} on this account`);
-                note(ctx, ownId, body.owner ? "oauth.grant.owner" : "oauth.grant.notOwner", grantId);
-                return send(res, 200, { grantId, owner: body.owner });
+                return send(res, 200, { grantId, owner: false, retired: true });
             }
             r = /^\/oauth\/grants\/([^/]+)$/.exec(rest);
             if (r) {
@@ -581,21 +630,37 @@ export function createAccessApi({
             if (rest === "/api-keys") {
                 if (only("GET", "POST")) return true;
                 if (method === "GET") return send(res, 200, { keys: listApiKeys(dir) });
-                const made = createApiKey(dir, { label: body.label, expiresAt: body.expiresAt ?? null });
+                if (body.keep !== undefined && typeof body.keep !== "boolean")
+                    return fail(res, 400, "API_KEY_INVALID", "keep must be true or false");
+                const made = createApiKey(dir, {
+                    label: body.label,
+                    expiresAt: body.expiresAt ?? null,
+                    keep: body.keep === true,
+                });
                 note(ctx, ownId, "apiKey.create", made.keyId);
                 log(`[admin] API key ${made.keyId} made for ${ownId} (${ctx.who} ${ctx.ip})`);
                 return send(res, 201, made);
             }
             r = /^\/api-keys\/([^/]+)$/.exec(rest);
             if (r) {
-                if (only("DELETE")) return true;
+                if (only("PUT", "DELETE")) return true;
                 const keyId = decodeURIComponent(r[1]);
                 if (!/^[0-9a-f]{12}$/.test(keyId))
                     return fail(res, 404, "API_KEY_NOT_FOUND", `no API key ${keyId} on this account`);
+                if (method === "PUT") {
+                    if (typeof body.keep !== "boolean")
+                        return fail(res, 400, "API_KEY_INVALID", 'the body is {"keep": true} or {"keep": false}');
+                    const out = setApiKeyKeep(dir, keyId, body.keep);
+                    note(ctx, ownId, "apiKey.keep", keyId);
+                    return send(res, 200, out);
+                }
                 const out = revokeApiKey(dir, keyId);
                 note(ctx, ownId, "apiKey.revoke", keyId);
                 return send(res, 200, out);
             }
+
+            // ── What the automatic clean-up removed ──
+            if (rest === "/removals") return only("GET") || send(res, 200, { removals: listRemovals(dir) });
 
             // ── Webhook ──
             if (rest === "/webhook") {
@@ -676,6 +741,31 @@ export function createAccessApi({
                     applied: Boolean(daemon?.ok),
                 });
             }
+            r = /^\/bots\/([^/]+)\/reclaim$/.exec(rest);
+            if (r) {
+                if (only("POST")) return true;
+                let slug;
+                try {
+                    slug = checkBotSlug(decodeURIComponent(r[1]));
+                } catch (e) {
+                    return fail(res, 400, "INVALID_BOT", e.message);
+                }
+                if (!accountBots(dir)[slug])
+                    return fail(res, 404, "BOT_NOT_FOUND", `no bot ${slug} is linked to this account`);
+                // The owner's claim, kept in the record: the running worker applies it now, a daemon that starts later
+                // applies it then.
+                const rec = requestBotClaim(dir, slug);
+                note(ctx, ownId, "bot.reclaim", slug);
+                log(`[admin] bot ${slug} of ${ownId}: taken back from another app (${ctx.who} ${ctx.ip})`);
+                const daemon = await relay(ownId, "/bots", { action: "reclaim", bot: slug });
+                const live = daemon?.ok ? (daemon.bots ?? []).find((b) => b.bot === slug) : null;
+                const view = live ?? botsOffline(ownId, dir).bots.find((b) => b.bot === slug) ?? null;
+                return send(res, 200, {
+                    ...(view ?? publicAccountBot(slug, rec)),
+                    reclaimed: true,
+                    applied: Boolean(daemon?.ok),
+                });
+            }
             r = /^\/bots\/([^/]+)$/.exec(rest);
             if (r) {
                 if (only("DELETE")) return true;
@@ -689,14 +779,18 @@ export function createAccessApi({
                 if (!rec) return fail(res, 404, "BOT_NOT_FOUND", `no bot ${slug} is linked to this account`);
                 // A webhook left at Zalo would keep sending to the edge for a bot nobody runs: removed first.
                 let webhookRemoved = null;
-                try {
-                    // `removed: false`: Zalo had none set (its 400), not a failure.
-                    const r = await botClient(rec.token).deleteWebhook();
-                    webhookRemoved = r?.removed !== false;
-                } catch (e) {
-                    webhookRemoved = false;
-                    log(`[admin] bot ${slug}: the webhook was not removed at Zalo (${e.message})`);
-                }
+                if (rec.takenOver) {
+                    // Another app holds the bot's webhook now: it is that app's, never removed from here.
+                    log(`[admin] bot ${slug}: another app holds its webhook; left as it is`);
+                } else
+                    try {
+                        // `removed: false`: Zalo had none set (its 400), not a failure.
+                        const r = await botClient(rec.token).deleteWebhook();
+                        webhookRemoved = r?.removed !== false;
+                    } catch (e) {
+                        webhookRemoved = false;
+                        log(`[admin] bot ${slug}: the webhook was not removed at Zalo (${e.message})`);
+                    }
                 unlinkAccountBot(dir, slug);
                 note(ctx, ownId, "bot.unlink", slug);
                 const daemon = await relay(ownId, "/bots", { action: "forget", bot: slug });

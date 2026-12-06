@@ -98,7 +98,7 @@ import {
     resolveDaemonPresence,
 } from "../core/daemon-presence.js";
 import { createAccountStateTracker, describeAccountState } from "../core/account-state.js";
-import { kickFile } from "../core/kick-marker.js";
+import { kickFile, revokedFile, writeRevokedMarker } from "../core/kick-marker.js";
 import { DEBUG_MARK, LOG_LEVELS } from "../core/log-sink.js";
 import { priv } from "../core/log-privacy.js";
 import { deviceSinceOf } from "../core/device-since.js";
@@ -1381,6 +1381,8 @@ export function registerListenCommand(program) {
                     // ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1.
                     if (daemonPresence.signOut(e)) return;
                     accountState.note("login_needed", { exitCode: EXIT_CODE.SESSION_REVOKED });
+                    // Left for `fleet status` and the fleet controller: this stop is a refused login (`signed_out`).
+                    writeRevokedMarker(revokedFile(accountDir));
                     dropLock();
                     process.exit(EXIT_CODE.SESSION_REVOKED);
                 },

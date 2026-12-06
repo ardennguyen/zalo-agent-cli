@@ -11,12 +11,12 @@
  * Every dynamic value (an app's name, an account's name, a server-made sentence) is escaped where it is written.
  */
 
-import { ICONS, bi, esc, renderPage } from "../utils/page-kit.js";
+import { ICONS, PAGE_LANGS, bi, esc, renderPage } from "../utils/page-kit.js";
 
 /** The words of the pages that do not depend on a ticket. */
 export const SECURE_TEXT = Object.freeze({
     en: Object.freeze({
-        approverPassword: "Approver password",
+        approverPassword: "Confirmation password",
         approvePin: "Hidden-chat PIN (to approve)",
         pin: "Hidden-chat PIN",
         currentPin: "Current PIN",
@@ -38,7 +38,10 @@ export const SECURE_TEXT = Object.freeze({
         oauthAgentPick: "Agent of this connection (optional)",
         oauthAgentNone: "No agent (it sees the account as before)",
         oauthAgentNew: "A new agent…",
-        oauthAgentNewName: "New agent's name (when you chose a new agent)",
+        oauthAgentNewName: "New agent's name",
+        oauthAgentHelp:
+            "No agent: the app works for you, at your level, in every conversation. Bind an agent only when you want " +
+            "messages routed to this app, for example by calling @dev.",
         oauthCan: "It will be able to",
         oauthCanText:
             "Use this account's MCP tools: read its messages and conversations, and send messages as this account.",
@@ -89,7 +92,7 @@ export const SECURE_TEXT = Object.freeze({
         couldNot: "It could not be completed: {why}",
     }),
     vi: Object.freeze({
-        approverPassword: "Mật khẩu người duyệt",
+        approverPassword: "Mật khẩu xác nhận",
         approvePin: "Mã PIN trò chuyện ẩn (để duyệt)",
         pin: "Mã PIN trò chuyện ẩn",
         currentPin: "Mã PIN hiện tại",
@@ -114,7 +117,10 @@ export const SECURE_TEXT = Object.freeze({
         oauthAgentPick: "Agent của kết nối này (không bắt buộc)",
         oauthAgentNone: "Không gắn agent (thấy tài khoản như trước)",
         oauthAgentNew: "Một agent mới…",
-        oauthAgentNewName: "Tên agent mới (khi bạn chọn agent mới)",
+        oauthAgentNewName: "Tên agent mới",
+        oauthAgentHelp:
+            "Không gắn agent: ứng dụng làm việc thay bạn, ở mức quyền của bạn, trong mọi cuộc trò chuyện. Chỉ gắn " +
+            "agent khi bạn muốn tin nhắn được chuyển tới ứng dụng này qua luồng (ví dụ gọi @dev).",
         oauthCan: "Ứng dụng sẽ có thể",
         oauthCanText:
             "Dùng các công cụ MCP của tài khoản này: đọc tin nhắn và cuộc trò chuyện, và gửi tin nhắn dưới tên " +
@@ -197,11 +203,11 @@ export function failureVi(failure) {
     }
     if (secret === "password") {
         if (reason === "none")
-            return "Chưa đặt mật khẩu người duyệt: chủ tài khoản đặt bằng `zalo-agent mcp approver set`.";
+            return "Chưa đặt mật khẩu xác nhận: chủ tài khoản đặt bằng `zalo-agent mcp approver set`.";
         if (reason === "locked") return `Nhập sai mật khẩu quá nhiều lần: hãy thử lại sau ${secs(retryAfterMs)} giây.`;
         if (reason === "wrong") {
             return (
-                `Sai mật khẩu người duyệt (${times(failures)}).` +
+                `Sai mật khẩu xác nhận (${times(failures)}).` +
                 (retryAfterMs ? ` Hãy đợi ${secs(retryAfterMs)} giây trước khi thử lại.` : "")
             );
         }
@@ -257,21 +263,48 @@ const pinInput = (name, label) =>
     `<div class="field"><label for="${name}">${say(label)}</label><input id="${name}" name="${name}" type="password" ` +
     `class="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" minlength="4" autocomplete="off" required></div>`;
 
-const passwordInput = () =>
+/**
+ * The approver password. Before it, a hidden user name (the account): a browser takes the text field before a password
+ * as its user name, so without it a password manager filled the owner's saved login into the agent's name.
+ */
+const passwordInput = (account) =>
+    (account
+        ? `<input type="text" name="username" class="hidden" autocomplete="username" value="${esc(account)}" ` +
+          `tabindex="-1" aria-hidden="true" readonly>`
+        : "") +
     `<div class="field"><label for="secret">${say(pair("approverPassword"))}</label><input id="secret" name="secret" ` +
-    `type="password" class="wide" autocomplete="off" maxlength="256" required></div>`;
+    `type="password" class="wide" autocomplete="current-password" maxlength="256" required></div>`;
+
+/**
+ * An option whose text is in the page's language: an option holds text only, so the other language rides in
+ * `data-en`/`data-vi` and OPTION_LANG_SCRIPT swaps it when the reader switches.
+ */
+const langOption = (value, p, lang) =>
+    `<option value="${esc(value)}" data-en="${esc(p.en)}" data-vi="${esc(p.vi)}">${esc(p[lang] ?? p.en)}</option>`;
+
+/** Puts each option's text in the language the page switched to. */
+export const OPTION_LANG_SCRIPT =
+    "document.addEventListener('zalo-lang',(e)=>{document.querySelectorAll('option[data-en]')" +
+    ".forEach((o)=>{const t=o.getAttribute('data-'+e.detail);if(t)o.textContent=t})});";
+
+/** The picker's own style: the new agent's name only while "a new agent" is chosen (the server ignores it otherwise). */
+const PICKER_STYLE =
+    '.field.agent-new{display:none}form:has(#agent option[value="+new"]:checked) .field.agent-new{display:block}';
 
 /**
  * The OAuth approve page's agent picker (Companion Router): no agent, one of the account's agents, or a new one by name.
- * The choice is the grant's agent; a new name becomes an agent the console offers to create.
+ * The choice is the grant's agent; a new name becomes an agent the console offers to create. A help line under the
+ * select says what each choice means; the name field shows only for a new agent.
  */
-const agentPicker = (agents) =>
-    `<div class="field"><label for="agent">${say(pair("oauthAgentPick"))}</label><select id="agent" name="agent" class="wide">` +
-    `<option value="">${say(pair("oauthAgentNone"))}</option>` +
+const agentPicker = (agents, lang) =>
+    `<div class="field"><label for="agent">${say(pair("oauthAgentPick"))}</label>` +
+    `<select id="agent" name="agent" class="wide" aria-describedby="agentHelp">` +
+    langOption("", pair("oauthAgentNone"), lang) +
     agents.map((a) => `<option value="${esc(a.slug)}">${esc(a.name)} (${esc(a.slug)})</option>`).join("") +
-    `<option value="+new">${say(pair("oauthAgentNew"))}</option></select></div>` +
-    `<div class="field"><label for="agentNew">${say(pair("oauthAgentNewName"))}</label><input id="agentNew" name="agentNew" ` +
-    `class="wide" maxlength="40" autocomplete="off"></div>`;
+    langOption("+new", pair("oauthAgentNew"), lang) +
+    `</select><p class="hint" id="agentHelp">${say(pair("oauthAgentHelp"))}</p></div>` +
+    `<div class="field agent-new"><label for="agentLabel">${say(pair("oauthAgentNewName"))}</label>` +
+    `<input id="agentLabel" name="agent_label" type="text" class="wide" maxlength="40" autocomplete="off"></div>`;
 
 const buttons = (yes, no, noValidate) =>
     `<div class="actions"><button type="submit" name="decision" value="approve">${say(pair(yes))}</button>` +
@@ -291,25 +324,30 @@ function accountValue(name, id) {
  *
  * @param {object} ticket - see TicketStore#issue
  * @param {{en: string, vi: string}|null} [notice] - why the form is shown again
- * @param {{lang?: "en"|"vi"|null}} [o] - the language the link asked for, kept on the form's answer
- * @returns {{title: {en: string, vi: string}, body: string, cardClass: string}}
+ * @param {{lang?: "en"|"vi"|null, pageLang?: "en"|"vi"|null}} [o] - `lang`: the language the link asked for, kept on
+ *   the form's answer; `pageLang`: the language the page opens in (the link's, else the browser's), for the texts
+ *   that cannot carry both (a select's options)
+ * @returns {{title: {en: string, vi: string}, body: string, cardClass: string, style?: string, script?: string}}
  */
-export function formView(ticket, notice = null, { lang = null } = {}) {
+export function formView(ticket, notice = null, { lang = null, pageLang = null } = {}) {
+    const shown = PAGE_LANGS.includes(pageLang) ? pageLang : (lang ?? "en");
     const view = ticket.view && typeof ticket.view === "object" ? ticket.view : {};
     let heading;
     let lead = asPair(view.lead);
     let facts = "";
     let fields;
     let badge = ICONS.lock;
+    let withPicker = false;
     if (ticket.kind === "confirm") {
+        const account = String(view.accountName || view.accountId || ticket.accountId || "").trim();
         const secret =
             ticket.secretKind === "pin"
                 ? pinInput("secret", pair("approvePin"))
                 : ticket.secretKind === "password"
-                  ? passwordInput()
+                  ? passwordInput(account)
                   : "";
-        const picker =
-            view.type === "oauth" && !view.agent && Array.isArray(view.agents) ? agentPicker(view.agents) : "";
+        withPicker = view.type === "oauth" && !view.agent && Array.isArray(view.agents);
+        const picker = withPicker ? agentPicker(view.agents, shown) : "";
         fields = picker + secret + buttons("approve", "decline", Boolean(secret));
         if (view.type === "oauth") {
             badge = ICONS.link;
@@ -362,9 +400,14 @@ export function formView(ticket, notice = null, { lang = null } = {}) {
         (lead ? `<p class="sub">${say(lead)}</p>` : "") +
         (facts ? `<dl class="facts">${facts}</dl>` : "") +
         (notice ? `<p class="msg" role="alert">${say(notice)}</p>` : "") +
-        `<form method="post" action="${esc(ticket.token)}${lang ? `?lang=${lang}` : ""}" autocomplete="off">${fields}</form>` +
+        `<form method="post" action="${esc(ticket.token)}${lang ? `?lang=${lang}` : ""}">${fields}</form>` +
         `<p class="fine">${bi(EN.footer.replace("{time}", time), VI.footer.replace("{time}", time))}</p>`;
-    return { title: heading, body, cardClass: "wide" };
+    return {
+        title: heading,
+        body,
+        cardClass: "wide",
+        ...(withPicker ? { style: PICKER_STYLE, script: OPTION_LANG_SCRIPT } : {}),
+    };
 }
 
 /**
@@ -413,10 +456,19 @@ export function successText(ticket, status, message = null) {
 /**
  * The whole document of a view.
  *
- * @param {{title: {en: string, vi: string}, body: string, cardClass?: string}} view
- * @param {{nonce: string, lang?: "en"|"vi"}} o
+ * @param {{title: {en: string, vi: string}, body: string, cardClass?: string, style?: string, script?: string}} view
+ * @param {{nonce: string, lang?: "en"|"vi", brand?: object|null}} o - `brand`: the deployment's (page-kit checkPageBrand)
  * @returns {string}
  */
-export function renderView(view, { nonce, lang = "en" }) {
-    return renderPage({ nonce, lang, title: view.title, body: view.body, cardClass: view.cardClass ?? "" });
+export function renderView(view, { nonce, lang = "en", brand = null }) {
+    return renderPage({
+        nonce,
+        lang,
+        brand,
+        title: view.title,
+        body: view.body,
+        cardClass: view.cardClass ?? "",
+        style: view.style ?? "",
+        script: view.script ?? "",
+    });
 }

@@ -66,7 +66,7 @@ const fakeApprover = () => ({
     check: async (typed) =>
         typed === PASSWORD
             ? { status: "approved", message: "Approved." }
-            : { status: "retry", message: "Wrong approver password." },
+            : { status: "retry", message: "Wrong confirmation password." },
 });
 
 const servers = [];
@@ -326,7 +326,7 @@ describe("A2: a code only after the owner approves, and only to a registered red
         const a = await approve(s.port, { password: "wrong-password" });
         assert.ok(!/code=/.test(a.start.headers.location), "no code before approval");
         assert.equal(a.page.status, 200);
-        assert.match(a.page.text, /Approver password/);
+        assert.match(a.page.text, /Confirmation password/);
         assert.match(a.page.text, /connector/);
         // Which app asks, in both languages, and where the answer goes: the callback's host, never its path.
         assert.match(a.page.text, /Allow access to your Zalo account\?/);
@@ -764,6 +764,37 @@ describe("A7: registered clients persist, and a flood cannot evict one in use", 
         assert.equal(r.status, 200, r.text);
     });
 
+    it("the same app registering again gets its client back, and its new grant replaces the earlier one", async () => {
+        const dir = mkdtempSync(join(ROOT, "acc-"));
+        const s = await start({ oauth: { allowDynamicRegistration: true }, accountDir: dir });
+        const reg = (json) => req(s.port, "/register", { method: "POST", json });
+        const app = (port) => ({ client_name: "Code Editor", redirect_uris: [`http://127.0.0.1:${port}/callback`] });
+        const first = await reg(app(40001));
+        assert.equal(first.status, 201);
+        const flow1 = await codeFlow(s.port, {
+            client: { clientId: first.json.client_id },
+            redirectUri: "http://127.0.0.1:40001/callback",
+        });
+        const again = await reg(app(52999));
+        assert.equal(again.status, 201);
+        assert.equal(again.json.client_id, first.json.client_id, "a new loopback port is the same app");
+        assert.notEqual((await reg({ ...app(1), client_name: "Other App" })).json.client_id, first.json.client_id);
+        const flow2 = await codeFlow(s.port, {
+            client: { clientId: again.json.client_id },
+            redirectUri: "http://127.0.0.1:52999/callback",
+        });
+        assert.equal((await mcpInit(s.port, flow1.access_token)).status, 401, "the earlier grant is revoked");
+        assert.ok(admitted(await mcpInit(s.port, flow2.access_token)));
+        const grants = createOAuthStore({ file: join(dir, OAUTH_STATE_FILE) }).listGrants();
+        assert.equal(grants.length, 1);
+        assert.ok(grants[0].lastUsedAt, "the call on /mcp was written down as its last use");
+        const removals = JSON.parse(readFileSync(join(dir, "access-removals.json"), "utf8")).removals;
+        assert.deepEqual(
+            removals.map((r) => [r.kind, r.reason, r.clientId]),
+            [["grant", "replaced", first.json.client_id]],
+        );
+    });
+
     it("/register is rate limited per client address", async () => {
         const s = await start({ oauth: { allowDynamicRegistration: true } });
         const codes = [];
@@ -1043,7 +1074,7 @@ describe("binding a /mcp grant to an agent on the approve page", () => {
         assert.match(page.text, /value="\+new"/);
         const answer = await req(s.port, pagePath, {
             method: "POST",
-            form: { decision: "approve", secret: PASSWORD, agent: "+new", agentNew: "Demo Dev" },
+            form: { decision: "approve", secret: PASSWORD, agent: "+new", agent_label: "Demo Dev" },
         });
         const code = new URL(answer.headers.location).searchParams.get("code");
         const res = await tokenRequest(s.port, {

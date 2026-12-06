@@ -1,22 +1,23 @@
 /**
- * The Companion Router in a running daemon: it decides each incoming message once ({@link decide}), applies the decision's
- * effects (claims, sticky focus), keeps the owner's human pause from his own sends, answers `@agents`, forwards to staff
- * on their own Zalo and relays their replies back, posts the fallback notices, and gives the tools what they need: the
- * per-caller view of messages, the send guard and the per-agent privacy filter. Off (`routing.enabled` false), it does
- * nothing and every caller sees every message, as before.
+ * The Companion Router in a running daemon, and the call model's state (owner, 2026-12-06: "a call is the
+ * permission"). It decides each incoming message once ({@link decide}), opens a call for the responder it goes to (at
+ * the caller's level, src/core/access.js), answers `@agents`, forwards to staff on their own Zalo and relays their
+ * replies back, posts the fallback notices, and gives the tools what they need: the per-caller view of messages and one
+ * access decision for every tool and list ({@link access}). With routing off nothing is routed and every caller sees
+ * every message, as before; the account's Companion still gets a call for each message it is handed, and the owner's
+ * own calls (`@dev …` typed on his phone) still reach the responder they name.
  */
-import { agentsListText, createClaims, decide, guardSend, routeGrants, settingOf } from "../core/message-router.js";
+import { agentsListText, createRoutingMemory, decide, isOwnerSender } from "../core/message-router.js";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { connectionState, presenceState } from "./agents.js";
 import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/index.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
+import { callerLevel, decideAccess, lowestLevel, ownerLevelOf } from "../core/access.js";
+import { createCalls } from "./calls.js";
 
-/** No time limit (owner, 2026-11-30): a conversation an agent was given, and a reply's way back to it, never expire. */
-const FOREVER = 100 * 365 * 24 * 3600_000;
-
-/** Claims, the human pause and sticky focus, kept across a restart (sealed, in the account folder). */
+/** What routing remembers and the open calls, kept across a restart (sealed, in the account folder). */
 export const ROUTING_STATE_FILE = "routing-state.json";
 const STATE_SPEC = Object.freeze({ kind: "routing-state", use: "boot" });
 /** The routing events, kept across restarts for the plan's Activity retention (sealed, in the account folder). */
@@ -26,13 +27,11 @@ const DAY_MS = 24 * 60 * 60_000;
 const STATE_WRITE_DELAY_MS = 2000;
 
 const LABELS_TTL_MS = 5 * 60_000;
-/** How long a privacy check waits for the account's labels the first time (a route naming a label grants by them). */
+/** How long a routing decision waits for the account's labels the first time (a route naming a label matches by them). */
 const LABELS_WAIT_MS = 5000;
 /** After a failed read of the labels, the next try. */
 const LABELS_RETRY_MS = 30_000;
 const NOTICE_GAP_MS = 10 * 60_000;
-/** How long the default route's agent may send its one absence notice into a conversation another agent holds. */
-const ABSENCE_PASS_MS = 30 * 60_000;
 const STAFF_HANDOFF_MS = 30 * 60_000;
 const STAFF_PREFIX = "📩";
 /** The most routing events a daemon keeps for the console's Activity view and the staff inbox (ids only, no text). */
@@ -48,6 +47,7 @@ const BRIEF_CACHE_MS = 5 * 60_000;
 /** The largest brief (UTF-8 bytes): its answer must fit the admin and fleet APIs' 64 KB JSON bodies. */
 export const MAX_BRIEF_BYTES = 48 * 1024;
 export const BRIEF_CODES = Object.freeze(["NO_BRIEF", "COMPANION_DID_NOT_ANSWER", "TOO_LARGE", "COMPANION_ERROR"]);
+const NOT_AGENTS = new Set(["human", "nobody", "system"]);
 
 /**
  * The owner's notice of a fallback, in My Documents: which agent could not take a message, why, and where it went.
@@ -71,9 +71,13 @@ export function fallbackNoticeText(d, threadId, lang = "vi") {
         : `⚠️ ${d.before} ${why}: tin đã chuyển cho ${d.to} (cuộc trò chuyện ${threadId}).`;
 }
 
+/** A call as a message and a tool reply show it: no times, no message ids. */
+export const callView = (c) =>
+    c ? { id: c.id, level: c.level, owner: c.owner, group: c.group ?? null, by: c.by ?? null } : null;
+
 /**
  * @param {object} deps
- * @param {() => object} deps.routingNow - resolveRouting's answer (agents, marks, presenceWindowMs, cfg)
+ * @param {() => object} deps.routingNow - resolveRouting's answer (agents, marks, presenceWindowMs, cfg, access)
  * @param {() => object} deps.getApi - the live session
  * @param {() => {ownId: string|null, send2meId: string|null}} deps.ids
  * @param {ReturnType<import("./agents.js").createAgentPresence>|null} [deps.presence]
@@ -84,7 +88,7 @@ export function fallbackNoticeText(d, threadId, lang = "vi") {
  * @param {(slug: string) => object} [deps.presenceOf] - stands in for the presence store (tests)
  * @param {(slug: string) => {online: boolean, since: number}} [deps.connectionOf] - stands in for the clients'
  *   connections (tests)
- * @param {string|null} [deps.accountDir] - where claims, the human pause and sticky focus are saved (null: memory only)
+ * @param {string|null} [deps.accountDir] - where the routing state and the open calls are saved (null: memory only)
  * @param {(threadId: string, limit: number) => object[]} [deps.history] - a conversation's cached messages, newest
  *   first (the staff inbox reads a conversation through it)
  * @param {() => Map<string, {name: string}>} [deps.threadNames] - the cached conversations' names (the staff inbox
@@ -95,8 +99,7 @@ export function fallbackNoticeText(d, threadId, lang = "vi") {
  *   code?: string}>)|null} [deps.briefProvider] - answers a Chat history brief in the process; without it the request
  *   goes out as a `briefRequest` routing event and its answer comes back through `serve` action `brief`
  * @param {number} [deps.briefWaitMs] - how long `brief` waits for an answer before it says `pending`
- * @param {ReturnType<import("./owner-access.js").createOwnerAccess>|null} [deps.ownerAccess] - the owner's proven
- *   requests: a conversation one opened is the caller's to read and send to until it closes
+ * @param {{idleMs?: number, maxMs?: number}} [deps.callTimes] - the calls' safety stop (tests)
  */
 export function createRouterRuntime({
     routingNow,
@@ -116,45 +119,12 @@ export function createRouterRuntime({
     deliver = null,
     briefProvider = null,
     briefWaitMs = BRIEF_WAIT_MS,
-    ownerAccess = null,
+    callTimes = {},
 }) {
-    // Saved a moment after each change, read back at start with what expired meanwhile left out (owner, 2026-11-20).
-    const stateFile = accountDir ? join(accountDir, ROUTING_STATE_FILE) : null;
-    let saveTimer = null;
-    let claims = null;
-    const save = () => {
-        saveTimer = null;
-        try {
-            writeSealedJson(stateFile, scopeOfDir(accountDir), STATE_SPEC, claims.snapshot());
-        } catch (e) {
-            log(`[router] ${ROUTING_STATE_FILE} not written: ${e.message}`);
-        }
-    };
-    claims = createClaims({
-        now,
-        onChange: () => {
-            if (!stateFile || saveTimer) return;
-            saveTimer = setTimeout(save, STATE_WRITE_DELAY_MS);
-            saveTimer.unref?.();
-        },
-    });
-    if (stateFile && existsSync(stateFile)) {
-        try {
-            claims.restore(readSealedJson(stateFile, scopeOfDir(accountDir), STATE_SPEC));
-        } catch (e) {
-            log(`[router] ${ROUTING_STATE_FILE} cannot be read (${e.message}); starting without saved claims`);
-        }
-    }
-    // `loaded`: read at least once since the daemon started (until then a route naming a label grants nothing).
-    const labels = { at: 0, byThread: new Map(), loading: null, loaded: false };
-    const lastNotice = new Map();
-    const staffForwards = new Map(); // forwarded msgId/cliMsgId -> {threadId, threadType, staffId}
-    const staffOpen = new Map(); // staff zaloUserId -> {threadId, threadType, staffId, until}
-
-    // Routing events (docs/agent-routing.md §4.1): ids and decisions only, never a message's text. The fleet controller
-    // reads them after `seq` moves and publishes them to the console (Activity, the staff inbox and its counts).
-    // They are kept sealed in the account folder (owner, 2026-11-20) for `routing.logDays` (at least a day), so a restart
-    // or a deploy loses none; the stream position (bootId, seq) is kept with them, so nothing is published twice.
+    // Routing events (ids and decisions only, never a message's text). The fleet controller reads them after `seq`
+    // moves and publishes them to the console (Activity, the staff inbox and its counts). They are kept sealed in the
+    // account folder (owner, 2026-11-20) for `routing.logDays` (at least a day), so a restart or a deploy loses none;
+    // the stream position (bootId, seq) is kept with them, so nothing is published twice.
     const eventsFile = accountDir ? join(accountDir, ROUTING_EVENTS_FILE) : null;
     let bootId = randomBytes(4).toString("hex");
     let events = [];
@@ -198,21 +168,83 @@ export function createRouterRuntime({
         }
     }
 
+    // What routing remembers and the open calls: saved a moment after each change, read back at start with what
+    // expired meanwhile left out (owner, 2026-11-20). A state saved before the call model (v1) loses its permanent
+    // conversation grants and claims (3.9.0): calls start empty.
+    const stateFile = accountDir ? join(accountDir, ROUTING_STATE_FILE) : null;
+    let saveTimer = null;
+    let memory = null;
+    let calls = null;
+    const save = () => {
+        saveTimer = null;
+        try {
+            writeSealedJson(stateFile, scopeOfDir(accountDir), STATE_SPEC, {
+                v: 2,
+                ...memory.snapshot(),
+                calls: calls.snapshot(),
+            });
+        } catch (e) {
+            log(`[router] ${ROUTING_STATE_FILE} not written: ${e.message}`);
+        }
+    };
+    const changed = () => {
+        if (!stateFile || saveTimer) return;
+        saveTimer = setTimeout(save, STATE_WRITE_DELAY_MS);
+        saveTimer.unref?.();
+    };
+    memory = createRoutingMemory({ now, onChange: changed });
+    calls = createCalls({
+        now,
+        onChange: changed,
+        idleMs: callTimes.idleMs,
+        maxMs: callTimes.maxMs,
+        onClose: (c, reason) =>
+            emit("callClosed", { callId: c.id, responder: c.responder, threadId: c.threadId, reason }),
+    });
+    if (stateFile && existsSync(stateFile)) {
+        try {
+            const saved = readSealedJson(stateFile, scopeOfDir(accountDir), STATE_SPEC);
+            memory.restore(saved);
+            if (saved?.v === 2) calls.restore(saved.calls);
+            else if (saved?.v === 1) {
+                log(`[router] ${ROUTING_STATE_FILE}: the permanent conversation grants and claims are dropped (calls)`);
+                changed();
+            }
+        } catch (e) {
+            log(`[router] ${ROUTING_STATE_FILE} cannot be read (${e.message}); starting without saved state`);
+        }
+    }
+    // `loaded`: read at least once since the daemon started (until then a route naming a label matches nothing).
+    // `byThread`: each conversation's labels as `{id, text}`; `ids`: every label id of the account.
+    const labels = { at: 0, byThread: new Map(), ids: new Set(), loading: null, loaded: false };
+    const lastNotice = new Map();
+    const staffForwards = new Map(); // forwarded msgId/cliMsgId -> {threadId, threadType, staffId}
+    const staffOpen = new Map(); // staff zaloUserId -> {threadId, threadType, staffId, until}
+
     const cfgNow = () => routingNow().cfg;
+    const accessNow = () => routingNow()?.access ?? null;
     const on = () => Boolean(cfgNow()?.enabled);
     const isMyDocuments = (threadId) => {
         const { ownId, send2meId } = ids();
         return [ownId, send2meId].some((x) => x && String(x) === String(threadId));
     };
 
-    // The owner's other accounts, by phone (routing.ownerPhones), and the people of the guidelines' permission groups
+    // The owner's other accounts, by phone (routing.ownerPhones), and the people of the access and guideline groups
     // named by phone: the id this account sees for each, looked up through it and kept; a number found is asked again
     // after 6 hours, one not found after 10 minutes (as the companion does).
     const ownerPhoneIds = new Map(); // phone -> {id, at}
     let ownersLoading = false;
-    const guidelinePhones = () => (routingNow()?.guidelines?.groups ?? []).flatMap((g) => g.phones ?? []);
+    const groupPhones = () => [
+        ...(routingNow()?.guidelines?.groups ?? []).flatMap((g) => g.phones ?? []),
+        ...(routingNow()?.guidelines?.items ?? []).flatMap((g) => g.scope?.who?.phones ?? []),
+        ...(accessNow()?.groups ?? []).flatMap((g) => g.phones ?? []),
+        ...(cfgNow()?.routes ?? []).flatMap((r) => [
+            ...(r.match?.senderPhones ?? []),
+            ...(r.match?.trigger?.phones ?? []),
+        ]),
+    ];
     function refreshOwners() {
-        const phones = [...new Set([...(cfgNow()?.ownerPhones ?? []), ...guidelinePhones()])];
+        const phones = [...new Set([...(cfgNow()?.ownerPhones ?? []), ...groupPhones()])];
         const due = phones.filter((p) => {
             const k = ownerPhoneIds.get(p);
             return !k || now() - k.at >= (k.id ? 6 * 3600_000 : 600_000);
@@ -246,25 +278,44 @@ export function createRouterRuntime({
         const want = new Set(phones);
         return new Set([...ownerPhoneIds].filter(([p, k]) => want.has(p) && k.id).map(([, k]) => k.id));
     };
+    /**
+     * Whether a message's sender is the owner (rule 6: one owner list for routing, levels, guidelines and bots).
+     *
+     * @param {{senderId?: string|null, isSelf?: boolean, channel?: object}} m
+     * @param {{botOwner?: boolean}} [o] - a Zalo Bot's own `owners` setting named the sender
+     */
+    const isOwner = (m, { botOwner = false } = {}) => {
+        const { ownId } = ids();
+        if (ownId && m?.channel?.kind !== "bot" && String(m?.senderId ?? "") === String(ownId)) return true;
+        return isOwnerSender(m, { cfg: cfgNow(), ownerIds: ownerIds(), botOwner });
+    };
+
+    const agentOf = (slug) => routingNow().agents.find((a) => a.slug === slug) ?? null;
+    const companionOf = () => routingNow().agents.find((a) => a.kind === "companion" && a.enabled) ?? null;
 
     // An agent that left the account (deleted, or renamed: its short name is gone from routing.agents) keeps nothing
-    // here: what was routed to it, held by it or focused on it is forgotten, also when it left while this daemon was
-    // down (owner, 2026-11-30). Staff, `human` and `nobody` are not agents and are kept.
+    // here: what was routed to it is forgotten and its calls end, also when it left while this daemon was down (owner,
+    // 2026-11-30). Staff, `human` and `nobody` are not agents and are kept.
     let agentsSeen = "";
     function forgetGoneAgents() {
-        const now = routingNow().agents.map((a) => a.slug);
-        const key = now.join(",");
+        const slugs = routingNow().agents.map((a) => a.slug);
+        const key = slugs.join(",");
         if (key === agentsSeen) return;
         agentsSeen = key;
-        const live = new Set(now);
-        for (const slug of claims.agentsHeld())
-            if (slug && !live.has(slug) && !slug.startsWith("staff:") && !["human", "nobody", "system"].includes(slug))
-                if (claims.forgetAgent(slug))
-                    log(`[router] agent ${slug} left the account: its routed conversations are forgotten`);
+        const live = new Set(slugs);
+        const held = new Set([...memory.agentsHeld(), ...calls.responders()]);
+        for (const slug of held)
+            if (slug && !live.has(slug) && !slug.startsWith("staff:") && !NOT_AGENTS.has(slug)) {
+                const a = memory.forgetAgent(slug);
+                const b = calls.forgetResponder(slug);
+                if (a || b) log(`[router] agent ${slug} left the account: its routed messages and calls are forgotten`);
+            }
     }
 
-    /** A conversation's Zalo labels, as last read (refreshLabels). */
+    /** A conversation's Zalo labels (`{id, text}`), as last read (refreshLabels). */
     const labelOf = (t) => labels.byThread.get(String(t)) ?? [];
+    /** Every label id of the account, once read (null before: a label named by id may still match by its text). */
+    const labelIdsNow = () => (labels.loaded ? labels.ids : null);
 
     function refreshLabels() {
         if (labels.loading || now() - labels.at < LABELS_TTL_MS) return;
@@ -273,14 +324,19 @@ export function createRouterRuntime({
         labels.loading = Promise.resolve(api.getLabels())
             .then((r) => {
                 const byThread = new Map();
+                const idsSeen = new Set();
                 for (const l of r?.labelData ?? r?.labels ?? []) {
+                    const id = l?.id === undefined || l?.id === null ? null : String(l.id);
+                    if (id) idsSeen.add(id);
+                    const label = { ...(id ? { id } : {}), text: String(l?.text ?? l?.name ?? "") };
                     for (const t of l?.conversations ?? []) {
                         const key = String(t).replace(/^g/, "");
                         if (!byThread.has(key)) byThread.set(key, []);
-                        byThread.get(key).push(String(l.text ?? l.name ?? ""));
+                        byThread.get(key).push(label);
                     }
                 }
                 labels.byThread = byThread;
+                labels.ids = idsSeen;
                 labels.at = now();
                 labels.loaded = true;
             })
@@ -295,24 +351,36 @@ export function createRouterRuntime({
     }
 
     /**
-     * Wait for the account's labels the first time they matter (at most LABELS_WAIT_MS): when an enabled route naming a
-     * Zalo label applies (to `slug` as its target or observer; null: any route) and the labels were not read yet since
-     * the daemon started. Without this, right after a start a route naming a label matched no conversation: an agent's
-     * calls there were refused (NOT_ROUTED) and its messages went to the default route, until the labels were read.
+     * Whether a setting in force names a Zalo label: a route (its conversation labels or its trigger's), a Behaviour
+     * group (`routing.access`), a guideline group or a guideline's audience.
      *
-     * @param {string|null} slug
+     * @returns {boolean}
+     */
+    function usesLabels() {
+        const cfg = cfgNow();
+        const named = (g) => g?.who === "labels" || g?.where?.kind === "labels";
+        if (
+            cfg?.enabled &&
+            (cfg.routes ?? []).some(
+                (r) => r.enabled !== false && (r.match?.labels?.length || r.match?.trigger?.who === "labels"),
+            )
+        )
+            return true;
+        if ((accessNow()?.groups ?? []).some(named)) return true;
+        const g = routingNow()?.guidelines;
+        if ((g?.groups ?? []).some(named)) return true;
+        return (g?.items ?? []).some((x) => x.scope?.who?.kind === "labels" || x.scope?.where?.kind === "labels");
+    }
+
+    /**
+     * Wait for the account's labels the first time they matter (at most LABELS_WAIT_MS): when a setting in force names
+     * a Zalo label ({@link usesLabels}) and the labels were not read yet since the daemon started. Without this, right
+     * after a start a route naming a label matched no conversation and its messages went to the default route.
+     *
      * @returns {Promise<void>}
      */
-    async function labelsFirst(slug) {
-        const cfg = cfgNow();
-        if (!cfg?.enabled || labels.loaded) return;
-        const byLabel = (cfg.routes ?? []).some(
-            (r) =>
-                r.enabled !== false &&
-                (slug === null || r.target === slug || (r.observers ?? []).includes(slug)) &&
-                r.match?.labels?.length,
-        );
-        if (!byLabel) return;
+    async function labelsFirst() {
+        if (labels.loaded || !usesLabels()) return;
         refreshLabels();
         if (!labels.loading) return;
         let timer;
@@ -324,16 +392,6 @@ export function createRouterRuntime({
             }),
         ]);
         clearTimeout(timer);
-    }
-
-    /**
-     * Before a privacy check (mayRead, guard, covers) for a caller: its routes naming a label grant by the labels read.
-     *
-     * @param {{agent: object|null}} who
-     * @returns {Promise<void>}
-     */
-    async function ready(who) {
-        if (who?.agent?.slug) await labelsFirst(who.agent.slug);
     }
 
     const presenceOf = (slug) => {
@@ -370,8 +428,6 @@ export function createRouterRuntime({
     };
     // Which conversations were told of which client's absence: `${slug}\n${threadId}` -> the absence (its `since`).
     const absenceTold = new Map();
-    // The absence notices still to be sent: notifier and conversation -> until when its one send may go out.
-    const absencePass = new Map();
 
     /** The decision for one message, with no side effect (the console's test box and `route_test`). */
     function test(
@@ -385,6 +441,7 @@ export function createRouterRuntime({
             bareText = null,
             botTarget = null,
             botOwner = false,
+            ownCallsOnly = false,
         } = {},
     ) {
         return decide(msg, {
@@ -395,11 +452,14 @@ export function createRouterRuntime({
             bareText,
             botTarget,
             botOwner,
+            ownCallsOnly,
             ownerIds: ownerIds(),
+            idsForPhones,
             myDocuments: isMyDocuments(msg.threadId),
             labelsOf: labelsOf ?? labelOf,
+            labelIds: labelsOf ? null : labelIdsNow(),
             sentByOf: (id) => sentBy?.lookup({ msgId: id }) ?? null,
-            state: claims,
+            state: memory,
             presenceOf,
             connectionOf,
         });
@@ -428,21 +488,91 @@ export function createRouterRuntime({
         staffOpen.set(String(staff.zaloUserId), { ...entry, until: now() + STAFF_HANDOFF_MS });
     }
 
+    // ── Calls ──
+
+    /** The caller of a message: who called, whether that is the owner, and the level the Behaviour rules give him. */
+    function callerOf(n, { botOwner = false } = {}) {
+        const { ownId } = ids();
+        const owner = isOwner(n, { botOwner });
+        const callerId = n.isSelf && ownId ? String(ownId) : n.senderId ? String(n.senderId) : null;
+        const { level, group } = callerLevel(accessNow(), {
+            owner,
+            userId: callerId ?? (n.threadType === "dm" ? String(n.threadId) : null),
+            threadId: String(n.threadId),
+            threadType: n.threadType === "group" ? "group" : n.threadType === "dm" ? "dm" : null,
+            idsForPhones,
+            labelsOf: labelOf,
+            labelIds: labelIdsNow(),
+        });
+        return { owner, callerId, level, group };
+    }
+
+    /** Open (or keep going) a responder's call for one message, capped at `cap`. */
+    function openCall(responder, n, caller, { by, cap = "full" } = {}) {
+        const level = lowestLevel(caller.level, cap);
+        const fresh = !calls
+            .ofResponder(responder)
+            .some((c) => c.threadId === String(n.threadId) && c.callerId === caller.callerId);
+        const c = calls.open({
+            responder,
+            threadId: String(n.threadId),
+            threadType: n.threadType,
+            msgId: n.msgId ? String(n.msgId) : null,
+            callerId: caller.callerId,
+            owner: caller.owner,
+            level,
+            group: caller.group,
+            by,
+        });
+        if (fresh)
+            emit("callOpened", {
+                callId: c.id,
+                responder,
+                threadId: c.threadId,
+                threadType: c.threadType,
+                owner: c.owner,
+                level: c.level,
+                ...(c.group ? { group: c.group } : {}),
+                ...(n.msgId ? { msgId: String(n.msgId) } : {}),
+                by: by ?? null,
+            });
+        return c;
+    }
+
     /**
-     * A message from someone else, before it reaches the agents. Returns the message with its `route` (and the trigger
-     * removed from `text`, the original in `rawText`), or null when it is not for the agents at all (a staff member's
-     * relayed reply).
+     * A message for the responders, before it reaches them. Returns the message with its `route` (routing on; the
+     * trigger removed from `text`, the original in `rawText`) and its `calls` (each responder's call, by short name), or
+     * null when it is not for the responders at all (a staff member's relayed reply; the owner's own message that
+     * calls nobody).
      *
      * @param {object} n - a normalized message
+     * @param {{mentionsMe?: boolean, bareText?: string|null, botTarget?: string|null, botOwner?: boolean,
+     *   own?: boolean}} [o] - `own`: the account's own message typed on a device, outside My Documents
      * @returns {Promise<object|null>}
      */
-    async function onIncoming(n, { mentionsMe = false, bareText = null, botTarget = null, botOwner = false } = {}) {
+    async function onIncoming(
+        n,
+        { mentionsMe = false, bareText = null, botTarget = null, botOwner = false, own = false } = {},
+    ) {
         const cfg = cfgNow();
-        if (!cfg?.enabled) return n;
+        if (!cfg?.enabled && !own) {
+            // Routing off: nothing is routed; the account's Companion, when there is one, answers by its rules, on a
+            // call at the caller's level.
+            const companion = companionOf();
+            // Content Zalo withheld (`unsupported`) is never a call: listed, nobody's turn.
+            if (!companion || n.type === "undo" || n.unsupported === true || n.type === "unsupported") return n;
+            // A Behaviour group naming a Zalo label matches by the labels read.
+            if (usesLabels()) {
+                await labelsFirst();
+                refreshLabels();
+            }
+            const c = openCall(companion.slug, n, callerOf(n, { botOwner }), { by: "companion" });
+            return { ...n, calls: { [companion.slug]: callView(c) } };
+        }
         // A staff member answering on his own Zalo (option B): relayed to the customer, never shown to the agents. A
         // Zalo Bot's sender is never one (its ids are the bot's own).
         const staff =
-            n.channel?.kind === "bot"
+            own || n.channel?.kind === "bot"
                 ? null
                 : cfg.staff.find((s) => s.zaloUserId && s.zaloUserId === String(n.senderId) && n.threadType === "dm");
         if (staff && String(n.threadId) === staff.zaloUserId) {
@@ -472,12 +602,19 @@ export function createRouterRuntime({
                 return null;
             }
         }
-        await labelsFirst(null);
+        await labelsFirst();
         refreshLabels();
         refreshOwners();
         forgetGoneAgents();
-        const d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner });
-        apply(d, n, cfg);
+        const ownCall = own && !isMyDocuments(n.threadId);
+        const d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner, ownCallsOnly: ownCall });
+        // The owner's own words to people stay his: only a call of his reaches a responder.
+        if (ownCall && !agentOf(d.to)) return null;
+        const caller = callerOf(n, { botOwner });
+        if (d.by === "end") {
+            for (const c of calls.list().filter((x) => x.threadId === String(n.threadId)))
+                calls.close(c.responder, { callId: c.id, reason: "end" });
+        }
         const routed = {
             ...n,
             route: { to: d.to, by: d.by, ruleId: d.ruleId, observers: d.observers, ownership: d.ownership },
@@ -492,6 +629,7 @@ export function createRouterRuntime({
                     (absence ? `; ${absence.notifier} tells the sender` : ""),
             );
         }
+        apply(d, n, routed, caller);
         // A fallback is never silent: logged here, kept as a routing event (the console's Activity) and told to the owner.
         if (d.by === "fallback")
             log(
@@ -504,6 +642,7 @@ export function createRouterRuntime({
             to: d.to,
             by: d.by,
             ruleId: d.ruleId ?? null,
+            ...(n.isSelf ? { own: true } : {}),
             ...(n.channel?.kind === "bot" ? { channel: `bot:${n.channel.bot}` } : {}),
             ...(d.before ? { before: d.before } : {}),
             ...(d.reason ? { reason: d.reason } : {}),
@@ -525,7 +664,7 @@ export function createRouterRuntime({
      * 2026-11-27); the engine sends no text of its own. Null when it was told already, or no agent can tell it.
      */
     function absenceFor(d, n, cfg) {
-        const notifier = routingNow().agents.find((a) => a.slug === cfg.default.target) ?? null;
+        const notifier = agentOf(cfg.default.target);
         if (!notifier || notifier.slug === d.to || !notifier.enabled || presenceOf(notifier.slug).state === "disabled")
             return null;
         const key = `${d.to}\n${n.threadId}`;
@@ -533,12 +672,6 @@ export function createRouterRuntime({
         if (absenceTold.has(key) && absenceTold.get(key) === since) return null;
         absenceTold.set(key, since);
         if (absenceTold.size > 10_000) absenceTold.delete(absenceTold.keys().next().value);
-        absencePass.set(
-            `${notifier.slug}
-${n.threadId}`,
-            now() + ABSENCE_PASS_MS,
-        );
-        if (absencePass.size > 10_000) absencePass.delete(absencePass.keys().next().value);
         return {
             agent: d.to,
             name: d.notice?.away?.name ?? d.to,
@@ -547,15 +680,22 @@ ${n.threadId}`,
         };
     }
 
-    function apply(d, n, cfg) {
-        if (d.effects.sticky === "clear") claims.setSticky(n.threadId, null);
-        else if (d.effects.sticky) claims.setSticky(n.threadId, d.effects.sticky, settingOf(cfg, "stickyTtl"));
-        // Routing holds no conversation (owner, 2026-11-30): it remembers which agent got this message, so a reply
-        // quoting it goes to the same agent; the next message is routed afresh.
-        if (n.msgId && cfg.claims && d.by !== "fallback" && !["human", "nobody", "system"].includes(d.to))
-            claims.noteMessage(n.msgId, d.to, FOREVER);
-        for (const a of [d.to, ...(d.observers ?? [])])
-            if (a && !["human", "nobody", "system"].includes(a)) claims.noteRouted(a, n.threadId, FOREVER);
+    /**
+     * A decision's effects: the responder a message went to is remembered (a reply quoting it is a new call to it), a
+     * staff member's inbox gets the conversation, and each responder the message reaches gets its call: the target at
+     * the caller's level, an observer at most `read`, the agent telling the sender of an absence at most `reply`.
+     */
+    function apply(d, n, routed, caller) {
+        if (n.msgId && d.by !== "fallback" && agentOf(d.to)) memory.noteMessage(n.msgId, d.to);
+        if (d.to.startsWith("staff:")) memory.noteStaff(d.to, n.threadId);
+        const out = {};
+        if (agentOf(d.to)) out[d.to] = callView(openCall(d.to, n, caller, { by: d.by }));
+        for (const o of d.observers ?? [])
+            if (agentOf(o) && !out[o]) out[o] = callView(openCall(o, n, caller, { by: "observe", cap: "read" }));
+        const notifier = routed.route.absence?.notifier;
+        if (notifier && agentOf(notifier) && !out[notifier])
+            out[notifier] = callView(openCall(notifier, n, caller, { by: "absence", cap: "reply" }));
+        if (Object.keys(out).length) routed.calls = out;
     }
 
     async function notice(d, n) {
@@ -568,19 +708,19 @@ ${n.threadId}`,
     }
 
     /**
-     * One of the account's own messages (sent from the owner's phone, PC or web, or by an agent). A message no agent
-     * sent starts the human pause on its conversation; `@agents` is answered in My Documents.
+     * One of the account's own messages (sent from the owner's phone, PC or web, or by an agent): `@agents` is
+     * answered in My Documents.
      *
      * @param {object} n - the normalized message
      * @param {{byAgent: boolean}} opts - whether it is the echo of an agent's send
      * @returns {Promise<"answered"|null>}
      */
     async function onOwn(n, { byAgent }) {
-        const cfg = cfgNow();
-        if (!cfg?.enabled || byAgent) return null;
+        if (byAgent) return null;
         const text = String(n.text ?? "").trim();
         if (/^@agents\b/i.test(text)) {
             const r = routingNow();
+            if (!r.agents.length) return null;
             const list = r.agents.filter((a) => a.enabled).map((a) => ({ ...a, presence: presenceOf(a.slug) }));
             const { send2meId, ownId } = ids();
             // Answered in My Documents only: typed in a customer's chat, the list must not reach the customer.
@@ -589,14 +729,14 @@ ${n.threadId}`,
             );
             return "answered";
         }
-        // The owner's own send pauses nothing: agents and routes stay ready whenever he needs them (owner, 2026-11-30).
         return null;
     }
 
     /**
-     * A companion rule's hand-off (owner, 2026-11-30): one message, and the message it quotes, go to an agent as its
-     * `#tag` would send them; the agent may read the conversation, and replies quoting either come back to it. Nothing
-     * is held. `human` tells the owner in My Documents instead.
+     * A companion rule's hand-off (owner, 2026-11-30): a call the automation makes for the sender. One message, and the
+     * message it quotes, go to an agent as its `#tag` would send them, on a call at the sender's level, where `read` is
+     * lifted to `reply` for this hand-off (owner, 2026-12-06, 18 Q2; `none` stays none); replies quoting either come
+     * back to it. `human` tells the owner in My Documents instead.
      */
     async function pass(cfg, p) {
         const threadId = threadOf(p);
@@ -626,18 +766,40 @@ ${n.threadId}`,
             observers: [],
             ownership: "thread",
         };
+        let callOut = null;
+        if (isAgent) {
+            const base = message ?? {
+                threadId,
+                threadType: p.threadType === "group" ? "group" : "dm",
+                senderId: p.senderId ? String(p.senderId) : null,
+                msgId,
+            };
+            const caller = callerOf({ ...base, threadId });
+            if (caller.level === "read") caller.level = "reply";
+            callOut = callView(openCall(to, { ...base, threadId, msgId }, caller, { by: "pass" }));
+        } else memory.noteStaff(to, threadId);
         for (const [id, m] of [
             [quotedId, quoted],
             [msgId, message],
         ]) {
             if (!id) continue;
-            claims.noteMessage(id, to, FOREVER);
+            memory.noteMessage(id, to);
             if (m && typeof deliver === "function")
-                deliver({ ...m, route: { ...route, ...(id === quotedId ? { quotedBy: msgId } : {}) } });
+                deliver({
+                    ...m,
+                    route: { ...route, ...(id === quotedId ? { quotedBy: msgId } : {}) },
+                    ...(callOut ? { calls: { [to]: callOut } } : {}),
+                });
         }
-        claims.noteRouted(to, threadId, FOREVER);
         emit("passed", { threadId, msgId, to });
-        return { passed: true, to, delivered: Boolean(message), quoted: quotedId, quotedDelivered: Boolean(quoted) };
+        return {
+            passed: true,
+            to,
+            delivered: Boolean(message),
+            quoted: quotedId,
+            quotedDelivered: Boolean(quoted),
+            ...(callOut ? { callId: callOut.id, level: callOut.level } : {}),
+        };
     }
 
     // ── The owner's guidelines for the agents (src/core/agent-guidelines.js) ──
@@ -650,18 +812,20 @@ ${n.threadId}`,
      * @param {{senderId?: string|null, isSelf?: boolean}} [opts]
      * @returns {string|null}
      */
-    function groupOf(threadId, { senderId = null, isSelf = false } = {}) {
+    function groupOf(threadId, { senderId = null, isSelf = false, threadType = null } = {}) {
         const groups = routingNow()?.guidelines?.groups ?? [];
         if (!groups.length || threadId === null || threadId === undefined) return null;
-        const owners = new Set([...(cfgNow()?.owners ?? []), ...ownerIds()]);
         const own = ids()?.ownId;
         const ownId = own ? String(own) : null;
         const userId = isSelf && ownId ? ownId : (senderId ?? threadId);
         return permissionGroupOf(groups, {
             userId: userId === null ? null : String(userId),
             groupId: String(threadId),
-            isOwner: (uid) => owners.has(uid) || (ownId !== null && uid === ownId),
+            threadType,
+            isOwner: (uid) => isOwner({ senderId: uid }),
             idsForPhones,
+            labelsOf: labelOf,
+            labelIds: labelIdsNow(),
         });
     }
 
@@ -669,35 +833,27 @@ ${n.threadId}`,
      * The guidelines that apply to an agent, in a conversation when one is named.
      *
      * @param {object|null} agent
-     * @param {{threadId?: string|null, senderId?: string|null, isSelf?: boolean}} [where]
+     * @param {{threadId?: string|null, senderId?: string|null, isSelf?: boolean, threadType?: string|null}} [where]
      * @returns {{group: string|null, rev: string, guidelines: object[]}}
      */
-    function guidelinesOf(agent, { threadId = null, senderId = null, isSelf = false } = {}) {
+    function guidelinesOf(agent, { threadId = null, senderId = null, isSelf = false, threadType = null } = {}) {
         const all = routingNow()?.guidelines;
         if (!agent || !all?.items?.length) return { group: null, rev: "", guidelines: [] };
-        const group = threadId === null ? null : groupOf(threadId, { senderId, isSelf });
-        const list = guidelinesFor(all, agent, { threadId, group });
+        const type = threadType === "group" || threadType === "dm" ? threadType : null;
+        const group = threadId === null ? null : groupOf(threadId, { senderId, isSelf, threadType: type });
+        const own = ids()?.ownId;
+        const sender = isSelf && own ? String(own) : senderId;
+        const list = guidelinesFor(all, agent, {
+            threadId,
+            group,
+            threadType: type,
+            senderId: sender,
+            owner: isSelf || (sender ? isOwner({ senderId: sender }) : false),
+            idsForPhones,
+            labelsOf: labelOf,
+            labelIds: labelIdsNow(),
+        });
         return { group, rev: guidelinesRev(list), guidelines: list };
-    }
-
-    /**
-     * Whether an agent's route covers a conversation (a brief is given only then): it was routed to it or it observes
-     * it, one of its routes names the conversation or one of its labels, or it is the default route's target and no
-     * other agent was routed there. With or without per-agent privacy.
-     *
-     * @param {{agent: object|null}} who
-     * @param {string} threadId
-     * @returns {boolean}
-     */
-    function covers(who, threadId) {
-        const cfg = cfgNow();
-        if (!cfg?.enabled || !who?.agent) return false;
-        forgetGoneAgents();
-        const slug = who.agent.slug;
-        if (claims.allowedThreads(slug).has(String(threadId))) return true;
-        refreshLabels();
-        if (routeGrants(cfg, slug, threadId, labelOf)) return true;
-        return cfg.default?.target === slug && !claims.routedElsewhere(slug, threadId);
     }
 
     // ── The Chat history brief (`zalo_inbox` `brief`): asked of a provider, kept in memory only ──
@@ -784,23 +940,81 @@ ${n.threadId}`,
         return { threadId: t, status: "pending", requestId, retryAfterSec: 15 };
     }
 
-    /** After an agent's send: under per-agent privacy the conversation is the agent's to read. */
-    function onAgentSend(slug, threadId) {
-        const cfg = cfgNow();
-        if (!cfg?.enabled || !slug || isMyDocuments(threadId)) return;
-        // Under per-agent privacy the conversation is this agent's to read now (the replies to its send come back to it).
-        if (cfg.isolation) claims.noteRouted(slug, threadId, FOREVER);
-        // Sending takes nothing: the conversation is held by no agent (owner, 2026-11-30); replies quoting this send
-        // come back to it by reply affinity (sentBy).
-    }
+    // ── Access (src/core/access.js): one decision for every tool and list ──
+
+    /** The owner's level (the `owner` access group's; `full` without one). */
+    const ownerLevel = () => ownerLevelOf(accessNow());
 
     /**
-     * The caller's view of buffered messages: with routing on, a bound agent sees what is routed to it or that it
-     * observes (`view: "all"` shows everything, marked `forMe`), and an unbound connection sees nothing new.
+     * May this caller do something that needs `need` in `threadId` (null: something account-wide)? A connection that
+     * is not answering a call acts for the owner; a responder answering one has that caller's rights (rules 2-5).
+     *
+     * @param {{agent: object|null}} who
+     * @param {string|null} threadId
+     * @param {"read"|"reply"|"full"} need
+     * @param {{callId?: string|null, ownChat?: boolean}} [o]
+     * @returns {{ok: true, level: string, actingFor: object} | {ok: false, code: string, message: string}}
+     */
+    function access(who, threadId, need, { callId = null, ownChat = null } = {}) {
+        forgetGoneAgents();
+        const slug = who?.agent?.slug ?? null;
+        const open = slug ? calls.ofResponder(slug) : [];
+        if (callId && !slug)
+            return { ok: false, code: "CALL_CLOSED", message: `call ${callId} is not open for you; nothing was done.` };
+        const t = threadId === null || threadId === undefined ? null : String(threadId);
+        const d = decideAccess({
+            calls: open,
+            callId,
+            threadId: t,
+            need,
+            ownerLevel: ownerLevel(),
+            ownChat: ownChat ?? (t !== null && (t.toLowerCase() === "me" || isMyDocuments(t))),
+        });
+        if (d.ok && d.actingFor.callId) calls.touch(d.actingFor.callId);
+        return d;
+    }
+
+    /** The calls a caller has open now. */
+    const callsOf = (who) => (who?.agent?.slug ? calls.ofResponder(who.agent.slug) : []);
+
+    /**
+     * The responder's turn is over: its calls close (one, those in a conversation, or all of them).
+     *
+     * @returns {object[]} the calls closed
+     */
+    const done = (who, { callId = null, threadId = null } = {}) =>
+        who?.agent?.slug ? calls.close(who.agent.slug, { callId, threadId, reason: "done" }) : [];
+
+    /**
+     * The caller's view of buffered messages. With routing on, a bound agent sees what is routed to it or that it
+     * observes; `view: "all"` adds every other message it may read now, marked `forMe` false. Each message carries the
+     * viewer's own call (`call`), never another responder's; a message handed to its responder whose call ended
+     * meanwhile (a queued client back online) opens it again.
      */
     function viewFilter(messages, who, view = "mine") {
-        if (!on() || !Array.isArray(messages)) return messages;
-        const shown = filterView(messages, who, view);
+        if (!Array.isArray(messages)) return messages;
+        const slug = who?.agent?.slug ?? null;
+        const own = (m) => {
+            if (!m || typeof m !== "object" || !m.calls) return m;
+            const { calls: all, ...rest } = m;
+            const mine = slug ? all[slug] : null;
+            if (!mine) return rest;
+            const live = calls.get(mine.id);
+            if (live) {
+                calls.touch(live.id);
+                return { ...rest, call: callView(live) };
+            }
+            // Its call ended before it got the message: it opens again now that the responder starts on it.
+            const caller = {
+                owner: mine.owner,
+                callerId: m.isSelf ? ids().ownId : (m.senderId ?? null),
+                level: mine.level,
+                group: mine.group,
+            };
+            return { ...rest, call: callView(openCall(slug, m, caller, { by: mine.by ?? "reopen" })) };
+        };
+        if (!on()) return messages.map(own);
+        const shown = filterView(messages, who, view).map(own);
         // The ids of the guidelines in force for this caller where each routed message is (never their text).
         if (!who.agent || !routingNow()?.guidelines?.items?.length) return shown;
         return shown.map((m) => {
@@ -809,6 +1023,7 @@ ${n.threadId}`,
                 threadId: String(m.threadId),
                 senderId: m.senderId ?? null,
                 isSelf: Boolean(m.isSelf),
+                threadType: m.threadType ?? null,
             });
             return { ...m, route: { ...m.route, guidelines: g.guidelines.map((x) => x.id), guidelinesRev: g.rev } };
         });
@@ -822,28 +1037,13 @@ ${n.threadId}`,
             m.route.to === slug ||
             m.route.absence?.notifier === slug ||
             (m.route.observers ?? []).includes(slug);
-        if (view === "all" && slug && !cfgNow().isolation)
-            return messages.map((m) => (m.route ? { ...m, forMe: mine(m) } : m));
+        if (view === "all" && slug)
+            return messages
+                .filter((m) => mine(m) || access(who, m.threadId, "read").ok)
+                .map((m) => (m.route ? { ...m, forMe: mine(m) } : m));
         return messages
             .filter(mine)
             .map((m) => (m.route && m.route.to !== slug && slug ? { ...m, role: "observe" } : m));
-    }
-
-    // The owner's proven request opened this conversation to the caller (src/mcp/owner-access.js), outside its routes.
-    const hasOwnerAccess = (who, threadId) => Boolean(who?.agent && ownerAccess?.proofFor(who, threadId));
-
-    /** Per-agent privacy (Pro): whether the caller may read this conversation. */
-    function mayRead(who, threadId) {
-        const cfg = cfgNow();
-        if (!cfg?.enabled || !cfg.isolation || !who.agent) return true;
-        if (hasOwnerAccess(who, threadId)) return true;
-        forgetGoneAgents();
-        if (claims.allowedThreads(who.agent.slug).has(String(threadId))) return true;
-        refreshLabels();
-        if (routeGrants(cfg, who.agent.slug, threadId, labelOf)) return true;
-        // A service and the default route's agent read any conversation not routed to another agent (as they may write).
-        const open = who.agent.type === "service" || cfg.default?.target === who.agent.slug;
-        return open && !claims.routedElsewhere(who.agent.slug, threadId);
     }
 
     function staffOf(cfg, p) {
@@ -863,9 +1063,9 @@ ${n.threadId}`,
 
     /**
      * The console's requests, through the daemon channel (`/routing`) and the admin API (`/access/<ownId>/routing/...`):
-     * the routing events and the staff inbox (a staff member's routed conversations, reading one, answering from the
-     * account with his mark). A staff member reaches only what was routed to him; the console checks who he is, this
-     * checks what he may see.
+     * the routing events, the open calls, a rule's hand-off, a brief's answer, and the staff inbox (a staff member's
+     * routed conversations, reading one, answering from the account with his mark). A staff member reaches only what
+     * was routed to him; the console checks who he is, this checks what he may see.
      *
      * @param {object} p - `{action, ...}`
      * @returns {Promise<object>}
@@ -877,10 +1077,18 @@ ${n.threadId}`,
             const since = p.bootId === bootId && Number.isInteger(p.since) ? p.since : 0;
             return { bootId, seq, events: events.filter((e) => e.seq > since) };
         }
-        if (!cfg?.enabled) throw new Error("routing is off on this account");
-        // No claims, pauses or handoffs any more (owner, 2026-11-30): routing holds no conversation.
-        // A companion rule's hand-off passes one message (and the message it quotes) to an agent, as its #tag would.
-        if (action === "pass") return pass(cfg, p);
+        // The open calls, ids and levels only.
+        if (action === "calls")
+            return {
+                calls: calls.list().map((c) => ({
+                    ...callView(c),
+                    responder: c.responder,
+                    threadId: c.threadId,
+                    threadType: c.threadType,
+                    openedAt: new Date(c.openedAt).toISOString(),
+                    lastAt: new Date(c.lastAt).toISOString(),
+                })),
+            };
         // The answer to a `briefRequest` event: the conversation's Chat history brief, or why there is none.
         if (action === "brief") {
             const requestId = String(p.requestId ?? "");
@@ -891,6 +1099,10 @@ ${n.threadId}`,
                 throw new Error("threadId is not the request's conversation");
             return { taken: takeBriefAnswer(requestId, p) };
         }
+        // A companion rule's hand-off passes one message (and the message it quotes) to an agent, as its #tag would. It
+        // works whether routing is on or off (a hand-off is a call the automation makes; 18, b5).
+        if (action === "pass") return pass(cfg, p);
+        if (!cfg?.enabled) throw new Error("routing is off on this account");
         if (!["inbox", "thread", "send"].includes(action)) throw new Error(`unknown routing action "${action}"`);
         // ── The staff inbox (option A) ──
         const staff = staffOf(cfg, p);
@@ -905,10 +1117,13 @@ ${n.threadId}`,
         };
         if (action === "inbox") {
             const name = nameOf();
-            return { staff: me, threads: claims.routedTo(me).map((t) => ({ ...t, name: name(t.threadId) })) };
+            return {
+                staff: me,
+                threads: memory.staffInbox(me).map((t) => ({ ...t, claim: null, name: name(t.threadId) })),
+            };
         }
         const threadId = threadOf(p);
-        if (!claims.allowedThreads(me).has(threadId))
+        if (!memory.staffHas(me, threadId))
             return { refused: true, code: "NOT_ROUTED", message: "This conversation was not routed to you." };
         if (action === "thread") {
             if (typeof history !== "function") throw new Error("this daemon does not read conversations");
@@ -927,11 +1142,6 @@ ${n.threadId}`,
             const text = typeof p.text === "string" ? p.text.trim() : "";
             if (!text) throw new Error("text is empty");
             if (text.length > MAX_STAFF_TEXT) throw new Error(`text is longer than ${MAX_STAFF_TEXT} characters`);
-            const g = guardSend({ cfg, claims, agent: { slug: me }, threadId });
-            if (!g.ok) {
-                emit("refusedSend", { threadId, by: me, code: g.code });
-                return { refused: true, ...g };
-            }
             const threadType = p.threadType === "group" ? "group" : "dm";
             const mark = staff.mark || `👤 ${staff.name}:`;
             const r = await send(`${mark} ${text}`, threadId, threadType);
@@ -953,7 +1163,8 @@ ${n.threadId}`,
     }
 
     return {
-        claims,
+        memory,
+        calls,
         /** Write the saved state now (on shutdown). */
         flush: () => {
             if (stateFile) save();
@@ -962,55 +1173,31 @@ ${n.threadId}`,
         test,
         onIncoming,
         onOwn,
-        onAgentSend,
         viewFilter,
-        mayRead,
-        /** Whether per-agent privacy applies to this caller (routing and isolation on, an agent bound). */
-        isolates: (who) => Boolean(cfgNow()?.enabled && cfgNow()?.isolation && who?.agent),
-        /** My Documents: open to every agent, as its sends there are (guardSend's ownerChat). */
+        access,
+        callsOf,
+        done,
+        ownerLevel,
+        isOwner,
+        /** My Documents: the owner's own chat (a send there is telling him). */
         isMyDocuments,
-        hasOwnerAccess,
-        /** Note an owner's proven request opening a conversation (src/mcp/owner-access.js), ids only. */
-        noteOwnerAccess: (ids) => emit("ownerAccess", ids),
-        ready,
+        /** Before a routing decision: a setting naming a label matches by the labels read. */
+        ready: () => labelsFirst(),
         enabled: on,
-        guard: (who, threadId, quoteMsgId) => {
-            refreshLabels();
-            forgetGoneAgents();
-            const g = guardSend({
-                cfg: cfgNow(),
-                claims,
-                agent: who.agent,
-                threadId,
-                quoteMsgId,
-                ownerChat: isMyDocuments(threadId),
-                labelsOf: labelOf,
-            });
-            // The owner's verified request opened this conversation to the caller (src/mcp/owner-access.js).
-            if (!g.ok && g.code === "NOT_ROUTED" && hasOwnerAccess(who, threadId)) return { ok: true };
-            // The agent telling a sender of a client's absence may send there once, though the client holds the
-            // conversation (or it was never routed to it); the owner answering himself still stops it.
-            const pass = `${who.agent?.slug}
-${threadId}`;
-            // That one notice takes nothing: the conversation stays the client's (`pass`: the caller claims nothing).
-            if (!g.ok && g.code !== "HUMAN_ACTIVE" && (absencePass.get(pass) ?? 0) > now()) {
-                absencePass.delete(pass);
-                return { ok: true, pass: true };
-            }
-            return g;
-        },
         presenceOf,
         connectionOf,
         groupOf,
         guidelinesOf,
-        covers,
         brief,
-        /** Note a refused send (the guard's answer) in the routing events. */
+        /** Note a refused call (the access decision's code) in the routing events. */
         noteRefused(who, threadId, code) {
-            emit("refusedSend", { threadId: String(threadId), by: who.agent?.slug ?? null, code });
+            emit("refusedSend", {
+                threadId: threadId === null || threadId === undefined ? null : String(threadId),
+                by: who?.agent?.slug ?? null,
+                code,
+            });
         },
-        /** Where the events stand (the daemon's health carries it, so the controller reads new ones only). */
-        eventsHead: () => (on() ? { bootId, seq } : null),
+        eventsHead: () => (on() || companionOf() ? { bootId, seq } : null),
         serve,
     };
 }

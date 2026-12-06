@@ -127,6 +127,59 @@ describe("zalo_send_message: the other kinds of content", () => {
         }
     });
 
+    it("voice: a local .aac file is uploaded, then sent as a voice message from the address Zalo gave", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "zalo-send-voice-"));
+        const file = join(dir, "reply.aac");
+        writeFileSync(file, "a");
+        try {
+            const fa = fakeApi({
+                uploadAttachment: [{ fileType: "others", fileUrl: "https://cdn.test.invalid/up.aac" }],
+            });
+            const r = await send(fa, { voice: file });
+            assert.equal(r.isError, false, r.text);
+            assert.equal(r.body.kind, "voice");
+            assert.deepEqual(fa.calls[0], { method: "uploadAttachment", args: [[file], "777", 0] });
+            assert.deepEqual(fa.calls[1], {
+                method: "sendVoice",
+                args: [{ voiceUrl: "https://cdn.test.invalid/up.aac", ttl: 0 }, "777", 0],
+            });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("voice: not an .aac or .m4a file, or no address from Zalo, sends nothing", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "zalo-send-voice-"));
+        const mp3 = join(dir, "reply.mp3");
+        const m4a = join(dir, "reply.m4a");
+        writeFileSync(mp3, "a");
+        writeFileSync(m4a, "a");
+        try {
+            const fa = fakeApi();
+            const r = await send(fa, { voice: mp3 });
+            assert.equal(r.isError, true);
+            assert.match(r.text, /\.aac or \.m4a/);
+            assert.deepEqual(fa.calls, []);
+            const none = fakeApi({ uploadAttachment: [{ fileType: "others" }] });
+            const r2 = await send(none, { voice: m4a });
+            assert.equal(r2.isError, true);
+            assert.equal(
+                none.calls.some((c) => c.method === "sendVoice"),
+                false,
+            );
+            // A voice message carries no text, and goes alone.
+            const s = tools(fakeApi().api).schema("zalo_send_message");
+            assert.equal(s.safeParse({ threadId: "777", voice: m4a, text: "hi" }).success, false);
+            assert.equal(
+                s.safeParse({ threadId: "777", voice: m4a, voiceUrl: "https://a.test.invalid/x" }).success,
+                false,
+            );
+            assert.equal(s.safeParse({ threadId: "777", voice: { fileId: `f_${"a".repeat(24)}` } }).success, true);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it("bankCard: the bank's BIN, the number and the holder", async () => {
         const fa = fakeApi();
         const r = await send(fa, { bankCard: { bank: "vcb", accountNumber: "0123456789", holderName: "A" } });

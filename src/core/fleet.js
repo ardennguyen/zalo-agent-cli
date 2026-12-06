@@ -21,6 +21,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "./credentials.js";
+import { endedBy } from "./kick-marker.js";
 import { EXPIRY_FAIL_DAYS, EXPIRY_WARN_DAYS } from "./session-expiry.js";
 import { withFileLock, writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 import {
@@ -174,6 +175,8 @@ const HELD = new Set(["maintenance", "relogin", "kicked"]);
  *
  *  - `stopped`: no daemon runs for it
  *  - `kicked` with no daemon: it ended because another session took the account (its kick marker is there)
+ *  - `signed_out` with no daemon: it ended with exit 4 because Zalo keeps refusing the saved login (its revoked marker
+ *    is there, newer than any kick marker); the account is added again by QR
  *  - `unresponsive`: a daemon runs (its lock is held) but does not answer on its loopback channel
  *  - `down`: it answers, and its Zalo socket has been down at least `downForSec`
  *  - `maintenance`: it answers, and it is waiting for Zalo to come back from maintenance (nothing to do)
@@ -189,13 +192,13 @@ const HELD = new Set(["maintenance", "relogin", "kicked"]);
  *  - `degraded`: the socket is up but it has warnings (a webhook backlog, dead letters, open gaps)
  *  - `ok`
  *
- * @param {{ running: boolean, health: object|null, kicked?: object|null }} a - `health` is null when the daemon did
- *   not answer; `kicked` is the account's kick marker, if any
+ * @param {{ running: boolean, health: object|null, kicked?: object|null, revoked?: object|null }} a - `health` is
+ *   null when the daemon did not answer; `kicked` and `revoked` are the account's kick and revoked-login markers, if any
  * @param {{ downForSec?: number }} [o]
  * @returns {"ok"|"idle"|"degraded"|"starting"|"maintenance"|"relogin"|"yielded"|"kicked"|"signed_out"|"down"|"unresponsive"|"stopped"}
  */
-export function classifyAccount({ running, health, kicked = null }, { downForSec = 180 } = {}) {
-    if (!running) return kicked ? "kicked" : "stopped";
+export function classifyAccount({ running, health, kicked = null, revoked = null }, { downForSec = 180 } = {}) {
+    if (!running) return endedBy(kicked, revoked) ?? "stopped";
     if (!health) return "unresponsive";
     const socket = health.socket ?? {};
     // The daemon says yielded / signed out in its socket state; its account state and presence block say it too.

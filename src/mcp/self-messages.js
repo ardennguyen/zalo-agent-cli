@@ -148,3 +148,60 @@ export async function ownMyDocumentsView(msg, info, { normalize, agentSends = nu
     if (agentSends && (await agentSends.wasSentByAgent(normalized))) return null;
     return { ...normalized, isSelf: true };
 }
+
+/** How long the client ids this engine gave its own sends are remembered (an echo comes back in seconds). */
+const ENGINE_ID_TTL_MS = 60 * 60_000;
+const ENGINE_ID_MAX = 20_000;
+
+/**
+ * The client ids this daemon's session gave everything it sent (src/zalo/api.js `onClientId`): a message the
+ * account sent that carries one of them was sent by the engine (an agent's tool call, a notice, a staff relay),
+ * whatever tool or path sent it.
+ *
+ * @param {{now?: () => number, ttlMs?: number, max?: number}} [o]
+ * @returns {{note: (id: unknown) => void, has: (id: unknown) => boolean}}
+ */
+export function createEngineIds({ now = Date.now, ttlMs = ENGINE_ID_TTL_MS, max = ENGINE_ID_MAX } = {}) {
+    const ids = new Map(); // id -> until
+    return {
+        note(id) {
+            if (id === undefined || id === null || id === "") return;
+            ids.set(String(id), now() + ttlMs);
+            if (ids.size > max) ids.delete(ids.keys().next().value);
+        },
+        has(id) {
+            if (id === undefined || id === null || id === "") return false;
+            const until = ids.get(String(id));
+            if (!until) return false;
+            if (until <= now()) {
+                ids.delete(String(id));
+                return false;
+            }
+            return true;
+        },
+    };
+}
+
+/**
+ * Where one of the account's own messages came from (the own-message flag, `sentFrom` on the message): `"engine"`
+ * when this engine sent it (an agent through a tool, the router's notices, a staff relay: its client id was given
+ * here, or a tool reply or the sentBy record named it), else `"device"`: the owner typed it in a Zalo app on his
+ * phone, PC or web. Only a `device` message can call a responder or approve anything as the owner.
+ *
+ * Not seen from here: a send by another process on this machine (a CLI `msg send` beside the daemon) carries a client
+ * id this daemon never gave, and counts as `device`.
+ *
+ * @param {{msgId?: unknown, cliMsgId?: unknown}} msg - the normalized own message
+ * @param {object} deps
+ * @param {ReturnType<typeof createAgentSends>|null} [deps.agentSends]
+ * @param {ReturnType<typeof createEngineIds>|null} [deps.engineIds]
+ * @param {{lookup: (q: {msgId: string}) => object|null}|null} [deps.sentBy]
+ * @returns {Promise<"engine"|"device">}
+ */
+export async function ownMessageOrigin(msg, { agentSends = null, engineIds = null, sentBy = null } = {}) {
+    if (engineIds && (engineIds.has(msg?.cliMsgId) || engineIds.has(msg?.msgId))) return "engine";
+    if (agentSends && (await agentSends.wasSentByAgent(msg))) return "engine";
+    for (const id of [msg?.msgId, msg?.cliMsgId])
+        if (id !== undefined && id !== null && id !== "" && sentBy?.lookup?.({ msgId: String(id) })) return "engine";
+    return "device";
+}

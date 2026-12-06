@@ -65,7 +65,7 @@ const oauthSpec = (over = {}) =>
                 ? { status: "approved", redirect: "https://app.example.com/cb?code=x" }
                 : {
                       status: "retry",
-                      message: "Wrong approver password (1 failed).",
+                      message: "Wrong confirmation password (1 failed).",
                       failure: { secret: "password", reason: "wrong", failures: 1, retryAfterMs: 0 },
                   },
         ...over,
@@ -216,8 +216,8 @@ describe("the secure pages speak English and Vietnamese, with one look", () => {
         assert.match(html, /chỉ dùng được một lần/);
         const wrong = await post(t.url, { decision: "approve", secret: "nope" });
         const wrongHtml = await wrong.text();
-        assert.match(wrongHtml, /Wrong approver password \(1 failed\)\./);
-        assert.match(wrongHtml, /Sai mật khẩu người duyệt \(sai 1 lần\)\./);
+        assert.match(wrongHtml, /Wrong confirmation password \(1 failed\)\./);
+        assert.match(wrongHtml, /Sai mật khẩu xác nhận \(sai 1 lần\)\./);
         assert.doesNotMatch(wrongHtml, /nope/, "the typed secret is never written back");
         const right = await post(t.url, { decision: "approve", secret: "right-password-not-real" });
         assert.equal(right.status, 303, "approving still redirects to the app");

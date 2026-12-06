@@ -25,7 +25,8 @@
 
 import { randomBytes } from "node:crypto";
 import http from "node:http";
-import { newNonce, pageHeaders, requestedLang } from "../utils/page-kit.js";
+import { acceptedLang, newNonce, pageHeaders, requestedLang } from "../utils/page-kit.js";
+import { resolvePageBrand } from "./deploy-policy.js";
 import {
     CHOOSE_NOTICE,
     NO_CHECK_NOTICE,
@@ -291,13 +292,14 @@ const BARE_HEADERS = {
  * @param {import("http").ServerResponse} res
  * @param {number} code
  * @param {{title: object, body: string, cardClass?: string}} view
- * @param {{lang?: "en"|"vi"|null, ticket?: object|null}} [o]
+ * @param {{lang?: "en"|"vi"|null, ticket?: object|null, brand?: object|null}} [o] - `brand`: the deployment's
+ *   (`pages.brand`), null for the default header
  */
-function send(res, code, view, { lang = null, ticket = null } = {}) {
+function sendPage(res, code, view, { lang = null, ticket = null, brand = null } = {}) {
     const nonce = newNonce();
     const formAction = ["'self'", ...(ticket?.formActionOrigins ?? [])];
-    res.writeHead(code, pageHeaders(nonce, { formAction }));
-    res.end(renderView(view, { nonce, lang: lang ?? "en" }));
+    res.writeHead(code, pageHeaders(nonce, { formAction, dataImg: Boolean(brand?.mark) }));
+    res.end(renderView(view, { nonce, lang: lang ?? "en", brand }));
 }
 
 /** A status page (see statusView). */
@@ -357,16 +359,19 @@ function sameOrigin(req, publicUrl) {
  *
  * @param {import("http").IncomingMessage & {body?: object}} req
  * @param {import("http").ServerResponse} res
- * @param {{store: TicketStore, accountId: string, publicUrl?: string|null}} ctx
+ * @param {{store: TicketStore, accountId: string, publicUrl?: string|null, brand?: object|null}} ctx - `brand`: the
+ *   deployment's (`pages.brand`), null for the default header
  * @returns {Promise<boolean>}
  */
-export async function handleSecureRequest(req, res, { store, accountId, publicUrl = null }) {
+export async function handleSecureRequest(req, res, { store, accountId, publicUrl = null, brand = null }) {
     const path = String(req.url ?? "").split("?")[0];
     const m = PATH_SHAPE.exec(path);
     if (!m) return false;
-    // The page opens in the language its link asks for (`?lang=vi`); its script then follows the saved choice or the
-    // browser's language when the link asks none.
+    // The page opens in the language its link asks for (`?lang=vi`), else the browser's (Accept-Language); its script
+    // then follows the saved choice. Only the link's language is kept on the form's answer.
     const lang = requestedLang(req.url);
+    const pageLang = lang ?? acceptedLang(req.headers?.["accept-language"]);
+    const send = (r, code, view, o = {}) => sendPage(r, code, view, { ...o, lang: pageLang, brand });
     if (req.method !== "GET" && req.method !== "POST") {
         res.setHeader("Allow", "GET, POST");
         send(res, 405, statusOf("notAllowedTitle", "notAllowedText"), { lang });
@@ -395,7 +400,7 @@ export async function handleSecureRequest(req, res, { store, accountId, publicUr
         return true;
     }
     if (req.method === "GET") {
-        send(res, 200, formView(ticket, null, { lang }), { lang, ticket });
+        send(res, 200, formView(ticket, null, { lang, pageLang }), { lang, ticket });
         return true;
     }
 
@@ -418,7 +423,7 @@ export async function handleSecureRequest(req, res, { store, accountId, publicUr
     }
     if (ticket.kind === "confirm") {
         if (fields.decision !== "approve") {
-            send(res, 400, formView(ticket, CHOOSE_NOTICE, { lang }), { lang, ticket });
+            send(res, 400, formView(ticket, CHOOSE_NOTICE, { lang, pageLang }), { lang, ticket });
             return true;
         }
         if (!ticket.secretKind) {
@@ -436,7 +441,11 @@ export async function handleSecureRequest(req, res, { store, accountId, publicUr
         secret: fields.secret,
         // Not secrets: the OAuth approve page's agent choice (Companion Router).
         agent: typeof fields.agent === "string" ? fields.agent : undefined,
-        agentNew: typeof fields.agentNew === "string" ? fields.agentNew : undefined,
+        // The new agent's name only with "a new agent" chosen: otherwise whatever the field held is dropped here.
+        agentNew:
+            fields.agent === "+new"
+                ? [fields.agent_label, fields.agentNew].find((v) => typeof v === "string")
+                : undefined,
     };
     fields = null;
     let result;
@@ -454,7 +463,7 @@ export async function handleSecureRequest(req, res, { store, accountId, publicUr
     typed.pin = typed.newPin = typed.newPin2 = typed.secret = undefined;
     notice ??= noticeOf(result);
     if (result.status === "retry") {
-        send(res, 400, formView(ticket, notice, { lang }), { lang, ticket });
+        send(res, 400, formView(ticket, notice, { lang, pageLang }), { lang, ticket });
         return true;
     }
     store.settle(ticket, result.status, { message: result.message ?? null, outcome: result.outcome ?? null });
@@ -526,12 +535,26 @@ export class SecurePage {
         }
     }
 
+    /**
+     * The brand the pages show: the account's runtime policy `pages.brand` (read on every page, so a change applies at
+     * once), or null for the default header.
+     * @returns {{name: string, mark?: string, color?: string, colorDark?: string}|null}
+     */
+    brand() {
+        try {
+            return resolvePageBrand(this.accountId).brand;
+        } catch {
+            return null;
+        }
+    }
+
     /** The request handler, for an HTTP server to mount (src/mcp/mcp-http-transport.js). */
     handle(req, res) {
         return handleSecureRequest(req, res, {
             store: this.store,
             accountId: this.accountId,
             publicUrl: this.publicUrl,
+            brand: this.brand(),
         });
     }
 
@@ -541,10 +564,10 @@ export class SecurePage {
         const server = http.createServer((req, res) => {
             this.handle(req, res)
                 .then((handled) => {
-                    if (!handled) send(res, 404, statusOf("nothingTitle", "nothingText"));
+                    if (!handled) sendPage(res, 404, statusOf("nothingTitle", "nothingText"), { brand: this.brand() });
                 })
                 .catch(() => {
-                    if (!res.headersSent) send(res, 500, statusOf("errorTitle", "errorText"));
+                    if (!res.headersSent) sendPage(res, 500, statusOf("errorTitle", "errorText"));
                 });
         });
         await new Promise((resolve, reject) => {

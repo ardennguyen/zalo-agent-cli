@@ -178,14 +178,14 @@ describe("approve pages over HTTP (confirmMode human, stateless)", () => {
         const p = payloadOf(await gate({ accountDir: dir }));
         assert.equal(p.approverSecret, true);
         const html = await (await fetch(p.secureUrl)).text();
-        assert.match(html, /Approver password/);
+        assert.match(html, /Confirmation password/);
         assert.match(html, /name="secret" type="password"/);
 
         const wrong = await post(p.secureUrl, { decision: "approve", secret: "guessed-by-agent" });
         assert.equal(wrong.status, 400);
         const wrongHtml = await wrong.text();
         assert.doesNotMatch(wrongHtml, /guessed-by-agent/, "the secret typed is never written back");
-        assert.match(wrongHtml, /Wrong approver password/);
+        assert.match(wrongHtml, /Wrong confirmation password/);
         const noSecret = await post(p.secureUrl, { decision: "approve" });
         assert.equal(noSecret.status, 400, "a bare Approve click does not approve");
         assert.equal(await gate({ accountDir: dir, ticket: p.retryWith.ticket }).then((r) => r?.isError), true);

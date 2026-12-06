@@ -25,6 +25,11 @@
  *   presenting an already-rotated refresh token revokes the whole family. `/revoke` (RFC 7009) revokes a family. A
  *   token whose client was removed, or whose family was revoked or expired, is refused. Authorization codes live only
  *   in this process's memory, single use: a restart drops them, so a code cannot be replayed across one.
+ * - **Last used and clean-up.** A grant's use (an access token on /mcp, a refresh) is written down at most once an
+ *   hour (`lu`, and its client's `lastUsedAt`). The daemon's daily clean-up (src/core/access-removals.js) revokes a
+ *   grant not used for 30 days and removes a registered client left with no live grant and unused as long (never one
+ *   made through the access API). An app that registers again with the same name and redirect URIs (no secret) gets
+ *   its client back, and the grant it then gets replaces its earlier one for the same agent.
  */
 
 import { resolveRouting } from "./agents.js";
@@ -72,6 +77,13 @@ export const MAX_DYNAMIC_CLIENTS = 100;
 const UNUSED_CLIENT_TTL_MS = 24 * 3600 * 1000;
 /** Old refresh token hashes kept per family, to recognize a reused one. */
 const OLD_REFRESH_KEPT = 20;
+/**
+ * A grant (token family) not used for this long is revoked by the daily clean-up, and a registered client left with
+ * no live grant and not used for as long is removed (src/core/access-removals.js). Fixed, not a setting.
+ */
+export const UNUSED_GRANT_MS = 30 * 86_400_000;
+/** A use is written down at most this often per grant and client (no write per call). */
+const LAST_USED_WRITE_EVERY_SEC = 3600;
 /** Requests per client address per window. */
 export const RATE_LIMITS = Object.freeze({
     register: { max: 10, windowMs: 3600_000 },
@@ -224,6 +236,26 @@ export function redirectUriMatches(registered, given) {
 }
 
 /**
+ * One key for a set of redirect URIs, as {@link redirectUriMatches} compares them: an http loopback URI without its
+ * port (an app that listens on a new port at each sign-in is the same app), the others as written.
+ * @param {string[]} uris
+ * @returns {string}
+ */
+export function redirectSetKey(uris) {
+    const one = (u) => {
+        try {
+            const p = new URL(u);
+            if (p.protocol === "http:" && LOOPBACK_HOSTS.has(p.hostname.toLowerCase()))
+                return `http://${p.hostname.toLowerCase()}${p.pathname}${p.search}`;
+        } catch {
+            /* kept as written */
+        }
+        return String(u);
+    };
+    return JSON.stringify([...new Set(uris.map(one))].sort());
+}
+
+/**
  * The persisted OAuth state of one account: dynamically registered clients (secrets as hashes only) and token
  * families (refresh token hashes only). Kept in `file` (0600, replaced atomically on every change); with no file it
  * lives in memory only. The file is read again whenever it changed on disk (another process, the admin API's access
@@ -278,6 +310,31 @@ export function createOAuthStore({ file = null, now = () => Date.now() } = {}) {
         const f = typeof fam === "string" && Object.hasOwn(state.families, fam) ? state.families[fam] : null;
         return f && f.exp >= sec() ? f : null;
     };
+    /** Set a client's `lastUsedAt` to now unless it was set within the hour; whether it changed. */
+    const stampUse = (c) => {
+        const last = Date.parse(c.lastUsedAt ?? "");
+        if (Number.isFinite(last) && now() - last < LAST_USED_WRITE_EVERY_SEC * 1000) return false;
+        c.lastUsedAt = new Date(now()).toISOString();
+        return true;
+    };
+    /** The agent a family is for: the owner's pick, else its address's slug; null for none. */
+    const agentOfFamily = (f) => f.agt ?? /\/mcp\/a\/([a-z][a-z0-9-]{0,23})$/.exec(String(f.aud ?? ""))?.[1] ?? null;
+    /** When a family goes for want of use (epoch seconds): 30 days after its last use, or its expiry if sooner. */
+    const familyRemoveAt = (f) => {
+        const ref = typeof f.lu === "number" ? f.lu : typeof f.iat === "number" ? f.iat : sec();
+        return Math.min(f.exp, ref + UNUSED_GRANT_MS / 1000);
+    };
+    /** When a registered client goes (ms), or null for one made through the access API. */
+    const clientRemoveAt = (id, c) => {
+        if (isAccountClient(c)) return null;
+        const ref = Date.parse(c.lastUsedAt ?? c.createdAt ?? "");
+        let at = (Number.isFinite(ref) ? ref : now()) + UNUSED_GRANT_MS;
+        const t = sec();
+        for (const f of Object.values(state.families)) {
+            if (f.cid === id && f.exp >= t) at = Math.max(at, familyRemoveAt(f) * 1000);
+        }
+        return at;
+    };
 
     return {
         file,
@@ -315,13 +372,29 @@ export function createOAuthStore({ file = null, now = () => Date.now() } = {}) {
             if (n) save();
             return n;
         },
-        /** Note that a registered client got a token (it is no longer prunable as unused). */
+        /**
+         * Note that a stored client got or used a token (a client that never did is prunable as unused): written at
+         * most once an hour.
+         */
         touchClient(id) {
             const c = this.client(id);
-            if (c && !c.lastUsedAt) {
-                c.lastUsedAt = new Date(now()).toISOString();
-                save();
-            }
+            if (c && stampUse(c)) save();
+        },
+        /**
+         * Note that a grant was used (an access token opened `/mcp`): the family's `lu` and its client's
+         * `lastUsedAt`, written at most once an hour per family, never per call.
+         * @returns {boolean} whether it was written
+         */
+        touchFamily(fam) {
+            const f = liveFamily(fam);
+            if (!f) return false;
+            const t = sec();
+            if (typeof f.lu === "number" && t - f.lu < LAST_USED_WRITE_EVERY_SEC) return false;
+            f.lu = t;
+            const c = Object.hasOwn(state.clients, f.cid) ? state.clients[f.cid] : null;
+            if (c) stampUse(c);
+            save();
+            return true;
         },
         /** A live (not expired) token family, or null. */
         family: liveFamily,
@@ -365,6 +438,9 @@ export function createOAuthStore({ file = null, now = () => Date.now() } = {}) {
                 f.old = [...f.old, f.rt].slice(-OLD_REFRESH_KEPT);
                 f.rt = hashOf(next);
                 f.exp = sec() + refreshTtlSec;
+                // A refresh is a use of the grant (and of its client), written with the rotation itself.
+                f.lu = sec();
+                if (Object.hasOwn(state.clients, f.cid)) stampUse(state.clients[f.cid]);
                 save();
                 return { ok: true, family: f, fam, refreshToken: next };
             }
@@ -406,18 +482,133 @@ export function createOAuthStore({ file = null, now = () => Date.now() } = {}) {
             }
             if (changed) save();
         },
+        /**
+         * The daily clean-up (src/core/access-removals.js): drop expired grants and those not used for 30 days, then
+         * the registered clients left with no live grant and not used for 30 days. Clients made through the access
+         * API are never removed (their unused grants are). Grants of a client that no longer exists go silently.
+         * @param {(cid: string) => boolean} clientExists
+         * @returns {Array<{kind: "grant"|"client", id: string, reason: "unused"|"expired", clientId: string,
+         *   name: string|null, agent: string|null, lastUsedAt: string|null}>} what was removed
+         */
+        sweepUnused(clientExists = () => true) {
+            fresh();
+            const t = sec();
+            const removed = [];
+            let changed = false;
+            const nameOf = (cid) => (Object.hasOwn(state.clients, cid) ? state.clients[cid].name || null : null);
+            for (const [fam, f] of Object.entries(state.families)) {
+                // A family stored before its issue time was kept gets 30 days from now.
+                if (typeof f.lu !== "number" && typeof f.iat !== "number") {
+                    f.lu = t;
+                    changed = true;
+                }
+                const gone = !clientExists(f.cid);
+                const expired = f.exp < t;
+                const unused = (typeof f.lu === "number" ? f.lu : f.iat) + UNUSED_GRANT_MS / 1000 <= t;
+                if (!gone && !expired && !unused) continue;
+                delete state.families[fam];
+                changed = true;
+                // A client_credentials token (no refresh) that ran out, or a client already removed, is no news.
+                if (gone || !f.rt) continue;
+                removed.push({
+                    kind: "grant",
+                    id: fam,
+                    reason: unused ? "unused" : "expired",
+                    clientId: f.cid,
+                    name: nameOf(f.cid),
+                    agent: agentOfFamily(f),
+                    lastUsedAt: typeof f.lu === "number" ? new Date(f.lu * 1000).toISOString() : null,
+                });
+            }
+            for (const [id, c] of Object.entries(state.clients)) {
+                if (isAccountClient(c)) continue;
+                if (!c.createdAt && !c.lastUsedAt) {
+                    c.createdAt = new Date(now()).toISOString();
+                    changed = true;
+                }
+                if (Object.values(state.families).some((f) => f.cid === id)) continue;
+                const at = clientRemoveAt(id, c);
+                if (at === null || at > now()) continue;
+                delete state.clients[id];
+                changed = true;
+                removed.push({
+                    kind: "client",
+                    id,
+                    reason: "unused",
+                    clientId: id,
+                    name: c.name || null,
+                    agent: null,
+                    lastUsedAt: c.lastUsedAt ?? null,
+                });
+            }
+            if (changed) save();
+            return removed;
+        },
+        /**
+         * A new sign-in of an app replaces its earlier ones: revoke the client's other refreshable grants for the
+         * same agent (none, or the same slug), keeping `keepFam`.
+         * @returns {Array<{kind: "grant", id: string, reason: "replaced", clientId: string, name: string|null,
+         *   agent: string|null, lastUsedAt: string|null}>} what was revoked
+         */
+        replaceEarlierGrants(keepFam) {
+            fresh();
+            const kept = Object.hasOwn(state.families, keepFam) ? state.families[keepFam] : null;
+            if (!kept) return [];
+            const agent = agentOfFamily(kept);
+            const removed = [];
+            for (const [fam, f] of Object.entries(state.families)) {
+                if (fam === keepFam || f.cid !== kept.cid || !f.rt || agentOfFamily(f) !== agent) continue;
+                delete state.families[fam];
+                removed.push({
+                    kind: "grant",
+                    id: fam,
+                    reason: "replaced",
+                    clientId: f.cid,
+                    name: Object.hasOwn(state.clients, f.cid) ? state.clients[f.cid].name || null : null,
+                    agent,
+                    lastUsedAt: typeof f.lu === "number" ? new Date(f.lu * 1000).toISOString() : null,
+                });
+            }
+            if (removed.length) save();
+            return removed;
+        },
+        /**
+         * A registered public client of the same app (same name, same redirect URIs, a loopback one with any port),
+         * to give again to an app that registers anew at each sign-in; null when there is none.
+         * @param {{name: string, redirectUris: string[]}} app
+         */
+        reusableClient({ name, redirectUris }) {
+            fresh();
+            if (!name || !Array.isArray(redirectUris) || !redirectUris.length) return null;
+            const want = redirectSetKey(redirectUris);
+            let best = null;
+            for (const c of Object.values(state.clients)) {
+                if (isAccountClient(c) || c.secretHash || (c.authMethod ?? "none") !== "none" || c.name !== name)
+                    continue;
+                if (!Array.isArray(c.redirectUris) || redirectSetKey(c.redirectUris) !== want) continue;
+                // The one in use most recently, so the app finds its grants again.
+                const ref = Date.parse(c.lastUsedAt ?? c.createdAt ?? "") || 0;
+                if (!best || ref > best.ref) best = { c, ref };
+            }
+            return best?.c ?? null;
+        },
         /** The stored clients, registered and made through the access API (no secret hash). */
         listClients() {
             fresh();
-            return Object.values(state.clients).map((c) => ({
-                clientId: c.clientId,
-                name: c.name || null,
-                redirectUris: Array.isArray(c.redirectUris) ? c.redirectUris : [],
-                confidential: Boolean(c.secretHash),
-                createdAt: c.createdAt ?? null,
-                lastUsedAt: c.lastUsedAt ?? null,
-                source: isAccountClient(c) ? "account" : "dynamic",
-            }));
+            return Object.values(state.clients).map((c) => {
+                const at = clientRemoveAt(c.clientId, c);
+                return {
+                    clientId: c.clientId,
+                    name: c.name || null,
+                    redirectUris: Array.isArray(c.redirectUris) ? c.redirectUris : [],
+                    confidential: Boolean(c.secretHash),
+                    createdAt: c.createdAt ?? null,
+                    lastUsedAt: c.lastUsedAt ?? null,
+                    source: isAccountClient(c) ? "account" : "dynamic",
+                    // When the daily clean-up removes it if it is not used again (never for one made here).
+                    removeAfter: at === null ? null : new Date(at).toISOString(),
+                };
+            });
         },
         /** The live grants (token families): ids, clients and times only. */
         listGrants() {
@@ -433,8 +624,12 @@ export function createOAuthStore({ file = null, now = () => Date.now() } = {}) {
                     expiresAt: new Date(f.exp * 1000).toISOString(),
                     refreshable: Boolean(f.rt),
                     // The agent this grant is for: its address (`/mcp/a/<slug>`), or the owner's pick on the approve page.
-                    agent: f.agt ?? /\/mcp\/a\/([a-z][a-z0-9-]{0,23})$/.exec(String(f.aud ?? ""))?.[1] ?? null,
+                    agent: agentOfFamily(f),
                     agentName: f.agn ?? null,
+                    // Its last use (an access token on /mcp or a refresh, written at most hourly); null: not used yet.
+                    lastUsedAt: typeof f.lu === "number" ? new Date(f.lu * 1000).toISOString() : null,
+                    // When it goes if not used again: 30 days after its last use (or its issue), or its expiry.
+                    removeAfter: new Date(familyRemoveAt(f) * 1000).toISOString(),
                 }));
         },
         /** Remove a stored client (registered or made here) and every grant it holds. Returns the grants revoked, or -1. */
@@ -640,6 +835,7 @@ function grantScope(requested) {
  * @param {import("../core/secure-page.js").SecurePage|null} [ctx.securePage] - the approve page
  * @param {() => object} [ctx.approver] - approverFor's answer for the approve page (src/core/approval.js)
  * @param {() => number} [ctx.now]
+ * @param {(removed: object[]) => void} [ctx.onRemoved] - told of grants a new sign-in replaced (src/core/access-removals.js)
  *
  * The routes are mounted when the configuration turns OAuth on or the server has a publicUrl (a fixed issuer), and
  * then follow the account's mode (./oauth-settings.js) on every request, so the console switches it live: `off` answers
@@ -650,7 +846,8 @@ function grantScope(requested) {
  *   verifyBearer: (token: string, req?: import("express").Request) => boolean,
  *   identifyBearer: (token: string, req?: import("express").Request) => {clientId: string, grantId: string|null,
  *     scope: string|null}|null,
- *   resourceMetadataUrl: (req: import("express").Request) => string|null, store: object|null}}
+ *   resourceMetadataUrl: (req: import("express").Request) => string|null, sweep: () => object[],
+ *   store: object|null}}
  */
 export function mountOAuth(app, ctx) {
     const { oauth, authToken, isTls, trustedProxies = [], securePage = null, approver = null } = ctx;
@@ -680,6 +877,7 @@ export function mountOAuth(app, ctx) {
             verifyBearer: () => false,
             identifyBearer: () => null,
             resourceMetadataUrl: () => null,
+            sweep: () => [],
             store: null,
         };
     }
@@ -724,7 +922,16 @@ export function mountOAuth(app, ctx) {
         return null;
     };
     // Grants of a client that no longer exists go; those of a client the mode does not admit now are only refused.
-    store.prune((cid) => configured.has(cid) || Boolean(store.client(cid)));
+    const clientExists = (cid) => configured.has(cid) || Boolean(store.client(cid));
+    store.prune(clientExists);
+    /** What the clean-up removed (src/core/access-removals.js records and audits it); never throws. */
+    const onRemoved = (removed) => {
+        try {
+            ctx.onRemoved?.(removed);
+        } catch (e) {
+            console.error(`[mcp-oauth] a removal could not be recorded: ${e.message}`);
+        }
+    };
 
     // Authorization codes: memory only (a restart drops them), single use; a redeemed one remembers its family.
     const codes = new Map();
@@ -834,13 +1041,29 @@ export function mountOAuth(app, ctx) {
         if (!Array.isArray(responseTypes) || responseTypes.some((t) => t !== "code")) {
             return oauthError(res, 400, "invalid_client_metadata", "response_types: code");
         }
+        const name = typeof body.client_name === "string" ? body.client_name.slice(0, 80) : "";
+        // The same app registering again at a new sign-in (same name and redirect URIs, no secret) gets its client
+        // back, so a sign-in leaves no stale twin; the grant it then gets replaces its earlier one for the same agent.
+        // Its id is no credential: the owner still approves the sign-in, with PKCE.
+        const again = method === "none" ? store.reusableClient({ name, redirectUris: uris }) : null;
+        if (again) {
+            res.set("Cache-Control", "no-store").set("Pragma", "no-cache");
+            return res.status(201).json({
+                client_id: again.clientId,
+                client_id_issued_at: Math.floor((Date.parse(again.createdAt ?? "") || now()) / 1000),
+                client_name: again.name,
+                redirect_uris: uris,
+                token_endpoint_auth_method: "none",
+                grant_types: grants,
+                response_types: ["code"],
+            });
+        }
         if (store.clientCount() >= MAX_DYNAMIC_CLIENTS) store.pruneUnusedClients();
         if (store.clientCount() >= MAX_DYNAMIC_CLIENTS) {
             return oauthError(res, 400, "invalid_client_metadata", "Too many registered clients on this server");
         }
         const clientId = `dyn_${randomBytes(16).toString("hex")}`;
         const clientSecret = method === "none" ? null : `zmcp_cs_${randomBytes(32).toString("base64url")}`;
-        const name = typeof body.client_name === "string" ? body.client_name.slice(0, 80) : "";
         const createdAt = new Date(now()).toISOString();
         store.addClient({
             clientId,
@@ -1094,6 +1317,9 @@ export function mountOAuth(app, ctx) {
             });
             redeemed.set(h, { fam, exp: code.exp });
             if (client.kind !== "configured") store.touchClient(client.clientId);
+            // Signing in again with the same app replaces its earlier grant for the same agent.
+            const replaced = store.replaceEarlierGrants(fam);
+            if (replaced.length) onRemoved(replaced);
             const at = issueAccess({ ...code, fam });
             return res.status(200).json({
                 access_token: at.token,
@@ -1197,9 +1423,20 @@ export function mountOAuth(app, ctx) {
         const f = store.family(at.fam);
         // The agent the owner picked on the approve page for a grant on /mcp (kept with the grant).
         if (!agent && f?.agt && AGENT_SLUG.test(f.agt)) agent = f.agt;
-        return f && f.cid === at.cid
-            ? { clientId: at.cid, grantId: at.fam, scope: at.scp ?? null, agent, issuedAt: f.iat ? f.iat * 1000 : null }
-            : null;
+        if (!f || f.cid !== at.cid) return null;
+        // Its use, written at most once an hour per grant (src/core/access-removals.js); never fails the request.
+        try {
+            store.touchFamily(at.fam);
+        } catch (e) {
+            console.error(`[mcp-oauth] a grant's last use could not be written: ${e.message}`);
+        }
+        return {
+            clientId: at.cid,
+            grantId: at.fam,
+            scope: at.scp ?? null,
+            agent,
+            issuedAt: f.iat ? f.iat * 1000 : null,
+        };
     };
     /**
      * Which OAuth client (and grant) a bearer token belongs to, or null when it opens nothing: the caller's identity
@@ -1226,6 +1463,8 @@ export function mountOAuth(app, ctx) {
         identifyBearer,
         resourceMetadataUrl: (req) =>
             `${issuerOf(req)}/.well-known/oauth-protected-resource/mcp${agentOfPath(req) ? `/a/${agentOfPath(req)}` : ""}`,
+        // The daily clean-up's OAuth step: returns what it removed, for the caller to record.
+        sweep: () => store.sweepUnused(clientExists),
         store,
     };
 }

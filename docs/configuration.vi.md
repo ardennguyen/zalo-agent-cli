@@ -253,6 +253,18 @@ Các route của admin API (cùng thông tin xác thực admin; mọi lần từ
     những client mà daemon của tài khoản phục vụ: client chính lấy từ môi trường của chính nó
     (`ZALO_MCP_OAUTH_CLIENT_ID[_<ownId>]`, kể cả `<env-dir>/<ownId>.env` của fleet) hoặc `mcp-config.json`, và `oauth.clients[]`.
     Mỗi client trong danh sách có `source`: `config`, `dynamic` (tự đăng ký) hoặc `account` (tạo tại đây).
+  - **Dùng lần cuối và tự dọn** (hành vi cố định, không có cài đặt). Mỗi grant có `lastUsedAt` (lần cuối một access
+    token mở `/mcp` hoặc làm mới; `null`: chưa dùng từ khi được duyệt), mỗi client và khóa API cũng có `lastUsedAt`, ghi
+    nhiều nhất mỗi giờ một lần, không ghi theo từng lệnh. Daemon đang chạy dọn ngay sau khi khởi động rồi mỗi ngày: grant
+    không dùng 30 ngày bị thu hồi, client tự đăng ký (`dynamic`) không còn grant nào và không dùng 30 ngày bị xóa (client
+    tạo tại đây hoặc cấu hình sẵn thì không bao giờ), khóa API không dùng 90 ngày bị thu hồi trừ khi có `keep`. Mỗi mục có
+    `removeAfter`, thời điểm nó bị gỡ nếu không dùng lại (`null`: không bao giờ), để console báo trước. Mỗi lần gỡ là một
+    dòng trong nhật ký audit chính sách (chỉ id) và một mục trong `GET .../removals` (và `removals` của bản tổng hợp), mới
+    nhất trước, giữ 90 ngày: `{at, kind: grant|client|apiKey, id, reason, clientId, name, agent, lastUsedAt}`, `reason` là
+    `unused`, `expired` (grant có refresh token đã hết hạn: cũng là không dùng) hoặc `replaced`. Một ứng dụng đăng ký lại
+    với cùng tên và cùng redirect URI, không có secret (URI http loopback với cổng bất kỳ), nhận lại client cũ của nó, và
+    grant nó nhận sau đó thay thế (thu hồi) grant cũ của nó cho cùng agent (`reason: replaced`); vì vậy cùng một ứng dụng
+    đăng nhập trên hai máy cho cùng agent chỉ giữ một lần đăng nhập.
   - `GET|PUT .../oauth/settings` (`{mode}`: `off`, `automatic` hoặc `specific`) -> `{mode, source, approverSet,
     publicUrl}`, cách các ứng dụng AI đăng nhập vào MCP server của tài khoản, được daemon đang chạy áp dụng ở yêu cầu kế
     tiếp (không cần khởi động lại). `off`: mọi route OAuth trả 404 như server chỉ dùng bearer; các grant đã cấp được giữ
@@ -271,9 +283,10 @@ Các route của admin API (cùng thông tin xác thực admin; mọi lần từ
     redirectUris, createdAt}`: một client bí mật (`client_secret_post` hoặc `client_secret_basic` ở `/token`) mà secret chỉ
     hiện lần này; chỉ giữ SHA-256 của nó. `409 CLIENT_EXISTS` khi id đã dùng, `409 CLIENT_LIMIT` khi quá 50.
     `DELETE .../oauth/clients/<clientId>` xóa nó và các grant của nó.
-  - `GET|POST .../api-keys` (`{label, expiresAt?}` -> `201 {keyId, label, createdAt, expiresAt, key}`: khóa, dạng
-    `zak_<keyId>_<secret>`, chỉ hiện một lần; chỉ giữ SHA-256 của nó, niêm phong trong `api-keys.json`), `DELETE
-    .../api-keys/<keyId>`. Một khóa là bearer cho MCP server của tài khoản bên cạnh `ZALO_MCP_AUTH_TOKEN` (khóa cũ, vẫn
+  - `GET|POST .../api-keys` (`{label, expiresAt?, keep?}` -> `201 {keyId, label, createdAt, expiresAt, lastUsedAt,
+    keep, removeAfter, key}`: khóa, dạng `zak_<keyId>_<secret>`, chỉ hiện một lần; chỉ giữ SHA-256 của nó, niêm phong
+    trong `api-keys.json`), `PUT .../api-keys/<keyId>` (`{keep: true|false}`: `keep` miễn cho khóa riêng của một dịch vụ
+    khỏi việc tự dọn), `DELETE .../api-keys/<keyId>`. Một khóa là bearer cho MCP server của tài khoản bên cạnh `ZALO_MCP_AUTH_TOKEN` (khóa cũ, vẫn
     dùng được); khóa đầu tiên bật kiểm tra bearer cho server chưa có.
   - `GET|PUT .../webhook` (`{url}` hoặc `{url: null}`: khóa chính sách `webhook` của tài khoản), `POST|DELETE
     .../webhook/secret` (xoay: bí mật mới hiện một lần và ký lần gửi kế tiếp, đứng trước `ZALO_WEBHOOK_SECRET` và

@@ -246,6 +246,17 @@ describe("controller routes", () => {
         );
     });
 
+    it("a daemon that ended on a refused login (exit 4) is signed_out, not stopped", async () => {
+        const { controller, probes } = await rig();
+        probes.set(A, { running: false, kicked: false, revoked: true });
+        await controller.poll();
+        assert.equal(controller.states()[A], "signed_out");
+        assert.equal(controller.states()[B], "stopped", "no marker: an ordinary stop");
+        probes.set(A, { running: false, kicked: false, revoked: false });
+        await controller.poll();
+        assert.equal(controller.states()[A], "stopped", "a login cleared the marker");
+    });
+
     it("a start after a kick is a takeover, said in the reply", async () => {
         const { call, controller, probes } = await rig();
         probes.set(A, { running: false, kicked: true });

@@ -163,7 +163,7 @@ import {
     sessionRenewedSystemEvent,
 } from "../core/session-renew.js";
 import { createSocketHost, EXIT_CODE } from "../core/socket-host.js";
-import { clearKickMarker, kickFile } from "../core/kick-marker.js";
+import { clearKickMarker, kickFile, revokedFile, writeRevokedMarker } from "../core/kick-marker.js";
 import { DEBUG_MARK, LOG_LEVELS } from "../core/log-sink.js";
 import { registerMCPWebhookCommands } from "./mcp-webhook.js";
 import { registerMCPApproverCommand } from "./mcp-approver.js";
@@ -2287,6 +2287,8 @@ export function registerMCPCommands(program) {
                     // ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1.
                     if (daemonPresence.signOut(e)) return;
                     accountState.note("login_needed", { exitCode: EXIT_CODE.SESSION_REVOKED });
+                    // Left for `fleet status` and the fleet controller: this stop is a refused login (`signed_out`).
+                    writeRevokedMarker(revokedFile(accountDir));
                     dropLock();
                     process.exit(EXIT_CODE.SESSION_REVOKED);
                 },

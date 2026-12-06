@@ -8,7 +8,17 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { clearKickMarker, kickFile, readKickMarker, writeKickMarker } from "../../src/core/kick-marker.js";
+import {
+    clearKickMarker,
+    endedBy,
+    endedByMarker,
+    kickFile,
+    readKickMarker,
+    readRevokedMarker,
+    revokedFile,
+    writeKickMarker,
+    writeRevokedMarker,
+} from "../../src/core/kick-marker.js";
 
 describe("kick marker", () => {
     let dir;
@@ -40,5 +50,29 @@ describe("kick marker", () => {
         const blocker = join(dir, "a-file");
         writeFileSync(blocker, "x");
         assert.equal(writeKickMarker(join(blocker, "k.json"), { via: "x" }), false);
+    });
+
+    it("a refused login (exit 4) leaves revoked.json, and a login forgets it with the kick", () => {
+        const acc = mkdtempSync(join(dir, "acc-"));
+        assert.equal(endedByMarker(acc), null, "no marker: an ordinary stop");
+        assert.equal(writeRevokedMarker(revokedFile(acc), { at: 7 }), true);
+        assert.deepEqual(readRevokedMarker(revokedFile(acc)), { at: 7, via: "session-revoked" });
+        assert.equal(endedByMarker(acc), "signed_out");
+        // What a login, a QR add, a renewal and a connect call: both ends are forgotten.
+        clearKickMarker(kickFile(acc));
+        assert.equal(readRevokedMarker(revokedFile(acc)), null);
+        assert.equal(endedByMarker(acc), null);
+    });
+
+    it("with both markers the later end wins", () => {
+        const acc = mkdtempSync(join(dir, "both-"));
+        writeKickMarker(kickFile(acc), { via: "frame-3000", at: 10 });
+        writeRevokedMarker(revokedFile(acc), { at: 20 });
+        assert.equal(endedByMarker(acc), "signed_out", "kicked, started again, then the saved login was refused");
+        writeKickMarker(kickFile(acc), { via: "frame-3000", at: 30 });
+        assert.equal(endedByMarker(acc), "kicked");
+        assert.equal(endedBy(null, null), null);
+        assert.equal(endedBy({ at: 1 }, null), "kicked");
+        assert.equal(endedBy(null, { at: 1 }), "signed_out");
     });
 });

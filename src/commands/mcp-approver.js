@@ -29,7 +29,7 @@ const ACTIONS = ["set", "status", "remove"];
 export function registerMCPApproverCommand(mcp, program) {
     mcp.command("approver <action>")
         .description(
-            "The approver password of approve pages (confirmMode human): set (typed at a hidden prompt, or " +
+            "The confirmation password of approve pages (confirmMode human): set (typed at a hidden prompt, or " +
                 "--stdin), status, or remove. Only a salted scrypt hash is stored",
         )
         .option("--account <id>", "Account (default: the active one)")
@@ -56,8 +56,8 @@ export function registerMCPApproverCommand(mcp, program) {
                 output({ accountId: ownId, approverPassword: s.set, setAt: s.setAt }, json, () =>
                     info(
                         s.set
-                            ? `An approver password is set (since ${s.setAt}).`
-                            : "No approver password is set: approve pages ask only for a click unless approval.secret " +
+                            ? `A confirmation password is set (since ${s.setAt}).`
+                            : "No confirmation password is set: approve pages ask only for a click unless approval.secret " +
                                   'is "pin".',
                     ),
                 );
@@ -66,7 +66,9 @@ export function registerMCPApproverCommand(mcp, program) {
             if (action === "remove") {
                 const had = removeApproverPassword(dir);
                 output({ accountId: ownId, removed: had, approverPassword: false }, json, () =>
-                    had ? success("Approver password removed.") : info("There was no approver password to remove."),
+                    had
+                        ? success("Confirmation password removed.")
+                        : info("There was no confirmation password to remove."),
                 );
                 return;
             }
@@ -78,7 +80,7 @@ export function registerMCPApproverCommand(mcp, program) {
                     error("No terminal to ask on: pipe the password with --stdin (never pass it as an argument).");
                     process.exit(2);
                 } else {
-                    password = await promptSecret("New approver password: ");
+                    password = await promptSecret("New confirmation password: ");
                     const problem = approverPasswordProblem(password);
                     if (problem) {
                         error(problem);
@@ -93,10 +95,10 @@ export function registerMCPApproverCommand(mcp, program) {
                 const { setAt } = setApproverPassword(dir, password);
                 password = null;
                 output({ accountId: ownId, approverPassword: true, setAt }, json, () =>
-                    success("Approver password saved (as a salted hash). Approve pages now ask for it."),
+                    success("Confirmation password saved (as a salted hash). Approve pages now ask for it."),
                 );
             } catch (e) {
-                error(`Could not set the approver password: ${e.message}`);
+                error(`Could not set the confirmation password: ${e.message}`);
                 process.exit(1);
             }
         });

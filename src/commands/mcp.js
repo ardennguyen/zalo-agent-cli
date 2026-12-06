@@ -359,8 +359,8 @@ export function warnApprovalPolicy({ config, accountId, accountDir, hasWebhook, 
     const clickOnly = approval.secret === "none" || (approval.secret === "auto" && !approverStatus(accountDir).set);
     if (mode === "human" && linkReachesAgent && clickOnly) {
         lines.push(
-            'confirmMode is "human" and approve links reach the agent with no approver secret: an agent that can ' +
-                "open a link could approve its own action. Set an approver password (`zalo-agent mcp approver set`), " +
+            'confirmMode is "human" and approve links reach the agent with no confirmation secret: an agent that can ' +
+                "open a link could approve its own action. Set a confirmation password (`zalo-agent mcp approver set`), " +
                 'or approval.secret "pin", or approval.deliver "webhook".',
         );
     }
@@ -1257,7 +1257,7 @@ export function registerMCPCommands(program) {
                             ]
                                 .filter(Boolean)
                                 .join(", ")}); each connection is approved with the ` +
-                                `${approvalSecret === "pin" ? "hidden-chat PIN" : "approver password"}` +
+                                `${approvalSecret === "pin" ? "hidden-chat PIN" : "confirmation password"}` +
                                 (approvalSecret !== "pin" && !approverStatus(accountDir).set
                                     ? " (none is set: run `zalo-agent mcp approver set` before connecting an app)"
                                     : ""),

@@ -16,7 +16,7 @@ import { ICONS, PAGE_LANGS, bi, esc, renderPage } from "../utils/page-kit.js";
 /** The words of the pages that do not depend on a ticket. */
 export const SECURE_TEXT = Object.freeze({
     en: Object.freeze({
-        approverPassword: "Approver password",
+        approverPassword: "Confirmation password",
         approvePin: "Hidden-chat PIN (to approve)",
         pin: "Hidden-chat PIN",
         currentPin: "Current PIN",
@@ -92,7 +92,7 @@ export const SECURE_TEXT = Object.freeze({
         couldNot: "It could not be completed: {why}",
     }),
     vi: Object.freeze({
-        approverPassword: "Mật khẩu người duyệt",
+        approverPassword: "Mật khẩu xác nhận",
         approvePin: "Mã PIN trò chuyện ẩn (để duyệt)",
         pin: "Mã PIN trò chuyện ẩn",
         currentPin: "Mã PIN hiện tại",
@@ -203,11 +203,11 @@ export function failureVi(failure) {
     }
     if (secret === "password") {
         if (reason === "none")
-            return "Chưa đặt mật khẩu người duyệt: chủ tài khoản đặt bằng `zalo-agent mcp approver set`.";
+            return "Chưa đặt mật khẩu xác nhận: chủ tài khoản đặt bằng `zalo-agent mcp approver set`.";
         if (reason === "locked") return `Nhập sai mật khẩu quá nhiều lần: hãy thử lại sau ${secs(retryAfterMs)} giây.`;
         if (reason === "wrong") {
             return (
-                `Sai mật khẩu người duyệt (${times(failures)}).` +
+                `Sai mật khẩu xác nhận (${times(failures)}).` +
                 (retryAfterMs ? ` Hãy đợi ${secs(retryAfterMs)} giây trước khi thử lại.` : "")
             );
         }

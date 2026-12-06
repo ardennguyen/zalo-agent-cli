@@ -384,7 +384,7 @@ describe("createHTTPServer — HTTPS with TLS cert & key", () => {
                 check: async (typed) =>
                     typed === "approver-password-not-real"
                         ? { status: "approved" }
-                        : { status: "retry", message: "Wrong approver password." },
+                        : { status: "retry", message: "Wrong confirmation password." },
             }),
         };
         const redirectUri = "https://vertexaisearch.cloud.google.com/oauth-redirect";

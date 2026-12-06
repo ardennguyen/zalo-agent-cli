@@ -66,7 +66,7 @@ const fakeApprover = () => ({
     check: async (typed) =>
         typed === PASSWORD
             ? { status: "approved", message: "Approved." }
-            : { status: "retry", message: "Wrong approver password." },
+            : { status: "retry", message: "Wrong confirmation password." },
 });
 
 const servers = [];
@@ -326,7 +326,7 @@ describe("A2: a code only after the owner approves, and only to a registered red
         const a = await approve(s.port, { password: "wrong-password" });
         assert.ok(!/code=/.test(a.start.headers.location), "no code before approval");
         assert.equal(a.page.status, 200);
-        assert.match(a.page.text, /Approver password/);
+        assert.match(a.page.text, /Confirmation password/);
         assert.match(a.page.text, /connector/);
         // Which app asks, in both languages, and where the answer goes: the callback's host, never its path.
         assert.match(a.page.text, /Allow access to your Zalo account\?/);

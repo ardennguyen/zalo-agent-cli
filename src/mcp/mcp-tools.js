@@ -314,7 +314,31 @@ const threadTypeName = (type) => (Number(type) === THREAD_GROUP ? "group" : "dm"
 const MEMBER_NAME_BATCH = 50;
 
 /** The kinds of content zalo_send_message sends besides text; one per call. */
-const SEND_MODES = ["filePath/files", "link", "cardUserId", "sticker", "voiceUrl", "video", "bankCard", "qrTransfer"];
+const SEND_MODES = [
+    "filePath/files",
+    "link",
+    "cardUserId",
+    "sticker",
+    "voiceUrl",
+    "voice",
+    "video",
+    "bankCard",
+    "qrTransfer",
+];
+
+/** The audio files `voice` sends as a voice message (Zalo's own voice notes are AAC). */
+const VOICE_EXTS = new Set(["aac", "m4a"]);
+
+/**
+ * A voice file's extension, lowercase, from its name (a path's last part, an upload's or download's own name).
+ *
+ * @param {{name?: string, path?: string}} file
+ * @returns {string}
+ */
+const voiceExtOf = (file) => {
+    const name = String(file?.name || file?.path || "");
+    return name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+};
 
 /**
  * Which of SEND_MODES a zalo_send_message call gives, by its input names.
@@ -330,6 +354,7 @@ function sendModes(val) {
         val.cardUserId && "cardUserId",
         val.sticker && "sticker",
         val.voiceUrl && "voiceUrl",
+        val.voice && "voice",
         val.video && "video",
         val.bankCard && "bankCard",
         val.qrTransfer && "qrTransfer",
@@ -929,7 +954,14 @@ export function registerTools(
         if (refusal) return err(refusal);
         const mark = who ? markOf(who, args.threadId) : "";
         const text = args.text ? (mark ? prefixMark({ text: args.text }, mark).text : args.text) : undefined;
-        const items = Array.isArray(args.files) ? args.files : args.filePath ? [args.filePath] : [];
+        // A voice file goes as a file: the Bot API sends an AAC file as a voice message.
+        const items = Array.isArray(args.files)
+            ? args.files
+            : args.filePath
+              ? [args.filePath]
+              : args.voice
+                ? [args.voice]
+                : [];
         const go = async (files) => {
             const r = await bots.send({
                 threadId: args.threadId,
@@ -1286,7 +1318,7 @@ export function registerTools(
         {
             title: "Send Zalo Message",
             description:
-                "Send a message to a Zalo conversation: text, files or images, a link preview card, a contact card, a sticker, a voice message or a video from a URL, a bank account card, or a VietQR transfer image. Give `threadId` and one kind of content: `text`, `filePath` or `files`, `link`, `cardUserId`, `sticker`, `voiceUrl`, `video`, `bankCard` or `qrTransfer`. With files, a link, a video or a QR transfer, `text` is an optional caption. " +
+                "Send a message to a Zalo conversation: text, files or images, a link preview card, a contact card, a sticker, a voice message (from a URL, or an .aac or .m4a file), a video from a URL, a bank account card, or a VietQR transfer image. Give `threadId` and one kind of content: `text`, `filePath` or `files`, `link`, `cardUserId`, `sticker`, `voiceUrl`, `voice`, `video`, `bankCard` or `qrTransfer`. With files, a link, a video or a QR transfer, `text` is an optional caption. " +
                 "Files from a caller on another machine (an HTTP connection): put them in `files` as {data: <base64>, name} (small files, up to 10 MB a call by default), {url} (this server downloads it) or {fileId} (uploaded first through zalo_file 'upload_begin'); a path is read only for a caller on the machine this server runs on. " +
                 'Text: use real line breaks, never the two characters backslash and n (Zalo shows those as typed). Markdown is converted to Zalo formatting by default; `format: "plain"` sends the text exactly as written. A text over 3000 bytes (a Chinese, Japanese, Korean, Thai or Hindi character is 3, a Cyrillic or Arabic one 2) is split into several messages at paragraph or sentence ends, as Zalo does, and the reply then lists every part (`splitInto`, `parts`). ' +
                 "Mention in a group: put `@[userId]` in the text where the tag belongs (`@[-1]` is @All). Take the user id from a message's `senderId` (zalo_get_messages, zalo_get_history) or from zalo_get_group_members. It is sent as `@Their Name` and notifies that person; a user id the cache cannot name is tagged as the bare id and listed in `unresolvedMentions`. Mentions only work in groups. " +
@@ -1350,6 +1382,13 @@ export function registerTools(
                         .url()
                         .optional()
                         .describe("The URL of an audio file to send as a voice message (Zalo fetches it from there)."),
+                    voice: fileItemSchema()
+                        .optional()
+                        .describe(
+                            "An AAC or M4A audio file to send as a voice message: a path on the machine this server runs on, " +
+                                "or {fileId} / {url} / {data, name} (the way for a caller on another machine). This server " +
+                                "uploads it to Zalo, then sends it as a voice message",
+                        ),
                     video: z
                         .object({
                             source: z
@@ -1441,7 +1480,7 @@ export function registerTools(
                     `Send one kind of content per call: ${SEND_MODES.join(", ")} cannot be combined`,
                 )
                 .refine(
-                    (val) => !(val.text && ["sticker", "voiceUrl", "bankCard"].includes(sendModes(val)[0])),
+                    (val) => !(val.text && ["sticker", "voiceUrl", "voice", "bankCard"].includes(sendModes(val)[0])),
                     "A sticker, a voice message or a bank card carries no text: send the text as its own message",
                 ),
         },
@@ -1457,6 +1496,7 @@ export function registerTools(
                     cardUserId,
                     sticker,
                     voiceUrl,
+                    voice,
                     video,
                     bankCard,
                     qrTransfer,
@@ -1516,6 +1556,26 @@ export function registerTools(
                             "voice",
                             await api.sendVoice({ voiceUrl, ttl: 0 }, threadId, Number(threadType)),
                         );
+                    }
+                    if (voice) {
+                        // A local voice file: uploaded as a file (Zalo gives its address back),
+                        // then sent as a voice message from that address.
+                        const out = await toolCtx.files.run([voice], "voice", async ([file]) => {
+                            if (!VOICE_EXTS.has(voiceExtOf(file))) {
+                                return err("A voice message is an .aac or .m4a file; nothing was sent.");
+                            }
+                            const up = (await api.uploadAttachment([file.path], threadId, Number(threadType)))?.[0];
+                            if (!up?.fileUrl) return err("Zalo gave no address for the voice file; nothing was sent.");
+                            const result = await api.sendVoice(
+                                { voiceUrl: up.fileUrl, ttl: 0 },
+                                threadId,
+                                Number(threadType),
+                            );
+                            const msgId = result?.msgId ?? result?.message?.msgId ?? null;
+                            toolCtx.files.consume([file], { msgIds: msgId ? [String(msgId)] : [], threadId });
+                            return sentReply("voice", result);
+                        });
+                        return out.fileError ? err(out.fileError) : out;
                     }
                     if (video) {
                         // As `msg send-video`: a URL Zalo fetches, or a local file uploaded on this server's socket; a

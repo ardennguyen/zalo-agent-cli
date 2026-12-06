@@ -302,6 +302,7 @@ Gửi tin nhắn văn bản, tệp/ảnh đính kèm (`filePath` hoặc `files`)
 | `cardUserId` | string (tuỳ chọn) | Gửi danh thiếp Zalo của user có ID này vào hội thoại |
 | `sticker` | string (tuỳ chọn) | Từ khóa: gửi sticker đầu tiên Zalo tìm được, như `msg sticker` (`zalo_sticker` `search` liệt kê) |
 | `voiceUrl` | string URL (tuỳ chọn) | Gửi tin nhắn thoại từ một tệp âm thanh trên mạng, như `msg send-voice` |
+| `voice` | đường dẫn hoặc `{fileId}`/`{url}`/`{data, name}` (tuỳ chọn) | Gửi tin nhắn thoại từ một tệp `.aac` hoặc `.m4a`: máy chủ tải tệp lên Zalo rồi gửi thành tin nhắn thoại |
 | `video` | object (tuỳ chọn) | `{source, thumbnail, durationMs?, width?, height?}`: gửi video, như `msg send-video`; `source` và `thumbnail` là URL http(s) hoặc đường dẫn tệp cục bộ trên máy chạy server (được tải lên); `text` là chú thích |
 | `bankCard` | object (tuỳ chọn) | `{bank, accountNumber, holderName?}`: thẻ số tài khoản, như `msg send-bank`; `bank` là tên viết tắt (vcb, ocb, bidv…) hoặc BIN |
 | `qrTransfer` | object (tuỳ chọn) | `{bank, accountNumber, amount?, content?, template?}`: tạo và gửi ảnh VietQR, như `msg send-qr-transfer`; `text` thay chú thích mặc định |

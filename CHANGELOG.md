@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.9.0] — 2026-12-06
+
 #### Changed
 
 - **"Approver password" is now the "confirmation password"** ("Mật khẩu xác nhận" in Vietnamese) on the secure pages (the field's label and the failed-check lines), in the `mcp approver` help and answers, the startup warnings and the docs, so it is not confused with approving an assistant's work. Only words change: the command `mcp approver`, the policy keys `approval.secret` / `approval.deliver`, the access API `PUT|DELETE /access/<ownId>/approver`, the field `approverSecret` and the error code `APPROVER_NOT_SET` keep their names.
@@ -1313,7 +1315,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.8.1...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.9.0...v3.0-dev
+[3.9.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.0
 [3.8.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.8.1
 [3.8.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.8.0
 [3.7.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.7.3

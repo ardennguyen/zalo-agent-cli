@@ -152,6 +152,26 @@ describe("classifyAccount", () => {
             "a daemon that a kick ended is not merely stopped",
         );
         assert.equal(
+            classifyAccount({ running: false, health: null, revoked: { via: "session-revoked", at: 2 } }),
+            "signed_out",
+            "a daemon that ended on a refused saved login (exit 4) needs a QR login, it is not merely stopped",
+        );
+        assert.equal(
+            classifyAccount({
+                running: false,
+                health: null,
+                kicked: { via: "frame-3000", at: 1 },
+                revoked: { via: "session-revoked", at: 2 },
+            }),
+            "signed_out",
+            "the later end wins",
+        );
+        assert.equal(
+            classifyAccount({ running: true, health: { socket: { state: "up" } }, revoked: { at: 2 } }),
+            "ok",
+            "a stale revoked marker never overrides a running daemon",
+        );
+        assert.equal(
             classifyAccount({
                 running: true,
                 health: { socket: { state: "up" } },

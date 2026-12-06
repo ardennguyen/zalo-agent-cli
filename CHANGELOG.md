@@ -9,6 +9,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Changed
+
+- **A daemon that ends on a refused saved login (exit 4) is `signed_out`, not `stopped`.** With `ZALO_EXIT_ON_SIGNED_OUT=1` the daemon exits 4 when Zalo keeps refusing the saved login; it now leaves `revoked.json` (a time only) in the account folder, like `kicked.json` for a kick. `fleet status` shows the account as `signed_out` (`revoked` in `--json`) and the fleet controller publishes `account_state` `signed_out` for it, so "add the account again by QR" is no longer lost once the daemon is gone. A login, a QR add, a renewal or the next connect removes it with the kick marker; with both markers the later end wins. `fleet status --check` is unchanged (it still fails on `signed_out`).
+
 ## [3.8.1] — 2026-12-05
 
 #### Added

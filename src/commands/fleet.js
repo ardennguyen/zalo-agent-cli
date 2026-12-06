@@ -75,7 +75,7 @@ import { applyPolicy, checkQrAdd, effectivePolicy, ownerOf } from "../core/polic
 import { hostUsageAsync } from "../core/storage-quota.js";
 import { createAccessApi } from "../core/access-api.js";
 import { resolvePublicUrl, resolveTrustedProxies, validatePublicUrl } from "../core/deploy-policy.js";
-import { kickFile, readKickMarker } from "../core/kick-marker.js";
+import { endedByMarker, kickFile, readKickMarker, readRevokedMarker, revokedFile } from "../core/kick-marker.js";
 import { sessionExpiryFor } from "../core/session-expiry.js";
 import { createSessionNotices, fileNoticeStore, sessionExpiryFromMarker } from "../core/session-notice.js";
 import { fleetPurge } from "../core/fleet-purge.js";
@@ -199,17 +199,19 @@ async function collect(accounts, ports, downForSec) {
         const reply = daemon.running ? await statusViaDaemon(accountDir) : null;
         const health = reply?.ok ? reply.health : null;
         const kicked = daemon.running ? null : readKickMarker(kickFile(accountDir));
+        const revoked = daemon.running ? null : readRevokedMarker(revokedFile(accountDir));
         return {
             accountId: acc.ownId,
             name: acc.name,
             port: ports[acc.ownId] ?? null,
-            state: classifyAccount({ running: daemon.running, health, kicked }, { downForSec }),
+            state: classifyAccount({ running: daemon.running, health, kicked, revoked }, { downForSec }),
             daemon: { running: daemon.running, pid: daemon.pid },
             health,
             // When the saved login ends (a QR login is due): the daemon's own reading, else the marker it left in the
             // account folder. Never the credentials file: status needs no key.
             session: health?.session ?? sessionExpiryFromMarker(accountDir),
             ...(kicked && { kicked }),
+            ...(revoked && { revoked }),
         };
     });
 }
@@ -855,11 +857,13 @@ export function registerFleetCommands(program) {
                     const dir = getAccountDir(ownId);
                     const daemon = getDaemonStatus(dir);
                     const reply = daemon.running ? await statusViaDaemon(dir) : null;
+                    const ended = daemon.running ? null : endedByMarker(dir);
                     return {
                         running: daemon.running,
                         pid: daemon.pid,
                         health: reply?.ok ? reply.health : null,
-                        kicked: !daemon.running && Boolean(readKickMarker(kickFile(dir))),
+                        kicked: ended === "kicked",
+                        revoked: ended === "signed_out",
                     };
                 },
                 relay: (ownId, path, params) => callViaDaemon(getAccountDir(ownId), path, params),

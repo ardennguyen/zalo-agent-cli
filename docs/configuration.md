@@ -377,15 +377,17 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
   restart (`routing.agents` only in an account's own policy). See them with `zalo-agent mcp agents`, the admin API's
   `GET /access/<ownId>/agents`, or, as an agent, `zalo_inbox`.
 
-**Routing (phases 3-6).** With `routing.enabled: true` every incoming message gets one handler, decided once by the
-engine (src/core/message-router.js) and carried on the message as `route: {to, by, ruleId, observers, ownership}`
-(also in the webhook). The order: the owner's **human pause** (his own send from his phone, PC or web pauses the agents
-in that conversation for `humanPause`, 15 min by default), an explicit **trigger** (`@dev` or a route's word from the
-owner, at the start; a `#hashtag` anywhere, from anyone when the route allows it; the trigger is removed from `text`
-and kept in `rawText`), **sticky focus** (after a sticky trigger the owner's next messages stay with that agent until
-`@end` or `stickyTtl`), **reply affinity** (a reply to an agent's message goes back to it, `affinityTtl`), an active
-**claim**, then the **routes** table (first match: `threads`, `threadType`, `myDocuments`, `senders`, Zalo `labels`,
-`kinds`, a time `window`, `mentionsAccount` for a group message that mentions the account or @All), then the **default**. Claims, the human pause and sticky focus survive a restart (sealed in `routing-state.json`). Presence never moves a message. A
+**Routing.** With `routing.enabled: true` every incoming message gets one handler, decided once by the engine
+(src/core/message-router.js) and carried on the message as `route: {to, by, ruleId, observers, ownership}` (also in the
+webhook). First the **calls**: a route's **trigger** (`@word` at the start or a `#hashtag` anywhere, from the owner, or
+from anyone when the route allows it; the trigger is removed from `text` and kept in `rawText`), the agent's own short
+name (`@dev …` or `#dev`, from the owner, or from anyone when a route to that agent lets anyone use its trigger), and
+**a reply** quoting a message an agent sent or one that was routed to it. In a group a call needs no tag of the
+account; when the account is tagged, its tag is left out before the call is read. Then the **routes** table (first
+match: `threads`, `threadType`, `myDocuments`, `senders`, Zalo `labels`, `kinds`, a time `window`, `mentionsAccount` for
+a group message that mentions the account or @All), then a Zalo Bot's own handler (a bot whose `handler` names an agent:
+`route.by: "bot"`), then the **default**. The owner's **`@end`** closes every call open in that conversation. Each
+message routed to an agent opens a call (below). Presence never moves a message. A
 **service** is always routed to. A **client** that is offline keeps its message: it is routed to it with
 `route.queued: true` (a `queued` routing event, and a log line) and the client reads it, in order, when it connects
 again. A client is online while one of its `zalo_wait_for_message` calls is open, and for 10 s after the last one ended
@@ -393,13 +395,23 @@ again. A client is online while one of its `zalo_wait_for_message` calls is open
 only polls. The time since its last call never counts. The first message of each absence in a conversation also
 carries `route.absence: {agent, name, notifier, guidance?}`: the default route's agent (`notifier`, the companion as a
 rule) tells the sender, in its own words and under its own rules, that the client is offline and the message is
-queued; it may send that one notice even though the client holds the conversation. The engine sends no text of its
+queued; its call there is capped at `reply`. The engine sends no text of its
 own for it; **`routing.awayNotice`** (account, up to 500 characters) is the owner's guidance for that notice. Only an
 agent turned off (`enabled: false`, or past the plan's allowance) hands its message on: down its route's own
 `fallback` list as the owner wrote it (another agent, `human`, or `{autoReply: text}`), then to the default route's
 target, down the default route's `fallback` list, and only then to the owner (`human`); each such fallback is logged,
-kept as a `fallback` event with its `before` and `reason`, and told to the owner in My Documents. Claims, human
-pause, affinity, sticky focus and fallback need `routing.claims: true`.
+kept as a `fallback` event with its `before` and `reason`, and told to the owner in My Documents. Reply affinity and
+fallback always apply. **Since 3.9.0** `routing.claims`, `routing.isolation`, `routing.settings` (`claimTtl`,
+`humanPause`, `stickyTtl`, `affinityTtl`) and a trigger's `sticky` are accepted and ignored: the human pause, sticky
+focus, claims and per-agent privacy are gone, and the call model below replaces them.
+
+**The owner's own messages.** Each message the account sent carries `isSelf: true` and **`sentFrom`**: `"engine"` when
+this engine sent it (an agent through a tool, a notice, a staff relay: its client id was given by this daemon's session,
+or the agents' send record or `sent-by.json` names it), `"device"` when the owner typed it on his phone, PC or web. A
+device message outside My Documents reaches the agents only when it calls one (a trigger, `@agent`, a reply to an
+agent's message), on a call at the owner's level; anything else is the owner talking to people and goes to nobody. An
+engine message is never routed. This holds with routing off too. Not seen from the daemon: a CLI `msg send` from
+another process beside it counts as `device`.
 
 **`routing.myDocuments`** (account) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: where the
 owner's own messages in My Documents go. My Documents is also his folder of notes and files, so with this key only a
@@ -410,46 +422,103 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
 
 ```json
 "routing": {
-  "enabled": true, "claims": true, "isolation": false, "owners": ["<the owner's other Zalo user id>"],
+  "enabled": true,
+  "owners": ["<the owner's other Zalo user id>", "bot:<bot name>:<his id on that bot>"],
   "routes": [
-    {"id": "dev", "target": "dev", "match": {"trigger": {"word": "@dev", "sticky": true}}},
+    {"id": "dev", "target": "dev", "match": {"trigger": {"word": "@dev"}}},
     {"id": "tickets", "target": "staff:lan", "match": {"trigger": {"word": "#ticket", "who": "anyone"}}},
     {"id": "dms", "target": "ai", "match": {"threadType": "dm"}, "fallback": ["dev", "human"]}
   ],
   "default": {"target": "human"},
   "staff": [{"id": "lan", "name": "Lan", "channels": ["zalo"], "zaloUserId": "<her Zalo user id>"}],
-  "settings": {"humanPause": "20m"}
+  "access": {"groups": [{"id": "me", "who": "owner", "level": "full"}], "default": "read"}
 }
 ```
 
 - Each agent reads its own messages: `zalo_get_messages` and `zalo_wait_for_message` take `view: "mine"` (default with
-  routing on) or `"all"` (each marked `forMe`). A connection bound to no agent gets nothing new.
-- **Send guard:** an agent's `zalo_send_message` or `zalo_forward_message` into a conversation the owner is answering is
-  refused with `HUMAN_ACTIVE`; into one another agent holds (or quoting a message another agent owns) with `CLAIMED`.
+  routing on: the messages routed to it, observed ones marked `role: "observe"`) or `"all"` (adds every other message it
+  may read now, each marked `forMe`).
 - **Staff** targets: `staff:<id>` with `channels` `console` (answered in a console) and/or `zalo` (the message is
   forwarded to the staff member's own Zalo; his reply to it is relayed to the customer from this account with his mark).
 - **`@agents`** typed by the owner in any chat is answered in his My Documents with the agents and their presence.
-- **Per-agent privacy** (`routing.isolation: true`): an agent reads and acts only in conversations routed to it or
-  claimed by it, or opened to it by an `owner_access` window: every tool that names a conversation refuses the others
-  with `NOT_ROUTED` before anything reaches Zalo (from 3.8.1 also `zalo_react`, `zalo_undo`, `zalo_delete_message`,
-  `zalo_forward_message`'s source message, every `zalo_conversation` action, `zalo_poll`, `zalo_note`, `zalo_reminder`,
-  `zalo_group`, `zalo_label` `assign`/`unassign`, `zalo_cloud`, `zalo_sync`, `zalo_read`, `zalo_write`, besides
-  `zalo_get_history`, `zalo_view_media`, `zalo_get_group_members`, `zalo_coverage`; a message, poll or reminder named
-  without its conversation is checked in the one the cache knows it in, and refused when the cache does not know it;
-  My Documents stays open, as for a send). Search and lists, the `zalo_conversation` lists included, leave the others
-  out, and it cannot send elsewhere. A service and the default route's agent are kept out only of
-  conversations routed to, or held by, another agent: a send into one nobody has goes out and makes it theirs.
-- `zalo_inbox` gains `claim`, `release`, `handoff`, `claims` and `route_test`; the admin API answers the same test at
-  `POST /access/<ownId>/route-test` (with unsaved routes, for a console's test box).
+- `zalo_inbox` has `route_test`, `calls` and `done`; the admin API answers the same test at
+  `POST /access/<ownId>/route-test` (with unsaved routes, for a console's test box; `message` takes `threadId`,
+  `threadType`, `senderId`, `fromOwner`, `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`,
+  `bareText`, `labels`).
 - **A console's view of the running router** (`POST /access/<ownId>/routing`, `{action, ...}`, answered by the account's
-  daemon; 409 `DAEMON_NOT_RUNNING` when none runs): `events` (routing decisions, claims, hand-offs, human pauses and
-  refused sends, ids only, never a message's text; kept sealed in `routing-events.json` in the account folder
-  for `routing.logDays` days, default 7, at least one, the newest 5,000 at most, across restarts), `claims`, `release`,
-  `assign` (to an agent, a staff member or `human`), `human` / `endHuman` (start or end the owner's pause), and the staff
-  inbox for a staff member who answers in a console: `inbox`, `thread` (the conversation's cached messages), `claim`,
-  `unclaim`, `send` (sent from this account with the staff member's mark). A staff member reaches only conversations
-  routed to him or held by him (`NOT_ROUTED`). The fleet controller publishes each new event on `GET /zalo/admin/events`
-  as a `routing` event (not on the admin webhook).
+  daemon; 409 `DAEMON_NOT_RUNNING` when none runs): `events` (routing decisions, calls opened and closed, hand-offs and
+  refused calls, ids only, never a message's text; kept sealed in `routing-events.json` in the account folder for
+  `routing.logDays` days, default 7, at least one, the newest 5,000 at most, across restarts), `calls` (the open calls:
+  `{id, level, owner, group, by, responder, threadId, threadType, openedAt, lastAt}`), `pass` (a companion rule's
+  hand-off: one message and the one it quotes, to an agent, a staff member or `human`; works with routing off too), and
+  the staff inbox for a staff member who answers in a console: `inbox`, `thread` (the conversation's cached messages),
+  `send` (sent from this account with the staff member's mark). A staff member reaches only conversations routed to him
+  (`NOT_ROUTED`). The fleet controller publishes each new event on `GET /zalo/admin/events` as a `routing` event (not on
+  the admin webhook).
+
+**Calls and levels (`routing.access`, account; 3.9.0).** A call is the permission. A message that calls an agent, or
+that the routes hand to it (a trigger, `@agent` or `#agent`, a reply to its message, a route of the table, the default
+route, a Zalo Bot's handler, a companion rule's hand-off), opens a **call** for that agent in that conversation at the
+**caller's level**: an observer's call is capped at `read`, the call of the agent telling a sender about an absence at
+`reply`, and a hand-off lifts `read` to `reply`. While a call is open the agent may read that conversation and act there
+at that level. **An agent, or a connection bound to none, answering no call acts for the owner**, at the owner's level,
+anywhere: an approved connection simply works. **Outside a call's conversation** each open call limits the agent to
+what that caller's rule allows there: an owner's call the owner's level, a `full` caller `full`, anyone else nothing;
+the lowest of its open calls wins, and a tool call that names its call (`callId`) is checked against that call alone.
+A send to My Documents is always allowed (that is telling the owner); reading it follows the same rule.
+
+The levels are the account's Behaviour groups, in order, the first that matches the caller wins:
+
+```json
+"access": {
+  "groups": [
+    {"id": "me", "who": "owner", "level": "full"},
+    {"id": "vip", "who": "people", "users": ["<user id>"], "phones": ["0901234567"], "level": "reply"},
+    {"id": "team", "who": "groups", "groups": ["<group id>"], "level": "full"},
+    {"id": "all", "who": "everyone", "level": "read"}
+  ],
+  "default": "read"
+}
+```
+
+- **`who`**: `owner` (the owner list below; the owner always gets this group's level, wherever it sits, `full` without
+  one), `people` (`users`, and `phones` looked up through the account like `ownerPhones`), `groups` (group conversation
+  ids), `everyone`. **`level`**: `none`, `read`, `reply` or `full`. **`default`**: the level of a caller no group
+  matches (`read` when unset). At most 100 groups; `id` is 1 to 64 letters, digits, `_` or `-`. **Without the block
+  nobody is limited by a level** (every caller is `full`), as before 3.9.0. A block that does not check fails closed (no
+  groups, `default: read`) and is said in the log.
+- **The caller** of a message: a DM's other person, a group message's sender (else the group); the owner for the
+  account's own messages and anyone on the owner list.
+- **The owner list** (one list for routing, levels, guidelines and bots): the account itself, `routing.owners` (other
+  Zalo user ids of the owner, and `bot:<bot name>:<id>` for his id on one of the account's Zalo Bots; at most 200), the
+  ids found for `routing.ownerPhones`, and a bot's own `bots.<bot>.owners`.
+- **What a tool call needs**: reading `read`; sending, forwarding, reacting, recalling, typing and marking read
+  `reply`; anything that changes the account or a conversation `full`. Every tool and list uses the one decision: a
+  conversation the call names is checked there (a message, a poll or a reminder named without it, in the one the cache
+  knows; one the cache does not know is refused while the agent answers a call); a call naming none acts account-wide
+  (a profile, a friend action, a lookup); the lists and searches (`zalo_list_conversations`, `zalo_list_threads`,
+  `zalo_search_threads`, `zalo_search_messages`, the `zalo_conversation` lists) are filtered to what the caller may read,
+  the Zalo Bot conversations (`zb:`) included.
+- **Refusals** (nothing reaches Zalo): `OUTSIDE_CALL` (outside the calls it answers), `CALLER_LEVEL` (the level does not
+  allow it), `CALL_CLOSED` (the `callId` named is not open). Each is a `refusedSend` routing event with its `code`.
+- **On a message** an agent reads: **`call: {id, level, owner, group, by}`**, its own call only, never another agent's.
+  The webhook and the buffer carry every responder's as **`calls: {<slug>: {id, level, owner, group, by}}`**. With
+  routing off, the account's Companion (its agent of kind `companion`, enabled) still gets a call for every message, at
+  the caller's level.
+- **Every tool takes an optional `callId`** (`c` + 12 hex characters): the call a tool call is made for. A send's reply
+  names the call it answered (`callId`). `zalo_inbox` `whoami` lists the caller's open `calls` and whom it acts for
+  (`actsFor`: `owner` or `callers`).
+- **Closing a call**: `zalo_inbox` `done` (`callId`, every call in `threadId`, or all of them), the owner's `@end` in
+  that conversation, the agent leaving the account, or the safety stop: 30 minutes with no activity, 6 hours at the
+  latest (never a setting). A message for an agent whose call closed meanwhile (a queued client back online) opens it
+  again when the agent reads it. One call per agent, conversation and caller: the same caller's next message keeps it
+  going, at that message's level.
+- **Kept across a restart**: the open calls are sealed with the routing state (`routing-state.json`, version 2), so a
+  restart never turns a caller's call into the owner's rights. A 3.8 state (version 1) is read: what was routed to whom
+  and the staff inboxes are kept; the permanent conversation grants, claims, pauses and focus are dropped. A leftover
+  `owner-proofs.json` is removed.
+- Routing events: `callOpened` (`callId`, `responder`, `threadId`, `threadType`, `owner`, `level`, `group?`, `msgId?`,
+  `by`) and `callClosed` (`callId`, `responder`, `threadId`, `reason`: `done`, `end`, `safety` or `gone`).
 
 **The owner's guidelines for the agents (`routing.guidelines`, account).** The guidelines the owner writes for his
 assistant can reach the other agents bound to the account too. The block holds `items` (at most 400: `id`, `title`,
@@ -486,8 +555,8 @@ assistant can reach the other agents bound to the account too. The block holds `
   guidelines (never a conversation's), cut at `instructionsMax`; the titles that did not fit are named.
 - **`zalo_inbox` `guidelines`** (`threadId`, `senderId` optional) returns those in force for the caller, broad to narrow
   (account, agent, permission group, conversation), with the conversation's `group` and a `rev` (12 hex characters that
-  change when one of them is added, removed or edited). Under per-agent privacy a conversation not routed to the agent is
-  `NOT_ROUTED`; an unbound connection gets none.
+  change when one of them is added, removed or edited). A conversation the caller may not read now is refused with the access decision's code (`OUTSIDE_CALL`,
+  `CALLER_LEVEL`, `CALL_CLOSED`); an unbound connection gets none.
 - **Every routed message** an agent reads (`zalo_get_messages`, `zalo_wait_for_message`) carries
   `route.guidelines: [ids]` and `route.guidelinesRev` for that agent, never the text: the agent reads them again when the
   rev changes.
@@ -495,9 +564,8 @@ assistant can reach the other agents bound to the account too. The block holds `
 
 **The Chat history brief (`routing.briefAgents`, account).** The agents (slugs, at most 50; default none) that may read
 the assistant's brief of a conversation (its memory of it) with **`zalo_inbox` `brief`** (`threadId`). Refusals:
-`NOT_BOUND`, `BRIEF_OFF` (the agent is not listed), `NOT_ROUTED` (routing off, or the agent's route does not cover the
-conversation: routed to it or observed by it, one of its routes names it or its label, or it is the default route's
-target and no other agent was routed there). The engine never reads the assistant's files: it emits a `briefRequest`
+`NOT_BOUND`, `BRIEF_OFF` (the agent is not listed), the access decision's codes (`OUTSIDE_CALL`,
+`CALLER_LEVEL`, `CALL_CLOSED`: the agent may not read that conversation now; answering no call it acts for the owner). The engine never reads the assistant's files: it emits a `briefRequest`
 routing event (`requestId`, `threadId`, `agent`; ids only) and waits up to 20 s for the answer, which comes through
 `POST /access/<ownId>/routing` `{action: "brief", requestId, threadId, text, rev}` or `{…, code}` (`NO_BRIEF`,
 `COMPANION_DID_NOT_ANSWER`, `TOO_LARGE`, `COMPANION_ERROR`); a brief is at most 48 KB (UTF-8). The reply is
@@ -508,40 +576,21 @@ in time (ask again; a request stays open 10 minutes). An answer is kept in memor
 where the agents' calls of the account's assistant features go. With it, every MCP connection but the assistant's own
 (a bound agent, or a connection bound to none: routing off, an account-level key or app) can use **`zalo_inbox`
 `assistant`**: without `tool` it lists the tools it may use (`{tools: [{name, description, inputSchema}]}`), with `tool`
-and `args` it calls one (`{result}`, an error result marked as one). `threadId` names the conversation it acts in; the
-receiver decides per call what it may do (in a conversation, what that conversation's people's rule gives; without
-one, what anyone else gets, the account's rule for everyone else, never the owner's).
-
-**The owner's proof.** The owner's rights (managing scheduled tasks and tasks, his rules), and for an agent acting in a
-conversation outside its routes, need a proof the engine checks itself; the caller never declares it. Either:
-
-- **its own connection**: an OAuth grant the console marked as the account owner's own (admin API `PUT
-  /access/<ownId>/oauth/grants/<grantId>/owner {owner, by}`; SAGENT does it only for the person who owns the account).
-  No message needed, but the engine's mark is never enough by itself: the receiver confirms the owner on every
-  `assistant` call and every `owner_access` opening (`{op: "verify", ...}`; refused or unreachable, nothing opens), and
-  a window such a connection opened closes as soon as the mark is cleared. An API key, the deploy token or stdio never
-  is one; or
-- **`msgId` of the owner's request**, at most 30 minutes old, found in the engine's own buffer: his message in My
-  Documents tagged for the assistant (as `routing.myDocuments` judged it; with routing off the receiver checks the tag
-  by its own names, `tagCheck: true`), his message in a DM with one of the account's Zalo Bots from the person that bot
-  links as the owner (`bots.<bot>.owners`; an unlinked bot never proves), or, for a bound agent, his message routed to
-  it by its trigger. Each message proves one request (`PROOF_USED` after; kept in `owner-proofs.json`, ids and times
-  only).
-
-Anything else that names `msgId` is refused (`NOT_OWNER_REQUEST`, nothing sent). The engine passes the proof as
-`ownerRequest`: `{kind: "message", msgId, threadId, fromThreadId, senderId, source: my-documents|bot-owner|routed, tagCheck?}` or
-`{kind: "oauth-owner", grantId, by, threadId?, senderId}`. A proven call (and **`zalo_inbox` `owner_access`** with
-`threadId`) opens that conversation to the caller for 30 minutes: an agent's Zalo tools work there even outside its
-routes and under per-agent privacy, and `assistant` calls there carry the proof. Only that conversation, only for the
-window; each opening is a routing event (`ownerAccess`) and a log line with ids only. Without a proof, `NOT_ROUTED`
-stays. A connection bound to no agent keeps its Zalo access as before (routing does not limit it). Each request is a JSON POST signed like the webhook (`Authorization: Bearer
-<secret>`, `X-Zalo-Signature: sha256=<HMAC-SHA256 of the body>`, the account's webhook secret): `{op: "list", accountId,
-agent, sub?, threadId?, ownerRequest?}` or `{op: "call", accountId, agent, sub?, threadId?, ownerRequest?, tool, args}`
-(`agent` is null for a connection bound to none, with `connection: {credential, name}`); a refusal is `{code, message}`
-and reaches the agent as `<code>: <message>`. A list waits 20 s, a call 90 s (`ASSISTANT_UNREACHABLE` otherwise; a call
-may then have been done). Refusals by the engine: `NOT_BOUND`, `NOT_FOR_ASSISTANT` (the assistant's own connection),
-`ASSISTANT_OFF` (no key), `NOT_ROUTED` (per-agent privacy and a conversation never routed to the agent). Default: none
-(not offered). Bound agents are told about it in their MCP instructions.
+and `args` it calls one (`{result}`, an error result marked as one). Each request carries **`actingFor`**, the engine's
+own access decision (above), never something the caller sent: `{owner: true, callId: null, level, group: null,
+callerId: null, threadId: null}` for a connection answering no call (it acts for the owner), or `{owner, callId, level,
+group, callerId, threadId}` for the call it answers (`callId`, else its open call in `threadId`, else, naming no
+conversation, the most limited of its open calls). The receiver gives exactly those rights. The owner's proofs of 3.8
+are gone (`ownerRequest`, the `verify` op, `msgId`, `zalo_inbox` `owner_access`, `owner-proofs.json`), and so is the
+console's owner mark on an OAuth grant: `PUT /access/<ownId>/oauth/grants/<grantId>/owner` answers 200 `{grantId,
+owner: false, retired: true}` and keeps nothing. Each request is a JSON POST signed like the webhook (`Authorization:
+Bearer <secret>`, `X-Zalo-Signature: sha256=<HMAC-SHA256 of the body>`, the account's webhook secret): `{op: "list",
+accountId, agent, sub?, threadId?, actingFor}` or `{op: "call", accountId, agent, sub?, threadId?, actingFor, tool,
+args}` (`agent` is null for a connection bound to none, with `connection: {credential, name}`); a refusal is `{code,
+message}` and reaches the agent as `<code>: <message>`. A list waits 20 s, a call 90 s (`ASSISTANT_UNREACHABLE`
+otherwise; a call may then have been done). Refusals by the engine: `NOT_FOR_ASSISTANT` (the assistant's own
+connection), `ASSISTANT_OFF` (no key), and the access decision's (`OUTSIDE_CALL`, `CALLER_LEVEL`, `CALL_CLOSED`).
+Default: none (not offered). Bound agents are told about it in their MCP instructions.
 
 ### Private content in the logs (`logging.supportContent`)
 

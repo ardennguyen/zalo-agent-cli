@@ -12,8 +12,11 @@
  * A loaded test host (load average 5-10) holds any loop now and then for 400-2000 ms, so a fixed budget on the longest
  * stall fails there for no fault of the restore's. The same restore storing on the main thread (the 3.7 way) runs first,
  * on a third of the conversations (its holds are per batch, not per restore), on the same host in the same run: the
- * worker's restore must keep the loop's p99 under half of that one's and the MCP-like calls' p99 under two thirds (a
- * store back on the main thread shows there: 650-1200 ms against about 65). The longest single stall is no measure of
+ * worker's restore must keep the loop's p99 under half of that one's (a store back on the main thread shows there:
+ * 650-1200 ms against about 65 on a loaded host). Which thread stored is also counted, not timed: the rows the main
+ * thread's connection wrote (SQLite's `total_changes()`, db.js `connectionChanges`) are the live messages and a little
+ * bookkeeping with the worker (about 1,000-1,400), every message for the twin. The MCP-like calls' p99 is reported but
+ * not compared: a runner hiccup decides it (231 ms against 147 on a CI runner, unchanged code). The longest single stall is no measure of
  * the store: it is about the same either way (400-2300 ms seen on a loaded host, 3.3 s for the twin), mostly the fake
  * phone serving its batches on this same loop; it is held to {@link RESTORE_CEILING_MS}, which still catches the
  * multi-second holds of the store on the main thread at full size (15 s in 3.7.3).
@@ -24,19 +27,20 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { getMessageById, getMessages } from "../../src/core/db.js";
+import { connectionChanges, getMessageById, getMessages } from "../../src/core/db.js";
 import { storeLiveMessage } from "../../src/core/live-store.js";
 import { SyncV2 } from "../../src/core/sync-v2/index.js";
 import { FAKE, installQueuePulls, startFakeZalo } from "../helpers/fake-zalo/index.js";
 import { fakeCodecs, installFakePhone } from "../helpers/fake-zalo/phone.js";
+import { TIME_SCALE } from "../helpers/loop-watch.js";
 
 const T = Date.UTC(2026, 9, 1);
 const FAKE_WORKER = new URL("../helpers/fake-zalo/decode-worker.js", import.meta.url);
 const FAKE_CODECS = new URL("../helpers/fake-zalo/codecs.js", import.meta.url);
 const CONVS = Number(process.env.SYNC_STALL_CONVS) || 45;
 const MSGS = Number(process.env.SYNC_STALL_MSGS) || 2000;
-/** The longest single stall allowed (the fake phone and a loaded host included; see above). */
-const RESTORE_CEILING_MS = 5000;
+/** The longest single stall allowed (the fake phone and a loaded host included; see above), x2 on a CI runner. */
+const RESTORE_CEILING_MS = 5000 * TIME_SCALE;
 /** The main-thread twin's conversations. */
 const TWIN_CONVS = Math.max(5, Math.round(CONVS / 3));
 const WORDS = ["hello", "chào", "bạn", "khỏe", "không", "meeting", "tomorrow", "giá", "đơn", "hàng", "ok", "thanks"];
@@ -93,8 +97,12 @@ async function watchMainThread(run) {
     };
     tick();
     let result;
+    let mainWrites = 0;
     try {
         result = await run();
+        // The rows the main thread's connection wrote (the restore opens it): the live messages, and the restore's
+        // rows when it stores on the main thread.
+        mainWrites = connectionChanges();
     } finally {
         stopped = true;
         h.disable();
@@ -102,6 +110,10 @@ async function watchMainThread(run) {
     const total = calls.map((c) => c.totalMs).sort((a, b) => a - b);
     const pick = (q) => (total.length ? total[Math.min(total.length - 1, Math.floor(total.length * q))] : 0);
     return {
+        mainWrites,
+        callP50Ms: pick(0.5),
+        callP90Ms: pick(0.9),
+        callMeanMs: total.length ? total.reduce((a, b) => a + b, 0) / total.length : 0,
         result,
         loopMaxMs: h.max / 1e6,
         loopP99Ms: h.percentile(99) / 1e6,
@@ -163,8 +175,10 @@ describe("a large restore never stalls the main thread", () => {
     const report = (label, w) =>
         console.error(
             `[stall] ${label}: ${w.result.messagesSaved} messages; event loop max ${w.loopMaxMs.toFixed(0)} ms, ` +
-                `p99 ${w.loopP99Ms.toFixed(0)} ms; ${w.calls} MCP-like calls, p99 ${w.callP99Ms.toFixed(0)} ms, ` +
-                `max ${w.callMaxMs.toFixed(0)} ms; ${w.live} live messages, ${w.liveMissing} not stored at once` +
+                `p99 ${w.loopP99Ms.toFixed(0)} ms; ${w.calls} MCP-like calls, p50 ${w.callP50Ms.toFixed(0)} ms, ` +
+                `p90 ${w.callP90Ms.toFixed(0)} ms, mean ${w.callMeanMs.toFixed(0)} ms, p99 ${w.callP99Ms.toFixed(0)} ms, ` +
+                `max ${w.callMaxMs.toFixed(0)} ms; ${w.live} live messages, ${w.liveMissing} not stored at once; ` +
+                `${w.mainWrites} rows written on the main thread` +
                 (w.result.eventLoop ? `; the stage's own measure: max ${w.result.eventLoop.maxMs} ms` : "") +
                 `; store ${JSON.stringify(w.result.store)}`,
         );
@@ -183,14 +197,25 @@ describe("a large restore never stalls the main thread", () => {
             assert.equal(w.result.messagesSaved, CONVS * MSGS);
             assert.ok(w.calls > 0, "no MCP-like call ran while the restore did");
             assert.equal(w.liveMissing, 0, "a live message was not stored and readable at once");
+            // The store ran in the worker, on its own connection: the main thread's wrote the live messages and a few
+            // rows of bookkeeping, not the restore's messages. Stored on the main thread (the twin), it wrote every one.
+            // A count, not a time: no runner can turn it red.
+            assert.ok(
+                old.mainWrites >= old.result.messagesSaved,
+                `the twin stored on the main thread: ${old.mainWrites} rows written there`,
+            );
+            assert.ok(
+                w.mainWrites < w.result.messagesSaved / 10,
+                `the restore stored on the main thread: ${w.mainWrites} rows written there for ${w.result.messagesSaved}`,
+            );
+            // And the loop was served: its p99 wait (hundreds of samples, so a runner hiccup or two does not move it)
+            // under half the twin's. The MCP-like calls' own p99 is not compared: a store on the main thread shows only
+            // in their tail (their median is 14-35 ms either way, their p99 about 190 ms against 60 on the test host),
+            // and one runner hiccup of 200-300 ms is the p99 of a hundred calls (231 ms against 147 on a CI runner).
             const ms = (v) => `${v.toFixed(0)} ms`;
             assert.ok(
                 w.loopP99Ms < old.loopP99Ms / 2,
                 `the main loop's p99 wait: ${ms(w.loopP99Ms)} with the store worker, ${ms(old.loopP99Ms)} without`,
-            );
-            assert.ok(
-                w.callP99Ms < (old.callP99Ms * 2) / 3,
-                `an MCP-like call's p99: ${ms(w.callP99Ms)} with the store worker, ${ms(old.callP99Ms)} without`,
             );
             assert.ok(w.loopMaxMs < RESTORE_CEILING_MS, `the main loop stalled ${ms(w.loopMaxMs)}`);
             assert.ok(w.callMaxMs < RESTORE_CEILING_MS, `an MCP-like call waited ${ms(w.callMaxMs)}`);

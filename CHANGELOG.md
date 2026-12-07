@@ -9,6 +9,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### CI
+
+- **The restore's timing tests no longer fail on a slow CI runner.** `sync-v2-loop-yield` now checks that each bulk writer handed the event loop back by order, not by time: a timer reads how many rows the connection has written, and no step between two readings may be more than half of them (one synchronous stretch is all of them in one step, on any host); before, one runner hiccup of 200-300 ms broke "no stretch held the loop for a third of the run". `sync-v2-stall` now checks that the restore stored in its store worker by counting the rows the main thread's connection wrote (none of the restore's, against all of them for the main-thread twin), and no longer compares the p99 wait of the MCP-like calls, which one hiccup decides among a hundred calls (the event loop's own p99, over hundreds of samples, is still compared with the twin's). The ceilings that must stay wall-clock are doubled on a CI runner (`TIME_SCALE` in `tests/helpers/loop-watch.js`, `TEST_TIME_SCALE` to set it). The database layer gains `connectionChanges()`, the rows its connection has written since it opened.
+
 ## [3.9.2] — 2026-12-07
 
 #### Fixed

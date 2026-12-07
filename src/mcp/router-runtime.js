@@ -27,7 +27,6 @@ import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/in
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 import { callerLevel, decideAccess, lowestLevel, ownerLevelOf } from "../core/access.js";
 import { createCalls } from "./calls.js";
-import { resolveNonFriendDms } from "../zalo/custom/gid.js";
 
 /**
  * How long a message that may be an AI's sent through another account of the service waits for the report of that
@@ -268,16 +267,16 @@ export function createRouterRuntime({
     // The owner's other accounts, by phone (routing.ownerPhones), and the people of the access and guideline groups
     // named by phone: the id this account sees for each, looked up through it and kept; a number found is asked again
     // after 6 hours, one not found after 10 minutes (as the companion does).
-    const ownerPhoneIds = new Map(); // phone -> {id, at, failed?, g?: the person's global id}
+    const ownerPhoneIds = new Map(); // phone -> {id, at, failed?}
     let ownersLoading = null; // the lookup going on, if any
     // The ids found before a restart are known at once (kept sealed with the routing state); each is looked up again.
     for (const o of savedOwners ?? [])
         if (typeof o?.p === "string" && /^\d+$/.test(String(o.id ?? "")))
-            ownerPhoneIds.set(o.p, { id: String(o.id), at: 0, ...(typeof o.g === "string" ? { g: o.g } : {}) });
+            ownerPhoneIds.set(o.p, { id: String(o.id), at: 0 });
     function ownersSnapshot() {
         return [...ownerPhoneIds]
             .filter(([, k]) => k.id)
-            .map(([p, k]) => ({ p, id: k.id, ...(k.g ? { g: k.g } : {}) }));
+            .map(([p, k]) => ({ p, id: k.id }));
     }
     const groupPhones = () => [
         ...(routingNow()?.guidelines?.groups ?? []).flatMap((g) => g.phones ?? []),
@@ -302,26 +301,12 @@ export function createRouterRuntime({
         });
         const api = getApi();
         if (ownersLoading || !due.length || typeof api?.findUser !== "function") return ownersLoading;
-        // A lookup that failed: the id found before stays; with none, the person's global id (from an earlier answer)
-        // is asked of Zalo instead (`gid/decrypt`): the owner is found by any means the account has (owner, 2026-12-07).
-        const keep = async (p) => {
+        // A lookup that failed or found no id: the id found before stays (owner, 2026-12-07), and it is tried again in
+        // 10 minutes. (A global id fallback was dropped: Zalo's phone lookup gives none, and any id it could stand for
+        // was found, and is kept, by the lookup that would have given it.)
+        const keep = (p) => {
             const prev = ownerPhoneIds.get(p);
-            let id = prev?.id ?? null;
-            if (!id && prev?.g) {
-                try {
-                    id = (await resolveNonFriendDms(api, [prev.g], () => {}, { names: false })).get(prev.g)?.id ?? null;
-                } catch {
-                    id = null;
-                }
-                if (id && !/^\d+$/.test(String(id))) id = null;
-            }
-            ownerPhoneIds.set(p, {
-                id: id ? String(id) : null,
-                at: now(),
-                failed: true,
-                ...(prev?.g ? { g: prev.g } : {}),
-            });
-            if (id && !prev?.id) changed();
+            ownerPhoneIds.set(p, { id: prev?.id ?? null, at: now(), failed: true });
         };
         ownersLoading = Promise.all(
             due.map((p) =>
@@ -330,10 +315,9 @@ export function createRouterRuntime({
                     .then((u) => {
                         const id = String(u?.uid ?? u?.userId ?? "");
                         if (!/^\d+$/.test(id)) return keep(p);
-                        const g = typeof u?.globalId === "string" && u.globalId ? u.globalId : null;
                         const prev = ownerPhoneIds.get(p);
-                        ownerPhoneIds.set(p, { id, at: now(), ...(g ? { g } : prev?.g ? { g: prev.g } : {}) });
-                        if (prev?.id !== id || (g && prev?.g !== g)) changed();
+                        ownerPhoneIds.set(p, { id, at: now() });
+                        if (prev?.id !== id) changed();
                     })
                     .catch((e) => {
                         log(`[router] the owner's phone not looked up: ${e.message}`);

@@ -436,8 +436,9 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
 
 **`routing.callNames`** (account, 3.9.2) `{"<agent slug>": ["@AI", "Shop AI", ...]}`, at most 50 agents of 20 names:
 the other names a responder answers to, as the console shows them (the Companion's trigger, its name and its other
-names). Each calls it like a trigger: `@Name` or `#Name` among the first three words, `#Name` at the end, or the name
-itself as the first words (`Name:` too), a name of several words too ("@Shop AI hello"); never in quotes. From the
+names). Each calls it: `@Name` or `#Name` among the first three words, `#Name` at the end, or the plain name as the
+whole message or followed by "," or ":" ("AI, …", "Shop AI: …"), a name of several words too ("@Shop AI hello");
+never in quotes. A plain name that only starts a sentence ("AI là gì…") is the sender's own words. From the
 owner always, his own messages in any conversation included; from anyone else where a route to that agent lets him
 use its trigger. A name at the start is taken out of the text like a trigger's `strip`.
 

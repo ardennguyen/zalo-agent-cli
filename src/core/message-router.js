@@ -27,8 +27,8 @@
  *                        only). Unset: My Documents is routed like any chat.
  *     callNames          {<agent slug>: [names]}: the other names a responder answers to, as the console shows them (the
  *                        Companion's trigger, its name and its other names, "@AI", "Shop AI"): each calls it like a
- *                        trigger, `@Name` or `#Name` in call position or the name itself as the first words, a name of
- *                        several words too ({@link nameCalled}; owner, 2026-12-07)
+ *                        trigger, `@Name` or `#Name` in call position, or the plain name as the whole message or
+ *                        followed by "," or ":", a name of several words too ({@link nameCalled}; owner, 2026-12-07)
  *     peers              {rank, accounts: [{phone, rank, names}]}: the owner's other accounts of the service, each with the
  *                        names that call its responders, and the order among them (the main account first): when a call
  *                        in a group would be taken by several of them, exactly one answers ({@link peerAnswers})
@@ -564,9 +564,10 @@ export function callWords(text) {
 }
 
 /**
- * Whether a text calls a name (its words, {@link nameWords}), by the rules of a trigger: `@Name` or `#Name` among the
- * first {@link CALL_WINDOW_WORDS} words or `#Name` at the very end, or the name itself as the first words (`Name:` too);
- * never in quotes. A name of several words is matched word by word ("@Shop AI hello"). Returns null, or whether the
+ * Whether a text calls a name (its words, {@link nameWords}): `@Name` or `#Name` among the first
+ * {@link CALL_WINDOW_WORDS} words or `#Name` at the very end, or the plain name as the whole message or as its first
+ * words followed by "," or ":" ("AI, …", "Shop AI: …"); a plain name that only starts a sentence ("AI là gì…") is the
+ * sender's own words (owner, 2026-12-07). Never in quotes. A name of several words is matched word by word ("@Shop AI hello"). Returns null, or whether the
  * call is the text's start and the text after it (`rest`), for taking it out like a trigger's `strip`.
  *
  * @param {string} text
@@ -594,7 +595,13 @@ export function nameCalled(text, name) {
                     w = w.slice(1);
                 }
             }
-            if (j === k - 1) w = colon ? w.replace(/:$/u, "") : w.replace(/[.,!?;:\u2026)\]}]+$/u, "");
+            if (j === k - 1 && colon) {
+                // The plain name: the whole message (end punctuation allowed), or followed by "," or ":".
+                const whole = i + k === tokens.length;
+                const m = /^(.*?)([,:]|[.!?\u2026]*)$/u.exec(w);
+                if (!m || (!whole && !/[,:]/.test(m[2]))) return false;
+                w = m[1];
+            } else if (j === k - 1) w = w.replace(/[.,!?;:\u2026)\]}]+$/u, "");
             if (w !== name[j]) return false;
         }
         return true;

@@ -437,8 +437,9 @@ là của chủ với `senders: owner`.
 
 **`routing.callNames`** (tài khoản, 3.9.2) `{"<slug agent>": ["@AI", "Shop AI", ...]}`, tối đa 50 agent, mỗi agent 20
 tên: các tên khác một responder trả lời, như console hiển thị (từ kích hoạt của Companion, tên và các tên khác của nó).
-Mỗi tên gọi nó như một từ kích hoạt: `@Tên` hoặc `#Tên` trong ba từ đầu, `#Tên` ở cuối, hoặc chính tên đó là các từ
-đầu tiên (cả `Tên:`), kể cả tên nhiều từ ("@Shop AI chào"); không bao giờ trong dấu ngoặc kép. Từ chủ thì luôn được,
+Mỗi tên gọi nó: `@Tên` hoặc `#Tên` trong ba từ đầu, `#Tên` ở cuối, hoặc tên trơn là cả tin nhắn hoặc theo sau là ","
+hay ":" ("AI, …", "Shop AI: …"), kể cả tên nhiều từ ("@Shop AI chào"); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ
+mở đầu một câu ("AI là gì…") là lời của chính người gửi. Từ chủ thì luôn được,
 kể cả tin chính chủ gõ trong bất kỳ cuộc trò chuyện nào; từ người khác khi một luồng tới agent đó cho người ấy dùng từ
 kích hoạt của nó. Tên ở đầu tin được bỏ khỏi văn bản như `strip` của từ kích hoạt.
 

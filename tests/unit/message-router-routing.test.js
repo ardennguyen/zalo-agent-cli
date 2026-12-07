@@ -900,6 +900,9 @@ describe("a responder's call names (routing.callNames, owner 2026-12-07)", () =>
         for (const [t, rest] of [
             ["@Shop AI xem giúp anh", "xem giúp anh"],
             ["Shop AI: xem giúp anh", "xem giúp anh"],
+            // A plain name: the whole message, or followed by "," or ":" (owner, 2026-12-07).
+            ["AI, xem giúp anh", "xem giúp anh"],
+            ["AI", ""],
         ]) {
             const d = decide(own(t), { ...base, cfg: noRoutes() });
             assert.deepEqual([d.to, d.by, d.text], ["shop-ai", "trigger", rest], t);
@@ -907,8 +910,15 @@ describe("a responder's call names (routing.callNames, owner 2026-12-07)", () =>
         assert.equal(decide(own("chào #Shop AI"), { ...base, cfg: noRoutes() }).to, "shop-ai");
     });
 
-    it("an untagged own message stays nobody's; a name further into a sentence or in quotes is no call", () => {
-        for (const t of ["hello there", "anh nói với chị ấy là @AI sẽ trả lời", 'cứ gõ "@AI" là được', "@AIx hello"]) {
+    it("an untagged own message stays nobody's; a name further into a sentence, in quotes, or a plain name starting a sentence is no call", () => {
+        for (const t of [
+            "hello there",
+            "anh nói với chị ấy là @AI sẽ trả lời",
+            'cứ gõ "@AI" là được',
+            "@AIx hello",
+            "AI là gì vậy em",
+            "Shop AI là gì",
+        ]) {
             const d = decide(own(t), { ...base, cfg: noRoutes() });
             assert.deepEqual([d.to, d.by], ["nobody", "own"], t);
         }

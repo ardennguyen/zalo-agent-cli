@@ -8,12 +8,16 @@
  * own calls (`@dev …` typed on his phone) still reach the responder they name.
  */
 import {
+    AI_MARK,
     agentsListText,
     aiFromOwnerAccount,
     createRoutingMemory,
     decide,
     isOwnerSender,
+    nameCalled,
+    peerAnswers,
 } from "../core/message-router.js";
+import { groupRole } from "../core/group-departure.js";
 import { defaultMark } from "../core/routing-policy.js";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -23,6 +27,23 @@ import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/in
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 import { callerLevel, decideAccess, lowestLevel, ownerLevelOf } from "../core/access.js";
 import { createCalls } from "./calls.js";
+import { resolveNonFriendDms } from "../zalo/custom/gid.js";
+
+/**
+ * How long a message that may be an AI's sent through another account of the service waits for the report of that
+ * send (src/mcp/ai-sends.js): it travels from the sending daemon through its host's fleet controller (read every few
+ * seconds) and, across hosts, the control plane. Only such messages wait: one from an account seen sending an AI's
+ * message before, or one that starts with an AI mark.
+ */
+export const AI_SETTLE_MS = 8000;
+/** How long a routing decision waits for the owner's phone numbers the first time they are looked up. */
+export const OWNERS_WAIT_MS = 5000;
+/** The messages remembered for an AI send reported after they were decided (ids -> thread, sender, calls). */
+const AI_RECENT_MAX = 5000;
+/** The conversations where an AI of another account wrote since a person last did (the loop guard). */
+const AI_THREADS_MAX = 5000;
+/** The senders seen sending an AI's message (user ids as this account sees them). */
+const AI_SENDERS_MAX = 5000;
 
 /** What routing remembers and the open calls, kept across a restart (sealed, in the account folder). */
 export const ROUTING_STATE_FILE = "routing-state.json";
@@ -107,6 +128,9 @@ export const callView = (c) =>
  *   goes out as a `briefRequest` routing event and its answer comes back through `serve` action `brief`
  * @param {number} [deps.briefWaitMs] - how long `brief` waits for an answer before it says `pending`
  * @param {{idleMs?: number, maxMs?: number}} [deps.callTimes] - the calls' safety stop (tests)
+ * @param {ReturnType<import("./ai-sends.js").createAiSends>|null} [deps.aiSends] - the ids of the messages an AI sent
+ *   through the other accounts of the service, as their engines report them
+ * @param {number} [deps.aiSettleMs] - how long a message that may be such an AI's waits for its report
  */
 export function createRouterRuntime({
     routingNow,
@@ -127,6 +151,8 @@ export function createRouterRuntime({
     briefProvider = null,
     briefWaitMs = BRIEF_WAIT_MS,
     callTimes = {},
+    aiSends = null,
+    aiSettleMs = AI_SETTLE_MS,
 }) {
     // Routing events (ids and decisions only, never a message's text). The fleet controller reads them after `seq`
     // moves and publishes them to the console (Activity, the staff inbox and its counts). They are kept sealed in the
@@ -182,6 +208,7 @@ export function createRouterRuntime({
     let saveTimer = null;
     let memory = null;
     let calls = null;
+    let savedOwners = null; // the owner's ids found before, read back at start (ownerPhoneIds, below)
     const save = () => {
         saveTimer = null;
         try {
@@ -189,6 +216,7 @@ export function createRouterRuntime({
                 v: 2,
                 ...memory.snapshot(),
                 calls: calls.snapshot(),
+                owners: ownersSnapshot(),
             });
         } catch (e) {
             log(`[router] ${ROUTING_STATE_FILE} not written: ${e.message}`);
@@ -212,6 +240,7 @@ export function createRouterRuntime({
         try {
             const saved = readSealedJson(stateFile, scopeOfDir(accountDir), STATE_SPEC);
             memory.restore(saved);
+            if (Array.isArray(saved?.owners)) savedOwners = saved.owners;
             if (saved?.v === 2) calls.restore(saved.calls);
             else if (saved?.v === 1) {
                 log(`[router] ${ROUTING_STATE_FILE}: the permanent conversation grants and claims are dropped (calls)`);
@@ -239,8 +268,17 @@ export function createRouterRuntime({
     // The owner's other accounts, by phone (routing.ownerPhones), and the people of the access and guideline groups
     // named by phone: the id this account sees for each, looked up through it and kept; a number found is asked again
     // after 6 hours, one not found after 10 minutes (as the companion does).
-    const ownerPhoneIds = new Map(); // phone -> {id, at}
-    let ownersLoading = false;
+    const ownerPhoneIds = new Map(); // phone -> {id, at, failed?, g?: the person's global id}
+    let ownersLoading = null; // the lookup going on, if any
+    // The ids found before a restart are known at once (kept sealed with the routing state); each is looked up again.
+    for (const o of savedOwners ?? [])
+        if (typeof o?.p === "string" && /^\d+$/.test(String(o.id ?? "")))
+            ownerPhoneIds.set(o.p, { id: String(o.id), at: 0, ...(typeof o.g === "string" ? { g: o.g } : {}) });
+    function ownersSnapshot() {
+        return [...ownerPhoneIds]
+            .filter(([, k]) => k.id)
+            .map(([p, k]) => ({ p, id: k.id, ...(k.g ? { g: k.g } : {}) }));
+    }
     const groupPhones = () => [
         ...(routingNow()?.guidelines?.groups ?? []).flatMap((g) => g.phones ?? []),
         ...(routingNow()?.guidelines?.items ?? []).flatMap((g) => g.scope?.who?.phones ?? []),
@@ -249,31 +287,75 @@ export function createRouterRuntime({
             ...(r.match?.senderPhones ?? []),
             ...(r.match?.trigger?.phones ?? []),
         ]),
+        ...(cfgNow()?.peers?.accounts ?? []).map((a) => a.phone),
     ];
+    /**
+     * Look up the ids of the phone numbers the settings name (the owner's first), each again every 6 hours. A lookup
+     * that fails or finds no id keeps the id found before (owner, 2026-12-07: a failed re-lookup made the owner a
+     * stranger in his own DM) and is tried again in 10 minutes. Returns the lookup going on, if any.
+     */
     function refreshOwners() {
         const phones = [...new Set([...(cfgNow()?.ownerPhones ?? []), ...groupPhones()])];
         const due = phones.filter((p) => {
             const k = ownerPhoneIds.get(p);
-            return !k || now() - k.at >= (k.id ? 6 * 3600_000 : 600_000);
+            return !k || now() - k.at >= (k.id && !k.failed ? 6 * 3600_000 : 600_000);
         });
         const api = getApi();
-        if (ownersLoading || !due.length || typeof api?.findUser !== "function") return;
-        ownersLoading = true;
-        Promise.all(
+        if (ownersLoading || !due.length || typeof api?.findUser !== "function") return ownersLoading;
+        // A lookup that failed: the id found before stays; with none, the person's global id (from an earlier answer)
+        // is asked of Zalo instead (`gid/decrypt`): the owner is found by any means the account has (owner, 2026-12-07).
+        const keep = async (p) => {
+            const prev = ownerPhoneIds.get(p);
+            let id = prev?.id ?? null;
+            if (!id && prev?.g) {
+                try {
+                    id = (await resolveNonFriendDms(api, [prev.g], () => {}, { names: false })).get(prev.g)?.id ?? null;
+                } catch {
+                    id = null;
+                }
+                if (id && !/^\d+$/.test(String(id))) id = null;
+            }
+            ownerPhoneIds.set(p, {
+                id: id ? String(id) : null,
+                at: now(),
+                failed: true,
+                ...(prev?.g ? { g: prev.g } : {}),
+            });
+            if (id && !prev?.id) changed();
+        };
+        ownersLoading = Promise.all(
             due.map((p) =>
-                Promise.resolve(api.findUser(p))
+                Promise.resolve()
+                    .then(() => api.findUser(p))
                     .then((u) => {
                         const id = String(u?.uid ?? u?.userId ?? "");
-                        ownerPhoneIds.set(p, { id: /^\d+$/.test(id) ? id : null, at: now() });
+                        if (!/^\d+$/.test(id)) return keep(p);
+                        const g = typeof u?.globalId === "string" && u.globalId ? u.globalId : null;
+                        const prev = ownerPhoneIds.get(p);
+                        ownerPhoneIds.set(p, { id, at: now(), ...(g ? { g } : prev?.g ? { g: prev.g } : {}) });
+                        if (prev?.id !== id || (g && prev?.g !== g)) changed();
                     })
                     .catch((e) => {
-                        ownerPhoneIds.set(p, { id: null, at: now() });
                         log(`[router] the owner's phone not looked up: ${e.message}`);
+                        return keep(p);
                     }),
             ),
         ).finally(() => {
-            ownersLoading = false;
+            ownersLoading = null;
         });
+        return ownersLoading;
+    }
+    /**
+     * Before deciding who sent a message: an owner's phone never looked up yet (a daemon just started, a number the
+     * settings just added) is looked up first, for at most {@link OWNERS_WAIT_MS}, so the owner's first message is his
+     * (owner, 2026-12-07: right after a restart the owner was a stranger in his own DM until the lookup ended).
+     */
+    async function ownersFirst() {
+        const pending = refreshOwners();
+        if (!pending || (cfgNow()?.ownerPhones ?? []).every((p) => ownerPhoneIds.has(p))) return;
+        let timer = null;
+        await Promise.race([pending, new Promise((r) => (timer = setTimeout(r, OWNERS_WAIT_MS)))]);
+        clearTimeout(timer);
     }
     const ownerIds = () => {
         const phones = new Set(cfgNow()?.ownerPhones ?? []);
@@ -297,6 +379,55 @@ export function createRouterRuntime({
         return isOwnerSender(m, { cfg: cfgNow(), ownerIds: ownerIds(), botOwner });
     };
 
+    // The owner's other accounts in a group (routing.peers): its members, asked of Zalo at most every 10 minutes, and the
+    // ones seen writing there.
+    const groupMembers = new Map(); // groupId -> {ids: Set|null, complete, at}
+    const seenInGroup = new Map(); // groupId -> Set of sender ids
+    const notePeerSeen = (n) => {
+        if (n?.threadType !== "group" || !n.senderId || !cfgNow()?.peers) return;
+        const g = String(n.threadId);
+        const s = seenInGroup.get(g) ?? new Set();
+        s.add(String(n.senderId));
+        if (s.size > 500) s.delete(s.values().next().value);
+        seenInGroup.set(g, s);
+        if (seenInGroup.size > 2000) seenInGroup.delete(seenInGroup.keys().next().value);
+    };
+    async function membersOf(groupId) {
+        const g = String(groupId);
+        const k = groupMembers.get(g);
+        if (k && now() - k.at < 600_000) return k;
+        let v = { ids: null, complete: false, at: now() };
+        try {
+            const r = await groupRole(getApi(), g, ids().ownId ?? null);
+            if (r.found) v = { ids: new Set(r.memberIds), complete: r.memberIds.length >= r.totalMember, at: now() };
+        } catch (e) {
+            log(`[router] group members not read: ${e.message}`);
+        }
+        groupMembers.set(g, v);
+        if (groupMembers.size > 2000) groupMembers.delete(groupMembers.keys().next().value);
+        return v;
+    }
+    /**
+     * The other account of the owner's that answers this call in a group instead of this one (peerAnswers), or null.
+     * Its members known, an account is in the group when listed or seen writing there; a list Zalo cut short, or none,
+     * counts the ones seen writing only.
+     */
+    async function peerTakes(n, { text, mentionIds, own }) {
+        const p = cfgNow()?.peers;
+        if (!p?.accounts?.length || n.threadType !== "group") return null;
+        const byPhone = new Map([...ownerPhoneIds].filter(([, k]) => k.id).map(([ph, k]) => [ph, k.id]));
+        const known = p.accounts.map((a) => ({ ...a, id: byPhone.get(a.phone) ?? null })).filter((a) => a.id);
+        if (!known.length) return null;
+        const calling = known.filter((a) => a.names.some((nm) => nameCalled(text ?? "", nm)));
+        if (!calling.length) return null;
+        const seen = seenInGroup.get(String(n.threadId)) ?? new Set();
+        const m = calling.some((a) => !seen.has(a.id) && a.id !== String(n.senderId))
+            ? await membersOf(n.threadId)
+            : null;
+        const peers = known.map((a) => ({ ...a, member: seen.has(a.id) || Boolean(m?.ids?.has(a.id)) }));
+        return peerAnswers(n, { text, rank: p.rank, peers, mentionIds, ownId: ids().ownId ?? null, own });
+    }
+
     const agentOf = (slug) => routingNow().agents.find((a) => a.slug === slug) ?? null;
     /** Every mark the account's own agents may start a message with, shown or not (src/core/routing-policy.js). */
     const agentMarks = () => routingNow().agents.map((a) => a.mark || defaultMark(a));
@@ -307,6 +438,106 @@ export function createRouterRuntime({
     const fromOwnerAi = (m, cfg = cfgNow()) =>
         aiFromOwnerAccount(m, { cfg: cfg ?? {}, ownerIds: ownerIds(), agentMarks: agentMarks() });
     const companionOf = () => routingNow().agents.find((a) => a.kind === "companion" && a.enabled) ?? null;
+
+    // ── AI messages of the service's other accounts (owner, 2026-12-07) ──
+    // A message an AI sent through any account of the service (an agent, a Companion, a rule's reply, a notice), known
+    // exactly by its ids (src/mcp/ai-sends.js), is never the owner calling, whoever owns that account: from one of the
+    // owner's own accounts it calls nobody; from anyone else's, an AI here answers it once, and then nothing more from
+    // an AI in that conversation until a person writes (no AI-to-AI chain, across tenants too).
+    const aiRecent = new Map(); // msgId/cliMsgId -> {threadId, senderId, callIds: string[], owner}
+    const aiThreads = new Map(); // threadId -> {answered: boolean, at}
+    const aiSenders = new Map(); // senderId -> at
+    const aiSentSeen = { any: false };
+    const cap = (map, max) => {
+        while (map.size > max) map.delete(map.keys().next().value);
+    };
+    const msgIdsOf = (n) =>
+        [n?.msgId, n?.cliMsgId].filter((v) => v !== undefined && v !== null && v !== "").map(String);
+    const marked = (n, cfg) => {
+        const text = typeof n?.text === "string" && n.text ? n.text : typeof n?.caption === "string" ? n.caption : "";
+        const head = text.trimStart();
+        if (!head) return false;
+        return [AI_MARK, ...(cfg?.aiMarks ?? []), ...agentMarks()].some(
+            (m) => typeof m === "string" && m.trim() !== "" && head.startsWith(m.trim()),
+        );
+    };
+    const noteAiThread = (threadId, answered) => {
+        const t = String(threadId);
+        const prev = aiThreads.get(t);
+        aiThreads.delete(t);
+        aiThreads.set(t, { answered: Boolean(prev?.answered || answered), at: now() });
+        cap(aiThreads, AI_THREADS_MAX);
+    };
+    // A send reported after its message was decided: its sender is known from now on, its conversation counts as one
+    // an AI wrote in (answered already when a call was opened for it), and a call it opened with the owner's rights
+    // ends (it was never his).
+    aiSends?.onLearn((fresh) => {
+        for (const id of fresh) {
+            const r = aiRecent.get(id);
+            if (!r) continue;
+            aiRecent.delete(id);
+            if (r.senderId) {
+                aiSenders.set(r.senderId, now());
+                cap(aiSenders, AI_SENDERS_MAX);
+            }
+            noteAiThread(r.threadId, r.callIds.length > 0);
+            if (r.owner)
+                for (const c of calls.list().filter((x) => r.callIds.includes(x.id)))
+                    calls.close(c.responder, { callId: c.id, reason: "ai" });
+            log(`[router] message ${id} in ${r.threadId}: reported later as an AI's from another account`);
+        }
+    });
+    /**
+     * Whether a message is an AI's sent through another account of the service: `{by: "owner"}` from one of the
+     * owner's accounts, `{by: "service"}` from anyone else's, with `loop` when an AI here answered one already since a
+     * person last wrote. Null for a person's message. A message that may be an AI's waits for the report of its send.
+     */
+    async function aiOrigin(n, cfg) {
+        if (!n || n.isSelf || n.channel?.kind === "bot" || n.type === "undo") return null;
+        const idsN = msgIdsOf(n);
+        const sender = n.senderId !== undefined && n.senderId !== null ? String(n.senderId) : null;
+        const owner = isOwner(n);
+        let ai = Boolean(aiSends?.has(idsN));
+        // The mark: an AI of one of the owner's accounts names itself (the fallback where its engine reports nothing).
+        if (!ai && owner && fromOwnerAi(n, cfg)) ai = true;
+        else if (
+            !ai &&
+            aiSends &&
+            idsN.length &&
+            aiSettleMs > 0 &&
+            ((sender && aiSenders.has(sender)) || marked(n, cfg))
+        )
+            ai = await aiSends.wait(idsN, aiSettleMs);
+        if (!ai) return null;
+        if (sender) {
+            aiSenders.delete(sender);
+            aiSenders.set(sender, now());
+            cap(aiSenders, AI_SENDERS_MAX);
+        }
+        const by = owner ? "owner" : "service";
+        return by === "service" && aiThreads.get(String(n.threadId))?.answered ? { by, loop: true } : { by };
+    }
+    /** After a message was decided: a person's resets its conversation's loop guard; an AI's counts toward it. */
+    function afterAi(n, ai, out) {
+        const callIds = Object.values(out ?? {})
+            .map((c) => c?.id)
+            .filter(Boolean);
+        if (ai) {
+            if (ai.by === "service") noteAiThread(n.threadId, callIds.length > 0);
+            return;
+        }
+        if (n.isSelf) return;
+        aiThreads.delete(String(n.threadId));
+        // Remembered a while: a report of its send arriving late still counts.
+        const r = {
+            threadId: String(n.threadId),
+            senderId: n.senderId ? String(n.senderId) : null,
+            callIds,
+            owner: Boolean(Object.values(out ?? {}).some((c) => c?.owner)),
+        };
+        for (const id of msgIdsOf(n)) aiRecent.set(id, r);
+        cap(aiRecent, AI_RECENT_MAX);
+    }
 
     // An agent that left the account (deleted, or renamed: its short name is gone from routing.agents) keeps nothing
     // here: what was routed to it is forgotten and its calls end, also when it left while this daemon was down (owner,
@@ -457,6 +688,7 @@ export function createRouterRuntime({
             botTarget = null,
             botOwner = false,
             ownCallsOnly = false,
+            ai = null,
         } = {},
     ) {
         return decide(msg, {
@@ -468,6 +700,7 @@ export function createRouterRuntime({
             botTarget,
             botOwner,
             ownCallsOnly,
+            ai,
             ownerIds: ownerIds(),
             agentMarks: agentMarks(),
             idsForPhones,
@@ -504,12 +737,40 @@ export function createRouterRuntime({
         staffOpen.set(String(staff.zaloUserId), { ...entry, until: now() + STAFF_HANDOFF_MS });
     }
 
+    /** The routing event of an AI's message that calls nobody (ids only). */
+    const aiEventOf = (n, ai) => ({
+        threadId: String(n.threadId),
+        threadType: n.threadType === "group" ? "group" : "dm",
+        msgId: n.msgId ? String(n.msgId) : null,
+        to: "nobody",
+        by: ai.loop ? "aiLoop" : "ai",
+        ruleId: null,
+    });
+
+    /**
+     * One of the account's own sends made by an AI (an agent's, the Companion's, a notice): reported to the other
+     * accounts of the service as a routing event `aiSent` (ids only), and counted by the loop guard (an AI here
+     * answered in a conversation where an AI of another account wrote since a person last did).
+     */
+    function noteAiSent(list, threadId = null) {
+        const clean = [...new Set((list ?? []).filter((v) => v !== undefined && v !== null && v !== "").map(String))];
+        if (!clean.length) return;
+        aiSentSeen.any = true;
+        emit("aiSent", {
+            msgIds: clean,
+            threadId: threadId === null || threadId === undefined ? null : String(threadId),
+        });
+        if (threadId !== null && threadId !== undefined && aiThreads.has(String(threadId)))
+            noteAiThread(threadId, true);
+    }
+
     // ── Calls ──
 
     /** The caller of a message: who called, whether that is the owner, and the level the Behaviour rules give him. */
-    function callerOf(n, { botOwner = false } = {}) {
+    function callerOf(n, { botOwner = false, ai = null } = {}) {
         const { ownId } = ids();
-        const owner = isOwner(n, { botOwner });
+        // An AI's message is never the owner's, whoever owns the account that sent it.
+        const owner = !ai && isOwner(n, { botOwner });
         const callerId = n.isSelf && ownId ? String(ownId) : n.senderId ? String(n.senderId) : null;
         const { level, group } = callerLevel(accessNow(), {
             owner,
@@ -563,14 +824,17 @@ export function createRouterRuntime({
      *
      * @param {object} n - a normalized message
      * @param {{mentionsMe?: boolean, bareText?: string|null, botTarget?: string|null, botOwner?: boolean,
-     *   own?: boolean}} [o] - `own`: the account's own message typed on a device, outside My Documents
+     *   own?: boolean, mentionIds?: string[]}} [o] - `own`: the account's own message typed on a device, outside My
+     *   Documents; `mentionIds`: the ids the message @mentions
      * @returns {Promise<object|null>}
      */
     async function onIncoming(
         n,
-        { mentionsMe = false, bareText = null, botTarget = null, botOwner = false, own = false } = {},
+        { mentionsMe = false, bareText = null, botTarget = null, botOwner = false, own = false, mentionIds = [] } = {},
     ) {
         const cfg = cfgNow();
+        notePeerSeen(n);
+        const mentioned = new Set((mentionIds ?? []).map(String));
         if (!cfg?.enabled && !own) {
             // Routing off: nothing is routed; the account's Companion, when there is one, answers by its rules, on a
             // call at the caller's level.
@@ -578,20 +842,46 @@ export function createRouterRuntime({
             // Content Zalo withheld (`unsupported`) is never a call: listed, nobody's turn. Nor is an AI's message
             // through one of the owner's other accounts: his accounts never answer each other.
             if (!companion || n.type === "undo" || n.unsupported === true || n.type === "unsupported") return n;
-            refreshOwners();
-            if (fromOwnerAi(n, cfg)) {
+            await ownersFirst();
+            const ai = await aiOrigin(n, cfg);
+            if (ai && (ai.by === "owner" || ai.loop)) {
                 log(
-                    `[router] message ${n.msgId ?? "-"} in ${n.threadId}: an AI's from the owner's other account, no call`,
+                    `[router] message ${n.msgId ?? "-"} in ${n.threadId}: ` +
+                        (ai.loop
+                            ? "an AI answering an AI answered already"
+                            : "an AI's from the owner's other account") +
+                        ", no call",
                 );
-                return n;
+                emit("routed", aiEventOf(n, ai));
+                return { ...n, ai };
             }
             // A Behaviour group naming a Zalo label matches by the labels read.
             if (usesLabels()) {
                 await labelsFirst();
                 refreshLabels();
             }
-            const c = openCall(companion.slug, n, callerOf(n, { botOwner }), { by: "companion" });
-            return { ...n, calls: { [companion.slug]: callView(c) } };
+            // Several of the owner's accounts in a group answer the Companion's call: one of them only.
+            const names = [[companion.slug], ...(cfg?.callNames?.[companion.slug] ?? [])];
+            if (n.threadType === "group" && names.some((nm) => nameCalled(bareText ?? n.text ?? "", nm))) {
+                const other = await peerTakes(n, { text: bareText ?? n.text ?? "", mentionIds: mentioned, own: false });
+                if (other) {
+                    log(
+                        `[router] message ${n.msgId ?? "-"} in ${n.threadId}: another of the owner's accounts answers (${other.why})`,
+                    );
+                    emit("routed", {
+                        threadId: String(n.threadId),
+                        threadType: "group",
+                        msgId: n.msgId ? String(n.msgId) : null,
+                        to: "nobody",
+                        by: "peer",
+                    });
+                    return { ...n, ...(ai ? { ai } : {}), elsewhere: true };
+                }
+            }
+            const c = openCall(companion.slug, n, callerOf(n, { botOwner, ai }), { by: "companion" });
+            const out = { [companion.slug]: callView(c) };
+            afterAi(n, ai, out);
+            return { ...n, ...(ai ? { ai } : {}), calls: out };
         }
         // A staff member answering on his own Zalo (option B): relayed to the customer, never shown to the agents. A
         // Zalo Bot's sender is never one (its ids are the bot's own).
@@ -628,19 +918,41 @@ export function createRouterRuntime({
         }
         await labelsFirst();
         refreshLabels();
-        refreshOwners();
+        await ownersFirst();
         forgetGoneAgents();
         const ownCall = own && !isMyDocuments(n.threadId);
-        const d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner, ownCallsOnly: ownCall });
+        const ai = own ? null : await aiOrigin(n, cfg);
+        let d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner, ownCallsOnly: ownCall, ai });
+        // A call several of the owner's accounts in a group would take: one of them answers, the others observe.
+        if (d.by === "trigger" && agentOf(d.to) && n.threadType === "group") {
+            const other = await peerTakes(n, { text: bareText ?? n.text ?? "", mentionIds: mentioned, own });
+            if (other) {
+                log(
+                    `[router] message ${n.msgId ?? "-"} in ${n.threadId}: another of the owner's accounts answers (${other.why})`,
+                );
+                d = {
+                    ...d,
+                    to: "nobody",
+                    by: "peer",
+                    ruleId: null,
+                    observers: [],
+                    before: undefined,
+                    text: undefined,
+                    queued: undefined,
+                    notice: undefined,
+                };
+            }
+        }
         // The owner's own words to people stay his: only a call of his reaches a responder.
         if (ownCall && !agentOf(d.to)) return null;
-        const caller = callerOf(n, { botOwner });
+        const caller = callerOf(n, { botOwner, ai });
         if (d.by === "end") {
             for (const c of calls.list().filter((x) => x.threadId === String(n.threadId)))
                 calls.close(c.responder, { callId: c.id, reason: "end" });
         }
         const routed = {
             ...n,
+            ...(ai ? { ai } : {}),
             route: { to: d.to, by: d.by, ruleId: d.ruleId, observers: d.observers, ownership: d.ownership },
         };
         if (d.before) routed.route.before = d.before;
@@ -654,6 +966,7 @@ export function createRouterRuntime({
             );
         }
         apply(d, n, routed, caller);
+        if (!own) afterAi(n, ai, routed.calls);
         // A fallback is never silent: logged here, kept as a routing event (the console's Activity) and told to the owner.
         if (d.by === "fallback")
             log(
@@ -724,8 +1037,10 @@ export function createRouterRuntime({
 
     async function notice(d, n) {
         const { send2meId, ownId } = ids();
-        if (d.notice.autoReply && noticeOnce(`auto:${n.threadId}`))
-            await send(d.notice.autoReply, n.threadId, n.threadType);
+        if (d.notice.autoReply && noticeOnce(`auto:${n.threadId}`)) {
+            const r = await send(d.notice.autoReply, n.threadId, n.threadType);
+            noteAiSent([r?.message?.msgId ?? r?.msgId, r?.message?.cliMsgId ?? r?.cliMsgId], n.threadId);
+        }
         if (d.notice.owner && noticeOnce(`owner:${d.before}:${d.to}`)) {
             await send(fallbackNoticeText(d, n.threadId, lang), send2meId || ownId, "dm");
         }
@@ -1103,6 +1418,8 @@ export function createRouterRuntime({
             const since = p.bootId === bootId && Number.isInteger(p.since) ? p.since : 0;
             return { bootId, seq, events: events.filter((e) => e.seq > since) };
         }
+        // The sends an AI made through other accounts of the service, as their engines reported them (ids only).
+        if (action === "aiSent") return { learned: aiSends ? aiSends.learn(p.msgIds).length : 0 };
         // The open calls, ids and levels only.
         if (action === "calls")
             return {
@@ -1223,7 +1540,8 @@ export function createRouterRuntime({
                 code,
             });
         },
-        eventsHead: () => (on() || companionOf() ? { bootId, seq } : null),
+        eventsHead: () => (on() || companionOf() || aiSentSeen.any ? { bootId, seq } : null),
+        noteAiSent,
         serve,
     };
 }

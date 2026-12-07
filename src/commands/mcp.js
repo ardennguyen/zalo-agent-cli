@@ -133,6 +133,7 @@ import {
     resolveRouting,
 } from "../mcp/agents.js";
 import { createRouterRuntime } from "../mcp/router-runtime.js";
+import { createAiSends } from "../mcp/ai-sends.js";
 import {
     readMCPConfig,
     resolveAccountMCPConfig,
@@ -1543,6 +1544,9 @@ export function registerMCPCommands(program) {
                 /* not there, or not ours to remove: nothing reads it any more */
             }
             buffer.router = createRouterRuntime({
+                // The messages an AI sent through the service's other accounts, as the fleet reports them (`/routing`
+                // `aiSent` on the daemon channel): never their owner's call, and no AI-to-AI chain.
+                aiSends: createAiSends(),
                 routingNow: () => resolveRouting({ config, accountId: activeAcc.ownId }),
                 getApi,
                 ids: () => {
@@ -1644,6 +1648,7 @@ export function registerMCPCommands(program) {
                     botTarget = null,
                     botOwner = false,
                     own = false,
+                    mentionIds = [],
                 } = {},
             ) => {
                 const isHidden = hiddenPolicy.mode !== "include" && hidden.isHidden(n.threadId);
@@ -1653,7 +1658,7 @@ export function registerMCPCommands(program) {
                 if (isHidden && own) return;
                 const routed = isHidden
                     ? Promise.resolve(n)
-                    : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget, botOwner, own });
+                    : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget, botOwner, own, mentionIds });
                 routed
                     .then((m) => {
                         if (!m) return;
@@ -1955,6 +1960,7 @@ export function registerMCPCommands(program) {
                         const skip = [...new Set([...mine, ...leadingMentions(view.text, all)])];
                         deliverToAgents(view, {
                             own: true,
+                            mentionIds: all.map((x) => String(x?.uid)),
                             mentionsMe: mine.length > 0,
                             bareText: skip.length ? withoutMentions(view.text, skip) : null,
                         });
@@ -2059,6 +2065,7 @@ export function registerMCPCommands(program) {
                     );
                     const skip = [...new Set([...mine, ...leadingMentions(normalized.text, all)])];
                     deliverToAgents(normalized, {
+                        mentionIds: all.map((x) => String(x?.uid)),
                         mentionsMe: mine.length > 0,
                         bareText: skip.length ? withoutMentions(normalized.text, skip) : null,
                     });

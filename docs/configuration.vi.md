@@ -435,6 +435,21 @@ tin khác, kể cả tin trả lời, tới `nobody` (`route.by: "myDocuments"`,
 định tuyến như mọi cuộc trò chuyện. `owners` của một Zalo Bot (`bots.<tên>.owners`) làm tin của chủ gửi bot được tính
 là của chủ với `senders: owner`.
 
+**`routing.callNames`** (tài khoản, 3.9.2) `{"<slug agent>": ["@AI", "Shop AI", ...]}`, tối đa 50 agent, mỗi agent 20
+tên: các tên khác một responder trả lời, như console hiển thị (từ kích hoạt của Companion, tên và các tên khác của nó).
+Mỗi tên gọi nó như một từ kích hoạt: `@Tên` hoặc `#Tên` trong ba từ đầu, `#Tên` ở cuối, hoặc chính tên đó là các từ
+đầu tiên (cả `Tên:`), kể cả tên nhiều từ ("@Shop AI chào"); không bao giờ trong dấu ngoặc kép. Từ chủ thì luôn được,
+kể cả tin chính chủ gõ trong bất kỳ cuộc trò chuyện nào; từ người khác khi một luồng tới agent đó cho người ấy dùng từ
+kích hoạt của nó. Tên ở đầu tin được bỏ khỏi văn bản như `strip` của từ kích hoạt.
+
+**`routing.peers`** (tài khoản, 3.9.2) `{rank, accounts: [{phone, rank, names}]}`, tối đa 20 tài khoản, mỗi tài khoản 60
+tên: các tài khoản khác của chủ trên dịch vụ, mỗi tài khoản theo số điện thoại (tra qua tài khoản này, như
+`ownerPhones`), kèm các tên gọi responder của nó và thứ tự (tài khoản chính trước). Khi một lời gọi trong nhóm sẽ được
+nhiều tài khoản nhận (cả hai đều trả lời `@AI`), chỉ đúng một tài khoản trả lời: tài khoản gửi tin, nếu nó có responder
+được gọi; nếu không, tài khoản được @nhắc trong tin; nếu không, tài khoản đầu tiên theo thứ tự trong số các tài khoản
+có trong nhóm (thành viên đọc từ Zalo tối đa 10 phút một lần, hoặc đã thấy nhắn ở đó). Các tài khoản còn lại chuyển tin
+tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewhere: true` và không có lời gọi.
+
 ```json
 "routing": {
   "enabled": true,
@@ -549,6 +564,18 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   trò chuyện không bao giờ trả lời nhau. Tin chủ tự gõ không có dấu và vẫn là của chủ. Chỉ engine của tài khoản gửi mới
   biết chính xác tin nào nó gửi: `zalo_inbox` `origin` trả lời, với các id tin nhắn, engine này có gửi chúng không (một
   agent, một thông báo, một tin nhân viên chuyển), để một chương trình phục vụ nhiều tài khoản (Companion) hỏi.
+- **AI không bao giờ là một người, trên mọi tài khoản của hệ thống.** Mỗi tin AI gửi qua một tài khoản (của một agent
+  hay Companion qua các công cụ, một tin tự trả lời khi vắng; không bao giờ là lời nhân viên được chuyển) là một sự kiện
+  phân công **`aiSent`** (các id tin nhắn, không gì khác). Fleet controller báo ngay cho mọi daemon khác cùng máy
+  (`/routing` `aiSent` trên kênh daemon) và nhận các tin từ máy khác qua **`POST /zalo/admin/ai-sent`** `{msgIds}`
+  (khoá quản trị), do control plane (SAGENT) chuyển tiếp. Id tin nhắn giống nhau với mọi thành viên, nên daemon biết
+  chính xác tin đến nào do AI gửi qua một tài khoản khác, có dấu hay không, dù ai sở hữu tài khoản đó: tin đó mang
+  **`ai`** (`{by: "owner"}` từ một tài khoản của chủ: không gọi ai, `route.by: "ai"`; `{by: "service"}` từ tài khoản
+  của người khác: không bao giờ là chủ, áp dụng quy tắc của chính người gửi). **Không có chuỗi AI nói với AI:** AI ở đây
+  trả lời AI của tài khoản khác một lần; tin AI tiếp theo trong cuộc trò chuyện đó không gọi ai (`ai.loop`,
+  `route.by: "aiLoop"`) cho tới khi một người viết vào đó. Tin có thể là của AI (từ một tài khoản đã từng gửi tin AI,
+  hoặc bắt đầu bằng một dấu AI) chờ tối đa 8 giây để nhận báo cáo về lần gửi đó; báo cáo đến sau khi tin đã được quyết
+  định vẫn được tính, và kết thúc cuộc gọi tin đó đã mở với quyền của chủ.
 - **Tin trả lời là một cuộc gọi** khi nó trích tin của một agent, hoặc một tin đã gọi agent đó (từ kích hoạt, tin trả
   lời agent, tin My Documents có gắn thẻ). Tin mà một luồng trong bảng, handler của Zalo Bot hay luồng mặc định giao
   cho agent thì không gọi ai: tin trả lời trích nó được phân công như mọi tin khác.

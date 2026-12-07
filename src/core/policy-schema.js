@@ -321,6 +321,12 @@ export const POLICY_KEYS = Object.freeze({
     "routing.settings": { check: routingPart("settings") },
     "routing.awayNotice": { check: routingPart("awayNotice"), scopes: ["account"] },
     "routing.myDocuments": { check: routingPart("myDocuments"), scopes: ["account"] },
+    // The other names each responder answers to, as the console shows them (the Companion's trigger and names): each a
+    // call like a trigger (src/core/message-router.js nameCalled; 3.9.2).
+    "routing.callNames": { check: routingPart("callNames"), scopes: ["account"] },
+    // The owner's other accounts of the service and the names that call their responders: one answer per call among
+    // them in a group (src/core/message-router.js peerAnswers; 3.9.2).
+    "routing.peers": { check: routingPart("peers"), scopes: ["account"] },
     // The owner's guidelines for the routed agents, and the agents that may read the Chat history brief
     // (src/core/agent-guidelines.js; `zalo_inbox` `guidelines` and `brief`).
     "routing.guidelines": { check: checkGuidelines, scopes: ["account"] },

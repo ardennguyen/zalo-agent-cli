@@ -984,8 +984,8 @@ export function createRouterRuntime({
      *
      * @returns {object[]} the calls closed
      */
-    const done = (who, { callId = null, threadId = null } = {}) =>
-        who?.agent?.slug ? calls.close(who.agent.slug, { callId, threadId, reason: "done" }) : [];
+    const done = (who, { callId = null, threadId = null, lastMsgId = null } = {}) =>
+        who?.agent?.slug ? calls.close(who.agent.slug, { callId, threadId, lastMsgId, reason: "done" }) : [];
 
     /**
      * The caller's view of buffered messages. With routing on, a bound agent sees what is routed to it or that it

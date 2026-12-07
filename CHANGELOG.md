@@ -13,6 +13,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 - **The Companion's own reads are no longer refused while its AI answers a customer's call.** Since 3.9.0 the account's Companion has a call open for nearly every message, and its runtime's own work (the account's and the owner's names, the owner's My Documents) shares its credential, so `OUTSIDE_CALL` refused it about every minute and a restarted Companion no longer knew who its owner was. A request from the Companion's agent with the header **`X-Zalo-Call: none`** now answers none of its calls and acts for the owner; its AI runs, which reach the engine through the runtime's relay without that header, are still limited by the calls they answer (rule 5), a `callId` named still makes a request that call's, and the header means nothing on any other agent's request.
 
+#### Added
+
+- **`zalo_inbox` `done` takes `msgId`**: the last message of that call the agent handled (with `callId`). A call a newer message came on stays open and is listed in **`kept`** (`closed: []`), so a client that closes its call when a turn ends never closes one a new message is waiting on. Without `msgId`, `done` closes as before; `msgId` without `callId` is refused.
+
 ## [3.9.0] — 2026-12-06
 
 #### Changed

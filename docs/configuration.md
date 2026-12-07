@@ -560,7 +560,8 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   the owner's names, the owner's My Documents, labels), whatever calls its AI runs answer. The runs reach the engine
   through the runtime's relay, which never passes the header on, so a customer's call still limits them. Naming a
   `callId` makes the request that call's again; any other agent's request with the header is an ordinary one.
-- **Closing a call**: `zalo_inbox` `done` (`callId`, every call in `threadId`, or all of them), the owner's `@end` in
+- **Closing a call**: `zalo_inbox` `done` (`callId`, every call in `threadId`, or all of them; with `callId` and `msgId`, the
+  last message the turn answered, a call on which a newer message came stays open, `kept`), the owner's `@end` in
   that conversation, the agent leaving the account, or the safety stop: 30 minutes with no activity, 6 hours at the
   latest (never a setting). A message for an agent whose call closed meanwhile (a queued client back online) opens it
   again when the agent reads it. One call per agent, conversation and caller: the same caller's next message keeps it

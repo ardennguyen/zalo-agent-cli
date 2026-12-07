@@ -221,3 +221,29 @@ describe("the header is the Companion's only", () => {
         assert.equal(runtime.access(ai, null, "read").actingFor.owner, true);
     });
 });
+
+describe("done with msgId: a turn closes its call unless a newer message came on it", () => {
+    it("keeps the call for the newer message, then closes it with that one", async () => {
+        const ai = { agent: { slug: "ai" } };
+        const [c] = runtime.callsOf(ai);
+        assert.ok(c, "the customer's call is open");
+        const m2 = await runtime.onIncoming({
+            threadId: CUSTOMER,
+            threadType: "dm",
+            senderId: CUSTOMER,
+            text: "one more thing",
+            type: "text",
+            msgId: "m2",
+        });
+        assert.equal(m2.calls.ai.id, c.id, "the same call goes on");
+        const kept = await rpc("zalo_inbox", { action: "done", callId: c.id, msgId: "m1" });
+        assert.deepEqual([kept.closed, kept.kept], [[], [c.id]]);
+        assert.equal(runtime.callsOf(ai).length, 1, "still open for m2");
+        const closed = await rpc("zalo_inbox", { action: "done", callId: c.id, msgId: "m2" });
+        assert.deepEqual(closed.closed, [c.id]);
+        assert.equal(runtime.callsOf(ai).length, 0);
+        const again = await rpc("zalo_inbox", { action: "done", callId: c.id, msgId: "m2" });
+        assert.match(again.error ?? "", /CALL_CLOSED/);
+        assert.match((await rpc("zalo_inbox", { action: "done", msgId: "m2" })).error ?? "", /needs the callId/);
+    });
+});

@@ -11,7 +11,7 @@
  * | `brief` | a conversation's Chat history brief (the assistant's memory of it), when the owner lets this agent read it |
  * | `assistant` | the account's assistant features the caller may use (no `tool`), or one of them called (`tool`, `args`) |
  * | `calls` | the caller's open calls (the call model: a call is the permission) |
- * | `done` | the caller's turn is over: its call (`callId`), its calls in `threadId`, or all its calls close |
+ * | `done` | the caller's turn is over: its call (`callId`), its calls in `threadId`, or all its calls close; with `msgId`, the call stays open (`kept`) when a newer message came on it |
  *
  * Nothing here changes a setting: agents, credentials and marks are set by the owner (console or policy), never by a
  * tool, so an agent cannot raise its own rights.
@@ -211,6 +211,15 @@ export const INBOX_META = {
                 .regex(/^c[0-9a-f]{12}$/, "callId is the id of a call (`call.id` on the message you answer)")
                 .optional()
                 .describe("For done, brief and assistant: the call (`call.id` on the message that called you)"),
+            msgId: z
+                .string()
+                .min(1)
+                .max(64)
+                .optional()
+                .describe(
+                    "For done with callId: the last message your turn answered; the call stays open when a newer " +
+                        "message came on it meanwhile (`kept`)",
+                ),
             consumer: z
                 .string()
                 .min(1)
@@ -235,7 +244,20 @@ export const INBOX_META = {
  * @returns {(args: object) => Promise<object>}
  */
 export function inboxHandler({ callerOf, routingNow, presence, router = null, assistant = null }) {
-    return async ({ action, status, note, consumer, threadId, threadType, text, senderId, tool, args, callId }) => {
+    return async ({
+        action,
+        status,
+        note,
+        consumer,
+        threadId,
+        threadType,
+        text,
+        senderId,
+        tool,
+        args,
+        callId,
+        msgId,
+    }) => {
         const routing = routingNow();
         const who = callerOf(consumer ?? null);
         if (action === "status") {
@@ -254,9 +276,16 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
             }));
         if (action === "calls") return ok({ action, agent: who.agent?.slug ?? null, calls: openCalls() });
         if (action === "done") {
-            const closed = router ? router.done(who, { callId: callId ?? null, threadId: threadId ?? null }) : [];
-            if (callId && !closed.length)
+            if (msgId && !callId) return err("done with msgId needs the callId it is the last message of.");
+            const closed = router
+                ? router.done(who, { callId: callId ?? null, threadId: threadId ?? null, lastMsgId: msgId ?? null })
+                : [];
+            if (callId && !closed.length) {
+                // A newer message came on the call after the turn that ended: it stays open for that one.
+                if (msgId && router?.calls?.get(callId)?.responder === who.agent?.slug)
+                    return ok({ action, closed: [], kept: [callId], open: openCalls() });
                 return err(`CALL_CLOSED: call ${callId} is not open for you (it ended already, or it is not yours).`);
+            }
             return ok({ action, closed: closed.map((c) => c.id), open: openCalls() });
         }
         if (action === "assistant")

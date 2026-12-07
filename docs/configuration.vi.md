@@ -561,7 +561,8 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   chủ, My Documents của chủ, nhãn), dù các lượt AI của nó đang trả lời cuộc gọi nào. Các lượt AI tới engine qua relay
   của runtime, relay không bao giờ chuyển header này, nên cuộc gọi của khách vẫn giới hạn chúng. Nêu `callId` thì yêu
   cầu lại thuộc cuộc gọi đó; yêu cầu của agent khác có header này vẫn là yêu cầu thường.
-- **Đóng cuộc gọi**: `zalo_inbox` `done` (`callId`, mọi cuộc gọi trong `threadId`, hoặc tất cả), `@end` của chủ trong cuộc
+- **Đóng cuộc gọi**: `zalo_inbox` `done` (`callId`, mọi cuộc gọi trong `threadId`, hoặc tất cả; có `callId` và `msgId`, tin
+  cuối lượt đã trả lời, thì cuộc gọi có tin mới hơn đến sau vẫn mở, `kept`), `@end` của chủ trong cuộc
   trò chuyện đó, agent rời tài khoản, hoặc dừng an toàn: 30 phút không hoạt động, muộn nhất 6 giờ (không phải cài đặt).
   Tin cho một agent mà cuộc gọi đã đóng trong lúc đó (client xếp hàng nay kết nối lại) mở lại cuộc gọi khi agent đọc nó.
   Mỗi agent, cuộc trò chuyện và người gọi chỉ một cuộc gọi: tin tiếp theo của cùng người gọi giữ nó tiếp tục, theo mức của

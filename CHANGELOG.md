@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.9.2] — 2026-12-07
+
 #### Fixed
 
 - **Two accounts of one owner never wake each other's AI.** A message an AI sent through one of the owner's other accounts (an agent, his Companion, a rule's reply there) counted as the owner calling: the other account opened a call with owner rights and its agents answered it, and the two could answer each other back and forth. Such a message (its sender on the owner list, never the account itself, its text starting with an AI mark: `🤖`, which every default agent mark and the Companion's own start with, one of the new **`routing.aiMarks`**, or a mark of the account's own agents) now calls nobody (`route.by: "ai"`) and opens no call, with routing on or off. What the owner types himself carries no mark and stays his.
@@ -1342,7 +1344,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.9.1...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.9.2...v3.0-dev
+[3.9.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.2
 [3.9.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.1
 [3.9.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.0
 [3.8.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.8.1

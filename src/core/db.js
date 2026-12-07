@@ -3259,6 +3259,17 @@ export function isDbOpen() {
     return Boolean(db?.open);
 }
 
+/**
+ * How many rows this thread's connection has inserted, updated or deleted since it opened (SQLite's `total_changes()`;
+ * a store worker's connection counts its own). Says which connection did a store, e.g. that a restore stored in its
+ * store worker and not on the main thread.
+ *
+ * @returns {number} 0 without an open database
+ */
+export function connectionChanges() {
+    return db?.open ? Number(db.prepare("SELECT total_changes()").pluck().get()) : 0;
+}
+
 /** A number that changes whenever a database is opened or closed (per-account caches key on it). */
 export function getDbGeneration() {
     return dbGeneration;

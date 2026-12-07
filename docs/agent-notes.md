@@ -2355,6 +2355,16 @@ host): search index 1800-2750 / 12-200, stepped delete 230-880 / 30-170, one 455
 page 2900-4800 / 100-230, fill (30,000 rows) 1340-3160 / 330-570, (60,000) 2090-3220 / 330-680, self-heal backlog 9000-13700 / 440-870, retention 3300-4300 /
 520-920.
 
+**On a CI runner** (2026-12-08). GitHub's shared runners hold a loop for 200-300 ms now and then with no code change,
+the size of the signal some checks compared: `sync-v2-loop-yield`'s "no stretch over a third of a run" under a second,
+and `sync-v2-stall`'s MCP-like call p99 (231 ms with the worker against 147 without; on the test host their median is
+14-35 ms either way and a store on the main thread shows only in the tail). Both now check by order or count where they
+can: `watchProgress`/`assertHandedBack` in `loop-watch.js` read the connection's `total_changes()` on a 1 ms timer and
+fail when one step between two readings is more than half the rows (one stretch is all of them, on any host; measured
+largest steps 2-10%), and the stall test counts the rows the main thread's connection wrote (`connectionChanges`:
+1,000-1,400 with the worker, every message for the twin). Ceilings that must stay wall-clock are multiplied by
+`TIME_SCALE` (2 with `CI` set, or `TEST_TIME_SCALE`).
+
 **A WAL checkpoint holds the loop too.** The commit that takes the WAL past 1000 pages checkpoints it on its own
 thread: in a stepped delete of 40,000 rows (500 per step, `secure_delete` on) every ~16th step took 200-380 ms on the
 loaded host while the others took 8-10 ms; with `wal_autocheckpoint = 0` the longest step was 13 ms

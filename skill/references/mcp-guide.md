@@ -891,7 +891,7 @@ Người gọi là ai trong số các agent dùng chung một tài khoản Zalo 
 | `status` | Báo cho các agent khác bạn đang `listening` hay `away` (kèm `note` ngắn) |
 | `agents` | Mọi agent của tài khoản cùng trạng thái: `listening`, `away`, `onDemand`, `idle`, `disabled` |
 | `calls` | Các cuộc gọi bạn đang mở: `{id, level, owner, group, by, threadId, threadType, callerId, openedAt}` |
-| `done` | Lượt của bạn đã xong: cuộc gọi `callId`, mọi cuộc gọi trong `threadId`, hoặc tất cả đều đóng (`CALL_CLOSED` nếu `callId` không còn mở) |
+| `done` | Lượt của bạn đã xong: cuộc gọi `callId`, mọi cuộc gọi trong `threadId`, hoặc tất cả đều đóng (`CALL_CLOSED` nếu `callId` không còn mở). Có `callId` và `msgId` (tin cuối lượt đã trả lời) thì cuộc gọi có tin mới hơn đến sau vẫn mở và được liệt kê trong `kept`; `msgId` không kèm `callId` bị từ chối |
 | `route_test` | Tin này sẽ tới ai và vì sao; không thay đổi gì |
 | `guidelines` | Quy tắc chủ tài khoản đặt cho bạn: của cả tài khoản và của riêng bạn; có `threadId` (và `senderId` trong nhóm) thì thêm quy tắc của cuộc trò chuyện và của nhóm quyền người gửi; kèm `rev`. Tin đã phân công có `route.guidelines` (id) và `route.guidelinesRev`: rev đổi thì đọc lại |
 | `brief` | Bản tóm tắt lịch sử trò chuyện của Trợ lý cho một cuộc (`threadId`) bạn được đọc lúc này, chỉ khi chủ cho phép agent này (`routing.briefAgents`; nếu không: `BRIEF_OFF`); `status: pending` thì hỏi lại sau `retryAfterSec` |

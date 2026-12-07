@@ -709,7 +709,11 @@ describe("messages on the wire", () => {
     it("a link's caption to a group carries its mentions in mentionInfo, as Zalo sends them", async () => {
         const rec = await wire.run(
             "sendLink",
-            [{ link: "https://example.invalid/page", msg: "@Ann look", mentions: [{ pos: 0, uid: USER, len: 4 }] }, GROUP, 1],
+            [
+                { link: "https://example.invalid/page", msg: "@Ann look", mentions: [{ pos: 0, uid: USER, len: 4 }] },
+                GROUP,
+                1,
+            ],
             LINK,
         );
         assert.equal(rec.own.error, null);

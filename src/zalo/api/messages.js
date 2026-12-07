@@ -513,7 +513,12 @@ export function messageMethods(s) {
             ttl: options.ttl ?? NO_TTL,
         };
         if (group) {
-            Object.assign(params, { grid: threadId, clientId, mentionInfo: JSON.stringify(mentions), imei: s.ctx.imei });
+            Object.assign(params, {
+                grid: threadId,
+                clientId,
+                mentionInfo: JSON.stringify(mentions),
+                imei: s.ctx.imei,
+            });
         } else {
             Object.assign(params, { toId: threadId, clientId, mentionInfo: "" });
         }

@@ -438,7 +438,7 @@ describe("wire: attachments", () => {
         );
         assert.equal(raw.own.error, null);
         const send = raw.own.requests.at(-1);
-        assert.equal(send.path, "/api/group/sendpt");
+        assert.equal(send.path, "/api/group/photo_original/send");
         assert.equal(send.params.desc, "hi @Ann look");
         assert.deepEqual(JSON.parse(send.params.mentionInfo), [{ pos: 3, uid: USER, len: 4, type: 0 }]);
         // To a person there are no mentions (Zalo has none in a 1-1 chat): no mentionInfo at all.
@@ -461,7 +461,7 @@ describe("wire: attachments", () => {
         assert.equal(raw.own.error, null);
         assert.equal(captionCalls.length, 1);
         assert.deepEqual(captionCalls[0].message.mentions, mentions);
-        for (const r of raw.own.requests.filter((q) => q.path === "/api/group/sendpt")) {
+        for (const r of raw.own.requests.filter((q) => q.path === "/api/group/photo_original/send")) {
             assert.equal("mentionInfo" in r.params, false);
         }
     });

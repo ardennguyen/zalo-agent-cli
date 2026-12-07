@@ -473,10 +473,10 @@ export function startDaemonChannel({
                         Number(body.type) || 0,
                     )
                   : await getApi().sendMessage(
-                      { msg: body.caption || "", attachments: paths },
-                      String(body.threadId),
-                      Number(body.type) || 0,
-                  );
+                        { msg: body.caption || "", attachments: paths },
+                        String(body.threadId),
+                        Number(body.type) || 0,
+                    );
             reply(200, { ok: true, result, ...(video ? { video: true } : {}), ...(voice ? { voice: true } : {}) });
         } catch (e) {
             // The sender decides what to do about it; the daemon stays up.

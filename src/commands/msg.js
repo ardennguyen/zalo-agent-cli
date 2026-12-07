@@ -494,8 +494,7 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
             });
             // null means no daemon answered; fall through and open our own.
             if (viaDaemon) {
-                const oldDaemon =
-                    (Boolean(video) && viaDaemon.video !== true) || (voice && viaDaemon.voice !== true);
+                const oldDaemon = (Boolean(video) && viaDaemon.video !== true) || (voice && viaDaemon.voice !== true);
                 return viaDaemon.ok
                     ? { result: viaDaemon.result, viaDaemon: true, oldDaemon }
                     : { error: viaDaemon.error, viaDaemon: true, oldDaemon };

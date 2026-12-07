@@ -18,7 +18,7 @@ cp AGENTS.md CLAUDE.md   # then: wc -m AGENTS.md < 40000
 
 If you read nothing else, read these.
 
-1. **Run the full pre-commit gate before every commit** — `npm run format && npm run lint && npm run format:check && npm test`, all four green, **on the owner's test server, never this PC**. → §6
+1. **Run the pre-commit gate before every commit** — `npm run format && npm run lint && npm run format:check` and the test files the branch changed, all green, **on the owner's test server, never this PC**. Agents never run the full `npm test`; it runs at the release gate. → §6
 2. **Every commit is immediately followed by a push.** → §7
 3. **Never run `npm publish` by hand.** → §8
 4. **Never ask the user to run something you can run yourself**, except a Zalo network flow your sandbox cannot reach — then hand back one copy-pasteable command. → §5
@@ -53,7 +53,7 @@ This section is byte-identical in the `AGENTS.md` of all four repos; change it i
 - **Two rule files per repo: `AGENTS.md` and its byte-identical copy `CLAUDE.md`** (`cp AGENTS.md CLAUDE.md`, same commit). Keep them under 40,000 characters (Claude Code warns past that); long background belongs in `docs/agent-notes.md`.
 
 **Tests**
-- **No test suite runs on the owner's local PC**, not even one file. Every suite runs on the owner's test servers, from a tmpfs copy, through the one test queue, `sagent-test [--pg] <cmd>`: it spreads the runs over every test host's slots (each host's slot count is a file read at every look) and runs each in a container; a suite its runner image cannot run still uses the older `sagent-test-slot`, as the repo's own section says. Remove the copy afterwards. **Start a run as one background call and never poll it**: the waiting happens inside the command, which ends when the run does. **Never write your own wait loop** for a slot, a lock or another agent's containers; no load guard or threshold; never kill a run already going. Lint, typecheck and syntax checks locally are fine; docs-only changes need no run.
+- **No test suite runs on the owner's local PC**, not even one file. Every suite runs on the owner's test servers, from a tmpfs copy, through the one test queue, `sagent-test [--pg] <cmd>`: it spreads the runs over every test host's slots (each host's slot count is a file read at every look) and runs each in a container; a suite its runner image cannot run still uses the older `sagent-test-slot`, as the repo's own section says. Remove the copy afterwards. **Start a run as one background call and never poll it**: the waiting happens inside the command, which ends when the run does. **Never write your own wait loop** for a slot, a lock or another agent's containers; no load guard or threshold; never kill a run already going. Lint, typecheck and syntax checks locally are fine; docs-only changes need no run. **Agents never run a full suite** (owner 2026-12-08: "They should not do FULL TEST"): only the tests for what the branch changed (.NET classes by `--filter`, the web test files, the fleet test modules, the Companion test files). Full suites run only at the release gate (the release role's test step).
 - **Assert the success a change claims.** A "did not crash" check, or an assertion that greps for its own patch, tests nothing.
 - **Never ask the owner to test** on a real phone or account: verify with captured replies and the test accounts on the test server. Never log a Zalo test account in on the local PC.
 
@@ -160,7 +160,7 @@ Each reports success, or names the wrong cause. **Read [`docs/agent-notes.md` §
 
 ## 6. Pre-commit checklist (MANDATORY)
 
-Before **every** commit, all four must pass:
+Before **every** commit, the first three must pass, and `npm test` must pass at the release gate:
 
 ```bash
 npm run format        # auto-fix first
@@ -171,7 +171,7 @@ npm test              # must exit 0
 
 Do **not** commit if any fail. CI runs exactly these on Node 22 and Node 26 plus `--version` and `--help`. **Run them on the owner's test server** (tmpfs copy, one background call through the test queue, never polled; commands in `agent/docs/test-server.md`), never on this PC.
 
-While iterating, narrow the loop (`npm run test:unit`, `npm run test:cli`, `node --test <file>`, `--test-name-pattern=`) — but run the full gate before the commit.
+**Agents never run the full suite** (`npm test`, `npm run test:unit`, `npm run test:cli`; owner 2026-12-08: "They should not do FULL TEST"): run only the test files the branch added or changed (`node --test <file>`, `--test-name-pattern=`). The full suite runs at the release gate and in CI.
 
 **If another session holds files under `src/` or `tests/`, do not run `npm run format`** — it rewrites their in-flight work. Run the three read-only steps and say so in the commit message.
 

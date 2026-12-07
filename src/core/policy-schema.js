@@ -312,6 +312,9 @@ export const POLICY_KEYS = Object.freeze({
     "routing.owners": { check: routingPart("owners"), scopes: ["account"] },
     // The phone numbers of the owner's other Zalo accounts, looked up through this account (owner, 2026-11-30).
     "routing.ownerPhones": { check: routingPart("ownerPhones"), scopes: ["account"] },
+    // The marks the AI agents of the owner's other accounts start their messages with: such a message from one of his
+    // accounts is an AI's, never his call (src/core/message-router.js aiFromOwnerAccount; 3.9.2).
+    "routing.aiMarks": { check: routingPart("aiMarks"), scopes: ["account"] },
     "routing.routes": { check: routingPart("routes"), scopes: ["account"] },
     "routing.default": { check: routingPart("default"), scopes: ["account"] },
     "routing.staff": { check: routingPart("staff"), scopes: ["account"] },

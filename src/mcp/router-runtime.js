@@ -7,7 +7,14 @@
  * every message, as before; the account's Companion still gets a call for each message it is handed, and the owner's
  * own calls (`@dev …` typed on his phone) still reach the responder they name.
  */
-import { agentsListText, createRoutingMemory, decide, isOwnerSender } from "../core/message-router.js";
+import {
+    agentsListText,
+    aiFromOwnerAccount,
+    createRoutingMemory,
+    decide,
+    isOwnerSender,
+} from "../core/message-router.js";
+import { defaultMark } from "../core/routing-policy.js";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -291,6 +298,14 @@ export function createRouterRuntime({
     };
 
     const agentOf = (slug) => routingNow().agents.find((a) => a.slug === slug) ?? null;
+    /** Every mark the account's own agents may start a message with, shown or not (src/core/routing-policy.js). */
+    const agentMarks = () => routingNow().agents.map((a) => a.mark || defaultMark(a));
+    /**
+     * Whether a message is an AI's through one of the owner's other accounts (src/core/message-router.js
+     * aiFromOwnerAccount): never his call, here or with routing off.
+     */
+    const fromOwnerAi = (m, cfg = cfgNow()) =>
+        aiFromOwnerAccount(m, { cfg: cfg ?? {}, ownerIds: ownerIds(), agentMarks: agentMarks() });
     const companionOf = () => routingNow().agents.find((a) => a.kind === "companion" && a.enabled) ?? null;
 
     // An agent that left the account (deleted, or renamed: its short name is gone from routing.agents) keeps nothing
@@ -454,6 +469,7 @@ export function createRouterRuntime({
             botOwner,
             ownCallsOnly,
             ownerIds: ownerIds(),
+            agentMarks: agentMarks(),
             idsForPhones,
             myDocuments: isMyDocuments(msg.threadId),
             labelsOf: labelsOf ?? labelOf,
@@ -559,8 +575,16 @@ export function createRouterRuntime({
             // Routing off: nothing is routed; the account's Companion, when there is one, answers by its rules, on a
             // call at the caller's level.
             const companion = companionOf();
-            // Content Zalo withheld (`unsupported`) is never a call: listed, nobody's turn.
+            // Content Zalo withheld (`unsupported`) is never a call: listed, nobody's turn. Nor is an AI's message
+            // through one of the owner's other accounts: his accounts never answer each other.
             if (!companion || n.type === "undo" || n.unsupported === true || n.type === "unsupported") return n;
+            refreshOwners();
+            if (fromOwnerAi(n, cfg)) {
+                log(
+                    `[router] message ${n.msgId ?? "-"} in ${n.threadId}: an AI's from the owner's other account, no call`,
+                );
+                return n;
+            }
             // A Behaviour group naming a Zalo label matches by the labels read.
             if (usesLabels()) {
                 await labelsFirst();
@@ -686,7 +710,7 @@ export function createRouterRuntime({
      * the caller's level, an observer at most `read`, the agent telling the sender of an absence at most `reply`.
      */
     function apply(d, n, routed, caller) {
-        if (n.msgId && d.by !== "fallback" && agentOf(d.to)) memory.noteMessage(n.msgId, d.to);
+        if (n.msgId && d.by !== "fallback" && agentOf(d.to)) memory.noteMessage(n.msgId, d.to, undefined, d.by);
         if (d.to.startsWith("staff:")) memory.noteStaff(d.to, n.threadId);
         const out = {};
         if (agentOf(d.to)) out[d.to] = callView(openCall(d.to, n, caller, { by: d.by }));

@@ -9,6 +9,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **Two accounts of one owner never wake each other's AI.** A message an AI sent through one of the owner's other accounts (an agent, his Companion, a rule's reply there) counted as the owner calling: the other account opened a call with owner rights and its agents answered it, and the two could answer each other back and forth. Such a message (its sender on the owner list, never the account itself, its text starting with an AI mark: `🤖`, which every default agent mark and the Companion's own start with, one of the new **`routing.aiMarks`**, or a mark of the account's own agents) now calls nobody (`route.by: "ai"`) and opens no call, with routing on or off. What the owner types himself carries no mark and stays his.
+- **A reply quoting a message the routes gave an agent is no call to it.** Only a message that called the agent (its trigger, a reply to it, a tagged My Documents message) makes a reply quoting it a new call; a message the table, a Zalo Bot's handler or the default route gave it called nobody, so a reply quoting it is routed like any message (before, anyone quoting a customer's message called the agent that message had gone to, the owner answering on his phone included). Messages remembered before this version count as before.
+
+#### Added
+
+- **`zalo_inbox` `origin`** (`msgIds`): whether this engine sent those messages (an agent, a notice, a staff relay), after the sends in flight, so that a program serving several accounts of one owner (the Companion) tells exactly an AI's message on another account from one he typed.
+- **`routing.aiMarks`** (account policy key, at most 200 marks): the marks the AI agents of the owner's other accounts start their messages with.
+
 ## [3.9.1] — 2026-12-07
 
 #### Fixed

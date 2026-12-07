@@ -12,6 +12,7 @@
  * | `assistant` | the account's assistant features the caller may use (no `tool`), or one of them called (`tool`, `args`) |
  * | `calls` | the caller's open calls (the call model: a call is the permission) |
  * | `done` | the caller's turn is over: its call (`callId`), its calls in `threadId`, or all its calls close; with `msgId`, the call stays open (`kept`) when a newer message came on it |
+ * | `origin` | for message ids, whether this engine sent them (an agent, a notice, a staff relay): a program serving several accounts of one owner (the Companion) tells an AI's message on another account from his own |
  *
  * Nothing here changes a setting: agents, credentials and marks are set by the owner (console or policy), never by a
  * tool, so an agent cannot raise its own rights.
@@ -33,7 +34,11 @@ export const INBOX_ACTIONS = Object.freeze([
     "assistant",
     "calls",
     "done",
+    "origin",
 ]);
+
+/** The most message ids one `origin` asks about. */
+export const ORIGIN_MAX_IDS = 20;
 
 const ok = (result) => ({ content: [{ type: "text", text: JSON.stringify(result) }] });
 const err = (message) => ({ content: [{ type: "text", text: `Error: ${message}` }], isError: true });
@@ -159,12 +164,14 @@ export const INBOX_META = {
         "account's assistant features you share (scheduled tasks, tasks, reports, workspace files, its rules): " +
         "without `tool` the tools you may use, each with its description and arguments; with `tool` and `args` one " +
         "of them is called, with the rights of the call you answer (`callId`, else your open call in `threadId`), or " +
-        "the owner's when you answer none.",
+        "the owner's when you answer none. `origin` (`msgIds`): whether this engine sent those messages (an " +
+        "agent, a notice, a staff relay), so that a program serving several accounts of one owner can tell an AI's " +
+        "message seen on another account from one he typed; it waits for the sends still in flight.",
     inputSchema: z
         .object({
             action: z
                 .enum(INBOX_ACTIONS)
-                .describe("whoami, status, agents, route_test, guidelines, brief, assistant, calls or done"),
+                .describe("whoami, status, agents, route_test, guidelines, brief, assistant, calls, done or origin"),
             status: z
                 .enum(["listening", "away"])
                 .optional()
@@ -220,6 +227,14 @@ export const INBOX_META = {
                     "For done with callId: the last message your turn answered; the call stays open when a newer " +
                         "message came on it meanwhile (`kept`)",
                 ),
+            msgIds: z
+                .array(z.string().min(1).max(64))
+                .min(1)
+                .max(ORIGIN_MAX_IDS)
+                .optional()
+                .describe(
+                    "For origin: message ids (`msgId`, and `cliMsgId` too when you have it) as another account saw them",
+                ),
             consumer: z
                 .string()
                 .min(1)
@@ -241,9 +256,11 @@ export const INBOX_META = {
  * @param {ReturnType<import("./router-runtime.js").createRouterRuntime>|null} [ctx.router]
  * @param {ReturnType<import("./assistant-tools.js").createAssistantClient>|null} [ctx.assistant] - posts the
  *   `assistant` calls (null: this server cannot reach the assistant)
+ * @param {((id: string) => Promise<boolean>)|null} [ctx.sentHere] - whether this engine sent a message (by its
+ *   `msgId` or `cliMsgId`), after the sends in flight (src/mcp/self-messages.js ownMessageOrigin)
  * @returns {(args: object) => Promise<object>}
  */
-export function inboxHandler({ callerOf, routingNow, presence, router = null, assistant = null }) {
+export function inboxHandler({ callerOf, routingNow, presence, router = null, assistant = null, sentHere = null }) {
     return async ({
         action,
         status,
@@ -257,9 +274,20 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
         args,
         callId,
         msgId,
+        msgIds,
     }) => {
         const routing = routingNow();
         const who = callerOf(consumer ?? null);
+        if (action === "origin") {
+            // Any connection of the account may ask (the Companion's): the answer names no agent and no content, only
+            // whether the ids it already has are this engine's sends.
+            if (!Array.isArray(msgIds) || !msgIds.length) return err("`origin` needs `msgIds`.");
+            if (!sentHere) return err("NOT_KEPT: this server keeps no record of its sends.");
+            const messages = [];
+            for (const id of [...new Set(msgIds.map(String))].slice(0, ORIGIN_MAX_IDS))
+                messages.push({ msgId: id, byEngine: (await sentHere(id)) === true });
+            return ok({ action, messages });
+        }
         if (action === "status") {
             if (!status) return err("`status` needs `status`: listening or away.");
             if (!presence) return err("This server keeps no presence.");

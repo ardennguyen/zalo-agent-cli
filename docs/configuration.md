@@ -396,7 +396,7 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
 webhook). First the **calls**: a route's **trigger** (`@word` or `#hashtag` in call position, from the owner, or
 from anyone when the route allows it; the trigger is removed from `text` and kept in `rawText`), the agent's own short
 name (`@dev …` or `#dev`, from the owner, or from anyone when a route to that agent lets anyone use its trigger), and
-**a reply** quoting a message an agent sent or one that was routed to it. In a group a call needs no tag of the
+**a reply** quoting a message an agent sent or one that called it. In a group a call needs no tag of the
 account; when the account is tagged, its tag is left out before the call is read. Then the **routes** table (first
 match: `threads`, `threadType`, `myDocuments`, `senders`, Zalo `labels`, `kinds`, a time `window`, `mentionsAccount` for
 a group message that mentions the account or @All; see **Who a route takes** below), then a Zalo Bot's own handler (a bot whose `handler` names an agent:
@@ -481,7 +481,7 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
 - **Staff** targets: `staff:<id>` with `channels` `console` (answered in a console) and/or `zalo` (the message is
   forwarded to the staff member's own Zalo; his reply to it is relayed to the customer from this account with his mark).
 - **`@agents`** typed by the owner in any chat is answered in his My Documents with the agents and their presence.
-- `zalo_inbox` has `route_test`, `calls` and `done`; the admin API answers the same test at
+- `zalo_inbox` has `route_test`, `calls`, `done` and `origin`; the admin API answers the same test at
   `POST /access/<ownId>/route-test` (with unsaved routes, for a console's test box; `message` takes `threadId`,
   `threadType`, `senderId`, `fromOwner`, `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`,
   `bareText`, `labels`).
@@ -539,6 +539,18 @@ The levels are the account's Behaviour groups, in order, the first that matches 
 - **The owner list** (one list for routing, levels, guidelines and bots): the account itself, `routing.owners` (other
   Zalo user ids of the owner, and `bot:<bot name>:<id>` for his id on one of the account's Zalo Bots; at most 200), the
   ids found for `routing.ownerPhones`, and a bot's own `bots.<bot>.owners`.
+- **An AI on the owner's other account is not the owner.** A message from one of his other accounts (an id of
+  `routing.owners` or found for `routing.ownerPhones`, never this account itself) whose text starts with an AI mark is
+  an AI's: `🤖` (every default agent mark `🤖 <name>:` and the Companion's own), one of **`routing.aiMarks`** (account;
+  at most 200 marks of 1 to 40 characters: the marks of the agents on his other accounts, which SAGENT fills in) or a
+  mark of this account's own agents. It calls nobody (`route.by: "ai"`), opens no call, with routing on or off, and a
+  reply quoting it is no call either, so two accounts of one owner in one conversation never answer each other. What
+  he types himself carries no mark and stays his. Another account's sends are known exactly only to its own engine:
+  `zalo_inbox` `origin` answers, for message ids, whether this engine sent them (an agent, a notice, a staff relay),
+  for a program serving several accounts (the Companion) to ask.
+- **A reply is a call** when it quotes a responder's message, or a message that called it (a trigger, a reply to it,
+  a tagged My Documents message). A message a route of the table, a Zalo Bot's handler or the default route gave it
+  called nobody: a reply quoting it is routed like any message.
 - **What a tool call needs**: reading `read`; sending, forwarding, reacting, recalling, typing and marking read
   `reply`; anything that changes the account or a conversation `full`. Every tool and list uses the one decision: a
   conversation the call names is checked there (a message, a poll or a reminder named without it, in the one the cache

@@ -396,7 +396,7 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
 webhook). Trước hết là các **lệnh gọi**: **từ kích hoạt** của một luồng (`@từ` hoặc `#hashtag` ở vị trí gọi,
 từ chủ, hoặc từ bất kỳ ai nếu luồng cho phép; từ kích hoạt được bỏ khỏi `text` và giữ trong `rawText`), tên ngắn của
 chính agent (`@dev …` hoặc `#dev`, từ chủ, hoặc từ bất kỳ ai nếu một luồng tới agent đó cho mọi người dùng từ kích hoạt
-của nó), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã phân cho agent đó. Trong nhóm, lệnh gọi không cần
+của nó), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã gọi agent đó. Trong nhóm, lệnh gọi không cần
 gắn thẻ tài khoản; khi tài khoản được gắn thẻ, thẻ đó được bỏ đi trước khi đọc lệnh gọi. Sau đó là bảng **luồng** (khớp
 đầu tiên: `threads`, `threadType`, `myDocuments`, `senders`, nhãn Zalo `labels`, `kinds`, khung giờ `window`,
 `mentionsAccount` cho tin nhóm nhắc tới tài khoản hoặc @All; xem **Luồng nhận ai** bên dưới), rồi người xử lý riêng của một Zalo Bot (bot có `handler`
@@ -482,7 +482,7 @@ là của chủ với `senders: owner`.
 - **Nhân viên** `staff:<id>` với `channels` `console` (trả lời trong console) và/hoặc `zalo` (tin được chuyển tới Zalo của
   nhân viên; câu trả lời của họ được gửi lại cho khách từ tài khoản này kèm dấu của họ).
 - **`@agents`** chủ gõ ở bất kỳ cuộc trò chuyện nào được trả lời trong My Documents của chủ.
-- `zalo_inbox` có `route_test`, `calls` và `done`; API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
+- `zalo_inbox` có `route_test`, `calls`, `done` và `origin`; API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
   (với luồng chưa lưu, cho ô thử của console; `message` nhận `threadId`, `threadType`, `senderId`, `fromOwner`,
   `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`, `bareText`, `labels`).
 - **Bảng điều khiển xem bộ phân công đang chạy** (`POST /access/<ownId>/routing`, `{action, ...}`, do daemon của tài
@@ -540,6 +540,18 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
 - **Danh sách chủ** (một danh sách cho phân công, mức quyền, quy tắc và bot): chính tài khoản, `routing.owners` (các user
   id Zalo khác của chủ, và `bot:<tên bot>:<id>` cho id của chủ trên một Zalo Bot của tài khoản; tối đa 200), các id tìm
   được cho `routing.ownerPhones`, và `bots.<bot>.owners` của từng bot.
+- **AI trên tài khoản khác của chủ không phải là chủ.** Tin từ một tài khoản khác của chủ (một id trong `routing.owners`
+  hoặc tìm được cho `routing.ownerPhones`, không bao giờ là chính tài khoản này) mà chữ bắt đầu bằng một dấu AI là tin
+  của AI: `🤖` (mọi dấu mặc định của agent `🤖 <tên>:` và dấu riêng của Companion), một dấu trong **`routing.aiMarks`**
+  (tài khoản; tối đa 200 dấu, mỗi dấu 1 đến 40 ký tự: dấu của các agent trên các tài khoản khác của chủ, do SAGENT điền)
+  hoặc dấu của một agent của chính tài khoản này. Tin đó không gọi ai (`route.by: "ai"`), không mở cuộc gọi nào, dù bật
+  hay tắt phân công, và tin trả lời trích nó cũng không là cuộc gọi, nên hai tài khoản của cùng một chủ trong một cuộc
+  trò chuyện không bao giờ trả lời nhau. Tin chủ tự gõ không có dấu và vẫn là của chủ. Chỉ engine của tài khoản gửi mới
+  biết chính xác tin nào nó gửi: `zalo_inbox` `origin` trả lời, với các id tin nhắn, engine này có gửi chúng không (một
+  agent, một thông báo, một tin nhân viên chuyển), để một chương trình phục vụ nhiều tài khoản (Companion) hỏi.
+- **Tin trả lời là một cuộc gọi** khi nó trích tin của một agent, hoặc một tin đã gọi agent đó (từ kích hoạt, tin trả
+  lời agent, tin My Documents có gắn thẻ). Tin mà một luồng trong bảng, handler của Zalo Bot hay luồng mặc định giao
+  cho agent thì không gọi ai: tin trả lời trích nó được phân công như mọi tin khác.
 - **Một lệnh tool cần gì**: đọc cần `read`; gửi, chuyển tiếp, thả cảm xúc, thu hồi, đang gõ và đánh dấu đã đọc cần
   `reply`; mọi thứ thay đổi tài khoản hay cuộc trò chuyện cần `full`. Mọi tool và danh sách dùng cùng một quyết định: cuộc
   trò chuyện mà lệnh nêu được kiểm ở đó (tin nhắn, bình chọn hay nhắc hẹn nêu không kèm cuộc trò chuyện thì theo cuộc bộ

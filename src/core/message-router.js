@@ -12,6 +12,9 @@
  *                        Zalo Bot sees him by (the account's own messages count as the owner's anyway)
  *     ownerPhones        the phone numbers of the owner's other Zalo accounts: the daemon looks each up through this
  *                        account (the id it sees for him) and counts it as the owner's (owner, 2026-11-30)
+ *     aiMarks            the marks the AI agents of the owner's other accounts start their messages with (besides `🤖`,
+ *                        which every default mark starts with): such a message from one of his accounts is an AI's, never
+ *                        his call ({@link aiFromOwnerAccount})
  *     routes             the ordered table, first match wins
  *     default            {target, fallback}: when no route matches
  *     staff              [{id, name, mark?, zaloUserId?, channels: ["console"|"zalo"]}]
@@ -40,6 +43,10 @@ export const ROUTING_DEFAULTS = Object.freeze({
     fallbackAfter: 5 * 60_000,
 });
 export const MAX_ROUTES = 500;
+/** The most marks `aiMarks` takes. */
+export const MAX_AI_MARKS = 200;
+/** What every default agent mark (`🤖 <name>:`) and the Companion's own mark start with. */
+export const AI_MARK = "🤖";
 const KINDS = ["text", "photo", "file", "voice", "link", "video", "sticker"];
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const TARGET = /^([a-z][a-z0-9-]{0,23}|human|nobody|staff:[A-Za-z0-9_-]{1,64})$/;
@@ -288,6 +295,15 @@ export function checkRouting(value) {
         const mdWords = [...new Set((md.words ?? []).map((w) => bareWord(w)).filter((w) => w && w.length <= 40))];
         myDocuments = { handler, words: mdWords };
     }
+    if (v.aiMarks !== undefined && v.aiMarks !== null && (!Array.isArray(v.aiMarks) || v.aiMarks.length > MAX_AI_MARKS))
+        return { error: `aiMarks is not a list of at most ${MAX_AI_MARKS} marks` };
+    const aiMarks = [];
+    for (const [i, m] of (v.aiMarks ?? []).entries()) {
+        const t = typeof m === "string" ? m.trim() : "";
+        if (!t || t.length > 40 || /[\r\n]/.test(t))
+            return { error: `aiMarks[${i}] is not 1 to 40 characters on one line` };
+        if (!aiMarks.includes(t)) aiMarks.push(t);
+    }
     const settings = {};
     for (const k of Object.keys(ROUTING_DEFAULTS)) {
         const raw = isObj(v.settings) ? v.settings[k] : undefined;
@@ -308,6 +324,7 @@ export function checkRouting(value) {
                 .map((x) => x.replace(/[\s.()-]/g, ""))
                 .filter((x) => /^\+?\d{8,15}$/.test(x))
                 .slice(0, 20),
+            aiMarks,
             routes,
             default: { target: defTarget, fallback: defFb.value },
             staff,
@@ -482,6 +499,33 @@ export function isOwnerSender(msg, { cfg, ownerIds = null, botOwner = false } = 
 }
 
 /**
+ * Whether a message is an AI's, sent through one of the owner's other accounts: its sender is the owner by the owner
+ * list (`routing.owners`, the ids found for `routing.ownerPhones`), never this account itself, and its text starts with
+ * an AI mark: `🤖` (every default agent mark and the Companion's own), one of `routing.aiMarks` (the marks of the agents
+ * on his other accounts) or one of this account's own agents' marks (`agentMarks`). Such a message is not the owner
+ * calling: it calls nobody and opens no call, so two accounts of one owner in one conversation never wake each other's
+ * agents (owner, 2026-12-07). What the owner types himself carries no mark and stays his.
+ *
+ * An account's own messages are told apart exactly (src/mcp/self-messages.js ownMessageOrigin, and `zalo_inbox`
+ * `origin` for another program asking); another account's sends are known only to its own engine, so here the mark
+ * that engine put on them decides.
+ *
+ * @param {object} msg - {senderId, isSelf, channel?, text?, caption?}
+ * @param {{cfg: object, ownerIds?: Set<string>, agentMarks?: string[]}} ctx
+ * @returns {boolean}
+ */
+export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] } = {}) {
+    if (!msg || msg.isSelf || msg.channel?.kind === "bot") return false;
+    if (!isOwnerSender(msg, { cfg, ownerIds })) return false;
+    const text =
+        typeof msg.text === "string" && msg.text ? msg.text : typeof msg.caption === "string" ? msg.caption : "";
+    const head = text.trimStart();
+    if (!head) return false;
+    const marks = [AI_MARK, ...(cfg?.aiMarks ?? []), ...(agentMarks ?? [])];
+    return marks.some((m) => typeof m === "string" && m.trim() !== "" && head.startsWith(m.trim()));
+}
+
+/**
  * Which handler gets one incoming message, and why. A message that calls a responder goes to it: a route's trigger
  * (`@word` or `#word` in call position ({@link callWords}: among the first words, or tags at the end; never further
  * into a sentence or in quotes), or a plain word first), `@<agent>`, or a reply quoting a message of the responder
@@ -504,6 +548,7 @@ export function isOwnerSender(msg, { cfg, ownerIds = null, botOwner = false } = 
  * @param {boolean} [ctx.botOwner] - a Zalo Bot message from the sender its bot's settings name as the owner
  * @param {boolean} [ctx.ownCallsOnly] - the account's own message typed on a device, outside My Documents
  * @param {Set<string>} [ctx.ownerIds] - the ids found for the owner's phone numbers
+ * @param {string[]} [ctx.agentMarks] - the marks of the account's own agents ({@link aiFromOwnerAccount})
  * @param {number} [ctx.now]
  * @param {(threadId: string) => Array<{id?: string, text?: string}|string>} [ctx.labelsOf] - a conversation's Zalo
  *   labels (a DM's conversation id is the person's user id)
@@ -521,7 +566,9 @@ export function isOwnerSender(msg, { cfg, ownerIds = null, botOwner = false } = 
 export function decide(msg, ctx) {
     const { cfg, agents = [], now = Date.now(), labelsOf = () => [], sentByOf = () => null, state = {} } = ctx;
     const trace = [];
-    const fromOwner = isOwnerSender(msg, { cfg, ownerIds: ctx.ownerIds, botOwner: ctx.botOwner });
+    // An AI's message through one of the owner's other accounts is not the owner calling, and calls nobody (below).
+    const fromAi = aiFromOwnerAccount(msg, { cfg, ownerIds: ctx.ownerIds, agentMarks: ctx.agentMarks });
+    const fromOwner = !fromAi && isOwnerSender(msg, { cfg, ownerIds: ctx.ownerIds, botOwner: ctx.botOwner });
     const thread = String(msg.threadId);
     const labelIds = ctx.labelIds ?? null;
     // The sender as a person: a group message's sender, a DM's other person.
@@ -607,6 +654,13 @@ export function decide(msg, ctx) {
     if (msg.unsupported === true || msg.type === "unsupported") {
         trace.push("content withheld by Zalo: never a call");
         return result("nobody", "unsupported");
+    }
+
+    // 0b. An AI's message through one of the owner's other accounts (an agent, his Companion, a rule's reply there):
+    // never his call and never anyone's turn here, whatever it names or quotes, so his accounts never answer each other.
+    if (fromAi) {
+        trace.push("an AI's message from the owner's other account: never a call");
+        return result("nobody", "ai");
     }
 
     // 1. A call. In a group the account's tag, when there is one, is left out first (`@Account #dev …`); a call needs
@@ -703,10 +757,14 @@ export function decide(msg, ctx) {
         return result("nobody", "myDocuments");
     }
 
-    // 2. A reply quoting a responder's message, or a message routed to it (the one carrying its `#tag`), is a new call
-    // to it. No time limit on the way back (owner, 2026-11-30).
+    // 2. A reply quoting a responder's message, or a message that called it (the one carrying its `#tag`, or a reply to
+    // it), is a new call to it. No time limit on the way back (owner, 2026-11-30). A message the table, a Zalo Bot's
+    // handler or the default route gave it called nobody: quoting it is no call (someone answering a person by quoting
+    // him does not call the agent that person's message went to); the routes decide such a reply like any message.
     const qid = msg.replyTo?.msgId ? String(msg.replyTo.msgId) : null;
-    const quoted = qid ? (sentByOf(qid) ?? state.routedMessage?.(qid) ?? null) : null;
+    const routedTo = qid ? (state.routedMessage?.(qid) ?? null) : null;
+    const calledIt = Boolean(routedTo) && (!routedTo.by || CALL_KINDS.has(routedTo.by));
+    const quoted = qid ? (sentByOf(qid) ?? (calledIt ? routedTo : null)) : null;
     const quotedAgent = quoted?.agent && !several ? agentOf(quoted.agent) : null;
     if (quotedAgent && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since)) {
         trace.push(`reply to ${quoted.agent}`);
@@ -786,6 +844,12 @@ export function kindOf(msg) {
 
 /** How long a conversation stays in a staff member's inbox after the last message routed to him. */
 export const STAFF_INBOX_MS = 7 * 24 * 3600_000;
+/**
+ * The ways a message calls a responder: a reply quoting such a message calls it again. A message a route of the table,
+ * a Zalo Bot's handler or the default gave it is no call. (A message remembered before 3.9.2 has no `by` and counts.)
+ */
+export const CALL_KINDS = new Set(["trigger", "reply", "myDocuments"]);
+
 /** How long the responder a message was routed to is remembered (a reply quoting it goes back to it). */
 export const ROUTED_MESSAGE_MS = 100 * 365 * 24 * 3600_000;
 
@@ -808,16 +872,24 @@ export function createRoutingMemory({ now = Date.now, onChange = () => {} } = {}
         return e ?? null;
     };
     return {
-        /** Remember the responder a message was routed to, so a reply quoting it goes there too. */
-        noteMessage(msgId, agent, ms = ROUTED_MESSAGE_MS) {
+        /**
+         * Remember the responder a message was routed to and how (`by`, the decision's): a reply quoting it goes there
+         * too when the message called it ({@link CALL_KINDS}).
+         */
+        noteMessage(msgId, agent, ms = ROUTED_MESSAGE_MS, by = null) {
             onChange();
-            routedMsgs.set(String(msgId), { agent, at: new Date(now()).toISOString(), until: now() + ms });
+            routedMsgs.set(String(msgId), {
+                agent,
+                at: new Date(now()).toISOString(),
+                until: now() + ms,
+                ...(by ? { by } : {}),
+            });
             if (routedMsgs.size > 50_000) routedMsgs.delete(routedMsgs.keys().next().value);
         },
-        /** The responder a message was routed to ({agent, at}), or null. */
+        /** The responder a message was routed to ({agent, at, by?}), or null. */
         routedMessage(msgId) {
             const e = live(routedMsgs, String(msgId));
-            return e ? { agent: e.agent, at: e.at } : null;
+            return e ? { agent: e.agent, at: e.at, ...(e.by ? { by: e.by } : {}) } : null;
         },
         /** A conversation routed to a staff member: in his inbox for a while. */
         noteStaff(staffKey, threadId, ms = STAFF_INBOX_MS) {

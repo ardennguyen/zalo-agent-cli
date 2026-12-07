@@ -40,6 +40,7 @@ export const ROUTING_KEYS = Object.freeze([
     "isolation",
     "owners",
     "ownerPhones",
+    "aiMarks",
     "routes",
     "default",
     "staff",

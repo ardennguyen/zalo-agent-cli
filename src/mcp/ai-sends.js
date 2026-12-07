@@ -86,11 +86,12 @@ export function createAiSends({ now = Date.now, ttlMs = AI_SENDS_TTL_MS, max = A
             return new Promise((resolve) => {
                 const w = { ids: new Set(want), resolve };
                 waiters.add(w);
+                // Not unref'd: the wait belongs to a message being decided and always ends (a report or the timeout);
+                // an unref'd timer let a process with nothing else pending (Node 22's test runner) end before either.
                 const t = setTimeout(() => {
                     waiters.delete(w);
                     resolve(false);
                 }, ms);
-                t.unref?.();
                 w.resolve = (v) => {
                     clearTimeout(t);
                     resolve(v);

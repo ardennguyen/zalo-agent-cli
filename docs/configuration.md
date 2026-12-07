@@ -396,7 +396,7 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
 webhook). First the **calls**: a route's **trigger** (`@word` or `#hashtag` in call position, from the owner, or
 from anyone when the route allows it; the trigger is removed from `text` and kept in `rawText`), the agent's own short
 name (`@dev …` or `#dev`, from the owner, or from anyone when a route to that agent lets anyone use its trigger), and
-**a reply** quoting a message an agent sent or one that was routed to it. In a group a call needs no tag of the
+**a reply** quoting a message an agent sent or one that called it. In a group a call needs no tag of the
 account; when the account is tagged, its tag is left out before the call is read. Then the **routes** table (first
 match: `threads`, `threadType`, `myDocuments`, `senders`, Zalo `labels`, `kinds`, a time `window`, `mentionsAccount` for
 a group message that mentions the account or @All; see **Who a route takes** below), then a Zalo Bot's own handler (a bot whose `handler` names an agent:
@@ -433,6 +433,22 @@ tagged message goes to an agent: with an agent handler, `@<word>` or `#<word>` i
 or one of `words`, compared without `@`/`#`, spaces or case); with `routes`, a route's trigger or `@<agent>`. Anything
 else, a reply included, goes to `nobody` (`route.by: "myDocuments"`, observed only). Unset: My Documents is routed
 like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's messages the owner's for `senders: owner`.
+
+**`routing.callNames`** (account, 3.9.2) `{"<agent slug>": ["@AI", "Shop AI", ...]}`, at most 50 agents of 20 names:
+the other names a responder answers to, as the console shows them (the Companion's trigger, its name and its other
+names). Each calls it: `@Name` or `#Name` among the first three words, `#Name` at the end, or the plain name as the
+whole message or followed by "," or ":" ("AI, …", "Shop AI: …"), a name of several words too ("@Shop AI hello");
+never in quotes. A plain name that only starts a sentence ("AI là gì…") is the sender's own words. From the
+owner always, his own messages in any conversation included; from anyone else where a route to that agent lets him
+use its trigger. A name at the start is taken out of the text like a trigger's `strip`.
+
+**`routing.peers`** (account, 3.9.2) `{rank, accounts: [{phone, rank, names}]}`, at most 20 accounts of 60 names: the
+owner's other accounts of the service, each by its phone number (looked up through this account, like `ownerPhones`),
+with the names that call its responders and its place in an order (his main account first). When a call in a group
+would be taken by several of them (both answer `@AI`), exactly one answers: the account the message was sent from,
+when it has a responder the call names; else the account the message @mentions; else the first in the order among
+the ones in the group (its members, read from Zalo at most every 10 minutes, or seen writing there). The others route
+it to `nobody` (`route.by: "peer"`); with routing off the message carries `elsewhere: true` and no call.
 
 ```json
 "routing": {
@@ -481,7 +497,7 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
 - **Staff** targets: `staff:<id>` with `channels` `console` (answered in a console) and/or `zalo` (the message is
   forwarded to the staff member's own Zalo; his reply to it is relayed to the customer from this account with his mark).
 - **`@agents`** typed by the owner in any chat is answered in his My Documents with the agents and their presence.
-- `zalo_inbox` has `route_test`, `calls` and `done`; the admin API answers the same test at
+- `zalo_inbox` has `route_test`, `calls`, `done` and `origin`; the admin API answers the same test at
   `POST /access/<ownId>/route-test` (with unsaved routes, for a console's test box; `message` takes `threadId`,
   `threadType`, `senderId`, `fromOwner`, `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`,
   `bareText`, `labels`).
@@ -539,6 +555,30 @@ The levels are the account's Behaviour groups, in order, the first that matches 
 - **The owner list** (one list for routing, levels, guidelines and bots): the account itself, `routing.owners` (other
   Zalo user ids of the owner, and `bot:<bot name>:<id>` for his id on one of the account's Zalo Bots; at most 200), the
   ids found for `routing.ownerPhones`, and a bot's own `bots.<bot>.owners`.
+- **An AI on the owner's other account is not the owner.** A message from one of his other accounts (an id of
+  `routing.owners` or found for `routing.ownerPhones`, never this account itself) whose text starts with an AI mark is
+  an AI's: `🤖` (every default agent mark `🤖 <name>:` and the Companion's own), one of **`routing.aiMarks`** (account;
+  at most 200 marks of 1 to 40 characters: the marks of the agents on his other accounts, which SAGENT fills in) or a
+  mark of this account's own agents. It calls nobody (`route.by: "ai"`), opens no call, with routing on or off, and a
+  reply quoting it is no call either, so two accounts of one owner in one conversation never answer each other. What
+  he types himself carries no mark and stays his. Another account's sends are known exactly only to its own engine:
+  `zalo_inbox` `origin` answers, for message ids, whether this engine sent them (an agent, a notice, a staff relay),
+  for a program serving several accounts (the Companion) to ask.
+- **An AI is never a person, on any account of the fleet.** Every AI send of an account (an agent's or the Companion's
+  through the tools, an absence auto-reply; never a staff member's relayed words) is a routing event **`aiSent`** (its
+  message ids, nothing else). The fleet controller tells it at once to every other daemon of its host (`/routing`
+  `aiSent` on the daemon channel) and takes the ones from other hosts on **`POST /zalo/admin/ai-sent`** `{msgIds}`
+  (admin credential), which a control plane (SAGENT) relays. Message ids are the same for every member, so a daemon
+  knows exactly which incoming messages an AI sent through another account, marked or not, whoever owns it: such a
+  message carries **`ai`** (`{by: "owner"}` from one of the owner's accounts: nobody's call, `route.by: "ai"`;
+  `{by: "service"}` from anyone else's: never the owner, the sender's own rule applies). **No AI-to-AI chain:** an AI
+  here answers another account's AI once; the next AI message in that conversation calls nobody (`ai.loop`,
+  `route.by: "aiLoop"`) until a person writes there. A message that may be an AI's (from an account seen sending one
+  before, or starting with an AI mark) waits up to 8 seconds for the report of its send; a report that comes after a
+  message was decided still counts, and ends a call it opened with the owner's rights.
+- **A reply is a call** when it quotes a responder's message, or a message that called it (a trigger, a reply to it,
+  a tagged My Documents message). A message a route of the table, a Zalo Bot's handler or the default route gave it
+  called nobody: a reply quoting it is routed like any message.
 - **What a tool call needs**: reading `read`; sending, forwarding, reacting, recalling, typing and marking read
   `reply`; anything that changes the account or a conversation `full`. Every tool and list uses the one decision: a
   conversation the call names is checked there (a message, a poll or a reminder named without it, in the one the cache

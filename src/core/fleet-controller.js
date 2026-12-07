@@ -29,6 +29,8 @@
  *                                                   with ./storage-quota.js hostUsage)
  *     ...    /accounts/qr[...]                      the QR add flow (./fleet-qr.js)
  *     ...    /policy/..., /presence/always-on       the host-level policy (users, tenants, accounts)
+ *     POST   /ai-sent                               `{msgIds}`: messages an AI sent through an account on another
+ *                                                   host (the control plane relays them), told to every daemon here
  *
  * `account_state` comes from polling each daemon's channel every `pollMs` (5 s), plus `stopped` for an account with
  * no process; each change goes to the SSE clients and the admin webhook once. The same poll reads when each saved
@@ -38,6 +40,10 @@
  * A daemon running Zalo Bots reports them (`health.bots`): each bot's change of state (running, idle and why, token
  * invalid, quota) is published once as a `bot` event, `{event: "bot", accountId, bot, state, previous, reason?, mode,
  * tokenState, quota?, at}` (never a token).
+ *
+ * A routing event `aiSent` (an AI's send through one account: its message ids, nothing else) is also told at once to
+ * every other daemon on this host (`/routing` `aiSent`), so an AI's message is never another account's owner calling
+ * and two AIs never answer each other on and on (src/mcp/ai-sends.js); the control plane relays it to the other hosts.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { ACCOUNT_STATES, accountStateOfHealth } from "./account-state.js";
@@ -168,8 +174,34 @@ export function createFleetController({
         const since = seen && seen.bootId === head.bootId ? seen.seq : 0;
         const r = await relay(ownId, "/routing", { action: "events", bootId: head.bootId, since });
         if (!r?.ok || !Array.isArray(r.events)) return;
-        for (const e of r.events) publish({ ...e, event: "routing", accountId: ownId }, { toWebhook: false });
+        for (const e of r.events) {
+            publish({ ...e, event: "routing", accountId: ownId }, { toWebhook: false });
+            if (e?.kind === "aiSent") void shareAiSent(e.msgIds, ownId);
+        }
         routingHeads.set(ownId, { bootId: r.bootId, seq: Number.isInteger(r.seq) ? r.seq : head.seq });
+    }
+
+    /**
+     * Tell every account's daemon on this host but `from` of an AI's sends (message ids only). Returns how many took
+     * them; a daemon that is not running is skipped.
+     */
+    async function shareAiSent(msgIds, from = null) {
+        const list = (Array.isArray(msgIds) ? msgIds : [])
+            .filter((x) => typeof x === "string" && x !== "" && x.length <= 64)
+            .slice(0, 100);
+        if (!list.length) return 0;
+        const targets = listAccounts().filter(({ ownId }) => !from || String(ownId) !== String(from));
+        const took = await Promise.all(
+            targets.map(async ({ ownId }) => {
+                try {
+                    const r = await relay(ownId, "/routing", { action: "aiSent", msgIds: list });
+                    return Boolean(r?.ok);
+                } catch {
+                    return false;
+                }
+            }),
+        );
+        return took.filter(Boolean).length;
     }
 
     /** Publish a `bot` event for each of a daemon's bots whose state changed since the last look. */
@@ -336,6 +368,15 @@ export function createFleetController({
             res.write(`event: snapshot\ndata: ${JSON.stringify({ accounts: await accountsView() })}\n\n`);
             clients.add(res);
             req.on("close", () => clients.delete(res));
+            return true;
+        }
+        if (path === "/ai-sent") {
+            if (req.method !== "POST")
+                return (send(res, 405, { error: "POST only", code: "METHOD_NOT_ALLOWED" }), true);
+            const msgIds = req.body?.msgIds;
+            if (!Array.isArray(msgIds) || !msgIds.length || msgIds.length > 100)
+                return (send(res, 400, { error: "msgIds is a list of 1 to 100 ids", code: "INVALID" }), true);
+            send(res, 200, { delivered: await shareAiSent(msgIds) });
             return true;
         }
         if (path === "/accounts") {

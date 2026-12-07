@@ -120,6 +120,7 @@ import { createLabel, deleteLabel, renameLabel } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
 import { INBOX_META, inboxHandler } from "./inbox-tool.js";
+import { ownMessageOrigin } from "./self-messages.js";
 import { botSendRefusal, gateBotThreads } from "./bot-threads.js";
 import { BotSendError } from "../core/zbot/channel.js";
 import {
@@ -906,6 +907,11 @@ export function registerTools(
                 if (buffer?.sentBy && !result?.isError) {
                     const ids = idsOfResult(result);
                     if (ids.ids.length) buffer.sentBy.record(ids.ids, who, ids.threadId ?? args[0]?.threadId ?? null);
+                }
+                // An AI's send, reported to the service's other accounts (src/mcp/ai-sends.js): never their owner's call.
+                if (router?.noteAiSent && !result?.isError) {
+                    const ids = idsOfResult(result);
+                    if (ids.ids.length) router.noteAiSent(ids.ids, ids.threadId ?? args[0]?.threadId ?? null);
                 }
                 return callId ? mapResultBody(result, (body) => ({ ...body, callId })) : result;
             };
@@ -5057,6 +5063,18 @@ export function registerTools(
             presence: buffer?.agentPresence ?? null,
             router,
             assistant: buffer?.assistant ?? null,
+            // `origin`: whether this engine sent a message (an agent, a notice, a staff relay), as for its own echo.
+            sentHere: buffer?.sentBy
+                ? async (id) =>
+                      (await ownMessageOrigin(
+                          { msgId: id, cliMsgId: id },
+                          {
+                              agentSends: buffer.agentSends ?? null,
+                              engineIds: buffer.engineIds ?? null,
+                              sentBy: buffer.sentBy,
+                          },
+                      )) === "engine"
+                : null,
         }),
     );
 }

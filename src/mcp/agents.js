@@ -40,12 +40,15 @@ export const ROUTING_KEYS = Object.freeze([
     "isolation",
     "owners",
     "ownerPhones",
+    "aiMarks",
     "routes",
     "default",
     "staff",
     "settings",
     "awayNotice",
     "myDocuments",
+    "callNames",
+    "peers",
 ]);
 // `guidelines` and `briefAgents` are read on their own (src/core/agent-guidelines.js), `assistant`
 // (src/mcp/assistant-tools.js) and `access` (src/core/access.js), not by checkRouting.

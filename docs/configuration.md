@@ -555,6 +555,11 @@ The levels are the account's Behaviour groups, in order, the first that matches 
 - **Every tool takes an optional `callId`** (`c` + 12 hex characters): the call a tool call is made for. A send's reply
   names the call it answered (`callId`). `zalo_inbox` `whoami` lists the caller's open `calls` and whom it acts for
   (`actsFor`: `owner` or `callers`).
+- **The Companion's own work** (3.9.1): a request from the account's Companion (its agent of kind `companion`) with the
+  header **`X-Zalo-Call: none`** answers none of its calls and acts for the owner (its runtime reading the account's and
+  the owner's names, the owner's My Documents, labels), whatever calls its AI runs answer. The runs reach the engine
+  through the runtime's relay, which never passes the header on, so a customer's call still limits them. Naming a
+  `callId` makes the request that call's again; any other agent's request with the header is an ordinary one.
 - **Closing a call**: `zalo_inbox` `done` (`callId`, every call in `threadId`, or all of them), the owner's `@end` in
   that conversation, the agent leaving the account, or the safety stop: 30 minutes with no activity, 6 hours at the
   latest (never a setting). A message for an agent whose call closed meanwhile (a queued client back online) opens it

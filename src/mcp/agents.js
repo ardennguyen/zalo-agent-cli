@@ -162,20 +162,59 @@ function warnOnce(line, log) {
 }
 
 /**
+ * The request header with which the Companion's own runtime says a request answers none of its calls (`none`): its
+ * own work (the account's and the owner's names, the owner's My Documents, labels), which acts for the owner whatever
+ * calls its AI runs are answering. Read by the HTTP transport (src/mcp/mcp-http-transport.js), honored by
+ * {@link resolveCaller} for the account's Companion only.
+ */
+export const CALL_HEADER = "x-zalo-call";
+
+/**
+ * The transport's caller with what the request's {@link CALL_HEADER} says (`noCall`), or the caller as it is.
+ *
+ * @param {{credential?: string}|null|undefined} caller
+ * @param {Record<string, string|string[]|undefined>} [headers] - the request's headers (lower-case names)
+ */
+export function withCallHeader(caller, headers = {}) {
+    const v = headers?.[CALL_HEADER];
+    const said = (Array.isArray(v) ? v : [v]).some(
+        (x) =>
+            String(x ?? "")
+                .trim()
+                .toLowerCase() === "none",
+    );
+    return said && caller ? { ...caller, noCall: true } : caller;
+}
+
+/**
  * The caller of one request, as the tools see it.
  *
- * @param {{credential?: string, label?: string|null}|null|undefined} caller - set by the transport
+ * `noCall` (the request said {@link CALL_HEADER} `none`) is kept only for the account's Companion (its agent of kind
+ * `companion`): its credential is a key only the Companion's runtime holds, and the runtime's AI runs
+ * reach the engine only through the runtime's relay, which never passes the header on. So the runtime's own work is
+ * never limited by the calls its runs answer, and a run answering a customer's call still is (rule 5). Any other
+ * agent's request with the header is an ordinary one.
+ *
+ * @param {{credential?: string, label?: string|null, noCall?: boolean}|null|undefined} caller - set by the transport
  * @param {ReturnType<typeof resolveRouting>} routing
  * @param {string|null|undefined} [consumer] - the tool's `consumer` input: the sub-name
- * @returns {{credential: string, label: string|null, agent: object|null, sub: string|null, key: string}}
- *   `key` names the caller in presence: the agent's slug (with `/sub`), else the credential
+ * @returns {{credential: string, label: string|null, agent: object|null, sub: string|null, key: string,
+ *   noCall?: true}} `key` names the caller in presence: the agent's slug (with `/sub`), else the credential
  */
 export function resolveCaller(caller, routing, consumer = null) {
     const credential = caller?.credential || "open";
     const agent = agentForCredential(routing.agents, credential, caller?.agent ?? null, caller?.issuedAt ?? null);
     const sub = typeof consumer === "string" && consumer ? consumer : null;
     const base = agent ? agent.slug : credential;
-    return { credential, label: caller?.label ?? null, agent, sub, key: sub ? `${base}/${sub}` : base };
+    const noCall = caller?.noCall === true && agent?.kind === "companion";
+    return {
+        credential,
+        label: caller?.label ?? null,
+        agent,
+        sub,
+        key: sub ? `${base}/${sub}` : base,
+        ...(noCall && { noCall: true }),
+    };
 }
 
 /**

@@ -556,6 +556,11 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
 - **Mọi tool nhận `callId` tùy chọn** (`c` + 12 ký tự hex): cuộc gọi mà lệnh tool phục vụ. Kết quả gửi tin nêu cuộc gọi
   nó đã trả lời (`callId`). `zalo_inbox` `whoami` liệt kê các cuộc gọi đang mở (`calls`) và đang làm thay ai (`actsFor`:
   `owner` hoặc `callers`).
+- **Việc riêng của Trợ lý** (3.9.1): một yêu cầu từ Trợ lý của tài khoản (agent loại `companion`) có header
+  **`X-Zalo-Call: none`** không thuộc cuộc gọi nào của nó và làm thay chủ tài khoản (runtime đọc tên của tài khoản và của
+  chủ, My Documents của chủ, nhãn), dù các lượt AI của nó đang trả lời cuộc gọi nào. Các lượt AI tới engine qua relay
+  của runtime, relay không bao giờ chuyển header này, nên cuộc gọi của khách vẫn giới hạn chúng. Nêu `callId` thì yêu
+  cầu lại thuộc cuộc gọi đó; yêu cầu của agent khác có header này vẫn là yêu cầu thường.
 - **Đóng cuộc gọi**: `zalo_inbox` `done` (`callId`, mọi cuộc gọi trong `threadId`, hoặc tất cả), `@end` của chủ trong cuộc
   trò chuyện đó, agent rời tài khoản, hoặc dừng an toàn: 30 phút không hoạt động, muộn nhất 6 giờ (không phải cài đặt).
   Tin cho một agent mà cuộc gọi đã đóng trong lúc đó (client xếp hàng nay kết nối lại) mở lại cuộc gọi khi agent đọc nó.

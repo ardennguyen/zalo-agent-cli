@@ -274,9 +274,7 @@ export function createRouterRuntime({
         if (typeof o?.p === "string" && /^\d+$/.test(String(o.id ?? "")))
             ownerPhoneIds.set(o.p, { id: String(o.id), at: 0 });
     function ownersSnapshot() {
-        return [...ownerPhoneIds]
-            .filter(([, k]) => k.id)
-            .map(([p, k]) => ({ p, id: k.id }));
+        return [...ownerPhoneIds].filter(([, k]) => k.id).map(([p, k]) => ({ p, id: k.id }));
     }
     const groupPhones = () => [
         ...(routingNow()?.guidelines?.groups ?? []).flatMap((g) => g.phones ?? []),

@@ -23,6 +23,7 @@ import { ADMIN_PATH_PREFIX } from "../core/admin-api.js";
 import { PRESENCE_PATH_PREFIX } from "../core/presence-leases.js";
 import { approverFor } from "../core/approval.js";
 import { AGENT_PATH, mountOAuth, oauthStartCheck, safeEqual } from "./mcp-oauth.js";
+import { withCallHeader } from "./agents.js";
 import { UPLOAD_PATH_PREFIX, handleUploadRequest, maskUploadPath } from "../core/upload-route.js";
 import { getUploadStore } from "../core/upload-store.js";
 import { resolveUploads } from "../core/deploy-policy.js";
@@ -374,7 +375,11 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
         try {
             // The caller: the credential the bearer check found (src/mcp/agents.js binds it to an agent); a server
             // that asks for no token has one caller, `open`.
-            const caller = req.auth?.extra?.credential ? req.auth.extra : { credential: "open" };
+            // `X-Zalo-Call: none`: the Companion's runtime's own work, answering none of its calls (agents.js).
+            const caller = withCallHeader(
+                req.auth?.extra?.credential ? req.auth.extra : { credential: "open" },
+                req.headers,
+            );
             const server = newMcpServer(pkg.version, deps.instructionsFor ? deps.instructionsFor(caller) : "");
             server.caller = caller;
             // This server lives for one request, so it cannot ask the person anything and hear back: the guard

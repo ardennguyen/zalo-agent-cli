@@ -1075,8 +1075,10 @@ export function registerTools(
                         router?.noteRefused?.(who, null, refusal.split(":")[0]);
                         return err(refusal);
                     }
-                    // The tools do not know `callId`; the send tools read it before (trackAgentSend).
-                    const plain = name === "zalo_send_message" || name === "zalo_forward_message";
+                    // The tools do not know `callId`; the send tools read it before (trackAgentSend), and zalo_inbox
+                    // takes it itself (`done`, `assistant`).
+                    const plain =
+                        name === "zalo_send_message" || name === "zalo_forward_message" || name === "zalo_inbox";
                     const callArgs =
                         callId && !plain && args[0] && typeof args[0] === "object"
                             ? [

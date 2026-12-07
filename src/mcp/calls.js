@@ -115,17 +115,20 @@ export function createCalls({
             if (c && !expired(c)) c.lastAt = now();
         },
         /**
-         * Close a responder's calls: one (`callId`), those in one conversation (`threadId`), or all of them.
+         * Close a responder's calls: one (`callId`), those in one conversation (`threadId`), or all of them. With
+         * `lastMsgId`, a call whose newest message is another one stays open (a message came on it after the turn
+         * that is ending: the responder still has to answer it).
          *
          * @returns {object[]} the calls closed
          */
-        close(responder, { callId = null, threadId = null, reason = "done" } = {}) {
+        close(responder, { callId = null, threadId = null, lastMsgId = null, reason = "done" } = {}) {
             sweep();
             const out = [];
             for (const c of [...calls.values()]) {
                 if (c.responder !== responder) continue;
                 if (callId && c.id !== callId) continue;
                 if (threadId !== null && threadId !== undefined && c.threadId !== String(threadId)) continue;
+                if (lastMsgId !== null && lastMsgId !== undefined && c.msgIds.at(-1) !== String(lastMsgId)) continue;
                 closeOne(c, reason);
                 out.push(view(c));
             }

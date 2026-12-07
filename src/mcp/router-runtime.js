@@ -958,7 +958,9 @@ export function createRouterRuntime({
     function access(who, threadId, need, { callId = null, ownChat = null } = {}) {
         forgetGoneAgents();
         const slug = who?.agent?.slug ?? null;
-        const open = slug ? calls.ofResponder(slug) : [];
+        // The Companion runtime's own work (`noCall`, src/mcp/agents.js resolveCaller) answers none of its calls, so it
+        // acts for the owner; naming a call (`callId`) still makes it that call's.
+        const open = slug && !(who.noCall && !callId) ? calls.ofResponder(slug) : [];
         if (callId && !slug)
             return { ok: false, code: "CALL_CLOSED", message: `call ${callId} is not open for you; nothing was done.` };
         const t = threadId === null || threadId === undefined ? null : String(threadId);
@@ -975,15 +977,15 @@ export function createRouterRuntime({
     }
 
     /** The calls a caller has open now. */
-    const callsOf = (who) => (who?.agent?.slug ? calls.ofResponder(who.agent.slug) : []);
+    const callsOf = (who) => (who?.agent?.slug && !who.noCall ? calls.ofResponder(who.agent.slug) : []);
 
     /**
      * The responder's turn is over: its calls close (one, those in a conversation, or all of them).
      *
      * @returns {object[]} the calls closed
      */
-    const done = (who, { callId = null, threadId = null } = {}) =>
-        who?.agent?.slug ? calls.close(who.agent.slug, { callId, threadId, reason: "done" }) : [];
+    const done = (who, { callId = null, threadId = null, lastMsgId = null } = {}) =>
+        who?.agent?.slug ? calls.close(who.agent.slug, { callId, threadId, lastMsgId, reason: "done" }) : [];
 
     /**
      * The caller's view of buffered messages. With routing on, a bound agent sees what is routed to it or that it

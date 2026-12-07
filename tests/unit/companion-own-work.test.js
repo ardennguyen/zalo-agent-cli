@@ -1,0 +1,249 @@
+/**
+ * The Companion's own work and the call model (3.9.1): the Companion's runtime says `X-Zalo-Call: none` on the requests
+ * it makes for itself (the account's and the owner's names, the owner's My Documents), and those act for the owner
+ * whatever calls its AI runs answer. Without the header (a run through the runtime's relay) a customer's open call
+ * still keeps it out of everything outside that conversation (rule 5), and no other agent can use the header.
+ */
+import { SANDBOX_HOME, SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
+import { describe, it, before, after } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { initDb, insertMessage, upsertThread } from "../../src/core/db.js";
+import { createRouterRuntime } from "../../src/mcp/router-runtime.js";
+import {
+    CALL_HEADER,
+    createAgentPresence,
+    createSentByStore,
+    resolveCaller,
+    resolveRouting,
+    withCallHeader,
+} from "../../src/mcp/agents.js";
+import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { createHTTPServer } from "../../src/mcp/mcp-http-transport.js";
+
+before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
+
+const AUTH = "test-token-companion-own-work";
+const OWN_ID = "1001";
+const OWNER = "9001";
+const MYDOCS = "9009";
+const CUSTOMER = "5001";
+const AGENTS = [
+    // The Companion's agent, on the engine's own token here (SAGENT's system key in production).
+    { slug: "ai", name: "AI", credential: "legacy", kind: "companion" },
+    { slug: "dev", name: "Dev", credential: "apikey:ba9876543210" },
+];
+// Routing off, as on the accounts that showed it: the Companion gets a call for every message.
+const ROUTING = {
+    enabled: false,
+    owners: [OWNER],
+    access: { groups: [{ id: "me", who: "owner", level: "full" }], default: "reply" },
+};
+
+const DIR = mkdtempSync(join(SANDBOX_HOME, "companion-own-work-"));
+initDb(join(DIR, "zalo.sqlite"));
+upsertThread({ threadId: MYDOCS, type: "dm", name: "My Documents", lastUpdate: 1700000000000 });
+upsertThread({ threadId: CUSTOMER, type: "dm", name: "Customer", lastUpdate: 1700000000000 });
+insertMessage({
+    msgId: "7100000000001",
+    threadId: MYDOCS,
+    senderId: OWN_ID,
+    senderName: "",
+    text: "a note to self",
+    timestamp: 1700000000000,
+    type: "text",
+    raw_data: JSON.stringify({ msgType: "webchat", cliMsgId: "1700000000001", uidFrom: "0", content: "x" }),
+});
+
+const api = {
+    getOwnId: () => OWN_ID,
+    getContext: () => ({ loginInfo: { send2me_id: MYDOCS } }),
+    getLabels: async () => ({ labelData: [] }),
+    fetchAccountInfo: async () => ({ profile: { userId: OWN_ID, displayName: "Shop Account", zaloName: "Shop" } }),
+    getUserInfo: async (id) => ({
+        changed_profiles: { [id]: { userId: id, displayName: "Owner Person", zaloName: "Owner" } },
+    }),
+};
+const routingNow = () => resolveRouting({ policy: { routing: { ...ROUTING, agents: AGENTS } } });
+const runtime = createRouterRuntime({
+    routingNow,
+    getApi: () => api,
+    ids: () => ({ ownId: OWN_ID, send2meId: MYDOCS }),
+    presence: createAgentPresence(),
+    sentBy: createSentByStore(null),
+    lang: "en",
+    log: () => {},
+});
+const buffer = {
+    router: runtime,
+    read: () => ({ messages: [], cursor: 0 }),
+    getStats: () => [],
+    getThreadType: () => "dm",
+    markRead: () => 0,
+    readCursor: () => 0,
+};
+
+let server;
+let port;
+before(async () => {
+    // A customer's message: the Companion answers a call in the customer's DM.
+    const m = await runtime.onIncoming({
+        threadId: CUSTOMER,
+        threadType: "dm",
+        senderId: CUSTOMER,
+        text: "hello",
+        type: "text",
+        msgId: "m1",
+    });
+    assert.deepEqual([m.calls.ai.owner, m.calls.ai.level], [false, "reply"]);
+    server = createHTTPServer(
+        registerTools,
+        {
+            api,
+            buffer,
+            filter: { isWatched: () => true },
+            config: { routing: { ...ROUTING, agents: AGENTS } },
+            nameCache: { ready: true, get: () => null, search: () => [] },
+            accountDir: DIR,
+        },
+        0,
+        AUTH,
+        "127.0.0.1",
+    );
+    await new Promise((r) => server.once("listening", r));
+    port = server.address().port;
+});
+after(() => new Promise((r) => server.close(r)));
+
+/** One tools/call over HTTP with the Companion's credential; `own`: the runtime's own work (`X-Zalo-Call: none`). */
+async function rpc(name, args, { own = false } = {}) {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    const raw = await new Promise((resolve, reject) => {
+        const r = http.request(
+            {
+                host: "127.0.0.1",
+                port,
+                path: "/mcp",
+                method: "POST",
+                agent: false,
+                headers: {
+                    authorization: `Bearer ${AUTH}`,
+                    "content-type": "application/json",
+                    accept: "application/json, text/event-stream",
+                    ...(own ? { [CALL_HEADER]: "none" } : {}),
+                },
+            },
+            (res) => {
+                const chunks = [];
+                res.on("data", (c) => chunks.push(c));
+                res.on("end", () => resolve(Buffer.concat(chunks).toString()));
+            },
+        );
+        r.on("error", reject);
+        r.end(body);
+    });
+    const line = raw.trim().startsWith("{")
+        ? raw
+        : raw
+              .split("\n")
+              .find((l) => l.startsWith("data: "))
+              .slice(6);
+    const result = JSON.parse(line).result;
+    const text = result?.content?.[0]?.text ?? "";
+    if (result?.isError) return { error: text };
+    return JSON.parse(text);
+}
+
+describe("the Companion's own work while its runs answer a customer's call", () => {
+    it("without the header (a run through the relay) the customer's call keeps it out of the owner's things", async () => {
+        assert.equal(runtime.callsOf({ agent: { slug: "ai" } }).length, 1, "the customer's call is open");
+        for (const [name, args] of [
+            ["zalo_lookup_user", { self: true }],
+            ["zalo_lookup_user", { userId: OWNER }],
+            ["zalo_get_history", { threadId: MYDOCS }],
+            ["zalo_get_history", { threadId: "me" }],
+        ]) {
+            const r = await rpc(name, args);
+            assert.match(r.error ?? "", /OUTSIDE_CALL/, `${name} ${JSON.stringify(args)}: ${JSON.stringify(r)}`);
+        }
+    });
+
+    it("with `X-Zalo-Call: none` it reads its own name, the owner's name and My Documents", async () => {
+        const self = await rpc("zalo_lookup_user", { self: true }, { own: true });
+        assert.equal(self.error, undefined, self.error);
+        assert.deepEqual([self.ownId, self.displayName, self.myDocumentsId], [OWN_ID, "Shop Account", MYDOCS]);
+        const owner = await rpc("zalo_lookup_user", { userId: OWNER }, { own: true });
+        assert.equal(owner.error, undefined, owner.error);
+        assert.equal(owner.userId, OWNER);
+        assert.equal(owner.profile?.displayName, "Owner Person");
+        const docs = await rpc("zalo_get_history", { threadId: MYDOCS, limit: 10 }, { own: true });
+        assert.equal(docs.error, undefined, docs.error);
+        assert.deepEqual(
+            docs.messages.map((m) => m.msgId),
+            ["7100000000001"],
+        );
+        // The customer's call is still open, and still limits a request without the header.
+        assert.equal(runtime.callsOf({ agent: { slug: "ai" } }).length, 1);
+        assert.match((await rpc("zalo_get_history", { threadId: MYDOCS })).error ?? "", /OUTSIDE_CALL/);
+    });
+
+    it("naming a call still makes the request that call's", async () => {
+        const [c] = runtime.callsOf({ agent: { slug: "ai" } });
+        const r = await rpc("zalo_get_history", { threadId: MYDOCS, callId: c.id }, { own: true });
+        assert.match(r.error ?? "", /OUTSIDE_CALL/, JSON.stringify(r));
+    });
+});
+
+describe("the header is the Companion's only", () => {
+    const routing = routingNow();
+    it("is read from the request: `none` only", () => {
+        const base = { credential: "legacy" };
+        assert.equal(withCallHeader(base, { [CALL_HEADER]: "none" }).noCall, true);
+        assert.equal(withCallHeader(base, { [CALL_HEADER]: " None " }).noCall, true);
+        assert.equal(withCallHeader(base, { [CALL_HEADER]: "c0123456789ab" }), base);
+        assert.equal(withCallHeader(base, {}), base);
+    });
+
+    it("another agent's request with it is an ordinary one: its calls still limit it", async () => {
+        const dev = resolveCaller({ credential: "apikey:ba9876543210", noCall: true }, routing);
+        assert.equal(dev.agent.slug, "dev");
+        assert.equal(dev.noCall, undefined, "only the companion's agent keeps noCall");
+        const ai = resolveCaller({ credential: "legacy", noCall: true }, routing);
+        assert.equal(ai.noCall, true);
+        await runtime.serve({ action: "pass", threadId: CUSTOMER, msgId: "m1", to: "dev", threadType: "dm" });
+        assert.equal(runtime.callsOf(dev).length, 1, "dev answers the customer's call");
+        assert.equal(runtime.access(dev, MYDOCS, "read").code, "OUTSIDE_CALL");
+        assert.equal(runtime.access(dev, null, "read").code, "OUTSIDE_CALL");
+        assert.equal(runtime.access(ai, MYDOCS, "read").ok, true);
+        assert.equal(runtime.access(ai, null, "read").actingFor.owner, true);
+    });
+});
+
+describe("done with msgId: a turn closes its call unless a newer message came on it", () => {
+    it("keeps the call for the newer message, then closes it with that one", async () => {
+        const ai = { agent: { slug: "ai" } };
+        const [c] = runtime.callsOf(ai);
+        assert.ok(c, "the customer's call is open");
+        const m2 = await runtime.onIncoming({
+            threadId: CUSTOMER,
+            threadType: "dm",
+            senderId: CUSTOMER,
+            text: "one more thing",
+            type: "text",
+            msgId: "m2",
+        });
+        assert.equal(m2.calls.ai.id, c.id, "the same call goes on");
+        const kept = await rpc("zalo_inbox", { action: "done", callId: c.id, msgId: "m1" });
+        assert.deepEqual([kept.closed, kept.kept], [[], [c.id]]);
+        assert.equal(runtime.callsOf(ai).length, 1, "still open for m2");
+        const closed = await rpc("zalo_inbox", { action: "done", callId: c.id, msgId: "m2" });
+        assert.deepEqual(closed.closed, [c.id]);
+        assert.equal(runtime.callsOf(ai).length, 0);
+        const again = await rpc("zalo_inbox", { action: "done", callId: c.id, msgId: "m2" });
+        assert.match(again.error ?? "", /CALL_CLOSED/);
+        assert.match((await rpc("zalo_inbox", { action: "done", msgId: "m2" })).error ?? "", /needs the callId/);
+    });
+});

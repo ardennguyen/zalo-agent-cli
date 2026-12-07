@@ -1527,6 +1527,21 @@ export function registerTools(
                 // The caller's agent mark (src/mcp/agents.js), in front of every text and caption it sends here.
                 const mark = who ? markOf(who, threadId) : "";
                 const marked = (t) => (mark ? prefixMark({ text: t || "" }, mark).text : t);
+                // A caption is read as a text is: its `@[userId]` tokens become the names, and the tags go with the
+                // media message (photo, link), or with the caption sent beside it, so every device, the phones
+                // included, shows them. Mentions exist in groups only.
+                const captionOf = (t, { markdown = false } = {}) => {
+                    const converted = markdown && t ? markdownToZalo(t) : { text: t || "", styles: [] };
+                    const expanded = expandMentions(converted.text, (uid) => cachedDisplayName(uid));
+                    return prefixMark(
+                        {
+                            text: expanded.text,
+                            styles: shiftStyles(converted.styles, expanded.edits),
+                            mentions: Number(threadType) === THREAD_GROUP ? expanded.mentions : [],
+                        },
+                        mark,
+                    );
+                };
                 // A group this account left or lost (src/core/group-exit.js): refused here, not at the server.
                 const goneRefusal = sendRefusal(threadId);
                 if (goneRefusal) return err(goneRefusal);
@@ -1594,12 +1609,27 @@ export function registerTools(
                             width: video.width ?? 1280,
                             height: video.height ?? 720,
                         };
+                        // A video's caption (its title) carries no mentions at Zalo: a caption that tags someone goes
+                        // first as its own text, with the tags, and the video follows without one.
+                        const videoCaption = captionOf(text ?? "");
+                        const captionApart = videoCaption.mentions.length > 0;
+                        const sendCaptionApart = async () => {
+                            if (captionApart) {
+                                await api.sendMessage(
+                                    { msg: videoCaption.text, mentions: videoCaption.mentions },
+                                    threadId,
+                                    Number(threadType),
+                                );
+                            }
+                        };
+                        const videoMsg = captionApart ? "" : videoCaption.text;
                         if (isUrl(video.source) && isUrl(video.thumbnail)) {
+                            await sendCaptionApart();
                             const result = await api.sendVideo(
                                 {
                                     videoUrl: video.source,
                                     thumbnailUrl: video.thumbnail,
-                                    msg: marked(text ?? ""),
+                                    msg: videoMsg,
                                     ...size,
                                 },
                                 threadId,
@@ -1617,10 +1647,11 @@ export function registerTools(
                         // download or inline bytes), removed afterwards.
                         const items = isUrl(video.thumbnail) ? [video.source] : [video.source, video.thumbnail];
                         const out = await toolCtx.files.run(items, "video", async ([file, thumb]) => {
+                            await sendCaptionApart();
                             const result = await api.sendVideoFile(
                                 {
                                     file: file.path,
-                                    msg: marked(text ?? ""),
+                                    msg: videoMsg,
                                     ...(thumb ? { thumbnailFile: thumb.path } : { thumbnailUrl: video.thumbnail }),
                                     ...size,
                                 },
@@ -1696,7 +1727,15 @@ export function registerTools(
                     }
 
                     if (link) {
-                        const linkOpts = text || mark ? { link, msg: marked(text ?? "") } : { link };
+                        const linkCaption = captionOf(text ?? "");
+                        const linkOpts =
+                            text || mark
+                                ? {
+                                      link,
+                                      msg: linkCaption.text,
+                                      ...(linkCaption.mentions.length > 0 && { mentions: linkCaption.mentions }),
+                                  }
+                                : { link };
                         const result = await api.sendLink(linkOpts, threadId, Number(threadType));
                         const messageId = result?.msgId ?? result?.message?.msgId ?? null;
                         const cliMsgId = result?.cliMsgId ?? result?.message?.cliMsgId ?? null;
@@ -1715,12 +1754,9 @@ export function registerTools(
                     const sendFiles = async (got) => {
                         const absPaths = got.map((f) => f.path);
                         // A caption is text too: Markdown in it is converted the same way.
-                        const caption = prefixMark(
-                            text && resolveSendFormat({ explicit: formatIn, fallback: "markdown" }) === "markdown"
-                                ? markdownToZalo(text)
-                                : { text: text || "", styles: [] },
-                            mark,
-                        );
+                        const caption = captionOf(text, {
+                            markdown: resolveSendFormat({ explicit: formatIn, fallback: "markdown" }) === "markdown",
+                        });
                         // Which file each sent attachment is: files and photos in the order given, GIFs last
                         // (src/zalo/api/upload.js). An uploaded file goes once its own message is recorded; a file
                         // whose send failed is kept, so the caller can send it again with the same fileId.
@@ -1741,6 +1777,7 @@ export function registerTools(
                                     msg: caption.text,
                                     attachments: absPaths,
                                     ...(caption.styles.length > 0 && { styles: caption.styles }),
+                                    ...(caption.mentions.length > 0 && { mentions: caption.mentions }),
                                 },
                                 threadId,
                                 Number(threadType),

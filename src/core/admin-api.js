@@ -418,6 +418,7 @@ export function createAdminApi({
         if (
             routes &&
             (path === "/events" ||
+                path === "/ai-sent" ||
                 path === "/routes" ||
                 path === "/host" ||
                 path === "/accounts" ||

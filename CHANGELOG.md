@@ -9,6 +9,24 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.9.2] — 2026-12-07
+
+#### Fixed
+
+- **Two accounts of one owner never wake each other's AI.** A message an AI sent through one of the owner's other accounts (an agent, his Companion, a rule's reply there) counted as the owner calling: the other account opened a call with owner rights and its agents answered it, and the two could answer each other back and forth. Such a message (its sender on the owner list, never the account itself, its text starting with an AI mark: `🤖`, which every default agent mark and the Companion's own start with, one of the new **`routing.aiMarks`**, or a mark of the account's own agents) now calls nobody (`route.by: "ai"`) and opens no call, with routing on or off. What the owner types himself carries no mark and stays his.
+- **The owner found by his phone number stays the owner.** A 6-hourly re-lookup of `routing.ownerPhones` that failed (a rate limit, a network error) or found no id forgot the id found before, so for up to 10 minutes the owner was a stranger, also in his own DM (his calls got the default level). A failed or empty lookup now keeps the known id and is tried again in 10 minutes. And a phone number never looked up yet (right after a start, or just added to the settings) is looked up before a message is decided (at most 5 seconds), so the owner's first message after a restart is his too. The ids found are kept sealed with the routing state, so a restart knows them at once.
+- **A reply quoting a message the routes gave an agent is no call to it.** Only a message that called the agent (its trigger, a reply to it, a tagged My Documents message) makes a reply quoting it a new call; a message the table, a Zalo Bot's handler or the default route gave it called nobody, so a reply quoting it is routed like any message (before, anyone quoting a customer's message called the agent that message had gone to, the owner answering on his phone included). Messages remembered before this version count as before.
+- **Tags in a caption now show as tags on the phones too.** A caption's `@[userId]` tokens in `zalo_send_message` (with `filePath`/`files`, `link` or `video`) went out as text with no mention data, so nobody was tagged. They now become the names and the tags travel the way Zalo sends them: a single photo's caption carries them in the photo's own `mentionInfo`, a link's in the link's, and a caption sent beside several files (or a file) carries them as a text message does. A video's caption has no place for tags at Zalo, so a caption that tags someone goes first as its own text, with the tags, and the video follows without one. Mentions exist in groups only: to a person the names go in as text. The protocol layer's `sendMessage` with attachments and `sendLink` take `mentions` (`{pos, uid, len}`).
+
+#### Added
+
+- **`routing.peers`** (account policy key): the owner's other accounts of the service, by phone, with the names that call their responders and their order (his main account first). A call several of them in one group would take (both of his Companions answer "@AI") is answered by exactly one: the account it was sent from, else the one the message @mentions, else the first of those in the group; the others observe (`route.by: "peer"`, or `elsewhere: true` with routing off).
+- **`routing.callNames`** (account policy key): the other names each responder answers to, as the console shows them (the Companion's trigger "@AI", its name, its other names). Each calls it like a trigger: `@Name`/`#Name` in call position, `#Name` at the end, or the plain name as the whole message or followed by "," or ":" ("AI, …", "Shop AI: …"), names of several words too ("@Shop AI …"). A plain name that only starts a sentence ("AI là gì…") stays the sender's own words. Route triggers are unchanged. The owner's own "@AI …" typed in a chat with a contact went to nobody ("the owner's own message, no call"), because only a route's trigger or `@<short name>` counted; it now reaches the Companion. Anyone else calls by a name where a route to that agent lets him use its trigger.
+- **An AI is never a person, on any account of the fleet, and two AIs never answer each other on and on.** Every AI send (an agent's or the Companion's through the tools, an absence auto-reply; a staff member's relayed words are his) is a routing event **`aiSent`** (message ids only). The fleet controller tells it at once to every other daemon of its host (`/routing` `aiSent` on the daemon channel) and takes the ones from other hosts on **`POST /zalo/admin/ai-sent`** `{msgIds}`, which the control plane relays. Message ids are the same for every member, so an incoming AI message is known exactly, marked or not, whoever owns the account that sent it: it carries **`ai`** (`{by: "owner"}` from one of the owner's accounts: nobody's call; `{by: "service"}` from anyone else's: never the owner). An AI here answers another account's AI once; the next AI message in that conversation calls nobody (`ai.loop`, `route.by: "aiLoop"`) until a person writes, with routing on or off. A message that may be an AI's (from an account seen sending one, or starting with an AI mark) waits up to 8 seconds for its report; a late report still counts and ends a call it opened with the owner's rights.
+- **`zalo_inbox` `origin`** (`msgIds`): whether this engine sent those messages (an agent, a notice, a staff relay), after the sends in flight, so that a program serving several accounts of one owner (the Companion) tells exactly an AI's message on another account from one he typed.
+- **`routing.aiMarks`** (account policy key, at most 200 marks): the marks the AI agents of the owner's other accounts start their messages with.
+- **`msg send-voice` sends a local `.aac` or `.m4a` file** as well as a URL: the file is uploaded first (on the running daemon's socket when there is one), then sent as a voice message from the address Zalo gives back, as `zalo_send_message` `voice` does since 3.9.0. `--upload-timeout` bounds the upload. A daemon older than 3.9.2 sends the file as a file attachment, and the command says so. The protocol layer gains `sendVoiceFile({file, ttl}, threadId, type)`.
+
 ## [3.9.1] — 2026-12-07
 
 #### Fixed
@@ -1326,7 +1344,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.9.1...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.9.2...v3.0-dev
+[3.9.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.2
 [3.9.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.1
 [3.9.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.0
 [3.8.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.8.1

@@ -72,7 +72,7 @@ zalo-agent msg send <ID> "text"                         # DM
 zalo-agent msg send <ID> "text" -t 1                    # Group
 zalo-agent msg send-image <ID> ./img.jpg -m "caption"   # Image
 zalo-agent msg send-file <ID> ./doc.pdf                 # File
-zalo-agent msg send-voice <ID> <url>                    # Voice
+zalo-agent msg send-voice <ID> <url|file.aac>           # Voice
 zalo-agent msg send-video <ID> <url|file> --thumb <url|file>   # Video (URL or local file)
 zalo-agent msg send-link <ID> <url>                     # Link preview
 zalo-agent msg sticker <ID> "keyword"                   # Sticker
@@ -328,7 +328,7 @@ To run **multiple Zalo accounts live at once**, launch one MCP server per accoun
 | `zalo_sticker` / `zalo_link` | Find stickers (`msg sticker-list`, `sticker-detail`) / a link's preview and safety (`msg link-preview`, `scan-url`) | `action`, `keyword?`, `stickerIds?` / `url` |
 | `zalo_official` | Any `oa`, `zbs`, `social` or `bot` command by its CLI name, on the official logins (not `oa login\|setup\|init\|listen`, `social setup\|login`, `bot login`, `bot webhook set`); omit `command` to list them | `command?`, `args?`, `options?` (flag names without dashes), `confirm?`, `dryRun?` |
 | `zalo_file` | Upload a file for a later send when you are not on the server's machine (`upload_begin` gives a one-time `uploadUrl`; `upload` takes `data` or `url`), then pass `{fileId}`; `info`, `list`, `delete` |
-| `zalo_inbox` | Who you are among the agents sharing the account (`whoami`, with your open calls), your presence (`status`), every agent's presence (`agents`), your open calls (`calls`) and the end of your turn (`done`: the call closes), the owner's guidelines for you (`guidelines`), a conversation's Chat history brief when the owner allows it (`brief`), and the assistant's shared features (scheduled tasks, tasks, reports, workspace files, rules) when `routing.assistant` is set (`assistant`: no `tool` lists them, `tool` + `args` calls one, with the rights of the call you answer, or the owner's when you answer none). A message that calls you carries `call` {id, level, owner}: a call is the permission; every tool takes `callId` |
+| `zalo_inbox` | Who you are among the agents sharing the account (`whoami`, with your open calls), your presence (`status`), every agent's presence (`agents`), your open calls (`calls`) and the end of your turn (`done`: the call closes), the owner's guidelines for you (`guidelines`), a conversation's Chat history brief when the owner allows it (`brief`), and the assistant's shared features (scheduled tasks, tasks, reports, workspace files, rules) when `routing.assistant` is set (`assistant`: no `tool` lists them, `tool` + `args` calls one, with the rights of the call you answer, or the owner's when you answer none), and whether this engine sent some messages (`origin`, for a program serving several accounts of one owner). A message that calls you carries `call` {id, level, owner}: a call is the permission; every tool takes `callId` |
 
 Sync requests share the daemon socket and lock. Reuse requestId and arguments after a timeout; keep polling the same job. Ten jobs are held in RAM, lost on restart. No safe cancellation is exposed. Never initiate restore merely because coverage reports a gap. [Details](../docs/mcp-sync.md) / [Tiếng Việt](../docs/mcp-sync.vi.md).
 

@@ -535,3 +535,71 @@ describe("routing events", () => {
         },
     );
 });
+
+describe("AI sends across the host's accounts", () => {
+    it(
+        "an `aiSent` routing event is told at once to every other daemon here; POST /ai-sent to every daemon",
+        { timeout: 15_000 },
+        async () => {
+            const told = [];
+            const { controller, probes, call, base } = await rig({
+                accounts: [A, B],
+                extra: {
+                    relay: async (id, path, params) => {
+                        if (params.action === "events")
+                            return id === A
+                                ? {
+                                      ok: true,
+                                      bootId: "b1",
+                                      seq: 1,
+                                      events: [
+                                          {
+                                              id: "b1-1",
+                                              seq: 1,
+                                              at: "2026-12-07T06:13:00.000Z",
+                                              kind: "aiSent",
+                                              msgIds: ["7001", "7002"],
+                                              threadId: "g1",
+                                          },
+                                      ],
+                                  }
+                                : { ok: true, bootId: "b2", seq: 0, events: [] };
+                        told.push([id, path, params.action, params.msgIds]);
+                        return { ok: true, learned: params.msgIds.length };
+                    },
+                },
+            });
+            probes.set(A, { running: true, health: { socket: { state: "idle" }, routing: { bootId: "b1", seq: 1 } } });
+            probes.set(B, { running: true, health: { socket: { state: "idle" } } });
+            await controller.poll();
+            await new Promise((r) => setImmediate(r));
+            // B learns A's AI send; A, which sent it, is not told its own.
+            assert.deepEqual(told, [[B, "/routing", "aiSent", ["7001", "7002"]]]);
+
+            told.length = 0;
+            const res = await fetch(`${base}/ai-sent`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${ADMIN}`, "Content-Type": "application/json" },
+                body: JSON.stringify({ msgIds: ["8001"] }),
+            });
+            assert.equal(res.status, 200);
+            assert.deepEqual(await res.json(), { delivered: 2 });
+            assert.deepEqual(told.map((t) => t[0]).sort(), [A, B].sort());
+            assert.equal((await call("/ai-sent")).status, 405);
+            const bad = await fetch(`${base}/ai-sent`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${ADMIN}`, "Content-Type": "application/json" },
+                body: JSON.stringify({ msgIds: [] }),
+            });
+            assert.equal(bad.status, 400);
+            // An agent's token never reaches it.
+            const agent = await fetch(`${base}/ai-sent`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${AGENT}`, "Content-Type": "application/json" },
+                body: JSON.stringify({ msgIds: ["8002"] }),
+            });
+            assert.notEqual(agent.status, 200);
+            controller.stop();
+        },
+    );
+});

@@ -12,6 +12,9 @@
  *                        Zalo Bot sees him by (the account's own messages count as the owner's anyway)
  *     ownerPhones        the phone numbers of the owner's other Zalo accounts: the daemon looks each up through this
  *                        account (the id it sees for him) and counts it as the owner's (owner, 2026-11-30)
+ *     aiMarks            the marks the AI agents of the owner's other accounts start their messages with (besides `🤖`,
+ *                        which every default mark starts with): such a message from one of his accounts is an AI's, never
+ *                        his call ({@link aiFromOwnerAccount})
  *     routes             the ordered table, first match wins
  *     default            {target, fallback}: when no route matches
  *     staff              [{id, name, mark?, zaloUserId?, channels: ["console"|"zalo"]}]
@@ -22,6 +25,13 @@
  *                        agent: with an agent handler `@<word>` at the start or `#<word>` anywhere (its slug or one of
  *                        `words`); with `routes` a route's trigger or `@<agent>`. Anything else goes to nobody (observed
  *                        only). Unset: My Documents is routed like any chat.
+ *     callNames          {<agent slug>: [names]}: the other names a responder answers to, as the console shows them (the
+ *                        Companion's trigger, its name and its other names, "@AI", "Shop AI"): each calls it like a
+ *                        trigger, `@Name` or `#Name` in call position, or the plain name as the whole message or
+ *                        followed by "," or ":", a name of several words too ({@link nameCalled}; owner, 2026-12-07)
+ *     peers              {rank, accounts: [{phone, rank, names}]}: the owner's other accounts of the service, each with the
+ *                        names that call its responders, and the order among them (the main account first): when a call
+ *                        in a group would be taken by several of them, exactly one answers ({@link peerAnswers})
  *
  * A target is an agent slug, `human` (the owner in the Zalo apps), `nobody`, or `staff:<id>`.
  *
@@ -40,6 +50,16 @@ export const ROUTING_DEFAULTS = Object.freeze({
     fallbackAfter: 5 * 60_000,
 });
 export const MAX_ROUTES = 500;
+/** The most marks `aiMarks` takes. */
+export const MAX_AI_MARKS = 200;
+/** The most accounts `peers` names, and the most names each. */
+export const MAX_PEERS = 20;
+export const MAX_PEER_NAMES = 60;
+/** The most responders `callNames` names, and the most names each. */
+export const MAX_CALL_NAME_AGENTS = 50;
+export const MAX_CALL_NAMES = 20;
+/** What every default agent mark (`🤖 <name>:`) and the Companion's own mark start with. */
+export const AI_MARK = "🤖";
 const KINDS = ["text", "photo", "file", "voice", "link", "video", "sticker"];
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const TARGET = /^([a-z][a-z0-9-]{0,23}|human|nobody|staff:[A-Za-z0-9_-]{1,64})$/;
@@ -288,6 +308,62 @@ export function checkRouting(value) {
         const mdWords = [...new Set((md.words ?? []).map((w) => bareWord(w)).filter((w) => w && w.length <= 40))];
         myDocuments = { handler, words: mdWords };
     }
+    if (v.aiMarks !== undefined && v.aiMarks !== null && (!Array.isArray(v.aiMarks) || v.aiMarks.length > MAX_AI_MARKS))
+        return { error: `aiMarks is not a list of at most ${MAX_AI_MARKS} marks` };
+    const aiMarks = [];
+    for (const [i, m] of (v.aiMarks ?? []).entries()) {
+        const t = typeof m === "string" ? m.trim() : "";
+        if (!t || t.length > 40 || /[\r\n]/.test(t))
+            return { error: `aiMarks[${i}] is not 1 to 40 characters on one line` };
+        if (!aiMarks.includes(t)) aiMarks.push(t);
+    }
+    // A responder's call names, each kept as its lowercase words without a leading `@`/`#` ("@Shop AI": shop, ai).
+    const callNames = {};
+    if (v.callNames !== undefined && v.callNames !== null) {
+        if (!isObj(v.callNames) || Object.keys(v.callNames).length > MAX_CALL_NAME_AGENTS)
+            return { error: `callNames is not an object of at most ${MAX_CALL_NAME_AGENTS} responders` };
+        for (const [slug, list] of Object.entries(v.callNames)) {
+            if (!/^[a-z][a-z0-9-]{0,23}$/.test(slug))
+                return { error: `callNames.${slug} is not an agent's short name` };
+            if (!Array.isArray(list) || list.length > MAX_CALL_NAMES)
+                return { error: `callNames.${slug} is not a list of at most ${MAX_CALL_NAMES} names` };
+            const names = [];
+            for (const [i, n] of list.entries()) {
+                const t = typeof n === "string" ? n.trim() : "";
+                if (!t || t.length > 40 || /[\r\n]/.test(t))
+                    return { error: `callNames.${slug}[${i}] is not 1 to 40 characters on one line` };
+                const w = nameWords(t);
+                if (w.length && !names.some((x) => x.join(" ") === w.join(" "))) names.push(w);
+            }
+            if (names.length) callNames[slug] = names;
+        }
+    }
+    // The owner's other accounts of the service, for one answer per call among them.
+    let peers = null;
+    if (v.peers !== undefined && v.peers !== null) {
+        const pv = v.peers;
+        if (!isObj(pv) || !Number.isInteger(pv.rank) || pv.rank < 0)
+            return { error: "peers is not {rank, accounts} with a whole rank" };
+        if (!Array.isArray(pv.accounts) || pv.accounts.length > MAX_PEERS)
+            return { error: `peers.accounts is not a list of at most ${MAX_PEERS} accounts` };
+        const accounts = [];
+        for (const [i, a] of pv.accounts.entries()) {
+            const phone = typeof a?.phone === "string" ? a.phone.replace(/[\s.()-]/g, "") : "";
+            if (!/^\+?\d{8,15}$/.test(phone) || !Number.isInteger(a.rank) || a.rank < 0)
+                return { error: `peers.accounts[${i}] has no phone number or whole rank` };
+            if (!Array.isArray(a.names) || a.names.length > MAX_PEER_NAMES)
+                return { error: `peers.accounts[${i}].names is not a list of at most ${MAX_PEER_NAMES} names` };
+            const names = [];
+            for (const n of a.names) {
+                const t = typeof n === "string" ? n.trim() : "";
+                if (!t || t.length > 40 || /[\r\n]/.test(t)) continue;
+                const w = nameWords(t);
+                if (w.length && !names.some((x) => x.join(" ") === w.join(" "))) names.push(w);
+            }
+            accounts.push({ phone, rank: a.rank, names });
+        }
+        peers = { rank: pv.rank, accounts };
+    }
     const settings = {};
     for (const k of Object.keys(ROUTING_DEFAULTS)) {
         const raw = isObj(v.settings) ? v.settings[k] : undefined;
@@ -308,14 +384,65 @@ export function checkRouting(value) {
                 .map((x) => x.replace(/[\s.()-]/g, ""))
                 .filter((x) => /^\+?\d{8,15}$/.test(x))
                 .slice(0, 20),
+            aiMarks,
             routes,
             default: { target: defTarget, fallback: defFb.value },
             staff,
             settings,
             awayNotice,
             myDocuments,
+            callNames,
+            peers,
         },
     };
+}
+
+/**
+ * Which of the owner's accounts in a group answers a call several of them would take (owner, 2026-12-07: both of his
+ * default Companions answer "@AI", so his "@AI …" in a group with both woke both). Exactly one: the account the message
+ * was sent from, when it has a responder the call names; else the one whose account the message @mentions (the main
+ * account first among several); else the first by the order SAGENT gives (the main account first). Pure: the caller
+ * passes the other accounts already found (their ids as this account sees them) and which are in the group.
+ *
+ * @param {object} msg - the message (`senderId`)
+ * @param {object} o
+ * @param {string} o.text - the call's text (without the leading mentions)
+ * @param {number} o.rank - this account's place in the order
+ * @param {Array<{id: string, rank: number, names: string[][], member: boolean}>} o.peers - the other accounts
+ * @param {Set<string>} [o.mentionIds] - the ids the message @mentions
+ * @param {string|null} [o.ownId] - this account's id
+ * @param {boolean} [o.own] - the account's own message (sent from here)
+ * @returns {{id: string, why: string}|null} the other account that answers, or null: this one does
+ */
+export function peerAnswers(msg, { text, rank, peers = [], mentionIds = new Set(), ownId = null, own = false }) {
+    if (own) return null;
+    const calls = (p) => p.names.some((nm) => nameCalled(text ?? "", nm));
+    const takers = peers.filter((p) => p.id && calls(p));
+    if (!takers.length) return null;
+    const sender = takers.find((p) => p.id === String(msg?.senderId ?? ""));
+    if (sender) return { id: sender.id, why: "sent from that account" };
+    const present = takers.filter((p) => p.member);
+    if (!present.length) return null;
+    const me = { id: ownId, rank, self: true };
+    const mentioned = [
+        ...(ownId && mentionIds.has(String(ownId)) ? [me] : []),
+        ...present.filter((p) => mentionIds.has(p.id)),
+    ];
+    const pool = mentioned.length ? mentioned : [me, ...present];
+    const first = [...pool].sort((a, b) => a.rank - b.rank || String(a.id).localeCompare(String(b.id)))[0];
+    if (first.self) return null;
+    return { id: first.id, why: mentioned.length ? "its account was mentioned" : "it comes first" };
+}
+
+/** A call name's lowercase words, without a leading `@`/`#` or a trailing `:` ("@Shop AI" is shop, ai). */
+export function nameWords(name) {
+    return String(name ?? "")
+        .trim()
+        .replace(/^[@#]+/, "")
+        .replace(/:$/, "")
+        .toLowerCase()
+        .split(/\s+/u)
+        .filter(Boolean);
 }
 
 /** A trigger word without its `@`/`#`, its spaces and its case ("@AI" and "#ai" are one word). */
@@ -437,6 +564,62 @@ export function callWords(text) {
 }
 
 /**
+ * Whether a text calls a name (its words, {@link nameWords}): `@Name` or `#Name` among the first
+ * {@link CALL_WINDOW_WORDS} words or `#Name` at the very end, or the plain name as the whole message or as its first
+ * words followed by "," or ":" ("AI, …", "Shop AI: …"); a plain name that only starts a sentence ("AI là gì…") is the
+ * sender's own words (owner, 2026-12-07). Never in quotes. A name of several words is matched word by word ("@Shop AI hello"). Returns null, or whether the
+ * call is the text's start and the text after it (`rest`), for taking it out like a trigger's `strip`.
+ *
+ * @param {string} text
+ * @param {string[]} name
+ * @returns {{first: boolean, rest: string}|null}
+ */
+export function nameCalled(text, name) {
+    if (!Array.isArray(name) || name.length === 0) return null;
+    const original = String(text ?? "");
+    let t = original;
+    for (const q of QUOTED) t = t.replace(q, " ");
+    const tokens = t
+        .split(/\s+/u)
+        .filter(Boolean)
+        .map((w) => w.toLowerCase());
+    const k = name.length;
+    const fits = (i, sign, colon) => {
+        if (i + k > tokens.length) return false;
+        for (let j = 0; j < k; j++) {
+            let w = tokens[i + j];
+            if (j === 0) {
+                w = w.replace(/^[([{]+/u, "");
+                if (sign) {
+                    if (w[0] !== sign) return false;
+                    w = w.slice(1);
+                }
+            }
+            if (j === k - 1 && colon) {
+                // The plain name: the whole message (end punctuation allowed), or followed by "," or ":".
+                const whole = i + k === tokens.length;
+                const m = /^(.*?)([,:]|[.!?\u2026]*)$/u.exec(w);
+                if (!m || (!whole && !/[,:]/.test(m[2]))) return false;
+                w = m[1];
+            } else if (j === k - 1) w = w.replace(/[.,!?;:\u2026)\]}]+$/u, "");
+            if (w !== name[j]) return false;
+        }
+        return true;
+    };
+    const restAfter = () => {
+        const esc = name.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+        const m = new RegExp(`^\\s*[([{]*[@#]?${esc}[:,.!?]*(?=\\s|$)\\s*`, "iu").exec(original);
+        return m ? original.slice(m[0].length) : original;
+    };
+    if (fits(0, "", true)) return { first: true, rest: restAfter() };
+    for (let i = 0; i < Math.min(CALL_WINDOW_WORDS, tokens.length); i++)
+        if (fits(i, "@", false) || fits(i, "#", false))
+            return { first: i === 0, rest: i === 0 ? restAfter() : original };
+    if (k <= tokens.length && fits(tokens.length - k, "#", false)) return { first: false, rest: original };
+    return null;
+}
+
+/**
  * The mentions a text starts with (Zalo's `{pos, len}` spans, people or the account, one after another with only
  * spaces or punctuation between): a quote-reply in a group starts with the quoted person's @Name. A call is read after
  * them.
@@ -482,6 +665,33 @@ export function isOwnerSender(msg, { cfg, ownerIds = null, botOwner = false } = 
 }
 
 /**
+ * Whether a message is an AI's, sent through one of the owner's other accounts: its sender is the owner by the owner
+ * list (`routing.owners`, the ids found for `routing.ownerPhones`), never this account itself, and its text starts with
+ * an AI mark: `🤖` (every default agent mark and the Companion's own), one of `routing.aiMarks` (the marks of the agents
+ * on his other accounts) or one of this account's own agents' marks (`agentMarks`). Such a message is not the owner
+ * calling: it calls nobody and opens no call, so two accounts of one owner in one conversation never wake each other's
+ * agents (owner, 2026-12-07). What the owner types himself carries no mark and stays his.
+ *
+ * An account's own messages are told apart exactly (src/mcp/self-messages.js ownMessageOrigin, and `zalo_inbox`
+ * `origin` for another program asking); another account's sends are known only to its own engine, so here the mark
+ * that engine put on them decides.
+ *
+ * @param {object} msg - {senderId, isSelf, channel?, text?, caption?}
+ * @param {{cfg: object, ownerIds?: Set<string>, agentMarks?: string[]}} ctx
+ * @returns {boolean}
+ */
+export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] } = {}) {
+    if (!msg || msg.isSelf || msg.channel?.kind === "bot") return false;
+    if (!isOwnerSender(msg, { cfg, ownerIds })) return false;
+    const text =
+        typeof msg.text === "string" && msg.text ? msg.text : typeof msg.caption === "string" ? msg.caption : "";
+    const head = text.trimStart();
+    if (!head) return false;
+    const marks = [AI_MARK, ...(cfg?.aiMarks ?? []), ...(agentMarks ?? [])];
+    return marks.some((m) => typeof m === "string" && m.trim() !== "" && head.startsWith(m.trim()));
+}
+
+/**
  * Which handler gets one incoming message, and why. A message that calls a responder goes to it: a route's trigger
  * (`@word` or `#word` in call position ({@link callWords}: among the first words, or tags at the end; never further
  * into a sentence or in quotes), or a plain word first), `@<agent>`, or a reply quoting a message of the responder
@@ -504,6 +714,10 @@ export function isOwnerSender(msg, { cfg, ownerIds = null, botOwner = false } = 
  * @param {boolean} [ctx.botOwner] - a Zalo Bot message from the sender its bot's settings name as the owner
  * @param {boolean} [ctx.ownCallsOnly] - the account's own message typed on a device, outside My Documents
  * @param {Set<string>} [ctx.ownerIds] - the ids found for the owner's phone numbers
+ * @param {string[]} [ctx.agentMarks] - the marks of the account's own agents ({@link aiFromOwnerAccount})
+ * @param {{by: "owner"|"service", loop?: boolean}|null} [ctx.ai] - the message is an AI's sent through another account
+ *   of the service: one of the owner's (`owner`: nobody, `by: "ai"`) or anyone's (`service`: never the owner; with
+ *   `loop`, an AI of this account answered one already since a person last wrote: nobody, `by: "aiLoop"`)
  * @param {number} [ctx.now]
  * @param {(threadId: string) => Array<{id?: string, text?: string}|string>} [ctx.labelsOf] - a conversation's Zalo
  *   labels (a DM's conversation id is the person's user id)
@@ -521,7 +735,12 @@ export function isOwnerSender(msg, { cfg, ownerIds = null, botOwner = false } = 
 export function decide(msg, ctx) {
     const { cfg, agents = [], now = Date.now(), labelsOf = () => [], sentByOf = () => null, state = {} } = ctx;
     const trace = [];
-    const fromOwner = isOwnerSender(msg, { cfg, ownerIds: ctx.ownerIds, botOwner: ctx.botOwner });
+    // An AI's message through one of the owner's other accounts is not the owner calling, and calls nobody (below).
+    // `ctx.ai`: the router found the message an AI's sent through another account of the service (src/mcp/ai-sends.js):
+    // an AI is never the owner, and one of the owner's accounts, or an AI answering an AI again, calls nobody.
+    const fromAi =
+        ctx.ai?.by === "owner" || aiFromOwnerAccount(msg, { cfg, ownerIds: ctx.ownerIds, agentMarks: ctx.agentMarks });
+    const fromOwner = !fromAi && !ctx.ai && isOwnerSender(msg, { cfg, ownerIds: ctx.ownerIds, botOwner: ctx.botOwner });
     const thread = String(msg.threadId);
     const labelIds = ctx.labelIds ?? null;
     // The sender as a person: a group message's sender, a DM's other person.
@@ -607,6 +826,17 @@ export function decide(msg, ctx) {
     if (msg.unsupported === true || msg.type === "unsupported") {
         trace.push("content withheld by Zalo: never a call");
         return result("nobody", "unsupported");
+    }
+
+    // 0b. An AI's message through one of the owner's other accounts (an agent, his Companion, a rule's reply there):
+    // never his call and never anyone's turn here, whatever it names or quotes, so his accounts never answer each other.
+    if (fromAi) {
+        trace.push("an AI's message from the owner's other account: never a call");
+        return result("nobody", "ai");
+    }
+    if (ctx.ai?.loop) {
+        trace.push("an AI's message answering an AI that was answered already: no AI-to-AI chain");
+        return result("nobody", "aiLoop");
     }
 
     // 1. A call. In a group the account's tag, when there is one, is left out first (`@Account #dev …`); a call needs
@@ -697,16 +927,31 @@ export function decide(msg, ctx) {
             ? { ...result(slugCalled, "trigger"), text: rest }
             : result(slugCalled, "trigger");
     }
+    // A responder's other names, as the console shows them (`callNames`: the Companion's "@AI", "Shop AI"): a call like
+    // its own short name, from the owner, or from a sender a route to it lets use its trigger (owner, 2026-12-07).
+    for (const [slug, names] of several ? [] : Object.entries(cfg.callNames ?? {})) {
+        if (!agentOf(slug) || !(fromOwner || openTo(slug))) continue;
+        for (const name of names) {
+            const hit = nameCalled(callText ?? "", name);
+            if (!hit) continue;
+            trace.push(`trigger ${name.join(" ")} (${slug}'s name)`);
+            return hit.first ? { ...result(slug, "trigger"), text: hit.rest } : result(slug, "trigger");
+        }
+    }
     // My Documents by the routes: a route's trigger or `@<agent>` (above), nothing else.
     if (md) {
         trace.push("my documents: no trigger");
         return result("nobody", "myDocuments");
     }
 
-    // 2. A reply quoting a responder's message, or a message routed to it (the one carrying its `#tag`), is a new call
-    // to it. No time limit on the way back (owner, 2026-11-30).
+    // 2. A reply quoting a responder's message, or a message that called it (the one carrying its `#tag`, or a reply to
+    // it), is a new call to it. No time limit on the way back (owner, 2026-11-30). A message the table, a Zalo Bot's
+    // handler or the default route gave it called nobody: quoting it is no call (someone answering a person by quoting
+    // him does not call the agent that person's message went to); the routes decide such a reply like any message.
     const qid = msg.replyTo?.msgId ? String(msg.replyTo.msgId) : null;
-    const quoted = qid ? (sentByOf(qid) ?? state.routedMessage?.(qid) ?? null) : null;
+    const routedTo = qid ? (state.routedMessage?.(qid) ?? null) : null;
+    const calledIt = Boolean(routedTo) && (!routedTo.by || CALL_KINDS.has(routedTo.by));
+    const quoted = qid ? (sentByOf(qid) ?? (calledIt ? routedTo : null)) : null;
     const quotedAgent = quoted?.agent && !several ? agentOf(quoted.agent) : null;
     if (quotedAgent && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since)) {
         trace.push(`reply to ${quoted.agent}`);
@@ -786,6 +1031,12 @@ export function kindOf(msg) {
 
 /** How long a conversation stays in a staff member's inbox after the last message routed to him. */
 export const STAFF_INBOX_MS = 7 * 24 * 3600_000;
+/**
+ * The ways a message calls a responder: a reply quoting such a message calls it again. A message a route of the table,
+ * a Zalo Bot's handler or the default gave it is no call. (A message remembered before 3.9.2 has no `by` and counts.)
+ */
+export const CALL_KINDS = new Set(["trigger", "reply", "myDocuments"]);
+
 /** How long the responder a message was routed to is remembered (a reply quoting it goes back to it). */
 export const ROUTED_MESSAGE_MS = 100 * 365 * 24 * 3600_000;
 
@@ -808,16 +1059,24 @@ export function createRoutingMemory({ now = Date.now, onChange = () => {} } = {}
         return e ?? null;
     };
     return {
-        /** Remember the responder a message was routed to, so a reply quoting it goes there too. */
-        noteMessage(msgId, agent, ms = ROUTED_MESSAGE_MS) {
+        /**
+         * Remember the responder a message was routed to and how (`by`, the decision's): a reply quoting it goes there
+         * too when the message called it ({@link CALL_KINDS}).
+         */
+        noteMessage(msgId, agent, ms = ROUTED_MESSAGE_MS, by = null) {
             onChange();
-            routedMsgs.set(String(msgId), { agent, at: new Date(now()).toISOString(), until: now() + ms });
+            routedMsgs.set(String(msgId), {
+                agent,
+                at: new Date(now()).toISOString(),
+                until: now() + ms,
+                ...(by ? { by } : {}),
+            });
             if (routedMsgs.size > 50_000) routedMsgs.delete(routedMsgs.keys().next().value);
         },
-        /** The responder a message was routed to ({agent, at}), or null. */
+        /** The responder a message was routed to ({agent, at, by?}), or null. */
         routedMessage(msgId) {
             const e = live(routedMsgs, String(msgId));
-            return e ? { agent: e.agent, at: e.at } : null;
+            return e ? { agent: e.agent, at: e.at, ...(e.by ? { by: e.by } : {}) } : null;
         },
         /** A conversation routed to a staff member: in his inbox for a while. */
         noteStaff(staffKey, threadId, ms = STAFF_INBOX_MS) {

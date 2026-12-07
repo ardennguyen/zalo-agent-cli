@@ -141,6 +141,7 @@ describe("api surface: what the engine calls", () => {
             "sendVoice",
             "sendVideo",
             "sendVideoFile",
+            "sendVoiceFile",
             "sendBankCard",
         ];
         const NOT_A_MESSAGE = {

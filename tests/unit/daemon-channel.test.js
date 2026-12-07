@@ -75,6 +75,10 @@ function fakeDaemon(dirPath, impl) {
             sent.push({ video: options, threadId, type });
             return { msgId: "v1", cliMsgId: "c1" };
         },
+        sendVoiceFile: async (options, threadId, type) => {
+            sent.push({ voice: options, threadId, type });
+            return { msgId: "a1", cliMsgId: "c2" };
+        },
     };
     return { api, sent, getApi: () => api, dirPath };
 }
@@ -265,6 +269,21 @@ describe("sendViaDaemon", () => {
         // A plain attachment send is not marked as a video.
         const plain = await sendViaDaemon(dir, { paths: ["/a.pdf"], threadId: "t9", type: 0 });
         assert.equal(plain.video, undefined);
+    });
+
+    it("hands a local voice file to the daemon as a voice message, and the daemon says it sent it as one", async () => {
+        const d = fakeDaemon(dir);
+        const chan = await startDaemonChannel({ getApi: d.getApi, accountDir: dir });
+        started.push(chan);
+
+        const r = await sendViaDaemon(dir, { paths: ["/note.aac"], threadId: "t9", type: 1, voice: { ttl: 5 } });
+        // Red if the daemon sent the voice file as a file attachment, or the sender could not tell a daemon that did.
+        assert.equal(r.ok, true);
+        assert.equal(r.voice, true);
+        assert.deepEqual(r.result, { msgId: "a1", cliMsgId: "c2" });
+        assert.deepEqual(d.sent, [{ voice: { file: "/note.aac", ttl: 5 }, threadId: "t9", type: 1 }]);
+        const plain = await sendViaDaemon(dir, { paths: ["/a.pdf"], threadId: "t9", type: 0 });
+        assert.equal(plain.voice, undefined);
     });
 
     it("surfaces a failed upload as an error, leaving the daemon up", async () => {

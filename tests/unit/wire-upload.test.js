@@ -226,6 +226,9 @@ const captionCalls = [];
 /** Calls the stand-in hosted-URL video send received (`sendVideoFile` must not use it). */
 const videoCalls = [];
 const VIDEO_MSG_ID = "6100000002";
+/** Calls the stand-in voice send received (`sendVoiceFile` sends through it). */
+const voiceCalls = [];
+const VOICE_MSG_ID = "6100000003";
 let currentFake = null;
 
 const UPLOAD_AREA = { name: "upload", factories: [uploadMethods] };
@@ -240,6 +243,10 @@ const CAPTION_AREA = {
             sendVideo: async (options, threadId, type) => {
                 videoCalls.push({ options, threadId, type });
                 return { msgId: VIDEO_MSG_ID, cliMsgId: String(s.nextClientId()) };
+            },
+            sendVoice: async (options, threadId, type) => {
+                voiceCalls.push({ options, threadId, type, requestsBefore: currentFake?.requests.length ?? 0 });
+                return { msgId: VOICE_MSG_ID, cliMsgId: String(s.nextClientId()) };
             },
         }),
     ],
@@ -358,6 +365,10 @@ const made = {
     spaced: join(DIR, "sub dir", "report 1.txt"),
 };
 writeFileSync(made.clip, pattern(3000, 12));
+made.voice = join(DIR, "note.aac");
+writeFileSync(made.voice, pattern(1200, 7));
+made.mp3 = join(DIR, "note.mp3");
+writeFileSync(made.mp3, pattern(1200, 7));
 // A GIF of two full chunks and a short third: the fixture's header (so its size reads 64x48) and filler after it.
 made.bigGif = join(DIR, "big.gif");
 writeFileSync(
@@ -416,6 +427,68 @@ describe("wire: attachments", () => {
             attachment: [{ msgId: msgIdOf(photoIdOf("image-64x48.png")), cliMsgId: String(T0) }],
         });
         assert.equal(captionCalls.length, 0, "a caption that rides on the photo is not sent separately");
+    });
+
+    it("a photo's caption to a group carries its mentions in the photo's own mentionInfo, as Zalo sends them", async () => {
+        const mentions = [{ pos: 3, uid: USER, len: 4 }];
+        const raw = await wire.run(
+            "sendMessage",
+            [{ msg: "hi @Ann look", attachments: [IMAGES.png.path], mentions }, GROUP, 1],
+            { replies: replies() },
+        );
+        assert.equal(raw.own.error, null);
+        const send = raw.own.requests.at(-1);
+        assert.equal(send.path, "/api/group/photo_original/send");
+        assert.equal(send.params.desc, "hi @Ann look");
+        assert.deepEqual(JSON.parse(send.params.mentionInfo), [{ pos: 3, uid: USER, len: 4, type: 0 }]);
+        // To a person there are no mentions (Zalo has none in a 1-1 chat): no mentionInfo at all.
+        const dm = await wire.run(
+            "sendMessage",
+            [{ msg: "hi @Ann look", attachments: [IMAGES.png.path], mentions }, USER, 0],
+            { replies: replies() },
+        );
+        assert.equal("mentionInfo" in dm.own.requests.at(-1).params, false);
+    });
+
+    it("several photos with a captioned mention: the caption goes first with its mentions, the photos without", async () => {
+        captionCalls.length = 0;
+        const mentions = [{ pos: 0, uid: USER, len: 4 }];
+        const raw = await wire.run(
+            "sendMessage",
+            [{ msg: "@Ann both", attachments: [IMAGES.png.path, IMAGES.jpg.path], mentions }, GROUP, 1],
+            { replies: replies() },
+        );
+        assert.equal(raw.own.error, null);
+        assert.equal(captionCalls.length, 1);
+        assert.deepEqual(captionCalls[0].message.mentions, mentions);
+        for (const r of raw.own.requests.filter((q) => q.path === "/api/group/photo_original/send")) {
+            assert.equal("mentionInfo" in r.params, false);
+        }
+    });
+
+    it("sendVoiceFile: the .aac goes up as a file, then out as a voice message from the address Zalo gave", async () => {
+        voiceCalls.length = 0;
+        const raw = await wire.run("sendVoiceFile", [{ file: made.voice }, GROUP, 1], {
+            replies: replies(),
+            during: playFileDone(reg, ["note.aac"], "settle"),
+        });
+        assert.equal(raw.own.error, null);
+        assert.equal(voiceCalls.length, 1);
+        assert.equal(voiceCalls[0].options.voiceUrl, fileUrlOf("note.aac"));
+        assert.deepEqual([voiceCalls[0].threadId, voiceCalls[0].type], [GROUP, 1]);
+        // Uploaded, never sent as a file message: the only requests are the upload's.
+        assert.equal(ofKind(raw.own.requests, "file").length, 0);
+        assert.equal(voiceCalls[0].requestsBefore, currentFake.requests.length);
+        assert.equal(raw.own.result.msgId, VOICE_MSG_ID);
+        assert.equal(raw.own.result.voiceUrl, fileUrlOf("note.aac"));
+    });
+
+    it("sendVoiceFile refuses a file that is not .aac or .m4a, before any request", async () => {
+        voiceCalls.length = 0;
+        const raw = await wire.run("sendVoiceFile", [{ file: made.mp3 }, USER, 0], { replies: replies() });
+        assert.match(String(raw.own.error?.message ?? raw.own.error), /\.aac or \.m4a/);
+        assert.equal(raw.own.requests.length, 0);
+        assert.equal(voiceCalls.length, 0);
     });
 
     it("a photo to a group: grid, oriUrl, and the display size of an EXIF-rotated photo", async () => {

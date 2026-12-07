@@ -163,7 +163,7 @@ function languageOf(ctx) {
  * @returns {Array<{pos: number, uid: string, len: number, type: number}>}
  * @throws {ZaloApiError} when the mentions cover more characters than the text has
  */
-function mentionsOf(group, text, mentions) {
+export function mentionsOf(group, text, mentions) {
     if (!group || !Array.isArray(mentions)) return [];
     const out = mentions
         .filter((m) => m && m.pos >= 0 && m.uid && m.len > 0)
@@ -484,8 +484,9 @@ export function messageMethods(s) {
     /**
      * Send a link with its preview (from `parseLink`).
      *
-     * @param {{link: string, msg?: string, ttl?: number}} options - `msg` is the caption; the link is appended to
-     *   it when it does not contain it
+     * @param {{link: string, msg?: string, ttl?: number, mentions?: object[]}} options - `msg` is the caption; the
+     *   link is appended to it when it does not contain it; `mentions` (`{pos, uid, len}` in the caption, groups only)
+     *   go in `mentionInfo` as Zalo sends them, so every device shows the tags
      * @param {string} threadId
      * @param {number} [type] - 0 a person, 1 a group
      * @returns {Promise<{msgId: string, cliMsgId: string}>}
@@ -497,8 +498,10 @@ export function messageMethods(s) {
         const caption = options.msg && options.msg.trim() ? options.msg : "";
         const group = isGroupType(type);
         const clientId = s.nextClientId();
+        const text = caption ? (caption.includes(link) ? caption : `${caption} ${link}`) : link;
+        const mentions = caption ? mentionsOf(group, text, options.mentions) : [];
         const params = {
-            msg: caption ? (caption.includes(link) ? caption : `${caption} ${link}`) : link,
+            msg: text,
             href: d.href,
             src: d.src,
             title: d.title || d.href,
@@ -510,7 +513,12 @@ export function messageMethods(s) {
             ttl: options.ttl ?? NO_TTL,
         };
         if (group) {
-            Object.assign(params, { grid: threadId, clientId, mentionInfo: "[]", imei: s.ctx.imei });
+            Object.assign(params, {
+                grid: threadId,
+                clientId,
+                mentionInfo: JSON.stringify(mentions),
+                imei: s.ctx.imei,
+            });
         } else {
             Object.assign(params, { toId: threadId, clientId, mentionInfo: "" });
         }

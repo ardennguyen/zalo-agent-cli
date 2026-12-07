@@ -488,6 +488,7 @@ const FLAG_CONTRACT = {
     "cloud key setup": ["--confirm", "--slot", "--wait", "--dry-run"],
     "cloud key forget": ["--device", "--key"],
     "msg send-video": ["--thumb", "--width", "--height", "--duration", "--upload-timeout", "--fetch"],
+    "msg send-voice": ["--ttl", "--upload-timeout"],
     "msg send-image": ["--url", "--file-id"],
     "msg send-file": ["--url", "--file-id"],
     "profile avatar": ["--url", "--file-id"],

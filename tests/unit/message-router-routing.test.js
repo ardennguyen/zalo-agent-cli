@@ -15,6 +15,8 @@ import {
     inWindow,
     agentsListText,
     withoutMentions,
+    nameCalled,
+    nameWords,
 } from "../../src/core/message-router.js";
 import { checkAgents } from "../../src/core/routing-policy.js";
 import { validatePolicy } from "../../src/core/policy-schema.js";
@@ -876,5 +878,84 @@ describe("the owner's own channels (owner, 2026-12-02)", () => {
         const m = msg({ threadId: "zb:shop:u1", senderId: "u1", channel: { kind: "bot", bot: "shop" } });
         assert.equal(decide(m, { ...base, cfg: c, botOwner: true }).to, "dev");
         assert.equal(decide(m, { ...base, cfg: c }).to, "ai");
+    });
+});
+
+describe("a responder's call names (routing.callNames, owner 2026-12-07)", () => {
+    // An account with no routes, its Companion by the short name `shop-ai`, the names the console shows for it.
+    const COMPANION = checkAgents([
+        { slug: "shop-ai", name: "Shop AI", credential: "apikey:0123456789ab", kind: "companion" },
+    ]).value;
+    const names = { "shop-ai": ["@AI", "Shop AI", "AI"] };
+    const noRoutes = (patch = {}) => checkRouting({ enabled: false, callNames: names, ...patch }).value;
+    const base = { agents: COMPANION, now: DAY, presenceOf: listening, ownCallsOnly: true };
+    const own = (text) => msg({ threadId: CUSTOMER, senderId: "9100", isSelf: true, text });
+
+    it("the owner's own '@AI hello' in a DM calls the Companion, by its trigger", () => {
+        const d = decide(own("@AI hello"), { ...base, cfg: noRoutes() });
+        assert.deepEqual([d.to, d.by, d.text], ["shop-ai", "trigger", "hello"]);
+    });
+
+    it("a name of several words calls too: '@Shop AI', 'Shop AI:' and '#Shop AI'", () => {
+        for (const [t, rest] of [
+            ["@Shop AI xem giúp anh", "xem giúp anh"],
+            ["Shop AI: xem giúp anh", "xem giúp anh"],
+            // A plain name: the whole message, or followed by "," or ":" (owner, 2026-12-07).
+            ["AI, xem giúp anh", "xem giúp anh"],
+            ["AI", ""],
+        ]) {
+            const d = decide(own(t), { ...base, cfg: noRoutes() });
+            assert.deepEqual([d.to, d.by, d.text], ["shop-ai", "trigger", rest], t);
+        }
+        assert.equal(decide(own("chào #Shop AI"), { ...base, cfg: noRoutes() }).to, "shop-ai");
+    });
+
+    it("an untagged own message stays nobody's; a name further into a sentence, in quotes, or a plain name starting a sentence is no call", () => {
+        for (const t of [
+            "hello there",
+            "anh nói với chị ấy là @AI sẽ trả lời",
+            'cứ gõ "@AI" là được',
+            "@AIx hello",
+            "AI là gì vậy em",
+            "Shop AI là gì",
+        ]) {
+            const d = decide(own(t), { ...base, cfg: noRoutes() });
+            assert.deepEqual([d.to, d.by], ["nobody", "own"], t);
+        }
+    });
+
+    it("without the names (an older SAGENT) only the short name calls", () => {
+        assert.equal(decide(own("@AI hello"), { ...base, cfg: noRoutes({ callNames: null }) }).to, "nobody");
+        assert.equal(decide(own("@shop-ai hello"), { ...base, cfg: noRoutes({ callNames: null }) }).to, "shop-ai");
+    });
+
+    it("someone else calls by a name only where a route to the responder lets him use its trigger", () => {
+        const stranger = msg({ text: "@AI hello" });
+        const off = decide(stranger, {
+            agents: COMPANION,
+            now: DAY,
+            presenceOf: listening,
+            cfg: noRoutes({ enabled: true }),
+        });
+        assert.notEqual(off.by, "trigger");
+        const open = noRoutes({
+            enabled: true,
+            routes: [{ id: "c", target: "shop-ai", match: { trigger: { word: "@shop-ai", who: "anyone" } } }],
+        });
+        const d = decide(stranger, { agents: COMPANION, now: DAY, presenceOf: listening, cfg: open });
+        assert.deepEqual([d.to, d.by], ["shop-ai", "trigger"]);
+    });
+
+    it("checks the names: a name for no agent's short name, too many, or a long one is refused", () => {
+        assert.deepEqual(nameWords("@Shop  AI:"), ["shop", "ai"]);
+        assert.deepEqual(noRoutes().callNames["shop-ai"], [["ai"], ["shop", "ai"]]);
+        assert.match(checkRouting({ callNames: { "Bad Slug": ["x"] } }).error, /short name/);
+        assert.match(
+            checkRouting({ callNames: { a: Array.from({ length: 21 }, (_, i) => `n${i}`) } }).error,
+            /at most 20/,
+        );
+        assert.match(checkRouting({ callNames: { a: ["x".repeat(41)] } }).error, /1 to 40/);
+        assert.deepEqual(validatePolicy({ routing: { callNames: names } }).errors, []);
+        assert.equal(nameCalled("hi", []), null);
     });
 });

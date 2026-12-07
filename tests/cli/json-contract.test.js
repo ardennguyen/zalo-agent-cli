@@ -192,6 +192,8 @@ const argvTable = () => ({
     // A file argument is optional where --url / --file-id can stand for it: name one.
     "msg send-image": [FAKE_PEER_ID, files.image],
     "msg send-file": [FAKE_PEER_ID, files.text],
+    // A voice is a local .aac/.m4a or an http(s) address: the address keeps the walk off the upload path.
+    "msg send-voice": [FAKE_PEER_ID, "https://example.com/fake.aac"],
     "profile avatar": [files.image],
     "group avatar": [FAKE_GROUP_ID, files.image],
     "catalog upload-photo": [files.image],

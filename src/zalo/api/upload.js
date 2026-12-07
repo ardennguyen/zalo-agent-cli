@@ -56,6 +56,7 @@ import path from "node:path";
 import { imageSizeFromFile } from "image-size/fromFile";
 import { THREAD_TYPE } from "../enums.js";
 import { ZaloApiError } from "../errors.js";
+import { mentionsOf } from "./messages.js";
 import { stripImageMetadata } from "../strip-metadata.js";
 
 /** The chunk size when the server names none we can use. */
@@ -96,6 +97,8 @@ export const TICK_MS = 100;
 
 /** Extensions sent as a photo. */
 const PHOTO_EXTS = new Set(["jpg", "jpeg", "png", "webp"]);
+/** The audio files `sendVoiceFile` sends as a voice message (Zalo's own voice notes are AAC). */
+const VOICE_EXTS = new Set([".aac", ".m4a"]);
 
 /** How much of a file the checksum reads at a time. */
 const READ_MD5_STEP = 2 * 1024 * 1024;
@@ -924,6 +927,7 @@ function stamped(reply, clientId) {
  *     Promise<{message: object|null, attachment: object[]}>,
  *   uploadAttachment: (sources: string|string[], threadId: string, type?: number) => Promise<object[]>,
  *   sendVideoFile: (options: object, threadId: string, type?: number) => Promise<object>,
+ *   sendVoiceFile: (options: {file: string, ttl?: number}, threadId: string, type?: number) => Promise<object>,
  * }}
  */
 export function uploadMethods(s) {
@@ -989,16 +993,20 @@ export function uploadMethods(s) {
         const asDesc = items.length === 1 && items[0].route === "photo";
         const responses = { message: null, attachment: [] };
         let desc = caption;
+        // A photo's caption carries its mentions in the photo's own params (`mentionInfo`, groups only), as Zalo
+        // sends them: without it the phones show the names as plain text.
+        let mentions = asDesc && !message.quote ? mentionsOf(group, caption, message.mentions) : [];
         if (caption.length > 0 && (!asDesc || message.quote)) {
             const text = { ...message };
             delete text.attachments;
             const sent = await s.api.sendMessage(text, threadId, type);
             responses.message = sent?.message ?? null;
             desc = "";
+            mentions = [];
         }
 
         try {
-            return await sendItems(items, { group, thread, cfg, desc, responses });
+            return await sendItems(items, { group, thread, cfg, desc, mentions, responses });
         } catch (e) {
             // What went out before the failure (`attachment[i]` in send order: files and photos as given, GIFs last),
             // for a caller that keeps track of which file was sent.
@@ -1008,7 +1016,7 @@ export function uploadMethods(s) {
     }
 
     /** Upload the items and send each, filling `responses.attachment` as each goes out. */
-    async function sendItems(items, { group, thread, cfg, desc, responses }) {
+    async function sendItems(items, { group, thread, cfg, desc, mentions = [], responses }) {
         const where = { group, threadId: thread, cfg };
         const uploads = await uploadAll(
             s,
@@ -1048,6 +1056,7 @@ export function uploadMethods(s) {
                     ...threadParam(thread, group),
                     language,
                     ...(layout ? { extMsgProp: JSON.stringify({ groupMediaMsg: { groupLayoutId: layout } }) } : {}),
+                    ...(group && mentions.length ? { mentionInfo: JSON.stringify(mentions) } : {}),
                     zsource: -1,
                     ttl: 0,
                     imei: s.ctx.imei,
@@ -1197,5 +1206,26 @@ export function uploadMethods(s) {
         return { ...sent, videoUrl: info.videoUrl, thumbnailUrl: info.thumbUrl };
     }
 
-    return { sendAttachments, uploadAttachment, sendVideoFile };
+    /**
+     * Send a local audio file as a voice message: uploaded as a file (Zalo gives its address back), then sent as a
+     * voice message from that address, as `sendVoice` sends one from a URL.
+     *
+     * @param {{file: string, ttl?: number}} options - an `.aac` or `.m4a` file on this machine
+     * @param {string} threadId
+     * @param {number} [type] - 0 a user, 1 a group
+     * @returns {Promise<{msgId: string, cliMsgId: string, voiceUrl: string}>}
+     * @throws {ZaloApiError} before any request for a file that is not `.aac` or `.m4a`; when Zalo gives no address
+     */
+    async function sendVoiceFile(options, threadId, type = THREAD_TYPE.USER) {
+        const file = options?.file;
+        if (!file || !VOICE_EXTS.has(path.extname(String(file)).toLowerCase())) {
+            throw new ZaloApiError("A voice message is an .aac or .m4a file");
+        }
+        const up = (await uploadAttachment([file], threadId, type))?.[0];
+        if (!up?.fileUrl) throw new ZaloApiError("Zalo gave no address for the voice file");
+        const sent = await s.api.sendVoice({ voiceUrl: up.fileUrl, ttl: options.ttl ?? 0 }, threadId, type);
+        return { ...sent, voiceUrl: up.fileUrl };
+    }
+
+    return { sendAttachments, uploadAttachment, sendVideoFile, sendVoiceFile };
 }

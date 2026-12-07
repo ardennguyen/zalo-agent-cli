@@ -292,3 +292,79 @@ describe("the HTTP transport", () => {
         assert.equal(seen[0].statelessHttp, true);
     });
 });
+
+describe("zalo_send_message: a caption's @[userId] tags go with the media message", () => {
+    const group = (fa, args) =>
+        tools(fa.api).call("zalo_send_message", { threadId: "888", threadType: "group", ...args });
+
+    it("a photo: the caption's name goes in and its mention goes with the photo (sendMessage's mentions)", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "zalo-caption-tag-"));
+        const photo = join(dir, "p.png");
+        writeFileSync(photo, "x");
+        try {
+            const fa = fakeApi({ sendMessage: { message: null, attachment: [{ msgId: "m9", cliMsgId: "c9" }] } });
+            const r = await group(fa, { filePath: photo, text: "hi @[555] look", format: "plain" });
+            assert.equal(r.isError, false, r.text);
+            const sent = fa.calls.find((c) => c.method === "sendMessage");
+            assert.deepEqual(sent.args[0].attachments, [photo]);
+            assert.equal(sent.args[0].msg, "hi @555 look");
+            assert.deepEqual(sent.args[0].mentions, [{ pos: 3, uid: "555", len: 4 }]);
+            assert.deepEqual(sent.args.slice(1), ["888", 1]);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("to a person: the name goes in, and no mention (Zalo has none in a 1-1 chat)", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "zalo-caption-tag-"));
+        const photo = join(dir, "p.png");
+        writeFileSync(photo, "x");
+        try {
+            const fa = fakeApi({ sendMessage: { message: null, attachment: [{ msgId: "m9", cliMsgId: "c9" }] } });
+            const r = await send(fa, { filePath: photo, text: "hi @[555]", format: "plain" });
+            assert.equal(r.isError, false, r.text);
+            const sent = fa.calls.find((c) => c.method === "sendMessage");
+            assert.equal(sent.args[0].msg, "hi @555");
+            assert.equal("mentions" in sent.args[0], false);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("a link: the caption's mention goes in sendLink's mentions", async () => {
+        const fa = fakeApi();
+        const r = await group(fa, { link: "https://example.invalid/p", text: "@[555] xem" });
+        assert.equal(r.isError, false, r.text);
+        const sent = fa.calls.find((c) => c.method === "sendLink");
+        assert.equal(sent.args[0].msg, "@555 xem");
+        assert.deepEqual(sent.args[0].mentions, [{ pos: 0, uid: "555", len: 4 }]);
+    });
+
+    it("a video: a caption that tags goes first as its own text with the tag, the video then without a caption", async () => {
+        const fa = fakeApi();
+        const r = await group(fa, {
+            video: { source: "https://cdn.test.invalid/v.mp4", thumbnail: "https://cdn.test.invalid/t.jpg" },
+            text: "@[555] xem nè",
+        });
+        assert.equal(r.isError, false, r.text);
+        assert.deepEqual(
+            fa.calls.map((c) => c.method),
+            ["sendMessage", "sendVideo"],
+        );
+        assert.deepEqual(fa.calls[0].args[0], { msg: "@555 xem nè", mentions: [{ pos: 0, uid: "555", len: 4 }] });
+        assert.equal(fa.calls[1].args[0].msg, "");
+    });
+
+    it("a video whose caption tags nobody keeps its caption, as before", async () => {
+        const fa = fakeApi();
+        await group(fa, {
+            video: { source: "https://cdn.test.invalid/v.mp4", thumbnail: "https://cdn.test.invalid/t.jpg" },
+            text: "xem nè",
+        });
+        assert.deepEqual(
+            fa.calls.map((c) => c.method),
+            ["sendVideo"],
+        );
+        assert.equal(fa.calls[0].args[0].msg, "xem nè");
+    });
+});

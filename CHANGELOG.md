@@ -9,6 +9,14 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **Tags in a caption now show as tags on the phones too.** A caption's `@[userId]` tokens in `zalo_send_message` (with `filePath`/`files`, `link` or `video`) went out as text with no mention data, so nobody was tagged. They now become the names and the tags travel the way Zalo sends them: a single photo's caption carries them in the photo's own `mentionInfo`, a link's in the link's, and a caption sent beside several files (or a file) carries them as a text message does. A video's caption has no place for tags at Zalo, so a caption that tags someone goes first as its own text, with the tags, and the video follows without one. Mentions exist in groups only: to a person the names go in as text. The protocol layer's `sendMessage` with attachments and `sendLink` take `mentions` (`{pos, uid, len}`).
+
+#### Added
+
+- **`msg send-voice` sends a local `.aac` or `.m4a` file** as well as a URL: the file is uploaded first (on the running daemon's socket when there is one), then sent as a voice message from the address Zalo gives back, as `zalo_send_message` `voice` does since 3.9.0. `--upload-timeout` bounds the upload. A daemon older than 3.9.2 sends the file as a file attachment, and the command says so. The protocol layer gains `sendVoiceFile({file, ttl}, threadId, type)`.
+
 ## [3.9.1] — 2026-12-07
 
 #### Fixed

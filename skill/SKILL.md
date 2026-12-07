@@ -72,7 +72,7 @@ zalo-agent msg send <ID> "text"                         # DM
 zalo-agent msg send <ID> "text" -t 1                    # Group
 zalo-agent msg send-image <ID> ./img.jpg -m "caption"   # Image
 zalo-agent msg send-file <ID> ./doc.pdf                 # File
-zalo-agent msg send-voice <ID> <url>                    # Voice
+zalo-agent msg send-voice <ID> <url|file.aac>           # Voice
 zalo-agent msg send-video <ID> <url|file> --thumb <url|file>   # Video (URL or local file)
 zalo-agent msg send-link <ID> <url>                     # Link preview
 zalo-agent msg sticker <ID> "keyword"                   # Sticker

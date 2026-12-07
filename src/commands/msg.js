@@ -5,7 +5,7 @@
 
 import { existsSync } from "node:fs";
 import { withUserIdHint } from "../core/user-id-hint.js";
-import { resolve, join } from "path";
+import { basename, extname, resolve, join } from "path";
 import { InvalidArgumentError } from "commander";
 import { getApi, getOwnId } from "../core/zalo-client.js";
 import { withCurrentSenderNames } from "../core/current-user-names.js";
@@ -403,6 +403,8 @@ function parseMarkdownStyles(input) {
  * attachment rather than an inline image.
  */
 const INLINE_IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif"]);
+/** The local files `msg send-voice` sends as a voice message (Zalo's own voice notes are AAC). */
+const VOICE_FILE_EXTS = new Set([".aac", ".m4a"]);
 
 /** True when every path is a format Zalo renders inline. */
 function allInlineImages(paths) {
@@ -466,10 +468,11 @@ function sentAttachmentIds(result) {
  * @param {object|null} [video] - send `absPaths[0]` as a video message instead (`sendVideoFile`'s options other than
  *   the file and the caption: thumbnailFile or thumbnailUrl, width, height, duration)
  * @returns {Promise<{result?: object, error?: string, listenerStarted?: boolean, viaDaemon?: boolean,
- *   oldDaemon?: boolean}>} `oldDaemon`: a daemon that predates video sends took it and sent the file as a file
+ *   oldDaemon?: boolean}>} `oldDaemon`: a daemon that predates video (or voice) sends took it and sent the file
+ *   as a file
  */
-async function sendAttachments(api, absPaths, threadId, type, opts, video = null) {
-    const needsListener = video !== null || !allInlineImages(absPaths);
+async function sendAttachments(api, absPaths, threadId, type, opts, video = null, voice = false) {
+    const needsListener = video !== null || voice || !allInlineImages(absPaths);
     let listenerStarted = false;
 
     // A running `listen`/`mcp` daemon already holds the account's one permitted
@@ -487,10 +490,12 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
                 caption: opts.caption,
                 timeoutMs: Number(opts.uploadTimeout),
                 ...(video ? { video } : {}),
+                ...(voice ? { voice: { ttl: Number(opts.ttl) || 0 } } : {}),
             });
             // null means no daemon answered; fall through and open our own.
             if (viaDaemon) {
-                const oldDaemon = Boolean(video) && viaDaemon.video !== true;
+                const oldDaemon =
+                    (Boolean(video) && viaDaemon.video !== true) || (voice && viaDaemon.voice !== true);
                 return viaDaemon.ok
                     ? { result: viaDaemon.result, viaDaemon: true, oldDaemon }
                     : { error: viaDaemon.error, viaDaemon: true, oldDaemon };
@@ -521,7 +526,9 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
     try {
         const send = video
             ? api.sendVideoFile({ ...video, file: absPaths[0], msg: opts.caption }, threadId, type)
-            : api.sendMessage({ msg: opts.caption, attachments: absPaths }, threadId, type);
+            : voice
+              ? api.sendVoiceFile({ file: absPaths[0], ttl: Number(opts.ttl) || 0 }, threadId, type)
+              : api.sendMessage({ msg: opts.caption, attachments: absPaths }, threadId, type);
         const result = await withTimeout(
             send,
             Number(opts.uploadTimeout),
@@ -1166,11 +1173,47 @@ export function registerMsgCommands(program) {
             }
         });
 
-    msg.command("send-voice <threadId> <voiceUrl>")
-        .description("Send a voice message from URL")
+    msg.command("send-voice <threadId> <voice>")
+        .description("Send a voice message from a URL, or from a local .aac or .m4a file (uploaded first)")
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
         .option("--ttl <ms>", "Time to live in milliseconds", parseIntOption, 0)
-        .action(async (threadId, voiceUrl, opts) => {
+        .option("--upload-timeout <ms>", "Max wait for the upload-complete event (a local file)", "120000")
+        .action(async (threadId, voice, opts) => {
+            if (!/^https?:\/\//i.test(voice)) {
+                // A local file: uploaded as a file (Zalo gives its address back), then sent as a voice message from
+                // that address, on the running daemon's socket when there is one.
+                const file = resolve(voice);
+                if (!VOICE_FILE_EXTS.has(extname(file).toLowerCase())) {
+                    error("A voice message is an .aac or .m4a file (or an http(s) URL).");
+                    return;
+                }
+                if (!existsSync(file)) {
+                    error(`No such file: ${file}`);
+                    return;
+                }
+                info(`Sending voice: ${basename(file)}`);
+                const {
+                    result,
+                    error: err,
+                    viaDaemon,
+                    oldDaemon,
+                } = await sendAttachments(getApi(), [file], threadId, Number(opts.type), opts, null, true);
+                if (err) {
+                    error(`Send voice failed: ${withUserIdHint(err, threadId, opts.type)}`);
+                    return;
+                }
+                if (oldDaemon) {
+                    warning(
+                        "The running daemon predates voice files: it sent the file as a file attachment. " +
+                            "Restart it to send voice files as voice messages.",
+                    );
+                }
+                output({ ...result, viaDaemon: Boolean(viaDaemon) }, program.opts().json, () =>
+                    success(`Voice sent to ${threadId}${viaDaemon ? " (via the running daemon)" : ""}`),
+                );
+                return;
+            }
+            const voiceUrl = voice;
             try {
                 info(`Sending voice: ${voiceUrl}`);
                 const result = await getApi().sendVoice({ voiceUrl, ttl: opts.ttl }, threadId, Number(opts.type));

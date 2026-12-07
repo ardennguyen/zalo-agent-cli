@@ -452,7 +452,12 @@ export function startDaemonChannel({
             // A video send (`msg send-video` with a local file) names its options under `video`; the reply says
             // `video: true`, so a sender can tell this daemon from one that would send the file as a file.
             const video = body.video && typeof body.video === "object" ? body.video : null;
-            onLog?.(`upload on behalf of a sender: ${paths.length} file(s)${video ? " as a video" : ""}`);
+            // A voice file (`msg send-voice` with a local file) names `voice`; the reply says `voice: true`, so a
+            // sender can tell this daemon from one that would send the file as a file.
+            const voice = !video && body.voice && typeof body.voice === "object" ? body.voice : null;
+            onLog?.(
+                `upload on behalf of a sender: ${paths.length} file(s)${video ? " as a video" : voice ? " as a voice message" : ""}`,
+            );
             // Resolved per request, so a reconnect since startup does not
             // park the upload in a dead api's callback table.
             const result = video
@@ -461,12 +466,18 @@ export function startDaemonChannel({
                       String(body.threadId),
                       Number(body.type) || 0,
                   )
-                : await getApi().sendMessage(
+                : voice
+                  ? await getApi().sendVoiceFile(
+                        { file: paths[0], ttl: Number(voice.ttl) || 0 },
+                        String(body.threadId),
+                        Number(body.type) || 0,
+                    )
+                  : await getApi().sendMessage(
                       { msg: body.caption || "", attachments: paths },
                       String(body.threadId),
                       Number(body.type) || 0,
                   );
-            reply(200, { ok: true, result, ...(video ? { video: true } : {}) });
+            reply(200, { ok: true, result, ...(video ? { video: true } : {}), ...(voice ? { voice: true } : {}) });
         } catch (e) {
             // The sender decides what to do about it; the daemon stays up.
             reply(200, { ok: false, error: e?.message || String(e) });
@@ -754,9 +765,11 @@ export function startDaemonChannel({
  *
  * @param {string} accountDir
  * @param {{paths: string[], threadId: string, type: number, caption?: string, timeoutMs?: number,
- *   video?: object}} req - `video`: send `paths[0]` as a video message with these options (`sendVideoFile`)
- * @returns {Promise<{ok: boolean, result?: object, error?: string, video?: boolean}|null>} null when no daemon is
- *   running; `video` true when the daemon sent a video as a video
+ *   video?: object, voice?: {ttl?: number}}} req - `video`: send `paths[0]` as a video message with these options
+ *   (`sendVideoFile`); `voice`: send `paths[0]` as a voice message (`sendVoiceFile`)
+ * @returns {Promise<{ok: boolean, result?: object, error?: string, video?: boolean, voice?: boolean}|null>} null
+ *   when no daemon is running; `video` (`voice`) true when the daemon sent a video as a video (a voice file as a
+ *   voice message)
  */
 export function sendViaDaemon(accountDir, req) {
     const chan = getDaemonChannel(accountDir);
@@ -769,6 +782,7 @@ export function sendViaDaemon(accountDir, req) {
         type: Number(req.type) || 0,
         caption: req.caption || "",
         ...(req.video ? { video: req.video } : {}),
+        ...(req.voice ? { voice: req.voice } : {}),
     });
 
     return new Promise((resolve) => {

@@ -706,6 +706,19 @@ describe("messages on the wire", () => {
         });
     }
 
+    it("a link's caption to a group carries its mentions in mentionInfo, as Zalo sends them", async () => {
+        const rec = await wire.run(
+            "sendLink",
+            [{ link: "https://example.invalid/page", msg: "@Ann look", mentions: [{ pos: 0, uid: USER, len: 4 }] }, GROUP, 1],
+            LINK,
+        );
+        assert.equal(rec.own.error, null);
+        const p = rec.own.requests[1].params;
+        assert.equal(rec.own.requests[1].path, "/api/group/sendlink");
+        assert.equal(p.msg, "@Ann look https://example.invalid/page");
+        assert.deepEqual(JSON.parse(p.mentionInfo), [{ pos: 0, uid: USER, len: 4, type: 0 }]);
+    });
+
     it("error answers: every method against every kind, each against its golden record", async () => {
         // One row per method and kind; every failing row is listed, and each row still has its own golden record.
         const rows = ERROR_CALLS.flatMap(([method, args]) =>

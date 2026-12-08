@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.10.1] — 2026-12-08
+
 #### Changed
 
 - **A route's trigger is a list of words, and `#word` calls from anywhere in a message.** `match.trigger.words` (at most 10, each one word, the first being `word`; `word` alone still works) gives a route several words that call its target, in the route's forms: `@word` as a tag at the start or among the first three words (after a trail of tags), `#word` anywhere. Before, a route had one word, and a `#word` called only near the start or at the very end. Now, when nothing in call position names a responder, a `#word` anywhere outside quotes calls: a route's word in its `#` form, an agent's short name, or a responder's call name (`routing.callNames`: `#AI`, `#Shop AI` or `#ShopAI`). Two or more different responders named that way call none of them; the caller must be allowed as for any call. An engine before this one reads only `word`. The no-AI-to-AI rules come first and are unchanged: an AI's message through one of the owner's other accounts, or an AI answering an AI again, calls nobody, whatever it names.
@@ -1363,7 +1365,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.10.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.10.1...v3.0-dev
+[3.10.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.10.1
 [3.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.10.0
 [3.9.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.2
 [3.9.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.1

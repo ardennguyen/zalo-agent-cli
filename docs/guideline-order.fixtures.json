@@ -7,7 +7,8 @@
     "Each guideline's cost is its `size` here (a text of that many ASCII characters); each implementation measures its own block in production.",
     "Labels: {id, text} or the text. A wanted label matches a conversation's label by id first; by text (any case) when the wanted label has no id, or its id is not in context.labelIds. A DM's labels are the person's (who labels reads the sender's DM).",
     "context: agent (slug), threadId, threadType (dm|group), senderId (left out: a DM's other person), owner (the sender is the owner), labels (conversation id -> its labels), labelIds (every label id of the account), phones (phone -> the user id the account sees), triggered (guideline ids), max.",
-    "expected: group (the conversation's permission group, the first of groups that matches), order (ids), levels (one per id in order), kept, left."
+    "expected: group (the conversation's permission group, the first of groups that matches), order (ids), levels (one per id in order), kept, left.",
+    "The owner's own request (context.owner, owner 2026-12-08: all guidelines apply to the owner) gets every guideline whatever its who, where, permission group or label: only another agent's (agent:<slug>, agents for the Companion itself) and, for a routed agent, the assistant's own (routed false) stay out; a task's stays with its task. They come in three tiers, each in the order above: 0 what reaches the conversation (as for any writer, plus every guideline whose where is threads or labels and takes this conversation), 1 what reaches the conversation's other person (a DM's other person when the sender is not that person, matched as a writer who is not the owner, in the permission group that person matches), 2 the rest. A triggered guideline still comes first. Levels stay the scope's own."
   ],
   "groups": [
     { "id": "g-owner", "who": "owner" },
@@ -32,7 +33,8 @@
     { "id": "inlabeled", "scope": { "where": { "kind": "labels", "labels": [{ "text": "Partner" }] } }, "size": 10 },
     { "id": "chatx", "scope": "chat:8001", "size": 10 },
     { "id": "objchat", "scope": { "where": { "kind": "threads", "threads": ["8001"] } }, "size": 10 },
-    { "id": "ownerobj", "scope": { "who": "owner" }, "size": 10 }
+    { "id": "ownerobj", "scope": { "who": "owner" }, "size": 10 },
+    { "id": "family", "scope": { "who": { "kind": "people", "users": ["5001", "5002"] }, "where": { "kind": "threads", "threads": ["5001", "8002"] } }, "size": 10 }
   ],
   "cases": [
     {
@@ -130,7 +132,7 @@
       }
     },
     {
-      "name": "the owner in his DM: the owner's audience is a person's level",
+      "name": "the owner in his own DM: every guideline but another agent's and the assistant's own; what reaches him first, then the rest narrowest first",
       "context": {
         "agent": "dev",
         "threadId": "9001",
@@ -141,9 +143,48 @@
       },
       "expected": {
         "group": "g-owner",
-        "order": ["ownerobj", "dev", "acct", "agents", "objall", "dmonly"],
-        "levels": ["person", "agent", "all", "all", "all", "all"],
-        "kept": ["ownerobj", "dev", "acct", "agents", "objall", "dmonly"],
+        "order": ["ownerobj", "dev", "acct", "agents", "objall", "dmonly", "chatx", "objchat", "family", "lbl", "person", "phone", "inlabeled", "grp-x", "grp-whole", "grponly"],
+        "levels": ["person", "agent", "all", "all", "all", "all", "chat", "chat", "chat", "person", "person", "person", "person", "group", "group", "all"],
+        "kept": ["ownerobj", "dev", "acct", "agents", "objall", "dmonly", "chatx", "objchat", "family", "lbl", "person", "phone", "inlabeled", "grp-x", "grp-whole", "grponly"],
+        "left": []
+      }
+    },
+    {
+      "name": "the owner in a DM with a family member: the guideline for the family's conversations, then the other person's (person, label, permission group), then the rest; the cut drops the rest",
+      "context": {
+        "agent": "dev",
+        "threadId": "5001",
+        "threadType": "dm",
+        "senderId": "9001",
+        "owner": true,
+        "labels": { "5001": [{ "id": "3", "text": "Wholesale" }] },
+        "labelIds": ["3"],
+        "max": 140
+      },
+      "expected": {
+        "group": "g-owner",
+        "order": ["family", "ownerobj", "dev", "acct", "agents", "objall", "dmonly", "lbl", "person", "grp-whole", "chatx", "objchat", "phone", "inlabeled", "grp-x", "grponly"],
+        "levels": ["chat", "person", "agent", "all", "all", "all", "all", "person", "person", "group", "chat", "chat", "person", "person", "group", "all"],
+        "kept": ["family", "ownerobj", "dev", "acct", "agents", "objall", "dmonly", "lbl", "person", "grp-whole", "chatx", "objchat"],
+        "left": ["phone", "inlabeled", "grp-x", "grponly"]
+      }
+    },
+    {
+      "name": "the family member herself in that DM: unchanged, the writer's guidelines only",
+      "context": {
+        "agent": "dev",
+        "threadId": "5001",
+        "threadType": "dm",
+        "owner": false,
+        "labels": { "5001": [{ "id": "3", "text": "Wholesale" }] },
+        "labelIds": ["3"],
+        "max": 1000
+      },
+      "expected": {
+        "group": "g-whole",
+        "order": ["family", "lbl", "person", "grp-whole", "dev", "acct", "agents", "objall", "dmonly"],
+        "levels": ["chat", "person", "person", "group", "agent", "all", "all", "all", "all"],
+        "kept": ["family", "lbl", "person", "grp-whole", "dev", "acct", "agents", "objall", "dmonly"],
         "left": []
       }
     }

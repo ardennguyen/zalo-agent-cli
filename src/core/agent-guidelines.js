@@ -42,7 +42,7 @@
  */
 import { createHash } from "node:crypto";
 import { groupMatches } from "./access.js";
-import { checkLabels, checkWhere } from "./audience.js";
+import { checkLabels, checkWhere, whereMatches } from "./audience.js";
 
 export const MAX_GUIDELINES = 400;
 export const MAX_GUIDELINE_GROUPS = 100;
@@ -352,6 +352,13 @@ export function cutGuidelines(list, max, sizeOf) {
  * the account-wide and agent ones. The assistant itself (an agent of kind `companion`) gets none here: its rules come
  * with its own settings.
  *
+ * **The owner's own request (`owner`, owner 2026-12-08: "all guidelines should be applied to Me")** gets every
+ * guideline whatever its who, where, permission group or label scope: only another agent's (`agent:<slug>`) and the
+ * assistant's own (`routed: false`) stay out. They come in three tiers, each narrowest first: what reaches the
+ * conversation (as for any writer, and every guideline whose `where` names this conversation, by id or label), then
+ * what reaches the conversation's other person (a DM's peer, with the permission group that person matches), then the
+ * rest. A cut so drops the rest first.
+ *
  * @param {{items: object[], groups: object[]}} guidelines - checkGuidelines' value
  * @param {{slug: string, kind?: string}|null} agent
  * @param {object} [where]
@@ -386,22 +393,50 @@ export function guidelinesFor(
     const userId =
         senderId !== null && senderId !== undefined ? String(senderId) : threadType !== "group" ? thread : null;
     const at = { owner: owner === true, userId, threadId: thread, threadType, idsForPhones, labelsOf, labelIds };
+    /** Whether a guideline's scope reaches a writer (`at`) in this conversation, in permission group `grp`. */
+    const reaches = (g, w, grp) => {
+        if (isObj(g.scope)) return groupMatches({ ...g.scope.who, who: g.scope.who.kind, where: g.scope.where }, w);
+        if (g.scope === "all") return true;
+        if (g.scope.startsWith("chat:")) return thread !== null && g.scope.slice(5) === thread;
+        if (g.scope.startsWith("group:")) return grp !== null && grp !== undefined && g.scope.slice(6) === grp;
+        return false;
+    };
+    /** Whether a guideline is bound to an agent or a runtime: then the owner's request does not widen it. */
+    const bound = (g) => g.scope === "agents" || (typeof g.scope === "string" && g.scope.startsWith("agent:"));
     const applies = (g) => {
         if (g.scope === "agents") return true;
         if (typeof g.scope === "string" && g.scope.startsWith("agent:")) return g.scope.slice(6) === agent.slug;
         if (!g.routed) return false;
-        if (isObj(g.scope)) return groupMatches({ ...g.scope.who, who: g.scope.who.kind, where: g.scope.where }, at);
-        if (g.scope === "all") return true;
-        if (g.scope.startsWith("chat:")) return thread !== null && g.scope.slice(5) === thread;
-        if (g.scope.startsWith("group:")) return group !== null && g.scope.slice(6) === group;
-        return false;
+        return at.owner || reaches(g, at, group);
+    };
+    // The owner's tiers: 0 this conversation's, 1 its other person's, 2 the rest.
+    const peer = at.owner && threadType === "dm" && thread !== null && thread !== userId ? thread : null;
+    const peerAt = peer === null ? null : { ...at, owner: false, userId: peer };
+    const peerGroup =
+        peerAt === null
+            ? null
+            : permissionGroupOf(guidelines.groups ?? [], {
+                  userId: peer,
+                  groupId: thread,
+                  threadType,
+                  idsForPhones,
+                  labelsOf,
+                  labelIds,
+              });
+    const tier = (g) => {
+        if (!at.owner || bound(g) || reaches(g, at, group)) return 0;
+        const w = isObj(g.scope) ? g.scope.where : null;
+        if (thread !== null && (w?.kind === "threads" || w?.kind === "labels") && whereMatches(w, at)) return 0;
+        if (peerAt && reaches(g, peerAt, peerGroup)) return 1;
+        return 2;
     };
     const fired = new Set((triggered ?? []).map(String));
     const rank = (g) => (fired.has(g.id) ? 0 : GUIDELINE_LEVELS.indexOf(scopeLevel(g.scope)));
     return guidelines.items
         .map((g, i) => ({ g, i, r: rank(g) }))
         .filter(({ g }) => applies(g))
-        .sort((a, b) => a.r - b.r || a.i - b.i)
+        .map((x) => ({ ...x, t: fired.has(x.g.id) ? -1 : tier(x.g) }))
+        .sort((a, b) => a.t - b.t || a.r - b.r || a.i - b.i)
         .map(({ g }) => g);
 }
 

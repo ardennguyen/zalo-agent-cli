@@ -24,6 +24,13 @@ import {
 import { checkBots } from "../../src/core/zbot/settings.js";
 import { BOT_STATE_FILE, createPacer, quotaMonth } from "../../src/core/zbot/send-state.js";
 import { FAKE_BOT_TOKEN, startFakeBotApi } from "../helpers/fake-bot-api.js";
+import {
+    clearSupportContent,
+    hasPrivate,
+    redactPrivate,
+    setSupportContent,
+    stripPrivateMarks,
+} from "../../src/core/log-privacy.js";
 
 let fake;
 before(async () => {
@@ -235,6 +242,36 @@ describe("ingest", () => {
             logs.some((l) => l.includes("ghost: an update dropped: the bot is not run here (not in the bots block)")),
         );
         assert.equal(delivered.length, 1);
+    });
+
+    it("while the account's support access is in force, the stored line carries the message, inside priv()", async () => {
+        const grant = {
+            until: new Date(Date.now() + 3600_000).toISOString(),
+            grant: "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        };
+        const a = rig();
+        const other = rig();
+        setSupportContent(a.ownId, grant);
+        try {
+            for (const r of [a, other]) {
+                r.ch.noteAccountState("connected");
+                await r.ch.handleUpdate({ slug: "shop", update: text("m1", "a private sentence") });
+            }
+            const [line] = a.logs.filter((l) => l.includes("stored; handed to"));
+            assert.ok(hasPrivate(line), "the content is in a private span");
+            assert.match(
+                stripPrivateMarks(line),
+                /stored; handed to agent ai \(handler companion\) msg zb:shop:m1 text sender \S+: Khach: a private sentence$/,
+            );
+            assert.ok(!redactPrivate(line).includes("a private sentence"), "redacted, nothing of it is left");
+            const [plain] = other.logs.filter((l) => l.includes("stored; handed to"));
+            assert.ok(
+                !plain.includes("a private sentence") && !hasPrivate(plain),
+                "another account's line: no content",
+            );
+        } finally {
+            clearSupportContent();
+        }
     });
 
     it("an attachment is fetched at once, by message", async () => {

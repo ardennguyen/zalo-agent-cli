@@ -721,6 +721,11 @@ nội dung đó trong một thời gian giới hạn:
 - Khi `until` còn ở phía trước, daemon của tài khoản đó ghi nội dung, và mọi dòng có nội dung đều bắt đầu bằng
   `[support-content]` (với `ZALO_LOG_FORMAT=json`, `msg` bắt đầu bằng nó và đối tượng có `"supportContent": true`).
   Khi `until` qua đi, việc che nội dung tự quay lại theo đồng hồ: không cần đổi chính sách, đẩy hay khởi động lại.
+- Các dòng tin nhắn đến (mỗi tin nhắn và mỗi lần thu hồi mà daemon chuyển cho agent hoặc báo ra, kèm tên người gửi
+  và nội dung) là dòng `debug`, nên mức mặc định (`info`) không ghi chúng. Khi quyền của tài khoản đó còn hiệu lực,
+  chúng được ghi ở mức `info`, nên quyền hỗ trợ hiện được tin nhắn mà không cần đổi mức log; khi quyền hết, chúng lại
+  là `debug`. Dòng của các tài khoản khác giữ nguyên mức. Dòng `stored; handed to` của Zalo Bot (luôn ở mức `info`)
+  chỉ kèm tên người gửi và nội dung khi quyền còn hiệu lực.
 - Log ghi lúc bật và lúc tắt, không kèm nội dung:
   `[logging] support content on for this account until <until> (grant <8 ký tự hex đầu>)` và
   `[logging] support content off for this account`.

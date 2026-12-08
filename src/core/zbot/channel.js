@@ -31,6 +31,8 @@ import { BOT_DEFAULTS, resolveBots } from "./settings.js";
 import { botSentRow, createSeenIds, normalizeBotUpdate, parseBotThreadId } from "./ingest.js";
 import { createBotState, createPacer } from "./send-state.js";
 import { TAKEN_OVER_REASON } from "./worker.js";
+import { supportContentFor } from "../log-privacy.js";
+import { messageLineContent } from "../log-sink.js";
 
 /** The account states the bots run in (the login is healthy, connected or parked). */
 const HEALTHY = new Set(["connected", "idle"]);
@@ -433,9 +435,11 @@ export function createBotChannel({
         const users = state.users(slug);
         if (users === 45) log(`[bots] ${slug}: 45 people wrote to this bot (Zalo's free plan: 50 a bot)`);
         const target = handlerTarget(b);
-        // One line per message (no content): where a bot's message went is otherwise visible nowhere on the engine.
+        // One line per message: where a bot's message went is otherwise visible nowhere on the engine. Its content
+        // (sender's name, text) only while the account's support access is in force, through priv() even then.
         log(
-            `[bots] ${slug}: a ${n.message.type} message in ${n.message.threadId} stored; handed to ${target ? `agent ${target}` : "the routes"} (handler ${b.handler})`,
+            `[bots] ${slug}: a ${n.message.type} message in ${n.message.threadId} stored; handed to ${target ? `agent ${target}` : "the routes"} (handler ${b.handler})` +
+                (supportContentFor(accountId) ? messageLineContent(n.message) : ""),
         );
         try {
             deliver(n.message, {

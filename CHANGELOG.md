@@ -9,6 +9,14 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **`POST /access/<ownId>/bots/check` `{token}`: a Zalo Bot's own name before it is linked.** The admin API read a bot's Zalo name only while linking it under a name the caller had already chosen. This call reads the bot behind a token with `getMe` and answers `{botId, name, accountType, canJoinGroups, suggestedBot, linkedAs}`: `name` is the bot's Zalo name, so a console can offer it as the default name the bot is called by; `suggestedBot` is a bot name made from it (accents dropped, lowercase, words joined by `-`, at most 32; `null` when nothing is left); `linkedAs` is the name the same bot is already linked under on this account. Nothing is stored and the token is in no reply or log line; a refused token is `400 BOT_TOKEN_INVALID`, as when linking.
+
+#### Changed
+
+- **A support grant shows the incoming messages at the default log level.** The per-message lines of `mcp start` and `listen` (each message and recall handed to the agents or reported) were `debug` only, so with the default level (`info`) an account's `logging.supportContent` grant showed no incoming message at all. While that account's grant is in force these lines are now written at `info`, and `mcp start`'s line carries the message's id, kind and sender in the clear and the sender's name and text through the privacy filter (shown under the grant, `‹private N chars›` otherwise). When the grant ends, by its time or cleared, they are `debug` again; another account's lines keep their level. A Zalo Bot's stored-message line (always `info`) carries the sender's name and text only while the grant is in force.
+
 #### CI
 
 - **The restore's timing tests no longer fail on a slow CI runner.** `sync-v2-loop-yield` now checks that each bulk writer handed the event loop back by order, not by time: a timer reads how many rows the connection has written, and no step between two readings may be more than half of them (one synchronous stretch is all of them in one step, on any host); before, one runner hiccup of 200-300 ms broke "no stretch held the loop for a third of the run". `sync-v2-stall` now checks that the restore stored in its store worker by counting the rows the main thread's connection wrote (none of the restore's, against all of them for the main-thread twin), and no longer compares the p99 wait of the MCP-like calls, which one hiccup decides among a hundred calls (the event loop's own p99, over hundreds of samples, is still compared with the twin's). The ceilings that must stay wall-clock are doubled on a CI runner (`TIME_SCALE` in `tests/helpers/loop-watch.js`, `TEST_TIME_SCALE` to set it). The database layer gains `connectionChanges()`, the rows its connection has written since it opened.

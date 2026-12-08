@@ -265,13 +265,19 @@ describe("decide: one handler per message, with the reason", () => {
                 d.trace.some((x) => x.startsWith("trigger")),
                 false,
             );
-            for (const t of [
-                "I told them #dev was busy",
-                'reply with "#dev" when you need it',
-                "we hired a new #helper agent",
-            ]) {
-                assert.deepEqual([to(t).to, to(t).by], ["ai", "rule"], t);
-            }
+            assert.deepEqual(
+                [to('reply with "#dev" when you need it').to, to('reply with "#dev" when you need it').by],
+                ["ai", "rule"],
+            );
+        });
+
+        it("one #word further into a message calls (owner, 2026-12-08: '#dev can be anywhere')", () => {
+            assert.deepEqual(
+                [to("I told them #dev was busy").to, to("I told them #dev was busy").by],
+                ["dev", "trigger"],
+            );
+            const h = to("we hired a new #helper agent", owner);
+            assert.deepEqual([h.to, h.by], ["helper", "trigger"]);
         });
 
         it("a trailing tag calls", () => {

@@ -393,8 +393,9 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
 
 **Routing.** With `routing.enabled: true` every incoming message gets one handler, decided once by the engine
 (src/core/message-router.js) and carried on the message as `route: {to, by, ruleId, observers, ownership}` (also in the
-webhook). First the **calls**: a route's **trigger** (`@word` or `#hashtag` in call position, from the owner, or
-from anyone when the route allows it; the trigger is removed from `text` and kept in `rawText`), the agent's own short
+webhook). First the **calls**: a route's **trigger** (its `word` and `words`, at most 10: `@word` in call position, `#word` in
+call position or, when nothing there names a responder, anywhere outside quotes; from the owner, or from anyone when
+the route allows it; the trigger is removed from `text` and kept in `rawText`), the agent's own short
 name (`@dev …` or `#dev`, from the owner, or from anyone when a route to that agent lets anyone use its trigger), and
 **a reply** quoting a message an agent sent or one that called it. In a group a call needs no tag of the
 account; when the account is tagged, its tag is left out before the call is read. Then the **routes** table (first
@@ -487,6 +488,11 @@ it to `nobody` (`route.by: "peer"`); with routing off the message carries `elsew
   named: not a call`); two triggers of the same responder are one call. A trigger that is the first word is taken out
   of `text` (`strip`); one further on stays. The console's test box (`route-test`) takes `mentions` (`{pos, len}`
   spans) to skip the leading ones the same way.
+- **`#word` anywhere (3.10.1).** When nothing in call position names a responder, a `#word` anywhere in the message
+  (outside quotes and backticks) calls: a route's word in its `#` form, an agent's short name, a responder's call name
+  (`#AI`, `#Shop AI`, `#ShopAI`). Two or more different responders named that way call none of them (trace `#words
+  anywhere name several responders: not a call`). `@word` still calls only in call position. A route's trigger takes
+  a list of words (`words`, at most 10, besides `word`), each in the route's forms.
 - **A message routed elsewhere** (I8): every routed message carries `route.to` (the responder chosen) and `route.by`
   (`trigger`, `reply`, `rule`, `bot`, `default`, `fallback`, ...); a message routed to another agent carries no call
   for the Companion and is not in its own view. A Companion rule that would wake on such a message reads `route.to`

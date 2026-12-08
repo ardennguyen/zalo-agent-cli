@@ -58,6 +58,8 @@ export const MAX_PEER_NAMES = 60;
 /** The most responders `callNames` names, and the most names each. */
 export const MAX_CALL_NAME_AGENTS = 50;
 export const MAX_CALL_NAMES = 20;
+/** The most words one route's trigger answers to (`match.trigger.words`). */
+export const MAX_TRIGGER_WORDS = 10;
 /** What every default agent mark (`🤖 <name>:`) and the Companion's own mark start with. */
 export const AI_MARK = "🤖";
 const KINDS = ["text", "photo", "file", "voice", "link", "video", "sticker"];
@@ -177,11 +179,19 @@ function checkRoute(r, i) {
     }
     if (m.trigger !== undefined) {
         const t = isObj(m.trigger) ? m.trigger : {};
-        const word = String(t.word ?? "").trim();
+        // The words the route answers to (owner, 2026-12-08: a list, like the Companion's names): `word` and `words`,
+        // each one word; the first is `word`.
+        if (t.words !== undefined && (!Array.isArray(t.words) || t.words.length > MAX_TRIGGER_WORDS))
+            return { error: `${at}.match.trigger.words is not a list of at most ${MAX_TRIGGER_WORDS} words` };
+        const given = [t.word, ...(t.words ?? [])].map((x) => String(x ?? "").trim()).filter(Boolean);
+        const word = given[0] ?? "";
         const who = t.who ?? "owner";
         // `anyone` may use any form (`#tag`, `@word`): in a group a trigger counts only after the account is tagged, so
         // it cannot be taken for a person's mention (owner, 2026-11-30; until then customers had hashtags only).
         if (!/^[@#/]?[\p{L}\p{N}_-]{1,32}:?$/u.test(word)) return { error: `${at}.match.trigger.word is not one word` };
+        for (const [i, w] of given.entries())
+            if (!/^[@#/]?[\p{L}\p{N}_-]{1,32}:?$/u.test(w))
+                return { error: `${at}.match.trigger.words[${i}] is not one word` };
         if (!TRIGGER_WHO.includes(who))
             return { error: `${at}.match.trigger.who is not one of ${TRIGGER_WHO.join(", ")}` };
         // Some people (`users`, `phones`) or people whose DM carries a Zalo label (`labels`); the owner always may.
@@ -205,10 +215,19 @@ function checkRoute(r, i) {
         let forms = Array.isArray(t.forms) ? [...new Set(t.forms.filter((f) => f === "@" || f === "#"))] : null;
         if (!forms || !forms.length) forms = [sign];
         // `sticky` (keep the focus) is no more: a trigger routes its own message only (owner, 2026-11-30).
+        // Every word in the route's forms: its bare form for `@`/`#`, as written for a plain word.
+        const bareOf = (w) =>
+            w
+                .replace(/^[@#/]/, "")
+                .toLowerCase()
+                .replace(/:$/, "");
+        const bares = [...new Set(given.map(bareOf))];
+        const plains = [...new Set(given.map((w) => w.toLowerCase().replace(/:$/, "")))];
         match.trigger = {
             word: (forms.length === 1 && forms[0] === sign ? word : bare).toLowerCase(),
             forms,
             bare: bare.toLowerCase().replace(/:$/, ""),
+            ...(given.length > 1 ? { bares, plains } : {}),
             who,
             ...(who === "people" ? people : {}),
             ...(who === "labels" ? { labels } : {}),
@@ -509,6 +528,57 @@ export function withoutMentions(text, mentions) {
         .sort((a, b) => b.pos - a.pos);
     for (const m of spans) if (m.pos + m.len <= out.length) out = out.slice(0, m.pos) + out.slice(m.pos + m.len);
     return out.trim();
+}
+
+/** A route trigger's words in their bare form (`match.trigger.bares`, or its one word). */
+const triggerBares = (t) => t.bares ?? [t.bare ?? String(t.word ?? "").replace(/^[@#/]/, "")];
+/** A plain route trigger's words as written (`match.trigger.plains`, or its one word). */
+const triggerPlains = (t) => t.plains ?? [t.word];
+
+/** A token of a text without the brackets before it and the punctuation after it. */
+const tokenOf = (w) => w.replace(/^[([{]+/u, "").replace(/[.,!?;:\u2026)\]}]+$/u, "");
+
+/**
+ * The `#tag`s of a text anywhere outside quotes, lowercase, without trailing punctuation (owner, 2026-12-08: "#dev
+ * can be anywhere"). A call reads them only when nothing in call position ({@link callWords}) names a responder.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function hashtagsOutsideQuotes(text) {
+    let t = String(text ?? "");
+    for (const q of QUOTED) t = t.replace(q, " ");
+    const out = t
+        .split(/\s+/u)
+        .map(tokenOf)
+        .filter((w) => TAG.test(w))
+        .map((w) => w.toLowerCase());
+    return [...new Set(out)];
+}
+
+/**
+ * Whether a text tags a name (its words, {@link nameWords}) as `#Name` anywhere outside quotes: `#AI`, `#Shop AI`
+ * (the tag, then the name's other words) or `#ShopAI` (its words run together).
+ *
+ * @param {string} text
+ * @param {string[]} name
+ * @returns {boolean}
+ */
+export function tagCalledAnywhere(text, name) {
+    if (!Array.isArray(name) || name.length === 0) return false;
+    let t = String(text ?? "");
+    for (const q of QUOTED) t = t.replace(q, " ");
+    const tokens = t
+        .split(/\s+/u)
+        .filter(Boolean)
+        .map((w) => tokenOf(w).toLowerCase());
+    const joined = `#${name.join("")}`;
+    for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i] === joined) return true;
+        if (tokens[i] !== `#${name[0]}` || i + name.length > tokens.length) continue;
+        if (name.every((w, j) => j === 0 || tokens[i + j] === w)) return true;
+    }
+    return false;
 }
 
 /** The hashtags in a text, lowercase (anywhere; a call reads only {@link callWords}). */
@@ -867,7 +937,8 @@ export function decide(msg, ctx) {
         if (slug) {
             const words = new Set([bareWord(slug), ...md.words]);
             const viaAt = ats.some((t) => words.has(bareWord(t)));
-            const viaTag = tags.some((t) => words.has(bareWord(t)));
+            // `#word` anywhere outside quotes (owner, 2026-12-08), `@word` in call position.
+            const viaTag = hashtagsOutsideQuotes(callText ?? "").some((t) => words.has(bareWord(t)));
             if (viaAt || viaTag) {
                 trace.push(`my documents: tagged for ${slug}`);
                 return result(slug, "myDocuments");
@@ -887,31 +958,35 @@ export function decide(msg, ctx) {
         for (const r of cfg.routes) {
             if (!r.enabled || !r.match.trigger) continue;
             const t = r.match.trigger;
-            const tb = t.bare ?? t.word.replace(/^[@#/]/, "");
-            if (sign && t.forms?.includes(sign) && tb === bare) out.add(r.target);
-            if (first && isPlainTrigger(t) && (w === t.word || w === `${t.word}:`)) out.add(r.target);
+            if (sign && t.forms?.includes(sign) && triggerBares(t).includes(bare)) out.add(r.target);
+            if (first && isPlainTrigger(t) && triggerPlains(t).some((p) => w === p || w === `${p}:`)) out.add(r.target);
         }
         if (sign && agentOf(bare)) out.add(bare);
         return out;
     };
     const named = new Set([...namedBy(word, true), ...calls.flatMap((t) => [...namedBy(t, false)])]);
     const several = named.size > 1;
+    // Whether the call-position words name anyone (a route, an agent, a call name): then a `#word` further on is not read.
+    const callsNamedSomeone =
+        named.size > 0 ||
+        Object.values(cfg.callNames ?? {}).some((names) => names.some((n) => nameCalled(callText ?? "", n)));
     if (several) trace.push("several responders named: not a call");
     for (const r of several ? [] : cfg.routes) {
         if (!r.enabled || !r.match.trigger) continue;
         const t = r.match.trigger;
         const mayUse = mayCall(t);
-        const w = t.bare ?? t.word.replace(/^[@#/]/, "");
         const lead = (x) => word === x || word === `${x}:`;
-        const viaTag = t.forms?.includes("#") && tags.includes(`#${w}`);
-        const viaAt = t.forms?.includes("@") && ats.includes(`@${w}`);
-        const viaWord = !t.forms?.some((f) => f === "@" || f === "#") && lead(t.word);
+        // Any of the route's words (owner, 2026-12-08: a trigger is a list of words, like the Companion's names).
+        const ws = triggerBares(t);
+        const viaTag = t.forms?.includes("#") && ws.some((w) => tags.includes(`#${w}`));
+        const viaAt = t.forms?.includes("@") && ws.some((w) => ats.includes(`@${w}`));
+        const viaWord = isPlainTrigger(t) && triggerPlains(t).some(lead);
         const hit = viaTag || viaAt || viaWord;
         if (!hit || !mayUse || !otherConditions(r, { skipTrigger: true })) continue;
         trace.push(`trigger ${t.word} (${r.id})`);
         const out = result(r.target, "trigger", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) });
         // A trigger that is the first word is taken out of the text (`strip`); one later on stays where it is.
-        const isFirst = viaWord || lead(`@${w}`);
+        const isFirst = viaWord || ws.some((w) => lead(`@${w}`));
         return t.strip && !viaTag && isFirst ? { ...out, text: rest } : out;
     }
     // The agent's own short name as a call: `@dev …` or `#dev`, from the owner, or from a sender a route to that agent
@@ -936,6 +1011,36 @@ export function decide(msg, ctx) {
             if (!hit) continue;
             trace.push(`trigger ${name.join(" ")} (${slug}'s name)`);
             return hit.first ? { ...result(slug, "trigger"), text: hit.rest } : result(slug, "trigger");
+        }
+    }
+    // 1b. `#word` anywhere in the message (owner, 2026-12-08: "#dev can be anywhere"), when nothing in call position
+    // named a responder: a route's word in its `#` form, an agent's short name, a responder's call name ("#AI",
+    // "#Shop AI"). Never in quotes; two or more different responders named that way call none of them; the caller must
+    // be allowed as above.
+    if (!several && !callsNamedSomeone) {
+        const anywhere = hashtagsOutsideQuotes(callText ?? "");
+        const hits = new Map();
+        for (const r of anywhere.length ? cfg.routes : []) {
+            if (!r.enabled || !r.match.trigger || !r.match.trigger.forms?.includes("#")) continue;
+            if (!triggerBares(r.match.trigger).some((w) => anywhere.includes(`#${w}`))) continue;
+            if (!mayCall(r.match.trigger) || !otherConditions(r, { skipTrigger: true })) continue;
+            if (!hits.has(r.target)) hits.set(r.target, r);
+        }
+        for (const t of anywhere) {
+            const slug = bareWord(t);
+            if (agentOf(slug) && (fromOwner || openTo(slug)) && !hits.has(slug)) hits.set(slug, null);
+        }
+        for (const [slug, names] of anywhere.length ? Object.entries(cfg.callNames ?? {}) : []) {
+            if (!agentOf(slug) || !(fromOwner || openTo(slug)) || hits.has(slug)) continue;
+            if (names.some((n) => tagCalledAnywhere(callText ?? "", n))) hits.set(slug, null);
+        }
+        if (hits.size > 1) trace.push("#words anywhere name several responders: not a call");
+        else if (hits.size === 1) {
+            const [[to, r]] = [...hits];
+            trace.push(`trigger #${to} anywhere${r ? ` (${r.id})` : ""}`);
+            return r
+                ? result(to, "trigger", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) })
+                : result(to, "trigger");
         }
     }
     // My Documents by the routes: a route's trigger or `@<agent>` (above), nothing else.

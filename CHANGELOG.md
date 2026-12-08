@@ -9,6 +9,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Changed
+
+- **A route's trigger is a list of words, and `#word` calls from anywhere in a message.** `match.trigger.words` (at most 10, each one word, the first being `word`; `word` alone still works) gives a route several words that call its target, in the route's forms: `@word` as a tag at the start or among the first three words (after a trail of tags), `#word` anywhere. Before, a route had one word, and a `#word` called only near the start or at the very end. Now, when nothing in call position names a responder, a `#word` anywhere outside quotes calls: a route's word in its `#` form, an agent's short name, or a responder's call name (`routing.callNames`: `#AI`, `#Shop AI` or `#ShopAI`). Two or more different responders named that way call none of them; the caller must be allowed as for any call. An engine before this one reads only `word`. The no-AI-to-AI rules come first and are unchanged: an AI's message through one of the owner's other accounts, or an AI answering an AI again, calls nobody, whatever it names.
+
 ## [3.10.0] — 2026-12-08
 
 #### Added

@@ -160,6 +160,49 @@ describe("which guidelines reach which agent", () => {
         assert.deepEqual(guidelinesFor(all, agent("ai"), { threadId: CUSTOMER, group: "g-rest" }), []);
     });
 
+    it("gives the owner's own request every guideline but another agent's and the assistant's own (owner 2026-12-08)", () => {
+        const dev = agent("dev");
+        const family = checkGuidelines({
+            ...GUIDELINES,
+            items: [
+                ...GUIDELINES.items,
+                {
+                    id: "family",
+                    title: "Family",
+                    text: "She is family: no formal tone.",
+                    scope: { who: { kind: "people", users: [VIP] }, where: { kind: "dm" } },
+                },
+            ],
+        }).value;
+        // The owner writes in the DM of a person a guideline names: it applies, the other person's ones right after
+        // this conversation's, then the rest (another permission group's, another chat's).
+        const mine = ids(guidelinesFor(family, dev, { threadId: VIP, threadType: "dm", senderId: OWNER, owner: true }));
+        assert.deepEqual(mine, ["dev1", "tone", "agents", "family", "vip", "chat1", "grp", "rest"]);
+        assert.ok(!mine.includes("own"), "the assistant's own stays out");
+        assert.ok(
+            !ids(guidelinesFor(family, agent("sales"), { threadId: VIP, senderId: OWNER, owner: true })).includes(
+                "dev1",
+            ),
+            "another agent's stays out",
+        );
+        // The person herself: unchanged, her own group's and hers only.
+        assert.deepEqual(ids(guidelinesFor(family, dev, { threadId: VIP, threadType: "dm", group: "g-vip" })), [
+            "family",
+            "vip",
+            "dev1",
+            "tone",
+            "agents",
+        ]);
+        // Someone else in that DM's place (not the owner) gets none of hers.
+        assert.deepEqual(ids(guidelinesFor(family, dev, { threadId: CUSTOMER, threadType: "dm", group: "g-rest" })), [
+            "chat1",
+            "rest",
+            "dev1",
+            "tone",
+            "agents",
+        ]);
+    });
+
     it("changes the rev when a guideline in force is edited, not when another one is", () => {
         const dev = agent("dev");
         const before = guidelinesRev(guidelinesFor(all, dev));

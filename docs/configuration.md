@@ -656,6 +656,12 @@ assistant can reach the other agents bound to the account too. The block holds `
   follows the same order (a triggered guideline and a task's come first there); the golden cases both check are
   `docs/guideline-order.fixtures.json`. When two conflict, the narrower one (listed first) wins. Guidelines never widen
   what the sender's Behaviour group allows.
+- **The owner's own request gets every guideline** (when the sender is the owner): whatever its `who`, `where`,
+  permission group or label, only another agent's (`agent:`) and the assistant's own (`routed: false`) stay out. They
+  come in three tiers, each in the order above: what reaches the conversation (as for any sender, plus every guideline
+  whose `where` names this conversation by id or label), then what reaches the conversation's other person (a DM's,
+  in that person's permission group), then the rest; a cut so leaves the rest out first. Any other sender is matched
+  as before. `zalo_inbox` `guidelines` gives the owner's list when its `senderId` is the owner's.
 - **On connect** an agent's MCP instructions carry a `YOUR GUIDELINES` section with the account-wide and its own
   guidelines (never a conversation's), narrowest first, cut at `instructionsMax` (whole guidelines, so the broadest are
   left out first); the titles that did not fit are named. The section says that guidelines never widen what the

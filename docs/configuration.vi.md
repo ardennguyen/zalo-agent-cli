@@ -656,6 +656,12 @@ một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người g
   (ở đó quy tắc được kích hoạt và quy tắc của một việc đứng đầu); các ca mẫu cả hai cùng kiểm là
   `docs/guideline-order.fixtures.json`. Khi hai quy tắc mâu thuẫn, quy tắc hẹp hơn (đứng trước) thắng. Quy tắc không
   bao giờ nới rộng những gì nhóm Hành vi của người gửi cho phép.
+- **Yêu cầu của chính chủ nhận mọi quy tắc** (khi người gửi là chủ): dù `who`, `where`, nhóm quyền hay nhãn là gì, chỉ
+  quy tắc của agent khác (`agent:`) và quy tắc riêng của Trợ lý (`routed: false`) bị bỏ ra. Chúng đi theo ba tầng, mỗi
+  tầng theo thứ tự ở trên: những quy tắc áp dụng cho cuộc trò chuyện (như với mọi người gửi, cộng mọi quy tắc có `where`
+  nêu cuộc trò chuyện này theo id hoặc nhãn), rồi những quy tắc áp dụng cho người kia của cuộc trò chuyện (của tin
+  riêng, trong nhóm quyền của người đó), rồi phần còn lại; khi cắt, phần còn lại bị bỏ trước. Người gửi khác vẫn được
+  so như trước. `zalo_inbox` `guidelines` trả danh sách của chủ khi `senderId` là của chủ.
 - **Khi kết nối**, chỉ dẫn MCP của agent có phần `YOUR GUIDELINES` với các quy tắc của cả tài khoản và của riêng nó
   (không bao giờ của một cuộc trò chuyện), hẹp trước, cắt ở `instructionsMax` (cả quy tắc, nên quy tắc rộng nhất bị bỏ
   trước); tên các quy tắc không vừa được liệt kê. Phần này nói rằng quy tắc không bao giờ nới rộng những gì quyền của

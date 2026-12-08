@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.10.0] — 2026-12-08
+
 #### Added
 
 - **`POST /access/<ownId>/bots/check` `{token}`: a Zalo Bot's own name before it is linked.** The admin API read a bot's Zalo name only while linking it under a name the caller had already chosen. This call reads the bot behind a token with `getMe` and answers `{botId, name, accountType, canJoinGroups, suggestedBot, linkedAs}`: `name` is the bot's Zalo name, so a console can offer it as the default name the bot is called by; `suggestedBot` is a bot name made from it (accents dropped, lowercase, words joined by `-`, at most 32; `null` when nothing is left); `linkedAs` is the name the same bot is already linked under on this account. Nothing is stored and the token is in no reply or log line; a refused token is `400 BOT_TOKEN_INVALID`, as when linking.
@@ -1357,7 +1359,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.9.2...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.10.0...v3.0-dev
+[3.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.10.0
 [3.9.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.2
 [3.9.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.1
 [3.9.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.0

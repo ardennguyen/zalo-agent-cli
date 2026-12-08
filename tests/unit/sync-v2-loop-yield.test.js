@@ -5,16 +5,18 @@
  * leased daemon's guard judged its lease by a deadline its starved timer had not refreshed, and the daemon stopped
  * itself mid-sync.
  *
- * Each case runs one of those writers on a synthetic large input, under a probe that measures the event loop's lag on
- * the monotonic clock. It goes red when the writer runs as one synchronous stretch again: then the probe never ticks
- * while it runs, and the one gap it sees is the whole run.
+ * Each case runs one of those writers on a synthetic large input, under a 1 ms timer that reads how many rows the
+ * connection has written (tests/helpers/loop-watch.js `watchProgress`). It goes red when the writer runs as one
+ * synchronous stretch again: then the timer never sees it part of the way along, and its one step is every row. That
+ * is a matter of order, not time, so a slow CI runner cannot turn it red; only the ceiling on the longest hold is
+ * wall-clock, and it is scaled for a CI runner (`TIME_SCALE`). Before, the check was "no stretch held the loop for a
+ * third of the run", which one GC pause or runner hiccup of 200-300 ms in a run under a second broke.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { performance } from "node:perf_hooks";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import {
     fillOpaqueSender,
@@ -28,60 +30,20 @@ import { SyncV2 } from "../../src/core/sync-v2/index.js";
 import { createSenderResolver } from "../../src/core/sync-v2/senders.js";
 import { fillDeferredNames, queueDeferredNames } from "../../src/core/sync-v2/deferred-names.js";
 import { eachInTransactions } from "../../src/core/sync-v2/slices.js";
+import { assertHandedBack, watchProgress } from "../helpers/loop-watch.js";
 
 before(() => assertSandboxed(CONFIG_DIR));
 
 /**
- * The longest the loop may be held by one slice in these runs. A slice is 50 ms of work; the rest is headroom for a
- * test host running many suites at once (a slice measured 310 ms there). Run as one stretch, these writers hold the
- * loop for their whole run (1 to 6 s on that host), which is also why the gap is checked against the run's length.
+ * The longest the loop may be held by one slice in these runs (x `TIME_SCALE` on a CI runner). A slice is 50 ms of
+ * work; the rest is headroom for a test host running many suites at once (a slice measured 310 ms there). Run as one
+ * stretch, these writers hold the loop for their whole run (1 to 6 s on that host).
  */
 const MAX_LAG_MS = 750;
-
-/**
- * Measure the event loop's lag while `work` runs: a 1 ms timer on the monotonic clock; the longest gap between two
- * ticks (or between the start, a tick and the end) is the longest the loop was held.
- *
- * @param {() => Promise<unknown>} work
- * @returns {Promise<{maxGapMs: number, ticks: number, totalMs: number, result: unknown}>}
- */
-async function underProbe(work) {
-    const start = performance.now();
-    let last = start;
-    let maxGapMs = 0;
-    let ticks = 0;
-    const id = setInterval(() => {
-        const t = performance.now();
-        maxGapMs = Math.max(maxGapMs, t - last);
-        last = t;
-        ticks++;
-    }, 1);
-    let result;
-    try {
-        result = await work();
-    } finally {
-        clearInterval(id);
-    }
-    const end = performance.now();
-    maxGapMs = Math.max(maxGapMs, end - last);
-    return { maxGapMs, ticks, totalMs: end - start, result };
-}
 
 /** A user id and an opaque (noised) id for item `i`; generated, never real. */
 const uid = (i) => String(5000000 + i);
 const opaque = (i) => "VNOISED" + String(i).padStart(25, "0");
-
-function assertYielded(probe, what) {
-    assert.ok(probe.ticks >= 2, `${what}: the loop was handed back while it ran (${probe.ticks} ticks)`);
-    assert.ok(
-        probe.maxGapMs < probe.totalMs / 3,
-        `${what}: no single stretch held the loop for a third of the run (${probe.maxGapMs.toFixed(0)} of ${probe.totalMs.toFixed(0)} ms)`,
-    );
-    assert.ok(
-        probe.maxGapMs < MAX_LAG_MS,
-        `${what}: the loop was held for ${probe.maxGapMs.toFixed(0)} ms at most (bound ${MAX_LAG_MS} ms, run ${probe.totalMs.toFixed(0)} ms)`,
-    );
-}
 
 describe("the restore's bulk writes hand the event loop back", () => {
     let db;
@@ -93,6 +55,16 @@ describe("the restore's bulk writes hand the event loop back", () => {
         db = initDb(join(accountDir, "zalo.db"));
     });
     afterEach(() => db.close());
+
+    /**
+     * Run `work` under {@link watchProgress}, its progress the rows this connection has written so far (SQLite's
+     * `total_changes()`): between two slices the timer reads part of the rows written.
+     */
+    const underProbe = (work) => {
+        const changes = db.prepare("SELECT total_changes()").pluck();
+        return watchProgress(work, () => changes.get());
+    };
+    const assertYielded = (probe, what) => assertHandedBack(what, probe, { maxLagMs: MAX_LAG_MS });
 
     it("the thread titles of a large friend and group list (one per entry)", async () => {
         const N = 20000;

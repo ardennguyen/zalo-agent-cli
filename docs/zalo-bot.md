@@ -141,6 +141,7 @@ An account's MCP daemon (`mcp start`) can run Zalo Bots for that account, beside
 The token goes to the account through the admin API (the admin credential, never an agent's), in the body only:
 
 ```
+POST   /zalo/admin/access/<ownId>/bots/check  {"token": "<token>"}: the bot the token belongs to, before linking (nothing stored)
 POST   /zalo/admin/access/<ownId>/bots        {"bot": "shop", "token": "<token>", "webhookSecret": "<8-256 chars>"?, "check": true?}
 GET    /zalo/admin/access/<ownId>/bots        the bots and how each runs (the daemon's status; `running: false` when none runs)
 POST   /zalo/admin/access/<ownId>/bots/shop/reclaim   take the bot back from another app that set its webhook
@@ -148,6 +149,8 @@ DELETE /zalo/admin/access/<ownId>/bots/shop   unlink it (its webhook removed at 
 ```
 
 `POST` checks the token with `getMe` (unless `check` is `false`; Zalo's 401 is `400 BOT_TOKEN_INVALID`), seals it in the account folder (`accounts/<ownId>/bots.json`, beside the account's other secrets; the `bot login` store is separate) and tells the running daemon. It answers `201` for a new bot, `200` for a new token under the same name (after a reset in Zalo Bot Creator), with `{bot, botId, name, accountType, canJoinGroups, tokenHint, webhookSecretHint, linkedAt, tokenAt, updatedAt, replaced, checked, applied}`. No reply, log line, event or audit entry holds a token or a secret. An account links at most 10 bots (Zalo's free plan allows 3 per Zalo account). A first link and a new token are the owner's act: the bot is taken for this daemon even when another app holds its webhook now, and a takeover mark is cleared.
+
+`POST …/bots/check` reads the bot behind a token before it is linked, so the name to link it under can default to the bot's own Zalo name: it calls `getMe` and answers `200 {botId, name, accountType, canJoinGroups, suggestedBot, linkedAs}`. `name` is the bot's Zalo name (`account_name`); `suggestedBot` is a bot name made from it (accents dropped, lowercase, words joined by `-`, at most 32; `null` when nothing is left, e.g. a name of emoji only); `linkedAs` is the name the same bot (by `botId`) is already linked under on this account, else `null`. Nothing is stored, the daemon is not told, and the token is in no reply or log line. `400 INVALID_BOT_TOKEN` for a missing or malformed token, `400 BOT_TOKEN_INVALID` when Zalo refuses it (401), `502 BOT_CHECK_FAILED` for any other failure of `getMe`. Linking (`POST …/bots`) also answers the bot's Zalo name in `name`.
 
 `POST …/bots/<bot>/reclaim` takes a bot in state `taken_over` back: the claim is kept in the bot's record, the running daemon sets the bot's mode at Zalo once more (`setWebhook` or `deleteWebhook`, whoever holds the webhook), and the answer is the bot's new state (`{bot, state, …, reclaimed: true, applied}`; it waits up to 10 s for the bot to leave `taken_over`). With no daemon running, `applied` is `false` and the claim is carried out when it starts. `404 BOT_NOT_FOUND` for a bot not linked. One audit line (`bot.reclaim`, the bot's name only).
 

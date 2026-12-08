@@ -165,7 +165,7 @@ import {
 } from "../core/session-renew.js";
 import { createSocketHost, EXIT_CODE } from "../core/socket-host.js";
 import { clearKickMarker, kickFile, revokedFile, writeRevokedMarker } from "../core/kick-marker.js";
-import { DEBUG_MARK, LOG_LEVELS } from "../core/log-sink.js";
+import { DEBUG_MARK, LOG_LEVELS, messageLineContent, messageLineMark } from "../core/log-sink.js";
 import { registerMCPWebhookCommands } from "./mcp-webhook.js";
 import { registerMCPApproverCommand } from "./mcp-approver.js";
 import { registerMCPAgentsCommand } from "./mcp-agents.js";
@@ -1918,7 +1918,10 @@ export function registerMCPCommands(program) {
                         if (!filter.shouldWatch(normalized.threadId, normalized.threadType)) return;
                         if (!filter.shouldKeep(normalized)) return;
                         deliverToAgents(normalized);
-                        console.error(`${DEBUG_MARK}[mcp] Buffered own My Documents msg in ${normalized.threadId}`);
+                        console.error(
+                            `${messageLineMark(activeAcc.ownId)}[mcp] Buffered own My Documents msg in ` +
+                                `${normalized.threadId}${messageLineContent(normalized)}`,
+                        );
                     })
                     .catch((e) => console.error(`[mcp] own My Documents message not delivered: ${e.message}`));
             }
@@ -2070,7 +2073,8 @@ export function registerMCPCommands(program) {
                         bareText: skip.length ? withoutMentions(normalized.text, skip) : null,
                     });
                     console.error(
-                        `${DEBUG_MARK}[mcp] Buffered ${normalized.threadType} msg from ${normalized.threadId}`,
+                        `${messageLineMark(activeAcc.ownId)}[mcp] Buffered ${normalized.threadType} msg from ` +
+                            `${normalized.threadId}${messageLineContent(normalized)}`,
                     );
                 });
 
@@ -2106,7 +2110,7 @@ export function registerMCPCommands(program) {
                     if (!filter.shouldWatch(recalled.threadId, recalled.threadType)) return;
                     deliverToAgents(recalled, { notify: false });
                     console.error(
-                        `${DEBUG_MARK}[mcp] Buffered recall of ${recalled.msgId ?? recalled.cliMsgId} in ${recalled.threadId}`,
+                        `${messageLineMark(activeAcc.ownId)}[mcp] Buffered recall of ${recalled.msgId ?? recalled.cliMsgId} in ${recalled.threadId}`,
                     );
                 });
 

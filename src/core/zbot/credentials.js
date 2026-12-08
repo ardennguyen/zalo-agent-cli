@@ -61,6 +61,27 @@ export function checkBotSlug(slug) {
 }
 
 /**
+ * A bot name (slug) made from the bot's Zalo name, for a caller to offer as the default: accents dropped ("đ" is
+ * "d"), lowercase, every other run of characters one "-", at most 32. Null when nothing is left (a name of emoji or
+ * another script only). The caller still picks the name it links under; this only suggests one.
+ *
+ * @param {string|null|undefined} zaloName - The bot's `account_name` from getMe
+ * @returns {string|null}
+ */
+export function suggestBotSlug(zaloName) {
+    const s = String(zaloName ?? "")
+        .replace(/[đĐ]/g, "d")
+        .normalize("NFD")
+        .replace(/\p{M}/gu, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+/, "")
+        .slice(0, 32)
+        .replace(/-+$/, "");
+    return BOT_SLUG.test(s) ? s : null;
+}
+
+/**
  * Merge `fields` into one bot's record (under a lock; sealed, atomic, 0600). A key set to `null` is removed.
  *
  * @param {string} slug

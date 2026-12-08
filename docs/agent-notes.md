@@ -117,7 +117,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
-| Offline tests | **6579** as of 2026-12-07 (6574 pass, 5 skipped, 0 todo; Linux) | `npm test` | the run's own summary line |
+| Offline tests | **6591** as of 2026-12-08 (6586 pass, 5 skipped, 0 todo; Linux) | `npm test` | the run's own summary line |
 
 The test count is a snapshot, not a contract — re-measure rather than trusting it. It has been
 reported wrong before: a count of 1153 came from globbing only `tests/`, omitting the suites that
@@ -2354,6 +2354,16 @@ third of the run" on that larger tree, and check the synchronous walk is one str
 host): search index 1800-2750 / 12-200, stepped delete 230-880 / 30-170, one 455 (checkpoints off, below), dead links 2000-2700 / 10, reaction
 page 2900-4800 / 100-230, fill (30,000 rows) 1340-3160 / 330-570, (60,000) 2090-3220 / 330-680, self-heal backlog 9000-13700 / 440-870, retention 3300-4300 /
 520-920.
+
+**On a CI runner** (2026-12-08). GitHub's shared runners hold a loop for 200-300 ms now and then with no code change,
+the size of the signal some checks compared: `sync-v2-loop-yield`'s "no stretch over a third of a run" under a second,
+and `sync-v2-stall`'s MCP-like call p99 (231 ms with the worker against 147 without; on the test host their median is
+14-35 ms either way and a store on the main thread shows only in the tail). Both now check by order or count where they
+can: `watchProgress`/`assertHandedBack` in `loop-watch.js` read the connection's `total_changes()` on a 1 ms timer and
+fail when one step between two readings is more than half the rows (one stretch is all of them, on any host; measured
+largest steps 2-10%), and the stall test counts the rows the main thread's connection wrote (`connectionChanges`:
+1,000-1,400 with the worker, every message for the twin). Ceilings that must stay wall-clock are multiplied by
+`TIME_SCALE` (2 with `CI` set, or `TEST_TIME_SCALE`).
 
 **A WAL checkpoint holds the loop too.** The commit that takes the WAL past 1000 pages checkpoints it on its own
 thread: in a stepped delete of 40,000 rows (500 per step, `secure_delete` on) every ~16th step took 200-380 ms on the

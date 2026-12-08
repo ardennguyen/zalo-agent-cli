@@ -722,6 +722,11 @@ content for a limited time:
 - While `until` is ahead, that account's daemon writes the content, and every line that shows any starts with
   `[support-content]` (in `ZALO_LOG_FORMAT=json` the `msg` starts with it and the object carries `"supportContent": true`).
   When `until` passes, redaction resumes by the clock alone: no change, push or restart is needed.
+- The incoming-message lines (one per message and recall the daemon hands to its agents or reports, with the
+  sender's name and the text) are `debug` lines, so the default level (`info`) leaves them out. While that account's
+  grant is in force they are written at `info`, so the grant shows the messages without a change of log level; when it
+  ends they are `debug` again. Other accounts' lines keep their level. A Zalo Bot's `stored; handed to` line (always
+  `info`) carries the sender's name and the text only while the grant is in force.
 - The log says when it turns on and off, without content:
   `[logging] support content on for this account until <until> (grant <first 8 hex>)` and
   `[logging] support content off for this account`.

@@ -46,6 +46,9 @@
  *                                                  200 replaced. How it runs is the `bots` policy block. A new
  *                                                  token takes the bot for this engine even when another app holds
  *                                                  its webhook (the owner's act), and clears a takeover.
+ *     POST   /access/<ownId>/bots/check                   {token}: the bot a token belongs to, before linking it (getMe;
+ *                                                  nothing stored): {botId, name (its Zalo name), accountType,
+ *                                                  canJoinGroups, suggestedBot, linkedAs}
  *     POST   /access/<ownId>/bots/<bot>/reclaim           take the bot back from another app that set its webhook
  *                                                  (state `taken_over`): its mode set at Zalo once more, the answer
  *                                                  the bot's new state ({bot, reclaimed, applied, state, ...})
@@ -82,7 +85,7 @@ import {
     requestBotClaim,
     unlinkAccountBot,
 } from "./zbot/account-bots.js";
-import { checkBotSlug } from "./zbot/credentials.js";
+import { checkBotSlug, suggestBotSlug } from "./zbot/credentials.js";
 import { resolveBots } from "./zbot/settings.js";
 import { callViaDaemon } from "./daemon-channel.js";
 import {
@@ -340,6 +343,44 @@ export function createAccessApi({
         };
     }
 
+    /** A bot's getMe, or the refusal to answer with: Zalo's 401 is the caller's bad token, anything else a 502. */
+    async function botMe(token) {
+        try {
+            return { me: await botClient(token).getMe() };
+        } catch (e) {
+            if (e instanceof BotApiError && e.code === 401)
+                return { error: [400, "BOT_TOKEN_INVALID", "Zalo refused the token (401): check it, or reset it"] };
+            return { error: [502, "BOT_CHECK_FAILED", e.message] };
+        }
+    }
+
+    /** The fields of a getMe answer that a bot's record and view carry. */
+    const meView = (me) => ({
+        botId: me?.id !== undefined && me?.id !== null ? String(me.id) : null,
+        name: me?.account_name ?? null,
+        accountType: me?.account_type ?? null,
+        canJoinGroups: typeof me?.can_join_groups === "boolean" ? me.can_join_groups : null,
+    });
+
+    /**
+     * The bot a token belongs to, before it is linked: its Zalo name (`name`, the default for the name it is called
+     * by), a bot name made from it (`suggestedBot`), and the name it is already linked under on this account, if any
+     * (`linkedAs`). Reads getMe only: nothing is stored, the token is not kept.
+     */
+    async function checkBot(dir, body) {
+        let token;
+        try {
+            token = checkBotToken(body.token);
+        } catch (e) {
+            return { error: [400, "INVALID_BOT_TOKEN", e.message] };
+        }
+        const got = await botMe(token);
+        if (got.error) return got;
+        const view = meView(got.me);
+        const linked = Object.entries(accountBots(dir)).find(([, rec]) => view.botId && rec?.botId === view.botId);
+        return { ...view, suggestedBot: suggestBotSlug(view.name), linkedAs: linked ? linked[0] : null };
+    }
+
     /** Link (or re-link) a bot: its token checked with getMe, then sealed in the account folder. */
     async function linkBot(dir, body) {
         let slug;
@@ -369,19 +410,10 @@ export function createAccessApi({
         }
         let me = null;
         if (fields.token && body.check !== false) {
-            try {
-                me = await botClient(fields.token).getMe();
-            } catch (e) {
-                if (e instanceof BotApiError && e.code === 401)
-                    return { error: [400, "BOT_TOKEN_INVALID", "Zalo refused the token (401): check it, or reset it"] };
-                return { error: [502, "BOT_CHECK_FAILED", e.message] };
-            }
-            Object.assign(fields, {
-                botId: me?.id !== undefined && me?.id !== null ? String(me.id) : null,
-                name: me?.account_name ?? null,
-                accountType: me?.account_type ?? null,
-                canJoinGroups: typeof me?.can_join_groups === "boolean" ? me.can_join_groups : null,
-            });
+            const got = await botMe(fields.token);
+            if (got.error) return got;
+            me = got.me;
+            Object.assign(fields, meView(me));
         }
         let out;
         try {
@@ -740,6 +772,12 @@ export function createAccessApi({
                     checked: out.checked,
                     applied: Boolean(daemon?.ok),
                 });
+            }
+            if (rest === "/bots/check") {
+                if (only("POST")) return true;
+                const out = await checkBot(dir, body);
+                if (out.error) return fail(res, ...out.error);
+                return send(res, 200, out);
             }
             r = /^\/bots\/([^/]+)\/reclaim$/.exec(rest);
             if (r) {

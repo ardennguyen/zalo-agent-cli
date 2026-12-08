@@ -19,6 +19,7 @@ import { BOT_READ_TOOLS, botSendRefusal, gateBotThreads, namesBotId } from "../.
 import { createAccessApi } from "../../src/core/access-api.js";
 import { accountBots } from "../../src/core/zbot/account-bots.js";
 import { BotApiError } from "../../src/core/zbot/api.js";
+import { checkBotSlug, suggestBotSlug } from "../../src/core/zbot/credentials.js";
 import { createFleetController } from "../../src/core/fleet-controller.js";
 import { policyAuditFile } from "../../src/core/policy-store.js";
 import { FAKE_BOT_TOKEN, FAKE_BOT_TOKEN_2 } from "../helpers/fake-bot-api.js";
@@ -406,6 +407,52 @@ describe("the admin API: /access/<ownId>/bots", () => {
         assert.deepEqual(relayed, [["/bots", "forget", "shop"]]);
         assert.equal(accountBots(dir).shop, undefined);
         assert.equal((await call("DELETE", `/access/${OWN}/bots/shop`)).code, 404);
+    });
+
+    it("POST bots/check: the bot's Zalo name before linking, a bot name made from it, nothing stored", async () => {
+        const { call, relayed, zalo } = api({ daemon: { ok: true } });
+        assert.equal(accountBots(dir).shop, undefined, "the DELETE above left no bot");
+        const before = existsSync(`${dir}/bots.json`) ? readFileSync(`${dir}/bots.json`) : null;
+        const r = await call("POST", `/access/${OWN}/bots/check`, { token: FAKE_BOT_TOKEN });
+        assert.equal(r.code, 200);
+        assert.deepEqual(r.body, {
+            botId: "fakebot0001",
+            name: "Bot Fake Shop",
+            accountType: "BASIC",
+            canJoinGroups: false,
+            suggestedBot: "bot-fake-shop",
+            linkedAs: null,
+        });
+        noToken("the reply", r.body);
+        assert.deepEqual(zalo, [["getMe"]]);
+        assert.deepEqual(relayed, [], "the daemon is not told: nothing changed");
+        const after = existsSync(`${dir}/bots.json`) ? readFileSync(`${dir}/bots.json`) : null;
+        assert.deepEqual(after, before, "nothing stored");
+        // Linked under a name of the caller's choosing: the same token now says which.
+        assert.equal((await call("POST", `/access/${OWN}/bots`, { bot: "desk", token: FAKE_BOT_TOKEN })).code, 201);
+        const again = await call("POST", `/access/${OWN}/bots/check`, { token: FAKE_BOT_TOKEN });
+        assert.equal(again.body.linkedAs, "desk");
+        assert.equal((await call("DELETE", `/access/${OWN}/bots/desk`)).code, 200);
+    });
+
+    it("POST bots/check refuses a token Zalo refuses (401), a missing token, and any other method", async () => {
+        const { call } = api();
+        const bad = await call("POST", `/access/${OWN}/bots/check`, { token: FAKE_BOT_TOKEN_2 });
+        assert.deepEqual([bad.code, bad.body.code], [400, "BOT_TOKEN_INVALID"]);
+        noToken("the refusal", bad.body);
+        assert.equal((await call("POST", `/access/${OWN}/bots/check`, {})).body.code, "INVALID_BOT_TOKEN");
+        assert.equal((await call("GET", `/access/${OWN}/bots/check`)).code, 405);
+    });
+
+    it("suggestBotSlug: accents dropped, lowercase, one dash between words, at most 32; null when nothing is left", () => {
+        assert.equal(suggestBotSlug("Cửa Hàng Đồ Gỗ"), "cua-hang-do-go");
+        assert.equal(suggestBotSlug("  Shop AI 24/7 "), "shop-ai-24-7");
+        assert.equal(suggestBotSlug("🤖 Trợ lý"), "tro-ly");
+        assert.equal(suggestBotSlug("🤖🤖"), null);
+        assert.equal(suggestBotSlug(null), null);
+        const long = suggestBotSlug("Một cái tên rất dài cho một con bot bán hàng online");
+        assert.ok(long.length <= 32 && !long.endsWith("-"), long);
+        assert.doesNotThrow(() => checkBotSlug(long));
     });
 
     it("route-test takes a bot channel", async () => {

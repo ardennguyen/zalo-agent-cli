@@ -26,7 +26,7 @@ import {
     stripPrivateMarks,
     supportContentFor,
 } from "../../src/core/log-privacy.js";
-import { DEBUG_MARK, createLogSink } from "../../src/core/log-sink.js";
+import { DEBUG_MARK, createLogSink, messageLineContent, messageLineMark } from "../../src/core/log-sink.js";
 import { summarizeResult } from "../../src/core/daemon-log.js";
 import { POLICY_KEYS, validatePolicy } from "../../src/core/policy-schema.js";
 import { applyPolicy, resetPolicyCache, startPolicyRuntime } from "../../src/core/policy-store.js";
@@ -193,6 +193,67 @@ describe("logging.supportContent shows the content of that account only, until i
             ["[logging] support content on for this account", "[logging] support content off for this account"],
             "the same grant set again is not announced twice",
         );
+    });
+});
+
+describe("a per-message line is info while the account's support access is in force, debug otherwise", () => {
+    const MSG = { msgId: "880001", type: "text", senderId: "7100009", senderName: "Khach Hang", text: SECRET_TEXT };
+    /** The line `mcp start` writes for an incoming message of `account`, as the sink of ACCT keeps it. */
+    const write = (c, account, at) => {
+        c.sink.write(`${messageLineMark(account, at)}[mcp] Buffered dm msg from 77${messageLineContent(MSG)}\n`);
+    };
+
+    it("no grant: the line is debug, so the default level (info) keeps nothing", () => {
+        assert.equal(messageLineMark(ACCT, T0), DEBUG_MARK);
+        const c = collect({ level: "info" });
+        write(c, ACCT, T0);
+        assert.deepEqual(c.lines(), []);
+        const d = collect({ level: "debug" });
+        write(d, ACCT, T0);
+        assert.deepEqual(d.lines(), [
+            `${DEBUG_MARK}[mcp] Buffered dm msg from 77 msg 880001 text sender 7100009: ‹private ${`Khach Hang: ${SECRET_TEXT}`.length} chars›`,
+        ]);
+    });
+
+    it("a grant in force: the line is info, kept at the default level, with the content and the support mark", () => {
+        setSupportContent(ACCT, { until: iso(T0 + 3600_000), grant: GRANT }, { now: T0 });
+        assert.equal(messageLineMark(ACCT, T0), "");
+        const c = collect({ level: "info" });
+        write(c, ACCT, T0);
+        assert.deepEqual(c.lines(), [
+            `${SUPPORT_MARK} [mcp] Buffered dm msg from 77 msg 880001 text sender 7100009: Khach Hang: ${SECRET_TEXT}`,
+        ]);
+    });
+
+    it("only that account: another account's grant leaves this account's lines at debug", () => {
+        setSupportContent(OTHER, { until: iso(T0 + 3600_000), grant: GRANT }, { now: T0 });
+        assert.equal(messageLineMark(ACCT, T0), DEBUG_MARK);
+        assert.equal(messageLineMark(OTHER, T0), "");
+        assert.equal(messageLineMark(null, T0), DEBUG_MARK);
+        const c = collect({ level: "info" });
+        write(c, ACCT, T0);
+        assert.deepEqual(c.lines(), []);
+    });
+
+    it("only while it runs: back to debug once until passes, or the grant is cleared", () => {
+        const until = T0 + 60_000;
+        setSupportContent(ACCT, { until: iso(until), grant: GRANT }, { now: T0 });
+        const c = collect({ level: "info" });
+        write(c, ACCT, until - 1);
+        c.at(until);
+        write(c, ACCT, until);
+        assert.equal(c.lines().length, 1, "the line after until is debug: not kept at info");
+        assert.ok(c.lines()[0].startsWith(SUPPORT_MARK));
+        setSupportContent(ACCT, { until: iso(T0 + 3600_000), grant: GRANT }, { now: T0 });
+        assert.equal(messageLineMark(ACCT, T0), "");
+        setSupportContent(ACCT, null, { now: T0 });
+        assert.equal(messageLineMark(ACCT, T0), DEBUG_MARK);
+    });
+
+    it("the content is never outside priv(): ids and kind in the clear, a name-less message too", () => {
+        const tail = messageLineContent({ msgId: "880002", type: "photo", senderId: "7100009", text: "" });
+        assert.equal(redactPrivate(tail), " msg 880002 photo sender 7100009: ‹private 0 chars›");
+        assert.equal(redactPrivate(messageLineContent(MSG)).includes("Khach"), false);
     });
 });
 

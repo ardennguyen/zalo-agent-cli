@@ -8,7 +8,8 @@
  * and the message lines put private text in a file whose job is to say what the daemon is doing.
  *
  *   - Levels `error` < `warn` < `info` < `debug`, default `info`. A line is `debug` when it starts with
- *     {@link DEBUG_MARK}: the per-request and per-message lines. Every other line is classified by its
+ *     {@link DEBUG_MARK}: the per-request and per-message lines (a per-message line is `info` while its
+ *     account's support access is in force: {@link messageLineMark}). Every other line is classified by its
  *     wording ({@link classifyLine}), because the daemons write free text through console.error from a
  *     hundred places and this changes none of them.
  *   - Text lines get an ISO timestamp; `ZALO_LOG_FORMAT=json` writes one JSON object per line instead.
@@ -24,13 +25,45 @@
  */
 
 import fs from "node:fs";
-import { SUPPORT_MARK, applyPrivacy, markSupport } from "./log-privacy.js";
+import { SUPPORT_MARK, applyPrivacy, markSupport, priv, supportContentFor } from "./log-privacy.js";
 
 export const LOG_LEVELS = Object.freeze(["error", "warn", "info", "debug"]);
 export const LOG_FORMATS = Object.freeze(["text", "json"]);
 
 /** A line that begins with this is a `debug` line: per request, per message. */
 export const DEBUG_MARK = "[debug] ";
+
+/**
+ * The level mark for one account's per-message line (an incoming message, a recall): `info` (no mark) while that
+ * account's support access to its log content (`logging.supportContent`, ./log-privacy.js) is in force, so a support
+ * grant shows the messages at the default level; `debug` ({@link DEBUG_MARK}) otherwise, as before. Only the level
+ * changes: what the line says stays behind `priv()`, and the sink still decides, line by line, whether it is shown.
+ *
+ * @param {string|number|null} accountId - The account the message belongs to
+ * @param {number} [now]
+ * @returns {string} "" or {@link DEBUG_MARK}
+ */
+export function messageLineMark(accountId, now = Date.now()) {
+    return supportContentFor(accountId, now) ? "" : DEBUG_MARK;
+}
+
+/**
+ * The tail of a per-message line: the message's id, kind and sender in the clear, the sender's name and the text
+ * through `priv()` (shown only while the account's support access is in force; `‹private N chars›` otherwise).
+ *
+ * @param {{msgId?: string|number|null, type?: string|null, senderId?: string|number|null, senderName?: string|null,
+ *   text?: string|null}} message - A normalized message
+ * @returns {string} ` msg <id> <type> sender <id>: <private span>`
+ */
+export function messageLineContent(message) {
+    const ids = [
+        message?.msgId ? `msg ${message.msgId}` : "",
+        message?.type ? String(message.type) : "",
+        message?.senderId ? `sender ${message.senderId}` : "",
+    ].filter(Boolean);
+    const name = message?.senderName ? `${message.senderName}: ` : "";
+    return `${ids.length ? ` ${ids.join(" ")}` : ""}: ${priv(`${name}${message?.text ?? ""}`)}`;
+}
 
 export const DEFAULT_LOG_LEVEL = "info";
 export const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;

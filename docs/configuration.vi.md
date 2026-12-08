@@ -393,7 +393,8 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
 
 **Phân công.** Với `routing.enabled: true` mỗi tin đến có đúng một người xử lý, do engine quyết định một lần
 (src/core/message-router.js) và gắn vào tin dưới dạng `route: {to, by, ruleId, observers, ownership}` (cả trong
-webhook). Trước hết là các **lệnh gọi**: **từ kích hoạt** của một luồng (`@từ` hoặc `#hashtag` ở vị trí gọi,
+webhook). Trước hết là các **lệnh gọi**: **từ kích hoạt** của một luồng (`word` và danh sách `words`, tối đa 10: `@từ` ở vị trí gọi, `#từ` ở vị trí gọi
+hoặc, khi không từ nào ở vị trí gọi nêu một người xử lý, ở bất kỳ đâu ngoài ngoặc kép,
 từ chủ, hoặc từ bất kỳ ai nếu luồng cho phép; từ kích hoạt được bỏ khỏi `text` và giữ trong `rawText`), tên ngắn của
 chính agent (`@dev …` hoặc `#dev`, từ chủ, hoặc từ bất kỳ ai nếu một luồng tới agent đó cho mọi người dùng từ kích hoạt
 của nó), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã gọi agent đó. Trong nhóm, lệnh gọi không cần

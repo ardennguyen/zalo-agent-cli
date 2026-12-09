@@ -142,10 +142,11 @@ describe("zalo_inbox assistant: for whom the caller acts (actingFor)", () => {
         const { as, rx } = setup();
         await as(KEY, { tool: "schedules", args: { action: "list" } });
         await as(DEV, { tool: "schedules", args: { action: "list" } });
-        await as(DEV, { threadId: CUSTOMER, tool: "tasks", args: {} });
+        const inChat = await as(DEV, { threadId: CUSTOMER, tool: "tasks", args: {} });
+        assert.match(inChat.error, /^Error: FOR_MSG_REQUIRED/, "a conversation needs the message answered");
+        assert.equal(rx.seen.length, 2, "refused before asking");
         assert.deepEqual(rx.seen[0].payload.actingFor, OWNER_ACTS);
         assert.deepEqual(rx.seen[1].payload.actingFor, AGENT_ACTS);
-        assert.deepEqual(rx.seen[2].payload.actingFor, { ...AGENT_ACTS, threadId: CUSTOMER }, "the default rule: read");
         assert.equal(rx.seen[0].payload.ownerRequest, undefined, "no proof any more");
     });
 
@@ -224,11 +225,19 @@ describe("the console's owner mark on an OAuth grant is retired", () => {
 describe("zalo_inbox assistant", () => {
     it("lists the tools, asking signed with the caller's agent, conversation and actingFor", async () => {
         const tools = [{ name: "schedules", description: "Scheduled tasks", inputSchema: { type: "object" } }];
-        const { as, rx } = setup({ answer: () => ({ body: { tools, actingAs: "owner" } }) });
-        const r = await as(DEV, { threadId: CUSTOMER });
+        const { as, rx, runtime } = setup({ answer: () => ({ body: { tools, actingAs: "owner" } }) });
+        await runtime.onIncoming({
+            msgId: "m1",
+            threadId: CUSTOMER,
+            threadType: "dm",
+            senderId: CUSTOMER,
+            text: "#pm help",
+            type: "text",
+        });
+        const r = await as(DEV, { threadId: CUSTOMER, forMsgId: "m1" });
         assert.deepEqual(r.tools, tools);
         assert.equal(r.actingAs, "owner");
-        assert.deepEqual(r.actingFor, { owner: false, level: "read", callId: null, forMsgId: null });
+        assert.deepEqual(r.actingFor, { owner: false, level: "read", callId: null, forMsgId: "m1" });
         assert.equal(rx.seen.length, 1);
         const s = rx.seen[0];
         assert.equal(s.url, URL_);
@@ -236,7 +245,7 @@ describe("zalo_inbox assistant", () => {
             op: "list",
             agent: "dev",
             threadId: CUSTOMER,
-            actingFor: { ...AGENT_ACTS, threadId: CUSTOMER },
+            actingFor: { ...AGENT_ACTS, forMsgId: "m1", callerId: CUSTOMER, threadId: CUSTOMER },
             accountId: OWN_ID,
         });
         const want = `sha256=${createHmac("sha256", SECRET).update(s.body).digest("hex")}`;
@@ -270,7 +279,7 @@ describe("zalo_inbox assistant", () => {
         const { as } = setup({
             answer: () => ({ status: 403, body: { code: "NOT_FOR_AGENTS", message: "Not for the AI agents here." } }),
         });
-        const r = await as(DEV, { threadId: CUSTOMER, tool: "tasks", args: { action: "list" } });
+        const r = await as(DEV, { tool: "tasks", args: { action: "list" } });
         assert.match(r.error, /^Error: NOT_FOR_AGENTS: Not for the AI agents here\./);
     });
 

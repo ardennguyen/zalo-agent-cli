@@ -643,12 +643,16 @@ export function inboxInstructions(who, routing, bots = []) {
             "the same for every agent. A message you get carries `call` {level, owner, forMsgId}: its sender's level " +
             "(read: read only, do not answer; reply: answer; full: anything; none: nothing). When you answer it, " +
             "pass `forMsgId` in every tool call you make for it: you then act with that sender's rights, and outside " +
-            "his conversation only with what his rule allows there.",
+            "his conversation only with what his rule allows there." +
+            (isOwnerPrincipal(who)
+                ? " Naming no message, your connection acts for the owner."
+                : " Without `forMsgId` you may only look things up (names, lists of conversations): reading or " +
+                  "sending in a conversation, My Documents included, is refused (FOR_MSG_REQUIRED)."),
     );
     if (who.agent && who.agent.kind !== "companion")
         lines.push(
             "- The assistant's Chat history brief of a conversation you may read: `zalo_inbox` `brief` with its " +
-                "`threadId`.",
+                "`threadId` and the `forMsgId` you answer.",
         );
     if (sharesAssistant) lines.push(...assistantInstructionLines());
     const section = guidelinesInstructions(routing.guidelines ?? NO_GUIDELINES, who.agent);
@@ -660,7 +664,7 @@ function assistantInstructionLines() {
     return [
         "- You share the account's assistant features (its scheduled tasks, tasks, reports, workspace files and " +
             "rules): `zalo_inbox` `assistant` lists the tools you may use, and calls one with `tool` and `args`, with " +
-            "the rights of the message you answer (`forMsgId`), else of the conversation you name (`threadId`).",
+            "the rights of the message you answer (`forMsgId`).",
     ];
 }
 

@@ -160,13 +160,13 @@ async function rpc(name, args, { own = false } = {}) {
 
 describe("the Companion's own work and its runs: the header, forMsgId and the rules", () => {
     it("without the header (a run through the relay) the Companion's key gets the rules only, never the owner's", async () => {
-        // My Documents is the owner's: closed to an agent's key that names no message of his.
-        for (const threadId of [MYDOCS, "me"]) {
-            const r = await rpc("zalo_get_history", { threadId });
-            assert.match(r.error ?? "", /^Error: CALLER_LEVEL/, `${threadId}: ${JSON.stringify(r)}`);
+        // Naming no message, no conversation's content: not My Documents, not the customer's DM.
+        for (const threadId of [MYDOCS, "me", CUSTOMER]) {
+            const r = await rpc("zalo_get_history", { threadId, limit: 5 });
+            assert.match(r.error ?? "", /^Error: FOR_MSG_REQUIRED/, `${threadId}: ${JSON.stringify(r)}`);
         }
-        // The customer's DM by the rule for him (reply here).
-        const customer = await rpc("zalo_get_history", { threadId: CUSTOMER, limit: 5 });
+        // Answering the customer's message: his DM by his rule (reply here).
+        const customer = await rpc("zalo_get_history", { threadId: CUSTOMER, limit: 5, forMsgId: "m1" });
         assert.equal(customer.error, undefined, customer.error);
         // Answering the customer's message: nothing outside his conversation, not even a lookup.
         for (const [name, args] of [
@@ -194,7 +194,7 @@ describe("the Companion's own work and its runs: the header, forMsgId and the ru
             ["7100000000001"],
         );
         // A request without the header is still limited.
-        assert.match((await rpc("zalo_get_history", { threadId: MYDOCS })).error ?? "", /CALLER_LEVEL/);
+        assert.match((await rpc("zalo_get_history", { threadId: MYDOCS })).error ?? "", /FOR_MSG_REQUIRED/);
     });
 
     it("naming a message still makes the request that sender's, header or not", async () => {
@@ -219,12 +219,12 @@ describe("the header is the Companion's only", () => {
         assert.equal(dev.noCall, undefined, "only the companion's agent keeps noCall");
         const ai = resolveCaller({ credential: "legacy", noCall: true }, routing);
         assert.equal(ai.noCall, true);
-        assert.equal(runtime.access(dev, MYDOCS, "read").code, "CALLER_LEVEL");
+        assert.equal(runtime.access(dev, MYDOCS, "read").code, "FOR_MSG_REQUIRED");
         assert.deepEqual(
             [runtime.access(dev, null, "read").ok, runtime.access(dev, null, "read").actingFor.owner],
             [true, false],
         );
-        assert.equal(runtime.access(dev, null, "full").code, "CALLER_LEVEL");
+        assert.equal(runtime.access(dev, null, "full").code, "FOR_MSG_REQUIRED");
         assert.equal(runtime.access(ai, MYDOCS, "read").ok, true);
         assert.equal(runtime.access(ai, null, "full").actingFor.owner, true);
     });

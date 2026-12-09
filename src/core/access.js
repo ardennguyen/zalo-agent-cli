@@ -213,10 +213,13 @@ export const ACCOUNT_WIDE_LEVEL = "read";
  * - A tool call naming no message from an owner connection (src/mcp/agents.js isOwnerPrincipal: the owner's own key,
  *   the Companion runtime's system work): the owner, at the owner's level, anywhere.
  * - A tool call naming no message from any other connection (a routed agent, any agent-bound OAuth sign-in, the
- *   Companion's own key without its system-work header): never the owner's rights. In a conversation, the rule for the people in it ({@link callerLevel} of the conversation, `ruleOf`);
- *   account-wide (a lookup, a list), {@link ACCOUNT_WIDE_LEVEL} only.
+ *   Companion's own key without its system-work header): never the owner's rights, and no conversation's content and
+ *   no send, My Documents included (`FOR_MSG_REQUIRED`): only account-wide lookups ({@link ACCOUNT_WIDE_LEVEL}) and,
+ *   for a list of conversations (`listing`), the names of those whose people's rule ({@link callerLevel} of the
+ *   conversation, `ruleOf`) allows reading.
  * - `threadId` null: something account-wide (a list, a profile, a friend action).
- * - Sending to My Documents (`need` reply, `ownChat`) is always allowed: that is telling the owner.
+ * - Sending to My Documents (`need` reply, `ownChat`) answering a message, or on an owner connection, is always
+ *   allowed: that is telling the owner.
  *
  * @param {object} o
  * @param {{msgId: string, threadId: string, owner: boolean, level: string, group?: string|null,
@@ -228,6 +231,7 @@ export const ACCOUNT_WIDE_LEVEL = "read";
  * @param {((threadId: string) => {level: string, group?: string|null})|null} [o.ruleOf] - the rule for the people in
  *   a conversation (any other connection naming no message)
  * @param {boolean} [o.ownChat] - `threadId` is the account's My Documents
+ * @param {boolean} [o.listing] - a list of conversations is filtered (names only, no content)
  * @returns {{ok: true, level: string, actingFor: object} | {ok: false, code: string, message: string}}
  */
 export function decideAccess({
@@ -238,7 +242,15 @@ export function decideAccess({
     ownerLevel,
     ruleOf = null,
     ownChat = false,
+    listing = false,
 }) {
+    const forMsgRequired = () => ({
+        ok: false,
+        code: "FOR_MSG_REQUIRED",
+        message:
+            "name the message you are answering: forMsgId. Without it an agent may only look things up; nothing " +
+            "was done.",
+    });
     const t = threadId === null || threadId === undefined ? null : String(threadId);
     const actingFor = (level, { owner, group = null, callerId = null, thread = null } = {}) => ({
         owner: Boolean(owner),
@@ -257,7 +269,8 @@ export function decideAccess({
             callerId: sender.callerId ?? null,
             thread: String(sender.threadId),
         });
-    if (ownChat && need === "reply")
+    // My Documents: answering a message, or on an owner connection, a send there is telling the owner.
+    if (ownChat && need === "reply" && (sender || ownerConnection))
         return {
             ok: true,
             level: "reply",
@@ -296,17 +309,15 @@ export function decideAccess({
             message: `the owner's rule (${ownerLevel}) does not allow this; nothing was done.`,
         };
     }
+    // Any other connection naming no message (owner, 2026-12-09): account-wide lookups, and the names of the
+    // conversations the rules let it read (`listing`); no conversation's content and no send, so it can never read one
+    // conversation by its own rule and repeat it into another while it answers a message there.
     if (t === null) {
         if (levelAllows(ACCOUNT_WIDE_LEVEL, need))
             return { ok: true, level: ACCOUNT_WIDE_LEVEL, actingFor: actingFor(ACCOUNT_WIDE_LEVEL, { owner: false }) };
-        return {
-            ok: false,
-            code: "CALLER_LEVEL",
-            message:
-                "outside a conversation an agent may only look things up; changing the account needs a message of " +
-                "the owner's that you answer (forMsgId), or the owner's own connection. Nothing was done.",
-        };
+        return forMsgRequired();
     }
+    if (!listing || !levelAllows("read", need)) return forMsgRequired();
     const rule = (typeof ruleOf === "function" ? ruleOf(t) : null) ?? { level: "none", group: null };
     if (levelAllows(rule.level, need))
         return {

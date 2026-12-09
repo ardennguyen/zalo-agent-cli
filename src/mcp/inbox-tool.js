@@ -167,7 +167,9 @@ export const INBOX_META = {
         "never changes that. A message you get carries `call` {level, owner, forMsgId}: its sender's level (`read`: " +
         "read only, do not answer; `reply`: answer; `full`: anything; `none`: nothing). Pass `forMsgId` in every tool " +
         "call you make for that message: you then act with that sender's rights, and outside his conversation only " +
-        "with what his rule allows there. With the account's Companion Router on, `route_test` says who would get a message " +
+        "with what his rule allows there. An agent's connection that names no message may only look things up " +
+        "(names, lists of conversations); reading or sending in a conversation needs `forMsgId` " +
+        "(FOR_MSG_REQUIRED). With the account's Companion Router on, `route_test` says who would get a message " +
         "(`threadId`, `threadType`, `text`, `senderId`) and why, changing nothing. `guidelines`: the account owner's " +
         "guidelines for you, narrowest first (the account's and yours; with `threadId`, `threadType`, and `senderId` " +
         "in a group, also the conversation's, its sender's and its senders' group's), with their `rev`; when two " +
@@ -177,8 +179,7 @@ export const INBOX_META = {
         "means ask again after `retryAfterSec`. `assistant`: the " +
         "account's assistant features you share (scheduled tasks, tasks, reports, workspace files, its rules): " +
         "without `tool` the tools you may use, each with its description and arguments; with `tool` and `args` one " +
-        "of them is called, with the rights of the message you answer (`forMsgId`), else of the conversation you " +
-        "name (`threadId`). `origin` (`msgIds`): whether this engine sent those messages (an " +
+        "of them is called, with the rights of the message you answer (`forMsgId`). `origin` (`msgIds`): whether this engine sent those messages (an " +
         "agent, a notice, a staff relay), so that a program serving several accounts of one owner can tell an AI's " +
         "message seen on another account from one he typed; it waits for the sends still in flight.",
     inputSchema: z

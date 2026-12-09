@@ -88,6 +88,12 @@ export const ROUTED_THREADS = {
     zalo_write: (a) => readThreadIds(a.args ?? {}),
 };
 
+/**
+ * The calls that read only names (a group's members, its info), checked like a list of conversations: a connection
+ * that names no message sees them where the rule for the people there allows reading, never any content.
+ */
+const NAME_READS = (tool, need) => need === "read" && (tool === "zalo_get_group_members" || tool === "zalo_group");
+
 /** The zalo_conversation actions whose reply lists conversations: filtered to the caller's. */
 export const CONVERSATION_LISTS = new Set(["pinned", "archived", "muted", "hidden"]);
 
@@ -231,8 +237,8 @@ export function toolNeed(tool, args = {}) {
  * @param {string} tool
  * @param {object} args
  * @param {object} ctx
- * @param {(threadId: string|null, need: string) => {ok: boolean, code?: string, message?: string}} ctx.check - the
- *   router's access decision for this caller
+ * @param {(threadId: string|null, need: string, o?: {listing?: boolean}) => {ok: boolean, code?: string,
+ *   message?: string}} ctx.check - the router's access decision for this caller (`listing`: names only)
  * @param {{messageThread: Function, pollThreads: Function, reminderThreads: Function}} ctx.look - the cache's lookups
  * @param {string|null} [ctx.limitedCode] - the code an unknown conversation is refused with (null: the caller has the
  *   owner's rights, nothing is refused for it)
@@ -253,7 +259,7 @@ export function accessRefusal(tool, args, { check, look, limitedCode = null }) {
                 "name the conversation (threadId or groupId)."
             );
         }
-        const d = check(t, need);
+        const d = check(t, need, NAME_READS(tool, need) ? { listing: true } : {});
         if (!d.ok) return `${d.code}: ${d.message}`;
     }
     if (!threads.length && (ACCOUNT_TOOLS.has(tool) || !ROUTED_THREADS[tool])) {

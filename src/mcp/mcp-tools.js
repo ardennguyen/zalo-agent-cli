@@ -934,11 +934,14 @@ export function registerTools(
     function toolRefusal(name, args, who) {
         if (!router) return null;
         const named = { forMsgId: args?.forMsgId ?? null, callId: args?.callId ?? null };
-        const check = (t, need) => {
+        const check = (t, need, o = {}) => {
             if (name === "zalo_forward_message" && need === "reply") need = "read"; // the source; trackAgentSend the target
-            return router.access(who, t, need, named);
+            return router.access(who, t, need, { ...named, ...o });
         };
         if (name === "zalo_send_message") return null;
+        // Search hits carry message text: content, so a connection that is not the owner's names the message first.
+        if (name === "zalo_search_messages" && router.needsMessage?.(who, named))
+            return "FOR_MSG_REQUIRED: name the message you are answering: forMsgId. Without it an agent may only look things up; nothing was done.";
         // A message the tool call says it answers that is not known here: refused before anything else.
         if (named.forMsgId) {
             const d = router.access(who, null, "read", named);
@@ -1097,16 +1100,22 @@ export function registerTools(
                     if (SENT_BY_READS.includes(name)) result = annotateSentBy(result, buffer.sentBy);
                     if (router) {
                         const mayRead = (t) => router.access(who, t, "read", named).ok;
+                        // The lists of conversations show names only: filtered by the rules, also without a message.
+                        const mayList = (t) => router.access(who, t, "read", { ...named, listing: true }).ok;
                         if (name === "zalo_get_messages" || name === "zalo_wait_for_message")
                             result = mapResultLists(result, (list) =>
                                 router.viewFilter(list, who, args[0]?.view ?? "mine"),
                             );
                         else if (LIST_TOOLS.has(name))
                             result = mapResultLists(result, (list) =>
-                                list.filter((m) => !m?.threadId || mayRead(m.threadId)),
+                                list.filter(
+                                    (m) =>
+                                        !m?.threadId ||
+                                        (name === "zalo_search_messages" ? mayRead : mayList)(m.threadId),
+                                ),
                             );
                         else if (name === "zalo_conversation" && CONVERSATION_LISTS.has(args[0]?.action))
-                            result = mapResultBody(result, (body) => routedConversationList(body, mayRead));
+                            result = mapResultBody(result, (body) => routedConversationList(body, mayList));
                     }
                     return result;
                 } finally {
@@ -1122,7 +1131,8 @@ export function registerTools(
         .optional()
         .describe(
             "With the account's Companion Router on: `mine` (the default) returns the messages routed to your agent or " +
-                "that it observes; `all` returns every message, each marked `forMe`. Without routing every caller sees all.",
+                "that it observes; `all` adds every other message you may read, each marked `forMe` (an agent's " +
+                "connection: none). Without routing every caller sees all.",
         );
 
     // Several bots can share one listener, each with its own read cursor

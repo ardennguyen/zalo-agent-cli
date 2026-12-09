@@ -535,18 +535,11 @@ describe("the runtime in the daemon", () => {
             "an observer gets the sender's rule as it is (no access block: reply)",
         );
         assert.deepEqual(runtime.viewFilter([a, g], dev), []);
-        // "all" shows what the rules let it read (no access block: reply everywhere), none of it for it.
-        assert.deepEqual(
-            runtime.viewFilter([a, g], dev, "all").map((x) => [x.msgId, x.forMe]),
-            [
-                ["m1", false],
-                ["m2", false],
-            ],
-        );
-        // The companion too: what it was given takes nothing away from what the rules let it read.
+        // "all" adds no other conversation's content to an agent's key: that needs a message it answers.
+        assert.deepEqual(runtime.viewFilter([a, g], dev, "all"), []);
         assert.deepEqual(
             runtime.viewFilter([a, g], ai, "all").map((x) => x.msgId),
-            ["m1", "m2"],
+            ["m1"],
         );
     });
 
@@ -608,7 +601,7 @@ describe("the runtime in the daemon", () => {
             ["m1"],
         );
         assert.deepEqual([m1.calls.ai.level, m1.calls.ai.by], ["reply", "absence"], "the sender's rule as it is");
-        assert.equal(runtime.access(ai, CUSTOMER, "reply").ok, true, "it may send its notice");
+        assert.equal(runtime.access(ai, CUSTOMER, "reply", { forMsgId: "m1" }).ok, true, "it may send its notice");
         // Dev comes back: it gets what was queued, in order.
         conn = { online: true, since: 0 };
         const dev = { agent: AGENTS[1] };
@@ -712,8 +705,15 @@ describe("the tools with routing on", () => {
 
     it("the owner's own send pauses nothing (owner, 2026-11-30), and route_test says who would get a message", async () => {
         const { call, runtime } = tools({ credential: "apikey:0123456789ab" });
+        await runtime.onIncoming(msg({ msgId: "p1" }));
         await runtime.onOwn(msg({ isSelf: true }), { byAgent: false });
-        const r = await call("zalo_send_message", { threadId: CUSTOMER, threadType: 0, text: "hi", format: "plain" });
+        const r = await call("zalo_send_message", {
+            threadId: CUSTOMER,
+            threadType: 0,
+            text: "hi",
+            format: "plain",
+            forMsgId: "p1",
+        });
         assert.equal(r.error, undefined, "agents stay ready while the owner writes");
         const t = await call("zalo_inbox", {
             action: "route_test",
@@ -741,7 +741,13 @@ describe("the tools with routing on", () => {
         const reply = await runtime.onIncoming(msg({ msgId: "m3", text: "more on that", replyTo: { msgId: "m1" } }));
         assert.deepEqual([reply.route.to, reply.route.by], ["dev", "reply"], "a reply quoting the tagged message");
         // The agent answers there, and its send takes nothing either.
-        const r = await call("zalo_send_message", { threadId: CUSTOMER, threadType: 0, text: "done", format: "plain" });
+        const r = await call("zalo_send_message", {
+            threadId: CUSTOMER,
+            threadType: 0,
+            text: "done",
+            format: "plain",
+            forMsgId: "m3",
+        });
         assert.equal(r.error, undefined);
         assert.equal(r.callId, undefined, "there are no calls to name");
         assert.equal(reply.calls.dev.forMsgId, "m3");
@@ -776,18 +782,32 @@ describe("the tools with routing on", () => {
             refused(await call("zalo_get_history", { threadId: "5099", limit: 5, ...named }), "OUTSIDE_SENDER_RULE"),
             true,
         );
-        // Naming no message: Dev's key gets the rule for the people in each conversation, never the owner's rights.
-        assert.equal(allowed(await call("zalo_get_history", { threadId: "5099", limit: 5 })), true);
-        const noMessage = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
-        assert.equal(refused(noMessage, "CALLER_LEVEL"), true, "the customer's rule is read, with or without m1");
-        // Telling the owner in My Documents is always allowed.
+        // Naming no message, Dev's key reads and sends nothing, whatever the rule there (the team's is full): it could
+        // otherwise read one conversation by its own rule and repeat it while it answers m1 (owner, 2026-12-09).
         const before = sent.length;
-        const note = await call("zalo_send_message", { threadId: MYDOCS, text: "a customer asked", format: "plain" });
+        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "FOR_MSG_REQUIRED"), true);
+        const noMessage = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
+        assert.equal(refused(noMessage, "FOR_MSG_REQUIRED"), true);
+        const mdNoMessage = await call("zalo_send_message", { threadId: MYDOCS, text: "x", format: "plain" });
+        assert.equal(refused(mdNoMessage, "FOR_MSG_REQUIRED"), true, "My Documents too, naming no message");
+        assert.equal(
+            refused(await call("zalo_search_messages", { query: "report" }), "FOR_MSG_REQUIRED"),
+            true,
+            "search hits carry text",
+        );
+        assert.equal(sent.length, before, "nothing was sent");
+        // Telling the owner in My Documents while answering a message is allowed.
+        const note = await call("zalo_send_message", {
+            threadId: MYDOCS,
+            text: "a customer asked",
+            format: "plain",
+            ...named,
+        });
         assert.equal(note.error, undefined);
         assert.equal(sent.length, before + 1);
         // A call id of an older engine is ignored, never refused for being closed; `done` changes nothing.
         const old = await call("zalo_get_history", { threadId: "5099", limit: 5, callId: "c0000000000ff" });
-        assert.equal(allowed(old), true);
+        assert.equal(refused(old, "FOR_MSG_REQUIRED"), true, "as if no message were named");
         assert.deepEqual(await call("zalo_inbox", { action: "done", callId: "c0000000000ff" }), {
             action: "done",
             closed: [],

@@ -1393,11 +1393,12 @@ export function createRouterRuntime({
      * @param {{agent: object|null, noCall?: boolean}} who
      * @param {string|null} threadId
      * @param {"read"|"reply"|"full"} need
-     * @param {{forMsgId?: string|null, callId?: string|null, ownChat?: boolean}} [o] - `callId`: an older client's
-     *   name for its call, mapped to its message when this daemon still knows it, else ignored (one release)
+     * @param {{forMsgId?: string|null, callId?: string|null, ownChat?: boolean, listing?: boolean}} [o] - `callId`:
+     *   an older client's name for its call, mapped to its message when this daemon still knows it, else ignored (one
+     *   release); `listing`: a list of conversations is filtered (names only, no content)
      * @returns {{ok: true, level: string, actingFor: object} | {ok: false, code: string, message: string}}
      */
-    function access(who, threadId, need, { forMsgId = null, callId = null, ownChat = null } = {}) {
+    function access(who, threadId, need, { forMsgId = null, callId = null, ownChat = null, listing = false } = {}) {
         const named = senderFor({ forMsgId, callId });
         if (named.unknown)
             return {
@@ -1416,7 +1417,16 @@ export function createRouterRuntime({
             ownerLevel: ownerLevel(),
             ruleOf: conversationRule,
             ownChat: ownChat ?? (t !== null && (t.toLowerCase() === "me" || isMyDocuments(t))),
+            listing,
         });
+    }
+
+    /**
+     * Whether a tool call must name the message it answers before it may touch any conversation's content: a
+     * connection that is not the owner's naming none (owner, 2026-12-09; FOR_MSG_REQUIRED).
+     */
+    function needsMessage(who, { forMsgId = null, callId = null } = {}) {
+        return !senderFor({ forMsgId, callId }).sender && !isOwnerConnection(who);
     }
 
     /**
@@ -1431,7 +1441,8 @@ export function createRouterRuntime({
 
     /**
      * The caller's view of buffered messages. With routing on, a bound agent sees what is routed to it or that it
-     * observes; `view: "all"` adds every other message the rules let it read, marked `forMe` false. Each message
+     * observes; `view: "all"` adds every other message it may read (an agent's key: none, naming no message), marked
+     * `forMe` false. Each message
      * carries the viewer's own entry (`call`: its sender's rule, with `forMsgId`), never another responder's; a viewer
      * the message did not reach gets the sender's rule as it was worked out, with `by` null.
      */
@@ -1600,6 +1611,7 @@ export function createRouterRuntime({
         viewFilter,
         access,
         limitedCode,
+        needsMessage,
         isOwnerConnection,
         /** The conversation of a message a tool call answers (`forMsgId`), or null when it is not known here. */
         messageThread: (msgId) => senderOf(msgId)?.threadId ?? null,

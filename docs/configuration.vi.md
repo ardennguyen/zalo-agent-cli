@@ -534,10 +534,13 @@ tài khoản**, chỉ những gì quy tắc của người đó cho phép bên n
 người khác thì không gì cả (`OUTSIDE_SENDER_RULE`). Điều này đúng cả trên khóa riêng của chủ. **Lệnh tool không nêu tin
 nào**: kết nối của chủ (kết nối không gắn agent: khóa riêng của chủ, CLI của chủ; và việc hệ thống của runtime Trợ lý,
 bên dưới) làm thay chủ, theo mức của chủ, ở mọi nơi. Mọi kết nối khác (khóa của agent được phân công, mọi lần đăng nhập
-OAuth gắn với agent, khóa của Trợ lý không có header) không bao giờ có quyền của chủ: trong cuộc trò chuyện nó nêu, theo
-quy tắc cho những người ở đó (tin nhắn riêng: nhóm của người kia; nhóm: quy tắc của nhóm; My Documents: không gì);
-việc của cả tài khoản (không nêu cuộc nào) chỉ `read` (tra cứu, danh sách), thay đổi bị từ chối `CALLER_LEVEL`. Gửi vào
-My Documents luôn được phép (đó là báo cho chủ); đọc My Documents theo cùng quy tắc trên.
+OAuth gắn với agent, khóa của Trợ lý không có header) không bao giờ có quyền của chủ và, khi không nêu tin nào, chỉ được
+tra cứu: đọc ở mức cả tài khoản (tên, hồ sơ, tra cứu), và danh sách cuộc trò chuyện chỉ hiện những cuộc mà quy tắc cho
+những người ở đó cho phép đọc (tin nhắn riêng: nhóm của người kia; nhóm: quy tắc của nhóm; My Documents: không gì),
+không kèm nội dung tin. Đọc, tìm hay gửi trong bất kỳ cuộc trò chuyện nào, kể cả My Documents, và mọi thay đổi tài khoản
+đều bị từ chối **`FOR_MSG_REQUIRED`** (hãy nêu tin bạn đang trả lời): nếu không, một agent có thể đọc một cuộc theo quy
+tắc của chính cuộc đó rồi nhắc lại vào cuộc khác nó đang trả lời. Gửi vào My Documents khi trả lời một tin, hoặc từ kết
+nối của chủ, luôn được phép (đó là báo cho chủ).
 
 Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đầu tiên khớp người gọi được dùng:
 
@@ -600,13 +603,15 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
 - **Một lệnh tool cần gì**: đọc cần `read`; gửi, chuyển tiếp, thả cảm xúc, thu hồi, đang gõ và đánh dấu đã đọc cần
   `reply`; mọi thứ thay đổi tài khoản hay cuộc trò chuyện cần `full`. Mọi tool và danh sách dùng cùng một quyết định: cuộc
   trò chuyện mà lệnh nêu được kiểm ở đó (tin nhắn, bình chọn hay nhắc hẹn nêu không kèm cuộc trò chuyện thì theo cuộc bộ
-  nhớ đệm biết; cuộc bộ nhớ đệm không biết bị từ chối trừ khi bên gọi có quyền của chủ, `OUTSIDE_SENDER_RULE` hoặc
-  `CALLER_LEVEL`); lệnh không nêu cuộc nào là việc
+  nhớ đệm biết; cuộc bộ nhớ đệm không biết bị từ chối trừ khi bên gọi có quyền của chủ, `OUTSIDE_SENDER_RULE`,
+  `FOR_MSG_REQUIRED` hoặc `CALLER_LEVEL`); lệnh không nêu cuộc nào là việc
   của cả tài khoản (hồ sơ, bạn bè, tra cứu); các danh sách và tìm kiếm (`zalo_list_conversations`, `zalo_list_threads`,
   `zalo_search_threads`, `zalo_search_messages`, các danh sách của `zalo_conversation`) được lọc theo những gì người gọi
-  được đọc, kể cả cuộc trò chuyện Zalo Bot (`zb:`).
+  được đọc (`zalo_search_messages`, có nội dung tin trong kết quả, cần `forMsgId` với kết nối không phải của chủ), kể cả
+  cuộc trò chuyện Zalo Bot (`zb:`).
 - **Từ chối** (không gì tới Zalo): `CALLER_LEVEL` (mức không cho phép), `OUTSIDE_SENDER_RULE` (ngoài cuộc trò chuyện
-  của tin đã nêu, quy tắc của người gửi không tới), `UNKNOWN_MESSAGE` (`forMsgId` đã nêu không được biết ở đây). Mỗi lần
+  của tin đã nêu, quy tắc của người gửi không tới), `UNKNOWN_MESSAGE` (`forMsgId` đã nêu không được biết ở đây), `FOR_MSG_REQUIRED` (kết nối không phải của chủ không nêu tin nào mà đòi nội
+  dung một cuộc trò chuyện, gửi tin hay thay đổi). Mỗi lần
   là một sự kiện `refusedSend` kèm `code`. `CALL_CLOSED` và `OUTSIDE_CALL` không bao giờ được gửi nữa.
 - **Trên mỗi tin** agent đọc: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, quy tắc của người gửi
   như khi tin tới agent này: `level` là mức của người gửi, `by` là cách tin tới nó (`trigger`, `rule`, `observe`,
@@ -687,16 +692,16 @@ một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người g
 - **`zalo_inbox` `guidelines`** (`threadId`, `threadType`, `senderId` tùy chọn) trả các quy tắc đang áp dụng cho agent
   gọi, hẹp trước (thứ tự ở trên), kèm `group` của cuộc trò chuyện và `rev` (12 ký tự hex, đổi
   khi một quy tắc được thêm, xóa hoặc sửa). Cuộc trò chuyện người gọi không được đọc bị từ chối bằng mã của quyết định
-  quyền (`CALLER_LEVEL`, `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`); kết nối chưa gắn agent không nhận gì.
+  quyền (`CALLER_LEVEL`, `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`, `FOR_MSG_REQUIRED`); kết nối chưa gắn agent không nhận gì.
 - **Mỗi tin đã phân công** mà agent đọc (`zalo_get_messages`, `zalo_wait_for_message`) có `route.guidelines: [ids]` và
   `route.guidelinesRev` cho agent đó, không bao giờ có nội dung: agent đọc lại khi rev đổi.
 - Khối không hợp lệ bị bỏ qua toàn bộ và được ghi log một lần; không agent nào nhận nửa danh sách.
 
 **Tóm tắt lịch sử trò chuyện.** Mọi agent gắn với tài khoản, trừ Trợ lý, mà quy tắc cho đọc một cuộc trò chuyện đều
-được đọc bản tóm tắt của Trợ lý về cuộc đó (trí nhớ của nó) bằng **`zalo_inbox` `brief`** (`threadId`; `forMsgId` tùy
-chọn); không có công tắc riêng cho từng agent (`routing.briefAgents` vẫn được nhận nhưng bị bỏ qua). Từ chối:
+được đọc bản tóm tắt của Trợ lý về cuộc đó (trí nhớ của nó) bằng **`zalo_inbox` `brief`** (`threadId`; `forMsgId` bắt
+buộc với kết nối không phải của chủ); không có công tắc riêng cho từng agent (`routing.briefAgents` vẫn được nhận nhưng bị bỏ qua). Từ chối:
 `NOT_BOUND`, `NOT_FOR_ASSISTANT` (Trợ lý tự có các bản tóm tắt), các mã của quyết định quyền (`CALLER_LEVEL`,
-`OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`: quy tắc không cho agent đọc cuộc đó). Engine không bao giờ đọc tệp của Trợ lý: nó phát sự kiện phân công
+`OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`, `FOR_MSG_REQUIRED`: quy tắc không cho agent đọc cuộc đó). Engine không bao giờ đọc tệp của Trợ lý: nó phát sự kiện phân công
 `briefRequest` (`requestId`, `threadId`, `agent`; chỉ có id) và chờ tối đa 20 giây câu trả lời, gửi về qua
 `POST /access/<ownId>/routing` `{action: "brief", requestId, threadId, text, rev}` hoặc `{…, code}` (`NO_BRIEF`,
 `COMPANION_DID_NOT_ANSWER`, `TOO_LARGE`, `COMPANION_ERROR`); bản tóm tắt tối đa 48 KB (UTF-8). Kết quả là
@@ -710,8 +715,8 @@ gắn, hoặc kết nối không gắn agent nào: routing tắt, khóa hay ứn
 và `args` thì gọi một tool (`{result}`; kết quả lỗi được đánh dấu lỗi). Mỗi yêu cầu mang **`actingFor`**, quyết định quyền
 của chính engine (ở trên), không bao giờ do bên gọi khai: `{owner, callId: null, forMsgId, level, group, callerId,
 threadId}`. Nêu một tin (`forMsgId`): quy tắc của người gửi tin đó (`owner` true với tin của chính chủ). Không nêu tin
-nào: chủ (`owner` true, `forMsgId` null) với kết nối của chủ; nếu không thì quy tắc cho những người trong cuộc trò
-chuyện đã nêu (`threadId`), hoặc `read` khi không nêu cuộc nào. `callId` luôn là null (giữ thêm một phiên bản). Bên nhận
+nào: chủ (`owner` true, `forMsgId` null) với kết nối của chủ; mọi kết nối khác chỉ khi không nêu cuộc nào (`owner`
+false, `level` read); có `threadId` thì bị từ chối `FOR_MSG_REQUIRED`. `callId` luôn là null (giữ thêm một phiên bản). Bên nhận
 cho đúng các quyền đó. Bằng chứng của chủ ở 3.8 không còn
 (`ownerRequest`, op `verify`, `msgId`, `zalo_inbox` `owner_access`, `owner-proofs.json`), dấu chủ trên grant OAuth của
 console cũng vậy: `PUT /access/<ownId>/oauth/grants/<grantId>/owner` trả 200 `{grantId, owner: false, retired: true}` và
@@ -721,7 +726,7 @@ actingFor}` hoặc `{op: "call", accountId, agent, sub?, threadId?, actingFor, t
 không gắn agent, kèm `connection: {credential, name}`); từ chối là `{code, message}` và tới agent dưới dạng `<code>:
 <message>`. Liệt kê chờ 20 giây, gọi chờ 90 giây (nếu không thì `ASSISTANT_UNREACHABLE`; lệnh gọi khi đó có thể đã được
 làm). Engine từ chối: `NOT_FOR_ASSISTANT` (kết nối của chính Trợ lý), `ASSISTANT_OFF` (không có khóa), và các mã của
-quyết định quyền (`CALLER_LEVEL`, `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`). Mặc định: không có (không cung cấp). Agent đã gắn được
+quyết định quyền (`CALLER_LEVEL`, `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`, `FOR_MSG_REQUIRED`). Mặc định: không có (không cung cấp). Agent đã gắn được
 cho biết trong chỉ dẫn MCP của nó.
 
 ### Nội dung riêng tư trong log (`logging.supportContent`)

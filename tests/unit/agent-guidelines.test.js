@@ -302,8 +302,10 @@ const msg = (o) => ({ threadId: CUSTOMER, threadType: "dm", senderId: CUSTOMER, 
 
 describe("zalo_inbox guidelines", () => {
     it("returns the conversation's, with its group and rev; without threadId the account's and the agent's", async () => {
-        const { as } = setup();
-        const r = await as(DEV, { action: "guidelines", threadId: CUSTOMER });
+        const { as, runtime } = setup();
+        await runtime.onIncoming(msg({ msgId: "q1" }));
+        await runtime.onIncoming(msg({ msgId: "q2", threadId: GROUP, threadType: "group", senderId: VIP }));
+        const r = await as(DEV, { action: "guidelines", threadId: CUSTOMER, forMsgId: "q1" });
         assert.equal(r.group, "g-rest");
         assert.deepEqual(ids(r.guidelines), ["chat1", "rest", "dev1", "tone", "agents"]);
         assert.equal(r.guidelines[0].text, "Call her Ms. Example.");
@@ -311,7 +313,7 @@ describe("zalo_inbox guidelines", () => {
         const none = await as(DEV, { action: "guidelines" });
         assert.deepEqual(ids(none.guidelines), ["dev1", "tone", "agents"]);
         assert.notEqual(none.rev, r.rev);
-        const inGroup = await as(DEV, { action: "guidelines", threadId: GROUP, senderId: VIP });
+        const inGroup = await as(DEV, { action: "guidelines", threadId: GROUP, senderId: VIP, forMsgId: "q2" });
         assert.equal(inGroup.group, "g-vip", "a VIP writing in a group: the first matching group is the VIP's");
     });
 
@@ -324,17 +326,26 @@ describe("zalo_inbox guidelines", () => {
 
     it("refuses a conversation the rules keep the agent out of, and one outside the message it answers", async () => {
         const { as, runtime } = setup({ extra: { access: { groups: [], default: "reply" } } });
-        assert.equal(
+        assert.match(
             (await as(DEV, { action: "guidelines", threadId: GROUP })).error,
+            /FOR_MSG_REQUIRED/,
+            "a conversation's guidelines need the message answered",
+        );
+        assert.equal(
+            (await as(DEV, { action: "guidelines" })).error,
             undefined,
-            "no message named: the conversation's rule (reply)",
+            "the account's and its own: no message",
         );
         await runtime.onIncoming(msg({ msgId: "g1" }));
         const r = await as(DEV, { action: "guidelines", threadId: GROUP, forMsgId: "g1" });
         assert.match(r.error, /OUTSIDE_SENDER_RULE/);
         assert.equal((await as(DEV, { action: "guidelines", threadId: CUSTOMER, forMsgId: "g1" })).error, undefined);
         const closed = setup({ extra: { access: { groups: [], default: "none" } } });
-        assert.match((await closed.as(DEV, { action: "guidelines", threadId: GROUP })).error, /CALLER_LEVEL/);
+        await closed.runtime.onIncoming(msg({ msgId: "g2" }));
+        assert.match(
+            (await closed.as(DEV, { action: "guidelines", threadId: CUSTOMER, forMsgId: "g2" })).error,
+            /CALLER_LEVEL/,
+        );
     });
 });
 
@@ -349,8 +360,8 @@ describe("route.guidelines on the messages an agent reads", () => {
         assert.match(forDev.route.guidelinesRev, /^[0-9a-f]{12}$/);
         assert.equal(JSON.stringify(forDev).includes("Ms. Example"), false, "ids only");
         // Another agent viewing everything gets its own list.
-        const [forSales] = runtime.viewFilter([routed], resolveCaller({ credential: SALES }, routing), "all");
-        assert.deepEqual(forSales.route.guidelines, ["chat1", "rest", "tone", "agents"]);
+        // An agent the message did not reach sees none of it, even asking for all (no message it answers).
+        assert.deepEqual(runtime.viewFilter([routed], resolveCaller({ credential: SALES }, routing), "all"), []);
         assert.equal(routed.route.guidelines, undefined, "the buffered message itself is not changed");
     });
 
@@ -366,12 +377,16 @@ describe("route.guidelines on the messages an agent reads", () => {
 describe("zalo_inbox brief", () => {
     it("needs no switch: any agent the rules let read the conversation reads its brief (briefAgents ignored)", async () => {
         const open = setup({ extra: { briefAgents: [] }, briefProvider: async () => ({ text: "b" }) });
-        assert.equal((await open.as(SALES, { action: "brief", threadId: CUSTOMER })).brief.text, "b");
+        await open.runtime.onIncoming(msg({ msgId: "s1" }));
+        const named = { action: "brief", threadId: CUSTOMER, forMsgId: "s1" };
+        assert.equal((await open.as(SALES, named)).brief.text, "b", "an agent the message did not reach, by its rule");
+        assert.match((await open.as(SALES, { action: "brief", threadId: CUSTOMER })).error, /FOR_MSG_REQUIRED/);
         const closed = setup({
             extra: { briefAgents: ["dev"], access: { groups: [], default: "none" } },
             briefProvider: async () => ({ text: "b" }),
         });
-        assert.match((await closed.as(DEV, { action: "brief", threadId: CUSTOMER })).error, /CALLER_LEVEL/);
+        await closed.runtime.onIncoming(msg({ msgId: "s1" }));
+        assert.match((await closed.as(DEV, named)).error, /CALLER_LEVEL/);
         assert.match((await open.as("open", { action: "brief", threadId: CUSTOMER })).error, /NOT_BOUND/);
         assert.match(
             (await open.as("apikey:0123456789ab", { action: "brief", threadId: CUSTOMER })).error,
@@ -401,21 +416,21 @@ describe("zalo_inbox brief", () => {
             },
         });
         await runtime.onIncoming(msg({ msgId: "b1" }));
-        const r = await as(DEV, { action: "brief", threadId: CUSTOMER });
+        const r = await as(DEV, { action: "brief", threadId: CUSTOMER, forMsgId: "b1" });
         assert.equal(r.brief.text, "She ordered twice; prefers mornings.");
         assert.equal(r.brief.rev, "abc");
         assert.deepEqual(
             asked.map((q) => [q.threadId, q.agent]),
             [[CUSTOMER, "dev"]],
         );
-        await as(DEV, { action: "brief", threadId: CUSTOMER });
+        await as(DEV, { action: "brief", threadId: CUSTOMER, forMsgId: "b1" });
         assert.equal(asked.length, 1, "the answer is kept: the provider is not asked again");
     });
 
     it("asks through a routing event, says pending, and returns the answer the serve action brings", async () => {
         const { as, runtime } = setup({ briefWaitMs: 20 });
         await runtime.onIncoming(msg({ msgId: "b2" }));
-        const first = await as(DEV, { action: "brief", threadId: CUSTOMER });
+        const first = await as(DEV, { action: "brief", threadId: CUSTOMER, forMsgId: "b2" });
         assert.equal(first.status, "pending");
         assert.match(first.requestId, /^[0-9a-f]{16}$/);
         const { events } = await runtime.serve({ action: "events" });
@@ -429,7 +444,7 @@ describe("zalo_inbox brief", () => {
         assert.deepEqual(await runtime.serve({ action: "brief", requestId: first.requestId, code: "NO_BRIEF" }), {
             taken: true,
         });
-        const again = await as(DEV, { action: "brief", threadId: CUSTOMER });
+        const again = await as(DEV, { action: "brief", threadId: CUSTOMER, forMsgId: "b2" });
         assert.deepEqual([again.brief, again.code], [null, "NO_BRIEF"]);
         assert.deepEqual(await runtime.serve({ action: "brief", requestId: first.requestId, text: "late" }), {
             taken: false,
@@ -442,7 +457,7 @@ describe("zalo_inbox brief", () => {
             briefProvider: async () => ({ text: "ă".repeat(30_000) }),
         });
         await runtime.onIncoming(msg({ msgId: "b3" }));
-        const r = await as(DEV, { action: "brief", threadId: CUSTOMER });
+        const r = await as(DEV, { action: "brief", threadId: CUSTOMER, forMsgId: "b3" });
         assert.deepEqual([r.brief, r.code], [null, "TOO_LARGE"]);
     });
 });

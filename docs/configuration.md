@@ -538,10 +538,13 @@ account-wide**, only what his rule allows outside: the owner the owner's level, 
 nothing (`OUTSIDE_SENDER_RULE`). This holds on the owner's own key too. **A tool call naming no message**: an owner
 connection (one bound to no agent: the owner's own key, his CLI; and the Companion runtime's own system work, below)
 acts as the owner, at the owner's level, anywhere. Any other connection (a routed agent's key, any agent-bound OAuth
-sign-in, the Companion's key without the header) never gets the owner's rights: in a conversation it names, the rule for
-the people in it (a DM: the peer's group; a group: the group's rule; My Documents: none); account-wide (no
-conversation), `read` only (lookups, lists), a change refused `CALLER_LEVEL`. A send to My Documents is always allowed
-(that is telling the owner); reading it follows the same rule.
+sign-in, the Companion's key without the header) never gets the owner's rights and, naming no message, may only look
+things up: account-wide reads (names, profiles, lookups), and lists of conversations showing only those the rule for
+the people there lets it read (a DM: the peer's group; a group: the group's rule; My Documents: none), without message
+text. Reading, searching or sending in any conversation, My Documents included, and any change to the account are
+refused with **`FOR_MSG_REQUIRED`** (name the message you answer): otherwise an agent could read one conversation by its
+own rule and repeat it into another it answers. A send to My Documents answering a message, or on an owner connection,
+is always allowed (that is telling the owner).
 
 The levels are the account's Behaviour groups, in order, the first that matches the caller wins:
 
@@ -603,14 +606,16 @@ The levels are the account's Behaviour groups, in order, the first that matches 
 - **What a tool call needs**: reading `read`; sending, forwarding, reacting, recalling, typing and marking read
   `reply`; anything that changes the account or a conversation `full`. Every tool and list uses the one decision: a
   conversation the call names is checked there (a message, a poll or a reminder named without it, in the one the cache
-  knows; one the cache does not know is refused unless the caller has the owner's rights, `OUTSIDE_SENDER_RULE` or
-  `CALLER_LEVEL`); a call naming none acts account-wide
+  knows; one the cache does not know is refused unless the caller has the owner's rights, `OUTSIDE_SENDER_RULE`,
+  `FOR_MSG_REQUIRED` or `CALLER_LEVEL`); a call naming none acts account-wide
   (a profile, a friend action, a lookup); the lists and searches (`zalo_list_conversations`, `zalo_list_threads`,
-  `zalo_search_threads`, `zalo_search_messages`, the `zalo_conversation` lists) are filtered to what the caller may read,
+  `zalo_search_threads`, `zalo_search_messages`, the `zalo_conversation` lists) are filtered to what the caller may read
+  (`zalo_search_messages`, whose hits carry text, needs `forMsgId` on a connection that is not the owner's),
   the Zalo Bot conversations (`zb:`) included.
 - **Refusals** (nothing reaches Zalo): `CALLER_LEVEL` (the level does not allow it), `OUTSIDE_SENDER_RULE` (outside
   the conversation of the message named, its sender's rule does not reach), `UNKNOWN_MESSAGE` (the `forMsgId` named is
-  not known here). Each is a `refusedSend` routing event with its `code`. `CALL_CLOSED` and `OUTSIDE_CALL` are never
+  not known here), `FOR_MSG_REQUIRED` (a connection that is not the owner's named no message and asked for a
+  conversation's content, a send or a change). Each is a `refusedSend` routing event with its `code`. `CALL_CLOSED` and `OUTSIDE_CALL` are never
   sent any more.
 - **On a message** an agent reads: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, its sender's
   rule as it reached this agent: `level` the sender's level, `by` how it reached it (`trigger`, `rule`, `observe`,
@@ -692,7 +697,7 @@ assistant can reach the other agents bound to the account too. The block holds `
 - **`zalo_inbox` `guidelines`** (`threadId`, `threadType`, `senderId` optional) returns those in force for the caller,
   narrowest first (the order above), with the conversation's `group` and a `rev` (12 hex characters that
   change when one of them is added, removed or edited). A conversation the caller may not read is refused with the access decision's code (`CALLER_LEVEL`,
-  `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`); an unbound connection gets none.
+  `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`, `FOR_MSG_REQUIRED`); an unbound connection gets none.
 - **Every routed message** an agent reads (`zalo_get_messages`, `zalo_wait_for_message`) carries
   `route.guidelines: [ids]` and `route.guidelinesRev` for that agent, never the text: the agent reads them again when the
   rev changes.
@@ -700,9 +705,9 @@ assistant can reach the other agents bound to the account too. The block holds `
 
 **The Chat history brief.** Any agent bound to the account, the Companion aside, whose rules let it read a
 conversation may read the assistant's brief of it (its memory of it) with **`zalo_inbox` `brief`** (`threadId`;
-`forMsgId` optional); there is no switch per agent (`routing.briefAgents` is still accepted and ignored). Refusals:
+`forMsgId` needed on a connection that is not the owner's); there is no switch per agent (`routing.briefAgents` is still accepted and ignored). Refusals:
 `NOT_BOUND`, `NOT_FOR_ASSISTANT` (the Companion has its briefs itself), the access decision's codes (`CALLER_LEVEL`,
-`OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`: the rules do not let the agent read that conversation). The engine never reads the assistant's files: it emits a `briefRequest`
+`OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`, `FOR_MSG_REQUIRED`: the rules do not let the agent read that conversation). The engine never reads the assistant's files: it emits a `briefRequest`
 routing event (`requestId`, `threadId`, `agent`; ids only) and waits up to 20 s for the answer, which comes through
 `POST /access/<ownId>/routing` `{action: "brief", requestId, threadId, text, rev}` or `{…, code}` (`NO_BRIEF`,
 `COMPANION_DID_NOT_ANSWER`, `TOO_LARGE`, `COMPANION_ERROR`); a brief is at most 48 KB (UTF-8). The reply is
@@ -716,8 +721,8 @@ where the agents' calls of the account's assistant features go. With it, every M
 and `args` it calls one (`{result}`, an error result marked as one). Each request carries **`actingFor`**, the engine's
 own access decision (above), never something the caller sent: `{owner, callId: null, forMsgId, level, group,
 callerId, threadId}`. Naming a message (`forMsgId`): that sender's rule (`owner` true for the owner's own message).
-Naming none: the owner (`owner` true, `forMsgId` null) on an owner connection; else the rule for the people in the
-conversation named (`threadId`), or `read` naming none. `callId` is always null (kept one release). The receiver gives
+Naming none: the owner (`owner` true, `forMsgId` null) on an owner connection; any other connection only naming no
+conversation (`owner` false, `level` read); with a `threadId` it is refused `FOR_MSG_REQUIRED`. `callId` is always null (kept one release). The receiver gives
 exactly those rights. The owner's proofs of 3.8
 are gone (`ownerRequest`, the `verify` op, `msgId`, `zalo_inbox` `owner_access`, `owner-proofs.json`), and so is the
 console's owner mark on an OAuth grant: `PUT /access/<ownId>/oauth/grants/<grantId>/owner` answers 200 `{grantId,
@@ -727,7 +732,7 @@ accountId, agent, sub?, threadId?, actingFor}` or `{op: "call", accountId, agent
 args}` (`agent` is null for a connection bound to none, with `connection: {credential, name}`); a refusal is `{code,
 message}` and reaches the agent as `<code>: <message>`. A list waits 20 s, a call 90 s (`ASSISTANT_UNREACHABLE`
 otherwise; a call may then have been done). Refusals by the engine: `NOT_FOR_ASSISTANT` (the assistant's own
-connection), `ASSISTANT_OFF` (no key), and the access decision's (`CALLER_LEVEL`, `OUTSIDE_SENDER_RULE`,
+connection), `ASSISTANT_OFF` (no key), and the access decision's (`CALLER_LEVEL`, `OUTSIDE_SENDER_RULE`, `FOR_MSG_REQUIRED`,
 `UNKNOWN_MESSAGE`).
 Default: none (not offered). Bound agents are told about it in their MCP instructions.
 

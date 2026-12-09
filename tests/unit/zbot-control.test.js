@@ -10,7 +10,7 @@ import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { CONFIG_DIR, getAccountDir } from "../../src/core/credentials.js";
-import { BOT_DEFAULTS, checkBots, resolveBots } from "../../src/core/zbot/settings.js";
+import { BOT_DEFAULTS, KICKED_NOTICE_DEFAULTS, checkBots, resolveBots } from "../../src/core/zbot/settings.js";
 import { validatePolicy } from "../../src/core/policy-schema.js";
 import { checkRouting, decide } from "../../src/core/message-router.js";
 import { createRouterRuntime } from "../../src/mcp/router-runtime.js";
@@ -105,6 +105,7 @@ describe("the bots block", () => {
             events: null,
             source: "default",
             error: null,
+            kickedNotice: KICKED_NOTICE_DEFAULTS,
         });
         const config = { bots: { a: {} }, accounts: { 1001: { bots: { b: {} } } } };
         assert.equal(resolveBots({ config, accountId: "1001", policy: null }).bots[0].slug, "b");
@@ -174,7 +175,16 @@ describe("routing: the channel condition and the bot's handler", () => {
         const bare = checkRouting({ enabled: true, routes: [cfg.routes[2]], default: { target: "human" } }).value;
         const handled = decide(botMsg("shop"), { cfg: bare, agents: AGENTS, botTarget: "dev" });
         assert.deepEqual([handled.to, handled.by], ["dev", "bot"]);
-        assert.equal(decide(botMsg("shop"), { cfg: bare, agents: AGENTS, botTarget: null }).to, "human");
+        // No handler (routes): the Companion when it is on, whatever the default; with none, the default.
+        assert.deepEqual(
+            [
+                decide(botMsg("shop"), { cfg: bare, agents: AGENTS, botTarget: null }).to,
+                decide(botMsg("shop"), { cfg: bare, agents: AGENTS, botTarget: null }).by,
+            ],
+            ["ai", "bot"],
+        );
+        const noCompanion = AGENTS.filter((a) => a.kind !== "companion");
+        assert.equal(decide(botMsg("shop"), { cfg: bare, agents: noCompanion, botTarget: null }).to, "human");
         // Only a bot's message takes a handler.
         const personal = { threadId: "5001", threadType: "dm", senderId: "5001", text: "hi", type: "text" };
         assert.equal(decide(personal, { cfg, agents: AGENTS, botTarget: "ai" }).to, "dev");
@@ -542,6 +552,16 @@ describe("the fleet controller: bot events and bots/wake", () => {
         });
         const r2 = await idle.wake();
         assert.deepEqual([r2.code, r2.body.code, r2.body.reason], [409, "BOT_IDLE", "signed_out"]);
+        // Open elsewhere, the daemon's bots still receive (notice-only): the event is pulled now.
+        const elsewhere = controller({
+            relay: async () => ({
+                ok: true,
+                nudged: true,
+                gate: { open: false, reason: "yielded", noticeOnly: true },
+            }),
+        });
+        const r2b = await elsewhere.wake();
+        assert.deepEqual([r2b.code, r2b.body.running, r2b.body.nudged], [200, true, true]);
         const stopped = controller({ running: false });
         const r3 = await stopped.wake();
         assert.deepEqual([r3.code, r3.body.started], [202, true]);

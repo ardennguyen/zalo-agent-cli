@@ -184,12 +184,19 @@ DELETE /zalo/admin/access/<ownId>/bots/shop   unlink it (its webhook removed at 
 | `quota.monthly` | `3000` | the bot's sends a month (Zalo Basic); set your Zalo plan's figure |
 | `quota.warnAt` | `0.8` | the share of the quota that turns its state to `warning` |
 
+Beside the bots, the block takes **`kickedNotice`** `{chat, owner}` (not a bot: a bot's name is lowercase), the texts
+notice-only mode sends while the account is open elsewhere (below), each 1-2000 characters. `{account}` is the account's
+name and `{since}` when it started (`HH:mm dd/MM`, Vietnam time). Unset, the defaults: `chat` "The assistant is paused
+for now. Your message has been received.", `owner` "Zalo account {account} is open somewhere else, so the assistant
+stopped at {since}. Sign the account in again to resume."
+
 It is the live policy's `bots` key (an account's own policy; the whole block is one key) or `mcp-config.json`'s `bots` (or `accounts.<ownId>.bots`); `botEvents` likewise. A change applies at once. A block with a mistake runs no bot and says why in `GET …/bots` (`error`).
 
 ### 3. What the daemon does
 
 - **Its own process.** The receiving loops run in a child process the daemon forks (`zbot-worker.js`), so a slow Bot API never holds the personal listener. It ends with the daemon. The daemon keeps the store, the agents' buffer, routing and the webhook.
 - **Tied to a working login.** While the account's login is healthy (connected, or parked on demand) the bots run. When it is broken (`login_needed`), signed out, yielded to another session or kicked, they do nothing: no `getUpdates`, no event pulled from the edge (it keeps them), no send (`BOT_IDLE`). The status says why (`reason`: `login_broken`, `signed_out`, `yielded`, `kicked`); they resume when the login is healthy again. A parked on-demand account does not wake its Zalo socket for a bot: a bot needs none.
+- **Notice-only while the account is open elsewhere** (`kicked`, `yielded`, `signed_out`, with the daemon still up). The bots keep receiving (polling, or pulling from the edge), and every update is stored as always, but no agent is handed it and no agent may send (`BOT_IDLE`). Instead: each chat that writes to a bot gets `kickedNotice.chat` once for the whole outage (never the owner's chats), and the bot's owner chats (the direct chats of the ids its `owners` names) get `kickedNotice.owner` when it starts and once more 30 minutes later if it still lasts. The notices are sent as plain text, paced, counted toward the quota and stored like any send. The messages are held, at most 2,000, and handed to the agents in order once the login is healthy again, flagged `recovered: true` and `catchUp: true` with their original `timestamp` (the webhook sends them behind every live event). The outage (when it started, the chats told, the owner notices sent, the held messages) is kept sealed with the bot state, so a restart neither repeats a notice nor loses a message. `GET …/bots` says it: `gate: {open: false, reason, noticeOnly: true, since}`. A daemon that ends on a kick (always-on, exit 3) runs no bot: nothing answers until it is started again.
 - **The lease.** In leased mode only the engine holding the account's lease runs its bots; an update fetched as the lease ends is not stored (the next holder takes over).
 - **Polling back to back.** In poll mode the next `getUpdates` is opened at once after every reply (updates, Zalo's 408, or its gateway's 504/502), with no pause: Zalo delivers an event only to a call open when it happens. Only a real failure (no answer, 403, another 5xx) waits: 1 s, doubling to 5 s. The edge's event stream (webhook mode) backs off 1 s doubling to 60 s (the edge keeps the events). A 401 stops that bot (`tokenState: "invalid"`) until a new token is linked.
 - **Another app takes the bot.** A bot has one webhook URL at Zalo, and a new `setWebhook` (another app or bot builder given the token) replaces it with no notice to the previous holder; `getWebhookInfo` (`url`, `updated_at`) is the only way to see it. The daemon never fights over it:
@@ -214,7 +221,7 @@ Zalo posts each update to `webhookUrl` with `X-Bot-Api-Secret-Token`; your edge 
 {"op": "ack", "accountId": "<ownId>", "upTo": "<event id>"}
 ```
 
-An event is acknowledged only once it is stored; one that was not (the login went unhealthy, the store failed) stays queued at the edge. To have an event handled at once, the edge calls the fleet controller's `POST /zalo/admin/accounts/<ownId>/bots/wake` after queuing it: a running daemon pulls now (`200`); a stopped one is started (`202`); `409 BOT_IDLE {reason}` when its login is unhealthy or it was kicked (the event waits; a bot event never takes an account back from another session).
+An event is acknowledged only once it is stored; one that was not (the login went unhealthy, the store failed) stays queued at the edge. To have an event handled at once, the edge calls the fleet controller's `POST /zalo/admin/accounts/<ownId>/bots/wake` after queuing it: a running daemon pulls now (`200`); a stopped one is started (`202`); `409 BOT_IDLE {reason}` when its login is unhealthy or it was kicked (the event waits; a bot event never takes an account back from another session). A running daemon whose account is open elsewhere pulls it (`200`: notice-only).
 
 ## Limits of the Bot API
 

@@ -83,6 +83,8 @@ export function registerMCPWebhookCommands(mcp, program) {
                 outbox: stats && {
                     path: outboxPath(accountDir),
                     pending: stats.pending,
+                    // Of them, messages recovered after a drop: sent only while no live event waits.
+                    pendingRecovered: stats.pendingRecovered ?? 0,
                     dead: stats.dead,
                     oldestPendingAt: iso(stats.oldestPendingAt),
                     oldestPendingAgeMs: stats.oldestPendingAt ? Math.max(0, Date.now() - stats.oldestPendingAt) : 0,
@@ -98,6 +100,8 @@ export function registerMCPWebhookCommands(mcp, program) {
                 const o = result.outbox;
                 info(`Account ${ownId}  daemon: ${daemon.running ? `running (pid ${daemon.pid})` : "not running"}`);
                 info(`Queued: ${o.pending}${o.pending ? `  (oldest waiting ${age(o.oldestPendingAgeMs)})` : ""}`);
+                if (o.pendingRecovered)
+                    info(`  of them recovered after a drop: ${o.pendingRecovered} (sent once no live event waits)`);
                 info(`Dead-lettered: ${o.dead}${o.dead ? "  (zalo-agent mcp webhook list --dead)" : ""}`);
                 info(`Delivered since the outbox was created: ${o.deliveredTotal}`);
                 info(`Last delivery: ${o.lastSuccessAt ?? "never"}`);

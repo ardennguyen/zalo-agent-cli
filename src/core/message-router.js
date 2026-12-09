@@ -22,9 +22,12 @@
  *     awayNotice         the owner's guidance for the absence notice the default route's agent writes (null: none)
  *     myDocuments        {handler: companion | routes | agent:<slug>, words}: where the owner's own My Documents messages
  *                        go. My Documents is also his folder of notes and files, so only a tagged message is for an
- *                        agent: with an agent handler `@<word>` at the start or `#<word>` anywhere (its slug or one of
- *                        `words`); with `routes` a route's trigger or `@<agent>`. Anything else goes to nobody (observed
- *                        only). Unset: My Documents is routed like any chat.
+ *                        agent: with an agent handler the call forms that work elsewhere for that agent, `@` in call
+ *                        position and `#` anywhere outside quotes, of its slug, its name (several words too: "@Shop
+ *                        AI"), its `callNames` or one of `words` (the plain name as the whole message or followed by
+ *                        "," or ":" for a name), case and accents ignored ({@link myDocumentsCall}); with `routes` a
+ *                        route's trigger or `@<agent>`. Anything else goes to nobody (observed only). Unset: My
+ *                        Documents is routed like any chat.
  *     callNames          {<agent slug>: [names]}: the other names a responder answers to, as the console shows them (the
  *                        Companion's trigger, its name and its other names, "@AI", "Shop AI"): each calls it like a
  *                        trigger, `@Name` or `#Name` in call position, or the plain name as the whole message or
@@ -324,8 +327,15 @@ export function checkRouting(value) {
             return { error: "myDocuments.handler is companion, routes or agent:<slug>" };
         if (md.words !== undefined && (!Array.isArray(md.words) || md.words.length > 20))
             return { error: "myDocuments.words is not a list of at most 20 words" };
-        const mdWords = [...new Set((md.words ?? []).map((w) => bareWord(w)).filter((w) => w && w.length <= 40))];
-        myDocuments = { handler, words: mdWords };
+        const given = (md.words ?? []).map((w) => String(w ?? "")).filter((w) => w.trim() && w.trim().length <= 40);
+        const mdWords = [...new Set(given.map((w) => bareWord(w)).filter(Boolean))];
+        // Each word as its words too ("Trợ lý": trợ, lý), so a name of several words calls as it does elsewhere.
+        const names = [];
+        for (const w of given) {
+            const n = nameWords(w);
+            if (n.length && !names.some((x) => x.join(" ") === n.join(" "))) names.push(n);
+        }
+        myDocuments = { handler, words: mdWords, names };
     }
     if (v.aiMarks !== undefined && v.aiMarks !== null && (!Array.isArray(v.aiMarks) || v.aiMarks.length > MAX_AI_MARKS))
         return { error: `aiMarks is not a list of at most ${MAX_AI_MARKS} marks` };
@@ -462,6 +472,48 @@ export function nameWords(name) {
         .toLowerCase()
         .split(/\s+/u)
         .filter(Boolean);
+}
+
+/**
+ * A text without case or Vietnamese accents ("Trợ Lý" is "tro ly", "Đức" is "duc"): how My Documents compares a call
+ * with the agent's names.
+ *
+ * @param {string} s
+ * @returns {string}
+ */
+export function foldText(s) {
+    return String(s ?? "")
+        .normalize("NFD")
+        .replace(/\p{M}+/gu, "")
+        .replace(/đ/g, "d")
+        .replace(/Đ/g, "D")
+        .toLowerCase()
+        .normalize("NFC");
+}
+
+/**
+ * Whether a message in the owner's My Documents calls an agent: the call forms that work elsewhere for it (owner,
+ * 2026-12-09), case and accents ignored. `@word` in call position or `#word` anywhere outside quotes of a one-word name
+ * (its slug, a word of `myDocuments.words`, a name's words run together: `#ShopAI`); and a name of several words, its
+ * own name or a call name, as {@link nameCalled} and {@link tagCalledAnywhere} read it ("@Shop AI …", "Shop AI: …",
+ * "… #Shop AI …").
+ *
+ * @param {string} text - the call text
+ * @param {{slug: string, agentName?: string|null, words?: string[], names?: string[][], callNames?: string[][]}} o
+ * @returns {boolean}
+ */
+export function myDocumentsCall(text, { slug, agentName = null, words = [], names = [], callNames = [] }) {
+    const t = foldText(text);
+    const full = [...(agentName ? [nameWords(agentName)] : []), ...names, ...callNames]
+        .map((n) => n.map(foldText).filter(Boolean))
+        .filter((n) => n.length);
+    const single = new Set(
+        [slug, ...words, ...full.map((n) => n.join(""))].map((w) => foldText(bareWord(w))).filter(Boolean),
+    );
+    const hit = (w) => single.has(foldText(bareWord(w)));
+    if (callWords(t).some((w) => w.startsWith("@") && hit(w))) return true;
+    if (hashtagsOutsideQuotes(t).some(hit)) return true;
+    return full.some((n) => Boolean(nameCalled(t, n)) || tagCalledAnywhere(t, n));
 }
 
 /** A trigger word without its `@`/`#`, its spaces and its case ("@AI" and "#ai" are one word). */
@@ -843,6 +895,12 @@ export function decide(msg, ctx) {
         return !agent.enabled || p.state === "disabled";
     }
 
+    // The account's Companion when it is on (not turned off by the owner or the plan), else null.
+    function companionOn() {
+        const c = agents.find((a) => a.kind === "companion") ?? null;
+        return c && !turnedOff(c) ? c : null;
+    }
+
     // A message for an agent stays with it. A `service` (the companion) is always ready. A `client` that is offline
     // (no open wait: ctx.connectionOf, src/mcp/agents.js connectionState) keeps it queued until it connects again, and
     // the sender is told once per conversation and absence (`notice.away`); no other agent answers in its place. Only
@@ -875,7 +933,14 @@ export function decide(msg, ctx) {
             notice: { owner: true },
             ...extra,
         });
-        const steps = [...(route?.fallback ?? []), cfg.default.target, ...(cfg.default.fallback ?? [])];
+        // A Zalo Bot's message: the Companion, when it is on, before the default route (step 4b below).
+        const botCompanion = msg.channel?.kind === "bot" ? (companionOn()?.slug ?? null) : null;
+        const steps = [
+            ...(route?.fallback ?? []),
+            ...(botCompanion ? [botCompanion] : []),
+            cfg.default.target,
+            ...(cfg.default.fallback ?? []),
+        ];
         const tried = new Set([a.slug]);
         for (const step of steps) {
             // An automatic reply answers the customer; the owner is told too.
@@ -935,11 +1000,17 @@ export function decide(msg, ctx) {
             ? md.handler.slice(6)
             : (agents.find((a) => a.kind === "companion")?.slug ?? null);
         if (slug) {
-            const words = new Set([bareWord(slug), ...md.words]);
-            const viaAt = ats.some((t) => words.has(bareWord(t)));
-            // `#word` anywhere outside quotes (owner, 2026-12-08), `@word` in call position.
-            const viaTag = hashtagsOutsideQuotes(callText ?? "").some((t) => words.has(bareWord(t)));
-            if (viaAt || viaTag) {
+            // The call forms that work elsewhere for this agent (owner, 2026-12-09): its slug, its name of one word
+            // or several, its call names and `words`; `@` in call position, `#` anywhere outside quotes; case and
+            // accents ignored.
+            const tagged = myDocumentsCall(callText ?? "", {
+                slug,
+                agentName: agentOf(slug)?.name ?? null,
+                words: md.words ?? [],
+                names: md.names ?? [],
+                callNames: cfg.callNames?.[slug] ?? [],
+            });
+            if (tagged) {
                 trace.push(`my documents: tagged for ${slug}`);
                 return result(slug, "myDocuments");
             }
@@ -1100,6 +1171,17 @@ export function decide(msg, ctx) {
     if (msg.channel?.kind === "bot" && ctx.botTarget) {
         trace.push(`bot ${msg.channel.bot}: handler ${ctx.botTarget}`);
         return result(ctx.botTarget, "bot");
+    }
+
+    // 4b. A Zalo Bot's message no call, rule or handler took goes to the account's Companion when it is on, whatever the
+    // default target (owner, 2026-12-09): someone writing to the bot expects an answer, and the default route (the
+    // owner in his Zalo apps, as a rule) never answers in a bot's conversation. With the Companion off, the default.
+    if (msg.channel?.kind === "bot") {
+        const c = companionOn();
+        if (c) {
+            trace.push(`bot ${msg.channel.bot}: no route takes it, the Companion answers`);
+            return result(c.slug, "bot");
+        }
     }
 
     // 5. The default route.

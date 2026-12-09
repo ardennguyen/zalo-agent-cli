@@ -16,7 +16,9 @@
  *     POST   /accounts/<ownId>/bots/wake            an event for one of the account's Zalo Bots waits at the edge: a
  *                                                   running daemon pulls now (200 {running: true, gate}); a stopped
  *                                                   one is started (202 {started: true}), unless it was kicked or its
- *                                                   login is unhealthy (409 BOT_IDLE {reason}: the edge keeps the event)
+ *                                                   login is unhealthy (409 BOT_IDLE {reason}: the edge keeps the event);
+ *                                                   a running daemon whose account is open elsewhere pulls it too
+ *                                                   (notice-only: stored and held, the chat told once)
  *     POST   /accounts/<ownId>/logout               guarded: 409 {confirmToken} first, then X-Confirm: <token>
  *     DELETE /accounts/<ownId>                      guarded the same way: stop, `account remove` (crypto-shred)
  *     ...    /accounts/<ownId>/jobs[...]            sync, attachment download and purge jobs (./fleet-jobs.js)
@@ -481,7 +483,8 @@ export function createFleetController({
             // running is started (its bots run once its login is healthy), never one another session kicked out.
             const r = await relay(ownId, "/bots", { action: "nudge" });
             if (r?.ok) {
-                if (r.gate && r.gate.open === false)
+                // The account open elsewhere: the bots still receive (notice-only), so the event is pulled now.
+                if (r.gate && r.gate.open === false && r.gate.noticeOnly !== true)
                     return (
                         send(res, 409, {
                             error: `the account's bots are idle (${r.gate.reason}): the event stays queued`,

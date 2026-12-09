@@ -259,9 +259,16 @@ export function createRouterRuntime({
     const cfgNow = () => routingNow().cfg;
     const accessNow = () => routingNow()?.access ?? null;
     const on = () => Boolean(cfgNow()?.enabled);
+    // The account's My Documents: its own id, its self-chat id (the session's `send2me_id`, remembered once seen, so a
+    // parked socket without a session context still knows it), or `me` as the tools name it: `route_test` on it
+    // takes the same My Documents path as a live message there (owner, 2026-12-09).
+    let knownSend2me = null;
     const isMyDocuments = (threadId) => {
         const { ownId, send2meId } = ids();
-        return [ownId, send2meId].some((x) => x && String(x) === String(threadId));
+        if (send2meId) knownSend2me = String(send2meId);
+        const t = String(threadId ?? "");
+        if (t.toLowerCase() === "me") return true;
+        return [ownId, knownSend2me].some((x) => x && String(x) === t);
     };
 
     // The owner's other accounts, by phone (routing.ownerPhones), and the people of the access and guideline groups

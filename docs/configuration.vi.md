@@ -401,7 +401,9 @@ của nó), và **tin trả lời** trích một tin agent đã gửi hoặc m�
 gắn thẻ tài khoản; khi tài khoản được gắn thẻ, thẻ đó được bỏ đi trước khi đọc lệnh gọi. Sau đó là bảng **luồng** (khớp
 đầu tiên: `threads`, `threadType`, `myDocuments`, `senders`, nhãn Zalo `labels`, `kinds`, khung giờ `window`,
 `mentionsAccount` cho tin nhóm nhắc tới tài khoản hoặc @All; xem **Luồng nhận ai** bên dưới), rồi người xử lý riêng của một Zalo Bot (bot có `handler`
-là một agent: `route.by: "bot"`), rồi **mặc định**. **`@end`** của chủ đóng mọi cuộc gọi đang mở trong cuộc trò chuyện
+là một agent: `route.by: "bot"`), rồi, với tin của Zalo Bot, **Trợ lý (Companion)** của tài khoản khi nó đang bật (không bị
+tắt), bất kể đích của luồng mặc định (`route.by: "bot"`: luồng mặc định, thường là chủ trong ứng dụng Zalo, không
+bao giờ trả lời trong cuộc trò chuyện của bot), rồi **mặc định**. **`@end`** của chủ đóng mọi cuộc gọi đang mở trong cuộc trò chuyện
 đó. Mỗi tin được phân cho một agent mở một cuộc gọi (bên dưới). Trạng thái hiện diện không bao giờ làm tin
 đổi hướng. **Dịch vụ** luôn nhận tin. **Client** đang ngoại tuyến vẫn giữ tin của nó: tin được phân cho nó với
 `route.queued: true` (sự kiện `queued` và một dòng log), và client đọc chúng theo thứ tự khi kết nối lại. Client trực
@@ -430,9 +432,12 @@ bên cạnh được tính là `device`.
 
 **`routing.myDocuments`** (tài khoản) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: tin của chủ
 trong My Documents đi đâu. My Documents cũng là thư mục ghi chú và tệp của chủ, nên khi có khóa này chỉ tin được gắn thẻ
-mới tới agent: với handler là một agent, `@<từ>` hoặc `#<từ>` ở vị trí gọi (slug của agent hoặc một từ trong
-`words`, so sánh bỏ `@`/`#`, khoảng trắng và hoa thường); với `routes`, từ kích hoạt của một luồng hoặc `@<agent>`. Mọi
-tin khác, kể cả tin trả lời, tới `nobody` (`route.by: "myDocuments"`, chỉ được ghi nhận). Không đặt: My Documents được
+mới tới agent: với handler là một agent, đúng các cách gọi agent đó ở nơi khác: `@` ở vị trí gọi và `#` ở bất
+kỳ đâu ngoài ngoặc kép, với slug của nó, tên của nó (cả tên nhiều từ: `@Shop AI …`, `#Shop AI`, `#ShopAI`), các
+`callNames` của nó hoặc một từ trong `words`, và tên hay tên gọi viết trơn khi là cả tin hoặc theo sau là `,` hoặc `:`;
+không phân biệt hoa thường và dấu tiếng Việt (`@tro ly` gọi "Trợ lý"). Với `routes`, từ kích hoạt của một luồng hoặc
+`@<agent>`. Mọi tin khác, kể cả tin trả lời, tới `nobody` (`route.by: "myDocuments"`, chỉ được ghi nhận). `route_test`
+của `zalo_inbox` và ô thử của console đi đúng đường đó cho cuộc trò chuyện của chính tài khoản hoặc `me`. Không đặt: My Documents được
 định tuyến như mọi cuộc trò chuyện. `owners` của một Zalo Bot (`bots.<tên>.owners`) làm tin của chủ gửi bot được tính
 là của chủ với `senders: owner`.
 
@@ -932,7 +937,7 @@ Các API chính thức không có khóa `mcp-config.json` nào; biến môi trư
 | `ownMyDocuments` | chưa đặt (= `false`) | `true` chuyển tin của chủ tài khoản trong My Documents của mình tới agent, có `isSelf: true` (xem biến ở trên) |
 | `readMarks` | chưa đặt (= `"off"`) | `"on"` cho phép tự đánh dấu đã đọc các cuộc trò chuyện của tài khoản trên Zalo (tài khoản tự động hoàn toàn); `"off"` để chúng chưa đọc cho chủ tài khoản (xem biến ở trên) |
 | `routing` | chưa đặt (không có agent, hiện dấu, `90s`) | `{agents, marks, presenceWindow}`: các agent dùng chung tài khoản, gắn với thông tin xác thực, và dấu của chúng (§1 "Nhiều agent dùng chung một tài khoản") |
-| `bots` | chưa đặt (không bot nào chạy, không gì thay đổi) | `{<bot>: {mode, handler, enabled, pollTimeout, webhookUrl, pacing, quota}}`: các Zalo Bot của tài khoản mà daemon chạy (mặc định: `webhook` khi bot có `webhookUrl`, nếu không thì `poll` (chỉ để phát triển và thử nghiệm: Zalo không giữ hàng đợi), `companion`, `30` (tối đa 50), `1s` mỗi cuộc trò chuyện, `10` lần mỗi giây mỗi bot, `3000` mỗi tháng); token đến qua admin API, không bao giờ ở đây ([zalo-bot.vi.md](zalo-bot.vi.md#trong-daemon-của-tài-khoản-kênh-bot)) |
+| `bots` | chưa đặt (không bot nào chạy, không gì thay đổi) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota}, kickedNotice?: {chat, owner}}`: các Zalo Bot của tài khoản mà daemon chạy, và các thông báo chúng gửi khi tài khoản đang mở ở nơi khác (`kickedNotice`, mặc định tiếng Anh trung tính) (mặc định: `webhook` khi bot có `webhookUrl`, nếu không thì `poll` (chỉ để phát triển và thử nghiệm: Zalo không giữ hàng đợi), `companion`, `30` (tối đa 50), `1s` mỗi cuộc trò chuyện, `10` lần mỗi giây mỗi bot, `3000` mỗi tháng); token đến qua admin API, không bao giờ ở đây ([zalo-bot.vi.md](zalo-bot.vi.md#trong-daemon-của-tài-khoản-kênh-bot)) |
 | `botEvents` | chưa đặt | `{url}`: luồng sự kiện của edge mà các bot chế độ webhook được kéo từ đó ([zalo-bot.vi.md](zalo-bot.vi.md#4-chế-độ-webhook-luồng-sự-kiện-của-edge)) |
 | `allowPinArgument` | chưa đặt (= `false`) | `true` cho các tool trò chuyện ẩn nhận PIN qua input; khi đó PIN nằm trong log của client |
 | `approval.secret` | không đặt (= `auto`) | `auto`, `pin`, `password` hoặc `none`: trang duyệt hỏi thêm gì ngoài một cú bấm (xem biến ở trên) |
@@ -1062,6 +1067,7 @@ CRM cần ba thứ từ một tài khoản: **nghe** tin mới, **gửi**, và *
 
 - `mcp start` gửi `{event: "message", accountId, msgId, threadId, threadType, senderId, senderName, text, timestamp, type, attachment, replyTo}` cho mỗi tin qua được `watchThreads`. `listen -w` gửi dạng khác, phong phú hơn (`{accountId, event, msgId, threadId, type, isSelf, uidFrom, dName, msgType, content, …}`) và cả sự kiện bạn bè, nhóm, reaction, đã đọc. Chọn một cách cho mỗi tài khoản.
 - Mỗi lần gửi kèm `Authorization: Bearer <secret>` và `X-Zalo-Signature: sha256=<HMAC-SHA256 dạng hex của body gốc>`. Xác minh chữ ký trên **byte gốc**: [`clients/crm-webhook-receiver.mjs`](config-samples/clients/crm-webhook-receiver.mjs) (Node) và [`clients/crm_webhook_receiver.py`](config-samples/clients/crm_webhook_receiver.py) (Python) làm đúng việc đó.
+- **Sự kiện trực tiếp đi trước.** Tin được lấy lại sau khi mất kết nối (lượt bắt kịp của self-heal, khôi phục khoảng trống, tin của Zalo Bot được giữ lại khi tài khoản đang mở ở nơi khác) mang `recovered: true` bên cạnh `catchUp: true`, giữ `timestamp` gốc, và chờ trong làn thứ hai của outbox, chỉ được gửi khi không còn sự kiện trực tiếp nào chờ: hàng nghìn tin cũ tồn đọng không bao giờ giữ chân một tin mới. Cả hai làn còn nguyên sau khi khởi động lại; `mcp webhook status` đếm riêng các tin được lấy lại (`pendingRecovered`).
 - **Giao nhận bền vững, đúng thứ tự, ít nhất một lần.** Mỗi sự kiện được ghi vào `webhook-outbox.db` trong thư mục tài khoản trước khi gửi, nên bên nhận hỏng, chậm (mỗi POST có 10 giây) hoặc trả khác 2xx chỉ tạo ra tồn đọng chứ không mất tin: bên gửi thử lại với thời gian chờ 1 giây nhân đôi đến 30 giây (không bao giờ lâu hơn, nên hàng tồn bắt đầu được gửi trong vòng nửa phút sau khi bên nhận hoạt động lại), giữ mọi sự kiện phía sau sự kiện đang lỗi để không đảo thứ tự, và tiếp tục sau khi khởi động lại hoặc bị sập. Payload bị bên nhận từ chối vì sai định dạng (400, 413, 422) được chuyển vào **dead-letter**, sự kiện chưa giao quá `ZALO_WEBHOOK_MAX_AGE` (24 giờ) cũng vậy. Theo dõi bằng `zalo-agent mcp webhook status`, xem bằng `mcp webhook list --dead`, đưa trở lại hàng đợi bằng `mcp webhook retry`.
 - **Trả 2xx ngay, xử lý sau, và loại trùng theo id tin nhắn.** Ít nhất một lần nghĩa là một tin có thể đến hai lần (sập sau khi bạn trả lời nhưng trước khi bên gửi kịp ghi nhận). Mỗi POST có `X-Zalo-Attempt` và `X-Zalo-Delivery: <đầu>-<cuối>` (số thứ tự trong outbox).
 - **Gộp (batch).** Với `ZALO_WEBHOOK_BATCH_SIZE=10`, tối đa mười sự kiện đang chờ đi chung một POST dạng `{"event":"batch","accountId":…,"count":N,"events":[…]}`, chữ ký tính trên toàn bộ body; một sự kiện đơn lẻ vẫn là payload thường. Các bộ nhận mẫu xử lý được cả hai. Bật khi tồn đọng hoặc nhiều tài khoản khiến một POST mỗi tin là quá nhiều.

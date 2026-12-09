@@ -401,7 +401,9 @@ name (`@dev …` or `#dev`, from the owner, or from anyone when a route to that 
 account; when the account is tagged, its tag is left out before the call is read. Then the **routes** table (first
 match: `threads`, `threadType`, `myDocuments`, `senders`, Zalo `labels`, `kinds`, a time `window`, `mentionsAccount` for
 a group message that mentions the account or @All; see **Who a route takes** below), then a Zalo Bot's own handler (a bot whose `handler` names an agent:
-`route.by: "bot"`), then the **default**. The owner's **`@end`** closes every call open in that conversation. Each
+`route.by: "bot"`), then, for a Zalo Bot's message, the account's **Companion** when it is on (not turned off), whatever
+the default's target (`route.by: "bot"`: the default route, the owner in his Zalo apps as a rule, never answers
+in a bot's conversation), then the **default**. The owner's **`@end`** closes every call open in that conversation. Each
 message routed to an agent opens a call (below). Presence never moves a message. A
 **service** is always routed to. A **client** that is offline keeps its message: it is routed to it with
 `route.queued: true` (a `queued` routing event, and a log line) and the client reads it, in order, when it connects
@@ -430,9 +432,12 @@ another process beside it counts as `device`.
 
 **`routing.myDocuments`** (account) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: where the
 owner's own messages in My Documents go. My Documents is also his folder of notes and files, so with this key only a
-tagged message goes to an agent: with an agent handler, `@<word>` or `#<word>` in call position (the agent's slug
-or one of `words`, compared without `@`/`#`, spaces or case); with `routes`, a route's trigger or `@<agent>`. Anything
-else, a reply included, goes to `nobody` (`route.by: "myDocuments"`, observed only). Unset: My Documents is routed
+tagged message goes to an agent: with an agent handler, the call forms that work elsewhere for that agent:
+`@` in call position and `#` anywhere outside quotes, of its slug, its name (several words too: `@Shop AI …`,
+`#Shop AI`, `#ShopAI`), its `callNames` or one of `words`, and its name or a call name plain as the whole message or
+followed by `,` or `:`; case and Vietnamese accents are ignored (`@tro ly` calls "Trợ lý"). With `routes`, a route's
+trigger or `@<agent>`. Anything else, a reply included, goes to `nobody` (`route.by: "myDocuments"`, observed only).
+`zalo_inbox` `route_test` and the console's test take the same path for the account's own thread or `me`. Unset: My Documents is routed
 like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's messages the owner's for `senders: owner`.
 
 **`routing.callNames`** (account, 3.9.2) `{"<agent slug>": ["@AI", "Shop AI", ...]}`, at most 50 agents of 20 names:
@@ -937,7 +942,7 @@ The official APIs take no `mcp-config.json` key; their only environment variable
 | `ownMyDocuments` | unset (= `false`) | `true` passes the owner's own My Documents messages to the agents, marked `isSelf: true` (see the variable above) |
 | `readMarks` | unset (= `"off"`) | `"on"` lets the account's chats be marked read on Zalo on their own (a fully automatic account); `"off"` leaves them unread for the owner (see the variable above) |
 | `routing` | unset (no agents, marks shown, `90s`) | `{agents, marks, presenceWindow}`: the agents sharing the account, bound to credentials, and their marks (§1 "Agents sharing one account") |
-| `bots` | unset (no bot runs, nothing changes) | `{<bot>: {mode, handler, enabled, pollTimeout, webhookUrl, pacing, quota}}`: the account's Zalo Bots its daemon runs (defaults: `webhook` when the bot has a `webhookUrl`, else `poll` (development and tests only: Zalo keeps no queue), `companion`, `30` (at most 50), `1s` per chat, `10` a second per bot, `3000` a month); tokens come through the admin API, never here ([zalo-bot.md](zalo-bot.md#in-an-accounts-daemon-the-bot-channel)) |
+| `bots` | unset (no bot runs, nothing changes) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota}, kickedNotice?: {chat, owner}}`: the account's Zalo Bots its daemon runs, and the notices they send while the account is open elsewhere (`kickedNotice`, neutral English defaults) (defaults: `webhook` when the bot has a `webhookUrl`, else `poll` (development and tests only: Zalo keeps no queue), `companion`, `30` (at most 50), `1s` per chat, `10` a second per bot, `3000` a month); tokens come through the admin API, never here ([zalo-bot.md](zalo-bot.md#in-an-accounts-daemon-the-bot-channel)) |
 | `botEvents` | unset | `{url}`: the edge's event stream webhook-mode bots are pulled from ([zalo-bot.md](zalo-bot.md#4-webhook-mode-the-edges-event-stream)) |
 | `allowPinArgument` | unset (= `false`) | `true` lets the hidden-chat tools take the PIN as an input; it then sits in the client's logs |
 | `approval.secret` | unset (= `auto`) | `auto`, `pin`, `password` or `none`: what an approve page asks besides a click (see the variable above) |
@@ -1066,6 +1071,7 @@ A CRM needs three things from an account: to **hear** new messages, to **send**,
 
 - `mcp start` posts `{event: "message", accountId, msgId, threadId, threadType, senderId, senderName, text, timestamp, type, attachment, replyTo}` for each message that passes `watchThreads`. `listen -w` posts a different, richer shape (`{accountId, event, msgId, threadId, type, isSelf, uidFrom, dName, msgType, content, …}`) and also friend, group, reaction and read events. Pick one per account.
 - Every delivery carries `Authorization: Bearer <secret>` and `X-Zalo-Signature: sha256=<hex HMAC-SHA256 of the raw body>`. Verify the signature over the **raw** bytes: [`clients/crm-webhook-receiver.mjs`](config-samples/clients/crm-webhook-receiver.mjs) (Node) and [`clients/crm_webhook_receiver.py`](config-samples/clients/crm_webhook_receiver.py) (Python) do.
+- **Live events first.** A message brought back after a drop (the self-heal's catch-up, gap recovery, a Zalo Bot's messages held while the account was open elsewhere) carries `recovered: true` beside `catchUp: true`, with its original `timestamp`, and waits in a second lane of the outbox that is sent only while no live event waits: a backlog of thousands of old messages never holds a new one back. Both lanes survive a restart; `mcp webhook status` counts the recovered ones (`pendingRecovered`).
 - **Delivery is durable, ordered and at least once.** Each event is written to `webhook-outbox.db` in the account directory before anything sends it, so a receiver that is down, slow (a POST has 10 seconds) or answering anything but 2xx costs a backlog, not messages: the sender retries with waits of 1 s doubling to 30 s (never longer, so a backlog starts leaving within half a minute of the receiver coming back), holds everything behind a failing event so order is kept, and carries on after a restart or crash. A payload the receiver refuses as malformed (400, 413, 422) is parked as a **dead letter**, and so is any event still undelivered after `ZALO_WEBHOOK_MAX_AGE` (24 h). Watch it with `zalo-agent mcp webhook status`, look with `mcp webhook list --dead`, and put events back with `mcp webhook retry`.
 - **Acknowledge with 2xx at once, do the work afterwards, and de-duplicate on the message id.** At least once means a message can arrive twice (a crash after your reply, before the sender noted it). Every POST has `X-Zalo-Attempt`, and `X-Zalo-Delivery: <first>-<last>` (outbox numbers).
 - **Batching.** With `ZALO_WEBHOOK_BATCH_SIZE=10` up to ten queued events go in one POST as `{"event":"batch","accountId":…,"count":N,"events":[…]}`, signed over the whole body; a lone event is still the plain payload. The sample receivers handle both. Turn it on when a backlog or many accounts make one POST per message too many.

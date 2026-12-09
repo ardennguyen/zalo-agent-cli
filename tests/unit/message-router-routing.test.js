@@ -859,6 +859,7 @@ describe("the owner's own channels (owner, 2026-12-02)", () => {
             {
                 handler: "agent:dev",
                 words: ["ai", "trợlý"],
+                names: [["ai"], ["trợ", "lý"]],
             },
         );
         assert.equal(checkRouting({}).value.myDocuments, null);
@@ -884,6 +885,114 @@ describe("the owner's own channels (owner, 2026-12-02)", () => {
         const m = msg({ threadId: "zb:shop:u1", senderId: "u1", channel: { kind: "bot", bot: "shop" } });
         assert.equal(decide(m, { ...base, cfg: c, botOwner: true }).to, "dev");
         assert.equal(decide(m, { ...base, cfg: c }).to, "ai");
+    });
+});
+
+describe("My Documents: the call forms that work elsewhere (owner, 2026-12-09)", () => {
+    // The Companion by the short name `nova-ai`, its name of two words, a call name with accents.
+    const COMPANION = checkAgents([
+        { slug: "nova-ai", name: "Nova AI", credential: "apikey:0123456789ab", kind: "companion" },
+        { slug: "dev", name: "Dev", credential: "apikey:ba9876543210" },
+    ]).value;
+    const c = checkRouting({
+        enabled: true,
+        myDocuments: { handler: "companion" },
+        callNames: { "nova-ai": ["Trợ Lý Nhà", "@Bé Đậu"] },
+        default: { target: "human" },
+    }).value;
+    const mine = (text) => msg({ threadId: MYDOCS, senderId: OWNER, isSelf: true, text });
+    const to = (text) => decide(mine(text), { cfg: c, agents: COMPANION, now: DAY, myDocuments: true }).to;
+
+    it("its name of several words calls it, in any case: @ in call position, # anywhere, the plain name first", () => {
+        assert.equal(to("@Nova AI tóm tắt hôm nay"), "nova-ai", "the bug: a two-word name went to nobody");
+        assert.equal(to("@nova ai nhắc anh"), "nova-ai");
+        assert.equal(to("@NOVA AI"), "nova-ai");
+        assert.equal(to("chào @Nova AI, xem giúp"), "nova-ai", "among the first words");
+        assert.equal(to("mua sữa #Nova AI"), "nova-ai", "a tag at the end");
+        assert.equal(to("mua sữa #NovaAI rồi về"), "nova-ai", "a tag of the name run together, anywhere");
+        assert.equal(to("Nova AI, nhắc anh mai họp"), "nova-ai", "the plain name followed by a comma");
+        assert.equal(to("@nova-ai xem"), "nova-ai", "its slug");
+    });
+
+    it("its call names, accents and case ignored", () => {
+        assert.equal(to("@Trợ Lý Nhà tóm tắt"), "nova-ai");
+        assert.equal(to("@tro ly nha tom tat"), "nova-ai", "without accents");
+        assert.equal(to("@bé đậu ơi"), "nova-ai");
+        assert.equal(to("@BE DAU oi"), "nova-ai");
+        assert.equal(to("ghi lại #BéĐậu nhé"), "nova-ai");
+    });
+
+    it("anything else stays a note: not tagged, further into a sentence, quoted, another agent", () => {
+        assert.equal(to("ghi chú cho mình"), "nobody");
+        assert.equal(to("Nova AI là gì nhỉ"), "nobody", "the plain name starting a sentence is the owner's words");
+        assert.equal(to("mai nhớ hỏi lại @Nova AI sau"), "nobody", "@ further into a sentence");
+        assert.equal(to('ghi "@Nova AI" vào sổ'), "nobody", "quoted");
+        assert.equal(to("@dev xem lỗi"), "nobody", "another agent: the Companion handles My Documents");
+    });
+
+    it("route_test on `me` or the account's own thread takes the same path as the live message", async () => {
+        const routing = {
+            ...ROUTING,
+            myDocuments: { handler: "companion" },
+            callNames: { ai: ["Trợ Lý Nhà"] },
+        };
+        const { runtime } = rig(routing);
+        const live = await runtime.onIncoming(mine("@Trợ lý nhà tóm tắt"));
+        assert.deepEqual([live.route.to, live.route.by], ["ai", "myDocuments"]);
+        for (const threadId of ["me", "ME", MYDOCS, "1001"]) {
+            const t = (text) => runtime.test({ threadId, threadType: "dm", senderId: null, isSelf: true, text });
+            assert.deepEqual([t("@tro ly nha tom tat").to, t("@tro ly nha tom tat").by], ["ai", "myDocuments"]);
+            assert.deepEqual([t("ghi chú").to, t("ghi chú").by], ["nobody", "myDocuments"], threadId);
+            assert.equal(t("hello").to, "nobody", "a note in My Documents, as live; a chat would go to the routes");
+        }
+        // A conversation of someone else: the routes, as before.
+        assert.equal(runtime.test(msg({ text: "hello" })).to, "ai");
+    });
+});
+
+describe("a Zalo Bot's message no route takes (owner, 2026-12-09)", () => {
+    const c = (patch = {}) => checkRouting({ enabled: true, routes: [], default: { target: "human" }, ...patch }).value;
+    const bot = (text = "hi") =>
+        msg({ threadId: "zb:shop:u1", senderId: "u1", text, channel: { kind: "bot", bot: "shop" } });
+
+    it("goes to the Companion when it is on, whatever the default target", () => {
+        for (const target of ["human", "nobody", "dev", "staff:lan"]) {
+            const d = decide(bot(), {
+                cfg: c({ default: { target } }),
+                agents: AGENTS,
+                now: DAY,
+                presenceOf: listening,
+            });
+            assert.deepEqual([d.to, d.by], ["ai", "bot"], target);
+        }
+        // A personal message is unchanged: the default route.
+        assert.equal(decide(msg(), { cfg: c(), agents: AGENTS, now: DAY, presenceOf: listening }).to, "human");
+    });
+
+    it("a call, a rule of the table and the bot's own handler still come first", () => {
+        const routes = [{ id: "b", target: "night", match: { channel: ["bot:shop"] } }];
+        assert.equal(
+            decide(bot(), { cfg: c({ routes }), agents: AGENTS, now: DAY, presenceOf: listening }).to,
+            "night",
+        );
+        assert.equal(
+            decide(bot(), { cfg: c(), agents: AGENTS, now: DAY, presenceOf: listening, botTarget: "dev" }).to,
+            "dev",
+        );
+    });
+
+    it("with the Companion off (turned off, or none on the account), the default route as before", () => {
+        const off = (slug) => ({ state: slug === "ai" ? "disabled" : "listening" });
+        const d = decide(bot(), { cfg: c(), agents: AGENTS, now: DAY, presenceOf: off });
+        assert.deepEqual([d.to, d.by], ["human", "default"]);
+        const none = AGENTS.filter((a) => a.kind !== "companion");
+        assert.equal(decide(bot(), { cfg: c(), agents: none, now: DAY, presenceOf: listening }).to, "human");
+    });
+
+    it("the bot handler's agent turned off falls to the Companion before the default", () => {
+        const off = (slug) => ({ state: slug === "dev" ? "disabled" : "listening" });
+        const d = decide(bot(), { cfg: c(), agents: AGENTS, now: DAY, presenceOf: off, botTarget: "dev" });
+        assert.deepEqual([d.to, d.before], ["ai", "dev"]);
     });
 });
 

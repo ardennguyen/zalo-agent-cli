@@ -9,6 +9,19 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **A Zalo Bot answers with a notice while its account is open elsewhere.** While the account was kicked, yielded to another session or signed out, its bots did nothing (`BOT_IDLE`): people writing to a bot got no answer, nobody was told, and for days nothing said why. With the daemon still up, the bots now keep receiving in notice-only mode: every update is stored as always and held for the agents (no agent runs, and an agent's send stays `BOT_IDLE`); each chat that writes gets the new **`bots.kickedNotice.chat`** once for the whole outage, and the bot's owner chats (its `owners`) get **`bots.kickedNotice.owner`** when it starts and once more after 30 minutes (`{account}`, the account's name, and `{since}`, `HH:mm dd/MM` Vietnam time, filled in). The engine's own texts are neutral English defaults; a product sets its wording in the policy. When the login is healthy again the held messages (at most 2,000) reach the agents in order, flagged `recovered: true` with their original `timestamp`. The outage is kept sealed with the bot state, so a restart repeats no notice and loses no held message. `GET …/bots` shows `gate.noticeOnly` and `gate.since`, and the fleet controller's `bots/wake` lets such a daemon pull at once. A daemon that ends on a kick (always-on, exit 3) still runs no bot.
+
+#### Changed
+
+- **Live webhook events go ahead of recovered ones.** After a long drop the self-heal can bring back thousands of messages, and the outbox sent them in arrival order, so new messages waited behind the backlog (tens of minutes). A recovered message (the self-heal's catch-up, gap recovery, a bot's held message) now carries `recovered: true` beside `catchUp: true`, keeps its original `timestamp`, and waits in a second lane of `webhook-outbox.db` that is sent only while no live event waits; a POST never mixes the two. Both lanes survive a restart (an outbox from before gets the lane column on open, its rows live); `mcp webhook status` counts `pendingRecovered`. `listen`'s recovered message events carry `recovered` and `timestamp` too.
+- **A Zalo Bot's message no route takes goes to the Companion.** After the calls, the routes table and the bot's own handler, a bot's message went to the default route, the owner in his Zalo apps as a rule, where nobody answers in the bot's conversation. It now goes to the account's Companion when it is on, whatever the default's target (`route.by: "bot"`), and an agent of the bot's handler that is turned off falls to the Companion before the default. With the Companion off (or none), the default as before.
+
+#### Fixed
+
+- **My Documents takes the call forms that work elsewhere.** With `routing.myDocuments` set to an agent handler, only `@word`/`#word` of one word were compared, against the slug and the raw `words`: "@Nova AI …" (a name of two words) or a call name with capitals went to nobody, while the same call worked in any other chat. My Documents now accepts that agent's slug, its name (several words too), its `routing.callNames` and `words`: `@` in call position, `#` anywhere outside quotes, the plain name as the whole message or followed by `,`/`:`, case and Vietnamese accents ignored. `routing.myDocuments` keeps each word's words (`names`) beside `words`. `zalo_inbox` `route_test` (and the console's test) on the account's own thread or `me` now takes the same My Documents path as the live message; the self-chat id is remembered once seen, so a parked socket knows it too.
+
 ## [3.10.1] — 2026-12-08
 
 #### Changed

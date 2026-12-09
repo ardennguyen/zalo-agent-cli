@@ -9,9 +9,13 @@
  * Guarantees, and what they are not:
  *  - **At least once.** A row is deleted only after a 2xx. A crash between the receiver's reply and
  *    the delete re-sends it, so a receiver de-duplicates on the event's message id.
- *  - **In order.** Rows go out oldest first, and the head's retry backoff holds the whole queue, so a
- *    later message never overtakes an earlier one. A payload the receiver rejects for being malformed
- *    (400, 413, 422) is dead-lettered instead, or one poison event would block everything behind it.
+ *  - **In order, live first.** Two lanes: live events, and recovered ones (a message a self-heal or gap
+ *    recovery brought back after a drop, flagged `recovered: true` with its original `timestamp`). The
+ *    recovered lane is drained only while the live lane is empty, so a backlog of thousands of old
+ *    messages never holds a new one back. Within a lane rows go out oldest first, and the head's retry
+ *    backoff holds the whole queue, so a later message never overtakes an earlier one of its lane. A
+ *    payload the receiver rejects for being malformed (400, 413, 422) is dead-lettered instead, or one
+ *    poison event would block everything behind it. Both lanes are on disk: a restart keeps them.
  *  - **Bounded.** A row older than `maxAgeMs` is dead-lettered (kept, never silently dropped) so a
  *    receiver that never returns cannot grow the file without end unnoticed.
  *  - Not exactly once, and not shared between processes: one daemon per account owns the dispatcher.
@@ -149,12 +153,20 @@ export function openOutbox(accountDir, { now = Date.now, readonly = false, log }
             CREATE INDEX IF NOT EXISTS outbox_status_seq ON outbox (status, seq);
             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
         `);
+        // The lane (0 live, 1 recovered): an outbox made before lanes gets the column, its rows live.
+        const cols = db.prepare("PRAGMA table_info(outbox)").all();
+        if (!cols.some((c) => c.name === "lane"))
+            db.exec("ALTER TABLE outbox ADD COLUMN lane INTEGER NOT NULL DEFAULT 0");
     }
+    const hasLane = db
+        .prepare("PRAGMA table_info(outbox)")
+        .all()
+        .some((c) => c.name === "lane");
 
     const stmt = (sql) => db.prepare(sql);
     const insert = readonly
         ? null
-        : stmt("INSERT OR IGNORE INTO outbox (event_key, body, created_at) VALUES (?, ?, ?)");
+        : stmt("INSERT OR IGNORE INTO outbox (event_key, body, created_at, lane) VALUES (?, ?, ?, ?)");
     const getMeta = stmt("SELECT value FROM meta WHERE key = ?");
     const setMeta = readonly
         ? null
@@ -169,23 +181,35 @@ export function openOutbox(accountDir, { now = Date.now, readonly = false, log }
          * Persist one event before anything tries to send it.
          * @param {string|null} eventKey - Dedupes while the event is still queued; null never dedupes
          * @param {string} body - The exact JSON text a receiver will be sent
+         * @param {{ recovered?: boolean }} [o] - `recovered`: the recovered lane, drained only while no live event waits
          * @returns {{ queued: boolean, seq: number|null }} `queued: false` when the same key is already waiting
          */
-        enqueue(eventKey, body) {
+        enqueue(eventKey, body, { recovered = false } = {}) {
             // Leased mode: a holder whose pool lease ended writes nothing more into the shared folder.
             assertLeaseCurrent();
-            const r = insert.run(eventKey ?? null, body, now());
+            const r = insert.run(eventKey ?? null, body, now(), recovered ? 1 : 0);
             return r.changes ? { queued: true, seq: Number(r.lastInsertRowid) } : { queued: false, seq: null };
         },
 
         /**
+         * The next rows to send: the oldest live ones, and only when none is left the oldest recovered ones (a POST
+         * never mixes the lanes).
          * @param {number} limit
          * @returns {Array<{seq:number,body:string,created_at:number,attempts:number}>} Oldest pending rows
          */
         head(limit) {
+            const n = Math.max(1, limit);
+            if (!hasLane)
+                return stmt(
+                    "SELECT seq, body, created_at, attempts FROM outbox WHERE status = 'pending' ORDER BY seq LIMIT ?",
+                ).all(n);
+            const live = stmt(
+                "SELECT seq, body, created_at, attempts FROM outbox WHERE status = 'pending' AND lane = 0 ORDER BY seq LIMIT ?",
+            ).all(n);
+            if (live.length) return live;
             return stmt(
-                "SELECT seq, body, created_at, attempts FROM outbox WHERE status = 'pending' ORDER BY seq LIMIT ?",
-            ).all(Math.max(1, limit));
+                "SELECT seq, body, created_at, attempts FROM outbox WHERE status = 'pending' AND lane = 1 ORDER BY seq LIMIT ?",
+            ).all(n);
         },
 
         /** @param {number[]} seqs */
@@ -299,14 +323,18 @@ export function openOutbox(accountDir, { now = Date.now, readonly = false, log }
         },
 
         /**
-         * @returns {{ pending:number, dead:number, oldestPendingAt:number|null, deliveredTotal:number, lastSuccessAt:number|null, lastError:string|null, lastErrorAt:number|null, lastStatus:number|null }}
+         * @returns {{ pending:number, pendingRecovered:number, dead:number, oldestPendingAt:number|null, deliveredTotal:number, lastSuccessAt:number|null, lastError:string|null, lastErrorAt:number|null, lastStatus:number|null }}
          */
         stats() {
             const c = stmt("SELECT status, COUNT(*) AS n, MIN(created_at) AS oldest FROM outbox GROUP BY status").all();
             const by = Object.fromEntries(c.map((r) => [r.status, r]));
             const num = (k) => (meta(k) ? Number(meta(k)) : null);
+            const recovered = hasLane
+                ? stmt("SELECT COUNT(*) AS n FROM outbox WHERE status = 'pending' AND lane = 1").get().n
+                : 0;
             return {
                 pending: by.pending?.n ?? 0,
+                pendingRecovered: recovered,
                 dead: by.dead?.n ?? 0,
                 oldestPendingAt: by.pending?.oldest ?? null,
                 deliveredTotal: Number(meta("delivered_total") || 0),
@@ -645,13 +673,15 @@ export function startWebhookDelivery({
     dispatcher.start();
     return {
         /**
-         * Persist an event and wake the dispatcher. Never throws into the listener loop.
+         * Persist an event and wake the dispatcher. Never throws into the listener loop. A payload flagged
+         * `recovered: true` (a message brought back after a drop) goes to the recovered lane, behind every live event.
          * @param {string|null} eventKey - Dedupes while queued; null for events with no stable id
          * @param {object} payload
          */
         enqueue(eventKey, payload) {
             try {
-                if (outbox.enqueue(eventKey, JSON.stringify(payload)).queued) dispatcher.notify();
+                const recovered = payload?.recovered === true;
+                if (outbox.enqueue(eventKey, JSON.stringify(payload), { recovered }).queued) dispatcher.notify();
             } catch (e) {
                 log(`Webhook event could not be queued: ${e.message}`);
             }

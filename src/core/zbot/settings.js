@@ -18,6 +18,10 @@
  *         "webhookUrl": "https://edge.example.com/hooks/zbot/<ref>",   // what setWebhook registers (webhook mode)
  *         "pacing": {"perChat": "1s", "perBot": 10},                  // at most one send a second per chat, ten per bot
  *         "quota": {"monthly": 3000, "warnAt": 0.8}                   // Zalo Basic's 3,000 sends a month
+ *       },
+ *       "kickedNotice": {                  // not a bot: the notices while the account is open elsewhere (kicked,
+ *         "chat": "…",                     //   yielded, signed out): once to each chat that writes to a bot, and to
+ *         "owner": "… {account} … {since}" //   the bot's owner chats at once and after 30 minutes (./channel.js)
  *       }
  *     },
  *     "botEvents": {"url": "https://edge.example.com/engine/bot-events"}   // the pull stream (webhook mode)
@@ -43,6 +47,44 @@ export const BOT_DEFAULTS = Object.freeze({
     monthly: 3000,
     warnAt: 0.8,
 });
+
+/** The key of the `bots` block that names no bot: the notices while the account is open elsewhere. */
+export const KICKED_NOTICE_KEY = "kickedNotice";
+
+/**
+ * The notices' defaults (neutral English; a product sets its own wording through the policy): `chat` to each chat
+ * that writes to a bot while the account is open elsewhere, once per chat and outage; `owner` to the bot's owner chats
+ * when that starts and again after 30 minutes. `{account}` is the account's name, `{since}` when it started (HH:mm
+ * dd/MM, Vietnam time).
+ */
+export const KICKED_NOTICE_DEFAULTS = Object.freeze({
+    chat: "The assistant is paused for now. Your message has been received.",
+    owner: "Zalo account {account} is open somewhere else, so the assistant stopped at {since}. Sign the account in again to resume.",
+});
+/** The longest notice text (a bot message's limit, as Zalo counts it). */
+const MAX_NOTICE = 2000;
+
+/**
+ * Check `bots.kickedNotice`: `{chat?, owner?}`, each 1 to 2000 characters; unset ones take the defaults.
+ *
+ * @param {unknown} v
+ * @returns {{value: {chat: string, owner: string}} | {error: string}}
+ */
+export function checkKickedNotice(v) {
+    if (v === undefined || v === null) return { value: { ...KICKED_NOTICE_DEFAULTS } };
+    if (!isObj(v)) return { error: `bots.${KICKED_NOTICE_KEY} is not an object {chat, owner}` };
+    const extra = Object.keys(v).find((k) => k !== "chat" && k !== "owner");
+    if (extra) return { error: `bots.${KICKED_NOTICE_KEY} has an unknown key "${extra}"` };
+    const out = { ...KICKED_NOTICE_DEFAULTS };
+    for (const k of ["chat", "owner"]) {
+        if (v[k] === undefined || v[k] === null) continue;
+        const t = typeof v[k] === "string" ? v[k].trim() : "";
+        if (!t || t.length > MAX_NOTICE)
+            return { error: `bots.${KICKED_NOTICE_KEY}.${k} is not a text of 1 to ${MAX_NOTICE} characters` };
+        out[k] = t;
+    }
+    return { value: out };
+}
 
 /** The most bots one account runs (Zalo's free plan allows 3 per Zalo account; its paid plans more). */
 export const MAX_ACCOUNT_BOTS = 10;
@@ -162,7 +204,10 @@ function checkOne(slug, v) {
  */
 export function checkBots(value) {
     if (!isObj(value)) return { error: "is not an object of bots by name" };
-    const slugs = Object.keys(value);
+    // `kickedNotice` names no bot (a bot's name is lowercase): the notices, checked on their own.
+    const kn = checkKickedNotice(value[KICKED_NOTICE_KEY]);
+    if (kn.error) return { error: kn.error };
+    const slugs = Object.keys(value).filter((k) => k !== KICKED_NOTICE_KEY);
     if (slugs.length > MAX_ACCOUNT_BOTS) return { error: `names more than ${MAX_ACCOUNT_BOTS} bots` };
     const out = [];
     for (const slug of slugs.sort()) {
@@ -198,7 +243,8 @@ export function checkBotEvents(value) {
  * @param {string|null} [o.accountId]
  * @param {object|null} [o.policy] - the live policy (default: the account's, ./policy-layer.js)
  * @param {(line: string) => void} [o.log]
- * @returns {{present: boolean, bots: Array<object>, events: {url: string}|null, source: string, error: string|null}}
+ * @returns {{present: boolean, bots: Array<object>, events: {url: string}|null, source: string, error: string|null,
+ *   kickedNotice: {chat: string, owner: string}}} `kickedNotice`: the notices in effect (the defaults where unset)
  */
 export function resolveBots({ config = null, accountId = null, policy, log = () => {} } = {}) {
     const live = policy === undefined ? policyFor(accountId) : policy;
@@ -212,7 +258,12 @@ export function resolveBots({ config = null, accountId = null, policy, log = () 
     };
     const [raw, source] = pick("bots");
     const [rawEvents] = pick("botEvents");
-    if (raw === undefined) return { present: false, bots: [], events: null, source, error: null };
+    const notices = () => {
+        const k = checkKickedNotice(raw?.[KICKED_NOTICE_KEY]);
+        return k.value ?? { ...KICKED_NOTICE_DEFAULTS };
+    };
+    if (raw === undefined)
+        return { present: false, bots: [], events: null, source, error: null, kickedNotice: notices() };
     const c = checkBots(raw);
     let events = null;
     if (rawEvents !== undefined) {
@@ -222,7 +273,7 @@ export function resolveBots({ config = null, accountId = null, policy, log = () 
     }
     if (c.error) {
         log(`[bots] ${source} ${c.error}; no bot runs`);
-        return { present: true, bots: [], events, source, error: c.error };
+        return { present: true, bots: [], events, source, error: c.error, kickedNotice: notices() };
     }
-    return { present: true, bots: c.value, events, source, error: null };
+    return { present: true, bots: c.value, events, source, error: null, kickedNotice: notices() };
 }

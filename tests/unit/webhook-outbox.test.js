@@ -315,6 +315,103 @@ describe("delivery", () => {
     });
 });
 
+describe("two lanes: live events go ahead of recovered ones", () => {
+    const rec = (n) => outbox.enqueue(`message:r${n}`, ev(n, { id: `r${n}`, recovered: true }), { recovered: true });
+
+    it("a recovered backlog waits while a live event is queued, whichever came first", async () => {
+        rec(1);
+        rec(2);
+        queue(3);
+        const f = fakeFetch();
+        await dispatcher(f).drain();
+        assert.deepEqual(ids(f.calls), ["m3", "r1", "r2"], "the live one first, then the recovered ones in order");
+    });
+
+    it("a live event arriving while the recovered lane drains is sent next, before the rest of it", async () => {
+        rec(1);
+        rec(2);
+        rec(3);
+        const f = fakeFetch((call, n) => {
+            if (n === 1) queue(9);
+            return 200;
+        });
+        await dispatcher(f).drain();
+        assert.deepEqual(ids(f.calls), ["r1", "m9", "r2", "r3"]);
+    });
+
+    it("a batch never mixes the lanes", async () => {
+        rec(1);
+        queue(2, 3);
+        const f = fakeFetch();
+        await dispatcher(f, { batchSize: 5 }).drain();
+        assert.equal(f.calls.length, 2);
+        assert.deepEqual(
+            f.calls.map((c) => (JSON.parse(c.body).events ?? [JSON.parse(c.body)]).map((e) => e.id)),
+            [["m2", "m3"], ["r1"]],
+        );
+    });
+
+    it("a restart keeps both lanes, and the status counts the recovered ones", () => {
+        rec(1);
+        queue(2);
+        outbox.close();
+        outbox = openOutbox(dir, { now });
+        assert.equal(outbox.stats().pending, 2);
+        assert.equal(outbox.stats().pendingRecovered, 1);
+        assert.deepEqual(
+            outbox.head(10).map((r) => JSON.parse(r.body).id),
+            ["m2"],
+            "the live lane first",
+        );
+        outbox.markDelivered(outbox.head(10).map((r) => r.seq));
+        assert.deepEqual(
+            outbox.head(10).map((r) => JSON.parse(r.body).id),
+            ["r1"],
+        );
+    });
+
+    it("an outbox made before lanes gets the column on open, its rows live", () => {
+        queue(1);
+        outbox.close();
+        const db = openDatabase(outboxPath(dir), { purpose: "outbox", log: () => {} });
+        db.exec("ALTER TABLE outbox DROP COLUMN lane");
+        db.close();
+        outbox = openOutbox(dir, { now });
+        rec(2);
+        queue(3);
+        assert.deepEqual(
+            outbox.head(10).map((r) => JSON.parse(r.body).id),
+            ["m1", "m3"],
+        );
+        assert.equal(outbox.stats().pendingRecovered, 1);
+    });
+
+    it("startWebhookDelivery puts a payload flagged recovered in the recovered lane", async () => {
+        outbox.close();
+        const d = startWebhookDelivery({
+            accountDir: dir,
+            accountId: "A",
+            url: "http://127.0.0.1:9/never",
+            pollMs: 0,
+            log: () => {},
+        });
+        d.enqueue("message:old", { event: "message", id: "old", recovered: true, timestamp: 1000 });
+        d.enqueue("message:new", { event: "message", id: "new" });
+        assert.equal(d.status().pendingRecovered, 1);
+        d.stop();
+        await new Promise((r) => setTimeout(r, 50));
+        outbox = openOutbox(dir, { now });
+        const [first] = outbox.head(1);
+        assert.equal(JSON.parse(first.body).id, "new");
+        outbox.markDelivered([first.seq]);
+        const [next] = outbox.head(1);
+        assert.deepEqual(
+            [JSON.parse(next.body).id, JSON.parse(next.body).recovered, JSON.parse(next.body).timestamp],
+            ["old", true, 1000],
+        );
+    });
+});
+
 describe("batching", () => {
     it("sends batchSize events per POST as one signed batch, and a lone remainder as a plain event", async () => {
         queue(1, 2, 3, 4, 5, 6, 7);

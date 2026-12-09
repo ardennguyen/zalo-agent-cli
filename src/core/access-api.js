@@ -593,7 +593,8 @@ export function createAccessApi({
                         cfg,
                         agents,
                         now: at,
-                        myDocuments: m.myDocuments === true,
+                        // `me` names the account's own My Documents, as in the tools (`route_test`).
+                        myDocuments: m.myDocuments === true || m.threadId.toLowerCase() === "me",
                         // A group message tagging the account: its calls are read without the tag (3.9).
                         mentionsMe: m.mentionsMe === true,
                         // `mentions` ({pos, len} spans): the ones the text starts with are left out before the call

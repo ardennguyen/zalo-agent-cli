@@ -1008,7 +1008,13 @@ export function registerListenCommand(program) {
                 onRecovered: (items) => {
                     for (const { msg } of items) {
                         if (isMuted(msg)) continue;
-                        const { data, human } = messageEvent(msg, { catchUp: true });
+                        // `recovered` with its original time: the webhook sends it behind every live event.
+                        const ts = Number(msg.data?.ts);
+                        const { data, human } = messageEvent(msg, {
+                            catchUp: true,
+                            recovered: true,
+                            ...(Number.isFinite(ts) && ts > 0 ? { timestamp: ts } : {}),
+                        });
                         emitEvent(data, human);
                     }
                 },

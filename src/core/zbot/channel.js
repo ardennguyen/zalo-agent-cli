@@ -9,6 +9,12 @@
  *   (on-demand) or reconnecting after a healthy state, the bots run; with the login broken (`login_needed`), signed
  *   out, yielded to another session or kicked, they do nothing — no polling, no event pulled, no send — and the status
  *   says why, until the login is healthy again ({@link gateOfAccountState}).
+ * - **Notice-only while the account is open elsewhere** (kicked, yielded to another session, signed out: owner,
+ *   2026-12-09). The bots keep receiving: each update is stored as always and held for the agents, who get it, flagged
+ *   `recovered`, once the account is back; no agent runs meanwhile. Each chat that writes is answered once per outage
+ *   with `bots.kickedNotice.chat`, and the bot's owner chats get `bots.kickedNotice.owner` when it starts and again
+ *   after 30 minutes (`{account}`, `{since}` filled in). The outage is kept with the bot state, so a restart neither
+ *   repeats a notice nor loses a held message.
  * - **Ingest** ({@link createBotChannel} `handleUpdate`): the lease is checked, the update normalized (./ingest.js:
  *   `zb:<bot>:<chat>` threads, a `channel` block), deduplicated (in memory, then the store's insert-if-absent), stored
  *   with its conversation, its media fetched at once by the one downloader (Zalo's file URLs may not stay valid), the
@@ -27,7 +33,7 @@ import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BotApiError, MAX_TEXT, botTextLength, createBotClient, redactBotToken } from "./api.js";
 import { accountBots, markBotApplied, markBotTakenOver, publicAccountBot } from "./account-bots.js";
-import { BOT_DEFAULTS, resolveBots } from "./settings.js";
+import { BOT_DEFAULTS, KICKED_NOTICE_DEFAULTS, resolveBots } from "./settings.js";
 import { botSentRow, createSeenIds, normalizeBotUpdate, parseBotThreadId } from "./ingest.js";
 import { createBotState, createPacer } from "./send-state.js";
 import { TAKEN_OVER_REASON } from "./worker.js";
@@ -44,6 +50,48 @@ const UNHEALTHY = Object.freeze({
     kicked: "kicked",
     stopped: "stopped",
 });
+
+/** The gate's reasons that mean the account is open elsewhere: the bots answer with notices only. */
+export const NOTICE_ONLY_REASONS = Object.freeze(["kicked", "yielded", "signed_out"]);
+/** When the owner is told again that the account is still open elsewhere. */
+export const OWNER_NOTICE_AGAIN_MS = 30 * 60_000;
+
+/**
+ * A time as the notices say it: HH:mm dd/MM in Vietnam's time zone.
+ *
+ * @param {number} ms
+ * @returns {string}
+ */
+export function noticeTime(ms) {
+    const p = Object.fromEntries(
+        new Intl.DateTimeFormat("en-GB", {
+            timeZone: "Asia/Ho_Chi_Minh",
+            hour: "2-digit",
+            minute: "2-digit",
+            day: "2-digit",
+            month: "2-digit",
+            hourCycle: "h23",
+        })
+            .formatToParts(new Date(ms))
+            .map((x) => [x.type, x.value]),
+    );
+    return `${p.hour}:${p.minute} ${p.day}/${p.month}`;
+}
+
+/**
+ * A notice's text with its placeholders filled: `{account}`, `{since}`.
+ *
+ * @param {string} template
+ * @param {{account?: string|null, since: number}} o
+ * @returns {string}
+ */
+export function fillNotice(template, { account = null, since }) {
+    return String(template ?? "")
+        .replaceAll("{account}", String(account ?? "").trim())
+        .replaceAll("{since}", noticeTime(since))
+        .replace(/[ \t]{2,}/g, " ")
+        .trim();
+}
 
 /**
  * The login-health gate after an account state: open on a healthy state, closed with a reason on an unhealthy one,
@@ -141,6 +189,9 @@ const SEND_ERRORS = Object.freeze({
  * @param {(line: string) => void} [deps.log]
  * @param {() => number} [deps.now]
  * @param {(ms: number) => Promise<void>} [deps.sleep]
+ * @param {() => string|null} [deps.accountName] - the account's name, for the owner notice's `{account}`
+ * @param {(fn: () => void, ms: number) => object} [deps.setTimer] - the owner notice's 30-minute timer (tests)
+ * @param {(t: object) => void} [deps.clearTimer]
  * @param {(token: string) => object} [deps.createClient]
  * @param {() => object} [deps.spawnWorker] - fork the worker process (tests pass an in-process stand-in)
  * @param {object} [deps.settings] - stands in for resolveBots (tests)
@@ -182,6 +233,9 @@ export function createBotChannel({
     createClient = (token) => createBotClient({ token }),
     spawnWorker = null,
     settings = null,
+    accountName = () => null,
+    setTimer = (fn, ms) => setTimeout(fn, ms),
+    clearTimer = (t) => clearTimeout(t),
 }) {
     const state = createBotState({ accountDir, now, log });
     const seen = createSeenIds();
@@ -200,6 +254,11 @@ export function createBotChannel({
     const echoSenders = new Map(); // personal sender id -> bot slug
 
     const settingsNow = () => (settings ? settings() : resolveBots({ config, accountId, log }));
+    /** Whether the account is open elsewhere: the bots receive, store and hold, and answer with notices only. */
+    const noticeOnly = () => !gate.open && NOTICE_ONLY_REASONS.includes(gate.reason);
+    /** The gate the worker runs by: open in notice-only mode too (it keeps receiving). */
+    const workerGate = () => (noticeOnly() ? { open: true, reason: null } : { open: gate.open, reason: gate.reason });
+    let ownerTimer = null;
     const linked = () => {
         try {
             return accountBots(accountDir);
@@ -288,7 +347,7 @@ export function createBotChannel({
             t.unref?.();
             restartDelay = Math.min(restartDelay * 2, 60_000);
         });
-        c.send({ type: "gate", open: gate.open, reason: gate.reason });
+        c.send({ type: "gate", ...workerGate() });
         c.send(workerConfig());
         log(`[bots] bot worker started (${running().length} bot(s))`);
     }
@@ -384,8 +443,9 @@ export function createBotChannel({
      */
     async function handleUpdate({ slug, update, source = "poll" }) {
         if (!leaseCurrent()) return { stored: false, leaseLost: true };
-        // A pulled event waits at the edge while the login is unhealthy (never acknowledged here).
-        if (source === "webhook" && !gate.open) {
+        // A pulled event waits at the edge while the login is unhealthy (never acknowledged here), unless the account
+        // is open elsewhere: then it is stored and held (notice-only).
+        if (source === "webhook" && !gate.open && !noticeOnly()) {
             log(`[bots] ${slug}: an event left queued at the edge: bots idle (${gate.reason})`);
             return { stored: false, skipped: `bots idle: ${gate.reason}` };
         }
@@ -424,7 +484,9 @@ export function createBotChannel({
             log(`[bots] ${slug}: an update already stored: not handed to the agents again`);
             return { stored: true, duplicate: true };
         }
-        state.noteContact(slug, parseBotThreadId(n.message.threadId).chatId, n.message.senderId);
+        const chatId = parseBotThreadId(n.message.threadId).chatId;
+        state.noteContact(slug, chatId, n.message.senderId);
+        if (n.message.threadType === "dm") state.noteDm(slug, n.message.senderId, chatId);
         if (n.row.has_attachment) {
             try {
                 fetchMedia(n.message.threadId, n.message.msgId);
@@ -434,6 +496,25 @@ export function createBotChannel({
         }
         const users = state.users(slug);
         if (users === 45) log(`[bots] ${slug}: 45 people wrote to this bot (Zalo's free plan: 50 a bot)`);
+        const opts = {
+            // In a group a bot hears only mentions of it and replies to it: each one is addressed to the bot.
+            mentionsMe: n.message.threadType === "group",
+            bareText: null,
+            // The owner as this bot sees him (the console's "This is me"): a route on the owner holds for him.
+            botOwner: (b.owners ?? []).includes(String(n.message.senderId ?? "")),
+        };
+        if (noticeOnly()) {
+            // The account is open elsewhere: no agent runs. The message is held for them (handed over, flagged
+            // `recovered`, once the account is back) and the chat is told once.
+            const held = state.hold({ bot: slug, message: n.message, opts });
+            log(
+                `[bots] ${slug}: a ${n.message.type} message in ${n.message.threadId} stored; ` +
+                    (held ? "held for the agents" : "not held (the hold is full; it stays in the store)") +
+                    ` while the account is open elsewhere (${gate.reason})`,
+            );
+            chatNotice(b, n.message).catch((e) => log(`[bots] ${slug}: notice not sent (${e.code ?? e.message})`));
+            return { stored: true, held };
+        }
         const target = handlerTarget(b);
         // One line per message: where a bot's message went is otherwise visible nowhere on the engine. Its content
         // (sender's name, text) only while the account's support access is in force, through priv() even then.
@@ -442,14 +523,7 @@ export function createBotChannel({
                 (supportContentFor(accountId) ? messageLineContent(n.message) : ""),
         );
         try {
-            deliver(n.message, {
-                // In a group a bot hears only mentions of it and replies to it: each one is addressed to the bot.
-                mentionsMe: n.message.threadType === "group",
-                bareText: null,
-                botTarget: target,
-                // The owner as this bot sees him (the console's "This is me"): a route on the owner holds for him.
-                botOwner: (b.owners ?? []).includes(String(n.message.senderId ?? "")),
-            });
+            deliver(n.message, { ...opts, botTarget: target });
         } catch (e) {
             log(`[bots] ${slug}: message not handed to the agents (${e.message})`);
         }
@@ -468,6 +542,152 @@ export function createBotChannel({
         }
         if (b.handler === "companion") return agents.find((a) => a.kind === "companion")?.slug ?? null;
         return null;
+    }
+
+    // ── Notice-only mode (the account open elsewhere) ──
+
+    /** The texts in effect: the policy's `bots.kickedNotice`, else the defaults. */
+    function notices() {
+        try {
+            return settingsNow().kickedNotice ?? { ...KICKED_NOTICE_DEFAULTS };
+        } catch {
+            return { ...KICKED_NOTICE_DEFAULTS };
+        }
+    }
+
+    /**
+     * Send a notice as the bot, past the login gate (the one send notice-only mode makes): paced, counted toward the
+     * quota and stored like any send, as plain text. Never while the pool lease is gone or the quota is used up.
+     */
+    async function sendNotice(b, chatId, text) {
+        if (!leaseCurrent()) return false;
+        const limits = { monthly: b.monthly, warnAt: b.warnAt };
+        if (state.quota(b.slug, limits).state === "reached") {
+            log(`[bots] ${b.slug}: a notice not sent: the month's quota is used up`);
+            return false;
+        }
+        const client = clientOf(b.slug, b.rec);
+        const pacer = pacerOf(b);
+        for (const part of splitBotText(text)) {
+            await pacer.take(chatId);
+            const r = await callWithRetry(
+                b.slug,
+                () => sendOne(client, chatId, { method: "sendMessage", text: part }, "plain"),
+                limits,
+            );
+            state.noteSent(b.slug, limits);
+            const id = r?.message_id ? String(r.message_id) : null;
+            if (!id) continue;
+            try {
+                store?.insert(
+                    botSentRow({
+                        bot: b.slug,
+                        botId: b.rec.botId ?? null,
+                        chatId,
+                        messageId: id,
+                        type: "text",
+                        text: part,
+                        timestamp: Number(r.date) > 0 ? Number(r.date) : now(),
+                        sentBy: null,
+                    }),
+                );
+            } catch (e) {
+                log(`[bots] ${b.slug}: a sent notice was not stored (${e.message})`);
+            }
+        }
+        publishChanges();
+        return true;
+    }
+
+    /** The bot's owner chats: the direct chat of each id its `owners` names, when one is known. */
+    function ownerChats(b) {
+        const out = [];
+        for (const id of b.owners ?? []) {
+            const chat = state.dmOf(b.slug, id) ?? (state.hasContact(b.slug, id) ? String(id) : null);
+            if (chat && !out.includes(chat)) out.push(chat);
+        }
+        return out;
+    }
+
+    const outageSince = () => state.outage()?.since ?? now();
+
+    /** A chat that wrote to the bot while the account is open elsewhere: told once per outage (not the owner's). */
+    async function chatNotice(b, m) {
+        if (m.unsupported === true || m.type === "unsupported") return;
+        const run = running().find((x) => x.slug === b.slug && x.enabled);
+        if (!run) return;
+        const chatId = parseBotThreadId(m.threadId).chatId;
+        if ((b.owners ?? []).includes(String(m.senderId ?? "")) || ownerChats(b).includes(chatId)) return;
+        if (!state.tellOnce(b.slug, chatId)) return;
+        await sendNotice(run, chatId, fillNotice(notices().chat, { account: accountName(), since: outageSince() }));
+        log(`[bots] ${b.slug}: told ${m.threadId} the assistant is paused (once while the account is open elsewhere)`);
+    }
+
+    /** The owner notice to every running bot's owner chats; counted once whatever the number of chats. */
+    async function ownerNotice() {
+        const o = state.outage();
+        if (!o || !noticeOnly()) return;
+        state.noteOwnerSent();
+        const text = fillNotice(notices().owner, { account: accountName(), since: o.since });
+        let sent = 0;
+        for (const b of running().filter((x) => x.enabled)) {
+            const chats = ownerChats(b);
+            if (!chats.length) log(`[bots] ${b.slug}: no owner chat known for the owner notice (its owners setting)`);
+            for (const chatId of chats) {
+                try {
+                    if (await sendNotice(b, chatId, text)) sent++;
+                } catch (e) {
+                    log(`[bots] ${b.slug}: the owner notice not sent (${e.code ?? e.message})`);
+                }
+            }
+        }
+        log(`[bots] the owner was told the account is open elsewhere (${sent} chat(s), notice ${o.ownerSent})`);
+    }
+
+    /** The owner notices due now, and a timer for the one after 30 minutes. */
+    function scheduleOwnerNotices() {
+        if (ownerTimer) clearTimer(ownerTimer);
+        ownerTimer = null;
+        const o = state.outage();
+        if (!o || !noticeOnly() || stopping) return;
+        const again = o.since + OWNER_NOTICE_AGAIN_MS;
+        const due = o.ownerSent === 0 || (o.ownerSent === 1 && now() >= again);
+        if (due)
+            ownerNotice()
+                .catch((e) => log(`[bots] the owner notice failed: ${e.message}`))
+                .finally(() => scheduleOwnerNotices());
+        else if (o.ownerSent === 1) {
+            ownerTimer = setTimer(() => scheduleOwnerNotices(), Math.max(0, again - now()));
+            ownerTimer.unref?.();
+        }
+    }
+
+    /** The gate changed: an outage starts (or goes on after a restart), or ends and the held messages go out. */
+    function followOutage() {
+        if (noticeOnly()) {
+            const o = state.beginOutage({ since: now(), reason: gate.reason });
+            log(
+                `[bots] the account is open elsewhere (${gate.reason}) since ${new Date(o.since).toISOString()}: bots answer with notices only`,
+            );
+            scheduleOwnerNotices();
+            return;
+        }
+        if (ownerTimer) clearTimer(ownerTimer);
+        ownerTimer = null;
+        if (!gate.open || !state.outage()) return;
+        const held = state.endOutage();
+        if (held.length) log(`[bots] the account is back: ${held.length} message(s) held meanwhile go to the agents`);
+        for (const h of held) {
+            try {
+                const b = settingsNow().bots.find((x) => x.slug === h.bot);
+                deliver(
+                    { ...h.message, catchUp: true, recovered: true },
+                    { ...h.opts, botTarget: b ? handlerTarget(b) : null },
+                );
+            } catch (e) {
+                log(`[bots] ${h.bot}: a held message not handed to the agents (${e.message})`);
+            }
+        }
     }
 
     // ── Sends ──
@@ -667,7 +887,12 @@ export function createBotChannel({
             present: s.present,
             source: s.source,
             ...(s.error ? { error: s.error } : {}),
-            gate: { open: gate.open, reason: gate.open ? null : gate.reason },
+            gate: {
+                open: gate.open,
+                reason: gate.open ? null : gate.reason,
+                // The account open elsewhere: the bots receive and hold, and answer with notices only.
+                ...(noticeOnly() ? { noticeOnly: true, since: new Date(outageSince()).toISOString() } : {}),
+            },
             worker: child ? "running" : running().length ? "starting" : "off",
             stream: workerStatus?.stream ?? null,
             defaults: { ...BOT_DEFAULTS },
@@ -771,7 +996,8 @@ export function createBotChannel({
             const next = gateOfAccountState(accountState, gate);
             if (next.open === gate.open && next.reason === gate.reason) return;
             gate = next;
-            child?.send({ type: "gate", open: gate.open, reason: gate.reason });
+            child?.send({ type: "gate", ...workerGate() });
+            followOutage();
             publishChanges();
         },
         handleUpdate,
@@ -793,7 +1019,14 @@ export function createBotChannel({
             }
             if (action === "nudge") {
                 child?.send({ type: "nudge" });
-                return { nudged: Boolean(child), gate: { open: gate.open, reason: gate.open ? null : gate.reason } };
+                return {
+                    nudged: Boolean(child),
+                    gate: {
+                        open: gate.open,
+                        reason: gate.open ? null : gate.reason,
+                        ...(noticeOnly() ? { noticeOnly: true } : {}),
+                    },
+                };
             }
             if (action === "reclaim") {
                 // The record already carries the owner's claim (`POST /access/<ownId>/bots/<bot>/reclaim`): the
@@ -815,6 +1048,8 @@ export function createBotChannel({
         },
         stop() {
             stopping = true;
+            if (ownerTimer) clearTimer(ownerTimer);
+            ownerTimer = null;
             stopWorker();
             state.flush();
         },

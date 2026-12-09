@@ -184,12 +184,19 @@ DELETE /zalo/admin/access/<ownId>/bots/shop   gỡ bot (webhook ở Zalo đượ
 | `quota.monthly` | `3000` | số lần gửi mỗi tháng của bot (Zalo Basic); đặt theo gói Zalo của bạn |
 | `quota.warnAt` | `0.8` | tỷ lệ hạn mức chuyển trạng thái sang `warning` |
 
+Bên cạnh các bot, khối này nhận **`kickedNotice`** `{chat, owner}` (không phải bot: tên bot viết thường), các câu chế độ
+chỉ-thông-báo gửi khi tài khoản đang mở ở nơi khác (bên dưới), mỗi câu 1-2000 ký tự. `{account}` là tên tài khoản và
+`{since}` là lúc bắt đầu (`HH:mm dd/MM`, giờ Việt Nam). Không đặt thì dùng mặc định (tiếng Anh): `chat` "The assistant is
+paused for now. Your message has been received.", `owner` "Zalo account {account} is open somewhere else, so the
+assistant stopped at {since}. Sign the account in again to resume."
+
 Đó là khóa `bots` của chính sách chạy (chính sách riêng của tài khoản; cả khối là một khóa) hoặc `bots` của `mcp-config.json` (hoặc `accounts.<ownId>.bots`); `botEvents` cũng vậy. Thay đổi có hiệu lực ngay. Khối có lỗi thì không bot nào chạy và `GET …/bots` nói lý do (`error`).
 
 ### 3. Daemon làm gì
 
 - **Tiến trình riêng.** Các vòng nhận tin chạy trong một tiến trình con do daemon tạo (`zbot-worker.js`), nên Bot API chậm không bao giờ giữ listener cá nhân. Nó kết thúc cùng daemon. Daemon giữ kho, bộ đệm của agent, định tuyến và webhook.
 - **Gắn với phiên đăng nhập còn tốt.** Khi phiên của tài khoản ổn (đang kết nối, hoặc đỗ theo nhu cầu), các bot chạy. Khi phiên hỏng (`login_needed`), bị đăng xuất, nhường cho phiên khác hoặc bị đá ra, chúng không làm gì: không `getUpdates`, không kéo sự kiện từ edge (edge giữ chúng), không gửi (`BOT_IDLE`). Trạng thái nói lý do (`reason`: `login_broken`, `signed_out`, `yielded`, `kicked`); chúng chạy lại khi phiên ổn trở lại. Tài khoản theo nhu cầu đang đỗ không đánh thức socket Zalo vì bot: bot không cần socket.
+- **Chỉ thông báo khi tài khoản đang mở ở nơi khác** (`kicked`, `yielded`, `signed_out`, khi daemon vẫn chạy). Các bot vẫn nhận (poll, hoặc kéo từ edge) và mọi cập nhật vẫn được lưu như thường, nhưng không giao cho agent nào và không agent nào được gửi (`BOT_IDLE`). Thay vào đó: mỗi cuộc trò chuyện nhắn cho bot nhận `kickedNotice.chat` một lần trong cả đợt gián đoạn (không bao giờ là cuộc của chủ), và các cuộc của chủ với bot (cuộc nhắn riêng của các id trong `owners` của nó) nhận `kickedNotice.owner` khi bắt đầu và thêm một lần sau 30 phút nếu vẫn chưa xong. Thông báo được gửi dạng văn bản thường, theo nhịp gửi, tính vào hạn mức và được lưu như mọi tin gửi. Các tin được giữ lại, tối đa 2.000, và giao cho agent theo thứ tự khi phiên ổn trở lại, gắn `recovered: true` và `catchUp: true` với `timestamp` gốc (webhook gửi chúng sau mọi sự kiện trực tiếp). Đợt gián đoạn (lúc bắt đầu, các cuộc đã báo, số thông báo đã gửi chủ, các tin đang giữ) được niêm phong cùng trạng thái bot, nên khởi động lại không lặp thông báo và không mất tin. `GET …/bots` cho biết: `gate: {open: false, reason, noticeOnly: true, since}`. Daemon kết thúc vì bị đá ra (always-on, mã thoát 3) không chạy bot nào: không gì trả lời cho tới khi nó được khởi động lại.
 - **Lease.** Ở chế độ lease, chỉ engine giữ lease của tài khoản chạy bot của nó; cập nhật lấy về đúng lúc lease hết thì không được lưu (người giữ tiếp theo tiếp quản).
 - **Poll nối tiếp nhau.** Ở chế độ poll, lần `getUpdates` sau được mở ngay sau mỗi lần trả lời (có cập nhật, mã 408 của Zalo, hay mã 504/502 của cổng), không nghỉ: Zalo chỉ giao sự kiện cho lần gọi đang mở lúc nó xảy ra. Chỉ lỗi thật (không trả lời, 403, mã 5xx khác) mới chờ: 1 giây, gấp đôi tới 5 giây. Luồng sự kiện của edge (chế độ webhook) chờ 1 giây, gấp đôi tới 60 giây (edge giữ các sự kiện). Lỗi 401 dừng bot đó (`tokenState: "invalid"`) cho tới khi gắn token mới.
 - **Một ứng dụng khác chiếm bot.** Mỗi bot chỉ có một URL webhook ở Zalo, và một lệnh `setWebhook` mới (của ứng dụng hay công cụ tạo bot khác được đưa token) thay thế nó mà không báo cho bên đang giữ; `getWebhookInfo` (`url`, `updated_at`) là cách duy nhất để thấy. Daemon không bao giờ giành lại:
@@ -214,7 +221,7 @@ Zalo gửi mỗi cập nhật tới `webhookUrl` kèm `X-Bot-Api-Secret-Token`; 
 {"op": "ack", "accountId": "<ownId>", "upTo": "<event id>"}
 ```
 
-Sự kiện chỉ được xác nhận khi đã lưu; sự kiện chưa lưu (phiên đăng nhập hỏng, kho lỗi) vẫn nằm trong hàng đợi của edge. Để sự kiện được xử lý ngay, edge gọi `POST /zalo/admin/accounts/<ownId>/bots/wake` của fleet controller sau khi xếp hàng: daemon đang chạy kéo ngay (`200`); daemon đã dừng được khởi động (`202`); `409 BOT_IDLE {reason}` khi phiên đăng nhập không ổn hoặc tài khoản bị đá ra (sự kiện chờ; sự kiện bot không bao giờ giành lại tài khoản từ phiên khác).
+Sự kiện chỉ được xác nhận khi đã lưu; sự kiện chưa lưu (phiên đăng nhập hỏng, kho lỗi) vẫn nằm trong hàng đợi của edge. Để sự kiện được xử lý ngay, edge gọi `POST /zalo/admin/accounts/<ownId>/bots/wake` của fleet controller sau khi xếp hàng: daemon đang chạy kéo ngay (`200`); daemon đã dừng được khởi động (`202`); `409 BOT_IDLE {reason}` khi phiên đăng nhập không ổn hoặc tài khoản bị đá ra (sự kiện chờ; sự kiện bot không bao giờ giành lại tài khoản từ phiên khác). Daemon đang chạy mà tài khoản đang mở ở nơi khác vẫn kéo sự kiện (`200`: chỉ thông báo).
 
 ## Giới hạn của Bot API
 

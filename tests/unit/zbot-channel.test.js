@@ -18,10 +18,13 @@ import {
     botMethodForFile,
     createBotChannel,
     echoKey,
+    OWNER_NOTICE_AGAIN_MS,
+    fillNotice,
     gateOfAccountState,
+    noticeTime,
     splitBotText,
 } from "../../src/core/zbot/channel.js";
-import { checkBots } from "../../src/core/zbot/settings.js";
+import { KICKED_NOTICE_DEFAULTS, checkBots, checkKickedNotice, resolveBots } from "../../src/core/zbot/settings.js";
 import { BOT_STATE_FILE, createPacer, quotaMonth } from "../../src/core/zbot/send-state.js";
 import { FAKE_BOT_TOKEN, startFakeBotApi } from "../helpers/fake-bot-api.js";
 import {
@@ -54,8 +57,16 @@ const text = (id, body = "hello", chat = CHAT) => ({
     },
 });
 
-function rig({ bots = { shop: {} }, present = true, agents = null, lease = () => true } = {}) {
-    const ownId = String(nextId++);
+function rig({
+    bots = { shop: {} },
+    present = true,
+    agents = null,
+    lease = () => true,
+    ownId: fixedId = null,
+    kickedNotice = null,
+    clock = { t: T0 },
+} = {}) {
+    const ownId = fixedId ?? String(nextId++);
     const accountDir = getAccountDir(ownId);
     mkdirSync(accountDir, { recursive: true });
     for (const slug of Object.keys(bots))
@@ -70,7 +81,7 @@ function rig({ bots = { shop: {} }, present = true, agents = null, lease = () =>
     const logs = [];
     const sleeps = [];
     const spawned = [];
-    const clock = { t: T0 };
+    const timers = [];
     const ch = createBotChannel({
         accountId: ownId,
         accountDir,
@@ -107,9 +118,25 @@ function rig({ bots = { shop: {} }, present = true, agents = null, lease = () =>
             spawned.push(child);
             return child;
         },
-        settings: () => ({ present, bots: checked.value, events: null, source: "test", error: null }),
+        settings: () => ({
+            present,
+            bots: checked.value,
+            events: null,
+            source: "test",
+            error: null,
+            ...(kickedNotice ? { kickedNotice } : {}),
+        }),
+        accountName: () => "Shop Main",
+        setTimer: (fn, ms) => {
+            const t = { fn, ms, at: clock.t + ms, cleared: false };
+            timers.push(t);
+            return t;
+        },
+        clearTimer: (t) => {
+            if (t) t.cleared = true;
+        },
     });
-    return { ch, ownId, accountDir, rows, threads, delivered, media, events, logs, sleeps, spawned, clock };
+    return { ch, ownId, accountDir, rows, threads, delivered, media, events, logs, sleeps, spawned, clock, timers };
 }
 
 const noToken = (what, value) => {
@@ -151,12 +178,22 @@ describe("the login-health gate", () => {
         ch.reload();
         assert.equal(spawned.length, 1);
         ch.noteAccountState("connected");
+        ch.noteAccountState("login_needed");
+        assert.deepEqual(ch.gate(), { open: false, reason: "login_broken" });
+        const gates = spawned[0].sent.filter((m) => m.type === "gate");
+        assert.deepEqual(gates.at(-1), { type: "gate", open: false, reason: "login_broken" });
+        assert.equal(ch.status().bots[0].state, "idle");
+        assert.equal(ch.status().bots[0].reason, "login_broken");
+        // Open elsewhere (yielded): idle for the agents, but the worker keeps receiving (notice-only).
         ch.noteAccountState("yielded");
         assert.deepEqual(ch.gate(), { open: false, reason: "yielded" });
-        const gates = spawned[0].sent.filter((m) => m.type === "gate");
-        assert.deepEqual(gates.at(-1), { type: "gate", open: false, reason: "yielded" });
-        assert.equal(ch.status().bots[0].state, "idle");
-        assert.equal(ch.status().bots[0].reason, "yielded");
+        assert.deepEqual(spawned[0].sent.filter((m) => m.type === "gate").at(-1), {
+            type: "gate",
+            open: true,
+            reason: null,
+        });
+        assert.deepEqual([ch.status().bots[0].state, ch.status().bots[0].reason], ["idle", "yielded"]);
+        assert.equal(ch.status().gate.noticeOnly, true);
         ch.noteAccountState("idle");
         assert.deepEqual(spawned[0].sent.filter((m) => m.type === "gate").at(-1), {
             type: "gate",
@@ -324,7 +361,7 @@ describe("ingest", () => {
             leaseLost: true,
         });
         lease = true;
-        ch.noteAccountState("signed_out");
+        ch.noteAccountState("login_needed");
         const r = await ch.handleUpdate({ slug: "shop", update: text("x2"), source: "webhook" });
         assert.equal(r.stored, false);
         assert.equal(rows.length, 0);
@@ -544,6 +581,192 @@ describe("sends", () => {
         lease = false;
         assert.equal((await sendError({ threadId: thread, text: "hi" }, r.ch)).code, "LEASE_LOST");
         assert.equal(fake.requests.length, 0);
+    });
+});
+
+describe("notice-only while the account is open elsewhere (owner, 2026-12-09)", () => {
+    const OWNER_CHAT = "ownerchat01";
+    const owner = (id, body = "hi") => ({
+        ...text(id, body, OWNER_CHAT),
+        message: { ...text(id, body, OWNER_CHAT).message, from: { id: "u-owner", display_name: "Owner" } },
+    });
+    const KN = {
+        chat: "Paused for now, your message is noted.",
+        owner: "Account {account} is open elsewhere since {since}.",
+    };
+    const sends = () =>
+        fake.requests.filter((q) => q.method === "sendMessage").map((q) => [q.fields.chat_id, q.fields.text]);
+    const settle = async (n) => {
+        for (let i = 0; i < 200 && fake.requests.filter((q) => q.method === "sendMessage").length < n; i++)
+            await new Promise((r) => setTimeout(r, 5));
+        await new Promise((r) => setTimeout(r, 20));
+    };
+    async function outage(o = {}) {
+        const r = rig({ bots: { shop: { owners: ["u-owner"] } }, kickedNotice: KN, ...o });
+        r.ch.reload();
+        r.ch.noteAccountState("connected");
+        // The owner wrote to the bot once: his chat with it is known.
+        await r.ch.handleUpdate({ slug: "shop", update: owner("w0") });
+        r.delivered.length = 0;
+        fake.reset();
+        return r;
+    }
+
+    it("the owner is told at once, with the account's name and the time; no agent runs; each chat is told once", async () => {
+        const { ch, rows, delivered, spawned, logs } = await outage();
+        ch.noteAccountState("yielded");
+        await settle(1);
+        // T0 is 03:00 UTC, 10:00 in Vietnam.
+        assert.deepEqual(sends(), [[OWNER_CHAT, "Account Shop Main is open elsewhere since 10:00 15/11."]]);
+        assert.deepEqual(spawned[0].sent.filter((m) => m.type === "gate").at(-1), {
+            type: "gate",
+            open: true,
+            reason: null,
+        });
+        fake.reset();
+        // A customer writes twice, another one once, the owner once: all stored and held, nobody's agent runs.
+        for (const [id, chat] of [
+            ["k1", CHAT],
+            ["k2", CHAT],
+            ["k3", "otherchat9"],
+        ])
+            assert.deepEqual(await ch.handleUpdate({ slug: "shop", update: text(id, "hello", chat) }), {
+                stored: true,
+                held: true,
+            });
+        assert.deepEqual(await ch.handleUpdate({ slug: "shop", update: owner("w1") }), { stored: true, held: true });
+        await settle(2);
+        assert.deepEqual(
+            sends().sort(),
+            [
+                [CHAT, KN.chat],
+                ["otherchat9", KN.chat],
+            ].sort(),
+            "each customer's chat once, never the owner's",
+        );
+        assert.equal(delivered.length, 0, "no AI while the account is open elsewhere");
+        assert.ok(
+            rows.some((r) => r.msgId === "zb:shop:k3"),
+            "stored as always",
+        );
+        assert.ok(
+            rows.some((r) => r.raw_data?.sent && r.text === KN.chat),
+            "the notice is stored like any send",
+        );
+        // A pulled event is stored too (not left at the edge).
+        assert.equal((await ch.handleUpdate({ slug: "shop", update: text("k4"), source: "webhook" })).stored, true);
+        // An agent's own send stays refused.
+        await assert.rejects(ch.send({ threadId: `zb:shop:${CHAT}`, text: "hi" }), (e) => e.code === "BOT_IDLE");
+        assert.ok(logs.some((l) => /notices only/.test(l)));
+        ch.stop();
+    });
+
+    it("the owner is told again after 30 minutes if it lasts, and only twice", async () => {
+        const { ch, clock, timers } = await outage();
+        ch.noteAccountState("kicked");
+        await settle(1);
+        const t = timers.filter((x) => !x.cleared).at(-1);
+        assert.equal(t.ms, OWNER_NOTICE_AGAIN_MS);
+        fake.reset();
+        clock.t += OWNER_NOTICE_AGAIN_MS;
+        t.fn();
+        await settle(1);
+        assert.deepEqual(sends(), [[OWNER_CHAT, "Account Shop Main is open elsewhere since 10:00 15/11."]]);
+        assert.equal(timers.filter((x) => !x.cleared && x !== t).length, 0, "no third notice is planned");
+        ch.stop();
+    });
+
+    it("back: the held messages go to the agents in order, flagged recovered with their own time, and the outage ends", async () => {
+        const { ch, delivered, timers } = await outage();
+        ch.noteAccountState("yielded");
+        await settle(1);
+        await ch.handleUpdate({ slug: "shop", update: text("h1", "first") });
+        await ch.handleUpdate({ slug: "shop", update: text("h2", "second", "otherchat9") });
+        await settle(3);
+        ch.noteAccountState("connected");
+        assert.deepEqual(
+            delivered.map((d) => [d.n.msgId, d.n.recovered, d.n.catchUp, d.n.timestamp, d.o.botTarget]),
+            [
+                ["zb:shop:h1", true, true, T0, "ai"],
+                ["zb:shop:h2", true, true, T0, "ai"],
+            ],
+        );
+        assert.equal(timers.at(-1).cleared, true, "the 30-minute notice is called off");
+        assert.equal(ch.status().gate.noticeOnly, undefined);
+        // A message now is live again.
+        await ch.handleUpdate({ slug: "shop", update: text("h3") });
+        assert.equal(delivered.at(-1).n.recovered, undefined);
+        // The next outage tells the chats again.
+        fake.reset();
+        ch.noteAccountState("yielded");
+        await ch.handleUpdate({ slug: "shop", update: text("h4") });
+        await settle(2);
+        assert.deepEqual(
+            sends()
+                .map(([c]) => c)
+                .sort(),
+            [CHAT, OWNER_CHAT].sort(),
+        );
+        ch.stop();
+    });
+
+    it("a restart during the outage repeats no notice and loses no held message", async () => {
+        const first = await outage();
+        first.ch.noteAccountState("yielded");
+        await settle(1);
+        await first.ch.handleUpdate({ slug: "shop", update: text("r1") });
+        await settle(2);
+        first.ch.stop();
+        fake.reset();
+        const clock = { t: T0 + 60_000 };
+        const again = rig({ bots: { shop: { owners: ["u-owner"] } }, kickedNotice: KN, ownId: first.ownId, clock });
+        again.ch.noteAccountState("yielded");
+        await again.ch.handleUpdate({ slug: "shop", update: text("r2") });
+        await settle(0);
+        assert.deepEqual(sends(), [], "the owner and that chat were told already in this outage");
+        const t = again.timers.filter((x) => !x.cleared).at(-1);
+        assert.equal(
+            t.ms,
+            OWNER_NOTICE_AGAIN_MS - 60_000,
+            "the second owner notice still comes 30 minutes after the start",
+        );
+        again.ch.noteAccountState("connected");
+        assert.deepEqual(
+            again.delivered.map((d) => [d.n.msgId, d.n.recovered]),
+            [
+                ["zb:shop:r1", true],
+                ["zb:shop:r2", true],
+            ],
+        );
+        again.ch.stop();
+    });
+
+    it("the texts: bots.kickedNotice, else neutral defaults; placeholders filled", () => {
+        assert.deepEqual(checkKickedNotice(undefined).value, KICKED_NOTICE_DEFAULTS);
+        assert.deepEqual(checkKickedNotice({ chat: " A " }).value, { ...KICKED_NOTICE_DEFAULTS, chat: "A" });
+        assert.match(checkKickedNotice({ chat: "" }).error, /kickedNotice.chat/);
+        assert.match(checkKickedNotice({ other: "x" }).error, /unknown key "other"/);
+        assert.match(checkKickedNotice({ owner: "x".repeat(2001) }).error, /1 to 2000/);
+        // In the bots block beside the bots, never taken for one.
+        const c = checkBots({ shop: {}, kickedNotice: KN });
+        assert.deepEqual(
+            c.value.map((b) => b.slug),
+            ["shop"],
+        );
+        assert.match(checkBots({ shop: {}, kickedNotice: { chat: 5 } }).error, /kickedNotice.chat/);
+        const r = resolveBots({ policy: { bots: { shop: {}, kickedNotice: { owner: KN.owner } } } });
+        assert.deepEqual(r.kickedNotice, { chat: KICKED_NOTICE_DEFAULTS.chat, owner: KN.owner });
+        assert.deepEqual(resolveBots({ policy: {} }).kickedNotice, KICKED_NOTICE_DEFAULTS);
+        assert.equal(noticeTime(Date.parse("2026-12-03T16:28:00Z")), "23:28 03/12");
+        assert.equal(
+            fillNotice("Zalo {account} dừng từ {since}.", {
+                account: "Shop",
+                since: Date.parse("2026-12-09T01:45:00Z"),
+            }),
+            "Zalo Shop dừng từ 08:45 09/12.",
+        );
+        assert.equal(fillNotice("Zalo {account} off", { account: null, since: 0 }), "Zalo off");
+        for (const t of Object.values(KICKED_NOTICE_DEFAULTS)) assert.doesNotMatch(t, /SAGENT/i, "no product name");
     });
 });
 

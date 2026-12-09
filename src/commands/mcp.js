@@ -1612,6 +1612,8 @@ export function registerMCPCommands(program) {
                     fallback: webhookSecret,
                 }),
                 leaseCurrent: () => !leaseLost(),
+                // The owner notice's `{account}` while the account is open elsewhere (notice-only mode).
+                accountName: () => activeAcc.name || null,
                 onEvent: (event) => {
                     console.error(
                         `[mcp] bot ${event.bot}: ${event.previous ?? "start"} -> ${event.state}${event.reason ? ` (${event.reason})` : ""}`,
@@ -1860,7 +1862,8 @@ export function registerMCPCommands(program) {
                     buffer.pushSystem(queueOverflowSystemEvent(event));
                 },
                 // A bot must see what arrived while the socket was down, as it
-                // would have seen it live -- same filters, flagged as catch-up.
+                // would have seen it live -- same filters, flagged as catch-up and `recovered` (its original
+                // `timestamp` kept): the webhook sends it in the recovered lane, behind every live event.
                 onRecovered: (items) => {
                     for (const { msg, info } of items) {
                         if (info?.hasAttachment) fetchMedia(String(msg.threadId));
@@ -1870,7 +1873,7 @@ export function registerMCPCommands(program) {
                             deliverOwnMyDocuments(msg, info, { catchUp: true });
                             continue;
                         }
-                        const normalized = { ...normalizeMessage(msg, info), catchUp: true };
+                        const normalized = { ...normalizeMessage(msg, info), catchUp: true, recovered: true };
                         if (!filter.shouldWatch(normalized.threadId, normalized.threadType)) continue;
                         if (!filter.shouldKeep(normalized)) continue;
                         deliverToAgents(normalized);
@@ -1914,7 +1917,9 @@ export function registerMCPCommands(program) {
                 ownMyDocumentsView(msg, info, { normalize: normalizeMessage, agentSends: buffer.agentSends })
                     .then((view) => {
                         if (!view) return;
-                        const normalized = catchUp ? { ...view, sentFrom, catchUp: true } : { ...view, sentFrom };
+                        const normalized = catchUp
+                            ? { ...view, sentFrom, catchUp: true, recovered: true }
+                            : { ...view, sentFrom };
                         if (!filter.shouldWatch(normalized.threadId, normalized.threadType)) return;
                         if (!filter.shouldKeep(normalized)) return;
                         deliverToAgents(normalized);

@@ -88,6 +88,7 @@ import { createSessionNotices, fileNoticeStore, sessionExpiryFromMarker } from "
 import { fleetPurge } from "../core/fleet-purge.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { envForAccount, loadMCPConfig } from "../mcp/mcp-config.js";
+import { keepAlive } from "../mcp/mcp-http-transport.js";
 import { error, info, output, success, warning } from "../utils/output.js";
 import { setStderrPrivacy } from "../core/log-privacy.js";
 
@@ -963,10 +964,12 @@ export function registerFleetCommands(program) {
                 accessApi: createAccessApi({ config, accountEnv, log }),
                 log,
             });
-            const server = app.listen(port, host, () => {
-                info(`Fleet controller on http://${host}:${port}/zalo/admin (supervisor: ${driver.kind})`);
-                if (accountsDir) info(`A QR-added account's data goes to ${accountsDir}/<ownId>`);
-            });
+            const server = keepAlive(
+                app.listen(port, host, () => {
+                    info(`Fleet controller on http://${host}:${port}/zalo/admin (supervisor: ${driver.kind})`);
+                    if (accountsDir) info(`A QR-added account's data goes to ${accountsDir}/<ownId>`);
+                }),
+            );
             server.on("error", (e) => {
                 error(`Cannot listen on ${host}:${port}: ${e.message}`);
                 process.exit(1);

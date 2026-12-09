@@ -61,6 +61,23 @@ const pkg = {
  * @returns {import("http").Server | import("https").Server}
  * @throws {Error} when OAuth is on but cannot start safely (no publicUrl off loopback, nothing to sign with)
  */
+/** How long an idle kept-alive connection stays open (ms): longer than a proxy in front keeps its idle upstream
+ * connections, so the proxy closes first and never sends a request on a socket this server is closing (a reset, then
+ * a 502 the caller cannot retry). Node's default is 5 s; a gate in front keeps them up to 30 s. */
+export const KEEP_ALIVE_MS = 75_000;
+
+/**
+ * Apply the idle and header timeouts to a listening server.
+ * @param {import("node:http").Server} server
+ * @returns {import("node:http").Server} the same server
+ */
+export function keepAlive(server) {
+    server.keepAliveTimeout = KEEP_ALIVE_MS;
+    // A request's headers must be allowed longer than the idle timeout, or Node ends a reused socket first.
+    server.headersTimeout = KEEP_ALIVE_MS + 5_000;
+    return server;
+}
+
 export function createHTTPServer(registerToolsFn, deps, port, authToken, host = "127.0.0.1", tls = null, oauth = null) {
     const app = express();
     const isTls = Boolean(tls?.cert && tls?.key);
@@ -531,13 +548,13 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
         // A client CA (admin.clientCa) asks every client for a certificate without requiring one: only the admin API
         // looks at it (req.socket.authorized), and every other route goes on as before.
         const clientCa = tls.ca ? { ca: tls.ca, requestCert: true, rejectUnauthorized: false } : {};
-        const primary = https
-            .createServer({ cert: tls.cert, key: tls.key, ...clientCa }, app)
-            .listen(port, host, () => {
+        const primary = keepAlive(
+            https.createServer({ cert: tls.cert, key: tls.key, ...clientCa }, app).listen(port, host, () => {
                 console.error(`MCP HTTPS server listening on ${host}:${port}`);
-            });
+            }),
+        );
         if (port !== 0 && port !== 443) {
-            const tls443 = https.createServer({ cert: tls.cert, key: tls.key, ...clientCa }, app);
+            const tls443 = keepAlive(https.createServer({ cert: tls.cert, key: tls.key, ...clientCa }, app));
             tls443.on("error", () => {
                 /* port 443 already in use or restricted — ignore */
             });
@@ -556,9 +573,11 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
         return primary;
     }
 
-    const plain = app.listen(port, host, () => {
-        console.error(`MCP HTTP server listening on ${host}:${port}`);
-    });
+    const plain = keepAlive(
+        app.listen(port, host, () => {
+            console.error(`MCP HTTP server listening on ${host}:${port}`);
+        }),
+    );
     plain.on("close", () => cleanup?.stop());
     return plain;
 }

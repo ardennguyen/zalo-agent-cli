@@ -152,19 +152,22 @@ describe("zalo_inbox assistant: for whom the caller acts (actingFor)", () => {
         // Named by its call alone.
         await as(DEV, { callId, tool: "tasks", args: {} });
         assert.equal(rx.seen[1].payload.actingFor.callId, callId);
-        // Naming no conversation while answering calls: the most limited of them.
+        // The customer's rule is read: the call is observation, and binds nothing outside its conversation (owner,
+        // 2026-12-09): naming no conversation, or another one, Dev acts for the owner.
         await as(DEV, { tool: "tasks", args: {} });
-        assert.equal(rx.seen[2].payload.actingFor.callId, callId);
-        // Another conversation: refused before asking.
-        assert.match((await as(DEV, { threadId: OTHER })).error, /^Error: OUTSIDE_CALL/);
+        assert.deepEqual(rx.seen[2].payload.actingFor, OWNER_ACTS);
+        await as(DEV, { threadId: OTHER, tool: "tasks", args: {} });
+        assert.deepEqual(rx.seen[3].payload.actingFor, OWNER_ACTS);
+        // Named, the call still limits it to its conversation.
+        assert.match((await as(DEV, { callId, threadId: OTHER })).error, /^Error: OUTSIDE_CALL/);
         assert.match((await as(DEV, { callId: "c0000000000ff" })).error, /^Error: CALL_CLOSED/);
-        assert.equal(rx.seen.length, 3);
-        // Done: the owner's again.
+        assert.equal(rx.seen.length, 4);
+        // Done: the owner's again, there too.
         await (
             await setupRun(runtime)
         )(DEV, { action: "done", callId });
-        await as(DEV, { threadId: OTHER, tool: "tasks", args: {} });
-        assert.deepEqual(rx.seen[3].payload.actingFor, OWNER_ACTS);
+        await as(DEV, { threadId: CUSTOMER, tool: "tasks", args: {} });
+        assert.deepEqual(rx.seen[4].payload.actingFor, OWNER_ACTS);
     });
 
     it("the owner's call gives the owner's rights", async () => {

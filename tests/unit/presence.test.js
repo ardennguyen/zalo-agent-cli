@@ -377,6 +377,27 @@ describe("presence: waits, metering, yield", () => {
         assert.equal(clock.pending(), 0, "no timer is left running");
     });
 
+    it("kicked and kept up for the bots: every hold ends, every new one is refused KICKED, nothing wakes it", async () => {
+        const { p, clock, host } = build({ mode: "always-on" });
+        p.start();
+        p.noteSocketState("connected");
+        p.hold("lease", { ttlMs: 90_000 });
+        p.noteKickedHeld();
+        assert.equal(p.state, "kicked");
+        assert.deepEqual(p.snapshot().holds, {});
+        assert.equal(p.hold("tool").refused, "KICKED");
+        assert.equal(p.refusal().code, "KICKED");
+        assert.match(p.refusal().message, /restart the daemon/);
+        assert.equal(p.wakeNow().woke, false);
+        assert.equal(p.resume().resumed, false, "a resume is for a yield; a kick takes a restart");
+        p.update({ mode: "always-on" });
+        p.noteSocketState("connected");
+        await clock.advance(60 * MIN);
+        assert.equal(p.state, "kicked");
+        assert.deepEqual(host.calls, ["wake:always-on"], "no wake after the kick");
+        assert.equal(clock.pending(), 0, "no timer is left running");
+    });
+
     it("a renewed login brings a signed-out daemon back: always-on wakes and connects, holds are taken again", async () => {
         const { p, host } = build({ mode: "always-on" });
         p.start();

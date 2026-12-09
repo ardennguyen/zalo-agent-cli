@@ -24,7 +24,7 @@ import { validatePolicy } from "../../src/core/policy-schema.js";
 import { writeSealedJson, scopeOfDir } from "../../src/core/keystore/index.js";
 import { CALL_IDLE_MS, CALL_MAX_MS, createCalls } from "../../src/mcp/calls.js";
 import { ROUTING_STATE_FILE, createRouterRuntime } from "../../src/mcp/router-runtime.js";
-import { resolveRouting } from "../../src/mcp/agents.js";
+import { resolveCaller, resolveRouting } from "../../src/mcp/agents.js";
 import { accessRefusal, toolNeed } from "../../src/mcp/routed-threads.js";
 import { createEngineIds, ownMessageOrigin } from "../../src/mcp/self-messages.js";
 
@@ -173,7 +173,7 @@ describe("decideAccess: one decision for every tool and list", () => {
     });
 
     it("a send to My Documents is always allowed (telling the owner); reading it follows rule 5", () => {
-        const c = call({ level: "read" });
+        const c = call({ level: "reply" });
         assert.equal(
             decideAccess({ calls: [c], threadId: MYDOCS, need: "reply", ownerLevel: "full", ownChat: true }).ok,
             true,
@@ -314,9 +314,10 @@ describe("the runtime: calls open, act and close", () => {
         assert.equal(runtime.access(dev, STRANGER, "full").ok, true);
         const m = await runtime.onIncoming(msg({ msgId: "m1", text: "#pm the report" }));
         assert.deepEqual([m.route.to, m.calls.dev.level, m.calls.dev.owner], ["dev", "none", false]);
-        // The customer's rule is `none` (the default here): nothing, there or elsewhere.
+        // The customer's rule is `none` (the default here): nothing in that conversation; elsewhere the call is only
+        // observation and binds nothing (owner, 2026-12-09).
         assert.equal(runtime.access(dev, CUSTOMER, "read").code, "CALLER_LEVEL");
-        assert.equal(runtime.access(dev, STRANGER, "read").code, "OUTSIDE_CALL");
+        assert.equal(runtime.access(dev, STRANGER, "read").ok, true);
         // A friend's call at `reply`.
         const f = await runtime.onIncoming(msg({ msgId: "m2", threadId: FRIEND, senderId: FRIEND, text: "#pm hi" }));
         assert.equal(f.calls.dev.level, "reply");
@@ -403,6 +404,97 @@ describe("the runtime: calls open, act and close", () => {
         const c = runtime.callsOf(dev)[0];
         assert.ok(c, "the hand-off opened Dev's call");
         assert.equal(c.level, "reply");
+    });
+});
+
+describe("open calls never lock a connection out (owner, 2026-12-09: available any time)", () => {
+    const call = (o) => ({ id: "c000000000001", threadId: CUSTOMER, owner: false, level: "reply", ...o });
+    const agents = checkAgents(AGENTS).value;
+    // The Companion's own connection (its key), an AI run through it, and the owner's OAuth connection to it.
+    const runtimeConn = { credential: "apikey:0123456789ab", agent: agents[0] };
+    const oauth = { credential: "oauth:claudeapp/g1", agent: agents[0], ownerConfirmed: true };
+    const oauth2 = { credential: "oauth:claudeapp/g2", agent: agents[0], ownerConfirmed: true };
+
+    it("a call at read or none is observation: it binds nothing outside its conversation, unless named", () => {
+        for (const level of ["read", "none"]) {
+            const c = call({ level });
+            const out = decideAccess({ calls: [c], threadId: STRANGER, need: "full", ownerLevel: "full" });
+            assert.deepEqual([out.ok, out.actingFor.owner, out.actingFor.callId], [true, true, null], level);
+            const named = decideAccess({
+                calls: [c],
+                callId: c.id,
+                threadId: STRANGER,
+                need: "read",
+                ownerLevel: "full",
+            });
+            assert.equal(named.code, "OUTSIDE_CALL", `${level}: naming the call makes it that call's`);
+        }
+        // In its own conversation it still gives its level.
+        const here = decideAccess({
+            calls: [call({ level: "read" })],
+            threadId: CUSTOMER,
+            need: "reply",
+            ownerLevel: "full",
+        });
+        assert.equal(here.code, "CALLER_LEVEL");
+        // A reply-level caller still keeps the responder out elsewhere (rule 5).
+        assert.equal(
+            decideAccess({ calls: [call()], threadId: STRANGER, need: "read", ownerLevel: "full" }).code,
+            "OUTSIDE_CALL",
+        );
+    });
+
+    it("the bug: two read calls the router opened on the Companion do not refuse the owner's OAuth connection", async () => {
+        const { runtime } = rig({ ...ROUTING, enabled: false, access: { groups: [], default: "read" } });
+        await runtime.onIncoming(msg({ msgId: "m1" }));
+        await runtime.onIncoming(msg({ msgId: "m2", threadId: STRANGER, senderId: STRANGER }));
+        assert.deepEqual(
+            runtime.calls.list().map((c) => [c.responder, c.level]),
+            [
+                ["ai", "read"],
+                ["ai", "read"],
+            ],
+        );
+        for (const who of [oauth, runtimeConn]) {
+            const d = runtime.access(who, FRIEND, "reply");
+            assert.deepEqual([d.ok, d.actingFor.owner], [true, true], who.credential);
+        }
+        assert.equal(runtime.access(oauth, null, "read").ok, true, "account-wide work too");
+    });
+
+    it("a call binds the connection that picked it up, never another connection of the same agent", async () => {
+        const { runtime } = rig({ ...ROUTING, enabled: false, access: { groups: [], default: "reply" } });
+        const m = await runtime.onIncoming(msg({ msgId: "m1" }));
+        assert.equal(m.calls.ai.level, "reply");
+        // Nobody picked it up yet: it binds the agent's own connection (where its messages are handed), not the OAuth one.
+        assert.equal(runtime.access(runtimeConn, STRANGER, "read").code, "OUTSIDE_CALL");
+        assert.equal(
+            runtime.access(oauth, STRANGER, "read").ok,
+            true,
+            "an owner-confirmed connection acts for the owner",
+        );
+        assert.equal(runtime.callsOf(oauth).length, 0);
+        // The OAuth connection reads the message: the call is its own now, and the other connections are free.
+        const [seen] = runtime.viewFilter([m], oauth);
+        assert.equal(seen.call.id, m.calls.ai.id);
+        assert.equal(runtime.access(oauth, STRANGER, "read").code, "OUTSIDE_CALL");
+        assert.equal(runtime.access(oauth, CUSTOMER, "reply").ok, true);
+        assert.equal(runtime.access(oauth2, STRANGER, "read").ok, true, "another grant of the same agent");
+        assert.equal(runtime.access(runtimeConn, STRANGER, "read").ok, true, "the call left the runtime's connection");
+        // A call named by a connection is picked up by it.
+        const named = runtime.access(oauth2, CUSTOMER, "reply", { callId: m.calls.ai.id });
+        assert.equal(named.ok, true);
+        assert.equal(runtime.access(oauth2, STRANGER, "read").code, "OUTSIDE_CALL");
+        // Done closes it for every connection.
+        runtime.done(oauth, {});
+        assert.equal(runtime.access(oauth2, STRANGER, "read").ok, true);
+    });
+
+    it("an OAuth grant the owner approved for the agent is owner-confirmed; another credential is not", () => {
+        const routing = resolveRouting({ policy: { routing: { ...ROUTING, agents: AGENTS } } });
+        const confirmed = resolveCaller({ credential: "oauth:claudeapp/g1", agent: "ai" }, routing);
+        assert.deepEqual([confirmed.agent?.slug, confirmed.ownerConfirmed], ["ai", true]);
+        assert.equal(resolveCaller({ credential: "apikey:0123456789ab" }, routing).ownerConfirmed, undefined);
     });
 });
 

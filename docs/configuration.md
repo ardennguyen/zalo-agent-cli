@@ -334,7 +334,7 @@ wait and CLI request:
 
 Both go to the webhook, the MCP buffer, `/status` (`socket.state` `yielded` / `signed-out`, a warning), `/metrics` and
 `presence status`. A signed-out daemon used to end with exit 4; `ZALO_EXIT_ON_SIGNED_OUT=1` keeps that ending (the
-systemd unit's `RestartPreventExitStatus=3 4 5` still keeps such a unit down). Always-on keeps exit 3 on a kick.
+systemd unit's `RestartPreventExitStatus=3 4 5` still keeps such a unit down). Always-on keeps exit 3 on a kick, except that an always-on `mcp start` daemon with a Zalo Bot running stays up for the bot alone instead (`kicked`, `account_state` detail `botsOnly: true`): its Zalo socket stays closed and is never reopened, every request that needs the account is refused with `KICKED`, `kicked.json` is written as before, and the bot answers with a notice ([zalo-bot.md](zalo-bot.md)); a restart takes the account back (the fleet controller's `start` of such an account restarts it).
 
 **Many accounts waking at once.** `ZALO_CONNECT_SLOTS` (default `0`, no cap; fleet samples `16`) caps how many daemons
 on the machine are waking at once: a wake takes a slot (`<CONFIG_DIR>/connect-slots/`) until its first catch-up ends,
@@ -611,6 +611,12 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   the owner's names, the owner's My Documents, labels), whatever calls its AI runs answer. The runs reach the engine
   through the runtime's relay, which never passes the header on, so a customer's call still limits them. Naming a
   `callId` makes the request that call's again; any other agent's request with the header is an ordinary one.
+- **Open calls never lock a connection out** (owner, 2026-12-09: the Companion and routed agents are available any
+  time). A call at `read` or `none` that is not the owner's is observation: it binds nothing outside its conversation
+  (unless a tool call names it). A call binds only the connection that picked it up (it read the call's message, or
+  named its `callId`), never another connection of the same agent (another OAuth grant, another key); a call nobody
+  picked up yet binds the agent's own connection (its credential, where its messages are handed). An OAuth connection
+  the owner approved for the agent (the approve page) is never that: with no call of its own it acts for the owner.
 - **Closing a call**: `zalo_inbox` `done` (`callId`, every call in `threadId`, or all of them; with `callId` and `msgId`, the
   last message the turn answered, a call on which a newer message came stays open, `kept`), the owner's `@end` in
   that conversation, the agent leaving the account, or the safety stop: 30 minutes with no activity, 6 hours at the
@@ -858,6 +864,7 @@ restart; a `signed_out` or `yielded` daemon comes back, a parked one keeps it fo
 | `ZALO_FLEET_LEASE_STATE_FILE` |  | leased mode: where `fleet serve` writes what runs here (`{"kind":"zalo-fleet-lease-state","v":1,"at","accounts":{"<ownId>":{"token","running","state"}}}`, every 2 s and on each change), for the lease client to report | | |
 | `ZALO_CONNECT_SLOTS` | yes | at most this many daemons on the machine waking their parked socket at once (on-demand presence; 0–64, default 0, no cap; fleet samples 16): a wake holds its slot until its first catch-up ends, at most 60 s. `ZALO_CONNECT_SLOT_WAIT` (seconds, default 120) is how long one waits before going ahead anyway | | |
 | `ZALO_EXIT_ON_SIGNED_OUT` | yes | `1`: a login Zalo keeps refusing ends the daemon with exit 4, as before 3.0 (`ZALO_EXIT_ON_SIGNED_OUT_<ownId>` for one account). Default: the daemon stays up in `signed_out` and refuses requests until the account is added again by QR. A daemon that exits 4 leaves `revoked.json` in its account folder (removed by the next login or connect), so `fleet status` and the fleet controller report it as `signed_out`, not `stopped` | | |
+| `ZALO_TAKE_BACK` | no | `1`: this start takes a kicked or signed-out account back (logs in again); without it a daemon started while the account's `kicked.json` or `revoked.json` is there opens no Zalo connection (the fleet controller's start or restart, and `fleet start|restart --take-back`, take it back for you) |
 | `ZALO_SESSION_RENEW`, `ZALO_SESSION_RENEW_DAYS` | yes | `off` turns the renewal link off; the days before the login's end a link opens (1-14, default 7). Between the files and the runtime policy (see [renewing the saved login](#renewing-the-saved-login-sessionrenew)) | | `session.renew.enabled`, `session.renew.daysBefore` |
 | `ZALO_PRESENCE_MODE`, `ZALO_PRESENCE_IDLE_TIMEOUT` | yes | `on-demand` or `always-on`; the idle time before the socket parks (`5m`, at least `30s`). Between the files and the runtime policy (see [on-demand presence](#users-the-always-on-cap-and-on-demand-presence)) | | `presence.mode`, `presence.idleTimeout` |
 | `ZALO_FLEET_CONTROLLER_PORT` |  | the port `fleet serve` binds when `--http` is not given. Default `3899` | `fleet serve --http` | |

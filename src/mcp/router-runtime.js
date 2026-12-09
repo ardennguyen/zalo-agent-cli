@@ -1287,8 +1287,9 @@ export function createRouterRuntime({
         forgetGoneAgents();
         const slug = who?.agent?.slug ?? null;
         // The Companion runtime's own work (`noCall`, src/mcp/agents.js resolveCaller) answers none of its calls, so it
-        // acts for the owner; naming a call (`callId`) still makes it that call's.
-        const open = slug && !(who.noCall && !callId) ? calls.ofResponder(slug) : [];
+        // acts for the owner; naming a call (`callId`) still makes it that call's. Otherwise only the calls that bind
+        // this connection count ({@link bindingCalls}).
+        const open = slug && !(who.noCall && !callId) ? (callId ? calls.ofResponder(slug) : bindingCalls(who)) : [];
         if (callId && !slug)
             return { ok: false, code: "CALL_CLOSED", message: `call ${callId} is not open for you; nothing was done.` };
         const t = threadId === null || threadId === undefined ? null : String(threadId);
@@ -1300,12 +1301,37 @@ export function createRouterRuntime({
             ownerLevel: ownerLevel(),
             ownChat: ownChat ?? (t !== null && (t.toLowerCase() === "me" || isMyDocuments(t))),
         });
-        if (d.ok && d.actingFor.callId) calls.touch(d.actingFor.callId);
+        if (d.ok && d.actingFor.callId) {
+            calls.touch(d.actingFor.callId);
+            if (callId) calls.pickUp(callId, connKeyOf(who));
+        }
         return d;
     }
 
-    /** The calls a caller has open now. */
-    const callsOf = (who) => (who?.agent?.slug && !who.noCall ? calls.ofResponder(who.agent.slug) : []);
+    /** One connection of an agent: its credential (an OAuth grant, an API key) and the sub-name it gave. */
+    const connKeyOf = (who) => `${who?.credential ?? who?.agent?.credential ?? "open"}${who?.sub ? `/${who.sub}` : ""}`;
+
+    /**
+     * The calls that bind one connection of an agent (owner, 2026-12-09: the Companion and routed agents are available
+     * any time; an open call never locks another connection out): those it picked up (read or named), and those nobody
+     * picked up yet when it is the agent's own connection (its credential, or a grant of its OAuth client: where its
+     * messages are handed). An owner-confirmed OAuth connection (a grant the owner approved for the agent) is never
+     * that: with no call of its own it acts for the owner.
+     */
+    function bindingCalls(who) {
+        const slug = who?.agent?.slug ?? null;
+        if (!slug) return [];
+        const me = connKeyOf(who);
+        const cred = String(who.credential ?? who.agent.credential ?? "");
+        const agentCred = String(who.agent.credential ?? "");
+        const own =
+            !who.ownerConfirmed &&
+            (cred === agentCred || (agentCred.startsWith("oauth:") && cred.startsWith(`${agentCred}/`)));
+        return calls.ofResponder(slug).filter((c) => (c.pickedBy?.length ? c.pickedBy.includes(me) : own));
+    }
+
+    /** The calls a caller has open now (those that bind its connection). */
+    const callsOf = (who) => (who?.agent?.slug && !who.noCall ? bindingCalls(who) : []);
 
     /**
      * The responder's turn is over: its calls close (one, those in a conversation, or all of them).
@@ -1332,6 +1358,8 @@ export function createRouterRuntime({
             const live = calls.get(mine.id);
             if (live) {
                 calls.touch(live.id);
+                // Reading the call's message picks it up: it binds this connection from now on.
+                if (!who.noCall) calls.pickUp(live.id, connKeyOf(who));
                 return { ...rest, call: callView(live) };
             }
             // Its call ended before it got the message: it opens again now that the responder starts on it.
@@ -1341,7 +1369,9 @@ export function createRouterRuntime({
                 level: mine.level,
                 group: mine.group,
             };
-            return { ...rest, call: callView(openCall(slug, m, caller, { by: mine.by ?? "reopen" })) };
+            const reopened = openCall(slug, m, caller, { by: mine.by ?? "reopen" });
+            if (!who.noCall) calls.pickUp(reopened.id, connKeyOf(who));
+            return { ...rest, call: callView(reopened) };
         };
         if (!on()) return messages.map(own);
         const shown = filterView(messages, who, view).map(own);

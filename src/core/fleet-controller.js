@@ -73,6 +73,8 @@ const ACCOUNT_ID = /^[1-9][0-9]{0,30}$/;
  * @param {(ownId: string) => Promise<{running: boolean, pid?: number|null, health: object|null, kicked?: boolean, revoked?: boolean}>} args.probe
  * @param {(ownId: string, path: string, params: object) => Promise<object|null>} args.relay - the daemon channel
  * @param {(args: string[]) => Promise<{code: number, stdout: string, stderr: string}>} args.runCli
+ * @param {(ownId: string) => boolean} [args.takeBack] - forget an account's kick before a start or restart (the
+ *   take-back), true when there was one
  * @param {(ownId: string) => {name?: string|null, phone?: string|null, port?: number|null, userId?: string|null, presence?: string|null}} [args.describe]
  * @param {(ownId: string) => Promise<void>|void} [args.forget] - drop a removed account from the port table, its env
  *   file and its user
@@ -98,6 +100,7 @@ export function createFleetController({
     probe,
     relay,
     runCli,
+    takeBack = () => false,
     describe = () => ({}),
     forget = () => {},
     qr = null,
@@ -454,8 +457,17 @@ export function createFleetController({
         if (req.method !== "POST") return (send(res, 405, { error: "POST only", code: "METHOD_NOT_ALLOWED" }), true);
         if (action === "start" || action === "stop" || action === "restart") {
             if (action !== "stop" && refuseUnleased(res, ownId)) return true;
-            const before = states.get(ownId)?.state ?? null;
-            const r = await driver[action](ownId);
+            // A start or restart takes a kicked account back: its kick is forgotten, so the daemon logs in again (a
+            // daemon started without that stays off Zalo, owner 2026-12-09).
+            const hadKick = action !== "stop" && takeBack(ownId) === true;
+            const before = hadKick ? "kicked" : (states.get(ownId)?.state ?? null);
+            // A kicked daemon may still run, up for its Zalo Bots only: a start then is a restart, so the takeover
+            // works as it did when a kick always ended the daemon.
+            const stillUp =
+                action === "start" &&
+                before === "kicked" &&
+                Boolean((await driver.status(ownId).catch(() => null))?.running);
+            const r = await driver[stillUp ? "restart" : action](ownId);
             // A start after a kick takes the account back from the other session: a person's decision, logged.
             if (action !== "stop" && before === "kicked") log(`[fleet] ${action} ${ownId} after a kick (takeover)`);
             log(`[fleet] ${action} ${ownId}: ${r.detail} (${ctx.who} ${ctx.ip})`);

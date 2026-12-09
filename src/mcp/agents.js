@@ -201,8 +201,13 @@ export function withCallHeader(caller, headers = {}) {
  * @param {{credential?: string, label?: string|null, noCall?: boolean}|null|undefined} caller - set by the transport
  * @param {ReturnType<typeof resolveRouting>} routing
  * @param {string|null|undefined} [consumer] - the tool's `consumer` input: the sub-name
+ * `ownerConfirmed`: an OAuth connection the owner approved for this agent on the approve page (its grant names the
+ * agent). It is bound only by the calls it picked up (read or named), never by the agent's other calls: with no call
+ * of its own it acts for the owner (owner, 2026-12-09).
+ *
  * @returns {{credential: string, label: string|null, agent: object|null, sub: string|null, key: string,
- *   noCall?: true}} `key` names the caller in presence: the agent's slug (with `/sub`), else the credential
+ *   noCall?: true, ownerConfirmed?: true}} `key` names the caller in presence: the agent's slug (with `/sub`), else
+ *   the credential
  */
 export function resolveCaller(caller, routing, consumer = null) {
     const credential = caller?.credential || "open";
@@ -210,6 +215,7 @@ export function resolveCaller(caller, routing, consumer = null) {
     const sub = typeof consumer === "string" && consumer ? consumer : null;
     const base = agent ? agent.slug : credential;
     const noCall = caller?.noCall === true && agent?.kind === "companion";
+    const ownerConfirmed = Boolean(agent) && Boolean(caller?.agent) && credential.startsWith("oauth:");
     return {
         credential,
         label: caller?.label ?? null,
@@ -217,6 +223,7 @@ export function resolveCaller(caller, routing, consumer = null) {
         sub,
         key: sub ? `${base}/${sub}` : base,
         ...(noCall && { noCall: true }),
+        ...(ownerConfirmed && { ownerConfirmed: true }),
     };
 }
 

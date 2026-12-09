@@ -6,6 +6,10 @@
  * ({@link CALL_IDLE_MS}, never a setting), or at the latest {@link CALL_MAX_MS} after it opened. Nothing is granted
  * beyond an open call: no conversation stays a responder's after its call closed.
  *
+ * A call binds the connection that picked it up (`pickedBy`: it read the call's message, or named the call), never
+ * another connection of the same agent; one nobody picked up yet binds the agent's own connection (its credential),
+ * the one its messages are handed to (owner, 2026-12-09: the Companion and routed agents are available any time).
+ *
  * Kept with the routing state (routing-state.json) so a restart never turns an open customer's call into the owner's
  * rights (a responder with no call acts for the owner).
  */
@@ -49,7 +53,7 @@ export function createCalls({
             }
         if (changed) onChange();
     };
-    const view = (c) => ({ ...c, msgIds: [...c.msgIds] });
+    const view = (c) => ({ ...c, msgIds: [...c.msgIds], ...(c.pickedBy ? { pickedBy: [...c.pickedBy] } : {}) });
 
     return {
         /**
@@ -108,6 +112,16 @@ export function createCalls({
         ofResponder(responder) {
             sweep();
             return [...calls.values()].filter((c) => c.responder === responder).map(view);
+        },
+        /** A connection picked the call up (read its message, or named it): the call binds that connection. */
+        pickUp(id, connection) {
+            const c = calls.get(String(id ?? ""));
+            if (!c || expired(c) || !connection) return;
+            c.pickedBy ??= [];
+            if (c.pickedBy.includes(String(connection))) return;
+            c.pickedBy.push(String(connection));
+            if (c.pickedBy.length > 20) c.pickedBy.shift();
+            onChange();
         },
         /** The responder is working on a call: its safety stop starts again. */
         touch(id) {

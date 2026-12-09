@@ -257,7 +257,8 @@ describe("both daemons wire account_state the same way (symmetry)", () => {
             assert.ok(note > 0 && exit > note, "the kicked event precedes exit 3");
             // A refused login signs out and keeps the daemon up; exit 4 (after login_needed) only when opted out.
             const revoked = src.slice(src.indexOf("onRevoked: (e) => {"));
-            const signOut = revoked.indexOf("if (daemonPresence.signOut(e)) return;");
+            // (mcp start also leaves revoked.json for its next start inside that branch.)
+            const signOut = revoked.indexOf("if (daemonPresence.signOut(e))");
             const note4 = revoked.indexOf('accountState.note("login_needed"');
             const exit4 = revoked.indexOf("process.exit(EXIT_CODE.SESSION_REVOKED)");
             assert.ok(signOut > 0 && note4 > signOut && exit4 > note4);

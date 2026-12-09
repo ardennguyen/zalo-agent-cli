@@ -206,6 +206,8 @@ export const ownerLevelOf = (access) => callerLevel(access, { owner: true }).lev
  *   conversation: an owner's call the owner's level, a `full` caller `full`, anyone else nothing. The lowest wins, so
  *   a customer's call keeps the responder out of every other conversation until it closes. `callId` names the one
  *   call a tool call is made for (only that call counts).
+ * - A call at `read` or `none` that is not the owner's is observation (owner, 2026-12-09): it binds nothing outside
+ *   its conversation, unless the tool call names it (`callId`).
  * - `threadId` null: something account-wide (a list, a profile, a friend action), "elsewhere" for every call.
  * - Sending to My Documents (`need` reply, `ownChat`) is always allowed: that is telling the owner.
  *
@@ -265,6 +267,17 @@ export function decideAccess({ calls, callId = null, threadId, need, ownerLevel,
             message:
                 `the caller's rule here is "${level}", which does not allow this (it needs "${need}"); ` +
                 "nothing was done.",
+        };
+    }
+    // A call at read or none is observation: it binds nothing outside its conversation (unless named).
+    if (!callId) open = open.filter((c) => c.owner || levelRank(c.level) > levelRank("read"));
+    if (!open.length) {
+        if (levelAllows(ownerLevel, need))
+            return { ok: true, level: ownerLevel, actingFor: actingFor(null, ownerLevel) };
+        return {
+            ok: false,
+            code: "CALLER_LEVEL",
+            message: `the owner's rule (${ownerLevel}) does not allow this; nothing was done.`,
         };
     }
     // Rule 5: outside the call's conversation, only what each open caller's rule allows there.

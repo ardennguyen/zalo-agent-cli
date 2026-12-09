@@ -333,7 +333,7 @@ trình duyệt khi đã có máy chủ giữ nó**; hãy đọc và trả lời 
 
 Cả hai được gửi tới webhook, bộ đệm MCP, `/status` (`socket.state` `yielded` / `signed-out`, kèm cảnh báo), `/metrics`
 và `presence status`. Trước đây daemon bị đăng xuất dừng với mã 4; `ZALO_EXIT_ON_SIGNED_OUT=1` giữ cách dừng đó (unit
-systemd với `RestartPreventExitStatus=3 4 5` vẫn giữ unit ở trạng thái dừng). Always-on vẫn dừng với mã 3 khi bị đá.
+systemd với `RestartPreventExitStatus=3 4 5` vẫn giữ unit ở trạng thái dừng). Always-on vẫn dừng với mã 3 khi bị đá, trừ khi daemon `mcp start` always-on đang chạy một Zalo Bot thì ở lại chỉ cho bot (`kicked`, `account_state` có detail `botsOnly: true`): socket Zalo đóng và không bao giờ tự mở lại, mọi yêu cầu cần tài khoản bị từ chối với `KICKED`, `kicked.json` vẫn được ghi như trước, và bot trả lời bằng một thông báo ([zalo-bot.vi.md](zalo-bot.vi.md)); khởi động lại thì lấy lại tài khoản (`start` của fleet controller với tài khoản đó sẽ khởi động lại nó).
 
 **Nhiều tài khoản thức cùng lúc.** `ZALO_CONNECT_SLOTS` (mặc định `0`, không giới hạn; mẫu fleet `16`) giới hạn số daemon
 trên máy đang thức cùng lúc: một lần thức giữ một suất (`<CONFIG_DIR>/connect-slots/`) cho đến khi lần bắt kịp đầu tiên
@@ -607,6 +607,12 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   chủ, My Documents của chủ, nhãn), dù các lượt AI của nó đang trả lời cuộc gọi nào. Các lượt AI tới engine qua relay
   của runtime, relay không bao giờ chuyển header này, nên cuộc gọi của khách vẫn giới hạn chúng. Nêu `callId` thì yêu
   cầu lại thuộc cuộc gọi đó; yêu cầu của agent khác có header này vẫn là yêu cầu thường.
+- **Cuộc gọi đang mở không bao giờ khóa một kết nối** (chủ, 2026-12-09: Trợ lý và các agent được phân công luôn sẵn
+  dùng). Cuộc gọi ở mức `read` hoặc `none` không phải của chủ chỉ là quan sát: nó không ràng buộc gì ngoài cuộc trò
+  chuyện của nó (trừ khi lệnh tool nêu nó). Một cuộc gọi chỉ ràng buộc kết nối đã nhận nó (đã đọc tin của cuộc gọi, hoặc
+  nêu `callId` của nó), không bao giờ ràng buộc kết nối khác của cùng agent (grant OAuth khác, khóa khác); cuộc gọi chưa
+  ai nhận thì ràng buộc kết nối riêng của agent (credential của nó, nơi tin của nó được giao). Kết nối OAuth mà chủ đã
+  duyệt cho agent (trang duyệt) không bao giờ là kết nối đó: khi không có cuộc gọi của riêng nó, nó làm thay chủ.
 - **Đóng cuộc gọi**: `zalo_inbox` `done` (`callId`, mọi cuộc gọi trong `threadId`, hoặc tất cả; có `callId` và `msgId`, tin
   cuối lượt đã trả lời, thì cuộc gọi có tin mới hơn đến sau vẫn mở, `kept`), `@end` của chủ trong cuộc
   trò chuyện đó, agent rời tài khoản, hoặc dừng an toàn: 30 phút không hoạt động, muộn nhất 6 giờ (không phải cài đặt).
@@ -850,6 +856,7 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_START_JITTER` | có | chờ một khoảng ngẫu nhiên tối đa chừng này giây (0–600, mặc định 0) trước khi đăng nhập, để một đội daemon khởi động lại cùng lúc không đăng nhập cùng lúc | | |
 | `ZALO_CONNECT_SLOTS` | có | tối đa chừng này daemon trên máy cùng đánh thức socket đang tạm nghỉ một lúc (hiện diện on-demand; 0–64, mặc định 0, không giới hạn; mẫu fleet 16): một lần thức giữ suất cho đến khi lần bắt kịp đầu tiên xong, tối đa 60 giây. `ZALO_CONNECT_SLOT_WAIT` (giây, mặc định 120) là thời gian chờ tối đa trước khi cứ tiếp tục | | |
 | `ZALO_EXIT_ON_SIGNED_OUT` | có | `1`: lần đăng nhập Zalo liên tục từ chối sẽ dừng daemon với mã 4, như trước 3.0 (`ZALO_EXIT_ON_SIGNED_OUT_<ownId>` cho riêng một tài khoản). Mặc định: daemon vẫn chạy ở trạng thái `signed_out` và từ chối yêu cầu cho đến khi tài khoản được thêm lại bằng QR. Daemon dừng với mã 4 để lại `revoked.json` trong thư mục tài khoản (xoá ở lần đăng nhập hoặc kết nối kế tiếp), nên `fleet status` và fleet controller báo `signed_out` chứ không phải `stopped` | | |
+| `ZALO_TAKE_BACK` | không | `1`: lần khởi động này lấy lại tài khoản bị đá ra hoặc bị đăng xuất (đăng nhập lại); không có nó, daemon khởi động khi `kicked.json` hoặc `revoked.json` của tài khoản còn đó không mở kết nối Zalo nào (start hoặc restart của fleet controller, và `fleet start|restart --take-back`, lấy lại giúp bạn) |
 | `ZALO_SESSION_RENEW`, `ZALO_SESSION_RENEW_DAYS` | có | `off` tắt liên kết gia hạn; số ngày trước khi đăng nhập hết hạn thì mở liên kết (1-14, mặc định 7). Nằm giữa các tệp và chính sách chạy (xem [gia hạn phiên đăng nhập đã lưu](#gia-hạn-phiên-đăng-nhập-đã-lưu-sessionrenew)) | | `session.renew.enabled`, `session.renew.daysBefore` |
 | `ZALO_PRESENCE_MODE`, `ZALO_PRESENCE_IDLE_TIMEOUT` | có | `on-demand` hoặc `always-on`; thời gian rảnh trước khi socket tạm đóng (`5m`, tối thiểu `30s`). Nằm giữa các tệp và chính sách chạy (xem [hiện diện theo nhu cầu](#người-dùng-giới-hạn-luôn-kết-nối-và-hiện-diện-theo-nhu-cầu)) | | `presence.mode`, `presence.idleTimeout` |
 | `ZALO_LOGIN_SLOTS` | có | tối đa chừng này daemon trên máy cùng đăng nhập và nạp danh sách một lúc (0–64; mặc định 0, không giới hạn); phần còn lại chờ một slot. `ZALO_LOGIN_SLOT_WAIT` (giây, mặc định 900) là thời gian chờ tối đa trước khi cứ tiếp tục | | |

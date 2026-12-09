@@ -761,15 +761,18 @@ describe("the tools with routing on", () => {
         assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "OUTSIDE_CALL"), false);
         const m = await runtime.onIncoming(msg({ msgId: "m1", text: "#pm the report" }));
         assert.equal(m.calls.dev.level, "read");
-        // The customer's rule is read: Dev reads there, does not answer, and is kept out of everything else.
+        // The customer's rule is read: Dev reads there and does not answer. The call is observation: it binds
+        // nothing elsewhere (owner, 2026-12-09); named, it does.
         assert.equal(refused(await call("zalo_get_history", { threadId: CUSTOMER, limit: 5 }), "OUTSIDE_CALL"), false);
         assert.equal(refused(await call("zalo_get_history", { threadId: CUSTOMER, limit: 5 }), "CALLER_LEVEL"), false);
         const send = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
         assert.equal(refused(send, "CALLER_LEVEL"), true);
-        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "OUTSIDE_CALL"), true);
-        assert.equal(refused(await call("zalo_lookup_user", { phone: "0901234567" }), "OUTSIDE_CALL"), true);
+        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "OUTSIDE_CALL"), false);
         assert.equal(
-            refused(await call("zalo_inbox", { action: "guidelines", threadId: "5099" }), "OUTSIDE_CALL"),
+            refused(
+                await call("zalo_get_history", { threadId: "5099", limit: 5, callId: m.calls.dev.id }),
+                "OUTSIDE_CALL",
+            ),
             true,
         );
         // Telling the owner in My Documents is always allowed.

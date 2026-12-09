@@ -182,7 +182,8 @@ const HELD = new Set(["maintenance", "relogin", "kicked"]);
  *  - `maintenance`: it answers, and it is waiting for Zalo to come back from maintenance (nothing to do)
  *  - `relogin`: it answers, and Zalo refused its session, so it is logging in again (transient)
  *  - `kicked`: it answers, and another session took the account, so it will not reconnect (see the log; restarting it
- *    would only evict the other session in turn)
+ *    would only evict the other session in turn); with a Zalo Bot it stays up for the bot alone (notice-only), never a
+ *    fault to restart
  *  - `yielded`: it answers, and (on-demand) another session of the same login took the socket; it stays up and refuses
  *    requests until a person confirms `presence resume`
  *  - `signed_out`: it answers, and Zalo keeps refusing the saved login; it stays up and refuses requests until the
@@ -224,8 +225,8 @@ export const STATE_ADVICE = Object.freeze({
         "another session of this login took the account; close it, then confirm `zalo-agent presence resume --yes` " +
         "(requests are refused until then; a restart does not help)",
     kicked:
-        "another session took the account and the daemon will not reconnect; close the other session, then start it " +
-        "again",
+        "another session took the account and the daemon will not reconnect (with a Zalo Bot it stays up for the bot " +
+        "alone); close the other session, then start it again (`fleet restart <account>` when it still runs)",
     signed_out:
         "Zalo keeps refusing the saved login (another browser or device took the web login); add the account again by " +
         "QR (requests are refused until then; a restart does not help)",

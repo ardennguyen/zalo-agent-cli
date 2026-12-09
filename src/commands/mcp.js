@@ -164,7 +164,7 @@ import {
     sessionRenewedSystemEvent,
 } from "../core/session-renew.js";
 import { createSocketHost, EXIT_CODE } from "../core/socket-host.js";
-import { clearKickMarker, kickFile, revokedFile, writeRevokedMarker } from "../core/kick-marker.js";
+import { clearKickMarker, heldAtStart, kickFile, revokedFile, writeRevokedMarker } from "../core/kick-marker.js";
 import { DEBUG_MARK, LOG_LEVELS, messageLineContent, messageLineMark } from "../core/log-sink.js";
 import { registerMCPWebhookCommands } from "./mcp-webhook.js";
 import { registerMCPApproverCommand } from "./mcp-approver.js";
@@ -822,15 +822,34 @@ export function registerMCPCommands(program) {
                 settings: startup,
                 log: (m) => console.error(`[mcp] ${m}`),
             });
-            await gate.enter();
-
-            try {
-                await loginDaemonAccount(activeAcc);
-            } catch (e) {
-                gate.leave();
-                dropLock();
-                console.error("[mcp] Pinned account login failed:", e.message);
-                process.exit(1);
+            // Kicked, yielded or signed out when its daemon last ran, and not taken back since (owner, 2026-12-09): this
+            // start (a rebuild, a crash, a reboot) logs in to nothing and opens no Zalo connection; the daemon serves
+            // its port, its status and its Zalo Bots (notice-only) until an explicit take-back (src/core/kick-marker.js).
+            const heldStart = heldAtStart(accountDir);
+            // Null-safe for the start-up reads that run without a session when held.
+            const apiOrNull = () => {
+                try {
+                    return getApi();
+                } catch {
+                    return null;
+                }
+            };
+            if (heldStart) {
+                console.error(
+                    `[mcp] ${heldStart.state === "kicked" ? "Another session took this account" : "Zalo refused this account's saved login"} ` +
+                        "when its daemon last ran: starting with no Zalo connection (its Zalo Bots answer with a notice). " +
+                        "Take it back with the fleet controller's start, `fleet restart --take-back`, or ZALO_TAKE_BACK=1.",
+                );
+            } else {
+                await gate.enter();
+                try {
+                    await loginDaemonAccount(activeAcc);
+                } catch (e) {
+                    gate.leave();
+                    dropLock();
+                    console.error("[mcp] Pinned account login failed:", e.message);
+                    process.exit(1);
+                }
             }
             try {
                 initDb(join(accountDir, "zalo.db"));
@@ -912,7 +931,7 @@ export function registerMCPCommands(program) {
             // The account's hidden chats (src/core/hidden-chats.js), read once now and kept current from the 601
             // `hidden_chat` controls below; the deployment's hiddenChats policy decides what agents see of them.
             const hidden = hiddenChatsFor(activeAcc.ownId, { stateDir: accountDir });
-            await hidden.ensure(getApi());
+            await hidden.ensure(apiOrNull());
             let hiddenPolicy = resolveHiddenChats({ config, accountId: activeAcc.ownId });
             console.error(
                 `[mcp] Hidden chats: ${hiddenPolicy.mode} (${hiddenPolicy.source})` +
@@ -1005,12 +1024,14 @@ export function registerMCPCommands(program) {
             });
             // The account's Zalo file limit (src/core/zalo-file-limit.js), read from the session's settings, and its
             // zCloud plan for the report (a read Zalo makes at start; a failure leaves the tier unknown).
-            readAccountFileLimit(getApi(), accountDir);
-            getCloudUsage(getApi())
-                .then((u) => readAccountFileLimit(getApi(), accountDir, { plan: u?.plan ?? null }))
-                .catch(() => {});
-            // Logged in and the friend and group lists are loaded: the heavy part of start-up is over.
-            gate.leave();
+            if (!heldStart) {
+                readAccountFileLimit(getApi(), accountDir);
+                getCloudUsage(getApi())
+                    .then((u) => readAccountFileLimit(getApi(), accountDir, { plan: u?.plan ?? null }))
+                    .catch(() => {});
+                // Logged in and the friend and group lists are loaded: the heavy part of start-up is over.
+                gate.leave();
+            }
 
             // One stage at a time on this socket, shared by the sync routes, the
             // self-heal catch-up and the tools' own history fetch. Created before
@@ -1693,7 +1714,7 @@ export function registerMCPCommands(program) {
             // agent-driven install that only ever runs this command had zero
             // loss detection, and because it never wrote lastConnectedAt a later
             // `listen` filed a bogus 14-day gap over a covered window.
-            const syncManager = new SyncManager(getApi(), activeAcc.ownId);
+            const syncManager = new SyncManager(apiOrNull(), activeAcc.ownId);
             const reportGap = (fromTs, reason) => {
                 if (!fromTs) return false;
                 // recordGap(from, to, reason) -- it has a 1-second floor and
@@ -2292,10 +2313,26 @@ export function registerMCPCommands(program) {
                     return newApi;
                 },
                 onKicked: () => {
-                    // Said before the exit: the account is not coming back by itself.
-                    accountState.note("kicked", { exitCode: EXIT_CODE.KICKED });
                     // The session ended: no media link may outlive it, even for the moments before the exit.
                     mediaLinks.revokeAll("the session ended");
+                    // With a Zalo Bot running, the daemon stays up for it alone (owner, 2026-12-09): no socket, no
+                    // retry, no reconnect, every request needing the account refused (KICKED); the bots answer with a
+                    // notice (src/core/zbot/channel.js). The kick stays terminal for the Zalo login: only a restart (a
+                    // takeover) brings the account back. Without a bot, the daemon ends as always.
+                    const botsOnly = Boolean(buffer.bots?.active?.());
+                    if (botsOnly) daemonPresence?.holdOnKick();
+                    // Said as before (state `kicked`, its exit code), so nothing upstream reads it differently.
+                    accountState.note("kicked", {
+                        exitCode: EXIT_CODE.KICKED,
+                        ...(botsOnly ? { botsOnly: true } : {}),
+                    });
+                    if (botsOnly) {
+                        console.error(
+                            "[mcp] Another session took this account: staying up for its Zalo Bots only (notice-only). " +
+                                "Restart the daemon to take the account back.",
+                        );
+                        return true;
+                    }
                     dropLock();
                     process.exit(EXIT_CODE.KICKED);
                 },
@@ -2307,7 +2344,11 @@ export function registerMCPCommands(program) {
                     );
                     // Signed out: the daemon stays up (status, API, a QR re-add) and refuses requests; exit 4 only with
                     // ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1.
-                    if (daemonPresence.signOut(e)) return;
+                    if (daemonPresence.signOut(e)) {
+                        // Kept for the next start: a restart stays signed out, off Zalo, until a QR login.
+                        writeRevokedMarker(revokedFile(accountDir));
+                        return;
+                    }
                     accountState.note("login_needed", { exitCode: EXIT_CODE.SESSION_REVOKED });
                     // Left for `fleet status` and the fleet controller: this stop is a refused login (`signed_out`).
                     writeRevokedMarker(revokedFile(accountDir));
@@ -2318,14 +2359,35 @@ export function registerMCPCommands(program) {
 
             // Wire listener and start
             try {
-                const api = getApi();
-                attachListenerHandlers(api);
-                // The host takes the session; presence opens the socket now (always-on, the start-up catch-up) or
-                // on the first demand.
-                daemonPresence.start(api);
+                if (heldStart?.state === "kicked") {
+                    // Held off Zalo since a kick: no session, no socket, every request refused (KICKED); `kicked` as
+                    // the daemon that was kicked said it.
+                    daemonPresence?.holdOnKick();
+                    accountState.note("kicked", {
+                        exitCode: EXIT_CODE.KICKED,
+                        heldAtStart: true,
+                        ...(buffer.bots?.active?.() ? { botsOnly: true } : {}),
+                    });
+                } else if (heldStart) {
+                    // Signed out: as when Zalo refused the login in this run; exit 4 only when told to.
+                    if (!daemonPresence?.signOut(new Error("the saved login was refused before this start"))) {
+                        dropLock();
+                        process.exit(EXIT_CODE.SESSION_REVOKED);
+                    }
+                } else {
+                    const api = getApi();
+                    attachListenerHandlers(api);
+                    // The host takes the session; presence opens the socket now (always-on, the start-up catch-up) or
+                    // on the first demand.
+                    daemonPresence.start(api);
+                }
                 // The bot worker, when the account has a bots block and a linked bot.
                 buffer.bots.reload();
-                console.error("[mcp] Zalo listener started. MCP server ready.");
+                console.error(
+                    heldStart
+                        ? "[mcp] MCP server ready, with no Zalo connection (the account is held off Zalo)."
+                        : "[mcp] Zalo listener started. MCP server ready.",
+                );
                 // This process holds the account's one permitted socket, so it
                 // performs the work that needs one on behalf of the CLI:
                 // attachment uploads, and the socket stages of `zalo-agent

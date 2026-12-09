@@ -25,6 +25,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
+- **No more 502 "connection reset" behind a proxy.** The MCP HTTP(S) server and the fleet controller kept an idle kept-alive connection only Node's default 5 s, shorter than a reverse proxy in front keeps its idle upstream connections, so now and then the proxy sent a request on a socket the server was just closing: a reset, then a 502 the caller cannot retry (a POST). They now keep idle connections 75 s (headers 80 s), longer than a proxy should keep its own.
 - **My Documents takes the call forms that work elsewhere.** With `routing.myDocuments` set to an agent handler, only `@word`/`#word` of one word were compared, against the slug and the raw `words`: "@Nova AI …" (a name of two words) or a call name with capitals went to nobody, while the same call worked in any other chat. My Documents now accepts that agent's slug, its name (several words too), its `routing.callNames` and `words`: `@` in call position, `#` anywhere outside quotes, the plain name as the whole message or followed by `,`/`:`, case and Vietnamese accents ignored. `routing.myDocuments` keeps each word's words (`names`) beside `words`. `zalo_inbox` `route_test` (and the console's test) on the account's own thread or `me` now takes the same My Documents path as the live message; the self-chat id is remembered once seen, so a parked socket knows it too.
 
 ## [3.10.1] — 2026-12-08

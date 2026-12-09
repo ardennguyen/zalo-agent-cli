@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.11.0] — 2026-12-09
+
 #### Added
 
 - **A Zalo Bot answers with a notice while its account is open elsewhere.** While the account was kicked, yielded to another session or signed out, its bots did nothing (`BOT_IDLE`): people writing to a bot got no answer, nobody was told, and for days nothing said why. With the daemon still up, the bots now keep receiving in notice-only mode: every update is stored as always and held for the agents (no agent runs, and an agent's send stays `BOT_IDLE`); each chat that writes gets the new **`bots.kickedNotice.chat`** once for the whole outage, and the bot's owner chats (its `owners`) get **`bots.kickedNotice.owner`** when it starts and once more after 30 minutes (`{account}`, the account's name, and `{since}`, `HH:mm dd/MM` Vietnam time, filled in). The engine's own texts are neutral English defaults; a product sets its wording in the policy. When the login is healthy again the held messages (at most 2,000) reach the agents in order, flagged `recovered: true` with their original `timestamp`. The outage is kept sealed with the bot state, so a restart repeats no notice and loses no held message. `GET …/bots` shows `gate.noticeOnly` and `gate.since`, and the fleet controller's `bots/wake` lets such a daemon pull at once. A daemon that ends on a kick (always-on, exit 3) still runs no bot.
@@ -1381,7 +1383,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.10.1...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.11.0...v3.0-dev
+[3.11.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.11.0
 [3.10.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.10.1
 [3.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.10.0
 [3.9.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.9.2

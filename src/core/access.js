@@ -1,8 +1,9 @@
 /**
- * Who may do what (the call-based model): a call is the permission. A responder (the Companion, a routed agent, a
- * Zalo Bot's handler) answers a call with the rights the owner's Behaviour rules give the caller; a connection that is
- * not answering a call acts for the owner. This module is pure: the live policy's `routing.access` block, the caller's
- * level, and one decision, {@link decideAccess}, that every tool and list uses.
+ * Who may do what: the owner's Behaviour rules, and nothing else (owner, 2026-12-09: no conversation is assigned,
+ * claimed or owned; no access exists only while something is open). Every message an agent gets carries its sender's
+ * rule result (`call` {level, owner, group, callerId, forMsgId}); a tool call names the message it answers
+ * (`forMsgId`) and is decided by that sender's rule. This module is pure: the live policy's `routing.access` block, a
+ * caller's level, and one decision, {@link decideAccess}, that every tool and list uses.
  *
  *     "routing": {
  *       "access": {
@@ -23,8 +24,8 @@
  * conversations in `groups`) is the older spelling of `who: "everyone"` with `where: {kind: "threads"}`, still read
  * (deprecated). Each group has its Zalo level: `none` (Không), `read` (Chỉ đọc), `reply` (Đọc và trả lời) or
  * `full` (Toàn quyền). The owner always gets the level of the first `owner` group whose `where` takes the conversation
- * (`full` when there is none), wherever that group sits in the list; `default` is the level of a caller no group matches (`read` when unset). Without the block no
- * caller is limited by a level (every level is `full`), as before the call model.
+ * (`full` when there is none), wherever that group sits in the list; `default` is the level of a caller no group
+ * matches (`read` when unset). Without the block the owner is `full` and anyone else `reply` ({@link callerLevel}).
  *
  * This module imports nothing of the engine but the pure ./audience.js: the policy schema (./policy-schema.js) checks
  * the same shape with it.
@@ -177,8 +178,8 @@ export function callerLevel(
     access,
     { owner, userId = null, threadId = null, threadType = null, idsForPhones, labelsOf, labelIds = null } = {},
 ) {
-    // No block: the owner is `full`; anyone else may be answered in the call's own conversation (`reply`) and, by
-    // rule 5, reaches nothing beyond it. A stranger's call never opens the account.
+    // No block: the owner is `full`; anyone else may be answered in his own conversation (`reply`) and, by rule 5,
+    // reaches nothing beyond it. A stranger's message never opens the account.
     if (!access) return { level: owner ? "full" : "reply", group: null };
     const at = { owner: Boolean(owner), userId, threadId, threadType, idsForPhones, labelsOf, labelIds };
     if (owner) {
@@ -196,100 +197,139 @@ export function callerLevel(
 /** The owner's level: the `owner` group's, else `full`. */
 export const ownerLevelOf = (access) => callerLevel(access, { owner: true }).level;
 
+/** What an agent connection naming no message may do outside any conversation (lookups, lists): read only. */
+export const ACCOUNT_WIDE_LEVEL = "read";
+
 /**
- * One access decision: may this responder (its open calls) do something that needs `need` in `threadId`?
+ * One access decision, stateless (owner, 2026-12-09: nothing is assigned, claimed or opened; the Behaviour rules
+ * decide). Nothing is remembered between tool calls: the decision comes from the message the tool call answers, the
+ * connection, and the rules.
  *
- * - No open call: the connection acts for the owner, at the owner's level, anywhere (an approved connection simply
- *   works; owner, 2026-12-06).
- * - An open call in `threadId`: the best of those calls' levels there (an owner's call: the owner's level).
- * - Elsewhere, while it has open calls (rule 5): each call limits it to what that caller's rule allows outside the
- *   conversation: an owner's call the owner's level, a `full` caller `full`, anyone else nothing. The lowest wins, so
- *   a customer's call keeps the responder out of every other conversation until it closes. `callId` names the one
- *   call a tool call is made for (only that call counts).
- * - A call at `read` or `none` that is not the owner's is observation (owner, 2026-12-09): it binds nothing outside
- *   its conversation, unless the tool call names it (`callId`).
- * - `threadId` null: something account-wide (a list, a profile, a friend action), "elsewhere" for every call.
- * - Sending to My Documents (`need` reply, `ownChat`) is always allowed: that is telling the owner.
+ * - A tool call that names the message it answers (`forMsgId`): that message's sender's rule decides. In the message's
+ *   conversation the sender's level (the owner's message: the owner's level). Elsewhere, and for something
+ *   account-wide, only what that sender's rule allows outside his conversation (rule 5, the containment): the owner's
+ *   level for the owner, `full` for a `full` sender, nothing for anyone else (`OUTSIDE_SENDER_RULE`). A customer's
+ *   message never steers an agent into another conversation.
+ * - A tool call naming no message from an owner connection (src/mcp/agents.js isOwnerPrincipal: the owner's own key,
+ *   the Companion runtime's system work): the owner, at the owner's level, anywhere.
+ * - A tool call naming no message from any other connection (a routed agent, any agent-bound OAuth sign-in, the
+ *   Companion's own key without its system-work header): never the owner's rights, and no conversation's content and
+ *   no send, My Documents included (`FOR_MSG_REQUIRED`): only account-wide lookups ({@link ACCOUNT_WIDE_LEVEL}) and,
+ *   for a list of conversations (`listing`), the names of those whose people's rule ({@link callerLevel} of the
+ *   conversation, `ruleOf`) allows reading.
+ * - `threadId` null: something account-wide (a list, a profile, a friend action).
+ * - Sending to My Documents (`need` reply, `ownChat`) answering a message, or on an owner connection, is always
+ *   allowed: that is telling the owner.
  *
  * @param {object} o
- * @param {Array<{id: string, threadId: string, owner: boolean, level: string, callerId?: string|null,
- *   group?: string|null}>} o.calls - the responder's open calls
- * @param {string|null} [o.callId] - the call the tool call names
+ * @param {{msgId: string, threadId: string, owner: boolean, level: string, group?: string|null,
+ *   callerId?: string|null}|null} [o.sender] - the rule result of the message the tool call answers
+ * @param {boolean} [o.ownerConnection] - the connection is the owner's (it acts as the owner when it names no message)
  * @param {string|null} o.threadId
  * @param {"read"|"reply"|"full"} o.need
  * @param {string} o.ownerLevel
+ * @param {((threadId: string) => {level: string, group?: string|null})|null} [o.ruleOf] - the rule for the people in
+ *   a conversation (any other connection naming no message)
  * @param {boolean} [o.ownChat] - `threadId` is the account's My Documents
+ * @param {boolean} [o.listing] - a list of conversations is filtered (names only, no content)
  * @returns {{ok: true, level: string, actingFor: object} | {ok: false, code: string, message: string}}
  */
-export function decideAccess({ calls, callId = null, threadId, need, ownerLevel, ownChat = false }) {
-    let open = calls ?? [];
-    if (callId) {
-        const c = open.find((x) => x.id === callId);
-        if (!c)
+export function decideAccess({
+    sender = null,
+    ownerConnection = true,
+    threadId,
+    need,
+    ownerLevel,
+    ruleOf = null,
+    ownChat = false,
+    listing = false,
+}) {
+    const forMsgRequired = () => ({
+        ok: false,
+        code: "FOR_MSG_REQUIRED",
+        message:
+            "name the message you are answering: forMsgId. Without it an agent may only look things up; nothing " +
+            "was done.",
+    });
+    const t = threadId === null || threadId === undefined ? null : String(threadId);
+    const actingFor = (level, { owner, group = null, callerId = null, thread = null } = {}) => ({
+        owner: Boolean(owner),
+        // Kept one release for receivers written for the calls of 3.9 to 3.11: always null now.
+        callId: null,
+        forMsgId: sender ? String(sender.msgId) : null,
+        level,
+        group,
+        callerId,
+        threadId: thread,
+    });
+    const ofSender = (level) =>
+        actingFor(level, {
+            owner: sender.owner,
+            group: sender.group ?? null,
+            callerId: sender.callerId ?? null,
+            thread: String(sender.threadId),
+        });
+    // My Documents: answering a message, or on an owner connection, a send there is telling the owner.
+    if (ownChat && need === "reply" && (sender || ownerConnection))
+        return {
+            ok: true,
+            level: "reply",
+            actingFor: sender ? ofSender("reply") : actingFor("reply", { owner: true }),
+        };
+    if (sender) {
+        const here = t !== null && t === String(sender.threadId);
+        if (here) {
+            const level = sender.owner ? ownerLevel : sender.level;
+            if (levelAllows(level, need)) return { ok: true, level, actingFor: ofSender(level) };
             return {
                 ok: false,
-                code: "CALL_CLOSED",
-                message: `call ${callId} is not open for you (it ended, or it was never yours); nothing was done.`,
+                code: "CALLER_LEVEL",
+                message:
+                    `the sender's rule here is "${level}", which does not allow this (it needs "${need}"); ` +
+                    "nothing was done.",
             };
-        open = [c];
-    }
-    const levelOf = (c) => (c.owner ? ownerLevel : c.level);
-    const actingFor = (c, level) =>
-        c
-            ? {
-                  owner: Boolean(c.owner),
-                  callId: c.id,
-                  level,
-                  group: c.group ?? null,
-                  callerId: c.callerId ?? null,
-                  threadId: c.threadId,
-              }
-            : { owner: true, callId: null, level, group: null, callerId: null, threadId: null };
-    if (ownChat && need === "reply") return { ok: true, level: "reply", actingFor: actingFor(null, "reply") };
-    if (!open.length) {
-        if (levelAllows(ownerLevel, need))
-            return { ok: true, level: ownerLevel, actingFor: actingFor(null, ownerLevel) };
+        }
+        // Rule 5: outside the message's conversation, only what its sender's rule allows there.
+        const level = sender.owner ? ownerLevel : sender.level === "full" ? "full" : "none";
+        if (levelAllows(level, need)) return { ok: true, level, actingFor: ofSender(level) };
         return {
             ok: false,
-            code: "CALLER_LEVEL",
-            message: `the owner's rule (${ownerLevel}) does not allow this; nothing was done.`,
-        };
-    }
-    const t = threadId === null || threadId === undefined ? null : String(threadId);
-    const here = t === null ? [] : open.filter((c) => String(c.threadId) === t);
-    if (here.length) {
-        const best = here.reduce((a, b) => (levelRank(levelOf(b)) > levelRank(levelOf(a)) ? b : a));
-        const level = levelOf(best);
-        if (levelAllows(level, need)) return { ok: true, level, actingFor: actingFor(best, level) };
-        return {
-            ok: false,
-            code: "CALLER_LEVEL",
+            code: "OUTSIDE_SENDER_RULE",
             message:
-                `the caller's rule here is "${level}", which does not allow this (it needs "${need}"); ` +
-                "nothing was done.",
+                `you are answering message ${sender.msgId} in another conversation, and its sender's rule does not ` +
+                "reach this one; nothing was done. While you answer that message, work in its conversation only.",
         };
     }
-    // A call at read or none is observation: it binds nothing outside its conversation (unless named).
-    if (!callId) open = open.filter((c) => c.owner || levelRank(c.level) > levelRank("read"));
-    if (!open.length) {
+    if (ownerConnection) {
         if (levelAllows(ownerLevel, need))
-            return { ok: true, level: ownerLevel, actingFor: actingFor(null, ownerLevel) };
+            return { ok: true, level: ownerLevel, actingFor: actingFor(ownerLevel, { owner: true }) };
         return {
             ok: false,
             code: "CALLER_LEVEL",
             message: `the owner's rule (${ownerLevel}) does not allow this; nothing was done.`,
         };
     }
-    // Rule 5: outside the call's conversation, only what each open caller's rule allows there.
-    const outside = (c) => (c.owner ? ownerLevel : c.level === "full" ? "full" : "none");
-    const worst = open.reduce((a, b) => (levelRank(outside(b)) < levelRank(outside(a)) ? b : a));
-    const level = outside(worst);
-    if (levelAllows(level, need)) return { ok: true, level, actingFor: actingFor(worst, level) };
+    // Any other connection naming no message (owner, 2026-12-09): account-wide lookups, and the names of the
+    // conversations the rules let it read (`listing`); no conversation's content and no send, so it can never read one
+    // conversation by its own rule and repeat it into another while it answers a message there.
+    if (t === null) {
+        if (levelAllows(ACCOUNT_WIDE_LEVEL, need))
+            return { ok: true, level: ACCOUNT_WIDE_LEVEL, actingFor: actingFor(ACCOUNT_WIDE_LEVEL, { owner: false }) };
+        return forMsgRequired();
+    }
+    if (!listing || !levelAllows("read", need)) return forMsgRequired();
+    const rule = (typeof ruleOf === "function" ? ruleOf(t) : null) ?? { level: "none", group: null };
+    if (levelAllows(rule.level, need))
+        return {
+            ok: true,
+            level: rule.level,
+            actingFor: actingFor(rule.level, { owner: false, group: rule.group ?? null, thread: t }),
+        };
     return {
         ok: false,
-        code: "OUTSIDE_CALL",
+        code: "CALLER_LEVEL",
         message:
-            "you are answering a call in another conversation, and that caller's rule does not reach this one; " +
-            "nothing was done. Finish the call (zalo_inbox action done) or name the call this is for (callId).",
+            `the owner's Behaviour rule for the people in this conversation is "${rule.level}", which does not allow ` +
+            `this (it needs "${need}"); nothing was done.`,
     };
 }

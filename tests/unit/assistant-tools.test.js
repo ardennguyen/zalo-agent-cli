@@ -1,8 +1,9 @@
 /**
  * The account's assistant features for the routed agents and the other MCP connections (`routing.assistant`,
  * `zalo_inbox` `assistant`): the key's check, what reaches the receiver (signed, with the caller, the conversation and
- * `actingFor`, the engine's own access decision), what comes back and the refusals. A connection answering no call acts
- * for the owner; one answering a call gets that caller's rights (3.9.0: the owner's proofs are gone).
+ * `actingFor`, the engine's own access decision), what comes back and the refusals. A call naming the message it
+ * answers (`forMsgId`) gets that sender's rights; naming none, the owner's own key acts for the owner and an agent's key
+ * gets the rule for the people in the conversation, never the owner's (3.11: no calls; 3.9.0: no owner proofs).
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
@@ -47,7 +48,17 @@ const routingOf = (extra = {}) =>
         policy: { routing: { ...ROUTING, agents: AGENTS, assistant: { url: URL_ }, ...extra } },
         log: () => {},
     });
-const OWNER_ACTS = { owner: true, callId: null, level: "full", group: null, callerId: null, threadId: null };
+const OWNER_ACTS = {
+    owner: true,
+    callId: null,
+    forMsgId: null,
+    level: "full",
+    group: null,
+    callerId: null,
+    threadId: null,
+};
+/** An agent's key naming no message and no conversation: lookups only, never the owner's rights. */
+const AGENT_ACTS = { ...OWNER_ACTS, owner: false, level: "read" };
 
 /** A receiver that records each request and answers with `answer(payload)` ({status, body}). */
 function receiver(answer) {
@@ -127,62 +138,59 @@ describe("zalo_inbox assistant: for whom the caller acts (actingFor)", () => {
         ...o,
     });
 
-    it("a connection answering no call acts for the owner, an agent's and an unbound one alike", async () => {
+    it("naming no message: the owner's own key acts for the owner, an agent's key by the rules only", async () => {
         const { as, rx } = setup();
-        await as(DEV, { tool: "schedules", args: { action: "list" } });
         await as(KEY, { tool: "schedules", args: { action: "list" } });
+        await as(DEV, { tool: "schedules", args: { action: "list" } });
+        const inChat = await as(DEV, { threadId: CUSTOMER, tool: "tasks", args: {} });
+        assert.match(inChat.error, /^Error: FOR_MSG_REQUIRED/, "a conversation needs the message answered");
+        assert.equal(rx.seen.length, 2, "refused before asking");
         assert.deepEqual(rx.seen[0].payload.actingFor, OWNER_ACTS);
-        assert.deepEqual(rx.seen[1].payload.actingFor, OWNER_ACTS);
+        assert.deepEqual(rx.seen[1].payload.actingFor, AGENT_ACTS);
         assert.equal(rx.seen[0].payload.ownerRequest, undefined, "no proof any more");
     });
 
-    it("answering a customer's call: that caller's rights, there; nothing elsewhere", async () => {
+    it("answering a customer's message: that sender's rights, there; nothing elsewhere", async () => {
         const { as, rx, runtime } = setup();
         const m = await runtime.onIncoming(customer());
-        const callId = m.calls.dev.id;
-        await as(DEV, { threadId: CUSTOMER, tool: "tasks", args: {} });
+        assert.equal(m.calls.dev.forMsgId, "m1");
+        await as(DEV, { forMsgId: "m1", threadId: CUSTOMER, tool: "tasks", args: {} });
         assert.deepEqual(rx.seen[0].payload.actingFor, {
             owner: false,
-            callId,
+            callId: null,
+            forMsgId: "m1",
             level: "read",
             group: null,
             callerId: CUSTOMER,
             threadId: CUSTOMER,
         });
-        // Named by its call alone.
-        await as(DEV, { callId, tool: "tasks", args: {} });
-        assert.equal(rx.seen[1].payload.actingFor.callId, callId);
-        // The customer's rule is read: the call is observation, and binds nothing outside its conversation (owner,
-        // 2026-12-09): naming no conversation, or another one, Dev acts for the owner.
-        await as(DEV, { tool: "tasks", args: {} });
-        assert.deepEqual(rx.seen[2].payload.actingFor, OWNER_ACTS);
-        await as(DEV, { threadId: OTHER, tool: "tasks", args: {} });
-        assert.deepEqual(rx.seen[3].payload.actingFor, OWNER_ACTS);
-        // Named, the call still limits it to its conversation.
-        assert.match((await as(DEV, { callId, threadId: OTHER })).error, /^Error: OUTSIDE_CALL/);
-        assert.match((await as(DEV, { callId: "c0000000000ff" })).error, /^Error: CALL_CLOSED/);
-        assert.equal(rx.seen.length, 4);
-        // Done: the owner's again, there too.
-        await (
-            await setupRun(runtime)
-        )(DEV, { action: "done", callId });
-        await as(DEV, { threadId: CUSTOMER, tool: "tasks", args: {} });
-        assert.deepEqual(rx.seen[4].payload.actingFor, OWNER_ACTS);
+        // Named by its message alone: decided in its own conversation.
+        await as(DEV, { forMsgId: "m1", tool: "tasks", args: {} });
+        assert.deepEqual(rx.seen[1].payload.actingFor, rx.seen[0].payload.actingFor);
+        // Outside it: nothing, even on the owner's own key.
+        assert.match((await as(DEV, { forMsgId: "m1", threadId: OTHER })).error, /^Error: OUTSIDE_SENDER_RULE/);
+        assert.match((await as(KEY, { forMsgId: "m1", threadId: OTHER })).error, /^Error: OUTSIDE_SENDER_RULE/);
+        assert.match((await as(DEV, { forMsgId: "m404" })).error, /^Error: UNKNOWN_MESSAGE/);
+        // An old client's callId is ignored when unknown, never refused for being closed.
+        await as(DEV, { callId: "c0000000000ff", tool: "tasks", args: {} });
+        assert.deepEqual(rx.seen[2].payload.actingFor, AGENT_ACTS);
+        assert.equal(rx.seen.length, 3);
+        // `done` is a no-op kept one release; nothing changes after it.
+        assert.deepEqual(await (await setupRun(runtime))(DEV, { action: "done", callId: "c0000000000ff" }), {
+            action: "done",
+            closed: [],
+            open: [],
+        });
+        await as(DEV, { forMsgId: "m1", tool: "tasks", args: {} });
+        assert.deepEqual(rx.seen[3].payload.actingFor, rx.seen[0].payload.actingFor);
     });
 
-    it("the owner's call gives the owner's rights", async () => {
+    it("the owner's message gives the owner's rights, anywhere", async () => {
         const { as, rx, runtime } = setup();
-        const m = await runtime.onIncoming(customer({ threadId: OWNER, senderId: OWNER }));
-        await as(DEV, { threadId: OWNER, tool: "tasks", args: {} });
-        assert.deepEqual(
-            [
-                rx.seen[0].payload.actingFor.owner,
-                rx.seen[0].payload.actingFor.level,
-                rx.seen[0].payload.actingFor.group,
-            ],
-            [true, "full", "me"],
-        );
-        assert.equal(rx.seen[0].payload.actingFor.callId, m.calls.dev.id);
+        await runtime.onIncoming(customer({ threadId: OWNER, senderId: OWNER }));
+        await as(DEV, { forMsgId: "m1", threadId: OTHER, tool: "tasks", args: {} });
+        const a = rx.seen[0].payload.actingFor;
+        assert.deepEqual([a.owner, a.level, a.group, a.forMsgId, a.callId], [true, "full", "me", "m1", null]);
     });
 
     /** The same handler as `setup`'s, for an action other than `assistant`. */
@@ -217,11 +225,19 @@ describe("the console's owner mark on an OAuth grant is retired", () => {
 describe("zalo_inbox assistant", () => {
     it("lists the tools, asking signed with the caller's agent, conversation and actingFor", async () => {
         const tools = [{ name: "schedules", description: "Scheduled tasks", inputSchema: { type: "object" } }];
-        const { as, rx } = setup({ answer: () => ({ body: { tools, actingAs: "owner" } }) });
-        const r = await as(DEV, { threadId: CUSTOMER });
+        const { as, rx, runtime } = setup({ answer: () => ({ body: { tools, actingAs: "owner" } }) });
+        await runtime.onIncoming({
+            msgId: "m1",
+            threadId: CUSTOMER,
+            threadType: "dm",
+            senderId: CUSTOMER,
+            text: "#pm help",
+            type: "text",
+        });
+        const r = await as(DEV, { threadId: CUSTOMER, forMsgId: "m1" });
         assert.deepEqual(r.tools, tools);
         assert.equal(r.actingAs, "owner");
-        assert.deepEqual(r.actingFor, { owner: true, level: "full", callId: null });
+        assert.deepEqual(r.actingFor, { owner: false, level: "read", callId: null, forMsgId: "m1" });
         assert.equal(rx.seen.length, 1);
         const s = rx.seen[0];
         assert.equal(s.url, URL_);
@@ -229,7 +245,7 @@ describe("zalo_inbox assistant", () => {
             op: "list",
             agent: "dev",
             threadId: CUSTOMER,
-            actingFor: OWNER_ACTS,
+            actingFor: { ...AGENT_ACTS, forMsgId: "m1", callerId: CUSTOMER, threadId: CUSTOMER },
             accountId: OWN_ID,
         });
         const want = `sha256=${createHmac("sha256", SECRET).update(s.body).digest("hex")}`;
@@ -249,7 +265,7 @@ describe("zalo_inbox assistant", () => {
         assert.deepEqual(rx.seen[0].payload, {
             op: "call",
             agent: "dev",
-            actingFor: OWNER_ACTS,
+            actingFor: AGENT_ACTS,
             tool: "schedules",
             args: { action: "list" },
             accountId: OWN_ID,
@@ -263,7 +279,7 @@ describe("zalo_inbox assistant", () => {
         const { as } = setup({
             answer: () => ({ status: 403, body: { code: "NOT_FOR_AGENTS", message: "Not for the AI agents here." } }),
         });
-        const r = await as(DEV, { threadId: CUSTOMER, tool: "tasks", args: { action: "list" } });
+        const r = await as(DEV, { tool: "tasks", args: { action: "list" } });
         assert.match(r.error, /^Error: NOT_FOR_AGENTS: Not for the AI agents here\./);
     });
 
@@ -302,7 +318,7 @@ describe("zalo_inbox assistant", () => {
     it("is told in the instructions, with whose rights it acts on, when the key is set", () => {
         const routing = routingOf();
         const line = /`zalo_inbox` `assistant` lists the tools/;
-        const rights = /that caller's rights/;
+        const rights = /rights of the message you answer \(`forMsgId`\)/;
         assert.match(inboxInstructions(resolveCaller({ credential: DEV }, routing), routing), line);
         assert.match(inboxInstructions(resolveCaller({ credential: DEV }, routing), routing), rights);
         assert.match(inboxInstructions(resolveCaller(KEY, routing), routing), line, "a connection with no agent too");

@@ -119,7 +119,7 @@ import { gateMcp, removedLabels } from "../core/confirm-guard.js";
 import { createLabel, deleteLabel, renameLabel } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
-import { INBOX_META, inboxHandler } from "./inbox-tool.js";
+import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler } from "./inbox-tool.js";
 import { ownMessageOrigin } from "./self-messages.js";
 import { botSendRefusal, gateBotThreads } from "./bot-threads.js";
 import { BotSendError } from "../core/zbot/channel.js";
@@ -629,18 +629,15 @@ function mapResultBody(result, fn) {
     return { ...result, content };
 }
 
-/** The input every tool takes under the call model: the open call a tool call is made for (src/core/access.js). */
-const CALL_ID_INPUT = z
-    .string()
-    .regex(/^c[0-9a-f]{12}$/, "callId is the id of a call (`call.id` on the message you answer)")
-    .optional()
-    .describe(
-        "The call you are answering (`call.id` on the message that called you). Optional: give it when you answer " +
-            "several calls at once, so only that caller's rule applies to this call.",
-    );
+/** `callId` of 3.9 to 3.11, accepted one release: mapped to its message when this server still knows it, else ignored. */
+const CALL_ID_INPUT = z.string().max(64).optional().describe("Deprecated, ignored: use forMsgId.");
+
+/** The inputs every tool takes besides its own, which the tool's handler never sees. */
+export const ACCESS_INPUTS = Object.freeze(["forMsgId", "callId"]);
 
 /**
- * A tool's metadata with `callId` among its inputs (every tool but zalo_inbox, which takes it itself).
+ * A tool's metadata with `forMsgId` (and the deprecated `callId`) among its inputs (every tool but zalo_inbox, which
+ * takes them itself).
  *
  * @param {string} name
  * @param {object} meta
@@ -649,12 +646,12 @@ const CALL_ID_INPUT = z
 export function withCallInput(name, meta) {
     const s = meta?.inputSchema;
     if (name === "zalo_inbox" || !s) return meta;
+    const extra = { forMsgId: FOR_MSG_ID_INPUT, callId: CALL_ID_INPUT };
     if (typeof s.extend === "function") {
-        if (s.shape?.callId) return meta;
-        return { ...meta, inputSchema: s.extend({ callId: CALL_ID_INPUT }) };
+        if (s.shape?.forMsgId) return meta;
+        return { ...meta, inputSchema: s.extend(extra) };
     }
-    if (typeof s === "object" && !s._zod && !("callId" in s))
-        return { ...meta, inputSchema: { ...s, callId: CALL_ID_INPUT } };
+    if (typeof s === "object" && !s._zod && !("forMsgId" in s)) return { ...meta, inputSchema: { ...s, ...extra } };
     return meta;
 }
 
@@ -881,19 +878,19 @@ export function registerTools(
     };
 
     // A send tool's handler, run through the daemon's record of the agents' own sends (src/mcp/self-messages.js), the
-    // record of which agent sent it (sentBy), and the call model's access decision for its conversation
-    // (src/core/access.js): a connection answering no call sends for the owner; one answering a call sends where that
-    // caller's rule lets it. The reply names the call the send answered (`callId`).
+    // record of which agent sent it (sentBy), and the access decision for its conversation (src/core/access.js): a send
+    // answering a message (`forMsgId`) goes where that sender's rule lets it; one answering none, where the
+    // connection's rule does (the owner's connection: the owner's).
     const trackAgentSend =
         (handler) =>
         (...args) => {
             const who = callerOf(args[0]?.consumer ?? null);
             const run = async () => {
                 const target = args[0]?.threadId;
-                let callId = null;
                 if (router && target !== undefined && target !== null && target !== "") {
                     const t = String(target);
                     const d = router.access(who, t, "reply", {
+                        forMsgId: args[0]?.forMsgId ?? null,
                         callId: args[0]?.callId ?? null,
                         ownChat: t.toLowerCase() === "me" || (ownIdOf(api) && t === String(ownIdOf(api))) || undefined,
                     });
@@ -901,7 +898,6 @@ export function registerTools(
                         router.noteRefused?.(who, t, d.code);
                         return err(`${d.code}: ${d.message}`);
                     }
-                    callId = d.actingFor?.callId ?? null;
                 }
                 const result = await handler(...args, who);
                 if (buffer?.sentBy && !result?.isError) {
@@ -913,7 +909,7 @@ export function registerTools(
                     const ids = idsOfResult(result);
                     if (ids.ids.length) router.noteAiSent(ids.ids, ids.threadId ?? args[0]?.threadId ?? null);
                 }
-                return callId ? mapResultBody(result, (body) => ({ ...body, callId })) : result;
+                return result;
             };
             return buffer?.agentSends ? buffer.agentSends.track(run) : run();
         };
@@ -932,22 +928,26 @@ export function registerTools(
         reminderThreads: (reminderId) => cached(() => getBoardThreadsOf("reminder", reminderId)) ?? [],
     };
     /**
-     * The refusal of one tool call under the call model, or null (src/mcp/routed-threads.js accessRefusal). The send
+     * The refusal of one tool call by the Behaviour rules, or null (src/mcp/routed-threads.js accessRefusal). The send
      * tools are checked by trackAgentSend, for the conversation they send to.
      */
     function toolRefusal(name, args, who) {
         if (!router) return null;
-        const callId = args?.callId ?? null;
-        const check = (t, need) => {
+        const named = { forMsgId: args?.forMsgId ?? null, callId: args?.callId ?? null };
+        const check = (t, need, o = {}) => {
             if (name === "zalo_forward_message" && need === "reply") need = "read"; // the source; trackAgentSend the target
-            return router.access(who, t, need, { callId });
+            return router.access(who, t, need, { ...named, ...o });
         };
         if (name === "zalo_send_message") return null;
-        if (callId) {
-            const d = router.access(who, null, "read", { callId });
-            if (!d.ok && d.code === "CALL_CLOSED") return `${d.code}: ${d.message}`;
+        // Search hits carry message text: content, so a connection that is not the owner's names the message first.
+        if (name === "zalo_search_messages" && router.needsMessage?.(who, named))
+            return "FOR_MSG_REQUIRED: name the message you are answering: forMsgId. Without it an agent may only look things up; nothing was done.";
+        // A message the tool call says it answers that is not known here: refused before anything else.
+        if (named.forMsgId) {
+            const d = router.access(who, null, "read", named);
+            if (!d.ok && d.code === "UNKNOWN_MESSAGE") return `${d.code}: ${d.message}`;
         }
-        return accessRefusal(name, args, { check, look, limited: router.callsOf(who).length > 0 });
+        return accessRefusal(name, args, { check, look, limitedCode: router.limitedCode?.(who, named) ?? null });
     }
 
     // The account's Zalo Bot conversations (`zb:` ids, ./bot-threads.js): installed first so it runs first. A send goes
@@ -1054,7 +1054,7 @@ export function registerTools(
     // On-demand presence: refused while yielded or signed out, a hold per call, warming by the tool's class.
     gateToolsByPresence(server, extras?.presence ?? null);
     // Agent presence (src/mcp/agents.js): every call is the caller seen; an open wait is the caller listening. The
-    // call model's checks run here too, so a router alone installs it.
+    // access checks (src/core/access.js) run here too, so a router alone installs it.
     if ((buffer?.agentPresence || router) && typeof server?.registerTool === "function") {
         const raw = server.registerTool.bind(server);
         // Forwards are sends too (sentBy); the replies that list messages name the agent on the account's own.
@@ -1073,39 +1073,49 @@ export function registerTools(
                     }) ?? (() => {});
                 try {
                     const who = callerOf(args[0]?.consumer ?? null);
-                    const callId = args[0]?.callId ?? null;
-                    // The call model (src/core/access.js): every conversation the call names, or the account when it
-                    // names none, checked with the router's one access decision before the handler runs.
+                    const named = { forMsgId: args[0]?.forMsgId ?? null, callId: args[0]?.callId ?? null };
+                    // The Behaviour rules (src/core/access.js): every conversation the call names, or the account when
+                    // it names none, checked with the router's one access decision before the handler runs.
                     const refusal = toolRefusal(name, args[0] ?? {}, who);
                     if (refusal) {
                         router?.noteRefused?.(who, null, refusal.split(":")[0]);
                         return err(refusal);
                     }
-                    // The tools do not know `callId`; the send tools read it before (trackAgentSend), and zalo_inbox
-                    // takes it itself (`done`, `assistant`).
+                    // The tools do not know `forMsgId` and `callId`; the send tools read them before (trackAgentSend),
+                    // and zalo_inbox takes them itself (`brief`, `assistant`).
                     const plain =
                         name === "zalo_send_message" || name === "zalo_forward_message" || name === "zalo_inbox";
+                    const hasAccessInput =
+                        args[0] && typeof args[0] === "object" && ACCESS_INPUTS.some((k) => k in args[0]);
                     const callArgs =
-                        callId && !plain && args[0] && typeof args[0] === "object"
+                        hasAccessInput && !plain
                             ? [
-                                  Object.fromEntries(Object.entries(args[0]).filter(([k]) => k !== "callId")),
+                                  Object.fromEntries(
+                                      Object.entries(args[0]).filter(([k]) => !ACCESS_INPUTS.includes(k)),
+                                  ),
                                   ...args.slice(1),
                               ]
                             : args;
                     let result = await inner(...callArgs);
                     if (SENT_BY_READS.includes(name)) result = annotateSentBy(result, buffer.sentBy);
                     if (router) {
-                        const mayRead = (t) => router.access(who, t, "read", { callId }).ok;
+                        const mayRead = (t) => router.access(who, t, "read", named).ok;
+                        // The lists of conversations show names only: filtered by the rules, also without a message.
+                        const mayList = (t) => router.access(who, t, "read", { ...named, listing: true }).ok;
                         if (name === "zalo_get_messages" || name === "zalo_wait_for_message")
                             result = mapResultLists(result, (list) =>
                                 router.viewFilter(list, who, args[0]?.view ?? "mine"),
                             );
                         else if (LIST_TOOLS.has(name))
                             result = mapResultLists(result, (list) =>
-                                list.filter((m) => !m?.threadId || mayRead(m.threadId)),
+                                list.filter(
+                                    (m) =>
+                                        !m?.threadId ||
+                                        (name === "zalo_search_messages" ? mayRead : mayList)(m.threadId),
+                                ),
                             );
                         else if (name === "zalo_conversation" && CONVERSATION_LISTS.has(args[0]?.action))
-                            result = mapResultBody(result, (body) => routedConversationList(body, mayRead));
+                            result = mapResultBody(result, (body) => routedConversationList(body, mayList));
                     }
                     return result;
                 } finally {
@@ -1121,7 +1131,8 @@ export function registerTools(
         .optional()
         .describe(
             "With the account's Companion Router on: `mine` (the default) returns the messages routed to your agent or " +
-                "that it observes; `all` returns every message, each marked `forMe`. Without routing every caller sees all.",
+                "that it observes; `all` adds every other message you may read, each marked `forMe` (an agent's " +
+                "connection: none). Without routing every caller sees all.",
         );
 
     // Several bots can share one listener, each with its own read cursor

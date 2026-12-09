@@ -1,8 +1,9 @@
 /**
- * The Companion's own work and the call model (3.9.1): the Companion's runtime says `X-Zalo-Call: none` on the requests
- * it makes for itself (the account's and the owner's names, the owner's My Documents), and those act for the owner
- * whatever calls its AI runs answer. Without the header (a run through the runtime's relay) a customer's open call
- * still keeps it out of everything outside that conversation (rule 5), and no other agent can use the header.
+ * The Companion's own work (3.9.1, 3.11): the Companion's runtime says `X-Zalo-Call: none` on the requests it makes
+ * for itself (its system work: the account's and the owner's names, the owner's My Documents), and those act for the
+ * owner. Without the header (a run through the runtime's relay) its key gets the rules only, and a request naming the
+ * message it answers (`forMsgId`) is kept to that sender's conversation (rule 5), header or not. No other agent can use
+ * the header.
  */
 import { SANDBOX_HOME, SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, after } from "node:test";
@@ -36,7 +37,7 @@ const AGENTS = [
     { slug: "ai", name: "AI", credential: "legacy", kind: "companion" },
     { slug: "dev", name: "Dev", credential: "apikey:ba9876543210" },
 ];
-// Routing off, as on the accounts that showed it: the Companion gets a call for every message.
+// Routing off, as on the accounts that showed it: the Companion gets every message with its sender's rule.
 const ROUTING = {
     enabled: false,
     owners: [OWNER],
@@ -89,7 +90,7 @@ const buffer = {
 let server;
 let port;
 before(async () => {
-    // A customer's message: the Companion answers a call in the customer's DM.
+    // A customer's message: the Companion gets it with his rule (reply).
     const m = await runtime.onIncoming({
         threadId: CUSTOMER,
         threadType: "dm",
@@ -157,21 +158,28 @@ async function rpc(name, args, { own = false } = {}) {
     return JSON.parse(text);
 }
 
-describe("the Companion's own work while its runs answer a customer's call", () => {
-    it("without the header (a run through the relay) the customer's call keeps it out of the owner's things", async () => {
-        assert.equal(runtime.callsOf({ agent: { slug: "ai" } }).length, 1, "the customer's call is open");
+describe("the Companion's own work and its runs: the header, forMsgId and the rules", () => {
+    it("without the header (a run through the relay) the Companion's key gets the rules only, never the owner's", async () => {
+        // Naming no message, no conversation's content: not My Documents, not the customer's DM.
+        for (const threadId of [MYDOCS, "me", CUSTOMER]) {
+            const r = await rpc("zalo_get_history", { threadId, limit: 5 });
+            assert.match(r.error ?? "", /^Error: FOR_MSG_REQUIRED/, `${threadId}: ${JSON.stringify(r)}`);
+        }
+        // Answering the customer's message: his DM by his rule (reply here).
+        const customer = await rpc("zalo_get_history", { threadId: CUSTOMER, limit: 5, forMsgId: "m1" });
+        assert.equal(customer.error, undefined, customer.error);
+        // Answering the customer's message: nothing outside his conversation, not even a lookup.
         for (const [name, args] of [
-            ["zalo_lookup_user", { self: true }],
-            ["zalo_lookup_user", { userId: OWNER }],
-            ["zalo_get_history", { threadId: MYDOCS }],
-            ["zalo_get_history", { threadId: "me" }],
+            ["zalo_lookup_user", { self: true, forMsgId: "m1" }],
+            ["zalo_lookup_user", { userId: OWNER, forMsgId: "m1" }],
+            ["zalo_get_history", { threadId: MYDOCS, forMsgId: "m1" }],
         ]) {
             const r = await rpc(name, args);
-            assert.match(r.error ?? "", /OUTSIDE_CALL/, `${name} ${JSON.stringify(args)}: ${JSON.stringify(r)}`);
+            assert.match(r.error ?? "", /OUTSIDE_SENDER_RULE/, `${name} ${JSON.stringify(args)}: ${JSON.stringify(r)}`);
         }
     });
 
-    it("with `X-Zalo-Call: none` it reads its own name, the owner's name and My Documents", async () => {
+    it("with `X-Zalo-Call: none` (the runtime's system work) it reads its own name, the owner's and My Documents", async () => {
         const self = await rpc("zalo_lookup_user", { self: true }, { own: true });
         assert.equal(self.error, undefined, self.error);
         assert.deepEqual([self.ownId, self.displayName, self.myDocumentsId], [OWN_ID, "Shop Account", MYDOCS]);
@@ -185,15 +193,13 @@ describe("the Companion's own work while its runs answer a customer's call", () 
             docs.messages.map((m) => m.msgId),
             ["7100000000001"],
         );
-        // The customer's call is still open, and still limits a request without the header.
-        assert.equal(runtime.callsOf({ agent: { slug: "ai" } }).length, 1);
-        assert.match((await rpc("zalo_get_history", { threadId: MYDOCS })).error ?? "", /OUTSIDE_CALL/);
+        // A request without the header is still limited.
+        assert.match((await rpc("zalo_get_history", { threadId: MYDOCS })).error ?? "", /FOR_MSG_REQUIRED/);
     });
 
-    it("naming a call still makes the request that call's", async () => {
-        const [c] = runtime.callsOf({ agent: { slug: "ai" } });
-        const r = await rpc("zalo_get_history", { threadId: MYDOCS, callId: c.id }, { own: true });
-        assert.match(r.error ?? "", /OUTSIDE_CALL/, JSON.stringify(r));
+    it("naming a message still makes the request that sender's, header or not", async () => {
+        const r = await rpc("zalo_get_history", { threadId: MYDOCS, forMsgId: "m1" }, { own: true });
+        assert.match(r.error ?? "", /OUTSIDE_SENDER_RULE/, JSON.stringify(r));
     });
 });
 
@@ -207,26 +213,25 @@ describe("the header is the Companion's only", () => {
         assert.equal(withCallHeader(base, {}), base);
     });
 
-    it("another agent's request with it is an ordinary one: its calls still limit it", async () => {
+    it("another agent's request with it is an ordinary one: the rules only", () => {
         const dev = resolveCaller({ credential: "apikey:ba9876543210", noCall: true }, routing);
         assert.equal(dev.agent.slug, "dev");
         assert.equal(dev.noCall, undefined, "only the companion's agent keeps noCall");
         const ai = resolveCaller({ credential: "legacy", noCall: true }, routing);
         assert.equal(ai.noCall, true);
-        await runtime.serve({ action: "pass", threadId: CUSTOMER, msgId: "m1", to: "dev", threadType: "dm" });
-        assert.equal(runtime.callsOf(dev).length, 1, "dev answers the customer's call");
-        assert.equal(runtime.access(dev, MYDOCS, "read").code, "OUTSIDE_CALL");
-        assert.equal(runtime.access(dev, null, "read").code, "OUTSIDE_CALL");
+        assert.equal(runtime.access(dev, MYDOCS, "read").code, "FOR_MSG_REQUIRED");
+        assert.deepEqual(
+            [runtime.access(dev, null, "read").ok, runtime.access(dev, null, "read").actingFor.owner],
+            [true, false],
+        );
+        assert.equal(runtime.access(dev, null, "full").code, "FOR_MSG_REQUIRED");
         assert.equal(runtime.access(ai, MYDOCS, "read").ok, true);
-        assert.equal(runtime.access(ai, null, "read").actingFor.owner, true);
+        assert.equal(runtime.access(ai, null, "full").actingFor.owner, true);
     });
 });
 
-describe("done with msgId: a turn closes its call unless a newer message came on it", () => {
-    it("keeps the call for the newer message, then closes it with that one", async () => {
-        const ai = { agent: { slug: "ai" } };
-        const [c] = runtime.callsOf(ai);
-        assert.ok(c, "the customer's call is open");
+describe("calls and done: kept one release, nothing to open or close", () => {
+    it("`calls` is empty and `done` changes nothing", async () => {
         const m2 = await runtime.onIncoming({
             threadId: CUSTOMER,
             threadType: "dm",
@@ -235,15 +240,12 @@ describe("done with msgId: a turn closes its call unless a newer message came on
             type: "text",
             msgId: "m2",
         });
-        assert.equal(m2.calls.ai.id, c.id, "the same call goes on");
-        const kept = await rpc("zalo_inbox", { action: "done", callId: c.id, msgId: "m1" });
-        assert.deepEqual([kept.closed, kept.kept], [[], [c.id]]);
-        assert.equal(runtime.callsOf(ai).length, 1, "still open for m2");
-        const closed = await rpc("zalo_inbox", { action: "done", callId: c.id, msgId: "m2" });
-        assert.deepEqual(closed.closed, [c.id]);
-        assert.equal(runtime.callsOf(ai).length, 0);
-        const again = await rpc("zalo_inbox", { action: "done", callId: c.id, msgId: "m2" });
-        assert.match(again.error ?? "", /CALL_CLOSED/);
-        assert.match((await rpc("zalo_inbox", { action: "done", msgId: "m2" })).error ?? "", /needs the callId/);
+        assert.deepEqual([m2.calls.ai.id, m2.calls.ai.forMsgId], [null, "m2"]);
+        assert.deepEqual((await rpc("zalo_inbox", { action: "calls" })).calls, []);
+        const done = await rpc("zalo_inbox", { action: "done", callId: "c0123456789ab", msgId: "m1" });
+        assert.deepEqual([done.closed, done.open], [[], []]);
+        // The message still decides the same afterwards.
+        const r = await rpc("zalo_get_history", { threadId: CUSTOMER, forMsgId: "m2", limit: 5 });
+        assert.equal(r.error, undefined, r.error);
     });
 });

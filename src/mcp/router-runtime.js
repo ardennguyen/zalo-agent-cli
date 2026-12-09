@@ -1,11 +1,13 @@
 /**
- * The Companion Router in a running daemon, and the call model's state (owner, 2026-12-06: "a call is the
- * permission"). It decides each incoming message once ({@link decide}), opens a call for the responder it goes to (at
- * the caller's level, src/core/access.js), answers `@agents`, forwards to staff on their own Zalo and relays their
- * replies back, posts the fallback notices, and gives the tools what they need: the per-caller view of messages and one
- * access decision for every tool and list ({@link access}). With routing off nothing is routed and every caller sees
- * every message, as before; the account's Companion still gets a call for each message it is handed, and the owner's
- * own calls (`@dev …` typed on his phone) still reach the responder they name.
+ * The Companion Router in a running daemon. It decides each incoming message once ({@link decide}): who answers it is
+ * delivery, never access (owner, 2026-12-09: no conversation is assigned, claimed or owned). Each message it hands on
+ * carries its sender's rule result (`calls`, one entry per responder it reaches: `{level, owner, group, callerId, by,
+ * forMsgId}`, src/core/access.js), and a tool call that names the message it answers (`forMsgId`) is decided by that
+ * sender's rule ({@link access}), with nothing opened, kept or closed. It also answers `@agents`, forwards to staff on
+ * their own Zalo and relays their replies back, posts the fallback notices, and gives the tools the per-caller view of
+ * messages. With routing off nothing is routed and every caller sees every message, as before; the account's Companion
+ * still gets each message with its sender's rule, and the owner's own calls (`@dev …` typed on his phone) still reach
+ * the responder they name.
  */
 import {
     AI_MARK,
@@ -22,11 +24,10 @@ import { defaultMark } from "../core/routing-policy.js";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { connectionState, presenceState } from "./agents.js";
+import { connectionState, isOwnerPrincipal, presenceState } from "./agents.js";
 import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/index.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
-import { callerLevel, decideAccess, lowestLevel, ownerLevelOf } from "../core/access.js";
-import { createCalls } from "./calls.js";
+import { callerLevel, decideAccess, ownerLevelOf } from "../core/access.js";
 
 /**
  * How long a message that may be an AI's sent through another account of the service waits for the report of that
@@ -37,14 +38,20 @@ import { createCalls } from "./calls.js";
 export const AI_SETTLE_MS = 8000;
 /** How long a routing decision waits for the owner's phone numbers the first time they are looked up. */
 export const OWNERS_WAIT_MS = 5000;
-/** The messages remembered for an AI send reported after they were decided (ids -> thread, sender, calls). */
+/** The messages remembered for an AI send reported after they were decided (ids -> thread, sender, responders). */
 const AI_RECENT_MAX = 5000;
 /** The conversations where an AI of another account wrote since a person last did (the loop guard). */
 const AI_THREADS_MAX = 5000;
 /** The senders seen sending an AI's message (user ids as this account sees them). */
 const AI_SENDERS_MAX = 5000;
 
-/** What routing remembers and the open calls, kept across a restart (sealed, in the account folder). */
+/**
+ * The rule results of the messages handed on (msgId -> its sender's rule), memory only: a tool call's `forMsgId` is
+ * found here first, then in the cache. A memo of a message's facts, never a permission that opens or closes.
+ */
+const SENDERS_MAX = 20_000;
+
+/** What routing remembers, kept across a restart (sealed, in the account folder). */
 export const ROUTING_STATE_FILE = "routing-state.json";
 const STATE_SPEC = Object.freeze({ kind: "routing-state", use: "boot" });
 /** The routing events, kept across restarts for the plan's Activity retention (sealed, in the account folder). */
@@ -98,9 +105,29 @@ export function fallbackNoticeText(d, threadId, lang = "vi") {
         : `⚠️ ${d.before} ${why}: tin đã chuyển cho ${d.to} (cuộc trò chuyện ${threadId}).`;
 }
 
-/** A call as a message and a tool reply show it: no times, no message ids. */
-export const callView = (c) =>
-    c ? { id: c.id, level: c.level, owner: c.owner, group: c.group ?? null, by: c.by ?? null } : null;
+/**
+ * A message's sender's rule as the responder it reaches sees it (`call` on the message): the level the owner's
+ * Behaviour rules give the sender, whether he is the owner, his group and id, how the message reached this responder
+ * (`by`), and `forMsgId`, the id to name in the tool calls that answer it. `id` is null: kept one release for clients
+ * written for the calls of 3.9 to 3.11 (nothing is opened any more).
+ *
+ * @param {{msgId?: string|null, level: string, owner: boolean, group?: string|null, callerId?: string|null,
+ *   by?: string|null}|null} c - a sender's rule result
+ * @param {string|null} [by] - how the message reached the responder
+ * @returns {object|null}
+ */
+export const callView = (c, by = null) =>
+    c
+        ? {
+              id: null,
+              level: c.level,
+              owner: Boolean(c.owner),
+              group: c.group ?? null,
+              callerId: c.callerId ?? null,
+              by: by ?? c.by ?? null,
+              forMsgId: c.msgId ?? null,
+          }
+        : null;
 
 /**
  * @param {object} deps
@@ -115,7 +142,7 @@ export const callView = (c) =>
  * @param {(slug: string) => object} [deps.presenceOf] - stands in for the presence store (tests)
  * @param {(slug: string) => {online: boolean, since: number}} [deps.connectionOf] - stands in for the clients'
  *   connections (tests)
- * @param {string|null} [deps.accountDir] - where the routing state and the open calls are saved (null: memory only)
+ * @param {string|null} [deps.accountDir] - where the routing state is saved (null: memory only)
  * @param {(threadId: string, limit: number) => object[]} [deps.history] - a conversation's cached messages, newest
  *   first (the staff inbox reads a conversation through it)
  * @param {() => Map<string, {name: string}>} [deps.threadNames] - the cached conversations' names (the staff inbox
@@ -126,7 +153,10 @@ export const callView = (c) =>
  *   code?: string}>)|null} [deps.briefProvider] - answers a Chat history brief in the process; without it the request
  *   goes out as a `briefRequest` routing event and its answer comes back through `serve` action `brief`
  * @param {number} [deps.briefWaitMs] - how long `brief` waits for an answer before it says `pending`
- * @param {{idleMs?: number, maxMs?: number}} [deps.callTimes] - the calls' safety stop (tests)
+ * @param {(msgId: string) => {threadId: string, threadType?: string|null, senderId?: string|null}|null}
+ *   [deps.lookupMessage] - a cached message by id (a `forMsgId` the memo no longer holds, e.g. after a restart)
+ * @param {(threadId: string) => string|null} [deps.threadTypeOf] - a cached conversation's type (`dm`/`user` or
+ *   `group`), for the rule of the people in it
  * @param {ReturnType<import("./ai-sends.js").createAiSends>|null} [deps.aiSends] - the ids of the messages an AI sent
  *   through the other accounts of the service, as their engines report them
  * @param {number} [deps.aiSettleMs] - how long a message that may be such an AI's waits for its report
@@ -149,7 +179,8 @@ export function createRouterRuntime({
     deliver = null,
     briefProvider = null,
     briefWaitMs = BRIEF_WAIT_MS,
-    callTimes = {},
+    lookupMessage = null,
+    threadTypeOf = null,
     aiSends = null,
     aiSettleMs = AI_SETTLE_MS,
 }) {
@@ -200,21 +231,21 @@ export function createRouterRuntime({
         }
     }
 
-    // What routing remembers and the open calls: saved a moment after each change, read back at start with what
-    // expired meanwhile left out (owner, 2026-11-20). A state saved before the call model (v1) loses its permanent
-    // conversation grants and claims (3.9.0): calls start empty.
+    // What routing remembers: saved a moment after each change, read back at start (owner, 2026-11-20). Nothing about
+    // access is kept: a state saved with the open calls of 3.9 to 3.11 (v2) loses them (each one's sender's rule is
+    // kept in memory only, so a `callId` a client still names maps to its message for one release); one saved before
+    // (v1) loses its permanent conversation grants and claims.
     const stateFile = accountDir ? join(accountDir, ROUTING_STATE_FILE) : null;
     let saveTimer = null;
     let memory = null;
-    let calls = null;
+    const legacyCalls = new Map(); // callId of a v2 state -> its sender's rule (one release)
     let savedOwners = null; // the owner's ids found before, read back at start (ownerPhoneIds, below)
     const save = () => {
         saveTimer = null;
         try {
             writeSealedJson(stateFile, scopeOfDir(accountDir), STATE_SPEC, {
-                v: 2,
+                v: 3,
                 ...memory.snapshot(),
-                calls: calls.snapshot(),
                 owners: ownersSnapshot(),
             });
         } catch (e) {
@@ -227,22 +258,31 @@ export function createRouterRuntime({
         saveTimer.unref?.();
     };
     memory = createRoutingMemory({ now, onChange: changed });
-    calls = createCalls({
-        now,
-        onChange: changed,
-        idleMs: callTimes.idleMs,
-        maxMs: callTimes.maxMs,
-        onClose: (c, reason) =>
-            emit("callClosed", { callId: c.id, responder: c.responder, threadId: c.threadId, reason }),
-    });
     if (stateFile && existsSync(stateFile)) {
         try {
             const saved = readSealedJson(stateFile, scopeOfDir(accountDir), STATE_SPEC);
             memory.restore(saved);
             if (Array.isArray(saved?.owners)) savedOwners = saved.owners;
-            if (saved?.v === 2) calls.restore(saved.calls);
-            else if (saved?.v === 1) {
-                log(`[router] ${ROUTING_STATE_FILE}: the permanent conversation grants and claims are dropped (calls)`);
+            if (saved?.v === 2) {
+                for (const c of Array.isArray(saved.calls) ? saved.calls : []) {
+                    if (!c || typeof c.id !== "string" || c.threadId === undefined || c.threadId === null) continue;
+                    const last = Array.isArray(c.msgIds) && c.msgIds.length ? String(c.msgIds.at(-1)) : null;
+                    legacyCalls.set(c.id, {
+                        msgId: last ?? c.id,
+                        threadId: String(c.threadId),
+                        threadType: c.threadType === "group" ? "group" : "dm",
+                        owner: c.owner === true,
+                        level: typeof c.level === "string" ? c.level : "none",
+                        group: c.group ?? null,
+                        callerId: c.callerId ?? null,
+                    });
+                }
+                log(
+                    `[router] ${ROUTING_STATE_FILE}: the open calls of an older engine are dropped (no calls any more)`,
+                );
+                changed();
+            } else if (saved?.v === 1) {
+                log(`[router] ${ROUTING_STATE_FILE}: the permanent conversation grants and claims are dropped`);
                 changed();
             }
         } catch (e) {
@@ -433,7 +473,7 @@ export function createRouterRuntime({
     // exactly by its ids (src/mcp/ai-sends.js), is never the owner calling, whoever owns that account: from one of the
     // owner's own accounts it calls nobody; from anyone else's, an AI here answers it once, and then nothing more from
     // an AI in that conversation until a person writes (no AI-to-AI chain, across tenants too).
-    const aiRecent = new Map(); // msgId/cliMsgId -> {threadId, senderId, callIds: string[], owner}
+    const aiRecent = new Map(); // msgId/cliMsgId -> {threadId, senderId, answered: boolean, owner, ids}
     const aiThreads = new Map(); // threadId -> {answered: boolean, at}
     const aiSenders = new Map(); // senderId -> at
     const aiSentSeen = { any: false };
@@ -458,8 +498,8 @@ export function createRouterRuntime({
         cap(aiThreads, AI_THREADS_MAX);
     };
     // A send reported after its message was decided: its sender is known from now on, its conversation counts as one
-    // an AI wrote in (answered already when a call was opened for it), and a call it opened with the owner's rights
-    // ends (it was never his).
+    // an AI wrote in (answered already when it reached a responder), and the owner's rights its rule result gave are
+    // taken back (it was never his message).
     aiSends?.onLearn((fresh) => {
         for (const id of fresh) {
             const r = aiRecent.get(id);
@@ -469,10 +509,8 @@ export function createRouterRuntime({
                 aiSenders.set(r.senderId, now());
                 cap(aiSenders, AI_SENDERS_MAX);
             }
-            noteAiThread(r.threadId, r.callIds.length > 0);
-            if (r.owner)
-                for (const c of calls.list().filter((x) => r.callIds.includes(x.id)))
-                    calls.close(c.responder, { callId: c.id, reason: "ai" });
+            noteAiThread(r.threadId, r.answered);
+            if (r.owner) notOwner(r.ids ?? [id]);
             log(`[router] message ${id} in ${r.threadId}: reported later as an AI's from another account`);
         }
     });
@@ -508,11 +546,9 @@ export function createRouterRuntime({
     }
     /** After a message was decided: a person's resets its conversation's loop guard; an AI's counts toward it. */
     function afterAi(n, ai, out) {
-        const callIds = Object.values(out ?? {})
-            .map((c) => c?.id)
-            .filter(Boolean);
+        const answered = Object.keys(out ?? {}).length > 0;
         if (ai) {
-            if (ai.by === "service") noteAiThread(n.threadId, callIds.length > 0);
+            if (ai.by === "service") noteAiThread(n.threadId, answered);
             return;
         }
         if (n.isSelf) return;
@@ -521,16 +557,17 @@ export function createRouterRuntime({
         const r = {
             threadId: String(n.threadId),
             senderId: n.senderId ? String(n.senderId) : null,
-            callIds,
+            answered,
             owner: Boolean(Object.values(out ?? {}).some((c) => c?.owner)),
+            ids: msgIdsOf(n),
         };
         for (const id of msgIdsOf(n)) aiRecent.set(id, r);
         cap(aiRecent, AI_RECENT_MAX);
     }
 
     // An agent that left the account (deleted, or renamed: its short name is gone from routing.agents) keeps nothing
-    // here: what was routed to it is forgotten and its calls end, also when it left while this daemon was down (owner,
-    // 2026-11-30). Staff, `human` and `nobody` are not agents and are kept.
+    // here: what was routed to it is forgotten, also when it left while this daemon was down (owner, 2026-11-30).
+    // Staff, `human` and `nobody` are not agents and are kept.
     let agentsSeen = "";
     function forgetGoneAgents() {
         const slugs = routingNow().agents.map((a) => a.slug);
@@ -538,12 +575,10 @@ export function createRouterRuntime({
         if (key === agentsSeen) return;
         agentsSeen = key;
         const live = new Set(slugs);
-        const held = new Set([...memory.agentsHeld(), ...calls.responders()]);
-        for (const slug of held)
+        for (const slug of new Set(memory.agentsHeld()))
             if (slug && !live.has(slug) && !slug.startsWith("staff:") && !NOT_AGENTS.has(slug)) {
-                const a = memory.forgetAgent(slug);
-                const b = calls.forgetResponder(slug);
-                if (a || b) log(`[router] agent ${slug} left the account: its routed messages and calls are forgotten`);
+                if (memory.forgetAgent(slug))
+                    log(`[router] agent ${slug} left the account: what was routed to it is forgotten`);
             }
     }
 
@@ -753,9 +788,9 @@ export function createRouterRuntime({
             noteAiThread(threadId, true);
     }
 
-    // ── Calls ──
+    // ── Each message's sender's rule (src/core/access.js) ──
 
-    /** The caller of a message: who called, whether that is the owner, and the level the Behaviour rules give him. */
+    /** The sender of a message: who wrote it, whether that is the owner, and the level the Behaviour rules give him. */
     function callerOf(n, { botOwner = false, ai = null } = {}) {
         const { ownId } = ids();
         // An AI's message is never the owner's, whoever owns the account that sent it.
@@ -773,41 +808,90 @@ export function createRouterRuntime({
         return { owner, callerId, level, group };
     }
 
-    /** Open (or keep going) a responder's call for one message, capped at `cap`. */
-    function openCall(responder, n, caller, { by, cap = "full" } = {}) {
-        const level = lowestLevel(caller.level, cap);
-        const fresh = !calls
-            .ofResponder(responder)
-            .some((c) => c.threadId === String(n.threadId) && c.callerId === caller.callerId);
-        const c = calls.open({
-            responder,
+    // The sender's rule of each message handed on (msgId and cliMsgId -> rule result), memory only.
+    const senders = new Map();
+    /** Remember a message's sender's rule, so a tool call answering it (`forMsgId`) is decided by it. */
+    function noteSender(n, caller) {
+        const msgId = n?.msgId ? String(n.msgId) : null;
+        if (!msgId) return null;
+        const s = {
+            msgId,
             threadId: String(n.threadId),
-            threadType: n.threadType,
-            msgId: n.msgId ? String(n.msgId) : null,
-            callerId: caller.callerId,
-            owner: caller.owner,
-            level,
-            group: caller.group,
-            by,
-        });
-        if (fresh)
-            emit("callOpened", {
-                callId: c.id,
-                responder,
-                threadId: c.threadId,
-                threadType: c.threadType,
-                owner: c.owner,
-                level: c.level,
-                ...(c.group ? { group: c.group } : {}),
-                ...(n.msgId ? { msgId: String(n.msgId) } : {}),
-                by: by ?? null,
-            });
-        return c;
+            threadType: n.threadType === "group" ? "group" : "dm",
+            owner: Boolean(caller.owner),
+            level: caller.level,
+            group: caller.group ?? null,
+            callerId: caller.callerId ?? null,
+        };
+        for (const id of msgIdsOf(n)) {
+            senders.delete(id);
+            senders.set(id, s);
+        }
+        cap(senders, SENDERS_MAX);
+        return s;
     }
+    /** A message reported later as an AI's: its sender's rule never was the owner's. */
+    function notOwner(msgIds) {
+        for (const id of msgIds) {
+            const s = senders.get(String(id));
+            if (!s?.owner) continue;
+            const { level, group } = callerLevel(accessNow(), {
+                owner: false,
+                userId: s.callerId,
+                threadId: s.threadId,
+                threadType: s.threadType,
+                idsForPhones,
+                labelsOf: labelOf,
+                labelIds: labelIdsNow(),
+            });
+            Object.assign(s, { owner: false, level, group });
+        }
+    }
+    /**
+     * The sender's rule of the message a tool call answers: remembered when it was handed on, else worked out from the
+     * cache (after a restart). From the cache only the account's own message that no agent sent is the owner's: a
+     * message from one of his other accounts may be an AI's, and an AI's message is never his. Null: not known here.
+     */
+    function senderOf(msgId) {
+        const id = String(msgId);
+        const kept = senders.get(id);
+        if (kept) return kept;
+        let row = null;
+        try {
+            row = typeof lookupMessage === "function" ? lookupMessage(id) : null;
+        } catch {
+            row = null;
+        }
+        if (!row || row.threadId === undefined || row.threadId === null) return null;
+        const { ownId } = ids();
+        const isSelf = row.isSelf === true || Boolean(ownId && String(row.senderId ?? "") === String(ownId));
+        const byAgent = isSelf && Boolean(sentBy?.lookup?.({ msgId: id }));
+        const n = {
+            msgId: id,
+            threadId: String(row.threadId),
+            threadType: row.threadType === "group" ? "group" : "dm",
+            senderId: row.senderId ?? null,
+            isSelf,
+        };
+        const caller = callerOf(n, { ai: isSelf && !byAgent ? null : { by: "cache" } });
+        return noteSender(n, caller);
+    }
+    /** The sender's rule a tool call names: `forMsgId`, else a `callId` of an older engine's state (one release). */
+    function senderFor({ forMsgId = null, callId = null } = {}) {
+        if (forMsgId !== null && forMsgId !== undefined && String(forMsgId) !== "") {
+            const s = senderOf(forMsgId);
+            return s ? { sender: s } : { unknown: String(forMsgId) };
+        }
+        if (callId && legacyCalls.has(String(callId))) return { sender: legacyCalls.get(String(callId)) };
+        return { sender: null };
+    }
+    /** One responder's entry on a message: its sender's rule and how it reached the responder. */
+    const reach = (n, caller, by) => callView({ ...caller, msgId: n?.msgId ? String(n.msgId) : null }, by);
 
     /**
      * A message for the responders, before it reaches them. Returns the message with its `route` (routing on; the
-     * trigger removed from `text`, the original in `rawText`) and its `calls` (each responder's call, by short name), or
+     * trigger removed from `text`, the original in `rawText`) and its `calls` (each responder's entry, by short name: the
+     * sender's rule and how it reached it), or
      * null when it is not for the responders at all (a staff member's relayed reply; the owner's own message that
      * calls nobody).
      *
@@ -825,8 +909,8 @@ export function createRouterRuntime({
         notePeerSeen(n);
         const mentioned = new Set((mentionIds ?? []).map(String));
         if (!cfg?.enabled && !own) {
-            // Routing off: nothing is routed; the account's Companion, when there is one, answers by its rules, on a
-            // call at the caller's level.
+            // Routing off: nothing is routed; the account's Companion, when there is one, gets each message with its
+            // sender's rule and answers by its rules.
             const companion = companionOf();
             // Content Zalo withheld (`unsupported`) is never a call: listed, nobody's turn. Nor is an AI's message
             // through one of the owner's other accounts: his accounts never answer each other.
@@ -839,7 +923,7 @@ export function createRouterRuntime({
                         (ai.loop
                             ? "an AI answering an AI answered already"
                             : "an AI's from the owner's other account") +
-                        ", no call",
+                        ", not handed on",
                 );
                 emit("routed", aiEventOf(n, ai));
                 return { ...n, ai };
@@ -867,8 +951,9 @@ export function createRouterRuntime({
                     return { ...n, ...(ai ? { ai } : {}), elsewhere: true };
                 }
             }
-            const c = openCall(companion.slug, n, callerOf(n, { botOwner, ai }), { by: "companion" });
-            const out = { [companion.slug]: callView(c) };
+            const caller = callerOf(n, { botOwner, ai });
+            noteSender(n, caller);
+            const out = { [companion.slug]: reach(n, caller, "companion") };
             afterAi(n, ai, out);
             return { ...n, ...(ai ? { ai } : {}), calls: out };
         }
@@ -935,14 +1020,11 @@ export function createRouterRuntime({
         // The owner's own words to people stay his: only a call of his reaches a responder.
         if (ownCall && !agentOf(d.to)) return null;
         const caller = callerOf(n, { botOwner, ai });
-        if (d.by === "end") {
-            for (const c of calls.list().filter((x) => x.threadId === String(n.threadId)))
-                calls.close(c.responder, { callId: c.id, reason: "end" });
-        }
+        noteSender(n, caller);
         const routed = {
             ...n,
             ...(ai ? { ai } : {}),
-            route: { to: d.to, by: d.by, ruleId: d.ruleId, observers: d.observers, ownership: d.ownership },
+            route: { to: d.to, by: d.by, ruleId: d.ruleId, observers: d.observers },
         };
         if (d.before) routed.route.before = d.before;
         if (d.queued) {
@@ -1007,20 +1089,19 @@ export function createRouterRuntime({
     }
 
     /**
-     * A decision's effects: the responder a message went to is remembered (a reply quoting it is a new call to it), a
-     * staff member's inbox gets the conversation, and each responder the message reaches gets its call: the target at
-     * the caller's level, an observer at most `read`, the agent telling the sender of an absence at most `reply`.
+     * A decision's effects: the responder a message went to is remembered (a reply quoting it reaches it again), a
+     * staff member's inbox gets the conversation, and each responder the message reaches gets it with its sender's
+     * rule. The rule is the same for every one of them: how a message reached a responder (target, observer, absence
+     * notifier) is delivery and never changes the level (owner, 2026-12-09).
      */
     function apply(d, n, routed, caller) {
         if (n.msgId && d.by !== "fallback" && agentOf(d.to)) memory.noteMessage(n.msgId, d.to, undefined, d.by);
         if (d.to.startsWith("staff:")) memory.noteStaff(d.to, n.threadId);
         const out = {};
-        if (agentOf(d.to)) out[d.to] = callView(openCall(d.to, n, caller, { by: d.by }));
-        for (const o of d.observers ?? [])
-            if (agentOf(o) && !out[o]) out[o] = callView(openCall(o, n, caller, { by: "observe", cap: "read" }));
+        if (agentOf(d.to)) out[d.to] = reach(n, caller, d.by);
+        for (const o of d.observers ?? []) if (agentOf(o) && !out[o]) out[o] = reach(n, caller, "observe");
         const notifier = routed.route.absence?.notifier;
-        if (notifier && agentOf(notifier) && !out[notifier])
-            out[notifier] = callView(openCall(notifier, n, caller, { by: "absence", cap: "reply" }));
+        if (notifier && agentOf(notifier) && !out[notifier]) out[notifier] = reach(n, caller, "absence");
         if (Object.keys(out).length) routed.calls = out;
     }
 
@@ -1061,10 +1142,10 @@ export function createRouterRuntime({
     }
 
     /**
-     * A companion rule's hand-off (owner, 2026-11-30): a call the automation makes for the sender. One message, and the
-     * message it quotes, go to an agent as its `#tag` would send them, on a call at the sender's level, where `read` is
-     * lifted to `reply` for this hand-off (owner, 2026-12-06, 18 Q2; `none` stays none); replies quoting either come
-     * back to it. `human` tells the owner in My Documents instead.
+     * A companion rule's hand-off (owner, 2026-11-30): one message, and the message it quotes, go to an agent as its
+     * `#tag` would send them, with the sender's rule as it is: a hand-off is delivery and never lifts a level (owner,
+     * 2026-12-09: a `read` sender's message is read only). Replies quoting either come back to it. `human` tells the
+     * owner in My Documents instead.
      */
     async function pass(cfg, p) {
         const threadId = threadOf(p);
@@ -1092,7 +1173,6 @@ export function createRouterRuntime({
             by: "pass",
             ruleId: p.ruleId ? String(p.ruleId) : null,
             observers: [],
-            ownership: "thread",
         };
         let callOut = null;
         if (isAgent) {
@@ -1102,9 +1182,11 @@ export function createRouterRuntime({
                 senderId: p.senderId ? String(p.senderId) : null,
                 msgId,
             };
-            const caller = callerOf({ ...base, threadId });
-            if (caller.level === "read") caller.level = "reply";
-            callOut = callView(openCall(to, { ...base, threadId, msgId }, caller, { by: "pass" }));
+            const n = { ...base, threadId, msgId };
+            // The message's own rule result when it was handed on before; else its sender's rule now.
+            const caller = senders.get(msgId) ?? callerOf(n, { ai: base.ai ?? null });
+            noteSender(n, caller);
+            callOut = reach(n, caller, "pass");
         } else memory.noteStaff(to, threadId);
         for (const [id, m] of [
             [quotedId, quoted],
@@ -1126,7 +1208,7 @@ export function createRouterRuntime({
             delivered: Boolean(message),
             quoted: quotedId,
             quotedDelivered: Boolean(quoted),
-            ...(callOut ? { callId: callOut.id, level: callOut.level } : {}),
+            ...(callOut ? { callId: null, forMsgId: callOut.forMsgId, level: callOut.level } : {}),
         };
     }
 
@@ -1268,110 +1350,112 @@ export function createRouterRuntime({
         return { threadId: t, status: "pending", requestId, retryAfterSec: 15 };
     }
 
-    // ── Access (src/core/access.js): one decision for every tool and list ──
+    // ── Access (src/core/access.js): one decision for every tool and list, from the rules only ──
 
     /** The owner's level (the `owner` access group's; `full` without one). */
     const ownerLevel = () => ownerLevelOf(accessNow());
 
+    /** Whether a connection acts as the owner when it names no message (src/mcp/agents.js isOwnerPrincipal). */
+    const isOwnerConnection = (who) => isOwnerPrincipal(who);
+
     /**
-     * May this caller do something that needs `need` in `threadId` (null: something account-wide)? A connection that
-     * is not answering a call acts for the owner; a responder answering one has that caller's rights (rules 2-5).
+     * The rule for the people in a conversation (the access decision for a connection that names no message): the
+     * Behaviour group a DM's peer or a group's members fall in, never the owner's own rights. My Documents is the
+     * owner's: none (sending there is allowed anyway: that is telling him).
+     */
+    function conversationRule(threadId) {
+        const t = String(threadId);
+        if (isMyDocuments(t)) return { level: "none", group: null };
+        let type = null;
+        try {
+            type = typeof threadTypeOf === "function" ? threadTypeOf(t) : null;
+        } catch {
+            type = null;
+        }
+        const threadType = type === "group" ? "group" : type === "dm" || type === "user" ? "dm" : null;
+        return callerLevel(accessNow(), {
+            owner: false,
+            userId: threadType === "group" ? null : t,
+            threadId: t,
+            threadType,
+            idsForPhones,
+            labelsOf: labelOf,
+            labelIds: labelIdsNow(),
+        });
+    }
+
+    /**
+     * May this caller do something that needs `need` in `threadId` (null: something account-wide)? The message the
+     * tool call answers (`forMsgId`) decides by its sender's rule; naming none, an owner connection acts as the owner
+     * and any other connection gets the rule for the people in the conversation (src/core/access.js decideAccess).
+     * Nothing is opened, kept or closed.
      *
-     * @param {{agent: object|null}} who
+     * @param {{agent: object|null, noCall?: boolean}} who
      * @param {string|null} threadId
      * @param {"read"|"reply"|"full"} need
-     * @param {{callId?: string|null, ownChat?: boolean}} [o]
+     * @param {{forMsgId?: string|null, callId?: string|null, ownChat?: boolean, listing?: boolean}} [o] - `callId`:
+     *   an older client's name for its call, mapped to its message when this daemon still knows it, else ignored (one
+     *   release); `listing`: a list of conversations is filtered (names only, no content)
      * @returns {{ok: true, level: string, actingFor: object} | {ok: false, code: string, message: string}}
      */
-    function access(who, threadId, need, { callId = null, ownChat = null } = {}) {
-        forgetGoneAgents();
-        const slug = who?.agent?.slug ?? null;
-        // The Companion runtime's own work (`noCall`, src/mcp/agents.js resolveCaller) answers none of its calls, so it
-        // acts for the owner; naming a call (`callId`) still makes it that call's. Otherwise only the calls that bind
-        // this connection count ({@link bindingCalls}).
-        const open = slug && !(who.noCall && !callId) ? (callId ? calls.ofResponder(slug) : bindingCalls(who)) : [];
-        if (callId && !slug)
-            return { ok: false, code: "CALL_CLOSED", message: `call ${callId} is not open for you; nothing was done.` };
+    function access(who, threadId, need, { forMsgId = null, callId = null, ownChat = null, listing = false } = {}) {
+        const named = senderFor({ forMsgId, callId });
+        if (named.unknown)
+            return {
+                ok: false,
+                code: "UNKNOWN_MESSAGE",
+                message:
+                    `message ${named.unknown} (forMsgId) is not known here; name the msgId of a message you were ` +
+                    "given. Nothing was done.",
+            };
         const t = threadId === null || threadId === undefined ? null : String(threadId);
-        const d = decideAccess({
-            calls: open,
-            callId,
+        return decideAccess({
+            sender: named.sender,
+            ownerConnection: isOwnerConnection(who),
             threadId: t,
             need,
             ownerLevel: ownerLevel(),
+            ruleOf: conversationRule,
             ownChat: ownChat ?? (t !== null && (t.toLowerCase() === "me" || isMyDocuments(t))),
+            listing,
         });
-        if (d.ok && d.actingFor.callId) {
-            calls.touch(d.actingFor.callId);
-            if (callId) calls.pickUp(callId, connKeyOf(who));
-        }
-        return d;
     }
 
-    /** One connection of an agent: its credential (an OAuth grant, an API key) and the sub-name it gave. */
-    const connKeyOf = (who) => `${who?.credential ?? who?.agent?.credential ?? "open"}${who?.sub ? `/${who.sub}` : ""}`;
-
     /**
-     * The calls that bind one connection of an agent (owner, 2026-12-09: the Companion and routed agents are available
-     * any time; an open call never locks another connection out): those it picked up (read or named), and those nobody
-     * picked up yet when it is the agent's own connection (its credential, or a grant of its OAuth client: where its
-     * messages are handed). An owner-confirmed OAuth connection (a grant the owner approved for the agent) is never
-     * that: with no call of its own it acts for the owner.
+     * Whether a tool call must name the message it answers before it may touch any conversation's content: a
+     * connection that is not the owner's naming none (owner, 2026-12-09; FOR_MSG_REQUIRED).
      */
-    function bindingCalls(who) {
-        const slug = who?.agent?.slug ?? null;
-        if (!slug) return [];
-        const me = connKeyOf(who);
-        const cred = String(who.credential ?? who.agent.credential ?? "");
-        const agentCred = String(who.agent.credential ?? "");
-        const own =
-            !who.ownerConfirmed &&
-            (cred === agentCred || (agentCred.startsWith("oauth:") && cred.startsWith(`${agentCred}/`)));
-        return calls.ofResponder(slug).filter((c) => (c.pickedBy?.length ? c.pickedBy.includes(me) : own));
+    function needsMessage(who, { forMsgId = null, callId = null } = {}) {
+        return !senderFor({ forMsgId, callId }).sender && !isOwnerConnection(who);
     }
 
-    /** The calls a caller has open now (those that bind its connection). */
-    const callsOf = (who) => (who?.agent?.slug && !who.noCall ? bindingCalls(who) : []);
-
     /**
-     * The responder's turn is over: its calls close (one, those in a conversation, or all of them).
-     *
-     * @returns {object[]} the calls closed
+     * What a conversation the tools cannot place (a message, poll or reminder the cache does not know) is refused with,
+     * or null when the caller acts as the owner there (its rights reach every conversation).
      */
-    const done = (who, { callId = null, threadId = null, lastMsgId = null } = {}) =>
-        who?.agent?.slug ? calls.close(who.agent.slug, { callId, threadId, lastMsgId, reason: "done" }) : [];
+    function limitedCode(who, { forMsgId = null, callId = null } = {}) {
+        const { sender } = senderFor({ forMsgId, callId });
+        if (sender) return sender.owner || sender.level === "full" ? null : "OUTSIDE_SENDER_RULE";
+        return isOwnerConnection(who) ? null : "CALLER_LEVEL";
+    }
 
     /**
      * The caller's view of buffered messages. With routing on, a bound agent sees what is routed to it or that it
-     * observes; `view: "all"` adds every other message it may read now, marked `forMe` false. Each message carries the
-     * viewer's own call (`call`), never another responder's; a message handed to its responder whose call ended
-     * meanwhile (a queued client back online) opens it again.
+     * observes; `view: "all"` adds every other message it may read (an agent's key: none, naming no message), marked
+     * `forMe` false. Each message
+     * carries the viewer's own entry (`call`: its sender's rule, with `forMsgId`), never another responder's; a viewer
+     * the message did not reach gets the sender's rule as it was worked out, with `by` null.
      */
     function viewFilter(messages, who, view = "mine") {
         if (!Array.isArray(messages)) return messages;
         const slug = who?.agent?.slug ?? null;
         const own = (m) => {
-            if (!m || typeof m !== "object" || !m.calls) return m;
+            if (!m || typeof m !== "object") return m;
             const { calls: all, ...rest } = m;
-            const mine = slug ? all[slug] : null;
-            if (!mine) return rest;
-            const live = calls.get(mine.id);
-            if (live) {
-                calls.touch(live.id);
-                // Reading the call's message picks it up: it binds this connection from now on.
-                if (!who.noCall) calls.pickUp(live.id, connKeyOf(who));
-                return { ...rest, call: callView(live) };
-            }
-            // Its call ended before it got the message: it opens again now that the responder starts on it.
-            const caller = {
-                owner: mine.owner,
-                callerId: m.isSelf ? ids().ownId : (m.senderId ?? null),
-                level: mine.level,
-                group: mine.group,
-            };
-            const reopened = openCall(slug, m, caller, { by: mine.by ?? "reopen" });
-            if (!who.noCall) calls.pickUp(reopened.id, connKeyOf(who));
-            return { ...rest, call: callView(reopened) };
+            const mine = slug && all ? all[slug] : null;
+            if (mine) return { ...rest, call: mine };
+            const s = slug && m.msgId ? senders.get(String(m.msgId)) : null;
+            return s ? { ...rest, call: callView(s, null) } : rest;
         };
         if (!on()) return messages.map(own);
         const shown = filterView(messages, who, view).map(own);
@@ -1423,9 +1507,9 @@ export function createRouterRuntime({
 
     /**
      * The console's requests, through the daemon channel (`/routing`) and the admin API (`/access/<ownId>/routing/...`):
-     * the routing events, the open calls, a rule's hand-off, a brief's answer, and the staff inbox (a staff member's
-     * routed conversations, reading one, answering from the account with his mark). A staff member reaches only what
-     * was routed to him; the console checks who he is, this checks what he may see.
+     * the routing events, a rule's hand-off, a brief's answer, and the staff inbox (the conversations sent to a staff
+     * member, reading one, answering from the account with his mark). A staff member reaches only what was sent to
+     * him; the console checks who he is, this checks what he may see.
      *
      * @param {object} p - `{action, ...}`
      * @returns {Promise<object>}
@@ -1439,18 +1523,8 @@ export function createRouterRuntime({
         }
         // The sends an AI made through other accounts of the service, as their engines reported them (ids only).
         if (action === "aiSent") return { learned: aiSends ? aiSends.learn(p.msgIds).length : 0 };
-        // The open calls, ids and levels only.
-        if (action === "calls")
-            return {
-                calls: calls.list().map((c) => ({
-                    ...callView(c),
-                    responder: c.responder,
-                    threadId: c.threadId,
-                    threadType: c.threadType,
-                    openedAt: new Date(c.openedAt).toISOString(),
-                    lastAt: new Date(c.lastAt).toISOString(),
-                })),
-            };
+        // There are no open calls any more: an empty list for one release (older consoles ask).
+        if (action === "calls") return { calls: [] };
         // The answer to a `briefRequest` event: the conversation's Chat history brief, or why there is none.
         if (action === "brief") {
             const requestId = String(p.requestId ?? "");
@@ -1462,7 +1536,7 @@ export function createRouterRuntime({
             return { taken: takeBriefAnswer(requestId, p) };
         }
         // A companion rule's hand-off passes one message (and the message it quotes) to an agent, as its #tag would. It
-        // works whether routing is on or off (a hand-off is a call the automation makes; 18, b5).
+        // works whether routing is on or off (18, b5).
         if (action === "pass") return pass(cfg, p);
         if (!cfg?.enabled) throw new Error("routing is off on this account");
         if (!["inbox", "thread", "send"].includes(action)) throw new Error(`unknown routing action "${action}"`);
@@ -1481,12 +1555,12 @@ export function createRouterRuntime({
             const name = nameOf();
             return {
                 staff: me,
-                threads: memory.staffInbox(me).map((t) => ({ ...t, claim: null, name: name(t.threadId) })),
+                threads: memory.staffInbox(me).map((t) => ({ ...t, name: name(t.threadId) })),
             };
         }
         const threadId = threadOf(p);
         if (!memory.staffHas(me, threadId))
-            return { refused: true, code: "NOT_ROUTED", message: "This conversation was not routed to you." };
+            return { refused: true, code: "NOT_ROUTED", message: "This conversation was not sent to you." };
         if (action === "thread") {
             if (typeof history !== "function") throw new Error("this daemon does not read conversations");
             const limit = Math.min(Math.max(Number(p.limit) || 50, 1), 200);
@@ -1526,7 +1600,6 @@ export function createRouterRuntime({
 
     return {
         memory,
-        calls,
         /** Write the saved state now (on shutdown). */
         flush: () => {
             if (stateFile) save();
@@ -1537,8 +1610,11 @@ export function createRouterRuntime({
         onOwn,
         viewFilter,
         access,
-        callsOf,
-        done,
+        limitedCode,
+        needsMessage,
+        isOwnerConnection,
+        /** The conversation of a message a tool call answers (`forMsgId`), or null when it is not known here. */
+        messageThread: (msgId) => senderOf(msgId)?.threadId ?? null,
         ownerLevel,
         isOwner,
         /** My Documents: the owner's own chat (a send there is telling him). */

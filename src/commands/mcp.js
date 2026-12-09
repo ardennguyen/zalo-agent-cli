@@ -77,6 +77,7 @@ import {
     dbUsedBytes,
     initDb,
     getMessageById,
+    getThreadType,
     getMessages,
     getPendingSyncGaps,
     getSyncState,
@@ -1555,9 +1556,9 @@ export function registerMCPCommands(program) {
              * dropped under `exclude`; under `contentless` the buffer keeps it (the tools show it without content)
              * and the notifier, whose preview names the sender, is skipped.
              */
-            // The Companion Router and the call model (src/mcp/router-runtime.js): with routing on every message
-            // delivered below carries its `route`; each responder it reaches gets a call (`calls`), and the tools give
-            // each caller its own view and one access decision. The owner-proof store of 3.8 (owner-proofs.json) is
+            // The Companion Router (src/mcp/router-runtime.js): with routing on every message delivered below carries
+            // its `route`; each responder it reaches gets it with its sender's rule (`calls`), and the tools give each
+            // caller its own view and one access decision by the Behaviour rules. The owner-proof store of 3.8 (owner-proofs.json) is
             // gone: a leftover file is removed (it held message ids only).
             try {
                 if (accountDir) rmSync(join(accountDir, "owner-proofs.json"), { force: true });
@@ -1591,6 +1592,15 @@ export function registerMCPCommands(program) {
                 findBuffered: (threadId, msgId) =>
                     buffer.read(String(threadId), 0).messages.find((m) => String(m?.msgId) === String(msgId)) ?? null,
                 deliver: ({ _cursor, ...m }) => buffer.push(m.threadId, m),
+                // A tool call's `forMsgId` the router no longer remembers (a restart): the cached message's sender.
+                lookupMessage: (msgId) => {
+                    const row = getMessageById(msgId);
+                    return row
+                        ? { threadId: row.threadId, threadType: getThreadType(row.threadId), senderId: row.senderId }
+                        : null;
+                },
+                // The rule for the people in a conversation needs to know a DM from a group.
+                threadTypeOf: (threadId) => getThreadType(threadId),
             });
             health.setSource("routing", () => buffer.router.eventsHead());
             // The account's assistant features for its agents (`zalo_inbox` `assistant`, src/mcp/assistant-tools.js):

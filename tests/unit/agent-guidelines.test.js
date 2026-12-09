@@ -1,7 +1,8 @@
 /**
- * The owner's guidelines for the routed agents (`routing.guidelines`) and the Chat history brief (`routing.briefAgents`):
- * the checks, which guidelines reach which agent where, the MCP instructions section, `zalo_inbox` `guidelines` and
- * `brief`, and `route.guidelines` on the messages an agent reads.
+ * The owner's guidelines for the routed agents (`routing.guidelines`) and the Chat history brief (any agent the
+ * Behaviour rules let read a conversation; `routing.briefAgents` is still checked and ignored since 3.11): the checks,
+ * which guidelines reach which agent where, the MCP instructions section, `zalo_inbox` `guidelines` and `brief`, and
+ * `route.guidelines` on the messages an agent reads.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
@@ -118,7 +119,7 @@ describe("routing.guidelines and routing.briefAgents: the checks", () => {
             log: (l) => lines.push(l),
         });
         assert.deepEqual(r.guidelines.items, []);
-        assert.deepEqual(r.briefAgents, []);
+        assert.equal(r.briefAgents, undefined, "briefAgents is ignored: the rules decide who reads a brief");
         assert.equal(lines.filter((l) => /no guideline reaches the agents/.test(l)).length, 1);
     });
 });
@@ -222,17 +223,21 @@ describe("which guidelines reach which agent", () => {
 
 describe("the MCP instructions on connect", () => {
     it("carry the account's and the agent's guidelines, never a conversation's", () => {
-        const routing = routingOf({ briefAgents: ["dev"] });
+        const routing = routingOf();
         const text = inboxInstructions(resolveCaller({ credential: "apikey:ba9876543210" }, routing), routing);
         assert.match(text, /YOUR GUIDELINES/);
         for (const t of ["Short, polite sentences.", "Sign nothing", "Link every ticket."])
             assert.ok(text.includes(t), t);
         for (const t of ["Ms. Example", "Answer VIPs first", "Only for the assistant"])
             assert.equal(text.includes(t), false, t);
-        assert.match(text, /`zalo_inbox` `brief`/, "the agent allowed to read briefs is told how");
+        assert.match(text, /`zalo_inbox` `brief`/, "every agent is told how to read a brief");
+        assert.match(text, /forMsgId/);
+        assert.equal(/`done`|open call/.test(text), false, "nothing about calls");
         const sales = inboxInstructions(resolveCaller({ credential: "legacy" }, routing), routing);
         assert.equal(sales.includes("Link every ticket."), false);
-        assert.equal(/`zalo_inbox` `brief`/.test(sales), false);
+        assert.match(sales, /`zalo_inbox` `brief`/, "no switch per agent");
+        const ai = inboxInstructions(resolveCaller({ credential: "apikey:0123456789ab" }, routing), routing);
+        assert.equal(/`zalo_inbox` `brief`/.test(ai), false, "the assistant writes the briefs");
     });
 
     it("are cut at instructionsMax, naming what did not fit", () => {
@@ -317,17 +322,19 @@ describe("zalo_inbox guidelines", () => {
         assert.deepEqual(r.guidelines, []);
     });
 
-    it("refuses a conversation outside the agent's calls while it answers one (the call model)", async () => {
+    it("refuses a conversation the rules keep the agent out of, and one outside the message it answers", async () => {
         const { as, runtime } = setup({ extra: { access: { groups: [], default: "reply" } } });
         assert.equal(
             (await as(DEV, { action: "guidelines", threadId: GROUP })).error,
             undefined,
-            "no call: the owner's",
+            "no message named: the conversation's rule (reply)",
         );
         await runtime.onIncoming(msg({ msgId: "g1" }));
-        const r = await as(DEV, { action: "guidelines", threadId: GROUP });
-        assert.match(r.error, /OUTSIDE_CALL/);
-        assert.equal((await as(DEV, { action: "guidelines", threadId: CUSTOMER })).error, undefined);
+        const r = await as(DEV, { action: "guidelines", threadId: GROUP, forMsgId: "g1" });
+        assert.match(r.error, /OUTSIDE_SENDER_RULE/);
+        assert.equal((await as(DEV, { action: "guidelines", threadId: CUSTOMER, forMsgId: "g1" })).error, undefined);
+        const closed = setup({ extra: { access: { groups: [], default: "none" } } });
+        assert.match((await closed.as(DEV, { action: "guidelines", threadId: GROUP })).error, /CALLER_LEVEL/);
     });
 });
 
@@ -357,25 +364,37 @@ describe("route.guidelines on the messages an agent reads", () => {
 });
 
 describe("zalo_inbox brief", () => {
-    it("is BRIEF_OFF unless the owner allows it for this agent", async () => {
-        const { as } = setup();
-        assert.match((await as(DEV, { action: "brief", threadId: CUSTOMER })).error, /BRIEF_OFF/);
-        assert.match((await as("open", { action: "brief", threadId: CUSTOMER })).error, /NOT_BOUND/);
+    it("needs no switch: any agent the rules let read the conversation reads its brief (briefAgents ignored)", async () => {
+        const open = setup({ extra: { briefAgents: [] }, briefProvider: async () => ({ text: "b" }) });
+        assert.equal((await open.as(SALES, { action: "brief", threadId: CUSTOMER })).brief.text, "b");
+        const closed = setup({
+            extra: { briefAgents: ["dev"], access: { groups: [], default: "none" } },
+            briefProvider: async () => ({ text: "b" }),
+        });
+        assert.match((await closed.as(DEV, { action: "brief", threadId: CUSTOMER })).error, /CALLER_LEVEL/);
+        assert.match((await open.as("open", { action: "brief", threadId: CUSTOMER })).error, /NOT_BOUND/);
+        assert.match(
+            (await open.as("apikey:0123456789ab", { action: "brief", threadId: CUSTOMER })).error,
+            /NOT_FOR_ASSISTANT/,
+        );
     });
 
-    it("is OUTSIDE_CALL for a conversation outside the call the agent answers", async () => {
+    it("is OUTSIDE_SENDER_RULE for a conversation outside the message the agent answers", async () => {
         const { as, runtime } = setup({
-            extra: { briefAgents: ["dev"], access: { groups: [], default: "reply" } },
+            extra: { access: { groups: [], default: "reply" } },
             briefProvider: async () => ({ text: "b" }),
         });
         await runtime.onIncoming(msg({ msgId: "b0" }));
-        assert.match((await as(DEV, { action: "brief", threadId: GROUP })).error, /OUTSIDE_CALL/);
+        assert.match(
+            (await as(DEV, { action: "brief", threadId: GROUP, forMsgId: "b0" })).error,
+            /OUTSIDE_SENDER_RULE/,
+        );
+        assert.equal((await as(DEV, { action: "brief", threadId: CUSTOMER, forMsgId: "b0" })).brief.text, "b");
     });
 
     it("returns the provider's brief to an allowed agent that may read the conversation, and keeps it a while", async () => {
         const asked = [];
         const { as, runtime } = setup({
-            extra: { briefAgents: ["dev"] },
             briefProvider: async (req) => {
                 asked.push(req);
                 return { text: "She ordered twice; prefers mornings.", rev: "abc" };
@@ -394,7 +413,7 @@ describe("zalo_inbox brief", () => {
     });
 
     it("asks through a routing event, says pending, and returns the answer the serve action brings", async () => {
-        const { as, runtime } = setup({ extra: { briefAgents: ["dev"] }, briefWaitMs: 20 });
+        const { as, runtime } = setup({ briefWaitMs: 20 });
         await runtime.onIncoming(msg({ msgId: "b2" }));
         const first = await as(DEV, { action: "brief", threadId: CUSTOMER });
         assert.equal(first.status, "pending");
@@ -420,7 +439,6 @@ describe("zalo_inbox brief", () => {
 
     it("refuses a brief larger than the APIs carry", async () => {
         const { as, runtime } = setup({
-            extra: { briefAgents: ["dev"] },
             briefProvider: async () => ({ text: "ă".repeat(30_000) }),
         });
         await runtime.onIncoming(msg({ msgId: "b3" }));

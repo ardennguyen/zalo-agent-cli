@@ -31,9 +31,10 @@
  *     GET    /access/<ownId>/agents                       the account's agents (routing.agents), their presence and
  *                                                  marks, and its credentials with the agent each is bound to
  *     POST   /access/<ownId>/routing                      {action, ...}: the running daemon's routing for the console:
- *                                                  events, the open calls (calls), a companion rule's hand-off
+ *                                                  events, a companion rule's hand-off
  *                                                  (pass: one message and the one it quotes), the staff inbox
- *                                                  (inbox, thread, send);
+ *                                                  (inbox, thread, send); `calls` answers an empty list
+ *                                                  (3.11: there are no open calls any more);
  *                                                  409 when no daemon
  *     POST   /access/<ownId>/route-test                   {message, routing?, agents?}: who would get the message and
  *                                                  why (the routes as saved, or the unsaved ones given); changes nothing
@@ -626,7 +627,6 @@ export function createAccessApi({
                     by: d.by,
                     ruleId: d.ruleId,
                     observers: d.observers,
-                    ownership: d.ownership,
                     text: d.text ?? null,
                     trace: d.trace,
                 });

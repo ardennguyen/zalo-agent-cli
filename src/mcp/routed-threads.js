@@ -1,14 +1,15 @@
 /**
- * The call model on every tool (src/core/access.js): what each tool call needs (`read`, `reply` or `full`, by tool and
- * action, {@link toolNeed}) and the conversations it names ({@link ROUTED_THREADS}). Each conversation named is checked
- * with the router's one access decision before the handler runs; a tool that names none acts account-wide (a profile,
- * a friend action, a lookup) and is checked as such ({@link ACCOUNT_TOOLS}); a list is filtered to what the caller may
- * read ({@link LIST_TOOLS}). A connection answering no call acts for the owner; a responder answering a call has that
- * caller's rights in its conversation, and outside it what that caller's rule allows there (rule 5).
+ * The Behaviour rules on every tool (src/core/access.js): what each tool call needs (`read`, `reply` or `full`, by tool
+ * and action, {@link toolNeed}) and the conversations it names ({@link ROUTED_THREADS}). Each conversation named is
+ * checked with the router's one access decision before the handler runs; a tool that names none acts account-wide (a
+ * profile, a friend action, a lookup) and is checked as such ({@link ACCOUNT_TOOLS}); a list is filtered to what the
+ * caller may read ({@link LIST_TOOLS}). A tool call answering a message (`forMsgId`) has that sender's rights in his
+ * conversation, and outside it what his rule allows there (rule 5); one answering none has the owner's rights on an
+ * owner connection, and the rule for the people in the conversation on any other.
  *
  * A call that names a message, a poll or a reminder without its conversation is checked against the conversation the
- * local cache knows for it; one the cache does not know is refused while the caller is limited (it can name the
- * conversation).
+ * local cache knows for it; one the cache does not know is refused unless the caller has the owner's rights (it can
+ * name the conversation).
  */
 import { readThreadIds } from "../core/hidden-chats.js";
 import { CONVERSATION_UNCHECKED, GROUP_NOT_OURS } from "./known-id-guard.js";
@@ -112,8 +113,8 @@ export const UNCHECKED_TOOLS = new Set([
 ]);
 
 /**
- * Tools (or calls of them) that act account-wide when they name no conversation: checked as "elsewhere" for every
- * open call. Every tool not listed in {@link ROUTED_THREADS}, {@link LIST_TOOLS} or {@link UNCHECKED_TOOLS} is one.
+ * Tools (or calls of them) that act account-wide when they name no conversation: checked as outside every
+ * conversation. Every tool not listed in {@link ROUTED_THREADS}, {@link LIST_TOOLS} or {@link UNCHECKED_TOOLS} is one.
  */
 export const ACCOUNT_TOOLS = new Set([
     "zalo_lookup_user",
@@ -224,8 +225,8 @@ export function toolNeed(tool, args = {}) {
 
 /**
  * The refusal of a tool call the caller may not make, or null. Each conversation it names is checked; one it names
- * whose conversation the cache does not know is refused while the caller is limited; a call naming none is checked as
- * account-wide when the tool acts account-wide.
+ * whose conversation the cache does not know is refused unless the caller has the owner's rights; a call naming none
+ * is checked as account-wide when the tool acts account-wide.
  *
  * @param {string} tool
  * @param {object} args
@@ -233,10 +234,11 @@ export function toolNeed(tool, args = {}) {
  * @param {(threadId: string|null, need: string) => {ok: boolean, code?: string, message?: string}} ctx.check - the
  *   router's access decision for this caller
  * @param {{messageThread: Function, pollThreads: Function, reminderThreads: Function}} ctx.look - the cache's lookups
- * @param {boolean} [ctx.limited] - the caller has open calls (an unknown conversation is refused only then)
+ * @param {string|null} [ctx.limitedCode] - the code an unknown conversation is refused with (null: the caller has the
+ *   owner's rights, nothing is refused for it)
  * @returns {string|null} the error text (`CODE: message`)
  */
-export function accessRefusal(tool, args, { check, look, limited = false }) {
+export function accessRefusal(tool, args, { check, look, limitedCode = null }) {
     if (UNCHECKED_TOOLS.has(tool) || LIST_TOOLS.has(tool)) return null;
     // A conversation list (pinned, archived, muted, hidden) is filtered to what the caller may read, like the lists.
     if (tool === "zalo_conversation" && CONVERSATION_LISTS.has(args?.action)) return null;
@@ -245,10 +247,10 @@ export function accessRefusal(tool, args, { check, look, limited = false }) {
     const threads = names.filter((t) => t !== null && t !== undefined);
     for (const t of threads) {
         if (typeof t === "object") {
-            if (!limited) continue;
+            if (!limitedCode) continue;
             return (
-                `OUTSIDE_CALL: the conversation of ${t.unknown} is not known here, and while you answer a call only ` +
-                "its conversation may be used; name the conversation (threadId or groupId)."
+                `${limitedCode}: the conversation of ${t.unknown} is not known here, so its rule cannot be checked; ` +
+                "name the conversation (threadId or groupId)."
             );
         }
         const d = check(t, need);

@@ -56,7 +56,8 @@ const ALLOWED = {
     productIds: "several catalog products",
     bankAccountId: "a bank account saved on this Zalo account",
     stickerIds: "stickers",
-    callId: "a call the caller answers (zalo_inbox, and every tool while it answers one)",
+    forMsgId: "the message a tool call answers (every tool): its sender's rule decides the call",
+    callId: "deprecated (3.9 to 3.11 calls), accepted and ignored one release; forMsgId replaces it",
 };
 
 /** Names that mean one of the above under another spelling; an input must never use them. */

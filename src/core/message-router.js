@@ -1,13 +1,13 @@
 /**
  * The Companion Router's decisions: which responder gets an incoming message, and why. Pure: {@link decide} reads state
  * through the context it is given, so the console's test box and the daemon run the same function. Who may then do
- * what is the call model's (src/core/access.js, src/mcp/calls.js): a message routed to a responder opens a call.
+ * what is the Behaviour rules' only (src/core/access.js): who answers is delivery, never access.
  *
  * Settings (the live policy's `routing.*`, checked by {@link checkRouting}):
  *
  *     enabled            routing on (off: no route is decided; every caller sees every message, as before)
- *     claims, isolation  accepted and ignored since 3.9.0 (reply calls and fallback are standard; the open calls
- *                        decide who may use a conversation)
+ *     claims, isolation  accepted and ignored since 3.9.0 (fallback is standard; the Behaviour rules decide who may
+ *                        use a conversation)
  *     owners             the owner list (rule 6): other Zalo user ids of the owner, and `bot:<name>:<id>` for the id a
  *                        Zalo Bot sees him by (the account's own messages count as the owner's anyway)
  *     ownerPhones        the phone numbers of the owner's other Zalo accounts: the daemon looks each up through this
@@ -253,7 +253,8 @@ function checkRoute(r, i) {
     const fb = checkChain(r.fallback, `${at}.fallback`);
     if (fb.error) return fb;
     const observers = words(r.observers).filter((x) => /^[a-z][a-z0-9-]{0,23}$/.test(x));
-    const ownership = ["thread", "message", "auto"].includes(r.ownership) ? r.ownership : "auto";
+    // A route's `ownership` (thread/message/auto, before 3.11) is accepted and ignored: who answers is delivery, and
+    // nobody owns a conversation (owner, 2026-12-09).
     return {
         value: {
             id,
@@ -262,7 +263,6 @@ function checkRoute(r, i) {
             match,
             target,
             observers,
-            ownership,
             fallback: fb.value,
         },
     };
@@ -851,7 +851,7 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * @param {(slug: string) => {state: string, lastSeen?: string|null, since?: string}} [ctx.presenceOf]
  * @param {(slug: string) => {online: boolean, since: number}} [ctx.connectionOf] - a client agent's connection
  *   (src/mcp/agents.js connectionState); unset: every agent counts as connected
- * @returns {{to: string, by: string, ruleId: string|null, observers: string[], ownership: string, before?: string,
+ * @returns {{to: string, by: string, ruleId: string|null, observers: string[], before?: string,
  *   reason?: "disabled", queued?: boolean, text?: string, owner: boolean, trace: string[], notice?: object}}
  */
 export function decide(msg, ctx) {
@@ -882,10 +882,7 @@ export function decide(msg, ctx) {
         t.who === "anyone" ||
         (t.who === "people" && isPerson(t.users, t.phones)) ||
         (t.who === "labels" && Boolean(senderId) && anyLabel(t.labels, labelsOf(senderId) ?? [], labelIds));
-    const ownershipOf = (r) =>
-        r?.ownership && r.ownership !== "auto" ? r.ownership : msg.threadType === "group" ? "message" : "thread";
-    const result = (to, by, extra = {}) =>
-        withFallback({ to, by, ruleId: null, observers: [], ownership: ownershipOf(null), ...extra });
+    const result = (to, by, extra = {}) => withFallback({ to, by, ruleId: null, observers: [], ...extra });
     const agentOf = (slug) => agents.find((a) => a.slug === slug) ?? null;
 
     // Whether an agent is turned off (by the owner, or past the plan's allowance): the only thing that stops a message
@@ -982,9 +979,10 @@ export function decide(msg, ctx) {
         trace.push("@agents");
         return { ...result("system", "agents"), text: rest };
     }
-    // `@end` from the owner ends the calls open in this conversation (the daemon closes them).
+    // `@end` from the owner (before 3.11 it ended the calls open here): kept as a word that calls nobody, so it never
+    // reaches an agent named "end"; nothing is open to end any more.
     if (fromOwner && word === "@end") {
-        trace.push("@end: the calls here end");
+        trace.push("@end: nothing to end (no calls any more)");
         return result("system", "end");
     }
     // Only triggers in call position count (callWords: near the start, or tags at the end; never further into a
@@ -1055,7 +1053,7 @@ export function decide(msg, ctx) {
         const hit = viaTag || viaAt || viaWord;
         if (!hit || !mayUse || !otherConditions(r, { skipTrigger: true })) continue;
         trace.push(`trigger ${t.word} (${r.id})`);
-        const out = result(r.target, "trigger", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) });
+        const out = result(r.target, "trigger", { ruleId: r.id, observers: r.observers });
         // A trigger that is the first word is taken out of the text (`strip`); one later on stays where it is.
         const isFirst = viaWord || ws.some((w) => lead(`@${w}`));
         return t.strip && !viaTag && isFirst ? { ...out, text: rest } : out;
@@ -1109,9 +1107,7 @@ export function decide(msg, ctx) {
         else if (hits.size === 1) {
             const [[to, r]] = [...hits];
             trace.push(`trigger #${to} anywhere${r ? ` (${r.id})` : ""}`);
-            return r
-                ? result(to, "trigger", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) })
-                : result(to, "trigger");
+            return r ? result(to, "trigger", { ruleId: r.id, observers: r.observers }) : result(to, "trigger");
         }
     }
     // My Documents by the routes: a route's trigger or `@<agent>` (above), nothing else.
@@ -1164,7 +1160,7 @@ export function decide(msg, ctx) {
     for (const r of cfg.routes) {
         if (!r.enabled || r.match.trigger || !otherConditions(r)) continue;
         trace.push(`rule ${r.id}`);
-        return result(r.target, "rule", { ruleId: r.id, observers: r.observers, ownership: ownershipOf(r) });
+        return result(r.target, "rule", { ruleId: r.id, observers: r.observers });
     }
 
     // 4. A Zalo Bot's own handler (its "answers with"): a route like any other, after the calls and the table (rule 7).
@@ -1230,7 +1226,7 @@ export const ROUTED_MESSAGE_MS = 100 * 365 * 24 * 3600_000;
 /**
  * What routing remembers of one account (in memory, saved by the daemon): the responder each message was routed to
  * (a reply quoting it is a new call to that responder) and each staff member's inbox (the conversations routed to him
- * lately). It grants nothing: who may use a conversation is the open calls' business (src/mcp/calls.js).
+ * lately). It grants nothing: who may use a conversation is the Behaviour rules' business (src/core/access.js).
  *
  * @param {{now?: () => number, onChange?: () => void}} [opts]
  */
@@ -1309,12 +1305,12 @@ export function createRoutingMemory({ now = Date.now, onChange = () => {} } = {}
             };
         },
         /**
-         * Put a saved state back, leaving out what expired meanwhile. A state saved before the call model (`v: 1`)
-         * keeps only its routed messages and staff conversations: its permanent conversation grants, claims, pauses and
-         * focus are dropped (3.9.0).
+         * Put a saved state back, leaving out what expired meanwhile. A state saved before 3.9 (`v: 1`) keeps only its
+         * routed messages and staff conversations: its permanent conversation grants, claims, pauses and focus are
+         * dropped. `v: 2` (3.9 to 3.11, with the open calls the daemon drops) and `v: 3` hold the same memory.
          */
         restore(snap) {
-            if (!snap || (snap.v !== 1 && snap.v !== 2)) return;
+            if (!snap || ![1, 2, 3].includes(snap.v)) return;
             const t = now();
             const put = (m, list) => {
                 for (const [k, e] of Array.isArray(list) ? list : []) if ((e?.until ?? e) > t) m.set(k, e);
@@ -1372,11 +1368,9 @@ export function agentsListText(agents, lang = "vi") {
     );
     const foot =
         lang === "en"
-            ? "Write @<name> at the start of a message to talk to one. @end (yours) ends the calls open in this " +
-              "conversation early; an agent ends its own call with zalo_inbox done, and a call ends by itself after " +
-              "30 minutes idle (6 hours at most)."
-            : "Gõ @<tên> ở đầu tin để nói với một trợ lý. @end (của bạn) kết thúc sớm các cuộc gọi đang mở trong " +
-              "cuộc trò chuyện này; trợ lý tự kết thúc cuộc gọi của nó bằng zalo_inbox done, và cuộc gọi tự kết thúc " +
-              "sau 30 phút không hoạt động (tối đa 6 giờ).";
+            ? "Write @<name> at the start of a message to talk to one. Each agent works by the rules you set for " +
+              "the people in a conversation."
+            : "Gõ @<tên> ở đầu tin để nói với một trợ lý. Mỗi trợ lý làm việc theo các quy tắc bạn đặt cho những " +
+              "người trong cuộc trò chuyện.";
     return [head, ...(lines.length ? lines : ["–"]), foot].join("\n");
 }

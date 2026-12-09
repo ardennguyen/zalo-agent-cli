@@ -1,6 +1,6 @@
 /**
  * The Companion Router: routes and the test box, calls (triggers, `@agent`, reply affinity), fallback, staff on their
- * own Zalo, `@agents` and `@end`, and the call model on the tools (tests/unit/access-calls.test.js has the rest).
+ * own Zalo, `@agents` and `@end`, and the Behaviour rules on the tools (tests/unit/access-rules.test.js has the rest).
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
@@ -311,7 +311,7 @@ describe("decide: one handler per message, with the reason", () => {
         assert.equal(decide(msg({ threadType: "group" }), { ...base, cfg: cfg({ routes: [] }) }).by, "default");
     });
 
-    it("only calls come before the table: a trigger, @agent, a reply; the owner's @end ends the calls", () => {
+    it("only calls come before the table: a trigger, @agent, a reply; the owner's @end reaches nobody", () => {
         const c = cfg();
         const ended = decide(msg({ senderId: OWNER, text: "@end" }), { ...base, cfg: c });
         assert.deepEqual([ended.to, ended.by], ["system", "end"]);
@@ -430,13 +430,11 @@ describe("decide: one handler per message, with the reason", () => {
             agentsListText([{ slug: "dev", name: "Dev", presence: { state: "away" } }], "en"),
             /Dev \(@dev\): away/,
         );
-        // Routing holds no conversation: the help names how calls end, never a "focus".
+        // Routing holds no conversation: the help names the rules, never a call to end or a "focus".
         for (const lang of ["en", "vi"]) {
             const text = agentsListText([], lang);
-            assert.match(text, /@end/);
-            assert.match(text, /zalo_inbox done/);
-            assert.match(text, /30/);
-            assert.equal(/focus/i.test(text), false, lang);
+            assert.match(text, lang === "en" ? /rules you set/ : /quy tắc bạn đặt/);
+            assert.equal(/@end|zalo_inbox done|focus/i.test(text), false, lang);
         }
     });
 });
@@ -528,15 +526,16 @@ describe("the runtime in the daemon", () => {
         const dev = { agent: AGENTS[1] };
         const night = { agent: AGENTS[2] };
         assert.deepEqual(
-            runtime.viewFilter([a, g], ai).map((x) => [x.msgId, x.call?.id]),
-            [["m1", a.calls.ai.id]],
+            runtime.viewFilter([a, g], ai).map((x) => [x.msgId, x.call?.forMsgId, x.call?.by]),
+            [["m1", "m1", a.calls.ai.by]],
         );
         assert.deepEqual(
-            runtime.viewFilter([a, g], night).map((x) => [x.msgId, x.role, x.call.level]),
-            [["m1", "observe", "read"]],
+            runtime.viewFilter([a, g], night).map((x) => [x.msgId, x.role, x.call.level, x.call.by]),
+            [["m1", "observe", "reply", "observe"]],
+            "an observer gets the sender's rule as it is (no access block: reply)",
         );
         assert.deepEqual(runtime.viewFilter([a, g], dev), []);
-        // Dev answers no call: it acts for the owner, so "all" shows it everything, none of it for it.
+        // "all" shows what the rules let it read (no access block: reply everywhere), none of it for it.
         assert.deepEqual(
             runtime.viewFilter([a, g], dev, "all").map((x) => [x.msgId, x.forMe]),
             [
@@ -544,10 +543,10 @@ describe("the runtime in the daemon", () => {
                 ["m2", false],
             ],
         );
-        // The companion answers the customer's call (no access block: reply), so rule 5 keeps "all" to that conversation.
+        // The companion too: what it was given takes nothing away from what the rules let it read.
         assert.deepEqual(
             runtime.viewFilter([a, g], ai, "all").map((x) => x.msgId),
-            ["m1"],
+            ["m1", "m2"],
         );
     });
 
@@ -608,7 +607,7 @@ describe("the runtime in the daemon", () => {
             runtime.viewFilter([m1, m2], ai).map((x) => x.msgId),
             ["m1"],
         );
-        assert.equal(m1.calls.ai.level, "reply", "the notifier's call is capped at reply");
+        assert.deepEqual([m1.calls.ai.level, m1.calls.ai.by], ["reply", "absence"], "the sender's rule as it is");
         assert.equal(runtime.access(ai, CUSTOMER, "reply").ok, true, "it may send its notice");
         // Dev comes back: it gets what was queued, in order.
         conn = { online: true, since: 0 };
@@ -725,7 +724,7 @@ describe("the tools with routing on", () => {
         assert.deepEqual([t.to, t.by], ["staff:lan", "trigger"]);
         const who = await call("zalo_inbox", { action: "whoami" });
         assert.deepEqual(who.routing, { enabled: true });
-        assert.deepEqual([who.calls, who.actsFor], [[], "owner"]);
+        assert.deepEqual([who.calls, who.actsFor], [[], "rules"], "the Companion's key: the rules, never the owner");
     });
 
     it("routing holds no conversation: the tagged message and replies quoting it, nothing more (owner, 2026-11-30)", async () => {
@@ -744,50 +743,65 @@ describe("the tools with routing on", () => {
         // The agent answers there, and its send takes nothing either.
         const r = await call("zalo_send_message", { threadId: CUSTOMER, threadType: 0, text: "done", format: "plain" });
         assert.equal(r.error, undefined);
-        assert.equal(r.callId, reply.calls.dev.id, "the send names the call it answered");
+        assert.equal(r.callId, undefined, "there are no calls to name");
+        assert.equal(reply.calls.dev.forMsgId, "m3");
         assert.equal((await runtime.onIncoming(msg({ msgId: "m4", text: "thanks" }))).route.to, "ai");
     });
 
-    it("a call is the permission on every tool: the caller's level there, nothing elsewhere, until done", async () => {
+    it("the rules on every tool: the message's sender's level there, nothing elsewhere; naming none, the rules", async () => {
         const routing = {
             ...ROUTING,
             routes: [{ id: "pm", target: "dev", match: { trigger: { word: "#pm", who: "anyone" } } }],
             default: { target: "ai" },
-            access: { groups: [{ id: "me", who: "owner", level: "full" }], default: "read" },
+            access: {
+                groups: [
+                    { id: "me", who: "owner", level: "full" },
+                    { id: "team", who: "people", users: ["5099"], level: "full" },
+                ],
+                default: "read",
+            },
         };
         const { call, runtime, sent } = tools({ credential: "apikey:ba9876543210" }, routing);
         const refused = (r, code) => new RegExp(`^Error: ${code}`).test(r.error ?? "");
-        // No call: Dev acts for the owner.
-        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "OUTSIDE_CALL"), false);
+        // Let through by the rules (the handler may still say the bare test server has no cache).
+        const allowed = (r) => !refused(r, "(CALLER_LEVEL|OUTSIDE_SENDER_RULE|UNKNOWN_MESSAGE)");
         const m = await runtime.onIncoming(msg({ msgId: "m1", text: "#pm the report" }));
-        assert.equal(m.calls.dev.level, "read");
-        // The customer's rule is read: Dev reads there and does not answer. The call is observation: it binds
-        // nothing elsewhere (owner, 2026-12-09); named, it does.
-        assert.equal(refused(await call("zalo_get_history", { threadId: CUSTOMER, limit: 5 }), "OUTSIDE_CALL"), false);
-        assert.equal(refused(await call("zalo_get_history", { threadId: CUSTOMER, limit: 5 }), "CALLER_LEVEL"), false);
-        const send = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
+        assert.deepEqual([m.calls.dev.level, m.calls.dev.forMsgId, m.calls.dev.id], ["read", "m1", null]);
+        // Answering m1: the customer's rule is read. Dev reads there and does not answer; elsewhere nothing.
+        const named = { forMsgId: "m1" };
+        assert.equal(allowed(await call("zalo_get_history", { threadId: CUSTOMER, limit: 5, ...named })), true);
+        const send = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain", ...named });
         assert.equal(refused(send, "CALLER_LEVEL"), true);
-        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "OUTSIDE_CALL"), false);
         assert.equal(
-            refused(
-                await call("zalo_get_history", { threadId: "5099", limit: 5, callId: m.calls.dev.id }),
-                "OUTSIDE_CALL",
-            ),
+            refused(await call("zalo_get_history", { threadId: "5099", limit: 5, ...named }), "OUTSIDE_SENDER_RULE"),
             true,
         );
+        // Naming no message: Dev's key gets the rule for the people in each conversation, never the owner's rights.
+        assert.equal(allowed(await call("zalo_get_history", { threadId: "5099", limit: 5 })), true);
+        const noMessage = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
+        assert.equal(refused(noMessage, "CALLER_LEVEL"), true, "the customer's rule is read, with or without m1");
         // Telling the owner in My Documents is always allowed.
         const before = sent.length;
         const note = await call("zalo_send_message", { threadId: MYDOCS, text: "a customer asked", format: "plain" });
         assert.equal(note.error, undefined);
         assert.equal(sent.length, before + 1);
-        // A closed call named is refused; done closes the open one, and Dev acts for the owner again.
-        const closed = await call("zalo_get_history", { threadId: CUSTOMER, callId: "c0000000000ff" });
-        assert.equal(refused(closed, "CALL_CLOSED"), true);
-        const done = await call("zalo_inbox", { action: "done", callId: m.calls.dev.id });
-        assert.deepEqual(done.closed, [m.calls.dev.id]);
-        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "OUTSIDE_CALL"), false);
-        const ok = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
-        assert.equal(ok.error, undefined);
+        // A call id of an older engine is ignored, never refused for being closed; `done` changes nothing.
+        const old = await call("zalo_get_history", { threadId: "5099", limit: 5, callId: "c0000000000ff" });
+        assert.equal(allowed(old), true);
+        assert.deepEqual(await call("zalo_inbox", { action: "done", callId: "c0000000000ff" }), {
+            action: "done",
+            closed: [],
+            open: [],
+        });
+        assert.equal(
+            refused(await call("zalo_get_history", { threadId: "5099", limit: 5, ...named }), "OUTSIDE_SENDER_RULE"),
+            true,
+            "nothing was closed: the message decides as before",
+        );
+        assert.equal(
+            refused(await call("zalo_get_history", { threadId: CUSTOMER, forMsgId: "nope" }), "UNKNOWN_MESSAGE"),
+            true,
+        );
     });
 
     it("right after a start, a message where a route's label is goes to that route, not the default", async () => {

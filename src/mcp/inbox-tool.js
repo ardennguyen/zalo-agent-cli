@@ -8,11 +8,12 @@
  * | `agents` | every agent of the account with its presence, and the connections seen that no agent is bound to |
  * | `route_test` | who would get a message and why (routing on), changing nothing |
  * | `guidelines` | the owner's guidelines in force for the caller: the account's and its own, and with `threadId` the conversation's and its permission group's |
- * | `brief` | a conversation's Chat history brief (the assistant's memory of it), when the owner lets this agent read it |
+ * | `brief` | a conversation's Chat history brief (the assistant's memory of it), when the rules let the caller read the conversation |
  * | `assistant` | the account's assistant features the caller may use (no `tool`), or one of them called (`tool`, `args`) |
- * | `calls` | the caller's open calls (the call model: a call is the permission) |
- * | `done` | the caller's turn is over: its call (`callId`), its calls in `threadId`, or all its calls close; with `msgId`, the call stays open (`kept`) when a newer message came on it |
  * | `origin` | for message ids, whether this engine sent them (an agent, a notice, a staff relay): a program serving several accounts of one owner (the Companion) tells an AI's message on another account from his own |
+ *
+ * `calls` (an empty list) and `done` (nothing to do) are still accepted for one release: there are no calls any more
+ * (owner, 2026-12-09), and clients written for 3.9 to 3.11 still send them.
  *
  * Nothing here changes a setting: agents, credentials and marks are set by the owner (console or policy), never by a
  * tool, so an agent cannot raise its own rights.
@@ -22,7 +23,21 @@ import { agentView } from "./agents.js";
 import { markFor } from "../core/routing-policy.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 import { assistantReply } from "./assistant-tools.js";
-import { callView } from "./router-runtime.js";
+
+/**
+ * The input every tool takes (src/mcp/mcp-tools.js adds it to each): the message a tool call answers
+ * (src/core/access.js). The call is then decided by that message's sender's rule, in his conversation and, outside it,
+ * by what his rule allows there.
+ */
+export const FOR_MSG_ID_INPUT = z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe(
+        "The message you are answering (`call.forMsgId`, its msgId): this call then has that sender's rights. Give " +
+            "it in every call you make for a message you answer.",
+    );
 
 export const INBOX_ACTIONS = Object.freeze([
     "whoami",
@@ -76,7 +91,7 @@ export function agentsWithPresence(routing, presence) {
  *
  * @returns {object} an MCP tool result
  */
-function guidelinesReply({ who, routing, router, threadId, senderId, threadType }) {
+function guidelinesReply({ who, routing, router, threadId, senderId, threadType, named = {} }) {
     if (!who.agent)
         return ok({
             action: "guidelines",
@@ -91,9 +106,9 @@ function guidelinesReply({ who, routing, router, threadId, senderId, threadType 
             guidelines: [],
             note: "The assistant's rules come with its own settings, not through this tool.",
         });
-    // A conversation the caller may not read now (the call model) is not its to know about either.
+    // A conversation the rules do not let the caller read is not its to know about either.
     if (threadId && router) {
-        const d = router.access(who, threadId, "read");
+        const d = router.access(who, threadId, "read", named);
         if (!d.ok) return err(`${d.code}: ${d.message}`);
     }
     const t = threadId ?? null;
@@ -142,36 +157,35 @@ export const INBOX_META = {
     title: "Agents on this Zalo account",
     description:
         "Who you are among the agents that share this Zalo account, and your presence. " +
-        "`whoami`: your agent (name, mark, delivery), your sub-name (`consumer`), whether routing is on, your open " +
-        "calls, and the other agents with their presence. `status`: tell the others you are `listening` or `away` " +
+        "`whoami`: your agent (name, mark, delivery), your sub-name (`consumer`), whether routing is on, and the " +
+        "other agents with their presence. `status`: tell the others you are `listening` or `away` " +
         "(with a short `note`). `agents`: every agent of the account with its presence (listening, away, onDemand, " +
         "idle, disabled). The owner sets agents, routes and marks in the console; no tool changes them. Every text you " +
         "send with zalo_send_message starts with your mark when the account shows marks, so do not add it yourself. " +
-        "A call is the permission: a message that calls you (your name or tag, or a reply to your message), or that " +
-        "the owner's routes hand you, carries `call` {id, level, owner}: you may read that conversation and answer " +
-        "there at the caller's level (`read`: read only, do not answer; `reply`: answer; `full`: anything; `none`: " +
-        "nothing), and while the call is open you may not use other conversations beyond what that caller's rule " +
-        "allows. With no open call you act for the account owner. When your turn is over, `done` closes your call " +
-        "(`callId`, or every call in `threadId`, or all of them); a call also ends by itself after a long silence. " +
-        "`calls`: your open calls. With the account's Companion Router on, `route_test` says who would get a message " +
+        "What you may read and do in a conversation is set by the owner's Behaviour rules for the people there, the " +
+        "same for every agent; who gets a message (your name or tag, a reply to your message, the owner's routes) " +
+        "never changes that. A message you get carries `call` {level, owner, forMsgId}: its sender's level (`read`: " +
+        "read only, do not answer; `reply`: answer; `full`: anything; `none`: nothing). Pass `forMsgId` in every tool " +
+        "call you make for that message: you then act with that sender's rights, and outside his conversation only " +
+        "with what his rule allows there. With the account's Companion Router on, `route_test` says who would get a message " +
         "(`threadId`, `threadType`, `text`, `senderId`) and why, changing nothing. `guidelines`: the account owner's " +
         "guidelines for you, narrowest first (the account's and yours; with `threadId`, `threadType`, and `senderId` " +
         "in a group, also the conversation's, its sender's and its senders' group's), with their `rev`; when two " +
         "conflict, follow the one listed first; a routed message's `route.guidelines` lists the " +
         "ids in force there and `route.guidelinesRev` changes when they do, so read them again then. `brief` " +
-        "(`threadId`): the assistant's Chat history brief of a conversation you may read, only when the owner allows it " +
-        "for you (BRIEF_OFF otherwise); `status: pending` means ask again after `retryAfterSec`. `assistant`: the " +
+        "(`threadId`): the assistant's Chat history brief of a conversation the rules let you read; `status: pending` " +
+        "means ask again after `retryAfterSec`. `assistant`: the " +
         "account's assistant features you share (scheduled tasks, tasks, reports, workspace files, its rules): " +
         "without `tool` the tools you may use, each with its description and arguments; with `tool` and `args` one " +
-        "of them is called, with the rights of the call you answer (`callId`, else your open call in `threadId`), or " +
-        "the owner's when you answer none. `origin` (`msgIds`): whether this engine sent those messages (an " +
+        "of them is called, with the rights of the message you answer (`forMsgId`), else of the conversation you " +
+        "name (`threadId`). `origin` (`msgIds`): whether this engine sent those messages (an " +
         "agent, a notice, a staff relay), so that a program serving several accounts of one owner can tell an AI's " +
         "message seen on another account from one he typed; it waits for the sends still in flight.",
     inputSchema: z
         .object({
             action: z
                 .enum(INBOX_ACTIONS)
-                .describe("whoami, status, agents, route_test, guidelines, brief, assistant, calls, done or origin"),
+                .describe("whoami, status, agents, route_test, guidelines, brief, assistant or origin"),
             status: z
                 .enum(["listening", "away"])
                 .optional()
@@ -185,7 +199,7 @@ export const INBOX_META = {
                 .string()
                 .min(1)
                 .optional()
-                .describe("For route_test, guidelines, brief, assistant and done: the conversation"),
+                .describe("For route_test, guidelines, brief and assistant: the conversation"),
             threadType: z
                 .enum(["dm", "group"])
                 .optional()
@@ -213,20 +227,9 @@ export const INBOX_META = {
                 .record(z.string(), z.any())
                 .optional()
                 .describe('For assistant: the arguments of the tool, by name, e.g. {"action": "list"}'),
-            callId: z
-                .string()
-                .regex(/^c[0-9a-f]{12}$/, "callId is the id of a call (`call.id` on the message you answer)")
-                .optional()
-                .describe("For done, brief and assistant: the call (`call.id` on the message that called you)"),
-            msgId: z
-                .string()
-                .min(1)
-                .max(64)
-                .optional()
-                .describe(
-                    "For done with callId: the last message your turn answered; the call stays open when a newer " +
-                        "message came on it meanwhile (`kept`)",
-                ),
+            forMsgId: FOR_MSG_ID_INPUT,
+            callId: z.string().max(64).optional().describe("Deprecated, ignored: use forMsgId."),
+            msgId: z.string().max(64).optional().describe("Deprecated, ignored."),
             msgIds: z
                 .array(z.string().min(1).max(64))
                 .min(1)
@@ -272,10 +275,11 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
         senderId,
         tool,
         args,
+        forMsgId,
         callId,
-        msgId,
         msgIds,
     }) => {
+        const named = { forMsgId: forMsgId ?? null, callId: callId ?? null };
         const routing = routingNow();
         const who = callerOf(consumer ?? null);
         if (action === "origin") {
@@ -294,40 +298,24 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
             const state = presence.setStatus(who, status, note ?? null);
             return ok({ action, agent: who.agent?.slug ?? null, sub: who.sub, presence: state });
         }
-        const openCalls = () =>
-            (router?.callsOf(who) ?? []).map((c) => ({
-                ...callView(c),
-                threadId: c.threadId,
-                threadType: c.threadType,
-                callerId: c.callerId,
-                openedAt: new Date(c.openedAt).toISOString(),
-            }));
-        if (action === "calls") return ok({ action, agent: who.agent?.slug ?? null, calls: openCalls() });
-        if (action === "done") {
-            if (msgId && !callId) return err("done with msgId needs the callId it is the last message of.");
-            const closed = router
-                ? router.done(who, { callId: callId ?? null, threadId: threadId ?? null, lastMsgId: msgId ?? null })
-                : [];
-            if (callId && !closed.length) {
-                // A newer message came on the call after the turn that ended: it stays open for that one.
-                if (msgId && router?.calls?.get(callId)?.responder === who.agent?.slug)
-                    return ok({ action, closed: [], kept: [callId], open: openCalls() });
-                return err(`CALL_CLOSED: call ${callId} is not open for you (it ended already, or it is not yours).`);
-            }
-            return ok({ action, closed: closed.map((c) => c.id), open: openCalls() });
-        }
+        // No calls any more (owner, 2026-12-09): kept one release for clients written for 3.9 to 3.11.
+        if (action === "calls") return ok({ action, agent: who.agent?.slug ?? null, calls: [] });
+        if (action === "done") return ok({ action, closed: [], open: [] });
         if (action === "assistant")
-            return assistantReply({ who, routing, router, client: assistant, threadId, tool, args, callId });
-        if (action === "guidelines") return guidelinesReply({ who, routing, router, threadId, senderId, threadType });
+            return assistantReply({ who, routing, router, client: assistant, threadId, tool, args, ...named });
+        if (action === "guidelines")
+            return guidelinesReply({ who, routing, router, threadId, senderId, threadType, named });
         if (action === "brief") {
             if (!threadId) return err("brief needs threadId.");
             if (!who.agent) return err("NOT_BOUND: your connection is not bound to an agent of this account.");
-            if (who.agent.kind === "companion" || !routing.briefAgents?.includes(who.agent.slug))
+            // The assistant writes the briefs: it has them itself.
+            if (who.agent.kind === "companion")
                 return err(
-                    "BRIEF_OFF: the owner has not let this agent read the assistant's chat history (the console's AI agents page).",
+                    "NOT_FOR_ASSISTANT: the assistant has its Chat history briefs itself, not through this action.",
                 );
             if (!router) return err("NOT_ROUTED: this server routes nothing.");
-            const d = router.access(who, threadId, "read", { callId: callId ?? null });
+            // Whoever the rules let read the conversation may read its brief (owner, 2026-12-09: no switch per agent).
+            const d = router.access(who, threadId, "read", named);
             if (!d.ok) return err(`${d.code}: ${d.message}`);
             return ok({ action, ...(await router.brief(who, threadId)) });
         }
@@ -356,7 +344,6 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
             });
         }
         const credentialType = who.credential.split(":")[0];
-        const calls = openCalls();
         return ok({
             action: "whoami",
             agent: who.agent ? agentView(who.agent, routing) : null,
@@ -366,8 +353,10 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
             mark: who.agent ? markFor(who.agent, { marks: routing.marks }) || null : null,
             marks: routing.marks,
             routing: routingSummary(routing),
-            calls,
-            actsFor: calls.length ? "callers" : "owner",
+            // `calls` is always empty (kept one release). `actsFor`: with no message named, `owner` (an owner
+            // connection) or `rules` (the rule for the people in the conversation named).
+            calls: [],
+            actsFor: !router || router.isOwnerConnection(who) ? "owner" : "rules",
             ...(who.agent
                 ? {}
                 : {

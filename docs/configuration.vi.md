@@ -392,7 +392,7 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   `GET /access/<ownId>/agents`, hoặc, với vai trò agent, `zalo_inbox`.
 
 **Phân công.** Với `routing.enabled: true` mỗi tin đến có đúng một người xử lý, do engine quyết định một lần
-(src/core/message-router.js) và gắn vào tin dưới dạng `route: {to, by, ruleId, observers, ownership}` (cả trong
+(src/core/message-router.js) và gắn vào tin dưới dạng `route: {to, by, ruleId, observers}` (cả trong
 webhook). Trước hết là các **lệnh gọi**: **từ kích hoạt** của một luồng (`word` và danh sách `words`, tối đa 10: `@từ` ở vị trí gọi, `#từ` ở vị trí gọi
 hoặc, khi không từ nào ở vị trí gọi nêu một người xử lý, ở bất kỳ đâu ngoài ngoặc kép,
 từ chủ, hoặc từ bất kỳ ai nếu luồng cho phép; từ kích hoạt được bỏ khỏi `text` và giữ trong `rawText`), tên ngắn của
@@ -403,16 +403,18 @@ gắn thẻ tài khoản; khi tài khoản được gắn thẻ, thẻ đó đư
 `mentionsAccount` cho tin nhóm nhắc tới tài khoản hoặc @All; xem **Luồng nhận ai** bên dưới), rồi người xử lý riêng của một Zalo Bot (bot có `handler`
 là một agent: `route.by: "bot"`), rồi, với tin của Zalo Bot, **Trợ lý (Companion)** của tài khoản khi nó đang bật (không bị
 tắt), bất kể đích của luồng mặc định (`route.by: "bot"`: luồng mặc định, thường là chủ trong ứng dụng Zalo, không
-bao giờ trả lời trong cuộc trò chuyện của bot), rồi **mặc định**. **`@end`** của chủ đóng mọi cuộc gọi đang mở trong cuộc trò chuyện
-đó. Mỗi tin được phân cho một agent mở một cuộc gọi (bên dưới). Trạng thái hiện diện không bao giờ làm tin
+bao giờ trả lời trong cuộc trò chuyện của bot), rồi **mặc định**. Ai trả lời một tin là chuyện giao tin: nó không bao
+giờ cho hay lấy quyền, quyền chỉ do các quy tắc Hành vi của chủ quyết định (bên dưới). `@end` của chủ không gọi ai và
+không kết thúc gì (không còn gì đang mở để kết thúc). `ownership` của một luồng (`thread`, `message`, `auto`) vẫn được
+nhận nhưng bị bỏ qua. Trạng thái hiện diện không bao giờ làm tin
 đổi hướng. **Dịch vụ** luôn nhận tin. **Client** đang ngoại tuyến vẫn giữ tin của nó: tin được phân cho nó với
 `route.queued: true` (sự kiện `queued` và một dòng log), và client đọc chúng theo thứ tự khi kết nối lại. Client trực
 tuyến khi có một lệnh `zalo_wait_for_message` của nó đang mở, và thêm 10 giây sau khi lệnh cuối kết thúc (thời gian để
 đọc kết quả và chờ tiếp); ngoài ra là ngoại tuyến, kể cả giữa các lần gọi của client chỉ hỏi định kỳ. Thời gian từ lần
 gọi cuối không bao giờ được tính. Tin đầu tiên của mỗi lần vắng trong một cuộc trò chuyện còn mang
 `route.absence: {agent, name, notifier, guidance?}`: agent của luồng mặc định (`notifier`, thường là Trợ lý) tự viết
-thông báo cho người gửi, theo quy tắc của chính nó, rằng client đang ngoại tuyến và tin đã được xếp hàng; cuộc gọi của
-nó ở đó tối đa là `reply`. Engine không tự gửi câu chữ nào cho việc này;
+thông báo cho người gửi, theo quy tắc của chính nó, rằng client đang ngoại tuyến và tin đã được xếp hàng; nó nhận tin
+kèm quy tắc của người gửi đúng như vậy, như mọi người xử lý khác. Engine không tự gửi câu chữ nào cho việc này;
 **`routing.awayNotice`** (tài khoản, tối đa 500 ký tự) là gợi ý của chủ cho thông báo đó. Chỉ agent bị tắt
 (`enabled: false`, hoặc vượt hạn mức của gói) mới chuyển tin đi: theo danh sách `fallback` riêng của luồng đúng như chủ
 viết (agent khác, `human`, hoặc `{autoReply: text}`), rồi tới đích của luồng mặc định, rồi danh sách `fallback` của
@@ -420,13 +422,14 @@ luồng mặc định, và chỉ sau cùng tới chủ (`human`); mỗi lần nh
 `before` và `reason`, và báo cho chủ trong My Documents. Trả lời theo tin và dự phòng luôn áp dụng. **Từ 3.9.0**
 `routing.claims`, `routing.isolation`, `routing.settings` (`claimTtl`, `humanPause`, `stickyTtl`, `affinityTtl`) và
 `sticky` của từ kích hoạt vẫn được nhận nhưng bị bỏ qua: tạm dừng khi chủ trả lời, tập trung, nhận việc và riêng tư theo
-agent không còn nữa, mô hình cuộc gọi bên dưới thay thế chúng.
+agent không còn nữa. Không gì được giao, nhận hay sở hữu: các quy tắc Hành vi bên dưới quyết định agent nào được làm
+gì.
 
 **Tin của chính tài khoản.** Mỗi tin tài khoản đã gửi có `isSelf: true` và **`sentFrom`**: `"engine"` khi chính engine
 này gửi (một agent qua tool, một thông báo, tin chuyển của nhân viên: client id của nó do phiên của daemon này cấp, hoặc
 bản ghi gửi của agent hay `sent-by.json` ghi nhận nó), `"device"` khi chủ tự gõ trên điện thoại, PC hoặc web. Tin
-`device` ngoài My Documents chỉ tới agent khi nó gọi một agent (từ kích hoạt, `@agent`, trả lời tin của agent), với
-cuộc gọi ở mức của chủ; mọi tin khác là chủ nói chuyện với người khác và không tới ai. Tin `engine` không bao giờ được
+`device` ngoài My Documents chỉ tới agent khi nó gọi một agent (từ kích hoạt, `@agent`, trả lời tin của agent), theo
+mức của chủ; mọi tin khác là chủ nói chuyện với người khác và không tới ai. Tin `engine` không bao giờ được
 phân công. Điều này đúng cả khi tắt phân công. Daemon không thấy được: lệnh `msg send` của CLI từ một tiến trình khác
 bên cạnh được tính là `device`.
 
@@ -455,7 +458,7 @@ tên: các tài khoản khác của chủ trên dịch vụ, mỗi tài khoản 
 nhiều tài khoản nhận (cả hai đều trả lời `@AI`), chỉ đúng một tài khoản trả lời: tài khoản gửi tin, nếu nó có responder
 được gọi; nếu không, tài khoản được @nhắc trong tin; nếu không, tài khoản đầu tiên theo thứ tự trong số các tài khoản
 có trong nhóm (thành viên đọc từ Zalo tối đa 10 phút một lần, hoặc đã thấy nhắn ở đó). Các tài khoản còn lại chuyển tin
-tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewhere: true` và không có lời gọi.
+tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewhere: true` và không có `calls`.
 
 ```json
 "routing": {
@@ -495,39 +498,46 @@ tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewh
   được bỏ khỏi `text` (`strip`); từ ở sau thì giữ nguyên. Hộp thử của console (`route-test`) nhận `mentions` (các
   khoảng `{pos, len}`) để bỏ qua các lượt nhắc tên ở đầu như vậy.
 - **Tin đã phân cho người khác** (I8): mỗi tin đã phân công có `route.to` (người xử lý được chọn) và `route.by`
-  (`trigger`, `reply`, `rule`, `bot`, `default`, `fallback`, ...); tin phân cho agent khác không có cuộc gọi cho Trợ lý
-  và không nằm trong khung nhìn riêng của nó. Quy tắc của Trợ lý định đánh thức với tin như vậy đọc `route.to` và im
+  (`trigger`, `reply`, `rule`, `bot`, `default`, `fallback`, ...); tin phân cho agent khác không có mục của Trợ lý trong
+  `calls` và không nằm trong khung nhìn riêng của nó. Quy tắc của Trợ lý định đánh thức với tin như vậy đọc `route.to` và im
   lặng trừ khi nó là Trợ lý (hoặc `route.by` là `default`, người xử lý của luồng mặc định).
 - Mỗi agent đọc tin của mình: `zalo_get_messages` và `zalo_wait_for_message` nhận `view: "mine"` (mặc định khi bật phân
-  luồng: tin phân cho nó, tin nó quan sát có `role: "observe"`) hoặc `"all"` (thêm mọi tin khác nó được đọc lúc này, mỗi
-  tin có `forMe`).
+  luồng: tin phân cho nó, tin nó quan sát có `role: "observe"`) hoặc `"all"` (thêm mọi tin khác quy tắc cho nó đọc, mỗi tin
+  có `forMe`).
 - **Nhân viên** `staff:<id>` với `channels` `console` (trả lời trong console) và/hoặc `zalo` (tin được chuyển tới Zalo của
   nhân viên; câu trả lời của họ được gửi lại cho khách từ tài khoản này kèm dấu của họ).
 - **`@agents`** chủ gõ ở bất kỳ cuộc trò chuyện nào được trả lời trong My Documents của chủ.
-- `zalo_inbox` có `route_test`, `calls`, `done` và `origin`; API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
+- `zalo_inbox` có `route_test` và `origin` (`calls`, trả về `[]`, và `done`, trả về `{closed: [], open: []}`, vẫn
+  được nhận thêm một phiên bản); API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
   (với luồng chưa lưu, cho ô thử của console; `message` nhận `threadId`, `threadType`, `senderId`, `fromOwner`,
   `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`, `bareText`, `labels`).
 - **Bảng điều khiển xem bộ phân công đang chạy** (`POST /access/<ownId>/routing`, `{action, ...}`, do daemon của tài
-  khoản trả lời; 409 `DAEMON_NOT_RUNNING` khi không có daemon): `events` (quyết định phân công, cuộc gọi mở và đóng,
-  chuyển giao, lần gọi bị từ chối; chỉ có id, không bao giờ có nội dung tin; lưu niêm phong trong `routing-events.json` ở
+  khoản trả lời; 409 `DAEMON_NOT_RUNNING` khi không có daemon): `events` (quyết định phân công, chuyển giao, lệnh tool
+  bị từ chối; chỉ có id, không bao giờ có nội dung tin; lưu niêm phong trong `routing-events.json` ở
   thư mục tài khoản `routing.logDays` ngày, mặc định 7, ít nhất một, tối đa 5.000 sự kiện mới nhất, giữ qua các lần khởi
-  động lại), `calls` (các cuộc gọi đang mở: `{id, level, owner, group, by, responder, threadId, threadType, openedAt,
-  lastAt}`), `pass` (chuyển giao của một quy tắc Trợ lý: một tin và tin nó trích, cho một agent, một nhân viên hoặc
-  `human`; chạy cả khi tắt phân công), và hộp thư của nhân viên trả lời trong bảng điều khiển: `inbox`, `thread` (tin đã
-  lưu của cuộc trò chuyện), `send` (gửi từ tài khoản này kèm dấu của nhân viên). Nhân viên chỉ thấy các cuộc được phân
-  cho mình (`NOT_ROUTED`). Fleet controller phát mỗi sự kiện mới trên `GET /zalo/admin/events` dưới tên `routing` (không
-  gửi qua webhook admin).
+  động lại), `calls` (trả về `{calls: []}`: không còn gì đang mở; giữ cho console cũ), `pass` (chuyển
+  giao của một quy tắc Trợ lý: một tin và tin nó trích, cho một agent, một nhân viên hoặc `human`; chạy cả khi tắt phân
+  công; chỉ là giao tin, không bao giờ nâng mức, `read` vẫn là `read`; kết quả có `callId: null`, `forMsgId`, `level`), và
+  hộp thư của nhân viên trả lời trong bảng điều khiển: `inbox`, `thread` (tin đã lưu của cuộc trò chuyện), `send` (gửi từ
+  tài khoản này kèm dấu của nhân viên). Nhân viên chỉ thấy các cuộc đã được gửi cho mình (`NOT_ROUTED`: "This
+  conversation was not sent to you."). Fleet controller phát mỗi sự kiện mới trên `GET /zalo/admin/events` dưới tên
+  `routing` (không gửi qua webhook admin).
 
-**Cuộc gọi và mức quyền (`routing.access`, tài khoản; 3.9.0).** Cuộc gọi chính là quyền. Một tin gọi một agent, hoặc được
-luồng giao cho nó (từ kích hoạt, `@agent` hoặc `#agent`, trả lời tin của nó, một luồng trong bảng, luồng mặc định, người
-xử lý của Zalo Bot, chuyển giao của một quy tắc Trợ lý), mở một **cuộc gọi** cho agent đó trong cuộc trò chuyện đó theo
-**mức của người gọi**: cuộc gọi của agent quan sát tối đa là `read`, của agent báo vắng cho người gửi tối đa là `reply`,
-và chuyển giao nâng `read` lên `reply`. Khi cuộc gọi đang mở, agent được đọc cuộc trò chuyện đó và làm việc ở đó theo mức
-ấy. **Agent, hoặc kết nối không gắn agent, khi không trả lời cuộc gọi nào thì làm việc thay chủ**, theo mức của chủ, ở
-mọi nơi: kết nối đã được duyệt cứ thế dùng được. **Ngoài cuộc trò chuyện của một cuộc gọi**, mỗi cuộc gọi đang mở giới
-hạn agent ở mức quy tắc của người gọi đó cho phép ở đó: cuộc gọi của chủ theo mức của chủ, người gọi `full` thì `full`,
-người khác thì không gì cả; cuộc gọi thấp nhất quyết định, và một lệnh tool nêu cuộc gọi của nó (`callId`) chỉ được kiểm
-theo cuộc gọi đó. Gửi vào My Documents luôn được phép (đó là báo cho chủ); đọc My Documents theo cùng quy tắc trên.
+**Mức quyền (`routing.access`, tài khoản; 3.9.0, 3.11.0).** Agent nào được đọc và làm gì trong một cuộc trò chuyện
+chỉ do các quy tắc Hành vi của chủ cho những người ở đó quyết định, như nhau cho Trợ lý và mọi agent được phân công. Ai
+trả lời một tin (từ kích hoạt, `@agent` hoặc `#agent`, trả lời tin của nó, một luồng trong bảng, luồng mặc định, người
+xử lý của Zalo Bot, chuyển giao của một quy tắc Trợ lý, agent quan sát, thông báo vắng) là chuyện giao tin, không bao giờ
+cho hay lấy quyền: không gì được giao, nhận, sở hữu hay ràng buộc, và không gì còn mở. Mỗi tin agent nhận mang **quy tắc
+của người gửi** (mức của người gửi, bên dưới), và lệnh tool nêu tin mà nó trả lời (**`forMsgId`**) được quyết định theo
+đó: **trong cuộc trò chuyện của tin** theo mức của người gửi (tin của chủ: mức của chủ); **ở nơi khác, và việc của cả
+tài khoản**, chỉ những gì quy tắc của người đó cho phép bên ngoài: chủ theo mức của chủ, người gửi `full` thì `full`,
+người khác thì không gì cả (`OUTSIDE_SENDER_RULE`). Điều này đúng cả trên khóa riêng của chủ. **Lệnh tool không nêu tin
+nào**: kết nối của chủ (kết nối không gắn agent: khóa riêng của chủ, CLI của chủ; và việc hệ thống của runtime Trợ lý,
+bên dưới) làm thay chủ, theo mức của chủ, ở mọi nơi. Mọi kết nối khác (khóa của agent được phân công, mọi lần đăng nhập
+OAuth gắn với agent, khóa của Trợ lý không có header) không bao giờ có quyền của chủ: trong cuộc trò chuyện nó nêu, theo
+quy tắc cho những người ở đó (tin nhắn riêng: nhóm của người kia; nhóm: quy tắc của nhóm; My Documents: không gì);
+việc của cả tài khoản (không nêu cuộc nào) chỉ `read` (tra cứu, danh sách), thay đổi bị từ chối `CALLER_LEVEL`. Gửi vào
+My Documents luôn được phép (đó là báo cho chủ); đọc My Documents theo cùng quy tắc trên.
 
 Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đầu tiên khớp người gọi được dùng:
 
@@ -555,7 +565,7 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   `where: {"kind": "threads"}`; cách viết này **đã lỗi thời** và không nhận `where`. **`level`**: `none`, `read`,
   `reply` hoặc `full`. **`default`**: mức của người gọi không khớp nhóm nào
   (`read` nếu không đặt). Tối đa 100 nhóm; `id` gồm 1 tới 64 chữ, số, `_` hoặc `-`. **Không có khối này thì chủ là
-  `full`, mọi người gọi khác là `reply`** (được trả lời trong chính cuộc trò chuyện của lời gọi, không gì ngoài đó). Khối không hợp lệ thì đóng chặt (không nhóm nào,
+  `full`, mọi người gọi khác là `reply`** (được trả lời trong chính cuộc trò chuyện của họ, không gì ngoài đó). Khối không hợp lệ thì đóng chặt (không nhóm nào,
   `default: read`) và được ghi log.
 - **Người gọi** của một tin: người kia trong tin nhắn riêng, người gửi trong nhóm (nếu không có thì chính nhóm); là chủ
   với tin của chính tài khoản và mọi người trong danh sách chủ.
@@ -566,7 +576,7 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   hoặc tìm được cho `routing.ownerPhones`, không bao giờ là chính tài khoản này) mà chữ bắt đầu bằng một dấu AI là tin
   của AI: `🤖` (mọi dấu mặc định của agent `🤖 <tên>:` và dấu riêng của Companion), một dấu trong **`routing.aiMarks`**
   (tài khoản; tối đa 200 dấu, mỗi dấu 1 đến 40 ký tự: dấu của các agent trên các tài khoản khác của chủ, do SAGENT điền)
-  hoặc dấu của một agent của chính tài khoản này. Tin đó không gọi ai (`route.by: "ai"`), không mở cuộc gọi nào, dù bật
+  hoặc dấu của một agent của chính tài khoản này. Tin đó không gọi ai (`route.by: "ai"`), không bao giờ có quy tắc của chủ, dù bật
   hay tắt phân công, và tin trả lời trích nó cũng không là cuộc gọi, nên hai tài khoản của cùng một chủ trong một cuộc
   trò chuyện không bao giờ trả lời nhau. Tin chủ tự gõ không có dấu và vẫn là của chủ. Chỉ engine của tài khoản gửi mới
   biết chính xác tin nào nó gửi: `zalo_inbox` `origin` trả lời, với các id tin nhắn, engine này có gửi chúng không (một
@@ -582,49 +592,45 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   trả lời AI của tài khoản khác một lần; tin AI tiếp theo trong cuộc trò chuyện đó không gọi ai (`ai.loop`,
   `route.by: "aiLoop"`) cho tới khi một người viết vào đó. Tin có thể là của AI (từ một tài khoản đã từng gửi tin AI,
   hoặc bắt đầu bằng một dấu AI) chờ tối đa 8 giây để nhận báo cáo về lần gửi đó; báo cáo đến sau khi tin đã được quyết
-  định vẫn được tính, và kết thúc cuộc gọi tin đó đã mở với quyền của chủ.
+  định vẫn được tính, và lấy lại quyền của chủ mà quy tắc người gửi của tin đó đã cho (`forMsgId` nêu tin đó không còn
+  làm thay chủ).
 - **Tin trả lời là một cuộc gọi** khi nó trích tin của một agent, hoặc một tin đã gọi agent đó (từ kích hoạt, tin trả
   lời agent, tin My Documents có gắn thẻ). Tin mà một luồng trong bảng, handler của Zalo Bot hay luồng mặc định giao
   cho agent thì không gọi ai: tin trả lời trích nó được phân công như mọi tin khác.
 - **Một lệnh tool cần gì**: đọc cần `read`; gửi, chuyển tiếp, thả cảm xúc, thu hồi, đang gõ và đánh dấu đã đọc cần
   `reply`; mọi thứ thay đổi tài khoản hay cuộc trò chuyện cần `full`. Mọi tool và danh sách dùng cùng một quyết định: cuộc
   trò chuyện mà lệnh nêu được kiểm ở đó (tin nhắn, bình chọn hay nhắc hẹn nêu không kèm cuộc trò chuyện thì theo cuộc bộ
-  nhớ đệm biết; cuộc bộ nhớ đệm không biết bị từ chối khi agent đang trả lời cuộc gọi); lệnh không nêu cuộc nào là việc
+  nhớ đệm biết; cuộc bộ nhớ đệm không biết bị từ chối trừ khi bên gọi có quyền của chủ, `OUTSIDE_SENDER_RULE` hoặc
+  `CALLER_LEVEL`); lệnh không nêu cuộc nào là việc
   của cả tài khoản (hồ sơ, bạn bè, tra cứu); các danh sách và tìm kiếm (`zalo_list_conversations`, `zalo_list_threads`,
   `zalo_search_threads`, `zalo_search_messages`, các danh sách của `zalo_conversation`) được lọc theo những gì người gọi
   được đọc, kể cả cuộc trò chuyện Zalo Bot (`zb:`).
-- **Từ chối** (không gì tới Zalo): `OUTSIDE_CALL` (ngoài các cuộc gọi nó đang trả lời), `CALLER_LEVEL` (mức không cho
-  phép), `CALL_CLOSED` (`callId` đã nêu không còn mở). Mỗi lần là một sự kiện `refusedSend` kèm `code`.
-- **Trên mỗi tin** agent đọc: **`call: {id, level, owner, group, by}`**, chỉ cuộc gọi của chính nó, không bao giờ của
-  agent khác. Webhook và bộ đệm mang của mọi agent dưới dạng **`calls: {<slug>: {id, level, owner, group, by}}`**. Khi
-  tắt phân công, Trợ lý của tài khoản (agent loại `companion`, đang bật) vẫn nhận một cuộc gọi cho mỗi tin, theo mức của
-  người gọi.
-- **Mọi tool nhận `callId` tùy chọn** (`c` + 12 ký tự hex): cuộc gọi mà lệnh tool phục vụ. Kết quả gửi tin nêu cuộc gọi
-  nó đã trả lời (`callId`). `zalo_inbox` `whoami` liệt kê các cuộc gọi đang mở (`calls`) và đang làm thay ai (`actsFor`:
-  `owner` hoặc `callers`).
-- **Việc riêng của Trợ lý** (3.9.1): một yêu cầu từ Trợ lý của tài khoản (agent loại `companion`) có header
-  **`X-Zalo-Call: none`** không thuộc cuộc gọi nào của nó và làm thay chủ tài khoản (runtime đọc tên của tài khoản và của
-  chủ, My Documents của chủ, nhãn), dù các lượt AI của nó đang trả lời cuộc gọi nào. Các lượt AI tới engine qua relay
-  của runtime, relay không bao giờ chuyển header này, nên cuộc gọi của khách vẫn giới hạn chúng. Nêu `callId` thì yêu
-  cầu lại thuộc cuộc gọi đó; yêu cầu của agent khác có header này vẫn là yêu cầu thường.
-- **Cuộc gọi đang mở không bao giờ khóa một kết nối** (chủ, 2026-12-09: Trợ lý và các agent được phân công luôn sẵn
-  dùng). Cuộc gọi ở mức `read` hoặc `none` không phải của chủ chỉ là quan sát: nó không ràng buộc gì ngoài cuộc trò
-  chuyện của nó (trừ khi lệnh tool nêu nó). Một cuộc gọi chỉ ràng buộc kết nối đã nhận nó (đã đọc tin của cuộc gọi, hoặc
-  nêu `callId` của nó), không bao giờ ràng buộc kết nối khác của cùng agent (grant OAuth khác, khóa khác); cuộc gọi chưa
-  ai nhận thì ràng buộc kết nối riêng của agent (credential của nó, nơi tin của nó được giao). Kết nối OAuth mà chủ đã
-  duyệt cho agent (trang duyệt) không bao giờ là kết nối đó: khi không có cuộc gọi của riêng nó, nó làm thay chủ.
-- **Đóng cuộc gọi**: `zalo_inbox` `done` (`callId`, mọi cuộc gọi trong `threadId`, hoặc tất cả; có `callId` và `msgId`, tin
-  cuối lượt đã trả lời, thì cuộc gọi có tin mới hơn đến sau vẫn mở, `kept`), `@end` của chủ trong cuộc
-  trò chuyện đó, agent rời tài khoản, hoặc dừng an toàn: 30 phút không hoạt động, muộn nhất 6 giờ (không phải cài đặt).
-  Tin cho một agent mà cuộc gọi đã đóng trong lúc đó (client xếp hàng nay kết nối lại) mở lại cuộc gọi khi agent đọc nó.
-  Mỗi agent, cuộc trò chuyện và người gọi chỉ một cuộc gọi: tin tiếp theo của cùng người gọi giữ nó tiếp tục, theo mức của
-  tin đó.
-- **Giữ qua khởi động lại**: các cuộc gọi đang mở được niêm phong cùng trạng thái phân công (`routing-state.json`, phiên
-  bản 2), nên khởi động lại không bao giờ biến cuộc gọi của một người thành quyền của chủ. Trạng thái của 3.8 (phiên bản
-  1) vẫn đọc được: giữ tin nào đã phân cho ai và hộp thư nhân viên; bỏ các quyền cuộc trò chuyện vĩnh viễn, nhận việc,
-  tạm dừng và tập trung. Tệp `owner-proofs.json` còn sót được xóa.
-- Sự kiện phân công: `callOpened` (`callId`, `responder`, `threadId`, `threadType`, `owner`, `level`, `group?`, `msgId?`,
-  `by`) và `callClosed` (`callId`, `responder`, `threadId`, `reason`: `done`, `end`, `safety` hoặc `gone`).
+- **Từ chối** (không gì tới Zalo): `CALLER_LEVEL` (mức không cho phép), `OUTSIDE_SENDER_RULE` (ngoài cuộc trò chuyện
+  của tin đã nêu, quy tắc của người gửi không tới), `UNKNOWN_MESSAGE` (`forMsgId` đã nêu không được biết ở đây). Mỗi lần
+  là một sự kiện `refusedSend` kèm `code`. `CALL_CLOSED` và `OUTSIDE_CALL` không bao giờ được gửi nữa.
+- **Trên mỗi tin** agent đọc: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, quy tắc của người gửi
+  như khi tin tới agent này: `level` là mức của người gửi, `by` là cách tin tới nó (`trigger`, `rule`, `observe`,
+  `absence`, `pass`, `companion`, ...), `forMsgId` là `msgId` của tin; `id` luôn là null (giữ thêm một phiên bản cho
+  client cũ). Không giới hạn theo vai trò: agent quan sát và agent báo vắng nhận đúng mức của người gửi. Webhook và bộ
+  đệm mang của mọi agent dưới dạng **`calls: {<slug>: {...như trên}}`**. Khi tắt phân công, Trợ lý của tài khoản (agent
+  loại `companion`, đang bật) vẫn nhận mọi tin kèm quy tắc của người gửi.
+- **Mọi tool nhận `forMsgId` tùy chọn**: tin mà lệnh tool trả lời, quyết định theo quy tắc của người gửi tin đó (ở
+  trên), cả trên khóa riêng của chủ. Engine nhớ kết quả quy tắc của mỗi tin chỉ trong bộ nhớ, nếu không thì tính lại từ
+  bộ nhớ đệm (sau khi khởi động lại chỉ tin của chính tài khoản mà không agent nào gửi mới được tính là của chủ).
+  **`callId`** (3.9 tới 3.10) đã lỗi thời và còn được nhận thêm một phiên bản: chỉ được ánh xạ tới tin của nó khi daemon
+  đọc được trạng thái phân công của 3.10 có cuộc gọi đó, nếu không thì bị bỏ qua (không bao giờ bị từ chối). `zalo_inbox`
+  `whoami` trả `calls: []` và lệnh không nêu tin nào làm thay ai (`actsFor`: `owner` hoặc `rules`).
+- **Việc riêng của Trợ lý** (3.9.1): một yêu cầu từ Trợ lý của tài khoản (agent loại `companion`) trên khóa riêng của nó
+  có header **`X-Zalo-Call: none`** là việc hệ thống của runtime (tên của tài khoản và của chủ, My Documents của chủ,
+  danh sách cuộc trò chuyện cho các bản tóm tắt, thông báo cho chủ, việc của chủ) và làm thay chủ. Nó không bao giờ là
+  của một lượt AI: các lượt AI tới engine qua relay của runtime, relay bỏ header này đi, nên các quy tắc giới hạn chúng.
+  Header chỉ được chấp nhận từ kết nối riêng của Trợ lý; yêu cầu khác có header này vẫn là yêu cầu thường, và yêu cầu
+  nêu `forMsgId` luôn được quyết định theo quy tắc của người gửi tin đó.
+- **Giữ qua khởi động lại**: trạng thái phân công (`routing-state.json`, phiên bản 3) giữ tin nào đã phân cho ai và hộp
+  thư nhân viên, không gì về quyền. Trạng thái phiên bản 2 (3.9 tới 3.10) vẫn đọc được và các cuộc gọi đang mở trong đó
+  bị bỏ. Trạng thái của 3.8 (phiên bản 1) vẫn đọc được: giữ tin nào đã phân cho ai và hộp thư nhân viên; bỏ các quyền
+  cuộc trò chuyện vĩnh viễn, nhận việc, tạm dừng và tập trung. Tệp `owner-proofs.json` còn sót được xóa.
+- Các sự kiện phân công `callOpened` và `callClosed` không còn được phát.
 
 **Quy tắc của chủ cho các agent (`routing.guidelines`, tài khoản).** Quy tắc chủ viết cho Trợ lý cũng có thể tới các
 agent khác gắn với tài khoản. Khối này gồm `items` (tối đa 400: `id`, `title`, `text` tối đa 65.536 ký tự, tổng
@@ -680,16 +686,17 @@ một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người g
   người gửi cho phép, và khi hai quy tắc mâu thuẫn thì làm theo quy tắc hẹp hơn, đứng trước.
 - **`zalo_inbox` `guidelines`** (`threadId`, `threadType`, `senderId` tùy chọn) trả các quy tắc đang áp dụng cho agent
   gọi, hẹp trước (thứ tự ở trên), kèm `group` của cuộc trò chuyện và `rev` (12 ký tự hex, đổi
-  khi một quy tắc được thêm, xóa hoặc sửa). Cuộc trò chuyện người gọi không được đọc lúc này bị từ chối bằng mã của quyết định
-  quyền (`OUTSIDE_CALL`, `CALLER_LEVEL`, `CALL_CLOSED`); kết nối chưa gắn agent không nhận gì.
+  khi một quy tắc được thêm, xóa hoặc sửa). Cuộc trò chuyện người gọi không được đọc bị từ chối bằng mã của quyết định
+  quyền (`CALLER_LEVEL`, `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`); kết nối chưa gắn agent không nhận gì.
 - **Mỗi tin đã phân công** mà agent đọc (`zalo_get_messages`, `zalo_wait_for_message`) có `route.guidelines: [ids]` và
   `route.guidelinesRev` cho agent đó, không bao giờ có nội dung: agent đọc lại khi rev đổi.
 - Khối không hợp lệ bị bỏ qua toàn bộ và được ghi log một lần; không agent nào nhận nửa danh sách.
 
-**Tóm tắt lịch sử trò chuyện (`routing.briefAgents`, tài khoản).** Các agent (slug, tối đa 50; mặc định không có) được
-đọc bản tóm tắt của Trợ lý về một cuộc trò chuyện (trí nhớ của nó) bằng **`zalo_inbox` `brief`** (`threadId`). Từ chối:
-`NOT_BOUND`, `BRIEF_OFF` (agent không có trong danh sách), các mã của quyết định quyền (`OUTSIDE_CALL`,
-`CALLER_LEVEL`, `CALL_CLOSED`: agent không được đọc cuộc đó lúc này; khi không trả lời cuộc gọi nào nó làm thay chủ). Engine không bao giờ đọc tệp của Trợ lý: nó phát sự kiện phân công
+**Tóm tắt lịch sử trò chuyện.** Mọi agent gắn với tài khoản, trừ Trợ lý, mà quy tắc cho đọc một cuộc trò chuyện đều
+được đọc bản tóm tắt của Trợ lý về cuộc đó (trí nhớ của nó) bằng **`zalo_inbox` `brief`** (`threadId`; `forMsgId` tùy
+chọn); không có công tắc riêng cho từng agent (`routing.briefAgents` vẫn được nhận nhưng bị bỏ qua). Từ chối:
+`NOT_BOUND`, `NOT_FOR_ASSISTANT` (Trợ lý tự có các bản tóm tắt), các mã của quyết định quyền (`CALLER_LEVEL`,
+`OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`: quy tắc không cho agent đọc cuộc đó). Engine không bao giờ đọc tệp của Trợ lý: nó phát sự kiện phân công
 `briefRequest` (`requestId`, `threadId`, `agent`; chỉ có id) và chờ tối đa 20 giây câu trả lời, gửi về qua
 `POST /access/<ownId>/routing` `{action: "brief", requestId, threadId, text, rev}` hoặc `{…, code}` (`NO_BRIEF`,
 `COMPANION_DID_NOT_ANSWER`, `TOO_LARGE`, `COMPANION_ERROR`); bản tóm tắt tối đa 48 KB (UTF-8). Kết quả là
@@ -701,10 +708,11 @@ câu trả lời kịp (hỏi lại; yêu cầu mở 10 phút). Câu trả lời
 gắn, hoặc kết nối không gắn agent nào: routing tắt, khóa hay ứng dụng cấp tài khoản) dùng được **`zalo_inbox`
 `assistant`**: không có `tool` thì liệt kê các tool được dùng (`{tools: [{name, description, inputSchema}]}`), có `tool`
 và `args` thì gọi một tool (`{result}`; kết quả lỗi được đánh dấu lỗi). Mỗi yêu cầu mang **`actingFor`**, quyết định quyền
-của chính engine (ở trên), không bao giờ do bên gọi khai: `{owner: true, callId: null, level, group: null, callerId:
-null, threadId: null}` cho kết nối không trả lời cuộc gọi nào (làm thay chủ), hoặc `{owner, callId, level, group,
-callerId, threadId}` cho cuộc gọi nó đang trả lời (`callId`, nếu không thì cuộc gọi đang mở trong `threadId`, nếu không
-nêu cuộc nào thì cuộc gọi hạn chế nhất của nó). Bên nhận cho đúng các quyền đó. Bằng chứng của chủ ở 3.8 không còn
+của chính engine (ở trên), không bao giờ do bên gọi khai: `{owner, callId: null, forMsgId, level, group, callerId,
+threadId}`. Nêu một tin (`forMsgId`): quy tắc của người gửi tin đó (`owner` true với tin của chính chủ). Không nêu tin
+nào: chủ (`owner` true, `forMsgId` null) với kết nối của chủ; nếu không thì quy tắc cho những người trong cuộc trò
+chuyện đã nêu (`threadId`), hoặc `read` khi không nêu cuộc nào. `callId` luôn là null (giữ thêm một phiên bản). Bên nhận
+cho đúng các quyền đó. Bằng chứng của chủ ở 3.8 không còn
 (`ownerRequest`, op `verify`, `msgId`, `zalo_inbox` `owner_access`, `owner-proofs.json`), dấu chủ trên grant OAuth của
 console cũng vậy: `PUT /access/<ownId>/oauth/grants/<grantId>/owner` trả 200 `{grantId, owner: false, retired: true}` và
 không lưu gì. Mỗi yêu cầu là một JSON POST ký như webhook (`Authorization: Bearer <secret>`, `X-Zalo-Signature:
@@ -713,7 +721,7 @@ actingFor}` hoặc `{op: "call", accountId, agent, sub?, threadId?, actingFor, t
 không gắn agent, kèm `connection: {credential, name}`); từ chối là `{code, message}` và tới agent dưới dạng `<code>:
 <message>`. Liệt kê chờ 20 giây, gọi chờ 90 giây (nếu không thì `ASSISTANT_UNREACHABLE`; lệnh gọi khi đó có thể đã được
 làm). Engine từ chối: `NOT_FOR_ASSISTANT` (kết nối của chính Trợ lý), `ASSISTANT_OFF` (không có khóa), và các mã của
-quyết định quyền (`OUTSIDE_CALL`, `CALLER_LEVEL`, `CALL_CLOSED`). Mặc định: không có (không cung cấp). Agent đã gắn được
+quyết định quyền (`CALLER_LEVEL`, `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`). Mặc định: không có (không cung cấp). Agent đã gắn được
 cho biết trong chỉ dẫn MCP của nó.
 
 ### Nội dung riêng tư trong log (`logging.supportContent`)

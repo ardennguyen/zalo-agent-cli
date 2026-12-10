@@ -5,7 +5,7 @@
  * profile, a friend action, a lookup) and is checked as such ({@link ACCOUNT_TOOLS}); a list is filtered to what the
  * caller may read ({@link LIST_TOOLS}). A tool call answering a message (`forMsgId`) has that sender's rights in his
  * conversation, and outside it what his rule allows there (rule 5); one answering none has the owner's rights on an
- * owner connection, and the rule for the people in the conversation on any other.
+ * owner connection (every signed-in one), and the rule for the people in the conversation on any other.
  *
  * A call that names a message, a poll or a reminder without its conversation is checked against the conversation the
  * local cache knows for it; one the cache does not know is refused unless the caller has the owner's rights (it can

@@ -57,7 +57,7 @@ const OWNER_ACTS = {
     callerId: null,
     threadId: null,
 };
-/** An agent's key naming no message and no conversation: lookups only, never the owner's rights. */
+/** A customer's message (read level) the call answers, before its conversation and sender are filled in. */
 const AGENT_ACTS = { ...OWNER_ACTS, owner: false, level: "read" };
 
 /** A receiver that records each request and answers with `answer(payload)` ({status, body}). */
@@ -138,15 +138,16 @@ describe("zalo_inbox assistant: for whom the caller acts (actingFor)", () => {
         ...o,
     });
 
-    it("naming no message: the owner's own key acts for the owner, an agent's key by the rules only", async () => {
+    it("naming no message: the owner's own key and an agent's key both act for the owner", async () => {
         const { as, rx } = setup();
         await as(KEY, { tool: "schedules", args: { action: "list" } });
         await as(DEV, { tool: "schedules", args: { action: "list" } });
         const inChat = await as(DEV, { threadId: CUSTOMER, tool: "tasks", args: {} });
-        assert.match(inChat.error, /^Error: FOR_MSG_REQUIRED/, "a conversation needs the message answered");
-        assert.equal(rx.seen.length, 2, "refused before asking");
+        assert.equal(inChat.error, undefined, "a conversation too");
+        assert.equal(rx.seen.length, 3);
         assert.deepEqual(rx.seen[0].payload.actingFor, OWNER_ACTS);
-        assert.deepEqual(rx.seen[1].payload.actingFor, AGENT_ACTS);
+        assert.deepEqual(rx.seen[1].payload.actingFor, OWNER_ACTS);
+        assert.deepEqual(rx.seen[2].payload.actingFor, OWNER_ACTS);
         assert.equal(rx.seen[0].payload.ownerRequest, undefined, "no proof any more");
     });
 
@@ -173,7 +174,7 @@ describe("zalo_inbox assistant: for whom the caller acts (actingFor)", () => {
         assert.match((await as(DEV, { forMsgId: "m404" })).error, /^Error: UNKNOWN_MESSAGE/);
         // An old client's callId is ignored when unknown, never refused for being closed.
         await as(DEV, { callId: "c0000000000ff", tool: "tasks", args: {} });
-        assert.deepEqual(rx.seen[2].payload.actingFor, AGENT_ACTS);
+        assert.deepEqual(rx.seen[2].payload.actingFor, OWNER_ACTS, "as if no message were named");
         assert.equal(rx.seen.length, 3);
         // `done` is a no-op kept one release; nothing changes after it.
         assert.deepEqual(await (await setupRun(runtime))(DEV, { action: "done", callId: "c0000000000ff" }), {
@@ -265,7 +266,7 @@ describe("zalo_inbox assistant", () => {
         assert.deepEqual(rx.seen[0].payload, {
             op: "call",
             agent: "dev",
-            actingFor: AGENT_ACTS,
+            actingFor: OWNER_ACTS,
             tool: "schedules",
             args: { action: "list" },
             accountId: OWN_ID,

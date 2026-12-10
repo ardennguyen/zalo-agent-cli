@@ -167,8 +167,8 @@ export const INBOX_META = {
         "never changes that. A message you get carries `call` {level, owner, forMsgId}: its sender's level (`read`: " +
         "read only, do not answer; `reply`: answer; `full`: anything; `none`: nothing). Pass `forMsgId` in every tool " +
         "call you make for that message: you then act with that sender's rights, and outside his conversation only " +
-        "with what his rule allows there. An agent's connection that names no message may only look things up " +
-        "(names, lists of conversations); reading or sending in a conversation needs `forMsgId` " +
+        "with what his rule allows there. Naming no message, a signed-in connection acts for the owner, anywhere, My " +
+        "Documents included; only an agent on a server that asks for no token may then just look things up " +
         "(FOR_MSG_REQUIRED). With the account's Companion Router on, `route_test` says who would get a message " +
         "(`threadId`, `threadType`, `text`, `senderId`) and why, changing nothing. `guidelines`: the account owner's " +
         "guidelines for you, narrowest first (the account's and yours; with `threadId`, `threadType`, and `senderId` " +
@@ -179,7 +179,7 @@ export const INBOX_META = {
         "means ask again after `retryAfterSec`. `assistant`: the " +
         "account's assistant features you share (scheduled tasks, tasks, reports, workspace files, its rules): " +
         "without `tool` the tools you may use, each with its description and arguments; with `tool` and `args` one " +
-        "of them is called, with the rights of the message you answer (`forMsgId`). `origin` (`msgIds`): whether this engine sent those messages (an " +
+        "of them is called, with the rights of the message you answer (`forMsgId`), else the owner's. `origin` (`msgIds`): whether this engine sent those messages (an " +
         "agent, a notice, a staff relay), so that a program serving several accounts of one owner can tell an AI's " +
         "message seen on another account from one he typed; it waits for the sends still in flight.",
     inputSchema: z
@@ -354,8 +354,8 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
             mark: who.agent ? markFor(who.agent, { marks: routing.marks }) || null : null,
             marks: routing.marks,
             routing: routingSummary(routing),
-            // `calls` is always empty (kept one release). `actsFor`: with no message named, `owner` (an owner
-            // connection) or `rules` (the rule for the people in the conversation named).
+            // `calls` is always empty (kept one release). `actsFor`: with no message named, `owner` (every signed-in
+            // connection) or `rules` (an agent on a server that asks for no token: lookups only).
             calls: [],
             actsFor: !router || router.isOwnerConnection(who) ? "owner" : "rules",
             ...(who.agent

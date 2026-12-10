@@ -197,7 +197,10 @@ export function callerLevel(
 /** The owner's level: the `owner` group's, else `full`. */
 export const ownerLevelOf = (access) => callerLevel(access, { owner: true }).level;
 
-/** What an agent connection naming no message may do outside any conversation (lookups, lists): read only. */
+/**
+ * What a connection that is not the owner's (an agent on a server that asks for no token) may do naming no message,
+ * outside any conversation (lookups, lists): read only.
+ */
 export const ACCOUNT_WIDE_LEVEL = "read";
 
 /**
@@ -210,13 +213,14 @@ export const ACCOUNT_WIDE_LEVEL = "read";
  *   account-wide, only what that sender's rule allows outside his conversation (rule 5, the containment): the owner's
  *   level for the owner, `full` for a `full` sender, nothing for anyone else (`OUTSIDE_SENDER_RULE`). A customer's
  *   message never steers an agent into another conversation.
- * - A tool call naming no message from an owner connection (src/mcp/agents.js isOwnerPrincipal: the owner's own key,
- *   the Companion runtime's system work): the owner, at the owner's level, anywhere.
- * - A tool call naming no message from any other connection (a routed agent, any agent-bound OAuth sign-in, the
- *   Companion's own key without its system-work header): never the owner's rights, and no conversation's content and
- *   no send, My Documents included (`FOR_MSG_REQUIRED`): only account-wide lookups ({@link ACCOUNT_WIDE_LEVEL}) and,
- *   for a list of conversations (`listing`), the names of those whose people's rule ({@link callerLevel} of the
- *   conversation, `ruleOf`) allows reading.
+ * - A tool call naming no message from an owner connection (src/mcp/agents.js isOwnerPrincipal: every signed-in
+ *   connection, owner 2026-12-10: the owner's own key, any agent's key, any OAuth sign-in he approved, the Companion's
+ *   and every routed agent's): the owner, at the owner's level, anywhere, My Documents included.
+ * - A tool call naming no message from any other connection (only an agent bound to the `open` credential, a server
+ *   that asks for no token): never the owner's rights, and no conversation's content and no send, My Documents
+ *   included (`FOR_MSG_REQUIRED`): only account-wide lookups ({@link ACCOUNT_WIDE_LEVEL}) and, for a list of
+ *   conversations (`listing`), the names of those whose people's rule ({@link callerLevel} of the conversation,
+ *   `ruleOf`) allows reading.
  * - `threadId` null: something account-wide (a list, a profile, a friend action).
  * - Sending to My Documents (`need` reply, `ownChat`) answering a message, or on an owner connection, is always
  *   allowed: that is telling the owner.
@@ -229,7 +233,7 @@ export const ACCOUNT_WIDE_LEVEL = "read";
  * @param {"read"|"reply"|"full"} o.need
  * @param {string} o.ownerLevel
  * @param {((threadId: string) => {level: string, group?: string|null})|null} [o.ruleOf] - the rule for the people in
- *   a conversation (any other connection naming no message)
+ *   a conversation (a connection that is not the owner's, naming no message: names in a list only)
  * @param {boolean} [o.ownChat] - `threadId` is the account's My Documents
  * @param {boolean} [o.listing] - a list of conversations is filtered (names only, no content)
  * @returns {{ok: true, level: string, actingFor: object} | {ok: false, code: string, message: string}}
@@ -248,8 +252,8 @@ export function decideAccess({
         ok: false,
         code: "FOR_MSG_REQUIRED",
         message:
-            "name the message you are answering: forMsgId. Without it an agent may only look things up; nothing " +
-            "was done.",
+            "this connection is not signed in (the server asks for no token): name the message you are answering " +
+            "(forMsgId). Without it it may only look things up; nothing was done.",
     });
     const t = threadId === null || threadId === undefined ? null : String(threadId);
     const actingFor = (level, { owner, group = null, callerId = null, thread = null } = {}) => ({
@@ -309,9 +313,9 @@ export function decideAccess({
             message: `the owner's rule (${ownerLevel}) does not allow this; nothing was done.`,
         };
     }
-    // Any other connection naming no message (owner, 2026-12-09): account-wide lookups, and the names of the
-    // conversations the rules let it read (`listing`); no conversation's content and no send, so it can never read one
-    // conversation by its own rule and repeat it into another while it answers a message there.
+    // A connection that is not the owner's (an agent on a server that asks for no token) naming no message: account-wide
+    // lookups, and the names of the conversations the rules let it read (`listing`); no conversation's content and no
+    // send, since nothing shows the owner approved it.
     if (t === null) {
         if (levelAllows(ACCOUNT_WIDE_LEVEL, need))
             return { ok: true, level: ACCOUNT_WIDE_LEVEL, actingFor: actingFor(ACCOUNT_WIDE_LEVEL, { owner: false }) };

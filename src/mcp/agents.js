@@ -190,15 +190,16 @@ export function withCallHeader(caller, headers = {}) {
  * `noCall` (the request said {@link CALL_HEADER} `none`) is kept only for the account's Companion (its agent of kind
  * `companion`, on its own credential): a key only the Companion's runtime holds, and the runtime's AI runs reach the
  * engine only through the runtime's relay, which never passes the header on. With it the runtime's system work acts for
- * the owner; without it the Companion's key is like any agent's (owner, 2026-12-09: the rule for the people in the
- * conversation it names, never the owner's rights), and a tool call naming a message (`forMsgId`) is decided by that
- * message's sender's rule either way (rule 5). Any other connection's request with the header is an ordinary one.
+ * the owner; without it the Companion's key is like any agent's signed-in key, which acts for the owner too naming no
+ * message ({@link isOwnerPrincipal}, owner 2026-12-10), and a tool call naming a message (`forMsgId`) is decided by
+ * that message's sender's rule either way (rule 5). Any other connection's request with the header is an ordinary one:
+ * the header is kept harmless.
  *
  * @param {{credential?: string, label?: string|null, noCall?: boolean}|null|undefined} caller - set by the transport
  * @param {ReturnType<typeof resolveRouting>} routing
  * @param {string|null|undefined} [consumer] - the tool's `consumer` input: the sub-name
- * `ownerConfirmed`: an OAuth sign-in tied to this agent (its grant names the agent). Not an owner proof: every such
- * sign-in has it, so it gives no owner rights ({@link isOwnerPrincipal}).
+ * `ownerConfirmed`: an OAuth sign-in tied to this agent (its grant names the agent, the owner approved it). It decides
+ * nothing by itself: every signed-in connection acts for the owner naming no message ({@link isOwnerPrincipal}).
  *
  * @returns {{credential: string, label: string|null, agent: object|null, sub: string|null, key: string,
  *   noCall?: true, ownerConfirmed?: true}} `key` names the caller in presence: the agent's slug (with `/sub`), else
@@ -227,20 +228,28 @@ export function resolveCaller(caller, routing, consumer = null) {
 
 /**
  * Whether a connection is the owner's own principal: naming no message (`forMsgId`), it acts as the owner, at the
- * owner's level, anywhere (src/core/access.js decideAccess). The one place this is decided.
+ * owner's level, anywhere, My Documents included (src/core/access.js decideAccess). The one place this is decided.
  *
- * Today: a connection bound to no agent (the owner's own key, his CLI, stdio without an agent name), and the
- * Companion runtime's own system work (`noCall`: its own key with `X-Zalo-Call: none`, {@link resolveCaller}). Every
- * agent-bound connection, an OAuth sign-in tied to an agent included (`ownerConfirmed` is set for each of them, so it
- * proves nothing about the owner), gets the rules only: the rule for the people in the conversation it names, never the
- * owner's rights (owner, 2026-12-09). The owner's decision on his own AI apps (marked per connection) plugs in here.
+ * Every authenticated connection is (owner, 2026-12-10: "any connected AI apps through any agent's MCP address
+ * (including the account MCP itself, Companion and routed agents) can act on my behalf"): the owner's key, his CLI,
+ * stdio, any agent's API key, any OAuth sign-in he approved, on the account's address or an agent's, the Companion's
+ * key and every routed agent's. None of them can connect without his approval, so naming no message such a connection
+ * is the owner at work. A tool call that names a message is decided by that message's sender's rule either way
+ * (rule 5, the containment).
  *
- * @param {{agent?: object|null, noCall?: boolean}|null|undefined} who - {@link resolveCaller}'s answer
+ * The one exception: an agent bound to the `open` credential (a server that asks for no token, so anyone who reaches it
+ * is that agent): it proves no approval, so naming no message it gets only lookups (FOR_MSG_REQUIRED), with the
+ * Companion's `X-Zalo-Call: none` header too (anyone can send a header). The header (`noCall`, {@link resolveCaller})
+ * changes nothing else now. A connection bound to no agent acts for the owner as before (the server's own caller,
+ * `open` included).
+ *
+ * @param {{agent?: object|null, credential?: string, noCall?: boolean}|null|undefined} who - {@link resolveCaller}'s
+ *   answer
  * @returns {boolean}
  */
 export function isOwnerPrincipal(who) {
     if (!who?.agent) return true;
-    return who.noCall === true;
+    return who.credential !== "open";
 }
 
 /**
@@ -645,14 +654,16 @@ export function inboxInstructions(who, routing, bots = []) {
             "pass `forMsgId` in every tool call you make for it: you then act with that sender's rights, and outside " +
             "his conversation only with what his rule allows there." +
             (isOwnerPrincipal(who)
-                ? " Naming no message, your connection acts for the owner."
-                : " Without `forMsgId` you may only look things up (names, lists of conversations): reading or " +
-                  "sending in a conversation, My Documents included, is refused (FOR_MSG_REQUIRED)."),
+                ? " Naming no message, your connection acts for the owner, as the owner's own work (anywhere, My " +
+                  "Documents included): never leave out `forMsgId` while you answer someone else's message."
+                : " This connection is not signed in: without `forMsgId` you may only look things up (names, lists " +
+                  "of conversations); reading or sending in a conversation, My Documents included, is refused " +
+                  "(FOR_MSG_REQUIRED)."),
     );
     if (who.agent && who.agent.kind !== "companion")
         lines.push(
             "- The assistant's Chat history brief of a conversation you may read: `zalo_inbox` `brief` with its " +
-                "`threadId` and the `forMsgId` you answer.",
+                "`threadId` (and the `forMsgId` you answer, if you answer one).",
         );
     if (sharesAssistant) lines.push(...assistantInstructionLines());
     const section = guidelinesInstructions(routing.guidelines ?? NO_GUIDELINES, who.agent);
@@ -664,7 +675,7 @@ function assistantInstructionLines() {
     return [
         "- You share the account's assistant features (its scheduled tasks, tasks, reports, workspace files and " +
             "rules): `zalo_inbox` `assistant` lists the tools you may use, and calls one with `tool` and `args`, with " +
-            "the rights of the message you answer (`forMsgId`).",
+            "the rights of the message you answer (`forMsgId`), else the owner's (a signed-in connection).",
     ];
 }
 

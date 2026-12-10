@@ -532,15 +532,18 @@ của người gửi** (mức của người gửi, bên dưới), và lệnh to
 đó: **trong cuộc trò chuyện của tin** theo mức của người gửi (tin của chủ: mức của chủ); **ở nơi khác, và việc của cả
 tài khoản**, chỉ những gì quy tắc của người đó cho phép bên ngoài: chủ theo mức của chủ, người gửi `full` thì `full`,
 người khác thì không gì cả (`OUTSIDE_SENDER_RULE`). Điều này đúng cả trên khóa riêng của chủ. **Lệnh tool không nêu tin
-nào**: kết nối của chủ (kết nối không gắn agent: khóa riêng của chủ, CLI của chủ; và việc hệ thống của runtime Trợ lý,
-bên dưới) làm thay chủ, theo mức của chủ, ở mọi nơi. Mọi kết nối khác (khóa của agent được phân công, mọi lần đăng nhập
-OAuth gắn với agent, khóa của Trợ lý không có header) không bao giờ có quyền của chủ và, khi không nêu tin nào, chỉ được
-tra cứu: đọc ở mức cả tài khoản (tên, hồ sơ, tra cứu), và danh sách cuộc trò chuyện chỉ hiện những cuộc mà quy tắc cho
-những người ở đó cho phép đọc (tin nhắn riêng: nhóm của người kia; nhóm: quy tắc của nhóm; My Documents: không gì),
-không kèm nội dung tin. Đọc, tìm hay gửi trong bất kỳ cuộc trò chuyện nào, kể cả My Documents, và mọi thay đổi tài khoản
-đều bị từ chối **`FOR_MSG_REQUIRED`** (hãy nêu tin bạn đang trả lời): nếu không, một agent có thể đọc một cuộc theo quy
-tắc của chính cuộc đó rồi nhắc lại vào cuộc khác nó đang trả lời. Gửi vào My Documents khi trả lời một tin, hoặc từ kết
-nối của chủ, luôn được phép (đó là báo cho chủ).
+nào** (chủ, 2026-12-10): **mọi kết nối đã đăng nhập đều làm thay chủ**, theo mức của chủ, ở mọi nơi, kể cả My
+Documents: khóa riêng của chủ, CLI và stdio của chủ, khóa API của bất kỳ agent nào, mọi lần đăng nhập OAuth chủ đã duyệt
+(trên địa chỉ của tài khoản `/mcp` hay của một agent `/mcp/a/<slug>`), khóa của Trợ lý (có hay không có header, bên
+dưới) và của mọi agent được phân công. Không kết nối nào vào được nếu chủ chưa duyệt, nên lệnh không nêu tin nào là
+chính chủ đang làm việc; agent trả lời tin của người khác thì nêu tin đó (`forMsgId`) và bị giới hạn theo quy tắc của
+người gửi. Ngoại lệ duy nhất là agent gắn với thông tin `open` (máy chủ không đòi token: ai vào được cũng là agent đó):
+nó không bao giờ có quyền của chủ và, khi không nêu tin nào, chỉ được tra cứu: đọc ở mức cả tài khoản (tên, hồ sơ, tra
+cứu), và danh sách cuộc trò chuyện chỉ hiện những cuộc mà quy tắc cho những người ở đó cho phép đọc (tin nhắn riêng:
+nhóm của người kia; nhóm: quy tắc của nhóm; My Documents: không gì), không kèm nội dung tin. Khi đó đọc, tìm hay gửi
+trong bất kỳ cuộc trò chuyện nào, kể cả My Documents, và mọi thay đổi tài khoản đều bị từ chối **`FOR_MSG_REQUIRED`**
+(hãy nêu tin bạn đang trả lời). Kết nối không gắn agent trên máy chủ như vậy là người gọi của chính máy chủ và làm thay
+chủ. Gửi vào My Documents khi trả lời một tin, hoặc từ kết nối của chủ, luôn được phép (đó là báo cho chủ).
 
 Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đầu tiên khớp người gọi được dùng:
 
@@ -607,11 +610,12 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   `FOR_MSG_REQUIRED` hoặc `CALLER_LEVEL`); lệnh không nêu cuộc nào là việc
   của cả tài khoản (hồ sơ, bạn bè, tra cứu); các danh sách và tìm kiếm (`zalo_list_conversations`, `zalo_list_threads`,
   `zalo_search_threads`, `zalo_search_messages`, các danh sách của `zalo_conversation`) được lọc theo những gì người gọi
-  được đọc (`zalo_search_messages`, có nội dung tin trong kết quả, cần `forMsgId` với kết nối không phải của chủ), kể cả
+  được đọc (`zalo_search_messages`, có nội dung tin trong kết quả, cần `forMsgId` với kết nối không phải của chủ: agent trên
+  máy chủ không đòi token), kể cả
   cuộc trò chuyện Zalo Bot (`zb:`).
 - **Từ chối** (không gì tới Zalo): `CALLER_LEVEL` (mức không cho phép), `OUTSIDE_SENDER_RULE` (ngoài cuộc trò chuyện
-  của tin đã nêu, quy tắc của người gửi không tới), `UNKNOWN_MESSAGE` (`forMsgId` đã nêu không được biết ở đây), `FOR_MSG_REQUIRED` (kết nối không phải của chủ không nêu tin nào mà đòi nội
-  dung một cuộc trò chuyện, gửi tin hay thay đổi). Mỗi lần
+  của tin đã nêu, quy tắc của người gửi không tới), `UNKNOWN_MESSAGE` (`forMsgId` đã nêu không được biết ở đây), `FOR_MSG_REQUIRED` (kết nối không phải của chủ, tức agent trên máy chủ không đòi
+  token, không nêu tin nào mà đòi nội dung một cuộc trò chuyện, gửi tin hay thay đổi). Mỗi lần
   là một sự kiện `refusedSend` kèm `code`. `CALL_CLOSED` và `OUTSIDE_CALL` không bao giờ được gửi nữa.
 - **Trên mỗi tin** agent đọc: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, quy tắc của người gửi
   như khi tin tới agent này: `level` là mức của người gửi, `by` là cách tin tới nó (`trigger`, `rule`, `observe`,
@@ -624,11 +628,13 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   bộ nhớ đệm (sau khi khởi động lại chỉ tin của chính tài khoản mà không agent nào gửi mới được tính là của chủ).
   **`callId`** (3.9 tới 3.10) đã lỗi thời và còn được nhận thêm một phiên bản: chỉ được ánh xạ tới tin của nó khi daemon
   đọc được trạng thái phân công của 3.10 có cuộc gọi đó, nếu không thì bị bỏ qua (không bao giờ bị từ chối). `zalo_inbox`
-  `whoami` trả `calls: []` và lệnh không nêu tin nào làm thay ai (`actsFor`: `owner` hoặc `rules`).
+  `whoami` trả `calls: []` và lệnh không nêu tin nào làm thay ai (`actsFor`: `owner` với mọi kết nối đã đăng nhập,
+  `rules` với agent trên máy chủ không đòi token).
 - **Việc riêng của Trợ lý** (3.9.1): một yêu cầu từ Trợ lý của tài khoản (agent loại `companion`) trên khóa riêng của nó
   có header **`X-Zalo-Call: none`** là việc hệ thống của runtime (tên của tài khoản và của chủ, My Documents của chủ,
   danh sách cuộc trò chuyện cho các bản tóm tắt, thông báo cho chủ, việc của chủ) và làm thay chủ. Nó không bao giờ là
-  của một lượt AI: các lượt AI tới engine qua relay của runtime, relay bỏ header này đi, nên các quy tắc giới hạn chúng.
+  của một lượt AI. Từ 3.11 khóa của Trợ lý làm thay chủ cả khi không có header (mọi kết nối đã đăng nhập đều vậy, khi
+  không nêu tin nào), nên header không đổi gì về quyền của chủ; nó vẫn được giữ và vô hại.
   Header chỉ được chấp nhận từ kết nối riêng của Trợ lý; yêu cầu khác có header này vẫn là yêu cầu thường, và yêu cầu
   nêu `forMsgId` luôn được quyết định theo quy tắc của người gửi tin đó.
 - **Giữ qua khởi động lại**: trạng thái phân công (`routing-state.json`, phiên bản 3) giữ tin nào đã phân cho ai và hộp
@@ -698,8 +704,8 @@ một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người g
 - Khối không hợp lệ bị bỏ qua toàn bộ và được ghi log một lần; không agent nào nhận nửa danh sách.
 
 **Tóm tắt lịch sử trò chuyện.** Mọi agent gắn với tài khoản, trừ Trợ lý, mà quy tắc cho đọc một cuộc trò chuyện đều
-được đọc bản tóm tắt của Trợ lý về cuộc đó (trí nhớ của nó) bằng **`zalo_inbox` `brief`** (`threadId`; `forMsgId` bắt
-buộc với kết nối không phải của chủ); không có công tắc riêng cho từng agent (`routing.briefAgents` vẫn được nhận nhưng bị bỏ qua). Từ chối:
+được đọc bản tóm tắt của Trợ lý về cuộc đó (trí nhớ của nó) bằng **`zalo_inbox` `brief`** (`threadId`; `forMsgId` khi
+trả lời một tin, chỉ bắt buộc với agent trên máy chủ không đòi token); không có công tắc riêng cho từng agent (`routing.briefAgents` vẫn được nhận nhưng bị bỏ qua). Từ chối:
 `NOT_BOUND`, `NOT_FOR_ASSISTANT` (Trợ lý tự có các bản tóm tắt), các mã của quyết định quyền (`CALLER_LEVEL`,
 `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`, `FOR_MSG_REQUIRED`: quy tắc không cho agent đọc cuộc đó). Engine không bao giờ đọc tệp của Trợ lý: nó phát sự kiện phân công
 `briefRequest` (`requestId`, `threadId`, `agent`; chỉ có id) và chờ tối đa 20 giây câu trả lời, gửi về qua
@@ -715,8 +721,8 @@ gắn, hoặc kết nối không gắn agent nào: routing tắt, khóa hay ứn
 và `args` thì gọi một tool (`{result}`; kết quả lỗi được đánh dấu lỗi). Mỗi yêu cầu mang **`actingFor`**, quyết định quyền
 của chính engine (ở trên), không bao giờ do bên gọi khai: `{owner, callId: null, forMsgId, level, group, callerId,
 threadId}`. Nêu một tin (`forMsgId`): quy tắc của người gửi tin đó (`owner` true với tin của chính chủ). Không nêu tin
-nào: chủ (`owner` true, `forMsgId` null) với kết nối của chủ; mọi kết nối khác chỉ khi không nêu cuộc nào (`owner`
-false, `level` read); có `threadId` thì bị từ chối `FOR_MSG_REQUIRED`. `callId` luôn là null (giữ thêm một phiên bản). Bên nhận
+nào: chủ (`owner` true, `forMsgId` null) với mọi kết nối đã đăng nhập; agent trên máy chủ không đòi token chỉ khi
+không nêu cuộc nào (`owner` false, `level` read), có `threadId` thì bị từ chối `FOR_MSG_REQUIRED`. `callId` luôn là null (giữ thêm một phiên bản). Bên nhận
 cho đúng các quyền đó. Bằng chứng của chủ ở 3.8 không còn
 (`ownerRequest`, op `verify`, `msgId`, `zalo_inbox` `owner_access`, `owner-proofs.json`), dấu chủ trên grant OAuth của
 console cũng vậy: `PUT /access/<ownId>/oauth/grants/<grantId>/owner` trả 200 `{grantId, owner: false, retired: true}` và

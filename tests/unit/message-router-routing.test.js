@@ -535,12 +535,24 @@ describe("the runtime in the daemon", () => {
             "an observer gets the sender's rule as it is (no access block: reply)",
         );
         assert.deepEqual(runtime.viewFilter([a, g], dev), []);
-        // "all" adds no other conversation's content to an agent's key: that needs a message it answers.
-        assert.deepEqual(runtime.viewFilter([a, g], dev, "all"), []);
+        // "all" adds every other message to a signed-in agent's view (it acts for the owner), marked not for it.
         assert.deepEqual(
-            runtime.viewFilter([a, g], ai, "all").map((x) => x.msgId),
-            ["m1"],
+            runtime.viewFilter([a, g], dev, "all").map((x) => [x.msgId, x.forMe]),
+            [
+                ["m1", false],
+                ["m2", false],
+            ],
         );
+        assert.deepEqual(
+            runtime.viewFilter([a, g], ai, "all").map((x) => [x.msgId, x.forMe]),
+            [
+                ["m1", true],
+                ["m2", false],
+            ],
+        );
+        // An agent on a server that asks for no token: no other conversation's content without a message it answers.
+        const walkin = { credential: "open", agent: { ...AGENTS[1], slug: "walkin", credential: "open" } };
+        assert.deepEqual(runtime.viewFilter([a, g], walkin, "all"), []);
     });
 
     it("an agent turned off: the auto-reply step answers the customer once, the owner is told in My Documents", async () => {
@@ -724,7 +736,11 @@ describe("the tools with routing on", () => {
         assert.deepEqual([t.to, t.by], ["staff:lan", "trigger"]);
         const who = await call("zalo_inbox", { action: "whoami" });
         assert.deepEqual(who.routing, { enabled: true });
-        assert.deepEqual([who.calls, who.actsFor], [[], "rules"], "the Companion's key: the rules, never the owner");
+        assert.deepEqual(
+            [who.calls, who.actsFor],
+            [[], "owner"],
+            "the Companion's key acts for the owner (2026-12-10)",
+        );
     });
 
     it("routing holds no conversation: the tagged message and replies quoting it, nothing more (owner, 2026-11-30)", async () => {
@@ -754,7 +770,7 @@ describe("the tools with routing on", () => {
         assert.equal((await runtime.onIncoming(msg({ msgId: "m4", text: "thanks" }))).route.to, "ai");
     });
 
-    it("the rules on every tool: the message's sender's level there, nothing elsewhere; naming none, the rules", async () => {
+    it("the rules on every tool: the message's sender's level there, nothing elsewhere; naming none, the owner", async () => {
         const routing = {
             ...ROUTING,
             routes: [{ id: "pm", target: "dev", match: { trigger: { word: "#pm", who: "anyone" } } }],
@@ -782,21 +798,8 @@ describe("the tools with routing on", () => {
             refused(await call("zalo_get_history", { threadId: "5099", limit: 5, ...named }), "OUTSIDE_SENDER_RULE"),
             true,
         );
-        // Naming no message, Dev's key reads and sends nothing, whatever the rule there (the team's is full): it could
-        // otherwise read one conversation by its own rule and repeat it while it answers m1 (owner, 2026-12-09).
-        const before = sent.length;
-        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "FOR_MSG_REQUIRED"), true);
-        const noMessage = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
-        assert.equal(refused(noMessage, "FOR_MSG_REQUIRED"), true);
-        const mdNoMessage = await call("zalo_send_message", { threadId: MYDOCS, text: "x", format: "plain" });
-        assert.equal(refused(mdNoMessage, "FOR_MSG_REQUIRED"), true, "My Documents too, naming no message");
-        assert.equal(
-            refused(await call("zalo_search_messages", { query: "report" }), "FOR_MSG_REQUIRED"),
-            true,
-            "search hits carry text",
-        );
-        assert.equal(sent.length, before, "nothing was sent");
         // Telling the owner in My Documents while answering a message is allowed.
+        const before = sent.length;
         const note = await call("zalo_send_message", {
             threadId: MYDOCS,
             text: "a customer asked",
@@ -805,9 +808,26 @@ describe("the tools with routing on", () => {
         });
         assert.equal(note.error, undefined);
         assert.equal(sent.length, before + 1);
+        // Naming no message, Dev's key acts for the owner (owner, 2026-12-10): it reads and sends anywhere, My
+        // Documents included, whatever the rule for the people there (the customer's is read).
+        assert.equal(allowed(await call("zalo_get_history", { threadId: "5099", limit: 5 })), true);
+        const noMessage = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
+        assert.equal(noMessage.error, undefined, noMessage.error);
+        const mdNoMessage = await call("zalo_send_message", { threadId: MYDOCS, text: "x", format: "plain" });
+        assert.equal(mdNoMessage.error, undefined, mdNoMessage.error);
+        assert.equal(
+            refused(await call("zalo_search_messages", { query: "report" }), "FOR_MSG_REQUIRED"),
+            false,
+            "search hits too",
+        );
+        assert.deepEqual(
+            sent.slice(before + 1).map((x) => x.threadId),
+            [CUSTOMER, MYDOCS],
+            "both were sent",
+        );
         // A call id of an older engine is ignored, never refused for being closed; `done` changes nothing.
         const old = await call("zalo_get_history", { threadId: "5099", limit: 5, callId: "c0000000000ff" });
-        assert.equal(refused(old, "FOR_MSG_REQUIRED"), true, "as if no message were named");
+        assert.equal(allowed(old), true, "as if no message were named");
         assert.deepEqual(await call("zalo_inbox", { action: "done", callId: "c0000000000ff" }), {
             action: "done",
             closed: [],

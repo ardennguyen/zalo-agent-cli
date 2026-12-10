@@ -314,6 +314,35 @@ describe("socket host", () => {
             assert.equal(existsSync(file), false, "a connected account still looked kicked");
         });
 
+        it("kept up for the account's Zalo Bots (onKicked says true): the socket is let go for good, nothing reconnects", async () => {
+            const h = host([], {
+                onKicked: () => {
+                    ended = "kept";
+                    return true;
+                },
+            });
+            const sup = h.start({});
+            sup.emit("kicked", { via: "frame-3000" });
+            assert.equal(ended, "kept");
+            assert.ok(sup.calls.includes("dispose"), "the kicked supervisor is let go");
+            assert.equal(h.current(), null);
+            assert.equal(h.isParked(), true);
+            assert.ok(logged(/Staying up for this account's Zalo Bots only/));
+            // Nothing after it opens a socket: no new supervisor, no login asked for.
+            sup.emit("session-invalid", { kind: "session-invalid", code: 102 });
+            await new Promise((r) => setImmediate(r));
+            assert.equal(made.length, 1, "a kicked daemon started another supervisor");
+            assert.deepEqual(sleeps, [], "a kicked daemon asked for a new login");
+        });
+
+        it("a login answered with a kick, kept up for the bots: no further login", async () => {
+            const h = host([loginError("kicked", 600)], { onKicked: () => ((ended = "kept"), true) });
+            await h.reloginNow("test");
+            assert.equal(ended, "kept");
+            assert.equal(made.length, 0);
+            assert.ok(logged(/Staying up for this account's Zalo Bots only/));
+        });
+
         it("a login that Zalo answers with a kick ends the daemon too, without asking again", async () => {
             const h = host([loginError("kicked", 600)]);
             await h.reloginNow("test");

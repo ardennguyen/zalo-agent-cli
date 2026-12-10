@@ -69,6 +69,8 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
     let socketState = "starting";
     let socketSince = startedAt;
     let everUp = false;
+    // Kicked, and the daemon kept up for its Zalo Bots only: `kicked` until a restart, whatever the old socket says.
+    let kickHeld = false;
     let reconnects = 0;
     let lastClose = null;
     let lastEventAt = null;
@@ -105,6 +107,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             setState("up");
         },
         noteDown(code = null) {
+            if (kickHeld) return;
             // A parked socket closed on purpose (on-demand presence), or one let go to another session or after a
             // refused login: that close is not a drop.
             if (["stopping", "idle", "yielded", "signed-out"].includes(socketState)) return;
@@ -121,6 +124,15 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
         noteParked() {
             if (socketState === "stopping") return;
             setState("idle");
+        },
+        /**
+         * Another session took the account and the daemon stays up for its Zalo Bots only: `kicked` for good (until a
+         * restart), whatever the old socket says after it.
+         */
+        noteKickHeld() {
+            if (socketState === "stopping") return;
+            kickHeld = true;
+            setState("kicked");
         },
         /** On-demand presence let the socket go to another session of the same login: it waits for a resume. */
         noteYielded() {
@@ -140,7 +152,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
          * @param {string} state - a supervisor state
          */
         noteSocketState(state) {
-            if (socketState === "stopping") return;
+            if (socketState === "stopping" || kickHeld) return;
             const named = { maintenance: "maintenance", kicked: "kicked", "session-invalid": "relogin" }[state];
             if (named) return setState(named);
             // A wake from idle (or a resume): a new supervisor is connecting.
@@ -213,7 +225,12 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             }
             if (socketState === "maintenance") warnings.push("Zalo is in maintenance; the daemon is waiting for it");
             if (socketState === "kicked")
-                warnings.push("another Zalo session took this account; the daemon does not reconnect");
+                warnings.push(
+                    kickHeld
+                        ? "another Zalo session took this account; the daemon does not reconnect and stays up for its " +
+                              "Zalo Bots only (they answer with a notice); restart it to take the account back"
+                        : "another Zalo session took this account; the daemon does not reconnect",
+                );
             if (socketState === "relogin") warnings.push("Zalo refused the session; the daemon is logging in again");
             if (socketState === "yielded")
                 warnings.push(

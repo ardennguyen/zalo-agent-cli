@@ -83,25 +83,24 @@ describe("routing events", () => {
         await runtime.onIncoming(msg({ text: "#ticket my order", msgId: "m1" }));
         await runtime.onIncoming(msg({ threadId: OTHER, senderId: OTHER, msgId: "m2" }));
         const head = runtime.eventsHead();
-        assert.equal(head.seq, 3);
+        assert.equal(head.seq, 2);
         const all = await runtime.serve({ action: "events" });
         assert.deepEqual(
             all.events.map((e) => [e.kind, e.threadId, e.to ?? e.responder, e.by, e.msgId]),
             [
                 ["routed", CUSTOMER, "staff:lan", "trigger", "m1"],
-                ["callOpened", OTHER, "ai", "rule", "m2"],
                 ["routed", OTHER, "ai", "rule", "m2"],
             ],
+            "no call events: nothing opens or closes (3.11)",
         );
-        assert.equal(all.events[1].level, "reply", "the call's level (no access block: a non-owner caller is reply)");
         assert.equal(JSON.stringify(all).includes("my order"), false, "no message text in an event");
         const later = await runtime.serve({ action: "events", bootId: head.bootId, since: 1 });
         assert.deepEqual(
             later.events.map((e) => e.seq),
-            [2, 3],
+            [2],
         );
         // Another boot's position reads everything this boot has.
-        assert.equal((await runtime.serve({ action: "events", bootId: "other", since: 2 })).events.length, 3);
+        assert.equal((await runtime.serve({ action: "events", bootId: "other", since: 2 })).events.length, 2);
     });
 });
 
@@ -142,7 +141,7 @@ describe("the staff inbox (option A)", () => {
         }
     });
 
-    it("shows a staff member his routed conversations only; he reads, claims and answers with his mark", async () => {
+    it("shows a staff member the conversations sent to him only; he reads and answers with his mark", async () => {
         const { runtime, sent, sentBy } = rig();
         await runtime.onIncoming(msg({ text: "#ticket my order", msgId: "m1" }));
         await runtime.onIncoming(msg({ threadId: OTHER, senderId: OTHER, msgId: "m2" }));
@@ -155,6 +154,8 @@ describe("the staff inbox (option A)", () => {
         // Another staff member, and a conversation not routed to him, are refused by the daemon itself.
         const notMine = await runtime.serve({ action: "thread", staff: "minh", threadId: CUSTOMER });
         assert.equal(notMine.code, "NOT_ROUTED");
+        assert.equal(notMine.message, "This conversation was not sent to you.");
+        assert.equal("claim" in inbox.threads[0], false, "nothing is claimed");
         assert.equal((await runtime.serve({ action: "thread", staff: "lan", threadId: OTHER })).code, "NOT_ROUTED");
         const sneaky = await runtime.serve({ action: "send", staff: "lan", threadId: OTHER, text: "x" });
         assert.equal(sneaky.code, "NOT_ROUTED");
@@ -289,22 +290,17 @@ describe("routing events across a restart", () => {
         assert.deepEqual(again.eventsHead(), head);
         assert.deepEqual(
             (await again.serve({ action: "events", bootId: head.bootId, since: 0 })).events.map((e) => e.kind),
-            ["callOpened", "routed"],
+            ["routed"],
         );
-        // The call was kept too (routing-state.json): the same caller's next message keeps it going, no new call.
         await again.onIncoming(msg({ msgId: "m2" }));
         assert.equal(again.eventsHead().seq, head.seq + 1);
 
-        // Past the plan's retention, events are dropped at the next write (the call ended meanwhile: a new one).
+        // Past the plan's retention, events are dropped at the next write.
         t += 3 * 24 * 60 * 60_000;
         await again.onIncoming(msg({ msgId: "m3" }));
         assert.deepEqual(
             (await again.serve({ action: "events" })).events.map((e) => [e.kind, e.msgId ?? e.reason]),
-            [
-                ["callClosed", "safety"],
-                ["callOpened", "m3"],
-                ["routed", "m3"],
-            ],
+            [["routed", "m3"]],
         );
     });
 });

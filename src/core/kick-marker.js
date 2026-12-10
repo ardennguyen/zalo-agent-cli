@@ -117,6 +117,29 @@ export function endedBy(kicked, revoked) {
     return null;
 }
 
+/** Set to 1 to take a kicked or signed-out account back at the daemon's start (the fleet controller does it). */
+export const TAKE_BACK_ENV = "ZALO_TAKE_BACK";
+
+/**
+ * Whether a daemon starting now stays off Zalo (owner, 2026-12-09): the account was taken by another session (kicked
+ * or yielded: the kick marker) or Zalo refused its saved login (the revoked marker) when its daemon last ran, and
+ * nobody took it back since. A start after a rebuild, a crash or a reboot then comes up with no Zalo connection, its
+ * Zalo Bots answering with a notice, until an explicit take-back: `ZALO_TAKE_BACK=1` (the fleet controller's start or
+ * restart of such an account, `fleet start|restart --take-back`), a login or a QR add (which clear the markers).
+ *
+ * @param {string} accountDir
+ * @param {{env?: NodeJS.ProcessEnv}} [o]
+ * @returns {{state: "kicked"|"signed_out", at: number|null}|null}
+ */
+export function heldAtStart(accountDir, { env = process.env } = {}) {
+    const state = endedByMarker(accountDir);
+    if (!state) return null;
+    if (/^(1|true|yes)$/i.test(String(env[TAKE_BACK_ENV] ?? "").trim())) return null;
+    const marker =
+        state === "kicked" ? readKickMarker(kickFile(accountDir)) : readRevokedMarker(revokedFile(accountDir));
+    return { state, at: Number(marker?.at) > 0 ? Number(marker.at) : null };
+}
+
 /**
  * {@link endedBy} for an account folder.
  * @param {string} accountDir

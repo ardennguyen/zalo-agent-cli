@@ -17,15 +17,16 @@
  *     a refusal, either op: {"code": "<CODE>", "message": "..."}
  *
  * `actingFor` is the engine's own access decision (src/core/access.js), never something the caller sent:
- * `{owner: true, callId: null, level}` for a connection answering no call (an approved connection acts for the owner,
- * owner 2026-12-06), or `{owner, callId, level, group, callerId, threadId}` for the call it answers (`callId`, else its
- * open call in `threadId`): the receiver gives exactly that caller's rights. The owner-proof machinery of 3.8
- * (`ownerRequest`, the `verify` op, proving messages) is gone.
+ * `{owner, callId: null, forMsgId, level, group, callerId, threadId}`. Answering a message (`forMsgId`): that sender's
+ * rule (`owner` true for the owner's own message). Naming none: the owner (`owner` true, `forMsgId` null) on an owner
+ * connection, else the rule for the people in the conversation named (`owner` false, `threadId` that conversation; none
+ * named: `level` read). The receiver gives exactly those rights. `callId` is always null (kept one release for
+ * receivers written for the calls of 3.9 to 3.11). The owner-proof machinery of 3.8 (`ownerRequest`, the `verify` op,
+ * proving messages) is gone.
  *
  * A connection bound to no agent is passed as `agent: null` with `connection: {credential, name}`.
  */
 import { createHmac } from "node:crypto";
-import { levelRank } from "../core/access.js";
 
 export { checkAssistant } from "../core/assistant-policy.js";
 
@@ -113,10 +114,21 @@ const callerFields = (who) =>
  * @param {string|undefined} o.threadId
  * @param {string|undefined} o.tool
  * @param {object|undefined} o.args
- * @param {string|undefined} [o.callId] - the call the caller answers
+ * @param {string|null} [o.forMsgId] - the message the caller answers
+ * @param {string|null} [o.callId] - an older client's call id (one release; mapped to its message when known)
  * @returns {Promise<object>} an MCP tool result
  */
-export async function assistantReply({ who, routing, router, client, threadId, tool, args, callId }) {
+export async function assistantReply({
+    who,
+    routing,
+    router,
+    client,
+    threadId,
+    tool,
+    args,
+    forMsgId = null,
+    callId = null,
+}) {
     if (who.agent?.kind === "companion")
         return err("NOT_FOR_ASSISTANT: the assistant has these tools itself, not through this action.");
     if (!routing.assistant?.url || !client)
@@ -130,26 +142,23 @@ export async function assistantReply({ who, routing, router, client, threadId, t
     if (args !== undefined && JSON.stringify(args).length > MAX_ASSISTANT_ARGS)
         return err(`\`args\` is larger than ${MAX_ASSISTANT_ARGS} characters.`);
     const op = tool === undefined ? "list" : "call";
-    // For whom the caller acts: its call (named, or the one open in threadId), else the owner (no call open).
-    let actingFor = { owner: true, callId: null, level: "full", group: null, callerId: null, threadId: null };
+    // For whom the caller acts: the message it answers (forMsgId), else the owner (every signed-in connection) or,
+    // for an agent on a server that asks for no token, lookups only (FOR_MSG_REQUIRED in a conversation).
+    let actingFor = {
+        owner: true,
+        callId: null,
+        forMsgId: null,
+        level: "full",
+        group: null,
+        callerId: null,
+        threadId: null,
+    };
     if (router) {
-        const d = router.access(who, threadId ?? null, "read", { callId: callId ?? null });
-        const open = router.callsOf(who);
-        if (d.ok) actingFor = d.actingFor;
-        else if (d.code === "OUTSIDE_CALL" && !threadId && open.length) {
-            // Naming no conversation while answering calls: the most limited of them is whom it acts for.
-            const c = open.reduce((x, y) =>
-                levelRank(y.owner ? "full" : y.level) < levelRank(x.owner ? "full" : x.level) ? y : x,
-            );
-            actingFor = {
-                owner: c.owner,
-                callId: c.id,
-                level: c.owner ? router.ownerLevel() : c.level,
-                group: c.group ?? null,
-                callerId: c.callerId ?? null,
-                threadId: c.threadId,
-            };
-        } else return err(`${d.code}: ${d.message}`);
+        // Naming the message only, the decision is made in its own conversation.
+        const where = threadId ?? (forMsgId ? (router.messageThread?.(forMsgId) ?? null) : null);
+        const d = router.access(who, where, "read", { forMsgId, callId });
+        if (!d.ok) return err(`${d.code}: ${d.message}`);
+        actingFor = d.actingFor;
     }
     const r = await client.request(routing.assistant.url, {
         op,
@@ -172,7 +181,12 @@ export async function assistantReply({ who, routing, router, client, threadId, t
             action: "assistant",
             agent: who.agent?.slug ?? null,
             threadId: threadId ?? null,
-            actingFor: { owner: actingFor.owner, level: actingFor.level, callId: actingFor.callId },
+            actingFor: {
+                owner: actingFor.owner,
+                level: actingFor.level,
+                callId: null,
+                forMsgId: actingFor.forMsgId ?? null,
+            },
             ...Object.fromEntries(Object.entries(a).filter(([k]) => k !== "tools")),
             tools: Array.isArray(a.tools) ? a.tools : [],
         });

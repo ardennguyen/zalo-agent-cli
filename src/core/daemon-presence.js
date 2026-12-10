@@ -226,6 +226,9 @@ export function createDaemonPresence({
         },
     };
 
+    // Kicked, the daemon up for its Zalo Bots only: the kick stays the last word on the socket.
+    let kickHeld = false;
+
     const presence = createPresence({
         ownId,
         host,
@@ -384,6 +387,8 @@ export function createDaemonPresence({
 
         /** The supervisor's state (the socket host's `health.noteSocketState`). */
         noteSocketState(state) {
+            // Kicked and held for the bots: nothing the old supervisor says after the kick changes a state.
+            if (kickHeld) return;
             presence.noteSocketState(state);
             health?.noteSocketState?.(state);
             // A kick is said by the daemon itself: exit 3 (`kicked`) or a yield (`yielded`), never both.
@@ -397,6 +402,25 @@ export function createDaemonPresence({
             presence.noteCatchUpDone({ ms });
             releaseSlot();
         },
+
+        /**
+         * Another session took the account and the daemon stays up for its Zalo Bots only (owner, 2026-12-09): no
+         * socket, no wake, no retry, every request needing the account refused (`KICKED`); health keeps `kicked`.
+         * The caller has said `account_state` `kicked` already; only a restart (a takeover) ends it.
+         */
+        holdOnKick() {
+            if (kickHeld) return;
+            kickHeld = true;
+            health?.noteKickHeld?.();
+            presence.noteKickedHeld();
+            leaseStore.stop();
+            void getSocketHost()
+                .halt()
+                .catch(() => {});
+        },
+
+        /** Whether the daemon is up for its Zalo Bots only after a kick. */
+        kickHeld: () => kickHeld,
 
         /** The socket host's `yieldOnKick`: true when the daemon stays up (`yielded`). */
         yieldOnKick() {

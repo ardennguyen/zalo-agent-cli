@@ -12,6 +12,7 @@ import {
     clearKickMarker,
     endedBy,
     endedByMarker,
+    heldAtStart,
     kickFile,
     readKickMarker,
     readRevokedMarker,
@@ -27,6 +28,24 @@ describe("kick marker", () => {
         dir = mkdtempSync(join(tmpdir(), "zalo-kick-"));
     });
     after(() => rmSync(dir, { recursive: true, force: true }));
+
+    it("a start after a kick or a refused login stays off Zalo until a take-back (owner, 2026-12-09)", () => {
+        const acc = mkdtempSync(join(tmpdir(), "zalo-held-"));
+        try {
+            assert.equal(heldAtStart(acc, { env: {} }), null, "no marker: an ordinary start");
+            writeKickMarker(kickFile(acc), { via: "frame-3000", at: 7 });
+            assert.deepEqual(heldAtStart(acc, { env: {} }), { state: "kicked", at: 7 });
+            for (const v of ["1", "true", "YES"])
+                assert.equal(heldAtStart(acc, { env: { ZALO_TAKE_BACK: v } }), null, `take-back ${v}`);
+            assert.deepEqual(heldAtStart(acc, { env: { ZALO_TAKE_BACK: "0" } }), { state: "kicked", at: 7 });
+            writeRevokedMarker(revokedFile(acc), { at: 9 });
+            assert.deepEqual(heldAtStart(acc, { env: {} }), { state: "signed_out", at: 9 }, "the later end wins");
+            clearKickMarker(kickFile(acc));
+            assert.equal(heldAtStart(acc, { env: {} }), null, "a login or a QR add clears both");
+        } finally {
+            rmSync(acc, { recursive: true, force: true });
+        }
+    });
 
     it("round-trips a kick and forgets it", () => {
         const file = kickFile(dir);

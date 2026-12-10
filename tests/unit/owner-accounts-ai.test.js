@@ -94,15 +94,12 @@ describe("an AI's message through the owner's other account", () => {
             text: "🤖 PM: here is the summary",
             replyTo: { msgId: "m1", senderId: THIRD_SEEN_BY_A },
         });
-        const before = a.calls.list().length;
         const onA = await a.onIncoming(fromB);
         assert.deepEqual([onA.route.to, onA.route.by], ["nobody", "ai"], "never the owner calling, never a reply call");
-        assert.equal(onA.calls, undefined, "no call opened on A");
-        assert.equal(a.calls.list().length, before, "only the third person's call is open");
-        assert.equal(
-            a.calls.list().some((c) => c.owner),
-            false,
-        );
+        assert.equal(onA.calls, undefined, "it reaches no responder on A");
+        // Its sender's rule is never the owner's: answering it reaches nothing outside the group.
+        const devA = { credential: "apikey:ba9876543210", agent: { slug: "dev" } };
+        assert.equal(a.access(devA, "5999", "read", { forMsgId: "m2" }).code, "OUTSIDE_SENDER_RULE");
 
         // The other way: A's Companion answers in the group; B sees it from the owner's other account.
         const fromA = inGroup({
@@ -128,11 +125,10 @@ describe("an AI's message through the owner's other account", () => {
         assert.deepEqual([typedA.route.to, typedA.calls.ai.owner], ["ai", true]);
     });
 
-    it("opens no Companion call with routing off either", async () => {
+    it("reaches no Companion with routing off either", async () => {
         const b = account({ ownId: B_ID, agents: AGENTS_B, routing: routingFor(A_SEEN_BY_B, { enabled: false }) });
         const ai = await b.onIncoming(inGroup({ msgId: "m1", senderId: A_SEEN_BY_B, text: "🤖 Main AI: hi" }));
         assert.equal(ai.calls, undefined);
-        assert.equal(b.calls.list().length, 0);
         const typed = await b.onIncoming(inGroup({ msgId: "m2", senderId: A_SEEN_BY_B, text: "hi" }));
         assert.deepEqual([typed.calls.ai.owner, typed.calls.ai.level], [true, "full"]);
     });
@@ -371,12 +367,7 @@ describe("AI messages across the service's accounts (exact, by the ids each engi
             await c.aiSends("c3");
             const fresh = await d.runtime.onIncoming(shop({ msgId: "c3", senderId: C_SEEN_BY_D, text: "thanks" }));
             assert.deepEqual([fresh.ai, Boolean(fresh.calls?.ai)], [{ by: "service" }, true]);
-            for (const a of [c, d])
-                assert.equal(
-                    a.runtime.calls.list().some((x) => x.owner),
-                    false,
-                    `no owner call on ${a.ownId}, routing ${enabled ? "on" : "off"}`,
-                );
+            assert.equal(fresh.calls.ai.owner, false, `never the owner's, routing ${enabled ? "on" : "off"}`);
         }
     });
 
@@ -410,17 +401,19 @@ describe("AI messages across the service's accounts (exact, by the ids each engi
         assert.equal(r.calls, undefined, "and D's AI answered one already: silence");
     });
 
-    it("a report that comes after the decision ends a call it opened with the owner's rights", async () => {
+    it("a report that comes after the decision takes back the owner's rights its message was given", async () => {
         const fleet = newFleet();
         const c = fleetAccount(fleet, { ownId: C_ID, owners: [E_SEEN_BY_C], settleMs: 0 });
         fleetAccount(fleet, { ownId: E_ID, owners: [C_SEEN_BY_E] });
         const early = await c.runtime.onIncoming(shop({ msgId: "e9", senderId: E_SEEN_BY_C, text: "done" }));
         assert.equal(early.calls.ai.owner, true, "taken for the owner while nothing said otherwise");
+        const ai = { credential: "apikey:0123456789ab", agent: { slug: "ai" } };
+        assert.equal(c.runtime.access(ai, "5999", "full", { forMsgId: "e9" }).ok, true, "the owner's, before");
         await fleet.relay(E_ID, ["e9"]);
         assert.equal(
-            c.runtime.calls.list().some((x) => x.id === early.calls.ai.id),
-            false,
-            "the call ends once the send is known to be an AI's",
+            c.runtime.access(ai, "5999", "read", { forMsgId: "e9" }).code,
+            "OUTSIDE_SENDER_RULE",
+            "never the owner's once the send is known to be an AI's",
         );
     });
 

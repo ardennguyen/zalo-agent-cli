@@ -1,6 +1,6 @@
 /**
  * The Companion Router: routes and the test box, calls (triggers, `@agent`, reply affinity), fallback, staff on their
- * own Zalo, `@agents` and `@end`, and the call model on the tools (tests/unit/access-calls.test.js has the rest).
+ * own Zalo, `@agents` and `@end`, and the Behaviour rules on the tools (tests/unit/access-rules.test.js has the rest).
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
@@ -311,7 +311,7 @@ describe("decide: one handler per message, with the reason", () => {
         assert.equal(decide(msg({ threadType: "group" }), { ...base, cfg: cfg({ routes: [] }) }).by, "default");
     });
 
-    it("only calls come before the table: a trigger, @agent, a reply; the owner's @end ends the calls", () => {
+    it("only calls come before the table: a trigger, @agent, a reply; the owner's @end reaches nobody", () => {
         const c = cfg();
         const ended = decide(msg({ senderId: OWNER, text: "@end" }), { ...base, cfg: c });
         assert.deepEqual([ended.to, ended.by], ["system", "end"]);
@@ -430,13 +430,11 @@ describe("decide: one handler per message, with the reason", () => {
             agentsListText([{ slug: "dev", name: "Dev", presence: { state: "away" } }], "en"),
             /Dev \(@dev\): away/,
         );
-        // Routing holds no conversation: the help names how calls end, never a "focus".
+        // Routing holds no conversation: the help names the rules, never a call to end or a "focus".
         for (const lang of ["en", "vi"]) {
             const text = agentsListText([], lang);
-            assert.match(text, /@end/);
-            assert.match(text, /zalo_inbox done/);
-            assert.match(text, /30/);
-            assert.equal(/focus/i.test(text), false, lang);
+            assert.match(text, lang === "en" ? /rules you set/ : /quy tắc bạn đặt/);
+            assert.equal(/@end|zalo_inbox done|focus/i.test(text), false, lang);
         }
     });
 });
@@ -528,15 +526,16 @@ describe("the runtime in the daemon", () => {
         const dev = { agent: AGENTS[1] };
         const night = { agent: AGENTS[2] };
         assert.deepEqual(
-            runtime.viewFilter([a, g], ai).map((x) => [x.msgId, x.call?.id]),
-            [["m1", a.calls.ai.id]],
+            runtime.viewFilter([a, g], ai).map((x) => [x.msgId, x.call?.forMsgId, x.call?.by]),
+            [["m1", "m1", a.calls.ai.by]],
         );
         assert.deepEqual(
-            runtime.viewFilter([a, g], night).map((x) => [x.msgId, x.role, x.call.level]),
-            [["m1", "observe", "read"]],
+            runtime.viewFilter([a, g], night).map((x) => [x.msgId, x.role, x.call.level, x.call.by]),
+            [["m1", "observe", "reply", "observe"]],
+            "an observer gets the sender's rule as it is (no access block: reply)",
         );
         assert.deepEqual(runtime.viewFilter([a, g], dev), []);
-        // Dev answers no call: it acts for the owner, so "all" shows it everything, none of it for it.
+        // "all" adds every other message to a signed-in agent's view (it acts for the owner), marked not for it.
         assert.deepEqual(
             runtime.viewFilter([a, g], dev, "all").map((x) => [x.msgId, x.forMe]),
             [
@@ -544,11 +543,16 @@ describe("the runtime in the daemon", () => {
                 ["m2", false],
             ],
         );
-        // The companion answers the customer's call (no access block: reply), so rule 5 keeps "all" to that conversation.
         assert.deepEqual(
-            runtime.viewFilter([a, g], ai, "all").map((x) => x.msgId),
-            ["m1"],
+            runtime.viewFilter([a, g], ai, "all").map((x) => [x.msgId, x.forMe]),
+            [
+                ["m1", true],
+                ["m2", false],
+            ],
         );
+        // An agent on a server that asks for no token: no other conversation's content without a message it answers.
+        const walkin = { credential: "open", agent: { ...AGENTS[1], slug: "walkin", credential: "open" } };
+        assert.deepEqual(runtime.viewFilter([a, g], walkin, "all"), []);
     });
 
     it("an agent turned off: the auto-reply step answers the customer once, the owner is told in My Documents", async () => {
@@ -608,8 +612,8 @@ describe("the runtime in the daemon", () => {
             runtime.viewFilter([m1, m2], ai).map((x) => x.msgId),
             ["m1"],
         );
-        assert.equal(m1.calls.ai.level, "reply", "the notifier's call is capped at reply");
-        assert.equal(runtime.access(ai, CUSTOMER, "reply").ok, true, "it may send its notice");
+        assert.deepEqual([m1.calls.ai.level, m1.calls.ai.by], ["reply", "absence"], "the sender's rule as it is");
+        assert.equal(runtime.access(ai, CUSTOMER, "reply", { forMsgId: "m1" }).ok, true, "it may send its notice");
         // Dev comes back: it gets what was queued, in order.
         conn = { online: true, since: 0 };
         const dev = { agent: AGENTS[1] };
@@ -713,8 +717,15 @@ describe("the tools with routing on", () => {
 
     it("the owner's own send pauses nothing (owner, 2026-11-30), and route_test says who would get a message", async () => {
         const { call, runtime } = tools({ credential: "apikey:0123456789ab" });
+        await runtime.onIncoming(msg({ msgId: "p1" }));
         await runtime.onOwn(msg({ isSelf: true }), { byAgent: false });
-        const r = await call("zalo_send_message", { threadId: CUSTOMER, threadType: 0, text: "hi", format: "plain" });
+        const r = await call("zalo_send_message", {
+            threadId: CUSTOMER,
+            threadType: 0,
+            text: "hi",
+            format: "plain",
+            forMsgId: "p1",
+        });
         assert.equal(r.error, undefined, "agents stay ready while the owner writes");
         const t = await call("zalo_inbox", {
             action: "route_test",
@@ -725,7 +736,11 @@ describe("the tools with routing on", () => {
         assert.deepEqual([t.to, t.by], ["staff:lan", "trigger"]);
         const who = await call("zalo_inbox", { action: "whoami" });
         assert.deepEqual(who.routing, { enabled: true });
-        assert.deepEqual([who.calls, who.actsFor], [[], "owner"]);
+        assert.deepEqual(
+            [who.calls, who.actsFor],
+            [[], "owner"],
+            "the Companion's key acts for the owner (2026-12-10)",
+        );
     });
 
     it("routing holds no conversation: the tagged message and replies quoting it, nothing more (owner, 2026-11-30)", async () => {
@@ -742,49 +757,91 @@ describe("the tools with routing on", () => {
         const reply = await runtime.onIncoming(msg({ msgId: "m3", text: "more on that", replyTo: { msgId: "m1" } }));
         assert.deepEqual([reply.route.to, reply.route.by], ["dev", "reply"], "a reply quoting the tagged message");
         // The agent answers there, and its send takes nothing either.
-        const r = await call("zalo_send_message", { threadId: CUSTOMER, threadType: 0, text: "done", format: "plain" });
+        const r = await call("zalo_send_message", {
+            threadId: CUSTOMER,
+            threadType: 0,
+            text: "done",
+            format: "plain",
+            forMsgId: "m3",
+        });
         assert.equal(r.error, undefined);
-        assert.equal(r.callId, reply.calls.dev.id, "the send names the call it answered");
+        assert.equal(r.callId, undefined, "there are no calls to name");
+        assert.equal(reply.calls.dev.forMsgId, "m3");
         assert.equal((await runtime.onIncoming(msg({ msgId: "m4", text: "thanks" }))).route.to, "ai");
     });
 
-    it("a call is the permission on every tool: the caller's level there, nothing elsewhere, until done", async () => {
+    it("the rules on every tool: the message's sender's level there, nothing elsewhere; naming none, the owner", async () => {
         const routing = {
             ...ROUTING,
             routes: [{ id: "pm", target: "dev", match: { trigger: { word: "#pm", who: "anyone" } } }],
             default: { target: "ai" },
-            access: { groups: [{ id: "me", who: "owner", level: "full" }], default: "read" },
+            access: {
+                groups: [
+                    { id: "me", who: "owner", level: "full" },
+                    { id: "team", who: "people", users: ["5099"], level: "full" },
+                ],
+                default: "read",
+            },
         };
         const { call, runtime, sent } = tools({ credential: "apikey:ba9876543210" }, routing);
         const refused = (r, code) => new RegExp(`^Error: ${code}`).test(r.error ?? "");
-        // No call: Dev acts for the owner.
-        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "OUTSIDE_CALL"), false);
+        // Let through by the rules (the handler may still say the bare test server has no cache).
+        const allowed = (r) => !refused(r, "(CALLER_LEVEL|OUTSIDE_SENDER_RULE|UNKNOWN_MESSAGE)");
         const m = await runtime.onIncoming(msg({ msgId: "m1", text: "#pm the report" }));
-        assert.equal(m.calls.dev.level, "read");
-        // The customer's rule is read: Dev reads there, does not answer, and is kept out of everything else.
-        assert.equal(refused(await call("zalo_get_history", { threadId: CUSTOMER, limit: 5 }), "OUTSIDE_CALL"), false);
-        assert.equal(refused(await call("zalo_get_history", { threadId: CUSTOMER, limit: 5 }), "CALLER_LEVEL"), false);
-        const send = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
+        assert.deepEqual([m.calls.dev.level, m.calls.dev.forMsgId, m.calls.dev.id], ["read", "m1", null]);
+        // Answering m1: the customer's rule is read. Dev reads there and does not answer; elsewhere nothing.
+        const named = { forMsgId: "m1" };
+        assert.equal(allowed(await call("zalo_get_history", { threadId: CUSTOMER, limit: 5, ...named })), true);
+        const send = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain", ...named });
         assert.equal(refused(send, "CALLER_LEVEL"), true);
-        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "OUTSIDE_CALL"), true);
-        assert.equal(refused(await call("zalo_lookup_user", { phone: "0901234567" }), "OUTSIDE_CALL"), true);
         assert.equal(
-            refused(await call("zalo_inbox", { action: "guidelines", threadId: "5099" }), "OUTSIDE_CALL"),
+            refused(await call("zalo_get_history", { threadId: "5099", limit: 5, ...named }), "OUTSIDE_SENDER_RULE"),
             true,
         );
-        // Telling the owner in My Documents is always allowed.
+        // Telling the owner in My Documents while answering a message is allowed.
         const before = sent.length;
-        const note = await call("zalo_send_message", { threadId: MYDOCS, text: "a customer asked", format: "plain" });
+        const note = await call("zalo_send_message", {
+            threadId: MYDOCS,
+            text: "a customer asked",
+            format: "plain",
+            ...named,
+        });
         assert.equal(note.error, undefined);
         assert.equal(sent.length, before + 1);
-        // A closed call named is refused; done closes the open one, and Dev acts for the owner again.
-        const closed = await call("zalo_get_history", { threadId: CUSTOMER, callId: "c0000000000ff" });
-        assert.equal(refused(closed, "CALL_CLOSED"), true);
-        const done = await call("zalo_inbox", { action: "done", callId: m.calls.dev.id });
-        assert.deepEqual(done.closed, [m.calls.dev.id]);
-        assert.equal(refused(await call("zalo_get_history", { threadId: "5099", limit: 5 }), "OUTSIDE_CALL"), false);
-        const ok = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
-        assert.equal(ok.error, undefined);
+        // Naming no message, Dev's key acts for the owner (owner, 2026-12-10): it reads and sends anywhere, My
+        // Documents included, whatever the rule for the people there (the customer's is read).
+        assert.equal(allowed(await call("zalo_get_history", { threadId: "5099", limit: 5 })), true);
+        const noMessage = await call("zalo_send_message", { threadId: CUSTOMER, text: "hi", format: "plain" });
+        assert.equal(noMessage.error, undefined, noMessage.error);
+        const mdNoMessage = await call("zalo_send_message", { threadId: MYDOCS, text: "x", format: "plain" });
+        assert.equal(mdNoMessage.error, undefined, mdNoMessage.error);
+        assert.equal(
+            refused(await call("zalo_search_messages", { query: "report" }), "FOR_MSG_REQUIRED"),
+            false,
+            "search hits too",
+        );
+        assert.deepEqual(
+            sent.slice(before + 1).map((x) => x.threadId),
+            [CUSTOMER, MYDOCS],
+            "both were sent",
+        );
+        // A call id of an older engine is ignored, never refused for being closed; `done` changes nothing.
+        const old = await call("zalo_get_history", { threadId: "5099", limit: 5, callId: "c0000000000ff" });
+        assert.equal(allowed(old), true, "as if no message were named");
+        assert.deepEqual(await call("zalo_inbox", { action: "done", callId: "c0000000000ff" }), {
+            action: "done",
+            closed: [],
+            open: [],
+        });
+        assert.equal(
+            refused(await call("zalo_get_history", { threadId: "5099", limit: 5, ...named }), "OUTSIDE_SENDER_RULE"),
+            true,
+            "nothing was closed: the message decides as before",
+        );
+        assert.equal(
+            refused(await call("zalo_get_history", { threadId: CUSTOMER, forMsgId: "nope" }), "UNKNOWN_MESSAGE"),
+            true,
+        );
     });
 
     it("right after a start, a message where a route's label is goes to that route, not the default", async () => {
@@ -859,6 +916,7 @@ describe("the owner's own channels (owner, 2026-12-02)", () => {
             {
                 handler: "agent:dev",
                 words: ["ai", "trợlý"],
+                names: [["ai"], ["trợ", "lý"]],
             },
         );
         assert.equal(checkRouting({}).value.myDocuments, null);
@@ -884,6 +942,114 @@ describe("the owner's own channels (owner, 2026-12-02)", () => {
         const m = msg({ threadId: "zb:shop:u1", senderId: "u1", channel: { kind: "bot", bot: "shop" } });
         assert.equal(decide(m, { ...base, cfg: c, botOwner: true }).to, "dev");
         assert.equal(decide(m, { ...base, cfg: c }).to, "ai");
+    });
+});
+
+describe("My Documents: the call forms that work elsewhere (owner, 2026-12-09)", () => {
+    // The Companion by the short name `nova-ai`, its name of two words, a call name with accents.
+    const COMPANION = checkAgents([
+        { slug: "nova-ai", name: "Nova AI", credential: "apikey:0123456789ab", kind: "companion" },
+        { slug: "dev", name: "Dev", credential: "apikey:ba9876543210" },
+    ]).value;
+    const c = checkRouting({
+        enabled: true,
+        myDocuments: { handler: "companion" },
+        callNames: { "nova-ai": ["Trợ Lý Nhà", "@Bé Đậu"] },
+        default: { target: "human" },
+    }).value;
+    const mine = (text) => msg({ threadId: MYDOCS, senderId: OWNER, isSelf: true, text });
+    const to = (text) => decide(mine(text), { cfg: c, agents: COMPANION, now: DAY, myDocuments: true }).to;
+
+    it("its name of several words calls it, in any case: @ in call position, # anywhere, the plain name first", () => {
+        assert.equal(to("@Nova AI tóm tắt hôm nay"), "nova-ai", "the bug: a two-word name went to nobody");
+        assert.equal(to("@nova ai nhắc anh"), "nova-ai");
+        assert.equal(to("@NOVA AI"), "nova-ai");
+        assert.equal(to("chào @Nova AI, xem giúp"), "nova-ai", "among the first words");
+        assert.equal(to("mua sữa #Nova AI"), "nova-ai", "a tag at the end");
+        assert.equal(to("mua sữa #NovaAI rồi về"), "nova-ai", "a tag of the name run together, anywhere");
+        assert.equal(to("Nova AI, nhắc anh mai họp"), "nova-ai", "the plain name followed by a comma");
+        assert.equal(to("@nova-ai xem"), "nova-ai", "its slug");
+    });
+
+    it("its call names, accents and case ignored", () => {
+        assert.equal(to("@Trợ Lý Nhà tóm tắt"), "nova-ai");
+        assert.equal(to("@tro ly nha tom tat"), "nova-ai", "without accents");
+        assert.equal(to("@bé đậu ơi"), "nova-ai");
+        assert.equal(to("@BE DAU oi"), "nova-ai");
+        assert.equal(to("ghi lại #BéĐậu nhé"), "nova-ai");
+    });
+
+    it("anything else stays a note: not tagged, further into a sentence, quoted, another agent", () => {
+        assert.equal(to("ghi chú cho mình"), "nobody");
+        assert.equal(to("Nova AI là gì nhỉ"), "nobody", "the plain name starting a sentence is the owner's words");
+        assert.equal(to("mai nhớ hỏi lại @Nova AI sau"), "nobody", "@ further into a sentence");
+        assert.equal(to('ghi "@Nova AI" vào sổ'), "nobody", "quoted");
+        assert.equal(to("@dev xem lỗi"), "nobody", "another agent: the Companion handles My Documents");
+    });
+
+    it("route_test on `me` or the account's own thread takes the same path as the live message", async () => {
+        const routing = {
+            ...ROUTING,
+            myDocuments: { handler: "companion" },
+            callNames: { ai: ["Trợ Lý Nhà"] },
+        };
+        const { runtime } = rig(routing);
+        const live = await runtime.onIncoming(mine("@Trợ lý nhà tóm tắt"));
+        assert.deepEqual([live.route.to, live.route.by], ["ai", "myDocuments"]);
+        for (const threadId of ["me", "ME", MYDOCS, "1001"]) {
+            const t = (text) => runtime.test({ threadId, threadType: "dm", senderId: null, isSelf: true, text });
+            assert.deepEqual([t("@tro ly nha tom tat").to, t("@tro ly nha tom tat").by], ["ai", "myDocuments"]);
+            assert.deepEqual([t("ghi chú").to, t("ghi chú").by], ["nobody", "myDocuments"], threadId);
+            assert.equal(t("hello").to, "nobody", "a note in My Documents, as live; a chat would go to the routes");
+        }
+        // A conversation of someone else: the routes, as before.
+        assert.equal(runtime.test(msg({ text: "hello" })).to, "ai");
+    });
+});
+
+describe("a Zalo Bot's message no route takes (owner, 2026-12-09)", () => {
+    const c = (patch = {}) => checkRouting({ enabled: true, routes: [], default: { target: "human" }, ...patch }).value;
+    const bot = (text = "hi") =>
+        msg({ threadId: "zb:shop:u1", senderId: "u1", text, channel: { kind: "bot", bot: "shop" } });
+
+    it("goes to the Companion when it is on, whatever the default target", () => {
+        for (const target of ["human", "nobody", "dev", "staff:lan"]) {
+            const d = decide(bot(), {
+                cfg: c({ default: { target } }),
+                agents: AGENTS,
+                now: DAY,
+                presenceOf: listening,
+            });
+            assert.deepEqual([d.to, d.by], ["ai", "bot"], target);
+        }
+        // A personal message is unchanged: the default route.
+        assert.equal(decide(msg(), { cfg: c(), agents: AGENTS, now: DAY, presenceOf: listening }).to, "human");
+    });
+
+    it("a call, a rule of the table and the bot's own handler still come first", () => {
+        const routes = [{ id: "b", target: "night", match: { channel: ["bot:shop"] } }];
+        assert.equal(
+            decide(bot(), { cfg: c({ routes }), agents: AGENTS, now: DAY, presenceOf: listening }).to,
+            "night",
+        );
+        assert.equal(
+            decide(bot(), { cfg: c(), agents: AGENTS, now: DAY, presenceOf: listening, botTarget: "dev" }).to,
+            "dev",
+        );
+    });
+
+    it("with the Companion off (turned off, or none on the account), the default route as before", () => {
+        const off = (slug) => ({ state: slug === "ai" ? "disabled" : "listening" });
+        const d = decide(bot(), { cfg: c(), agents: AGENTS, now: DAY, presenceOf: off });
+        assert.deepEqual([d.to, d.by], ["human", "default"]);
+        const none = AGENTS.filter((a) => a.kind !== "companion");
+        assert.equal(decide(bot(), { cfg: c(), agents: none, now: DAY, presenceOf: listening }).to, "human");
+    });
+
+    it("the bot handler's agent turned off falls to the Companion before the default", () => {
+        const off = (slug) => ({ state: slug === "dev" ? "disabled" : "listening" });
+        const d = decide(bot(), { cfg: c(), agents: AGENTS, now: DAY, presenceOf: off, botTarget: "dev" });
+        assert.deepEqual([d.to, d.before], ["ai", "dev"]);
     });
 });
 

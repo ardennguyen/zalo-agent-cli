@@ -457,6 +457,17 @@ describe("socket supervisor states", () => {
         assert.equal(health.snapshot().socket.state, "up");
     });
 
+    it("kicked and kept up for the bots: kicked until a restart, whatever the old socket says, with its warning", () => {
+        health.noteUp();
+        health.noteSocketState("kicked");
+        health.noteKickHeld();
+        health.noteSocketState("connecting");
+        health.noteSocketState("offline");
+        health.noteDown(1000);
+        assert.equal(health.snapshot().socket.state, "kicked");
+        assert.match(health.snapshot().warnings.join("\n"), /stays up for its Zalo Bots only/);
+    });
+
     it("never undoes a shutdown", () => {
         health.noteStopping();
         health.noteSocketState("kicked");

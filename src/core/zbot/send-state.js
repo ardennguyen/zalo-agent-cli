@@ -4,6 +4,10 @@
  * month; a 429 from Zalo marks it reached until the month turns), and the conversations a bot may write to (Zalo lets
  * a bot message only people who wrote to it: a first message elsewhere is refused here, BOT_NO_CONTACT).
  *
+ * It also keeps what notice-only mode needs (./channel.js): each person's direct chat with a bot (the owner's chats
+ * are found by his bot-scoped id), and the outage in progress while the account is open elsewhere (when it started,
+ * the chats told, the owner notices sent, the messages held for the agents until the account is back).
+ *
  * The counts and contacts are sealed in the account folder (`bots-state.json`), so a restart keeps them.
  */
 import { existsSync } from "node:fs";
@@ -15,6 +19,8 @@ const SPEC = Object.freeze({ kind: "bots-state", use: "boot" });
 const SAVE_DELAY_MS = 2000;
 /** The most conversations remembered per bot (Zalo's free plan: 50 users a bot). */
 const MAX_CONTACTS = 100_000;
+/** The most messages held for the agents during one outage (the store keeps every one anyway). */
+export const MAX_HELD = 2000;
 
 /**
  * The month a time falls in, as Zalo bills (Vietnam's time zone): `YYYY-MM`.
@@ -135,6 +141,65 @@ export function createBotState({ accountDir = null, now = Date.now, log = () => 
     }
     return {
         quota,
+        /** A direct message from `senderId` came in `chatId`: that person's chat with the bot. */
+        noteDm(slug, senderId, chatId) {
+            if (!senderId || !chatId) return;
+            const b = botOf(slug);
+            b.dms ??= {};
+            if (b.dms[String(senderId)] === String(chatId)) return;
+            b.dms[String(senderId)] = String(chatId);
+            const keys = Object.keys(b.dms);
+            if (keys.length > MAX_CONTACTS) delete b.dms[keys[0]];
+            changed();
+        },
+        /** A person's direct chat with the bot (by the bot-scoped id), or null when none is known. */
+        dmOf: (slug, senderId) => botOf(slug).dms?.[String(senderId)] ?? null,
+        /**
+         * The outage in progress (the account open elsewhere), or null: `{since, reason, told: {bot: [chatId]},
+         * ownerSent, held: [{bot, message, opts}]}`.
+         */
+        outage: () => state.outage ?? null,
+        /** Start an outage, or keep the one already in progress (a restart during it). */
+        beginOutage({ since, reason }) {
+            if (!state.outage) {
+                state.outage = { since, reason, told: {}, ownerSent: 0, held: [] };
+                changed();
+            }
+            return state.outage;
+        },
+        /** Whether a chat was told of this outage; marks it told. */
+        tellOnce(slug, chatId) {
+            const o = state.outage;
+            if (!o) return false;
+            const list = (o.told[slug] ??= []);
+            if (list.includes(String(chatId))) return false;
+            list.push(String(chatId));
+            changed();
+            return true;
+        },
+        /** One owner notice of this outage went out. */
+        noteOwnerSent() {
+            if (!state.outage) return;
+            state.outage.ownerSent += 1;
+            changed();
+        },
+        /** Hold a message for the agents until the account is back; false when the hold is full. */
+        hold(item) {
+            const o = state.outage;
+            if (!o || o.held.length >= MAX_HELD) return false;
+            o.held.push(item);
+            changed();
+            return true;
+        },
+        /** End the outage: the messages held, oldest first. */
+        endOutage() {
+            const held = state.outage?.held ?? [];
+            if (state.outage) {
+                delete state.outage;
+                changed();
+            }
+            return held;
+        },
         /** A message from `chatId` (and its sender) reached the bot: the bot may write there from now on. */
         noteContact(slug, chatId, senderId = null) {
             const s = setsOf(slug);

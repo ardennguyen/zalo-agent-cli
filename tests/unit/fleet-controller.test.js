@@ -145,7 +145,7 @@ async function rig({ now = Date.now, accounts = [A, B], extra = {} } = {}) {
             start: async (id) => (calls.push(["start", id]), { ok: true, detail: "started" }),
             stop: async (id) => (calls.push(["stop", id]), { ok: true, detail: "stopped" }),
             restart: async (id) => (calls.push(["restart", id]), { ok: true, detail: "restarted" }),
-            status: async () => ({ running: false, state: "inactive" }),
+            status: async (id) => ({ running: Boolean(probes.get(id)?.running), state: "inactive" }),
         },
         listAccounts: () => accounts.map((ownId) => ({ ownId })),
         probe: async (id) => probes.get(id),
@@ -263,6 +263,18 @@ describe("controller routes", () => {
         await controller.poll();
         const r = await call(`/accounts/${A}/start`, { method: "POST" });
         assert.equal(r.body.takeover, true);
+    });
+
+    it("a kicked daemon still up for its Zalo Bots: polled as kicked, never restarted by itself; a start is a restart (takeover)", async () => {
+        const { call, calls, controller, probes } = await rig();
+        probes.set(A, { running: true, pid: 77, health: { socket: { state: "kicked" } } });
+        await controller.poll();
+        await controller.poll();
+        assert.equal(controller.states()[A], "kicked");
+        assert.deepEqual(calls, [], "nothing restarts it on its own");
+        const r = await call(`/accounts/${A}/start`, { method: "POST" });
+        assert.deepEqual([r.status, r.body.takeover], [200, true]);
+        assert.deepEqual(calls, [["restart", A]], "a start of a running kicked daemon restarts it");
     });
 
     it("logout is guarded: one call does nothing, the token works once, for that action and account only", async () => {

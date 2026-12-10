@@ -13,7 +13,9 @@
  * what the daemon does around it:
  *
  *  - **kicked**: another session took the account. The daemon ends with its own
- *    exit code and does not come back by itself.
+ *    exit code and does not come back by itself, unless `onKicked` keeps it up for
+ *    the account's Zalo Bots (it returns true): then the socket is let go for good,
+ *    with no retry and no reconnect (owner, 2026-12-09).
  *  - **session refused, or stuck**: the socket cannot be kept alive on this
  *    session. Log in again, and only then. A login that Zalo refuses three times
  *    in a row ends the daemon with its own exit code; a login that fails because
@@ -94,7 +96,8 @@ const sleepFor = (ms, signal) =>
  * @param {(level: "info"|"warn"|"error", message: string) => void} opts.log
  * @param {() => Promise<object>} opts.relogin - clear the old session, log in, attach the daemon's handlers
  *   to the new API, and return it
- * @param {() => void} opts.onKicked - end the daemon: release the lock, exit with `EXIT_CODE.KICKED`
+ * @param {() => (boolean|void)} opts.onKicked - end the daemon: release the lock, exit with `EXIT_CODE.KICKED`; or
+ *   keep it up for the account's Zalo Bots only and return true (the socket is let go for good)
  * @param {(err: unknown) => void} opts.onRevoked - end the daemon: release the lock, exit with `EXIT_CODE.SESSION_REVOKED`
  * @param {() => boolean} opts.isStopping
  * @param {{noteSocketState: (state: string) => void}} [opts.health]
@@ -140,6 +143,8 @@ export function createSocketHost({
     let currentApi = null;
     // On-demand presence: no supervisor on purpose (parked, or yielded to another session after a kick).
     let parked = false;
+    // Kept up after a kick for the account's Zalo Bots: nothing logs in or opens a socket again.
+    let keptAfterKick = false;
     let parking = false;
     // What the last session's login learned about maintenance; the question carries it, as Zalo's does.
     let gateKeys = {};
@@ -188,7 +193,7 @@ export function createSocketHost({
             const end = (info) => {
                 if (kickFile) writeKickMarker(kickFile, { via, reason: info ?? null });
                 if (yieldTo({ via, reason: info ?? null }, sup)) return;
-                onKicked();
+                if (onKicked() === true) letGoAfterKick(sup);
             };
             if (!reason) return end(null);
             // Let Zalo's answer to "why" reach the log before the process ends, but never wait long for it.
@@ -263,6 +268,23 @@ export function createSocketHost({
         return true;
     }
 
+    /**
+     * The daemon stays up after a kick for its Zalo Bots only: the kicked supervisor is disposed (it never retries a
+     * kick) and nothing opens a socket again; only a restart does.
+     */
+    function letGoAfterKick(sup) {
+        keptAfterKick = true;
+        if (sup && supervisor === sup) supervisor = null;
+        sup?.dispose?.();
+        parked = true;
+        currentApi = null;
+        log(
+            "warn",
+            "Staying up for this account's Zalo Bots only: the Zalo socket stays closed and is never reopened by " +
+                "itself. Close the other session, then restart the daemon to take the account back.",
+        );
+    }
+
     /** Take over a (new) API: replace the old supervisor and start the new one. */
     function start(api) {
         currentApi = api;
@@ -299,7 +321,8 @@ export function createSocketHost({
      * (kicked, refused) or is stopping. Never runs twice at once.
      */
     async function reloginNow(why) {
-        if (reloginRunning || isStopping()) return;
+        // Kept up after a kick for the bots only: the kick is the last word on this login.
+        if (reloginRunning || isStopping() || keptAfterKick) return;
         reloginRunning = true;
         let refused = 0;
         try {
@@ -324,7 +347,7 @@ export function createSocketHost({
                     if (kind === "kicked") {
                         log("error", "Zalo answered the login with a kick: another session holds the account.");
                         if (yieldTo({ via: "login", reason: null }, null)) return;
-                        onKicked();
+                        if (onKicked() === true) letGoAfterKick(null);
                         return;
                     }
                     if (kind === "maintenance") {

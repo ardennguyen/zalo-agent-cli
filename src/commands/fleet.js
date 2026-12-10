@@ -75,12 +75,20 @@ import { applyPolicy, checkQrAdd, effectivePolicy, ownerOf } from "../core/polic
 import { hostUsageAsync } from "../core/storage-quota.js";
 import { createAccessApi } from "../core/access-api.js";
 import { resolvePublicUrl, resolveTrustedProxies, validatePublicUrl } from "../core/deploy-policy.js";
-import { endedByMarker, kickFile, readKickMarker, readRevokedMarker, revokedFile } from "../core/kick-marker.js";
+import {
+    clearKickMarker,
+    endedByMarker,
+    kickFile,
+    readKickMarker,
+    readRevokedMarker,
+    revokedFile,
+} from "../core/kick-marker.js";
 import { sessionExpiryFor } from "../core/session-expiry.js";
 import { createSessionNotices, fileNoticeStore, sessionExpiryFromMarker } from "../core/session-notice.js";
 import { fleetPurge } from "../core/fleet-purge.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { envForAccount, loadMCPConfig } from "../mcp/mcp-config.js";
+import { keepAlive } from "../mcp/mcp-http-transport.js";
 import { error, info, output, success, warning } from "../utils/output.js";
 import { setStderrPrivacy } from "../core/log-privacy.js";
 
@@ -125,6 +133,25 @@ function isHostName(host) {
  * @param {string[]} ids
  * @returns {Array<{ ownId: string, name: string }>}
  */
+/**
+ * `--take-back`: forget the kick of each named account, so its next start logs in again (never every account at once).
+ *
+ * @param {string[]} ids - the accounts named on the command line
+ * @param {string[]} ownIds - the same, as registered
+ */
+function takeBackAccounts(ids, ownIds) {
+    if (!ids.length) {
+        error("--take-back needs the accounts named: it never takes every account back at once.");
+        process.exit(1);
+    }
+    for (const id of ownIds) {
+        const file = kickFile(getAccountDir(id));
+        if (!readKickMarker(file)) continue;
+        clearKickMarker(file);
+        console.error(`  ● ${id}: taken back (its kick is forgotten; it logs in on this start)`);
+    }
+}
+
 function pickAccounts(ids) {
     const all = listAccounts();
     if (!all.length) {
@@ -430,10 +457,19 @@ export function registerFleetCommands(program) {
             "Read <dir>/<ownId>.env into each spawned daemon's environment (its token, port, webhook); a unit reads its own",
         )
         .option("--dry-run", "Print the plan and start nothing")
+        .option(
+            "--take-back",
+            "Take the named accounts back from another session: forget their kick (a kicked account otherwise starts with no Zalo connection)",
+        )
         .action(async (ids, opts) => {
             const batch = intOption("--batch", opts.batch, 1, 100);
             const staggerSec = intOption("--stagger", opts.stagger, 0, 3600);
             const accounts = pickAccounts(ids);
+            if (opts.takeBack && !opts.dryRun)
+                takeBackAccounts(
+                    ids,
+                    accounts.map((a) => a.ownId),
+                );
             const ports = portsFor(accounts);
             const idle = accounts.filter((a) => !getDaemonStatus(getAccountDir(a.ownId)).running);
             const sup = await supervisorsOf(idle.map((a) => a.ownId));
@@ -525,7 +561,16 @@ export function registerFleetCommands(program) {
         .option("--stagger <seconds>", "Pause between batches (default 15)", "15")
         .option("--env-dir <dir>", "Read <dir>/<ownId>.env into each spawned daemon's environment")
         .option("--dry-run", "Print the plan and change nothing")
+        .option(
+            "--take-back",
+            "Take the named accounts back from another session: forget their kick (a kicked account otherwise restarts with no Zalo connection)",
+        )
         .action(async (ids, opts) => {
+            if (opts.takeBack && !opts.dryRun)
+                takeBackAccounts(
+                    ids,
+                    pickAccounts(ids).map((a) => a.ownId),
+                );
             if (!ids.length && !opts.unhealthy && !opts.all) {
                 error(
                     "Name the accounts to restart, or pass --unhealthy or --all (a bare `fleet restart` restarts nothing).",
@@ -867,6 +912,14 @@ export function registerFleetCommands(program) {
                     };
                 },
                 relay: (ownId, path, params) => callViaDaemon(getAccountDir(ownId), path, params),
+                // A start or restart through the controller takes a kicked account back (as when a kick always ended
+                // the daemon): its kick is forgotten first, so the new daemon logs in (src/core/kick-marker.js).
+                takeBack: (ownId) => {
+                    const file = kickFile(getAccountDir(ownId));
+                    if (!readKickMarker(file)) return false;
+                    clearKickMarker(file);
+                    return true;
+                },
                 runCli: (args) => runSelf(args),
                 jobs,
                 host: createHostMetrics(),
@@ -911,10 +964,12 @@ export function registerFleetCommands(program) {
                 accessApi: createAccessApi({ config, accountEnv, log }),
                 log,
             });
-            const server = app.listen(port, host, () => {
-                info(`Fleet controller on http://${host}:${port}/zalo/admin (supervisor: ${driver.kind})`);
-                if (accountsDir) info(`A QR-added account's data goes to ${accountsDir}/<ownId>`);
-            });
+            const server = keepAlive(
+                app.listen(port, host, () => {
+                    info(`Fleet controller on http://${host}:${port}/zalo/admin (supervisor: ${driver.kind})`);
+                    if (accountsDir) info(`A QR-added account's data goes to ${accountsDir}/<ownId>`);
+                }),
+            );
             server.on("error", (e) => {
                 error(`Cannot listen on ${host}:${port}: ${e.message}`);
                 process.exit(1);

@@ -1,8 +1,11 @@
 /**
- * The call model on every tool that acts in a conversation (3.9.0): while an agent answers calls, a tool call naming
- * a conversation outside them is refused OUTSIDE_CALL before anything reaches Zalo, whether it names the conversation
- * or only a message, a poll or a reminder in it; inside a call the caller's level decides (CALLER_LEVEL). With no call
- * open the agent acts for the owner. The lists of zalo_conversation show only what the caller may read.
+ * The Behaviour rules on every tool that acts in a conversation (3.11): a tool call answering a message (`forMsgId`)
+ * that names a conversation outside that message's is refused OUTSIDE_SENDER_RULE before anything reaches Zalo,
+ * whether it names the conversation or only a message, a poll or a reminder in it; in the message's conversation its
+ * sender's level decides (CALLER_LEVEL). Naming no message, every signed-in connection (the owner's key, an agent's
+ * key, an OAuth sign-in tied to an agent) acts for the owner (owner, 2026-12-10); only an agent on a server that asks
+ * for no token may just look things up (FOR_MSG_REQUIRED). The lists of zalo_conversation show only what the caller
+ * may read.
  */
 import { SANDBOX_HOME, SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
@@ -21,14 +24,20 @@ before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
 
 const OWN_ID = "1001";
 const MYDOCS = "9009";
-const MINE = "5001"; // a customer's call to dev (reply)
-const OTHERS = "5002"; // no call
-const MY_GROUP = "8001"; // a team group's call to dev (full)
-const OTHER_GROUP = "8002"; // no call
+const MINE = "5001"; // a customer's message to dev, m1 (reply)
+const OTHERS = "5002"; // nothing sent to dev; the default rule (reply)
+const MY_GROUP = "8001"; // a team group's message to dev, m2 (full)
+const OTHER_GROUP = "8002"; // nothing sent to dev; the default rule (reply)
 const DEV = { credential: "apikey:ba9876543210" };
+const OWNER_KEY = { credential: "apikey:feedfeedfeed" };
+// An OAuth sign-in the owner approved on dev's address (the grant names the agent).
+const DEV_OAUTH = { credential: "oauth:claudeapp/g1", agent: "dev" };
+// An agent on a server that asks for no token: the one connection that proves no approval.
+const WALKIN = { credential: "open" };
 const AGENTS = checkAgents([
     { slug: "ai", name: "AI", credential: "apikey:0123456789ab", kind: "companion" },
     { slug: "dev", name: "Dev", credential: "apikey:ba9876543210" },
+    { slug: "walkin", name: "Walk-in", credential: "open" },
 ]).value;
 const ROUTING = {
     enabled: true,
@@ -78,10 +87,11 @@ function seed() {
 }
 
 /**
- * The tools of one daemon with routing on, as `who`; `calls` lists what reached the session. With `open`, dev answers
- * a call in MINE (the customer's, reply) and one in MY_GROUP (the team's, full).
+ * The tools of one daemon with routing on, as `who`; `calls` lists what reached the session. With `open`, dev is given
+ * m1 in MINE (the customer's, reply) and m2 in MY_GROUP (the team's, full); every call names `forMsgId` (m1 unless
+ * said otherwise; null: none).
  */
-async function tools({ routing = ROUTING, who = DEV, open = true } = {}) {
+async function tools({ routing = ROUTING, who = DEV, open = true, forMsgId = "m1" } = {}) {
     seed();
     const calls = [];
     const api = {
@@ -143,7 +153,7 @@ async function tools({ routing = ROUTING, who = DEV, open = true } = {}) {
         undefined,
     );
     const call = async (n, args) => {
-        const r = await registered.get(n)({ allowUnknown: true, ...args }, {});
+        const r = await registered.get(n)({ allowUnknown: true, ...(forMsgId ? { forMsgId } : {}), ...args }, {});
         const text = r.content?.[0]?.text ?? "";
         if (r.isError) return { error: text };
         try {
@@ -154,11 +164,11 @@ async function tools({ routing = ROUTING, who = DEV, open = true } = {}) {
     };
     return { call, calls, runtime };
 }
-const outside = (r) => /^Error: OUTSIDE_CALL/.test(r.error ?? "");
+const outside = (r) => /^Error: OUTSIDE_SENDER_RULE/.test(r.error ?? "");
 const level = (r) => /^Error: CALLER_LEVEL/.test(r.error ?? "");
 
-describe("the call model on the tools that act in a conversation", () => {
-    it("zalo_react: refused outside the calls, sent inside one", async () => {
+describe("the Behaviour rules on the tools that act in a conversation", () => {
+    it("zalo_react: refused outside the message's conversation, sent inside it", async () => {
         const { call, calls } = await tools();
         const r = await call("zalo_react", { msgId: "7100000000002", threadId: OTHERS, reaction: ":>" });
         assert.equal(outside(r), true, r.error);
@@ -180,8 +190,11 @@ describe("the call model on the tools that act in a conversation", () => {
         assert.equal(level(await call("zalo_delete_message", { msgId: "7100000000001", dryRun: true })), true);
         // A message the cache does not know: its conversation cannot be checked, so it is refused.
         const unknown = await call("zalo_delete_message", { msgId: "7100000000999", dryRun: true });
-        assert.match(unknown.error ?? "", /OUTSIDE_CALL: the conversation of message 7100000000999 is not known/);
-        // Forwarding a message out of a conversation outside the calls, into one of them.
+        assert.match(
+            unknown.error ?? "",
+            /OUTSIDE_SENDER_RULE: the conversation of message 7100000000999 is not known/,
+        );
+        // Forwarding a message out of a conversation outside the message's, into it.
         const fwd = await call("zalo_forward_message", { msgId: "7100000000002", threadId: MINE });
         assert.equal(outside(fwd), true, fwd.error);
         assert.deepEqual(calls, []);
@@ -198,12 +211,13 @@ describe("the call model on the tools that act in a conversation", () => {
         assert.equal(outside(await call("zalo_conversation", { action: "forget", orphans: true })), true);
         assert.equal(level(await call("zalo_conversation", { action: "mute", threadId: MINE })), true, "reply only");
         assert.deepEqual(calls, []);
-        const mute = await call("zalo_conversation", { action: "mute", threadId: MY_GROUP });
+        // Answering the team's message (full): its rule reaches on.
+        const mute = await call("zalo_conversation", { action: "mute", threadId: MY_GROUP, forMsgId: "m2" });
         assert.equal(mute.error, undefined, mute.error);
         assert.deepEqual(calls, [["setMute", MY_GROUP]]);
         const pinned = await call("zalo_conversation", { action: "pinned" });
-        assert.deepEqual(pinned.conversations, [MINE, MY_GROUP]);
-        assert.equal(pinned.count, 2);
+        assert.deepEqual(pinned.conversations, [MINE], "answering m1: the customer's conversation only");
+        assert.equal(pinned.count, 1);
     });
 
     it("zalo_poll and zalo_reminder: checked in the group the cache knows the poll or reminder in", async () => {
@@ -221,39 +235,112 @@ describe("the call model on the tools that act in a conversation", () => {
         assert.equal(outside(await call("zalo_note", { action: "list", groupId: OTHER_GROUP })), true);
         assert.equal(outside(await call("zalo_group", { action: "info", groupId: OTHER_GROUP })), true);
         assert.deepEqual(calls, []);
-        const vote = await call("zalo_poll", { action: "vote", pollId: "41", optionIds: [1] });
+        const vote = await call("zalo_poll", { action: "vote", pollId: "41", optionIds: [1], forMsgId: "m2" });
         assert.equal(vote.error, undefined, vote.error);
         assert.deepEqual(calls, [["votePoll", "41"]]);
     });
 
-    it("no call open: the agent acts for the owner; a send to My Documents is always allowed", async () => {
-        const free = await tools({ open: false });
-        const r = await free.call("zalo_conversation", { action: "mute", threadId: OTHERS });
-        assert.equal(r.error, undefined, r.error);
-        assert.deepEqual(free.calls, [["setMute", OTHERS]]);
-        const busy = await tools();
-        const md = await busy.call("zalo_send_message", {
-            threadId: MYDOCS,
-            text: "a customer asked",
-            format: "plain",
-        });
-        assert.equal(md.error, undefined, md.error);
-        assert.deepEqual(busy.calls, [["sendMessage", MYDOCS]]);
-        // Done: the calls close, and the agent acts for the owner again.
-        await busy.call("zalo_inbox", { action: "done" });
-        const after = await busy.call("zalo_conversation", { action: "mute", threadId: OTHERS });
-        assert.equal(after.error, undefined, after.error);
+    it("naming no message: an agent's key or OAuth sign-in acts as the owner, any conversation and My Documents", async () => {
+        for (const who of [DEV, DEV_OAUTH, OWNER_KEY]) {
+            const free = await tools({ forMsgId: null, who });
+            const name = who.credential;
+            for (const [tool, args] of [
+                ["zalo_conversation", { action: "mute", threadId: OTHERS }],
+                ["zalo_conversation", { action: "mute", threadId: MY_GROUP }],
+                ["zalo_react", { msgId: "7100000000002", threadId: OTHERS, reaction: ":>" }],
+                ["zalo_send_message", { threadId: OTHERS, text: "x", format: "plain" }],
+                ["zalo_send_message", { threadId: MYDOCS, text: "a note", format: "plain" }],
+            ]) {
+                const r = await free.call(tool, args);
+                assert.equal(r.error, undefined, `${name} ${tool} ${JSON.stringify(args)}: ${r.error}`);
+            }
+            assert.deepEqual(
+                free.calls,
+                [
+                    ["setMute", OTHERS],
+                    ["setMute", MY_GROUP],
+                    ["addReaction", OTHERS],
+                    ["sendMessage", OTHERS],
+                    ["sendMessage", MYDOCS],
+                ],
+                `${name}: every one reached Zalo`,
+            );
+            const history = await free.call("zalo_get_history", { threadId: OTHERS, limit: 5 });
+            assert.equal(history.error, undefined, `${name}: ${history.error}`);
+            assert.deepEqual(
+                history.messages.map((m) => m.msgId),
+                ["7100000000002"],
+                `${name}: a conversation nothing was routed to`,
+            );
+            const pinned = await free.call("zalo_conversation", { action: "pinned" });
+            assert.deepEqual(pinned.conversations, [MINE, OTHERS, MY_GROUP]);
+        }
     });
 
-    it("without an access block a stranger's call reaches no other conversation; with no call it acts for the owner", async () => {
+    it("naming a customer's message, an agent's key or OAuth sign-in is still held to that sender's rule", async () => {
+        for (const who of [DEV, DEV_OAUTH]) {
+            const busy = await tools({ who });
+            for (const [tool, args] of [
+                ["zalo_conversation", { action: "mute", threadId: OTHERS }],
+                ["zalo_send_message", { threadId: OTHERS, text: "x", format: "plain" }],
+                ["zalo_get_history", { threadId: OTHERS, limit: 5 }],
+                ["zalo_get_history", { threadId: MYDOCS, limit: 5 }],
+            ]) {
+                const r = await busy.call(tool, args);
+                assert.equal(outside(r), true, `${who.credential} ${tool} ${JSON.stringify(args)}: ${r.error}`);
+            }
+            assert.equal(level(await busy.call("zalo_conversation", { action: "mute", threadId: MINE })), true);
+            assert.deepEqual(busy.calls, [], "nothing reached Zalo");
+            // In the customer's conversation, by his rule (reply), and telling the owner in My Documents.
+            const here = await busy.call("zalo_send_message", { threadId: MINE, text: "hi", format: "plain" });
+            assert.equal(here.error, undefined, here.error);
+            const md = await busy.call("zalo_send_message", {
+                threadId: MYDOCS,
+                text: "a customer asked",
+                format: "plain",
+            });
+            assert.equal(md.error, undefined, md.error);
+            assert.deepEqual(busy.calls, [
+                ["sendMessage", MINE],
+                ["sendMessage", MYDOCS],
+            ]);
+            // `done` closes nothing: the message still decides.
+            await busy.call("zalo_inbox", { action: "done" });
+            assert.equal(outside(await busy.call("zalo_conversation", { action: "mute", threadId: OTHERS })), true);
+        }
+    });
+
+    it("naming no message on a server that asks for no token, an agent acts in no conversation", async () => {
+        const walkin = await tools({ forMsgId: null, who: WALKIN });
+        for (const [tool, args] of [
+            ["zalo_conversation", { action: "mute", threadId: OTHERS }],
+            ["zalo_react", { msgId: "7100000000001", threadId: MINE, reaction: ":>" }],
+            ["zalo_send_message", { threadId: MYDOCS, text: "x", format: "plain" }],
+            ["zalo_get_history", { threadId: OTHERS, limit: 5 }],
+        ]) {
+            const r = await walkin.call(tool, args);
+            assert.match(r.error ?? "", /^Error: FOR_MSG_REQUIRED/, `${tool} ${JSON.stringify(args)}`);
+        }
+        assert.deepEqual(walkin.calls, [], "nothing reached Zalo");
+        // A list of conversations still shows the names the rules let it read.
+        const pinned = await walkin.call("zalo_conversation", { action: "pinned" });
+        assert.deepEqual(pinned.conversations, [MINE, OTHERS, MY_GROUP]);
+    });
+
+    it("without an access block a stranger's message reaches no other conversation; naming none, the owner", async () => {
         const busy = await tools({ routing: { ...ROUTING, access: undefined } });
         const refused = await busy.call("zalo_conversation", { action: "mute", threadId: OTHERS });
         assert.equal(outside(refused), true, refused.error);
         assert.deepEqual(busy.calls, []);
-        const idle = await tools({ routing: { ...ROUTING, access: undefined }, open: false });
-        const r = await idle.call("zalo_conversation", { action: "mute", threadId: OTHERS });
-        assert.equal(r.error, undefined, r.error);
-        assert.deepEqual(idle.calls, [["setMute", OTHERS]]);
+        for (const who of [DEV, OWNER_KEY]) {
+            const idle = await tools({ routing: { ...ROUTING, access: undefined }, forMsgId: null, who });
+            const r = await idle.call("zalo_conversation", { action: "mute", threadId: OTHERS });
+            assert.equal(r.error, undefined, r.error);
+            assert.deepEqual(idle.calls, [["setMute", OTHERS]]);
+        }
+        const walkin = await tools({ routing: { ...ROUTING, access: undefined }, forMsgId: null, who: WALKIN });
+        const r0 = await walkin.call("zalo_conversation", { action: "mute", threadId: OTHERS });
+        assert.match(r0.error ?? "", /^Error: FOR_MSG_REQUIRED/);
     });
 });
 
@@ -282,12 +369,15 @@ describe("the table of conversations a call names", () => {
 
     it("names zalo_write's conversations inside its arguments, and lets lists through", () => {
         const mayUse = (t) => t === MINE;
-        const check = (t) => (t === MINE ? { ok: true } : { ok: false, code: "OUTSIDE_CALL", message: "no" });
-        const ctx = { check, look, limited: true };
-        assert.match(accessRefusal("zalo_write", { args: { groupId: OTHER_GROUP } }, ctx), /OUTSIDE_CALL/);
+        const check = (t) => (t === MINE ? { ok: true } : { ok: false, code: "OUTSIDE_SENDER_RULE", message: "no" });
+        const ctx = { check, look, limitedCode: "OUTSIDE_SENDER_RULE" };
+        assert.match(accessRefusal("zalo_write", { args: { groupId: OTHER_GROUP } }, ctx), /OUTSIDE_SENDER_RULE/);
         assert.equal(accessRefusal("zalo_write", { args: { groupId: MINE } }, ctx), null);
         assert.equal(accessRefusal("zalo_conversation", { action: "muted" }, ctx), null);
-        assert.match(accessRefusal("zalo_label", { action: "assign", threadIds: [OTHERS] }, ctx), /OUTSIDE_CALL/);
+        assert.match(
+            accessRefusal("zalo_label", { action: "assign", threadIds: [OTHERS] }, ctx),
+            /OUTSIDE_SENDER_RULE/,
+        );
         const archived = routedConversationList({ data: { items: [{ id: MINE }, { id: OTHERS }] } }, mayUse);
         assert.deepEqual(archived.data.items, [{ id: MINE }]);
     });

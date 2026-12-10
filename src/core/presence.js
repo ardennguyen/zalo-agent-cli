@@ -25,6 +25,9 @@
  *  - **Signed out.** Zalo refuses the saved login (the user QR-logged into Zalo in a browser elsewhere, which takes the
  *    one browser login): `signed-out`. Every hold is refused (code `SIGNED_OUT`), nothing retries, and the daemon stays
  *    up so its API, its status and a QR re-add keep working. Only a new login (a restart after the QR) ends it.
+ *  - **Kicked, bots only.** Another session took the account and the daemon stays up for its Zalo Bots alone (owner,
+ *    2026-12-09: an always-on daemon with a bot no longer exits 3): `kicked`. Every hold is refused (code `KICKED`),
+ *    nothing wakes or retries, and the kick stays terminal for the Zalo login: only a restart (a takeover) ends it.
  *  - **Metering.** Connected time and the time waits held the socket are counted for usage (owner decision 2).
  *
  * `listen` and `mcp start` both drive it through ./daemon-presence.js (one wiring, so the two cannot differ).
@@ -44,6 +47,7 @@ export const PRESENCE_STATES = Object.freeze([
     "parking",
     "yielded",
     "signed-out",
+    "kicked",
     "stopped",
 ]);
 
@@ -63,6 +67,13 @@ export const REFUSALS = Object.freeze({
             "Zalo refuses this account's saved login: another browser or device took the browser login (a Zalo QR " +
             "login in a browser elsewhere). Add the account again by QR (`zalo-agent login`, or the fleet " +
             "controller's QR add).",
+    },
+    kicked: {
+        code: "KICKED",
+        message:
+            "Another Zalo session took this account. The daemon stays up only for the account's Zalo Bots (they answer " +
+            "with a notice) and never reconnects to Zalo on its own. Close the other session, then restart the " +
+            "daemon to take the account back.",
     },
 });
 
@@ -572,6 +583,23 @@ export function createPresence({
         },
 
         /**
+         * Another session took the account and the daemon stays up for its Zalo Bots only: every hold ends, nothing
+         * wakes or retries, and every new hold is refused (`KICKED`) until the daemon is restarted (a takeover).
+         */
+        noteKickedHeld() {
+            if (state === "stopped" || state === "kicked") return;
+            clearIdle();
+            if (pulseTimer) clock.clearTimeout(pulseTimer);
+            pulseTimer = null;
+            for (const h of holds.values()) if (h.timer) clock.clearTimeout(h.timer);
+            holds.clear();
+            alwaysOnHold = null;
+            catchUpPending = false;
+            setState("kicked", { reason: "kicked" });
+            log("presence: another session took the account; the daemon stays up for its Zalo Bots only");
+        },
+
+        /**
          * A new login of this account arrived in the running daemon (a renewal's QR login): signed out or yielded, it
          * is back, as at start: parked, then the always-on hold (or on-demand's start-up catch-up) wakes it.
          *
@@ -632,7 +660,7 @@ export function createPresence({
         update(next) {
             const before = cfg.mode;
             cfg = normalizePresenceSettings({ ...cfg, ...next });
-            if (started && state !== "signed-out" && state !== "stopped") {
+            if (started && state !== "signed-out" && state !== "kicked" && state !== "stopped") {
                 applyMode();
                 if (before !== cfg.mode) log(`presence: mode ${before} -> ${cfg.mode}`);
                 armPulse(true);

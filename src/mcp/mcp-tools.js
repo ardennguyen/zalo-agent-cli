@@ -939,9 +939,13 @@ export function registerTools(
             return router.access(who, t, need, { ...named, ...o });
         };
         if (name === "zalo_send_message") return null;
-        // Search hits carry message text: content, so a connection that is not the owner's names the message first.
+        // Search hits carry message text: content, so a connection that is not the owner's (an agent on a server that
+        // asks for no token) names the message first.
         if (name === "zalo_search_messages" && router.needsMessage?.(who, named))
-            return "FOR_MSG_REQUIRED: name the message you are answering: forMsgId. Without it an agent may only look things up; nothing was done.";
+            return (
+                "FOR_MSG_REQUIRED: this connection is not signed in (the server asks for no token): name the message " +
+                "you are answering (forMsgId). Without it it may only look things up; nothing was done."
+            );
         // A message the tool call says it answers that is not known here: refused before anything else.
         if (named.forMsgId) {
             const d = router.access(who, null, "read", named);
@@ -1131,8 +1135,9 @@ export function registerTools(
         .optional()
         .describe(
             "With the account's Companion Router on: `mine` (the default) returns the messages routed to your agent or " +
-                "that it observes; `all` adds every other message you may read, each marked `forMe` (an agent's " +
-                "connection: none). Without routing every caller sees all.",
+                "that it observes; `all` adds every other message you may read, each marked `forMe` (a signed-in " +
+                "connection: every one; one on a server that asks for no token: none). Without routing every caller " +
+                "sees all.",
         );
 
     // Several bots can share one listener, each with its own read cursor

@@ -277,6 +277,8 @@ const msg = (o) => ({ threadId: CUSTOMER, threadType: "dm", senderId: CUSTOMER, 
 const dev = { credential: "apikey:ba9876543210", agent: checkAgents(AGENTS).value[1] };
 const ai = { credential: "apikey:0123456789ab", agent: checkAgents(AGENTS).value[0] };
 const ownerKey = { credential: "apikey:feedfeedfeed", agent: null };
+// An agent bound to the `open` credential (a server that asks for no token): the one connection that proves no approval.
+const walkin = { credential: "open", agent: { ...dev.agent, slug: "walkin", name: "Walk-in", credential: "open" } };
 
 function rig(routing = ROUTING, { accountDir = null, now = () => T0, lookupMessage = null, sentBy = null } = {}) {
     const sent = [];
@@ -335,11 +337,49 @@ describe("the runtime: each message carries its sender's rule; nothing opens or 
         assert.deepEqual((await runtime.serve({ action: "calls" })).calls, [], "kept one release, always empty");
     });
 
-    it("naming no message: the owner's own key is the owner, an agent's key may only look things up", async () => {
+    it("naming no message: every signed-in connection acts as the owner, anywhere, My Documents included", async () => {
         const { runtime } = rig();
         await runtime.onIncoming(msg({ msgId: "m1", text: "#pm the report" }));
-        assert.equal(runtime.access(ownerKey, STRANGER, "full").ok, true);
-        assert.equal(runtime.access(ownerKey, MYDOCS, "reply").ok, true);
+        const oauth = { credential: "oauth:claudeapp/g1", agent: dev.agent, ownerConfirmed: true };
+        for (const who of [ownerKey, dev, ai, oauth])
+            for (const [t, need] of [
+                [STRANGER, "full"],
+                [FRIEND, "read"],
+                [FRIEND, "reply"],
+                [GROUP, "read"],
+                [MYDOCS, "read"],
+                [MYDOCS, "reply"],
+                [null, "full"],
+            ]) {
+                const d = runtime.access(who, t, need);
+                assert.equal(d.ok, true, `${who.credential} ${t} ${need}`);
+                assert.deepEqual(
+                    [d.level, d.actingFor.owner, d.actingFor.forMsgId],
+                    [t === MYDOCS && need === "reply" ? "reply" : "full", true, null],
+                    `${who.credential} ${t} ${need}`,
+                );
+            }
+        for (const who of [ownerKey, dev, ai, oauth]) {
+            assert.equal(runtime.needsMessage(who, {}), false);
+            assert.equal(runtime.limitedCode(who, {}), null, "its rights reach every conversation");
+        }
+        // Naming a customer's message, a signed-in agent is still held to that sender's rule (rule 5, unchanged).
+        const a = await runtime.onIncoming(msg({ msgId: "a1", threadId: FRIEND, senderId: FRIEND, text: "#pm hi" }));
+        assert.equal(a.calls.dev.level, "reply");
+        assert.equal(runtime.access(dev, FRIEND, "reply", { forMsgId: "a1" }).ok, true, "A itself");
+        assert.equal(runtime.access(dev, FRIEND, "full", { forMsgId: "a1" }).code, "CALLER_LEVEL", "A's level only");
+        assert.equal(runtime.access(dev, GROUP, "read", { forMsgId: "a1" }).code, "OUTSIDE_SENDER_RULE", "B as A's");
+        assert.equal(runtime.access(dev, MYDOCS, "read", { forMsgId: "a1" }).code, "OUTSIDE_SENDER_RULE");
+        assert.equal(runtime.access(dev, null, "read", { forMsgId: "a1" }).code, "OUTSIDE_SENDER_RULE");
+        assert.equal(runtime.access(dev, MYDOCS, "reply", { forMsgId: "a1" }).ok, true, "telling the owner");
+        assert.equal(runtime.limitedCode(dev, { forMsgId: "a1" }), "OUTSIDE_SENDER_RULE");
+        // A message that is not known here is refused, never ignored.
+        assert.equal(runtime.access(dev, FRIEND, "read", { forMsgId: "nope" }).code, "UNKNOWN_MESSAGE");
+    });
+
+    it("naming no message on a server that asks for no token, an agent may only look things up", async () => {
+        const { runtime } = rig();
+        await runtime.onIncoming(msg({ msgId: "a1", threadId: FRIEND, senderId: FRIEND, text: "#pm hi" }));
         for (const [t, need] of [
             [FRIEND, "read"],
             [FRIEND, "reply"],
@@ -348,35 +388,38 @@ describe("the runtime: each message carries its sender's rule; nothing opens or 
             [MYDOCS, "reply"],
             [null, "full"],
         ])
-            assert.equal(runtime.access(dev, t, need).code, "FOR_MSG_REQUIRED", `${t} ${need}`);
-        assert.equal(runtime.access(dev, null, "read").ok, true, "a lookup");
-        assert.equal(runtime.access(dev, FRIEND, "read", { listing: true }).ok, true, "a name in a list");
-        assert.equal(runtime.access(dev, STRANGER, "read", { listing: true }).code, "CALLER_LEVEL");
-        assert.equal(runtime.needsMessage(dev, {}), true);
-        assert.equal(runtime.needsMessage(dev, { forMsgId: "m1" }), false);
-        assert.equal(runtime.needsMessage(ownerKey, {}), false);
-        // The leak this closes: read conversation B by B's own rule, then repeat it to customer A while answering A.
-        const a = await runtime.onIncoming(msg({ msgId: "a1", threadId: FRIEND, senderId: FRIEND, text: "#pm hi" }));
-        assert.equal(a.calls.dev.level, "reply");
-        assert.equal(runtime.access(dev, GROUP, "read").code, "FOR_MSG_REQUIRED", "B without a message");
-        assert.equal(runtime.access(dev, GROUP, "read", { forMsgId: "a1" }).code, "OUTSIDE_SENDER_RULE", "B as A's");
-        assert.equal(runtime.access(dev, FRIEND, "reply", { forMsgId: "a1" }).ok, true, "A itself");
-        // A message that is not known here is refused, never ignored.
-        assert.equal(runtime.access(dev, FRIEND, "read", { forMsgId: "nope" }).code, "UNKNOWN_MESSAGE");
+            assert.equal(runtime.access(walkin, t, need).code, "FOR_MSG_REQUIRED", `${t} ${need}`);
+        assert.equal(runtime.access(walkin, null, "read").ok, true, "a lookup");
+        assert.equal(runtime.access(walkin, FRIEND, "read", { listing: true }).ok, true, "a name in a list");
+        assert.equal(runtime.access(walkin, STRANGER, "read", { listing: true }).code, "CALLER_LEVEL");
+        assert.equal(runtime.needsMessage(walkin, {}), true);
+        assert.equal(runtime.needsMessage(walkin, { forMsgId: "a1" }), false);
+        assert.equal(runtime.access(walkin, FRIEND, "reply", { forMsgId: "a1" }).ok, true, "the sender's rule");
+        // The server's own caller (bound to no agent) acts for the owner, as before.
+        assert.equal(runtime.access({ credential: "open", agent: null }, STRANGER, "full").ok, true);
     });
 
-    it("who is the owner's principal: the owner's own key and the Companion runtime's system work only", () => {
-        const routing = resolveRouting({ policy: { routing: { ...ROUTING, agents: AGENTS } } });
+    it("who is the owner's principal: every signed-in connection; an agent on the open credential is not", () => {
+        const agents = [...AGENTS, { slug: "walkin", name: "Walk-in", credential: "open" }];
+        const routing = resolveRouting({ policy: { routing: { ...ROUTING, agents } } });
         assert.equal(isOwnerPrincipal(resolveCaller({ credential: "apikey:feedfeedfeed" }, routing)), true);
-        // An OAuth sign-in tied to an agent is that agent's: rules only (every such sign-in is "ownerConfirmed").
+        // An OAuth sign-in tied to an agent (the owner approved it): the owner.
         const oauth = resolveCaller({ credential: "oauth:claudeapp/g1", agent: "ai" }, routing);
-        assert.deepEqual([oauth.agent?.slug, isOwnerPrincipal(oauth)], ["ai", false]);
-        // The Companion's own key with its system-work header: the owner; without it, or on another agent: rules.
+        assert.deepEqual([oauth.agent?.slug, isOwnerPrincipal(oauth)], ["ai", true]);
+        // The Companion's own key, with its system-work header or without it, and a routed agent's key: the owner.
         const sys = resolveCaller({ credential: "apikey:0123456789ab", noCall: true }, routing);
         assert.deepEqual([sys.noCall, isOwnerPrincipal(sys)], [true, true]);
-        assert.equal(isOwnerPrincipal(resolveCaller({ credential: "apikey:0123456789ab" }, routing)), false);
+        assert.equal(isOwnerPrincipal(resolveCaller({ credential: "apikey:0123456789ab" }, routing)), true);
         const devHeader = resolveCaller({ credential: "apikey:ba9876543210", noCall: true }, routing);
-        assert.deepEqual([devHeader.noCall, isOwnerPrincipal(devHeader)], [undefined, false]);
+        assert.deepEqual([devHeader.noCall, isOwnerPrincipal(devHeader)], [undefined, true], "the header is harmless");
+        // A server asking for no token: bound to an agent, no owner rights; bound to none, the server's own caller.
+        const open = resolveCaller({ credential: "open" }, routing);
+        assert.deepEqual([open.agent?.slug, isOwnerPrincipal(open)], ["walkin", false]);
+        // Anyone can send a header: on the open credential the Companion's system-work header gives nothing either.
+        const openCompanion = { credential: "open", agent: { slug: "ai", kind: "companion" }, noCall: true };
+        assert.equal(isOwnerPrincipal(openCompanion), false);
+        const bare = resolveCaller({ credential: "open" }, resolveRouting({ policy: { routing: ROUTING } }));
+        assert.deepEqual([bare.agent, isOwnerPrincipal(bare)], [null, true]);
     });
 
     it("an observer and an absence notifier get the same rule as the target: how a message came is delivery", async () => {
@@ -387,9 +430,13 @@ describe("the runtime: each message carries its sender's rule; nothing opens or 
         const [forDev] = runtime.viewFilter([m], dev, "all");
         assert.equal(forDev.calls, undefined, "never another responder's entry");
         assert.deepEqual(forDev.call, m.calls.dev);
-        // An agent the message did not reach: no conversation's content without a message it answers, `all` or not.
+        // An agent the message did not reach: `all` shows it to a signed-in connection (the owner's view), marked
+        // not for it; an agent on a server that asks for no token gets no conversation's content.
         const other = { credential: "apikey:abababababab", agent: { ...dev.agent, slug: "ops" } };
-        assert.deepEqual(runtime.viewFilter([m], other, "all"), []);
+        const [forOther] = runtime.viewFilter([m], other, "all");
+        assert.deepEqual([forOther.msgId, forOther.forMe], ["m1", false]);
+        assert.deepEqual(runtime.viewFilter([m], other), [], "`mine` stays its own");
+        assert.deepEqual(runtime.viewFilter([m], walkin, "all"), []);
         // With routing off every caller sees every message: one the message did not reach gets its rule, `by` null.
         const off = rig({ ...ROUTING, enabled: false }).runtime;
         const o = await off.onIncoming(msg({ msgId: "m5", threadId: FRIEND, senderId: FRIEND }));
@@ -607,8 +654,10 @@ describe("routing-state.json", () => {
         assert.deepEqual([here.ok, here.actingFor.forMsgId, here.actingFor.callId], [true, "m9", null]);
         assert.equal(runtime.access(dev, STRANGER, "read", legacy).code, "OUTSIDE_SENDER_RULE");
         // A callId not known: ignored (never refused for being closed), as if no message were named.
-        assert.equal(runtime.access(dev, FRIEND, "reply", { callId: "c0000000000ff" }).code, "FOR_MSG_REQUIRED");
-        assert.equal(runtime.access(dev, null, "read", { callId: "c0000000000ff" }).ok, true);
+        const none = runtime.access(dev, FRIEND, "reply", { callId: "c0000000000ff" });
+        assert.deepEqual([none.ok, none.actingFor.owner, none.actingFor.forMsgId], [true, true, null]);
+        assert.equal(runtime.access(walkin, FRIEND, "reply", { callId: "c0000000000ff" }).code, "FOR_MSG_REQUIRED");
+        assert.equal(runtime.access(walkin, null, "read", { callId: "c0000000000ff" }).ok, true);
         runtime.flush();
         const saved = readSealedJson(join(dir, ROUTING_STATE_FILE), scopeOfDir(dir), STATE_SPEC);
         assert.deepEqual([saved.v, saved.calls], [3, undefined]);
@@ -629,7 +678,9 @@ describe("routing-state.json", () => {
         const { runtime } = rig(ROUTING, { accountDir: dir });
         assert.equal(runtime.memory.routedMessage("m9")?.agent, "dev");
         assert.equal(runtime.memory.staffHas("staff:lan", FRIEND), true);
-        assert.equal(runtime.access(dev, CUSTOMER, "read").code, "FOR_MSG_REQUIRED", "no grant comes from a 3.8 claim");
+        const claim = "no grant comes from a 3.8 claim";
+        assert.equal(runtime.access(walkin, CUSTOMER, "read").code, "FOR_MSG_REQUIRED", claim);
+        assert.equal(runtime.access(dev, CUSTOMER, "read").actingFor.forMsgId, null, claim);
     });
 
     it("the memory alone restores nothing from an unknown version", () => {

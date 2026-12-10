@@ -535,16 +535,20 @@ assigned, claimed, owned or bound, and nothing stays open. Every message an agen
 (the sender's level, below), and a tool call that names the message it answers (**`forMsgId`**) is decided by it:
 **in the message's conversation** the sender's level (the owner's message: the owner's level); **elsewhere, and
 account-wide**, only what his rule allows outside: the owner the owner's level, a `full` sender `full`, anyone else
-nothing (`OUTSIDE_SENDER_RULE`). This holds on the owner's own key too. **A tool call naming no message**: an owner
-connection (one bound to no agent: the owner's own key, his CLI; and the Companion runtime's own system work, below)
-acts as the owner, at the owner's level, anywhere. Any other connection (a routed agent's key, any agent-bound OAuth
-sign-in, the Companion's key without the header) never gets the owner's rights and, naming no message, may only look
-things up: account-wide reads (names, profiles, lookups), and lists of conversations showing only those the rule for
-the people there lets it read (a DM: the peer's group; a group: the group's rule; My Documents: none), without message
-text. Reading, searching or sending in any conversation, My Documents included, and any change to the account are
-refused with **`FOR_MSG_REQUIRED`** (name the message you answer): otherwise an agent could read one conversation by its
-own rule and repeat it into another it answers. A send to My Documents answering a message, or on an owner connection,
-is always allowed (that is telling the owner).
+nothing (`OUTSIDE_SENDER_RULE`). This holds on the owner's own key too. **A tool call naming no message**
+(owner, 2026-12-10): **every signed-in connection acts as the owner**, at the owner's level, anywhere, My Documents
+included: the owner's own key, his CLI and stdio, any agent's API key, any OAuth sign-in the owner approved (on the
+account's address `/mcp` or an agent's `/mcp/a/<slug>`), the Companion's key (with or without the header, below) and
+every routed agent's. None of them connects without the owner's approval, so a call naming no message is the owner at
+work; an agent answering someone else's message names it (`forMsgId`) and is held to that sender's rule. The one
+exception is an agent bound to the `open` credential (a server that asks for no token: anyone who reaches it is that
+agent): it never gets the owner's rights and, naming no message, may only look things up: account-wide reads (names,
+profiles, lookups), and lists of conversations showing only those the rule for the people there lets it read (a DM: the
+peer's group; a group: the group's rule; My Documents: none), without message text. Reading, searching or sending in
+any conversation, My Documents included, and any change to the account are then refused with **`FOR_MSG_REQUIRED`**
+(name the message you answer). A connection bound to no agent on such a server is the server's own caller and acts as
+the owner. A send to My Documents answering a message, or on an owner connection, is always allowed (that is telling
+the owner).
 
 The levels are the account's Behaviour groups, in order, the first that matches the caller wins:
 
@@ -610,12 +614,13 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   `FOR_MSG_REQUIRED` or `CALLER_LEVEL`); a call naming none acts account-wide
   (a profile, a friend action, a lookup); the lists and searches (`zalo_list_conversations`, `zalo_list_threads`,
   `zalo_search_threads`, `zalo_search_messages`, the `zalo_conversation` lists) are filtered to what the caller may read
-  (`zalo_search_messages`, whose hits carry text, needs `forMsgId` on a connection that is not the owner's),
+  (`zalo_search_messages`, whose hits carry text, needs `forMsgId` on a connection that is not the owner's: an agent
+  on a server that asks for no token),
   the Zalo Bot conversations (`zb:`) included.
 - **Refusals** (nothing reaches Zalo): `CALLER_LEVEL` (the level does not allow it), `OUTSIDE_SENDER_RULE` (outside
   the conversation of the message named, its sender's rule does not reach), `UNKNOWN_MESSAGE` (the `forMsgId` named is
-  not known here), `FOR_MSG_REQUIRED` (a connection that is not the owner's named no message and asked for a
-  conversation's content, a send or a change). Each is a `refusedSend` routing event with its `code`. `CALL_CLOSED` and `OUTSIDE_CALL` are never
+  not known here), `FOR_MSG_REQUIRED` (a connection that is not the owner's, an agent on a server that asks for
+  no token, named no message and asked for a conversation's content, a send or a change). Each is a `refusedSend` routing event with its `code`. `CALL_CLOSED` and `OUTSIDE_CALL` are never
   sent any more.
 - **On a message** an agent reads: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, its sender's
   rule as it reached this agent: `level` the sender's level, `by` how it reached it (`trigger`, `rule`, `observe`,
@@ -628,13 +633,15 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   the cache (after a restart only the account's own message that no agent sent counts as the owner's). **`callId`**
   (3.9 to 3.10) is deprecated and accepted one release: mapped to its message only when the daemon read a 3.10 routing
   state holding that call, else ignored (never refused). `zalo_inbox` `whoami` answers `calls: []` and whom a call
-  naming no message acts for (`actsFor`: `owner` or `rules`).
+  naming no message acts for (`actsFor`: `owner` on every signed-in connection, `rules` for an agent on a server
+  that asks for no token).
 - **The Companion's own work** (3.9.1): a request from the account's Companion (its agent of kind `companion`) on its
   own key with the header **`X-Zalo-Call: none`** is its runtime's system work (the account's and the owner's names,
   the owner's My Documents, the conversation list for briefs, notices to the owner, the owner's jobs) and acts as the
-  owner. It is never an AI run's: the runs reach the engine through the runtime's relay, which strips the header, so the
-  rules limit them. The header is honored only from the Companion's own connection; any other request with it is an
-  ordinary one, and a request naming `forMsgId` is decided by that message's sender's rule either way.
+  owner. Since 3.11 the Companion's key acts as the owner without the header too (every signed-in connection does,
+  naming no message), so the header changes nothing for the owner's rights; it is kept and harmless. The header is
+  honored only from the Companion's own connection; any other request with it is an ordinary one, and a request naming
+  `forMsgId` is decided by that message's sender's rule either way.
 - **Kept across a restart**: the routing state (`routing-state.json`, version 3) holds what was routed to whom and the
   staff inboxes, nothing about access. A version 2 state (3.9 to 3.10) is read and its open calls dropped. A 3.8 state
   (version 1) is read: what was routed to whom and the staff inboxes are kept; the permanent conversation grants,
@@ -705,7 +712,7 @@ assistant can reach the other agents bound to the account too. The block holds `
 
 **The Chat history brief.** Any agent bound to the account, the Companion aside, whose rules let it read a
 conversation may read the assistant's brief of it (its memory of it) with **`zalo_inbox` `brief`** (`threadId`;
-`forMsgId` needed on a connection that is not the owner's); there is no switch per agent (`routing.briefAgents` is still accepted and ignored). Refusals:
+`forMsgId` when it answers a message, needed only by an agent on a server that asks for no token); there is no switch per agent (`routing.briefAgents` is still accepted and ignored). Refusals:
 `NOT_BOUND`, `NOT_FOR_ASSISTANT` (the Companion has its briefs itself), the access decision's codes (`CALLER_LEVEL`,
 `OUTSIDE_SENDER_RULE`, `UNKNOWN_MESSAGE`, `FOR_MSG_REQUIRED`: the rules do not let the agent read that conversation). The engine never reads the assistant's files: it emits a `briefRequest`
 routing event (`requestId`, `threadId`, `agent`; ids only) and waits up to 20 s for the answer, which comes through
@@ -721,8 +728,9 @@ where the agents' calls of the account's assistant features go. With it, every M
 and `args` it calls one (`{result}`, an error result marked as one). Each request carries **`actingFor`**, the engine's
 own access decision (above), never something the caller sent: `{owner, callId: null, forMsgId, level, group,
 callerId, threadId}`. Naming a message (`forMsgId`): that sender's rule (`owner` true for the owner's own message).
-Naming none: the owner (`owner` true, `forMsgId` null) on an owner connection; any other connection only naming no
-conversation (`owner` false, `level` read); with a `threadId` it is refused `FOR_MSG_REQUIRED`. `callId` is always null (kept one release). The receiver gives
+Naming none: the owner (`owner` true, `forMsgId` null) on every signed-in connection; an agent on a server that asks
+for no token only naming no conversation (`owner` false, `level` read), with a `threadId` it is refused
+`FOR_MSG_REQUIRED`. `callId` is always null (kept one release). The receiver gives
 exactly those rights. The owner's proofs of 3.8
 are gone (`ownerRequest`, the `verify` op, `msgId`, `zalo_inbox` `owner_access`, `owner-proofs.json`), and so is the
 console's owner mark on an OAuth grant: `PUT /access/<ownId>/oauth/grants/<grantId>/owner` answers 200 `{grantId,

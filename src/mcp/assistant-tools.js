@@ -142,8 +142,8 @@ export async function assistantReply({
     if (args !== undefined && JSON.stringify(args).length > MAX_ASSISTANT_ARGS)
         return err(`\`args\` is larger than ${MAX_ASSISTANT_ARGS} characters.`);
     const op = tool === undefined ? "list" : "call";
-    // For whom the caller acts: the message it answers (forMsgId), else the owner (an owner connection) or the rule
-    // for the people in the conversation it names (any other connection).
+    // For whom the caller acts: the message it answers (forMsgId), else the owner (every signed-in connection) or,
+    // for an agent on a server that asks for no token, lookups only (FOR_MSG_REQUIRED in a conversation).
     let actingFor = {
         owner: true,
         callId: null,

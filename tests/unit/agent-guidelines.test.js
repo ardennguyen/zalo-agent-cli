@@ -326,10 +326,11 @@ describe("zalo_inbox guidelines", () => {
 
     it("refuses a conversation the rules keep the agent out of, and one outside the message it answers", async () => {
         const { as, runtime } = setup({ extra: { access: { groups: [], default: "reply" } } });
-        assert.match(
-            (await as(DEV, { action: "guidelines", threadId: GROUP })).error,
-            /FOR_MSG_REQUIRED/,
-            "a conversation's guidelines need the message answered",
+        const own = await as(DEV, { action: "guidelines", threadId: GROUP });
+        assert.equal(own.error, undefined, "naming no message, a signed-in agent acts for the owner");
+        assert.ok(
+            own.guidelines.some((g) => g.id === "dev1"),
+            "its own guidelines, for that conversation",
         );
         assert.equal(
             (await as(DEV, { action: "guidelines" })).error,
@@ -359,9 +360,10 @@ describe("route.guidelines on the messages an agent reads", () => {
         assert.deepEqual(forDev.route.guidelines, ["chat1", "rest", "dev1", "tone", "agents"]);
         assert.match(forDev.route.guidelinesRev, /^[0-9a-f]{12}$/);
         assert.equal(JSON.stringify(forDev).includes("Ms. Example"), false, "ids only");
-        // Another agent viewing everything gets its own list.
-        // An agent the message did not reach sees none of it, even asking for all (no message it answers).
-        assert.deepEqual(runtime.viewFilter([routed], resolveCaller({ credential: SALES }, routing), "all"), []);
+        // Another agent viewing everything (a signed-in connection acts for the owner) gets its own list.
+        const [forSales] = runtime.viewFilter([routed], resolveCaller({ credential: SALES }, routing), "all");
+        assert.equal(forSales.forMe, false);
+        assert.deepEqual(forSales.route.guidelines, ["chat1", "rest", "tone", "agents"], "not dev's own");
         assert.equal(routed.route.guidelines, undefined, "the buffered message itself is not changed");
     });
 
@@ -380,7 +382,8 @@ describe("zalo_inbox brief", () => {
         await open.runtime.onIncoming(msg({ msgId: "s1" }));
         const named = { action: "brief", threadId: CUSTOMER, forMsgId: "s1" };
         assert.equal((await open.as(SALES, named)).brief.text, "b", "an agent the message did not reach, by its rule");
-        assert.match((await open.as(SALES, { action: "brief", threadId: CUSTOMER })).error, /FOR_MSG_REQUIRED/);
+        const own = await open.as(SALES, { action: "brief", threadId: CUSTOMER });
+        assert.equal(own.brief?.text, "b", "naming no message, a signed-in agent acts for the owner");
         const closed = setup({
             extra: { briefAgents: ["dev"], access: { groups: [], default: "none" } },
             briefProvider: async () => ({ text: "b" }),

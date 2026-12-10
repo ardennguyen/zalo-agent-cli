@@ -9,7 +9,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
-## [3.11.0] — 2026-12-09
+## [3.11.0] — 2026-12-10
 
 #### Added
 

@@ -9,6 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.12.0] — 2026-12-13
+
+#### Added
+
+- **The bots' notices in any time zone, and their own text for a signed-out account.** `bots.kickedNotice` takes two more keys: **`timeZone`**, the IANA time zone `{since}` is told in (unset: `Asia/Ho_Chi_Minh`, as before; an unknown zone is refused), and **`ownerSignedOut`**, the owner's text when the account was signed out rather than opened somewhere else (unset: `owner`, as before). An engine before this refuses both keys, so a product sends them only to this version or later.
+
 ## [3.11.0] — 2026-12-10
 
 #### Added
@@ -1384,7 +1390,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.11.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.12.0...v3.0-dev
+[3.12.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.12.0
 [3.11.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.11.0
 [3.10.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.10.1
 [3.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.10.0

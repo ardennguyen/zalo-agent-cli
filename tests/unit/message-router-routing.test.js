@@ -17,6 +17,7 @@ import {
     withoutMentions,
     nameCalled,
     nameWords,
+    markName,
 } from "../../src/core/message-router.js";
 import { checkAgents } from "../../src/core/routing-policy.js";
 import { validatePolicy } from "../../src/core/policy-schema.js";
@@ -989,6 +990,41 @@ describe("My Documents: the call forms that work elsewhere (owner, 2026-12-09)",
         assert.equal(to("@dev xem lỗi"), "nobody", "another agent: the Companion handles My Documents");
     });
 
+    it("honours routing.callForms (open work 2.8): a form left out does not call; the plain name always does", () => {
+        const withForms = (forms) =>
+            checkRouting({
+                enabled: true,
+                myDocuments: { handler: "companion", words: ["nova"] },
+                callNames: { "nova-ai": ["Trợ Lý Nhà"] },
+                callForms: { "nova-ai": forms },
+                default: { target: "human" },
+            }).value;
+        const at = (forms, text) =>
+            decide(mine(text), { cfg: withForms(forms), agents: COMPANION, now: DAY, myDocuments: true }).to;
+        // '#' only: every @ form is a note now; # anywhere and the plain name still call.
+        assert.equal(at(["#"], "@Nova AI tóm tắt"), "nobody", "before the fix '@' called whatever callForms said");
+        assert.equal(at(["#"], "@nova-ai xem"), "nobody");
+        assert.equal(at(["#"], "@nova xem"), "nobody", "a word of myDocuments.words");
+        assert.equal(at(["#"], "@Trợ Lý Nhà tóm tắt"), "nobody");
+        assert.equal(at(["#"], "mua sữa #Nova AI"), "nova-ai");
+        assert.equal(at(["#"], "ghi #nova nhé"), "nova-ai");
+        assert.equal(at(["#"], "Nova AI, nhắc anh"), "nova-ai", "the plain name");
+        // '@' only: every # form is a note now.
+        assert.equal(
+            at(["@"], "mua sữa #NovaAI rồi về"),
+            "nobody",
+            "before the fix '#' called whatever callForms said",
+        );
+        assert.equal(at(["@"], "mua sữa #Nova AI"), "nobody");
+        assert.equal(at(["@"], "ghi #nova nhé"), "nobody");
+        assert.equal(at(["@"], "@Nova AI tóm tắt"), "nova-ai");
+        assert.equal(at(["@"], "@nova xem"), "nova-ai");
+        assert.equal(at(["@"], "Trợ Lý Nhà: nhắc anh"), "nova-ai", "the plain call name");
+        // Both, as before.
+        assert.equal(at(["@", "#"], "@Nova AI tóm tắt"), "nova-ai");
+        assert.equal(at(["@", "#"], "mua sữa #Nova AI"), "nova-ai");
+    });
+
     it("route_test on `me` or the account's own thread takes the same path as the live message", async () => {
         const routing = {
             ...ROUTING,
@@ -1501,6 +1537,126 @@ describe("groups: each account answers only what is addressed to it (owner, 2026
             // Unknown as an AI's, it would be a reply calling the Companion again.
             assert.equal(r.ai?.by, "service");
             assert.deepEqual([r.route.to, r.route.by, r.calls], ["nobody", "aiLoop", undefined]);
+        });
+    });
+
+    describe("another user's assistant called by its plain name (open work 2.7)", () => {
+        // Account 3 is owner 2's; accounts 1 and 2 are owner 1's. Owner 2's AI writes through account 3 with its
+        // default mark; its send is reported service-wide (aiSends), so each of owner 1's accounts knows it is an AI.
+        const fleet = (accounts) => {
+            const sends = Object.fromEntries(Object.keys(accounts).map((i) => [i, createAiSends({ now: () => T })]));
+            const g = group(accounts, { aiSends: sends });
+            return { g, sends };
+        };
+        /** Owner 2's AI writes in the group, as account `i` sees it (reported first, as the fleet relays it). */
+        const aiWrites = async (g, sends, i, msgId, extra = {}) => {
+            sends[i].learn([msgId]);
+            return deliver(g[i], {
+                msgId,
+                senderId: seen(i, 3),
+                senderZaloName: "Lan Home",
+                text: "🤖 Bot B: chào cả nhà",
+                ...extra,
+            });
+        };
+
+        it("one account: once the other user's assistant wrote here, 'Bot B, …' is nobody's here", async () => {
+            const { g, sends } = fleet({ 1: { slug: "shop-ai", names: ["Shop AI"], owner: 1 } });
+            // Before it has written: an untagged message, the default route as before.
+            const before = await deliver(g[1], { msgId: "p0", senderId: stranger(1), text: "Bot B, giá bao nhiêu" });
+            assert.deepEqual(before, ["shop-ai", "default", "default"]);
+            await aiWrites(g, sends, 1, "p1");
+            for (const [n, text] of [
+                "Bot B, giá bao nhiêu",
+                "bot b: giá bao nhiêu",
+                "Bot B",
+                "#BotB giá sao",
+            ].entries()) {
+                const d = await deliver(g[1], { msgId: `p2${n}`, senderId: stranger(1), text });
+                assert.deepEqual(d, ["nobody", "elsewhere", null], text);
+            }
+            // The Zalo name of the account it writes from calls it too.
+            const byName = await deliver(g[1], { msgId: "p3", senderId: stranger(1), text: "Lan Home, xem giúp" });
+            assert.deepEqual(byName, ["nobody", "elsewhere", null]);
+        });
+
+        it("only in call position: the name further into a sentence, or quoted, is no call to it", async () => {
+            const { g, sends } = fleet({ 1: { slug: "shop-ai", names: ["Shop AI"], owner: 1 } });
+            await aiWrites(g, sends, 1, "q1");
+            for (const [n, text] of [
+                "hôm qua Bot B, nói giá khác",
+                'ghi "Bot B, hi" vào sổ',
+                "Bot B là ai vậy",
+            ].entries()) {
+                const d = await deliver(g[1], { msgId: `q2${n}`, senderId: stranger(1), text });
+                assert.deepEqual(d, ["shop-ai", "default", "default"], text);
+            }
+        });
+
+        it("this account's own responder named as well wins: 'Shop AI, …' is still its call", async () => {
+            const { g, sends } = fleet({ 1: { slug: "shop-ai", names: ["Shop AI"], owner: 1 } });
+            await aiWrites(g, sends, 1, "r1");
+            const d = await deliver(g[1], { msgId: "r2", senderId: stranger(1), text: "Shop AI, hỏi Bot B giúp em" });
+            assert.deepEqual(d, ["shop-ai", "trigger", "trigger"]);
+        });
+
+        it("a person's message that only looks marked teaches no name (no report of an AI's send)", async () => {
+            const { g } = fleet({ 1: { slug: "shop-ai", names: ["Shop AI"], owner: 1 } });
+            await deliver(g[1], { msgId: "s1", senderId: person(1), senderZaloName: "Hoa", text: "🤖 Fake: hi" });
+            const d = await deliver(g[1], { msgId: "s2", senderId: stranger(1), text: "Fake, hello" });
+            assert.deepEqual(d, ["shop-ai", "default", "default"]);
+        });
+
+        it("a name learned in one group is not carried into another", async () => {
+            const { g, sends } = fleet({ 1: { slug: "shop-ai", names: ["Shop AI"], owner: 1 } });
+            await aiWrites(g, sends, 1, "t1");
+            const d = await deliver(g[1], { msgId: "t2", senderId: stranger(1), threadId: "g501", text: "Bot B, hi" });
+            assert.deepEqual(d, ["shop-ai", "default", "default"]);
+        });
+
+        it("two accounts of one owner and a third owner's assistant: neither of his accounts takes 'Bot B, …'", async () => {
+            const { g, sends } = fleet({
+                1: { slug: "main-ai", names: ["Main AI"], owner: 1, rank: 0 },
+                2: { slug: "second-ai", names: ["Second AI"], owner: 1, rank: 1 },
+                3: { slug: "bot-b", names: ["Bot B"], owner: 2 },
+            });
+            await aiWrites(g, sends, 1, "u1");
+            await aiWrites(g, sends, 2, "u1");
+            const m = { msgId: "u2", text: "Bot B, giá bao nhiêu" };
+            assert.deepEqual(await deliver(g[1], { ...m, senderId: stranger(1) }), ["nobody", "elsewhere", null]);
+            assert.deepEqual(await deliver(g[2], { ...m, senderId: stranger(2) }), ["nobody", "elsewhere", null]);
+            assert.deepEqual(await deliver(g[3], { ...m, senderId: stranger(3) }), ["bot-b", "trigger", "trigger"]);
+            // His own accounts' names still work as before.
+            const second = { msgId: "u3", text: "Second AI, xem giúp" };
+            assert.deepEqual(await deliver(g[1], { ...second, senderId: stranger(1) }), ["nobody", "elsewhere", null]);
+            assert.deepEqual(await deliver(g[2], { ...second, senderId: stranger(2) }), [
+                "second-ai",
+                "trigger",
+                "trigger",
+            ]);
+        });
+
+        it("decide reads ctx.peerNames only in a group", () => {
+            const agents = checkAgents([
+                { slug: "shop-ai", name: "Shop AI", credential: "apikey:0123456789ab", kind: "companion" },
+            ]).value;
+            const c = checkRouting({ enabled: true, default: { target: "shop-ai" } }).value;
+            const ctx = { cfg: c, agents, now: DAY, presenceOf: listening, peerNames: [["bot", "b"]] };
+            const inGroup = decide(
+                msg({ threadType: "group", threadId: "g9", senderId: "6301", text: "Bot B, hi" }),
+                ctx,
+            );
+            assert.deepEqual([inGroup.to, inGroup.by], ["nobody", "elsewhere"]);
+            const dm = decide(msg({ text: "Bot B, hi" }), ctx);
+            assert.deepEqual([dm.to, dm.by], ["shop-ai", "default"]);
+        });
+
+        it("markName reads the default mark and nothing else", () => {
+            assert.deepEqual(markName("🤖 Bot B: chào"), ["bot", "b"]);
+            assert.deepEqual(markName("  🤖Shop AI:hi"), ["shop", "ai"]);
+            assert.equal(markName("Bot B: chào"), null);
+            assert.equal(markName("🤖 no colon here"), null);
+            assert.equal(markName("🤖 this is a whole sentence before: x"), null, "more than four words");
         });
     });
 

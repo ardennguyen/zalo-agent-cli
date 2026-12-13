@@ -1757,3 +1757,28 @@ export function callViaDaemon(accountDir, path, params, { timeoutMs = 30_000 } =
         r.end(payload);
     });
 }
+
+/**
+ * Tell the account's running daemon the client ids this process sends with (a CLI `msg send` beside it, open work
+ * 3.11): the daemon counts the echo of each as the engine's own message, never one the owner typed on a device, so a
+ * CLI send never calls a responder or acts as the owner. Each id is reported the moment the session gives it, before
+ * the send's request leaves, as `/routing` `ownSent`; the daemon waits a moment for a report that an echo overtakes.
+ * Nothing happens without a daemon, inside the daemon itself, or with one too old to know `ownSent`.
+ *
+ * @param {{onClientId?: (id: unknown) => void}|null} api - the session (src/zalo/api.js calls `api.onClientId`)
+ * @param {string} accountDir
+ * @param {{call?: typeof callViaDaemon, pid?: number}} [o]
+ * @returns {boolean} whether the reporter was installed
+ */
+export function reportOwnSends(api, accountDir, { call = callViaDaemon, pid = process.pid } = {}) {
+    if (!api || !accountDir) return false;
+    const chan = getDaemonChannel(accountDir);
+    if (!chan || Number(chan.pid) === Number(pid)) return false;
+    const before = typeof api.onClientId === "function" ? api.onClientId : null;
+    api.onClientId = (id) => {
+        before?.(id);
+        if (id === undefined || id === null || id === "") return;
+        call(accountDir, "/routing", { action: "ownSent", msgIds: [String(id)] }, { timeoutMs: 5000 }).catch(() => {});
+    };
+    return true;
+}

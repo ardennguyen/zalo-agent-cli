@@ -903,8 +903,10 @@ export function registerMCPCommands(program) {
             // The agents' own zalo_send_message calls, so their echo in My Documents is never handed back to them
             // (src/mcp/self-messages.js); every server this daemon builds shares the one buffer, so it lives on it.
             buffer.agentSends = createAgentSends();
-            // The client ids this daemon's session gives its own sends: the own-message flag (`sentFrom`).
-            buffer.engineIds = createEngineIds();
+            // The client ids this daemon's session gives its own sends, and those another process of the engine on
+            // this machine reports (`/routing` `ownSent`): the own-message flag (`sentFrom`). Sealed in the account
+            // folder, so a catch-up after a restart still knows the engine's own messages.
+            buffer.engineIds = createEngineIds({ accountDir, log: (line) => console.error(line) });
             // The agents of the account (src/mcp/agents.js): each one's presence, written for the console, and which
             // agent sent which message (sealed in the account folder).
             buffer.agentPresence = createAgentPresence({ file: join(accountDir, PRESENCE_FILE) });
@@ -1910,7 +1912,19 @@ export function registerMCPCommands(program) {
                         const self = routeSelf(msg);
                         if (self === "drop") continue;
                         if (self === "agents") {
-                            deliverOwnMyDocuments(msg, info, { catchUp: true });
+                            // Classified like a live one: the engine's own message (an agent's reply, a notice) that a
+                            // catch-up brings back is never handed to the agents as the owner's (open work 3.11).
+                            const own = normalizeMessage(msg, info);
+                            ownMessageOrigin(own, {
+                                agentSends: buffer.agentSends,
+                                engineIds: buffer.engineIds,
+                                sentBy: buffer.sentBy,
+                            })
+                                .then((sentFrom) => {
+                                    if (sentFrom === "device")
+                                        deliverOwnMyDocuments(msg, info, { catchUp: true, sentFrom });
+                                })
+                                .catch((e) => console.error(`[mcp] own message not classified: ${e.message}`));
                             continue;
                         }
                         const normalized = { ...normalizeMessage(msg, info), catchUp: true, recovered: true };
@@ -2226,7 +2240,12 @@ export function registerMCPCommands(program) {
                 daemonPresence?.stop();
                 buffer.bots?.stop();
                 // What the router and the agent records hold goes to disk now, not a moment later.
-                for (const flush of [buffer.router?.flush, buffer.sentBy?.flush, buffer.agentPresence?.flush]) {
+                for (const flush of [
+                    buffer.router?.flush,
+                    buffer.sentBy?.flush,
+                    buffer.agentPresence?.flush,
+                    buffer.engineIds?.flush,
+                ]) {
                     try {
                         flush?.();
                     } catch (e) {
@@ -2437,7 +2456,12 @@ export function registerMCPCommands(program) {
                         // `presence status|wake|park|resume`, and the fleet controller's relay.
                         onPresence: (p) => daemonPresence.serve(p),
                         // The console's routing requests (claims, the staff inbox, routing events).
-                        onRouting: (p) => buffer.router.serve(p),
+                        // `ownSent`: the client ids a CLI process of this engine sent with beside the daemon
+                        // (src/core/daemon-channel.js reportOwnSends): their echo is the engine's, never typed on a device.
+                        onRouting: (p) =>
+                            p?.action === "ownSent"
+                                ? { noted: buffer.engineIds.noteOther(p.msgIds) }
+                                : buffer.router.serve(p),
                         // The account's Zalo Bots: status, reload after a link or an unlink, nudge (the admin API's relay).
                         onBots: (p) => buffer.bots.serve(p),
                         // `session renew`: a renewal link opened by hand (on this port, under publicUrl).

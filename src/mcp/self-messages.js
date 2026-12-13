@@ -17,6 +17,10 @@
  * with them, so an echo that arrives before the send's reply is still recognized.
  */
 
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/index.js";
+
 /** How long the ids of an agent's send are remembered: far longer than an echo ever takes. */
 const AGENT_SEND_TTL_MS = 10 * 60_000;
 /** The longest a My Documents message waits for the sends in flight (an upload can take a while). */
@@ -149,59 +153,173 @@ export async function ownMyDocumentsView(msg, info, { normalize, agentSends = nu
     return { ...normalized, isSelf: true };
 }
 
-/** How long the client ids this engine gave its own sends are remembered (an echo comes back in seconds). */
-const ENGINE_ID_TTL_MS = 60 * 60_000;
+/**
+ * How long the client ids of the engine's own sends are remembered. An echo comes back in seconds, but a catch-up
+ * after a drop or a restart replays what Zalo kept queued for days: an id forgotten by then would make the engine's
+ * own message read as typed on a device (open work 3.11), so the record outlives Zalo's offline queue.
+ */
+export const ENGINE_ID_TTL_MS = 30 * 24 * 60 * 60_000;
 const ENGINE_ID_MAX = 20_000;
+/** The file the record is kept in across restarts (sealed, in the account folder). */
+export const ENGINE_IDS_FILE = "engine-ids.json";
+const ENGINE_IDS_SPEC = Object.freeze({ kind: "engine-ids", use: "boot" });
+/**
+ * After another process of the engine on this machine (a CLI `msg send` beside the daemon) reported a send, how long
+ * the account's own messages with an id not known yet wait for such a report, and how long each waits: the report
+ * leaves before the send's request does, so it nearly always comes first; this covers an echo that overtakes it.
+ */
+export const CLI_SEND_WINDOW_MS = 2 * 60_000;
+export const CLI_SEND_WAIT_MS = 3000;
 
 /**
- * The client ids this daemon's session gave everything it sent (src/zalo/api.js `onClientId`): a message the
- * account sent that carries one of them was sent by the engine (an agent's tool call, a notice, a staff relay),
- * whatever tool or path sent it.
+ * The client ids the engine gave everything it sent (src/zalo/api.js `onClientId`): a message the account sent that
+ * carries one of them was sent by the engine (an agent's tool call, a notice, a staff relay), whatever tool or path
+ * sent it. Ids another process of the engine on this machine reports (a CLI `msg send` beside the daemon, `/routing`
+ * `ownSent`) count the same. Kept sealed in the account folder (`accountDir`), so a restart forgets none.
  *
- * @param {{now?: () => number, ttlMs?: number, max?: number}} [o]
- * @returns {{note: (id: unknown) => void, has: (id: unknown) => boolean}}
+ * @param {{now?: () => number, ttlMs?: number, max?: number, accountDir?: string|null, writeDelayMs?: number,
+ *   cliWindowMs?: number, log?: (line: string) => void}} [o]
+ * @returns {{note: (id: unknown) => void, has: (id: unknown) => boolean, noteOther: (ids: unknown) => number,
+ *   expecting: () => boolean, waitFor: (ids: unknown[], ms: number) => Promise<boolean>, flush: () => void,
+ *   size: () => number}}
  */
-export function createEngineIds({ now = Date.now, ttlMs = ENGINE_ID_TTL_MS, max = ENGINE_ID_MAX } = {}) {
+export function createEngineIds({
+    now = Date.now,
+    ttlMs = ENGINE_ID_TTL_MS,
+    max = ENGINE_ID_MAX,
+    accountDir = null,
+    writeDelayMs = 2000,
+    cliWindowMs = CLI_SEND_WINDOW_MS,
+    log = () => {},
+} = {}) {
     const ids = new Map(); // id -> until
+    const waiters = new Set(); // {ids: Set<string>, done: (found: boolean) => void}
+    const file = accountDir ? join(accountDir, ENGINE_IDS_FILE) : null;
+    let otherUntil = 0;
+    if (file && existsSync(file)) {
+        try {
+            const doc = readSealedJson(file, scopeOfDir(accountDir), ENGINE_IDS_SPEC);
+            const t = now();
+            for (const entry of Array.isArray(doc?.ids) ? doc.ids : []) {
+                const [id, until] = Array.isArray(entry) ? entry : [];
+                if (typeof id === "string" && Number.isFinite(until) && until > t) ids.set(id, until);
+            }
+        } catch (e) {
+            log(`[mcp] ${ENGINE_IDS_FILE} cannot be read (${e.message}); starting a new one`);
+        }
+    }
+    let timer = null;
+    const persist = () => {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        if (!file) return;
+        try {
+            if (!existsSync(accountDir)) mkdirSync(accountDir, { recursive: true });
+            const t = now();
+            for (const [id, until] of ids) if (until <= t) ids.delete(id);
+            writeSealedJson(file, scopeOfDir(accountDir), ENGINE_IDS_SPEC, { v: 1, ids: [...ids] });
+        } catch (e) {
+            log(`[mcp] ${ENGINE_IDS_FILE} not written: ${e.message}`);
+        }
+    };
+    const add = (id) => {
+        if (id === undefined || id === null || id === "") return false;
+        const key = String(id);
+        if (key.length > 64) return false;
+        ids.delete(key);
+        ids.set(key, now() + ttlMs);
+        while (ids.size > max) ids.delete(ids.keys().next().value);
+        for (const w of [...waiters]) if (w.ids.has(key)) w.done(true);
+        if (file && !timer) {
+            timer = setTimeout(persist, writeDelayMs);
+            timer.unref?.();
+        }
+        return true;
+    };
+    const has = (id) => {
+        if (id === undefined || id === null || id === "") return false;
+        const until = ids.get(String(id));
+        if (!until) return false;
+        if (until <= now()) {
+            ids.delete(String(id));
+            return false;
+        }
+        return true;
+    };
     return {
         note(id) {
-            if (id === undefined || id === null || id === "") return;
-            ids.set(String(id), now() + ttlMs);
-            if (ids.size > max) ids.delete(ids.keys().next().value);
+            add(id);
         },
-        has(id) {
-            if (id === undefined || id === null || id === "") return false;
-            const until = ids.get(String(id));
-            if (!until) return false;
-            if (until <= now()) {
-                ids.delete(String(id));
-                return false;
-            }
-            return true;
+        /**
+         * Ids another process of the engine sent with (a CLI `msg send` beside the daemon). From now on, for
+         * {@link CLI_SEND_WINDOW_MS}, the account's own messages with an id not known yet wait a moment for such a
+         * report. Returns how many ids were taken.
+         * @param {unknown} list
+         * @returns {number}
+         */
+        noteOther(list) {
+            otherUntil = now() + cliWindowMs;
+            return (Array.isArray(list) ? list : [list]).slice(0, 100).filter((id) => add(id)).length;
         },
+        /** Whether another process reported a send lately, so an id not known yet may still be reported. */
+        expecting() {
+            return now() < otherUntil;
+        },
+        has,
+        /**
+         * Resolves true as soon as one of these ids is noted, false after `ms`.
+         * @param {unknown[]} list
+         * @param {number} ms
+         * @returns {Promise<boolean>}
+         */
+        waitFor(list, ms) {
+            const want = new Set(list.filter((v) => v !== undefined && v !== null && v !== "").map(String));
+            if (!want.size) return Promise.resolve(false);
+            if ([...want].some((id) => has(id))) return Promise.resolve(true);
+            return new Promise((resolve) => {
+                const w = { ids: want };
+                // Kept referenced: the wait is short (CLI_SEND_WAIT_MS) and its answer is awaited.
+                const t = setTimeout(() => w.done(false), ms);
+                w.done = (found) => {
+                    waiters.delete(w);
+                    clearTimeout(t);
+                    resolve(found);
+                };
+                waiters.add(w);
+            });
+        },
+        flush: persist,
+        size: () => ids.size,
     };
 }
 
 /**
  * Where one of the account's own messages came from (the own-message flag, `sentFrom` on the message): `"engine"`
- * when this engine sent it (an agent through a tool, the router's notices, a staff relay: its client id was given
- * here, or a tool reply or the sentBy record named it), else `"device"`: the owner typed it in a Zalo app on his
- * phone, PC or web. Only a `device` message can call a responder or approve anything as the owner.
+ * when the engine sent it (an agent through a tool, the router's notices, a staff relay, or another process of the
+ * engine on this machine that reported its send: its client id is in {@link createEngineIds}, or a tool reply or the
+ * sentBy record named it), else `"device"`: the owner typed it in a Zalo app on his phone, PC or web. Only a `device`
+ * message can call a responder or approve anything as the owner.
  *
- * Not seen from here: a send by another process on this machine (a CLI `msg send` beside the daemon) carries a client
- * id this daemon never gave, and counts as `device`.
+ * A message with an id not known yet waits for a report (`waitMs`) only while another process of the engine has
+ * reported sends lately; otherwise nothing waits. Not told apart: a program other than this engine sending with the
+ * account's login reports nothing, and Zalo's echo of its message is the same as one typed on a device.
  *
  * @param {{msgId?: unknown, cliMsgId?: unknown}} msg - the normalized own message
  * @param {object} deps
  * @param {ReturnType<typeof createAgentSends>|null} [deps.agentSends]
  * @param {ReturnType<typeof createEngineIds>|null} [deps.engineIds]
  * @param {{lookup: (q: {msgId: string}) => object|null}|null} [deps.sentBy]
+ * @param {number} [deps.waitMs] - how long an id not known yet waits for another process's report
  * @returns {Promise<"engine"|"device">}
  */
-export async function ownMessageOrigin(msg, { agentSends = null, engineIds = null, sentBy = null } = {}) {
+export async function ownMessageOrigin(
+    msg,
+    { agentSends = null, engineIds = null, sentBy = null, waitMs = CLI_SEND_WAIT_MS } = {},
+) {
     if (engineIds && (engineIds.has(msg?.cliMsgId) || engineIds.has(msg?.msgId))) return "engine";
     if (agentSends && (await agentSends.wasSentByAgent(msg))) return "engine";
     for (const id of [msg?.msgId, msg?.cliMsgId])
         if (id !== undefined && id !== null && id !== "" && sentBy?.lookup?.({ msgId: String(id) })) return "engine";
+    if (engineIds?.expecting?.() && (await engineIds.waitFor([msg?.cliMsgId, msg?.msgId], waitMs))) return "engine";
     return "device";
 }

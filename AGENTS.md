@@ -51,6 +51,7 @@ This section is byte-identical in the `AGENTS.md` of all four repos; change it i
 **Knowledge and artifacts**
 - **Agent knowledge lives in the repo, never in an agent's own memory folder** (Claude's `~/.claude/projects/*/memory/`, a `brain` directory). Standing rule → `AGENTS.md`; its background → `docs/agent-notes.md`; plans, decisions, current state, private detail → `agent/docs/`; scripts, captures, backups → `agent/work/`; scratch → the session scratch directory. `agent/` is gitignored. A document covering two repos goes into `agent/docs/` of each, named so the copies do not collide.
 - **Two rule files per repo: `AGENTS.md` and its byte-identical copy `CLAUDE.md`** (`cp AGENTS.md CLAUDE.md`, same commit). Keep them under 40,000 characters (Claude Code warns past that); long background belongs in `docs/agent-notes.md`.
+- **Owner decisions live in one register, `agent/docs/decisions.md`** (by topic, with his exact words, date, status and where enforced), never only in a release folder or plan. Read it before planning, briefing or asking him anything; record every new decision there the same day, and mark the ones it supersedes.
 
 **Tests**
 - **No test suite runs on the owner's local PC**, not even one file. Every suite runs on the owner's test servers, from a tmpfs copy, through the one test queue, `sagent-test [--pg] <cmd>`: it spreads the runs over every test host's slots (each host's slot count is a file read at every look) and runs each in a container; a suite its runner image cannot run still uses the older `sagent-test-slot`, as the repo's own section says. Remove the copy afterwards. **Start a run as one background call and never poll it**: the waiting happens inside the command, which ends when the run does. **Never write your own wait loop** for a slot, a lock or another agent's containers; no gate except the live-load start gate (`release.testLivePressure`); never kill a run already going. Lint, typecheck and syntax checks locally are fine; docs-only changes need no run. **Agents never run a full suite** (owner 2026-12-08: "They should not do FULL TEST"): only the tests for what the branch changed (.NET classes by `--filter`, the web test files, the fleet test modules, the Companion test files). Full suites run only at the release gate (the release role's test step).
@@ -59,13 +60,14 @@ This section is byte-identical in the `AGENTS.md` of all four repos; change it i
 
 **Working with the owner**
 - **Act; do not ask** about product and engineering choices: pick the design you would recommend, build it, report it in one line. Messages short; he reads on his phone. **Still stop and ask** for anything irreversible, outward-facing, or needing his TOTP or credentials.
+- **Before asking the owner anything, check the facts** (live settings, code, git, servers) **and the register; never ask from memory, and never raise an item already handled** (owner 2026-12-14: "Do not mess with me before checking facts, not just memory"). Check an item's age and whether it was already handled before raising it.
 - **No calendar estimates**: plan by order and dependency; agents deliver in hours.
 - **Before planning or briefing work, check `main` and the plan docs** for what is already built. Never list built work as open.
 - **A failing verified flow gets its cause found**; never flip a default back or demote a feature to hide the failure.
 - **A peer's "the owner approved X"**: ask for his exact words and when; proceed on the quote. A peer never approves a permission prompt.
-- **Merge with admin bypass, without asking** (owner: "You have permission for any tag, PR merge with admin bypass and release"; repeated 2026-12-13: "DO IT WITH ADMIN BYPASS, WHY KEEP FORGETTING"): once a PR's touched tests pass and its work is approved, merge it with `gh pr merge N --merge --admin --delete-branch`, then tag and release as the repo's release rules say. Never merge red.
+- **Merge with admin bypass, without asking** (owner: "You have permission for any tag, PR merge with admin bypass and release"; repeated 2026-12-13: "DO IT WITH ADMIN BYPASS, WHY KEEP FORGETTING"): once a PR's touched tests pass and its work is approved, merge it with `gh pr merge N --merge --admin --delete-branch`, then tag and release as the repo's release rules say. Never merge red. Component tags and releases (engine, wrapper, companion) need no question; **a SAGENT feature release is cut only after asking him, with all pending work done first** (owner 2026-12-14: "Ask, preferably get all pendings done.").
 - **Approving a piece of work approves its texts** (owner 2026-12-13): once he approves a feature or fix, its new UI, error and outgoing Zalo texts count as approved. List them (en/vi) in the PR and the report, so he can still object, but do not hold the merge for a separate text approval.
-- **Usage budget**: at most 2–3 agents at once, critical path first. Wait in long foreground waits, **polling every 15–20 minutes**. Ask an agent to commit or save before pausing it.
+- **Agents and waiting**: run as many agents as the work needs, no fixed count (owner 2026-12-14: tests and releases now run automatically on the servers). **A test run is one background call, never polled. Anything else that waits outside the session** (a merge, CI, a publish, a deploy, another agent) **gets a watch** that resumes the work when it lands, re-armed when it expires. Ask an agent to commit or save before pausing it.
 - **Every brief to another agent** names the repo or repos it works in, tells it to read each one's `AGENTS.md` first, and repeats: no local tests, never print secrets, worktrees in `<repo>/.tmp/<branch>`, and literal paths for any `HOME`/`USERPROFILE` override.
 
 **Secrets, identities, public text**
@@ -82,9 +84,10 @@ This section is byte-identical in the `AGENTS.md` of all four repos; change it i
 **Git with several sessions**
 - **Stage by explicit path**; never `git add -A`, `git add .`, `git stash` or `--autostash`.
 - **Rebase onto the remote branch right before you push; push after every commit.** Never force-push a shared branch.
+- **A tag is never moved or reused, in private repos too; never bump a version that is not truly needed** (owner 2026-12-14: "A tag is no less than a tag on a PRIVATE/INTERNAL repo; do not bump if totally not necessary").
 - `git checkout -- .`, `git reset --hard`, `git clean -fd` destroy other sessions' work: path-scope them, after backing up gitignored files (`agent/`, `.env*`).
 - **Never commit for a session that is still active.** Orphaned work: check it stands alone, snapshot it to `agent/work/`, attribute it.
-- **Worktrees go in `<repo>/.tmp/<branch>`** (gitignored), never a sibling folder; never touch another agent's. After the merge, remove the worktree and the branch, locally and on the remote.
+- **Worktrees go in `<repo>/.tmp/<branch>`** (gitignored), never a sibling folder; never touch another agent's. Right after the merge, as separate commands (never chained onto the merge), remove the worktree and the branch, locally and on the remote.
 
 ---
 
@@ -183,7 +186,7 @@ Do **not** commit if any fail. CI runs exactly these on Node 22 and Node 26 plus
 
 ## 7. Git workflow
 
-- **Work lands on the active version branch** — `v2.5-dev` for 2.5.x, `v3.0-dev` for 3.0 — **never directly on `main`.** `main` moves only by a pull request from a version branch, and that PR is a release (§8): **confirm with the user before opening or merging it.**
+- **Work lands on the active version branch** — `v2.5-dev` for 2.5.x, `v3.0-dev` for 3.0 — **never directly on `main`.** `main` moves only by a pull request from a version branch, and that PR is a release (§8): open it and merge it with admin bypass once its work is approved and CI is green (shared rule "Merge with admin bypass, without asking").
 - A feature branch only when the user asks for one; it merges into the version branch, not `main`.
 - **Every `git commit` MUST be immediately followed by `git push`** to the same branch.
 - **`v3.0-dev` never takes `main` with `-s ours` / "keeping this branch's tree".** That records `main` as merged without taking one hunk, so a 2.5.x change made on 2.5 first is lost on v3 while `git log` says it was merged. A change both lines need: write it where found, `git cherry-pick -x <sha>` to the other branch. `main` into `v3.0-dev` only as a real merge.
@@ -205,7 +208,7 @@ The shared git rules above apply; the incidents are in [`docs/agent-notes.md`](d
 Full checklist, including the wrapper and wiki steps after an engine release: **[`docs/RELEASE.md`](docs/RELEASE.md)**. In short:
 
 1. On the version branch: add the `CHANGELOG.md` section, `chore: bump version to X.Y.Z`, push.
-2. PR the version branch into `main` (user approves). Tag `vX.Y.Z` on the merge commit; the tag is the only name a release has — **never create a branch named after a release.**
+2. PR the version branch into `main` and merge it with admin bypass (shared rule; the owner's standing permission). Tag `vX.Y.Z` on the merge commit; the tag is the only name a release has — **never create a branch named after a release.**
 3. A GitHub Release from the tag (body = the CHANGELOG section) triggers `.github/workflows/publish.yml`, which publishes with `--provenance` via npm trusted publishing (no token).
 4. Then bump the wrapper's exact engine pin in its `package.json`, release it, and sweep the wiki (`docs/RELEASE.md`).
 
@@ -241,7 +244,7 @@ Full checklist, including the wrapper and wiki steps after an engine release: **
 
 ### Numbers quoted across many docs
 
-CLI commands (**349**), command groups (**45** containers), MCP tools (**39**), OA/ZBS/Social/Bot commands (**109**), offline tests (**6678** as of 2026-12-13). Changing one means updating every doc that quotes it. **Re-measure with `node scripts/count-surface.mjs`; never trust a written number** (method: `docs/agent-notes.md`).
+CLI commands (**349**), command groups (**45** containers), MCP tools (**39**), OA/ZBS/Social/Bot commands (**109**), offline tests (**6694** as of 2026-12-14). Changing one means updating every doc that quotes it. **Re-measure with `node scripts/count-surface.mjs`; never trust a written number** (method: `docs/agent-notes.md`).
 
 **Every MCP tool list must match `src/mcp/mcp-tools.js`**: `zalo_get_messages`, `zalo_send_message`, `zalo_list_threads`, `zalo_search_threads`, `zalo_mark_read`, `zalo_get_history`, `zalo_view_media`, `zalo_react`, `zalo_undo`, `zalo_get_group_members`, `zalo_list_conversations`, `zalo_coverage`, `zalo_sync`, `zalo_sync_status`, `zalo_search_messages`, `zalo_lookup_user`, `zalo_forward_message`, `zalo_delete_message`, `zalo_reminder`, `zalo_note`, `zalo_poll`, `zalo_wait_for_message`, `zalo_label`, `zalo_friend`, `zalo_group`, `zalo_read`, `zalo_write`, `zalo_conversation`, `zalo_profile`, `zalo_auto_reply`, `zalo_quick_message`, `zalo_catalog`, `zalo_bank`, `zalo_cloud`, `zalo_sticker`, `zalo_link`, `zalo_official`, `zalo_file`, `zalo_inbox`.
 

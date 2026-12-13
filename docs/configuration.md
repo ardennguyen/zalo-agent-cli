@@ -426,18 +426,24 @@ what any agent may do.
 
 **The owner's own messages.** Each message the account sent carries `isSelf: true` and **`sentFrom`**: `"engine"` when
 this engine sent it (an agent through a tool, a notice, a staff relay: its client id was given by this daemon's session,
-or the agents' send record or `sent-by.json` names it), `"device"` when the owner typed it on his phone, PC or web. A
+or the agents' send record or `sent-by.json` names it), `"device"` when the owner typed it on his phone, PC or web. The
+daemon keeps its client ids sealed in `engine-ids.json` for 30 days (3.14.0), so a catch-up after a drop or a restart,
+My Documents included, still knows its own messages. A CLI command run beside the daemon (`msg send` and every other
+send) reports each client id to it before the send goes out (3.14.0), so its message is `engine` too; for two minutes
+after such a report, an own message whose id is not known yet waits up to 3 s for one. A program other than this
+engine sending with the account's login reports nothing and still counts as `device`. A
 device message outside My Documents reaches the agents only when it calls one (a trigger, `@agent`, a reply to an
 agent's message), with the owner's level; anything else is the owner talking to people and goes to nobody. An
-engine message is never routed. This holds with routing off too. Not seen from the daemon: a CLI `msg send` from
-another process beside it counts as `device`.
+engine message is never routed. This holds with routing off too.
 
 **`routing.myDocuments`** (account) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: where the
 owner's own messages in My Documents go. My Documents is also his folder of notes and files, so with this key only a
 tagged message goes to an agent: with an agent handler, the call forms that work elsewhere for that agent:
 `@` in call position and `#` anywhere outside quotes, of its slug, its name (several words too: `@Shop AI …`,
 `#Shop AI`, `#ShopAI`), its `callNames` or one of `words`, and its name or a call name plain as the whole message or
-followed by `,` or `:`; case and Vietnamese accents are ignored (`@tro ly` calls "Trợ lý"). With `routes`, a route's
+followed by `,` or `:`; case and Vietnamese accents are ignored (`@tro ly` calls "Trợ lý"). The agent's
+`routing.callForms` apply here too (3.14.0): with `#` only, no `@` form calls in My Documents, and with `@` only, no `#`
+form does; the plain name always calls. With `routes`, a route's
 trigger or `@<agent>`. Anything else, a reply included, goes to `nobody` (`route.by: "myDocuments"`, observed only).
 `zalo_inbox` `route_test` and the console's test take the same path for the account's own thread or `me`. Unset: My Documents is routed
 like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's messages the owner's for `senders: owner`.
@@ -469,12 +475,18 @@ account in a group (a mention span with its own user id, not a typed "@Name") ca
 mention of the sender's own id never counts. **Each account answers only what is addressed to it in a group** (3.13.0):
 after its own calls, a mention of it and a reply to one of its responders, a group message addressed elsewhere (a
 leading mention of another user, an `@word` or a `#word` in call position naming none of its responders, a name of one
-of the owner's other accounts in `routing.peers`, `@` or `#` anywhere) goes to `nobody` (`route.by: "elsewhere"`), never to a route without a
+of the owner's other accounts in `routing.peers`, `@` or `#` anywhere; and, from 3.14.0, a name another user's
+assistant goes by in that group, in call position and plain too, "Bot B, …") goes to `nobody` (`route.by: "elsewhere"`),
+never to a route without a
 trigger or the default; any other group message from the owner (any of his accounts or ids) goes to `nobody`
 (`route.by: "own"`). A hashtag later in a customer's message (`#order`, `#sale`) is his own words: it still takes the
 table and the default. A message that names the responder a route or the default gives it to is marked `by: "trigger"`.
 With routing off the Companion gets a group message only when it is addressed to it or to nobody in particular (its
-`call.by`: `trigger`, `mention`, `reply` or `companion`); any other carries `elsewhere: true` and no `calls`.
+`call.by`: `trigger`, `mention`, `reply` or `companion`); any other carries `elsewhere: true` and no `calls`. Another
+user's assistant is known in a group once it has written there and its message is known as an AI's (its send reported
+through the service, or one of the owner's accounts): by the name its mark gives (`🤖 <name>:`) and the Zalo name of the
+account it wrote from. They are kept in memory for 30 days from its last message there, per group; after a restart the
+daemon learns them again the next time that assistant writes. A name of this account's own responders always wins.
 
 ```json
 "routing": {

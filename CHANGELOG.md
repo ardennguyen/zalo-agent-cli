@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.14.0] — 2026-12-14
+
 #### Added
 
 - **Another user's assistant called by its plain name is addressed elsewhere.** In a group, "Bot B, hi" (no `@` or `#`) to another user's assistant went to this account's default route, so its Companion answered a message meant for someone else. An AI's message in a group (its send reported through the service, or one of the owner's accounts) now teaches the account the names that assistant goes by there: the name its mark gives (`🤖 <name>:`) and the Zalo name of the account it wrote from. Calling one of them in call position, plain as the whole message or followed by `,` or `:`, `@` or `#`, goes to nobody here (`route.by: "elsewhere"`), with one account, several accounts of one owner, or accounts of different owners in the group. A name of this account's own responders always wins; a name further into a sentence or in quotes is no call. The names are kept in memory per group for 30 days from that assistant's last message there.
@@ -1416,7 +1418,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.13.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.14.0...v3.0-dev
+[3.14.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.14.0
 [3.13.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.13.0
 [3.12.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.12.0
 [3.11.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.11.0

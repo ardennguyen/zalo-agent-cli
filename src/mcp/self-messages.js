@@ -278,8 +278,8 @@ export function createEngineIds({
             if ([...want].some((id) => has(id))) return Promise.resolve(true);
             return new Promise((resolve) => {
                 const w = { ids: want };
+                // Kept referenced: the wait is short (CLI_SEND_WAIT_MS) and its answer is awaited.
                 const t = setTimeout(() => w.done(false), ms);
-                t.unref?.();
                 w.done = (found) => {
                     waiters.delete(w);
                     clearTimeout(t);

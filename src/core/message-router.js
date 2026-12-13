@@ -32,9 +32,14 @@
  *                        Companion's trigger, its name and its other names, "@AI", "Shop AI"): each calls it like a
  *                        trigger, `@Name` or `#Name` in call position, or the plain name as the whole message or
  *                        followed by "," or ":", a name of several words too ({@link nameCalled}; owner, 2026-12-07)
+ *     callForms          {<agent slug>: ["@", "#"]}: the forms a responder's short name and call names call in, as a
+ *                        route's trigger `forms` (`@` in call position, `#` anywhere outside quotes); left out: both. The
+ *                        plain name always calls (owner, 2026-12-13: the Companion's call words take @, # or both)
  *     peers              {rank, accounts: [{phone, rank, names}]}: the owner's other accounts of the service, each with the
  *                        names that call its responders, and the order among them (the main account first): when a call
  *                        in a group would be taken by several of them, exactly one answers ({@link peerAnswers})
+ *     mentionCalls       {self, all}: whether a real Zalo mention of this account in a group (`self`, default true) or
+ *                        @All (`all`, default false) calls its Companion (`route.by: "mention"`; owner, 2026-12-13)
  *
  * A target is an agent slug, `human` (the owner in the Zalo apps), `nobody`, or `staff:<id>`.
  *
@@ -63,6 +68,14 @@ export const MAX_CALL_NAME_AGENTS = 50;
 export const MAX_CALL_NAMES = 20;
 /** The most words one route's trigger answers to (`match.trigger.words`). */
 export const MAX_TRIGGER_WORDS = 10;
+/** Whether a mention calls the Companion when `routing.mentionCalls` says nothing (shown as the default in the console). */
+export const MENTION_CALLS_DEFAULTS = Object.freeze({ self: true, all: false });
+
+/**
+ * The forms a responder's short name and call names call in (`routing.callForms`, owner 2026-12-13), as a route's trigger
+ * `forms`: `@` (in call position), `#` (anywhere outside quotes), or both, the default. The plain name ("AI, …") always calls.
+ */
+export const CALL_FORMS = Object.freeze(["@", "#"]);
 /** What every default agent mark (`🤖 <name>:`) and the Companion's own mark start with. */
 export const AI_MARK = "🤖";
 const KINDS = ["text", "photo", "file", "voice", "link", "video", "sticker"];
@@ -337,6 +350,18 @@ export function checkRouting(value) {
         }
         myDocuments = { handler, words: mdWords, names };
     }
+    // Whether a real mention of the account (or @All) in a group calls its Companion (owner, 2026-12-13).
+    let mentionCalls = { ...MENTION_CALLS_DEFAULTS };
+    if (v.mentionCalls !== undefined && v.mentionCalls !== null) {
+        const mc = v.mentionCalls;
+        if (!isObj(mc)) return { error: "mentionCalls is not {self, all}" };
+        const bad = Object.keys(mc).find((k) => !["self", "all"].includes(k));
+        if (bad) return { error: `mentionCalls has an unknown field "${bad}"` };
+        for (const k of ["self", "all"])
+            if (mc[k] !== undefined && typeof mc[k] !== "boolean")
+                return { error: `mentionCalls.${k} is not true or false` };
+        mentionCalls = { self: mc.self ?? MENTION_CALLS_DEFAULTS.self, all: mc.all ?? MENTION_CALLS_DEFAULTS.all };
+    }
     if (v.aiMarks !== undefined && v.aiMarks !== null && (!Array.isArray(v.aiMarks) || v.aiMarks.length > MAX_AI_MARKS))
         return { error: `aiMarks is not a list of at most ${MAX_AI_MARKS} marks` };
     const aiMarks = [];
@@ -365,6 +390,19 @@ export function checkRouting(value) {
                 if (w.length && !names.some((x) => x.join(" ") === w.join(" "))) names.push(w);
             }
             if (names.length) callNames[slug] = names;
+        }
+    }
+    // The forms each responder's short name and call names call in (CALL_FORMS; left out: both).
+    const callForms = {};
+    if (v.callForms !== undefined && v.callForms !== null) {
+        if (!isObj(v.callForms) || Object.keys(v.callForms).length > MAX_CALL_NAME_AGENTS)
+            return { error: `callForms is not an object of at most ${MAX_CALL_NAME_AGENTS} responders` };
+        for (const [slug, list] of Object.entries(v.callForms)) {
+            if (!/^[a-z][a-z0-9-]{0,23}$/.test(slug))
+                return { error: `callForms.${slug} is not an agent's short name` };
+            if (!Array.isArray(list) || !list.length || list.some((f) => !CALL_FORMS.includes(f)))
+                return { error: `callForms.${slug} is not a list of "@", "#" or both` };
+            callForms[slug] = CALL_FORMS.filter((f) => list.includes(f));
         }
     }
     // The owner's other accounts of the service, for one answer per call among them.
@@ -421,7 +459,9 @@ export function checkRouting(value) {
             awayNotice,
             myDocuments,
             callNames,
+            callForms,
             peers,
+            mentionCalls,
         },
     };
 }
@@ -582,6 +622,20 @@ export function withoutMentions(text, mentions) {
     return out.trim();
 }
 
+/**
+ * A message's Zalo mention spans as the router reads them: the user each names (`-1`: @All) and where it is in the text.
+ * Anything without a user is left out.
+ *
+ * @param {unknown} list - the message's `mentions`
+ * @returns {Array<{uid: string, pos: number, len: number}>}
+ */
+export function mentionSpans(list) {
+    return (Array.isArray(list) ? list : [])
+        .filter((m) => m && m.uid !== undefined && m.uid !== null && String(m.uid) !== "")
+        .slice(0, 100)
+        .map((m) => ({ uid: String(m.uid), pos: Number(m.pos), len: Number(m.len) }));
+}
+
 /** A route trigger's words in their bare form (`match.trigger.bares`, or its one word). */
 const triggerBares = (t) => t.bares ?? [t.bare ?? String(t.word ?? "").replace(/^[@#/]/, "")];
 /** A plain route trigger's words as written (`match.trigger.plains`, or its one word). */
@@ -663,12 +717,14 @@ const QUOTED = [
  * ends with (only tags, spaces and punctuation after them). A trigger further into a sentence talks about a route
  * ("reply with #dev when you need it"), and one in quotes or backticks is quoted: neither is a call. A replied-to
  * message's text is never read here (it is not part of `text`). Leading mentions are left out before (see
- * {@link leadingMentions}).
+ * {@link leadingMentions}). With `tail: false` only the leading ones: the words a sender opens with to call someone,
+ * as an `@word` is read (a `#tag` closing a message is as often a plain hashtag, `#sale`).
  *
  * @param {string} text
+ * @param {{tail?: boolean}} [o]
  * @returns {string[]}
  */
-export function callWords(text) {
+export function callWords(text, { tail: withTail = true } = {}) {
     let t = String(text ?? "");
     for (const q of QUOTED) t = t.replace(q, " ");
     const tokens = t
@@ -681,7 +737,7 @@ export function callWords(text) {
     while (i < tokens.length && i < CALL_WINDOW_WORDS && !CALL_WORD.test(tokens[i])) i++;
     if (i < CALL_WINDOW_WORDS) for (; i < tokens.length && CALL_WORD.test(tokens[i]); i++) out.push(tokens[i]);
     const tail = [];
-    for (let j = tokens.length - 1; j >= i && TAG.test(tokens[j]); j--) tail.unshift(tokens[j]);
+    if (withTail) for (let j = tokens.length - 1; j >= i && TAG.test(tokens[j]); j--) tail.unshift(tokens[j]);
     return [...new Set([...out, ...tail].map((w) => w.toLowerCase()))];
 }
 
@@ -694,9 +750,10 @@ export function callWords(text) {
  *
  * @param {string} text
  * @param {string[]} name
+ * @param {readonly string[]} [forms] - the signs that call ({@link CALL_FORMS}); the plain name always does
  * @returns {{first: boolean, rest: string}|null}
  */
-export function nameCalled(text, name) {
+export function nameCalled(text, name, forms = CALL_FORMS) {
     if (!Array.isArray(name) || name.length === 0) return null;
     const original = String(text ?? "");
     let t = original;
@@ -735,9 +792,10 @@ export function nameCalled(text, name) {
     };
     if (fits(0, "", true)) return { first: true, rest: restAfter() };
     for (let i = 0; i < Math.min(CALL_WINDOW_WORDS, tokens.length); i++)
-        if (fits(i, "@", false) || fits(i, "#", false))
+        if ((forms.includes("@") && fits(i, "@", false)) || (forms.includes("#") && fits(i, "#", false)))
             return { first: i === 0, rest: i === 0 ? restAfter() : original };
-    if (k <= tokens.length && fits(tokens.length - k, "#", false)) return { first: false, rest: original };
+    if (forms.includes("#") && k <= tokens.length && fits(tokens.length - k, "#", false))
+        return { first: false, rest: original };
     return null;
 }
 
@@ -824,6 +882,15 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * The account's own messages typed on a device (`ctx.ownCallsOnly`) are routed only when they call a responder; any
  * other is the owner talking to people, and goes to nobody.
  *
+ * In a group (owner, 2026-12-13: one account per person, several accounts of one owner, accounts of different owners,
+ * in any mix, each Companion answers only what is addressed to its account): after this account's own calls, a real
+ * Zalo mention of this account (`ctx.mentions` holding `ctx.ownId`, never the sender's own id) calls its Companion
+ * when `routing.mentionCalls.self` allows it (@All when `mentionCalls.all` does; `by: "mention"`); then a reply quoting
+ * one of its responders. A message addressed elsewhere (a leading mention of another user, an `@word` in call position
+ * or a `#word` naming none of this account's responders, a call to a name of one of the owner's other accounts) goes
+ * to nobody (`by: "elsewhere"`) and never to the table's untriggered routes or the default; so does any other message
+ * from the owner (`by: "own"`), whichever of his accounts sent it.
+ *
  * @param {object} msg - a normalized message: threadId, threadType (dm|group), senderId, text, type, replyTo, isSelf
  * @param {object} ctx
  * @param {object} ctx.cfg - checked routing settings ({@link checkRouting})
@@ -835,6 +902,9 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  *   bot's route when no call and no rule of the table takes the message
  * @param {boolean} [ctx.botOwner] - a Zalo Bot message from the sender its bot's settings name as the owner
  * @param {boolean} [ctx.ownCallsOnly] - the account's own message typed on a device, outside My Documents
+ * @param {string|null} [ctx.ownId] - this account's own user id (a group mention of it calls its Companion)
+ * @param {Array<{uid?: string, pos?: number, len?: number}>} [ctx.mentions] - the message's Zalo mention spans, with
+ *   the user each names (`-1`: @All)
  * @param {Set<string>} [ctx.ownerIds] - the ids found for the owner's phone numbers
  * @param {string[]} [ctx.agentMarks] - the marks of the account's own agents ({@link aiFromOwnerAccount})
  * @param {{by: "owner"|"service", loop?: boolean}|null} [ctx.ai] - the message is an AI's sent through another account
@@ -1020,6 +1090,8 @@ export function decide(msg, ctx) {
     // The responders the call-position words name (a route's trigger or an agent's short name). Two or more different
     // ones: the message talks about them, it calls none of them (owner, 2026-12-06).
     const isPlainTrigger = (t) => !t.forms?.some((f) => f === "@" || f === "#");
+    // The forms a responder's own short name and call names call in (routing.callForms; both by default).
+    const formsOf = (slug) => cfg.callForms?.[slug] ?? CALL_FORMS;
     const namedBy = (w, first) => {
         const out = new Set();
         const sign = w.startsWith("#") || w.startsWith("@") ? w[0] : "";
@@ -1030,7 +1102,7 @@ export function decide(msg, ctx) {
             if (sign && t.forms?.includes(sign) && triggerBares(t).includes(bare)) out.add(r.target);
             if (first && isPlainTrigger(t) && triggerPlains(t).some((p) => w === p || w === `${p}:`)) out.add(r.target);
         }
-        if (sign && agentOf(bare)) out.add(bare);
+        if (sign && agentOf(bare) && formsOf(bare).includes(sign)) out.add(bare);
         return out;
     };
     const named = new Set([...namedBy(word, true), ...calls.flatMap((t) => [...namedBy(t, false)])]);
@@ -1038,7 +1110,9 @@ export function decide(msg, ctx) {
     // Whether the call-position words name anyone (a route, an agent, a call name): then a `#word` further on is not read.
     const callsNamedSomeone =
         named.size > 0 ||
-        Object.values(cfg.callNames ?? {}).some((names) => names.some((n) => nameCalled(callText ?? "", n)));
+        Object.entries(cfg.callNames ?? {}).some(([s, names]) =>
+            names.some((n) => nameCalled(callText ?? "", n, formsOf(s))),
+        );
     if (several) trace.push("several responders named: not a call");
     for (const r of several ? [] : cfg.routes) {
         if (!r.enabled || !r.match.trigger) continue;
@@ -1062,8 +1136,12 @@ export function decide(msg, ctx) {
     // lets use its trigger (anyone, the people or the labels it names; owner, 2026-11-30).
     const openTo = (slug) =>
         cfg.routes.some((r) => r.enabled && r.target === slug && r.match.trigger && mayCall(r.match.trigger));
-    const atSlug = several ? null : (ats.map((t) => bareWord(t)).find((t) => agentOf(t)) ?? null);
-    const tagSlug = several ? null : (tags.map((t) => bareWord(t)).find((t) => agentOf(t)) ?? null);
+    const atSlug = several
+        ? null
+        : (ats.map((t) => bareWord(t)).find((t) => agentOf(t) && formsOf(t).includes("@")) ?? null);
+    const tagSlug = several
+        ? null
+        : (tags.map((t) => bareWord(t)).find((t) => agentOf(t) && formsOf(t).includes("#")) ?? null);
     const slugCalled = atSlug ?? tagSlug;
     if (slugCalled && (fromOwner || openTo(slugCalled))) {
         trace.push(`trigger ${atSlug ? "@" : "#"}${slugCalled}`);
@@ -1076,7 +1154,7 @@ export function decide(msg, ctx) {
     for (const [slug, names] of several ? [] : Object.entries(cfg.callNames ?? {})) {
         if (!agentOf(slug) || !(fromOwner || openTo(slug))) continue;
         for (const name of names) {
-            const hit = nameCalled(callText ?? "", name);
+            const hit = nameCalled(callText ?? "", name, formsOf(slug));
             if (!hit) continue;
             trace.push(`trigger ${name.join(" ")} (${slug}'s name)`);
             return hit.first ? { ...result(slug, "trigger"), text: hit.rest } : result(slug, "trigger");
@@ -1097,10 +1175,12 @@ export function decide(msg, ctx) {
         }
         for (const t of anywhere) {
             const slug = bareWord(t);
-            if (agentOf(slug) && (fromOwner || openTo(slug)) && !hits.has(slug)) hits.set(slug, null);
+            if (agentOf(slug) && formsOf(slug).includes("#") && (fromOwner || openTo(slug)) && !hits.has(slug))
+                hits.set(slug, null);
         }
         for (const [slug, names] of anywhere.length ? Object.entries(cfg.callNames ?? {}) : []) {
-            if (!agentOf(slug) || !(fromOwner || openTo(slug)) || hits.has(slug)) continue;
+            if (!agentOf(slug) || !formsOf(slug).includes("#") || !(fromOwner || openTo(slug)) || hits.has(slug))
+                continue;
             if (names.some((n) => tagCalledAnywhere(callText ?? "", n))) hits.set(slug, null);
         }
         if (hits.size > 1) trace.push("#words anywhere name several responders: not a call");
@@ -1114,6 +1194,26 @@ export function decide(msg, ctx) {
     if (md) {
         trace.push("my documents: no trigger");
         return result("nobody", "myDocuments");
+    }
+
+    // 1c. A real Zalo mention of this account in a group calls its Companion, as its name would (owner, 2026-12-13):
+    // only a mention span of the account's own id (a typed "@Name" without one is no mention), never a mention of the
+    // sender's own id, and @All only when the account's setting says so.
+    const inGroup = msg.threadType === "group" && msg.channel?.kind !== "bot" && !ctx.myDocuments;
+    const ownId = ctx.ownId === undefined || ctx.ownId === null || ctx.ownId === "" ? null : String(ctx.ownId);
+    const spans =
+        inGroup && Array.isArray(ctx.mentions)
+            ? ctx.mentions.filter((m) => m && m.uid !== undefined && m.uid !== null)
+            : [];
+    const mentioned = new Set(spans.map((m) => String(m.uid)).filter((u) => u !== senderId));
+    const mc = cfg.mentionCalls ?? MENTION_CALLS_DEFAULTS;
+    if (inGroup && ((ownId && mc.self && mentioned.has(ownId)) || (mc.all && mentioned.has("-1")))) {
+        const c = companionOn();
+        if (c) {
+            trace.push(ownId && mentioned.has(ownId) ? "the account is mentioned" : "@All");
+            return result(c.slug, "mention");
+        }
+        trace.push("the account is mentioned, but its Companion is off");
     }
 
     // 2. A reply quoting a responder's message, or a message that called it (the one carrying its `#tag`, or a reply to
@@ -1134,6 +1234,51 @@ export function decide(msg, ctx) {
     if (ctx.ownCallsOnly) {
         trace.push("the owner's own message, no call");
         return result("nobody", "own");
+    }
+
+    // 2b. In a group, a message addressed to someone else is nobody's here: never the table's untriggered routes (the
+    // Behaviour's ones included) or the default (owner, 2026-12-13).
+    if (inGroup) {
+        const why = addressedElsewhere();
+        if (why) {
+            trace.push(`addressed elsewhere: ${why}`);
+            return result("nobody", "elsewhere");
+        }
+        // Any other message from the owner (this account, another of his accounts, his other ids) is him talking to
+        // people: only his calls, a mention of the account and a reply to a responder reach one.
+        if (fromOwner) {
+            trace.push("the owner's message in a group, no call");
+            return result("nobody", "own");
+        }
+    }
+
+    /** Why a group message is addressed to someone else than this account's responders, or null. */
+    function addressedElsewhere() {
+        const lead = leadingMentions(msg.text ?? "", spans).find((m) => {
+            const u = String(m.uid);
+            return u !== ownId && u !== "-1" && u !== senderId;
+        });
+        if (lead) return "a mention of another user";
+        // A word naming one of this account's responders (whoever may use it): then it is addressed here.
+        const text = callText ?? "";
+        const anyTags = hashtagsOutsideQuotes(text);
+        const namesMine =
+            callsNamedSomeone ||
+            anyTags.some((t) => namedBy(t, false).size > 0) ||
+            Object.entries(cfg.callNames ?? {}).some(
+                ([s, names]) => formsOf(s).includes("#") && names.some((n) => tagCalledAnywhere(text, n)),
+            );
+        if (namesMine) return null;
+        if (ats.length) return `${ats[0]} names no responder of this account`;
+        // Only a #word in call position, as an @word: a customer's hashtag in a sentence or at its end (`#order`,
+        // `#sale`) is his own words and still takes the table and the default (owner, 2026-12-13).
+        const leadTags = callWords(text, { tail: false }).filter((w) => w.startsWith("#"));
+        if (leadTags.length) return `${leadTags[0]} names no responder of this account`;
+        // A name of one of the owner's other accounts (routing.peers) that none of this account's responders has.
+        for (const a of cfg.peers?.accounts ?? [])
+            for (const n of a.names ?? [])
+                if (nameCalled(text, n) || tagCalledAnywhere(text, n)) return `${n.join(" ")} calls another account`;
+        return null;
     }
 
     // 3. The routes table.
@@ -1157,10 +1302,25 @@ export function decide(msg, ctx) {
         if (m.window && !inWindow(m.window, now)) return false;
         return true;
     }
+    // In a group, a message a route or the default gives to the very responder it names was a call of it all the same
+    // (a sender no route lets call it by name, the default being that responder): it says so (`trigger`), so the
+    // responder knows it was asked and one account of the owner's answers it (owner, 2026-12-13).
+    const byName = (to) => (inGroup && !several && agentOf(to) && namesResponder(to) ? "trigger" : null);
+    function namesResponder(slug) {
+        const text = callText ?? "";
+        if ([word, ...calls].some((w) => namedBy(w, w === word).has(slug))) return true;
+        if (hashtagsOutsideQuotes(text).some((t) => namedBy(t, false).has(slug))) return true;
+        const f = formsOf(slug);
+        return (cfg.callNames?.[slug] ?? []).some(
+            (n) => Boolean(nameCalled(text, n, f)) || (f.includes("#") && tagCalledAnywhere(text, n)),
+        );
+    }
     for (const r of cfg.routes) {
         if (!r.enabled || r.match.trigger || !otherConditions(r)) continue;
         trace.push(`rule ${r.id}`);
-        return result(r.target, "rule", { ruleId: r.id, observers: r.observers });
+        const asCall = byName(r.target);
+        if (asCall) trace.push(`${r.target} is named: a call`);
+        return result(r.target, asCall ?? "rule", { ruleId: r.id, observers: r.observers });
     }
 
     // 4. A Zalo Bot's own handler (its "answers with"): a route like any other, after the calls and the table (rule 7).
@@ -1182,7 +1342,9 @@ export function decide(msg, ctx) {
 
     // 5. The default route.
     trace.push("default");
-    return result(cfg.default.target, "default");
+    const asCall = byName(cfg.default.target);
+    if (asCall) trace.push(`${cfg.default.target} is named: a call`);
+    return result(cfg.default.target, asCall ?? "default");
 }
 
 /**
@@ -1218,7 +1380,7 @@ export const STAFF_INBOX_MS = 7 * 24 * 3600_000;
  * The ways a message calls a responder: a reply quoting such a message calls it again. A message a route of the table,
  * a Zalo Bot's handler or the default gave it is no call. (A message remembered before 3.9.2 has no `by` and counts.)
  */
-export const CALL_KINDS = new Set(["trigger", "reply", "myDocuments"]);
+export const CALL_KINDS = new Set(["trigger", "reply", "myDocuments", "mention"]);
 
 /** How long the responder a message was routed to is remembered (a reply quoting it goes back to it). */
 export const ROUTED_MESSAGE_MS = 100 * 365 * 24 * 3600_000;

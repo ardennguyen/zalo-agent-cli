@@ -1290,10 +1290,19 @@ describe("groups: each account answers only what is addressed to it (owner, 2026
                 span(person(1), "@Lan"),
             ]);
             assert.deepEqual(lead, ["nobody", "elsewhere", null]);
-            for (const [n, text] of ["@lan ơi xem giúp", "nhờ anh xem #ketoan"].entries()) {
+            for (const [n, text] of ["@lan ơi xem giúp", "#ketoan nhờ anh xem"].entries()) {
                 const d = await deliver(one(), { msgId: `a9${n}`, senderId: stranger(1), text });
                 assert.deepEqual(d, ["nobody", "elsewhere", null], text);
             }
+        });
+
+        it("a customer's hashtag in a sentence or at its end still takes the default; a leading #OtherBot goes to nobody", async () => {
+            for (const [n, text] of ["cho em hỏi giá #sale tuần này", "đơn của em tới chưa #order"].entries()) {
+                const d = await deliver(one(), { msgId: `h${n}`, senderId: stranger(1), text });
+                assert.deepEqual(d, ["shop-ai", "default", "default"], text);
+            }
+            const lead = await deliver(one(), { msgId: "h9", senderId: stranger(1), text: "#OtherBot giá bao nhiêu" });
+            assert.deepEqual(lead, ["nobody", "elsewhere", null]);
         });
 
         it("the owner's words to people reach no responder; his call does", async () => {
@@ -1591,6 +1600,17 @@ describe("groups: each account answers only what is addressed to it (owner, 2026
                 "second-ai",
                 "trigger",
             ]);
+        });
+
+        it("a peer's responder tagged at a message's end is still addressed elsewhere; a plain hashtag is not", async () => {
+            const g = group({
+                1: { slug: "main-ai", names: ["Main AI"], owner: 1, rank: 0 },
+                2: { slug: "second-ai", names: ["Second AI"], owner: 1, rank: 1 },
+            });
+            const peer = { msgId: "f3", senderId: stranger(1), text: "tóm tắt giúp em nhé #SecondAI" };
+            assert.deepEqual((await deliver(g[1], peer)).slice(0, 2), ["nobody", "elsewhere"]);
+            const plain = { msgId: "f4", senderId: stranger(1), text: "tóm tắt giúp em nhé #sale" };
+            assert.deepEqual((await deliver(g[1], plain)).slice(0, 2), ["main-ai", "default"]);
         });
 
         it("three accounts sharing '#AI': the main account answers, the others observe", async () => {

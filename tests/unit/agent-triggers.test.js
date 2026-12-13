@@ -116,7 +116,8 @@ describe("@word: a tag at the start or among the first few words; #word: anywher
         assert.deepEqual(who("@ops restart"), ["builder", "trigger"]);
         // `#ops` names no responder in a form it answers to: addressed elsewhere, nobody's (owner, 2026-12-13).
         assert.deepEqual(who("#ops restart"), ["nobody", "elsewhere"]);
-        assert.deepEqual(who("please restart it #ops"), ["nobody", "elsewhere"]);
+        // A closing `#ops` may be a plain hashtag: not addressed elsewhere, so the owner's words (owner, 2026-12-13).
+        assert.deepEqual(who("please restart it #ops"), ["nobody", "own"]);
     });
 
     it("a quoted #dev is never a call", () => {

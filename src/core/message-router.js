@@ -717,12 +717,14 @@ const QUOTED = [
  * ends with (only tags, spaces and punctuation after them). A trigger further into a sentence talks about a route
  * ("reply with #dev when you need it"), and one in quotes or backticks is quoted: neither is a call. A replied-to
  * message's text is never read here (it is not part of `text`). Leading mentions are left out before (see
- * {@link leadingMentions}).
+ * {@link leadingMentions}). With `tail: false` only the leading ones: the words a sender opens with to call someone,
+ * as an `@word` is read (a `#tag` closing a message is as often a plain hashtag, `#sale`).
  *
  * @param {string} text
+ * @param {{tail?: boolean}} [o]
  * @returns {string[]}
  */
-export function callWords(text) {
+export function callWords(text, { tail: withTail = true } = {}) {
     let t = String(text ?? "");
     for (const q of QUOTED) t = t.replace(q, " ");
     const tokens = t
@@ -735,7 +737,7 @@ export function callWords(text) {
     while (i < tokens.length && i < CALL_WINDOW_WORDS && !CALL_WORD.test(tokens[i])) i++;
     if (i < CALL_WINDOW_WORDS) for (; i < tokens.length && CALL_WORD.test(tokens[i]); i++) out.push(tokens[i]);
     const tail = [];
-    for (let j = tokens.length - 1; j >= i && TAG.test(tokens[j]); j--) tail.unshift(tokens[j]);
+    if (withTail) for (let j = tokens.length - 1; j >= i && TAG.test(tokens[j]); j--) tail.unshift(tokens[j]);
     return [...new Set([...out, ...tail].map((w) => w.toLowerCase()))];
 }
 
@@ -1268,7 +1270,10 @@ export function decide(msg, ctx) {
             );
         if (namesMine) return null;
         if (ats.length) return `${ats[0]} names no responder of this account`;
-        if (anyTags.length) return `${anyTags[0]} names no responder of this account`;
+        // Only a #word in call position, as an @word: a customer's hashtag in a sentence or at its end (`#order`,
+        // `#sale`) is his own words and still takes the table and the default (owner, 2026-12-13).
+        const leadTags = callWords(text, { tail: false }).filter((w) => w.startsWith("#"));
+        if (leadTags.length) return `${leadTags[0]} names no responder of this account`;
         // A name of one of the owner's other accounts (routing.peers) that none of this account's responders has.
         for (const a of cfg.peers?.accounts ?? [])
             for (const n of a.names ?? [])

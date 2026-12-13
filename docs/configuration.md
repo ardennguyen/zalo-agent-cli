@@ -461,17 +461,18 @@ it to `nobody` (`route.by: "peer"`); with routing off the message carries `elsew
 **`routing.callForms`** (account, 3.13.0) `{<agent short name>: ["@", "#"]}`: the forms a responder's own short name
 and its `routing.callNames` call in, as a route trigger's `forms`: `@` (at the start of a message or within its first
 few words), `#` (anywhere outside quotes), or both. Left out, a responder takes both. The plain name ("AI, …") always
-calls. A sign the responder does not take names nobody here, so in a group it is addressed elsewhere.
+calls. A sign the responder does not take, in call position, names nobody here, so in a group it is addressed elsewhere.
 
 **`routing.mentionCalls`** (account, 3.13.0) `{self, all}`, each `true` or `false`: whether a real Zalo mention of the
 account in a group (a mention span with its own user id, not a typed "@Name") calls its Companion as its name would
 (`self`, default `true`), and whether @All does (`all`, default `false`); `route.by` and `call.by` say `mention`. A
 mention of the sender's own id never counts. **Each account answers only what is addressed to it in a group** (3.13.0):
 after its own calls, a mention of it and a reply to one of its responders, a group message addressed elsewhere (a
-leading mention of another user, an `@word` in call position or a `#word` naming none of its responders, a name of one
-of the owner's other accounts in `routing.peers`) goes to `nobody` (`route.by: "elsewhere"`), never to a route without a
+leading mention of another user, an `@word` or a `#word` in call position naming none of its responders, a name of one
+of the owner's other accounts in `routing.peers`, `@` or `#` anywhere) goes to `nobody` (`route.by: "elsewhere"`), never to a route without a
 trigger or the default; any other group message from the owner (any of his accounts or ids) goes to `nobody`
-(`route.by: "own"`). A message that names the responder a route or the default gives it to is marked `by: "trigger"`.
+(`route.by: "own"`). A hashtag later in a customer's message (`#order`, `#sale`) is his own words: it still takes the
+table and the default. A message that names the responder a route or the default gives it to is marked `by: "trigger"`.
 With routing off the Companion gets a group message only when it is addressed to it or to nobody in particular (its
 `call.by`: `trigger`, `mention`, `reply` or `companion`); any other carries `elsewhere: true` and no `calls`.
 

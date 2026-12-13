@@ -9,6 +9,7 @@ import { CONFIG_DIR, getAccountDir, loadCredentials, saveCredentials } from "./c
 import { loadTestFakeSession, resolveTestFakeApi } from "./test-fake-session.js";
 import { LeaseError, assertLeaseHeld, leasedMode } from "./fleet-lease.js";
 import { attachLoginSession } from "./keystore/index.js";
+import { reportOwnSends } from "./daemon-channel.js";
 import { info } from "../utils/output.js";
 import { generateDeviceFingerprint } from "../zalo/device-fingerprint.js";
 import { secChUaFor } from "../zalo/headers.js";
@@ -338,7 +339,10 @@ export async function autoLogin(jsonMode = false) {
     if (!creds) return;
 
     try {
-        await loginWithCredentials(creds, active.proxy || null, { ownId: active.ownId });
+        const { api } = await loginWithCredentials(creds, active.proxy || null, { ownId: active.ownId });
+        // Beside the account's running daemon, every send of this command is reported to it, so the daemon reads its
+        // echo as the engine's own message and never as the owner typing on a device (open work 3.11).
+        reportOwnSends(api, getAccountDir(active.ownId));
         if (!jsonMode) {
             info(`Auto-login: ${active.name || active.ownId}`);
         }

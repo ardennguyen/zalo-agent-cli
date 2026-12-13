@@ -9,6 +9,22 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.13.0] — 2026-12-13
+
+#### Added
+
+- **A mention of the account in a group calls its Companion.** A real Zalo mention of the account (a mention span with its own user id; a typed "@Name" without one is no mention) now calls the account's Companion as its name would (`route.by` and `call.by`: **`mention`**), with the new account setting **`routing.mentionCalls`** `{self, all}`: `self` (default `true`) for a mention of the account, `all` (default `false`) for @All. A mention of the sender's own id never counts. A reply quoting a message that called by a mention calls again, as a trigger's does. The routes test endpoint takes `mentions` with each span's `uid`.
+- **A responder's call forms: `@`, `#` or both.** The new account setting **`routing.callForms`** `{<short name>: ["@", "#"]}` sets the forms a responder's own short name and its call names call in, as a route trigger's `forms` do. `@` calls in call position and `#` anywhere outside quotes. Left out, both work, as before. The plain name ("AI, …") always calls. A `#word` or `@word` in call position in a form the responder does not take names nobody here, so in a group it counts as addressed elsewhere.
+
+#### Changed
+
+- **In a group, each account's responders get only what is addressed to that account** (owner, 2026-12-13), with one account per person, several accounts of one owner, or accounts of different owners in the same group. After the account's own calls, a mention of it and a reply to one of its responders: a message addressed elsewhere (a leading mention of another user, an `@word` or a `#word` in call position naming none of the account's responders, a call to a name of one of the owner's other accounts in `routing.peers`, in `@` or `#` form anywhere; a hashtag later in a customer's message, `#order` or `#sale`, still takes the table and the default) goes to nobody (`route.by: "elsewhere"`), never to a route of the table without a trigger or to the default route; and any other group message from the owner (the account itself, another of his accounts, `routing.owners`, `routing.ownerPhones`) goes to nobody (`route.by: "own"`): it is him talking to people. A message that names the responder a route or the default gives it to is marked as the call it is (`by: "trigger"`), so one account of the owner's answers it (`routing.peers`). With routing off, the account's Companion gets a group message only when it is addressed to it or to nobody in particular, its call's `by` saying how (`trigger`, `mention`, `reply`, or `companion` as before); any other carries `elsewhere: true` and no `calls`. Direct messages are unchanged.
+
+#### Fixed
+
+- **Two accounts of one owner in a group no longer both answer his call.** His "@AI test" typed on his main account went to the main account's Companion by its name and, on his second account, to the second Companion by the default route, so both answered. The second account now sees a call of a name it does not have and routes it to nobody.
+- **Another account's AI quoting this account's responder is known as an AI's without a report.** A reply quoting one of the account's responders, from an account of the service seen sending an AI's message before and starting with an AI mark, counts as an AI's message (`ai.by: "service"`) even when the report of its send never comes, so the no-AI-to-AI guard holds.
+
 ## [3.12.0] — 2026-12-13
 
 #### Added

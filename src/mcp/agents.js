@@ -49,6 +49,8 @@ export const ROUTING_KEYS = Object.freeze([
     "myDocuments",
     "callNames",
     "peers",
+    "callForms",
+    "mentionCalls",
 ]);
 // `guidelines` is read on its own (src/core/agent-guidelines.js), `assistant` (src/mcp/assistant-tools.js) and `access`
 // (src/core/access.js), not by checkRouting. `briefAgents` (before 3.11: the agents that may read a brief) is still

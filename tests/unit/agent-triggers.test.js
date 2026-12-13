@@ -102,7 +102,9 @@ describe("@word: a tag at the start or among the first few words; #word: anywher
     });
 
     it("@dev further into a sentence is the owner talking about it, not a call", () => {
-        assert.deepEqual(who("can you please ask @dev to check it"), ["assistant", "default"]);
+        // The owner talking to people in a group reaches no responder (owner, 2026-12-13).
+        assert.deepEqual(who("can you please ask @dev to check it"), ["nobody", "own"]);
+        assert.deepEqual(who("can you please ask @dev to check it", { senderId: CUSTOMER }), ["assistant", "default"]);
     });
 
     it("#dev anywhere calls, mid-sentence too", () => {
@@ -112,19 +114,23 @@ describe("@word: a tag at the start or among the first few words; #word: anywher
 
     it("the # option off: #ops is no call; @ops is", () => {
         assert.deepEqual(who("@ops restart"), ["builder", "trigger"]);
-        assert.deepEqual(who("#ops restart"), ["assistant", "default"]);
-        assert.deepEqual(who("please restart it #ops"), ["assistant", "default"]);
+        // `#ops` names no responder in a form it answers to: addressed elsewhere, nobody's (owner, 2026-12-13).
+        assert.deepEqual(who("#ops restart"), ["nobody", "elsewhere"]);
+        // A closing `#ops` may be a plain hashtag: not addressed elsewhere, so the owner's words (owner, 2026-12-13).
+        assert.deepEqual(who("please restart it #ops"), ["nobody", "own"]);
     });
 
     it("a quoted #dev is never a call", () => {
-        assert.deepEqual(who('reply with "#dev" when you need it'), ["assistant", "default"]);
-        assert.deepEqual(who("reply with `#dev` when you need it"), ["assistant", "default"]);
+        assert.deepEqual(who('reply with "#dev" when you need it'), ["nobody", "own"]);
+        assert.deepEqual(who("reply with `#dev` when you need it"), ["nobody", "own"]);
+        const customer = { senderId: CUSTOMER };
+        assert.deepEqual(who('reply with "#dev" when you need it', customer), ["assistant", "default"]);
         assert.deepEqual(hashtagsOutsideQuotes('a "#dev" and #code.'), ["#code"]);
     });
 
     it("#words anywhere naming two responders call none; a call at the start wins over #words further on", () => {
         const d = route(fromOwner("tell me whether #dev or #sagent should take this"));
-        assert.deepEqual([d.to, d.by], ["assistant", "default"]);
+        assert.deepEqual([d.to, d.by], ["nobody", "own"]);
         assert.ok(d.trace.includes("#words anywhere name several responders: not a call"));
         assert.deepEqual(who("@sagent please note: customers ask #dev for code"), ["builder", "trigger"]);
     });
@@ -140,7 +146,7 @@ describe("@word: a tag at the start or among the first few words; #word: anywher
         assert.deepEqual(to("summarize this thread for me please #AI"), ["assistant", "trigger"]);
         assert.deepEqual(to("summarize this thread for me #ShopAI please"), ["assistant", "trigger"]);
         assert.deepEqual(to("summarize this thread for me #Shop AI please"), ["assistant", "trigger"]);
-        assert.deepEqual(to("what is AI anyway"), ["nobody", "default"]);
+        assert.deepEqual(to("what is AI anyway"), ["nobody", "own"]);
         assert.equal(tagCalledAnywhere('say "#AI" to call it', ["ai"]), false);
     });
 

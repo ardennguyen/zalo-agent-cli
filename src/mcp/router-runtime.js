@@ -535,6 +535,10 @@ export function createRouterRuntime({
             ((sender && aiSenders.has(sender)) || marked(n, cfg))
         )
             ai = await aiSends.wait(idsN, aiSettleMs);
+        // A reply quoting one of this account's responders, from an account of the service seen sending an AI's
+        // message before and starting with an AI mark: an AI's, whoever owns that account, even with no report of its
+        // send (owner, 2026-12-13), so two businesses' AIs never answer each other's quotes on the marks alone.
+        if (!ai && sender && aiSenders.has(sender) && marked(n, cfg) && quotesOwnResponder(n)) ai = true;
         if (!ai) return null;
         if (sender) {
             aiSenders.delete(sender);
@@ -543,6 +547,12 @@ export function createRouterRuntime({
         }
         const by = owner ? "owner" : "service";
         return by === "service" && aiThreads.get(String(n.threadId))?.answered ? { by, loop: true } : { by };
+    }
+    /** Whether a message quotes one of this account's responders' own messages. */
+    function quotesOwnResponder(n) {
+        const q = n?.replyTo?.msgId ? String(n.replyTo.msgId) : null;
+        const by = q ? (sentBy?.lookup?.({ msgId: q }) ?? null) : null;
+        return Boolean(by?.agent && agentOf(by.agent));
     }
     /** After a message was decided: a person's resets its conversation's loop guard; an AI's counts toward it. */
     function afterAi(n, ai, out) {
@@ -713,6 +723,7 @@ export function createRouterRuntime({
             botOwner = false,
             ownCallsOnly = false,
             ai = null,
+            mentions = [],
         } = {},
     ) {
         return decide(msg, {
@@ -725,6 +736,8 @@ export function createRouterRuntime({
             botOwner,
             ownCallsOnly,
             ai,
+            mentions,
+            ownId: ids().ownId ?? null,
             ownerIds: ownerIds(),
             agentMarks: agentMarks(),
             idsForPhones,
@@ -897,17 +910,28 @@ export function createRouterRuntime({
      *
      * @param {object} n - a normalized message
      * @param {{mentionsMe?: boolean, bareText?: string|null, botTarget?: string|null, botOwner?: boolean,
-     *   own?: boolean, mentionIds?: string[]}} [o] - `own`: the account's own message typed on a device, outside My
-     *   Documents; `mentionIds`: the ids the message @mentions
+     *   own?: boolean, mentionIds?: string[], mentions?: Array<{uid: string, pos: number, len: number}>}} [o] - `own`:
+     *   the account's own message typed on a device, outside My Documents; `mentionIds`: the ids the message @mentions;
+     *   `mentions`: its mention spans (a group mention of the account calls its Companion, a leading one of another
+     *   user addresses the message elsewhere)
      * @returns {Promise<object|null>}
      */
     async function onIncoming(
         n,
-        { mentionsMe = false, bareText = null, botTarget = null, botOwner = false, own = false, mentionIds = [] } = {},
+        {
+            mentionsMe = false,
+            bareText = null,
+            botTarget = null,
+            botOwner = false,
+            own = false,
+            mentionIds = [],
+            mentions = [],
+        } = {},
     ) {
         const cfg = cfgNow();
         notePeerSeen(n);
-        const mentioned = new Set((mentionIds ?? []).map(String));
+        const spans = Array.isArray(mentions) ? mentions : [];
+        const mentioned = new Set([...(mentionIds ?? []), ...spans.map((m) => m?.uid)].filter(Boolean).map(String));
         if (!cfg?.enabled && !own) {
             // Routing off: nothing is routed; the account's Companion, when there is one, gets each message with its
             // sender's rule and answers by its rules.
@@ -951,9 +975,37 @@ export function createRouterRuntime({
                     return { ...n, ...(ai ? { ai } : {}), elsewhere: true };
                 }
             }
+            // In a group, the Companion gets only what is addressed to its account (owner, 2026-12-13): a call of it
+            // (`trigger`), a mention of the account (`mention`), a reply to it (`reply`), or a message addressed to
+            // nobody in particular (`companion`, as before). One addressed elsewhere (another user's mention, another
+            // responder's or another account's name) or the owner talking to people reaches it marked `elsewhere`, with
+            // no call.
+            let by = "companion";
+            if (n.threadType === "group" && n.channel?.kind !== "bot") {
+                const d = test(n, {
+                    cfg: { ...cfg, routes: [], default: { target: companion.slug, fallback: null } },
+                    mentionsMe,
+                    bareText,
+                    botOwner,
+                    ai,
+                    mentions: spans,
+                });
+                if (d.to !== companion.slug) {
+                    log(`[router] message ${n.msgId ?? "-"} in ${n.threadId}: not for the Companion (${d.by})`);
+                    emit("routed", {
+                        threadId: String(n.threadId),
+                        threadType: "group",
+                        msgId: n.msgId ? String(n.msgId) : null,
+                        to: "nobody",
+                        by: d.by,
+                    });
+                    return { ...n, ...(ai ? { ai } : {}), elsewhere: true };
+                }
+                if (["trigger", "mention", "reply"].includes(d.by)) by = d.by;
+            }
             const caller = callerOf(n, { botOwner, ai });
             noteSender(n, caller);
-            const out = { [companion.slug]: reach(n, caller, "companion") };
+            const out = { [companion.slug]: reach(n, caller, by) };
             afterAi(n, ai, out);
             return { ...n, ...(ai ? { ai } : {}), calls: out };
         }
@@ -996,7 +1048,7 @@ export function createRouterRuntime({
         forgetGoneAgents();
         const ownCall = own && !isMyDocuments(n.threadId);
         const ai = own ? null : await aiOrigin(n, cfg);
-        let d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner, ownCallsOnly: ownCall, ai });
+        let d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner, ownCallsOnly: ownCall, ai, mentions: spans });
         // A call several of the owner's accounts in a group would take: one of them answers, the others observe.
         if (d.by === "trigger" && agentOf(d.to) && n.threadType === "group") {
             const other = await peerTakes(n, { text: bareText ?? n.text ?? "", mentionIds: mentioned, own });

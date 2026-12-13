@@ -75,7 +75,7 @@ import { describeWebhookUrl, webhookHeaders } from "./webhook-outbox.js";
 import { envForAccount, resolvePrimaryOAuthClient, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { resolvePublicUrl } from "./deploy-policy.js";
 import { agentsReport, resolveRouting } from "../mcp/agents.js";
-import { checkRouting, decide, leadingMentions, withoutMentions } from "./message-router.js";
+import { checkRouting, decide, leadingMentions, mentionSpans, withoutMentions } from "./message-router.js";
 import { labelOf } from "./audience.js";
 import { checkAgents } from "./routing-policy.js";
 import { BotApiError, checkBotToken, checkWebhookSecret, createBotClient } from "./zbot/api.js";
@@ -611,6 +611,10 @@ export function createAccessApi({
                                   : null,
                         // The owner typing on a device outside My Documents: only a call goes anywhere (3.9).
                         ownCallsOnly: m.fromOwner === true && m.fromDevice === true && m.myDocuments !== true,
+                        // `mentions` with the user each names: a group mention of the account calls its Companion, a
+                        // leading one of another user addresses the message elsewhere (3.13).
+                        ownId,
+                        mentions: Array.isArray(m.mentions) ? mentionSpans(m.mentions.slice(0, 50)) : [],
                         // `labels`: the conversation's Zalo labels; `senderLabels`: those on the sender's DM (a
                         // trigger for people with a label). Each `{id, text}` or the text.
                         labelsOf: (t) => {

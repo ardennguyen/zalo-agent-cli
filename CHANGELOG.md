@@ -9,6 +9,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **The bots' notices in any time zone, and their own text for a signed-out account.** `bots.kickedNotice` takes two more keys: **`timeZone`**, the IANA time zone `{since}` is told in (unset: `Asia/Ho_Chi_Minh`, as before; an unknown zone is refused), and **`ownerSignedOut`**, the owner's text when the account was signed out rather than opened somewhere else (unset: `owner`, as before). An engine before this refuses both keys, so a product sends them only to this version or later.
+
 ## [3.11.0] — 2026-12-10
 
 #### Added

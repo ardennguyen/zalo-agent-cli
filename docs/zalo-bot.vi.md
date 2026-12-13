@@ -184,9 +184,11 @@ DELETE /zalo/admin/access/<ownId>/bots/shop   gỡ bot (webhook ở Zalo đượ
 | `quota.monthly` | `3000` | số lần gửi mỗi tháng của bot (Zalo Basic); đặt theo gói Zalo của bạn |
 | `quota.warnAt` | `0.8` | tỷ lệ hạn mức chuyển trạng thái sang `warning` |
 
-Bên cạnh các bot, khối này nhận **`kickedNotice`** `{chat, owner}` (không phải bot: tên bot viết thường), các câu chế độ
-chỉ-thông-báo gửi khi tài khoản đang mở ở nơi khác (bên dưới), mỗi câu 1-2000 ký tự. `{account}` là tên tài khoản và
-`{since}` là lúc bắt đầu (`HH:mm dd/MM`, giờ Việt Nam). Không đặt thì dùng mặc định (tiếng Anh): `chat` "The assistant is
+Bên cạnh các bot, khối này nhận **`kickedNotice`** `{chat, owner, ownerSignedOut, timeZone}` (không phải bot: tên bot viết
+thường), các câu chế độ chỉ-thông-báo gửi khi tài khoản đang mở ở nơi khác (bên dưới), mỗi câu 1-2000 ký tự.
+`ownerSignedOut` là câu gửi chủ tài khoản khi tài khoản đã bị đăng xuất (không đặt: dùng `owner`). `{account}` là tên
+tài khoản và `{since}` là lúc bắt đầu (`HH:mm dd/MM` theo `timeZone`, một múi giờ IANA như `Europe/Berlin`; không đặt:
+`Asia/Ho_Chi_Minh`; múi giờ không hợp lệ bị từ chối). Không đặt thì dùng mặc định (tiếng Anh): `chat` "The assistant is
 paused for now. Your message has been received.", `owner` "Zalo account {account} is open somewhere else, so the
 assistant stopped at {since}. Sign the account in again to resume."
 

@@ -21,7 +21,9 @@
  *       },
  *       "kickedNotice": {                  // not a bot: the notices while the account is open elsewhere (kicked,
  *         "chat": "…",                     //   yielded, signed out): once to each chat that writes to a bot, and to
- *         "owner": "… {account} … {since}" //   the bot's owner chats at once and after 30 minutes (./channel.js)
+ *         "owner": "… {account} … {since}", //  the bot's owner chats at once and after 30 minutes (./channel.js)
+ *         "ownerSignedOut": "…",           //   the owner's text when the account was signed out (unset: owner)
+ *         "timeZone": "Asia/Ho_Chi_Minh"   //   the IANA time zone {since} is told in
  *       }
  *     },
  *     "botEvents": {"url": "https://edge.example.com/engine/bot-events"}   // the pull stream (webhook mode)
@@ -54,36 +56,64 @@ export const KICKED_NOTICE_KEY = "kickedNotice";
 /**
  * The notices' defaults (neutral English; a product sets its own wording through the policy): `chat` to each chat
  * that writes to a bot while the account is open elsewhere, once per chat and outage; `owner` to the bot's owner chats
- * when that starts and again after 30 minutes. `{account}` is the account's name, `{since}` when it started (HH:mm
- * dd/MM, Vietnam time).
+ * when that starts and again after 30 minutes; `ownerSignedOut` instead of `owner` when the account was signed out
+ * (unset: `owner`). `{account}` is the account's name, `{since}` when it started (HH:mm dd/MM in `timeZone`, an IANA
+ * time zone, Vietnam's unless set).
  */
 export const KICKED_NOTICE_DEFAULTS = Object.freeze({
     chat: "The assistant is paused for now. Your message has been received.",
     owner: "Zalo account {account} is open somewhere else, so the assistant stopped at {since}. Sign the account in again to resume.",
+    timeZone: "Asia/Ho_Chi_Minh",
 });
+/** The texts of `bots.kickedNotice` (`ownerSignedOut` unset takes `owner`). */
+const NOTICE_TEXTS = ["chat", "owner", "ownerSignedOut"];
 /** The longest notice text (a bot message's limit, as Zalo counts it). */
 const MAX_NOTICE = 2000;
 
 /**
- * Check `bots.kickedNotice`: `{chat?, owner?}`, each 1 to 2000 characters; unset ones take the defaults.
+ * Whether a value is an IANA time zone this runtime knows.
  *
  * @param {unknown} v
- * @returns {{value: {chat: string, owner: string}} | {error: string}}
+ * @returns {boolean}
+ */
+export function isTimeZone(v) {
+    if (typeof v !== "string" || !v || v.length > 64) return false;
+    try {
+        new Intl.DateTimeFormat("en-US", { timeZone: v });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Check `bots.kickedNotice`: `{chat?, owner?, ownerSignedOut?, timeZone?}`, each text 1 to 2000 characters, the time
+ * zone an IANA name; unset ones take the defaults (`ownerSignedOut` unset takes `owner`).
+ *
+ * @param {unknown} v
+ * @returns {{value: {chat: string, owner: string, ownerSignedOut: string, timeZone: string}} | {error: string}}
  */
 export function checkKickedNotice(v) {
-    if (v === undefined || v === null) return { value: { ...KICKED_NOTICE_DEFAULTS } };
-    if (!isObj(v)) return { error: `bots.${KICKED_NOTICE_KEY} is not an object {chat, owner}` };
-    const extra = Object.keys(v).find((k) => k !== "chat" && k !== "owner");
+    const done = (o) => ({ value: { ...o, ownerSignedOut: o.ownerSignedOut ?? o.owner } });
+    if (v === undefined || v === null) return done({ ...KICKED_NOTICE_DEFAULTS });
+    if (!isObj(v))
+        return { error: `bots.${KICKED_NOTICE_KEY} is not an object {chat, owner, ownerSignedOut, timeZone}` };
+    const extra = Object.keys(v).find((k) => !NOTICE_TEXTS.includes(k) && k !== "timeZone");
     if (extra) return { error: `bots.${KICKED_NOTICE_KEY} has an unknown key "${extra}"` };
     const out = { ...KICKED_NOTICE_DEFAULTS };
-    for (const k of ["chat", "owner"]) {
+    for (const k of NOTICE_TEXTS) {
         if (v[k] === undefined || v[k] === null) continue;
         const t = typeof v[k] === "string" ? v[k].trim() : "";
         if (!t || t.length > MAX_NOTICE)
             return { error: `bots.${KICKED_NOTICE_KEY}.${k} is not a text of 1 to ${MAX_NOTICE} characters` };
         out[k] = t;
     }
-    return { value: out };
+    if (v.timeZone !== undefined && v.timeZone !== null) {
+        if (!isTimeZone(v.timeZone))
+            return { error: `bots.${KICKED_NOTICE_KEY}.timeZone is not an IANA time zone (such as Europe/Berlin)` };
+        out.timeZone = v.timeZone;
+    }
+    return done(out);
 }
 
 /** The most bots one account runs (Zalo's free plan allows 3 per Zalo account; its paid plans more). */
@@ -244,7 +274,8 @@ export function checkBotEvents(value) {
  * @param {object|null} [o.policy] - the live policy (default: the account's, ./policy-layer.js)
  * @param {(line: string) => void} [o.log]
  * @returns {{present: boolean, bots: Array<object>, events: {url: string}|null, source: string, error: string|null,
- *   kickedNotice: {chat: string, owner: string}}} `kickedNotice`: the notices in effect (the defaults where unset)
+ *   kickedNotice: {chat: string, owner: string, ownerSignedOut: string, timeZone: string}}} `kickedNotice`: the
+ *   notices in effect (the defaults where unset)
  */
 export function resolveBots({ config = null, accountId = null, policy, log = () => {} } = {}) {
     const live = policy === undefined ? policyFor(accountId) : policy;
@@ -260,7 +291,7 @@ export function resolveBots({ config = null, accountId = null, policy, log = () 
     const [rawEvents] = pick("botEvents");
     const notices = () => {
         const k = checkKickedNotice(raw?.[KICKED_NOTICE_KEY]);
-        return k.value ?? { ...KICKED_NOTICE_DEFAULTS };
+        return k.value ?? checkKickedNotice(undefined).value;
     };
     if (raw === undefined)
         return { present: false, bots: [], events: null, source, error: null, kickedNotice: notices() };

@@ -184,11 +184,13 @@ DELETE /zalo/admin/access/<ownId>/bots/shop   unlink it (its webhook removed at 
 | `quota.monthly` | `3000` | the bot's sends a month (Zalo Basic); set your Zalo plan's figure |
 | `quota.warnAt` | `0.8` | the share of the quota that turns its state to `warning` |
 
-Beside the bots, the block takes **`kickedNotice`** `{chat, owner}` (not a bot: a bot's name is lowercase), the texts
-notice-only mode sends while the account is open elsewhere (below), each 1-2000 characters. `{account}` is the account's
-name and `{since}` when it started (`HH:mm dd/MM`, Vietnam time). Unset, the defaults: `chat` "The assistant is paused
-for now. Your message has been received.", `owner` "Zalo account {account} is open somewhere else, so the assistant
-stopped at {since}. Sign the account in again to resume."
+Beside the bots, the block takes **`kickedNotice`** `{chat, owner, ownerSignedOut, timeZone}` (not a bot: a bot's name is
+lowercase), the texts notice-only mode sends while the account is open elsewhere (below), each 1-2000 characters.
+`ownerSignedOut` is the owner's text when the account was signed out (unset: `owner`). `{account}` is the account's
+name and `{since}` when it started (`HH:mm dd/MM` in `timeZone`, an IANA time zone such as `Europe/Berlin`; unset:
+`Asia/Ho_Chi_Minh`; an unknown zone is refused). Unset, the defaults: `chat` "The assistant is paused for now. Your
+message has been received.", `owner` "Zalo account {account} is open somewhere else, so the assistant stopped at
+{since}. Sign the account in again to resume."
 
 It is the live policy's `bots` key (an account's own policy; the whole block is one key) or `mcp-config.json`'s `bots` (or `accounts.<ownId>.bots`); `botEvents` likewise. A change applies at once. A block with a mistake runs no bot and says why in `GET …/bots` (`error`).
 

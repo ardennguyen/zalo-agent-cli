@@ -427,18 +427,24 @@ gì.
 
 **Tin của chính tài khoản.** Mỗi tin tài khoản đã gửi có `isSelf: true` và **`sentFrom`**: `"engine"` khi chính engine
 này gửi (một agent qua tool, một thông báo, tin chuyển của nhân viên: client id của nó do phiên của daemon này cấp, hoặc
-bản ghi gửi của agent hay `sent-by.json` ghi nhận nó), `"device"` khi chủ tự gõ trên điện thoại, PC hoặc web. Tin
+bản ghi gửi của agent hay `sent-by.json` ghi nhận nó), `"device"` khi chủ tự gõ trên điện thoại, PC hoặc web. Daemon
+giữ các client id của mình, đã mã hóa, trong `engine-ids.json` 30 ngày (3.14.0), nên lần bù tin sau khi rớt kết nối hay
+khởi động lại, kể cả trong My Documents, vẫn nhận ra tin của chính nó. Lệnh CLI chạy bên cạnh daemon (`msg send` và mọi
+lệnh gửi khác) báo từng client id cho daemon trước khi gửi (3.14.0), nên tin đó cũng là `engine`; trong hai phút sau một
+lần báo như vậy, tin của chính tài khoản có id chưa biết chờ tối đa 3 giây để được báo. Một chương trình khác không phải
+engine này gửi bằng đăng nhập của tài khoản thì không báo gì và vẫn được tính là `device`. Tin
 `device` ngoài My Documents chỉ tới agent khi nó gọi một agent (từ kích hoạt, `@agent`, trả lời tin của agent), theo
 mức của chủ; mọi tin khác là chủ nói chuyện với người khác và không tới ai. Tin `engine` không bao giờ được
-phân công. Điều này đúng cả khi tắt phân công. Daemon không thấy được: lệnh `msg send` của CLI từ một tiến trình khác
-bên cạnh được tính là `device`.
+phân công. Điều này đúng cả khi tắt phân công.
 
 **`routing.myDocuments`** (tài khoản) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: tin của chủ
 trong My Documents đi đâu. My Documents cũng là thư mục ghi chú và tệp của chủ, nên khi có khóa này chỉ tin được gắn thẻ
 mới tới agent: với handler là một agent, đúng các cách gọi agent đó ở nơi khác: `@` ở vị trí gọi và `#` ở bất
 kỳ đâu ngoài ngoặc kép, với slug của nó, tên của nó (cả tên nhiều từ: `@Shop AI …`, `#Shop AI`, `#ShopAI`), các
 `callNames` của nó hoặc một từ trong `words`, và tên hay tên gọi viết trơn khi là cả tin hoặc theo sau là `,` hoặc `:`;
-không phân biệt hoa thường và dấu tiếng Việt (`@tro ly` gọi "Trợ lý"). Với `routes`, từ kích hoạt của một luồng hoặc
+không phân biệt hoa thường và dấu tiếng Việt (`@tro ly` gọi "Trợ lý"). `routing.callForms` của agent cũng áp dụng ở
+đây (3.14.0): chỉ `#` thì không dạng `@` nào gọi được trong My Documents, chỉ `@` thì không dạng `#` nào gọi được; tên
+trơn luôn gọi được. Với `routes`, từ kích hoạt của một luồng hoặc
 `@<agent>`. Mọi tin khác, kể cả tin trả lời, tới `nobody` (`route.by: "myDocuments"`, chỉ được ghi nhận). `route_test`
 của `zalo_inbox` và ô thử của console đi đúng đường đó cho cuộc trò chuyện của chính tài khoản hoặc `me`. Không đặt: My Documents được
 định tuyến như mọi cuộc trò chuyện. `owners` của một Zalo Bot (`bots.<tên>.owners`) làm tin của chủ gửi bot được tính
@@ -471,13 +477,17 @@ Companion của nó như khi gọi tên hay không (`self`, mặc định `true`
 `false`); `route.by` và `call.by` ghi `mention`. Nhắc chính id của người gửi không bao giờ tính. **Trong nhóm, mỗi tài
 khoản chỉ trả lời tin gửi tới nó** (3.13.0): sau các lời gọi của chính nó, lần nhắc tới nó và tin trả lời một responder
 của nó, tin nhóm gửi cho nơi khác (mở đầu bằng lần nhắc một người dùng khác, một `@từ` hoặc `#từ` ở vị trí gọi không
-gọi responder nào của tài khoản, tên của một tài khoản khác của chủ trong `routing.peers`, dạng `@` hay `#` ở bất kỳ đâu) tới `nobody`
+gọi responder nào của tài khoản, tên của một tài khoản khác của chủ trong `routing.peers`, dạng `@` hay `#` ở bất kỳ đâu;
+và, từ 3.14.0, tên mà trợ lý của một người dùng khác dùng trong nhóm đó, ở vị trí gọi, kể cả tên trơn, "Bot B, …") tới `nobody`
 (`route.by: "elsewhere"`), không bao giờ tới luồng không có từ kích hoạt hay luồng mặc định; mọi tin nhóm khác của chủ
 (bất kỳ tài khoản hay id nào của chủ) tới `nobody` (`route.by: "own"`). Hashtag nằm sau trong tin của khách (`#donhang`,
 `#sale`) là lời của khách: vẫn đi theo bảng luồng và luồng mặc định. Tin gọi đúng responder mà một luồng hoặc luồng
 mặc định giao cho được ghi `by: "trigger"`. Khi tắt định tuyến, Companion chỉ nhận tin nhóm gửi tới nó hoặc không gửi
 riêng cho ai (`call.by`: `trigger`, `mention`, `reply` hoặc `companion`); tin khác mang `elsewhere: true` và không có
-`calls`.
+`calls`. Trợ lý của một người dùng khác được biết trong một nhóm khi nó đã nhắn ở đó và tin của nó được biết là của một
+AI (lần gửi được báo qua dịch vụ, hoặc từ một tài khoản của chủ): theo tên trong dấu của nó (`🤖 <tên>:`) và tên Zalo của
+tài khoản nó nhắn từ đó. Các tên này giữ trong bộ nhớ 30 ngày kể từ tin cuối của nó ở đó, theo từng nhóm; sau khi khởi
+động lại, daemon học lại khi trợ lý đó nhắn lần sau. Tên của các responder của chính tài khoản này luôn được ưu tiên.
 
 ```json
 "routing": {

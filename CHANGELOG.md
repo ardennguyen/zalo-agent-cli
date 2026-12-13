@@ -9,6 +9,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **Another user's assistant called by its plain name is addressed elsewhere.** In a group, "Bot B, hi" (no `@` or `#`) to another user's assistant went to this account's default route, so its Companion answered a message meant for someone else. An AI's message in a group (its send reported through the service, or one of the owner's accounts) now teaches the account the names that assistant goes by there: the name its mark gives (`🤖 <name>:`) and the Zalo name of the account it wrote from. Calling one of them in call position, plain as the whole message or followed by `,` or `:`, `@` or `#`, goes to nobody here (`route.by: "elsewhere"`), with one account, several accounts of one owner, or accounts of different owners in the group. A name of this account's own responders always wins; a name further into a sentence or in quotes is no call. The names are kept in memory per group for 30 days from that assistant's last message there.
+
+#### Fixed
+
+- **My Documents honours `routing.callForms`.** The call words of the agent handling My Documents called in `@` and `#` form whatever the agent's call forms said. With `#` only, no `@` form calls there now, and with `@` only, no `#` form does; the plain name always calls, as everywhere else.
+- **A send by a CLI command beside the daemon is the engine's, never the owner typing.** A CLI command run while the account's daemon is up (`msg send` and every other send) sent with client ids the daemon never gave, so its echo counted as `sentFrom: "device"`: the owner on his phone, able to call a responder with the owner's level. The command now reports each client id to the daemon before the send goes out (`/routing` `ownSent`), and for two minutes after such a report an own message whose id is not known yet waits up to 3 s for it.
+- **The engine's own messages are still known after a catch-up or a restart.** The client ids the daemon sent with were kept in memory for an hour, and a catch-up of My Documents handed its own messages to the agents without checking them at all, so an agent's reply brought back after a drop could reach the agents again as the owner's message. The ids are now kept sealed in `engine-ids.json` for 30 days, and a catch-up's own My Documents message is checked as a live one is.
+
 ## [3.13.0] — 2026-12-13
 
 #### Added

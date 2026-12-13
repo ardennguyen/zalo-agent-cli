@@ -18,6 +18,8 @@ import {
     isOwnerSender,
     nameCalled,
     peerAnswers,
+    markName,
+    nameWords,
 } from "../core/message-router.js";
 import { groupRole } from "../core/group-departure.js";
 import { defaultMark } from "../core/routing-policy.js";
@@ -44,6 +46,13 @@ const AI_RECENT_MAX = 5000;
 const AI_THREADS_MAX = 5000;
 /** The senders seen sending an AI's message (user ids as this account sees them). */
 const AI_SENDERS_MAX = 5000;
+/**
+ * The names other users' assistants go by in a group, learned from their own messages there (src/core/message-router.js
+ * `ctx.peerNames`): kept this long since the assistant last wrote there, at most this many per group and groups.
+ */
+export const PEER_NAMES_TTL_MS = 30 * 24 * 60 * 60_000;
+const PEER_NAMES_PER_GROUP = 20;
+const PEER_NAMES_GROUPS = 2000;
 
 /**
  * The rule results of the messages handed on (msgId -> its sender's rule), memory only: a tool call's `forMsgId` is
@@ -548,6 +557,40 @@ export function createRouterRuntime({
         const by = owner ? "owner" : "service";
         return by === "service" && aiThreads.get(String(n.threadId))?.answered ? { by, loop: true } : { by };
     }
+    // ── Other users' assistants in a group (open work 2.7) ──
+    // An AI's message in a group (known as one above: its send reported, or one of the owner's accounts) names the
+    // assistant that wrote it: by its mark (`🤖 <name>:`) and by the Zalo name of the account it wrote from. Calling
+    // one of those names in call position, its plain name too ("BotB, hi"), is a message addressed to that assistant,
+    // not to this account's responders (decide, `ctx.peerNames`). Memory only: a restart learns them again the next
+    // time that assistant writes in the group.
+    const peerNamesIn = new Map(); // threadId -> Map(name key -> {words, at})
+    function notePeerAssistant(n, ai) {
+        if (!ai || !n || n.isSelf || n.threadType !== "group" || n.channel?.kind === "bot") return;
+        const text = typeof n.text === "string" && n.text ? n.text : typeof n.caption === "string" ? n.caption : "";
+        const found = [markName(text), ...[n.senderZaloName, n.senderName].map((x) => nameWords(x))].filter(
+            (w) => Array.isArray(w) && w.length > 0 && w.length <= 4 && w.join(" ").length <= 40,
+        );
+        if (!found.length) return;
+        const g = String(n.threadId);
+        const names = peerNamesIn.get(g) ?? new Map();
+        peerNamesIn.delete(g);
+        for (const w of found) {
+            const key = w.join(" ");
+            names.delete(key);
+            names.set(key, { words: w, at: now() });
+        }
+        cap(names, PEER_NAMES_PER_GROUP);
+        peerNamesIn.set(g, names);
+        cap(peerNamesIn, PEER_NAMES_GROUPS);
+    }
+    /** The names other users' assistants go by in a group, as learned there (their words). */
+    function peerNamesOf(threadId) {
+        const names = peerNamesIn.get(String(threadId));
+        if (!names) return [];
+        const floor = now() - PEER_NAMES_TTL_MS;
+        for (const [key, e] of names) if (e.at < floor) names.delete(key);
+        return [...names.values()].map((e) => e.words);
+    }
     /** Whether a message quotes one of this account's responders' own messages. */
     function quotesOwnResponder(n) {
         const q = n?.replyTo?.msgId ? String(n.replyTo.msgId) : null;
@@ -727,6 +770,7 @@ export function createRouterRuntime({
         } = {},
     ) {
         return decide(msg, {
+            peerNames: msg?.threadType === "group" ? peerNamesOf(msg.threadId) : [],
             cfg,
             agents,
             now: at,
@@ -941,6 +985,7 @@ export function createRouterRuntime({
             if (!companion || n.type === "undo" || n.unsupported === true || n.type === "unsupported") return n;
             await ownersFirst();
             const ai = await aiOrigin(n, cfg);
+            notePeerAssistant(n, ai);
             if (ai && (ai.by === "owner" || ai.loop)) {
                 log(
                     `[router] message ${n.msgId ?? "-"} in ${n.threadId}: ` +
@@ -1048,6 +1093,7 @@ export function createRouterRuntime({
         forgetGoneAgents();
         const ownCall = own && !isMyDocuments(n.threadId);
         const ai = own ? null : await aiOrigin(n, cfg);
+        notePeerAssistant(n, ai);
         let d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner, ownCallsOnly: ownCall, ai, mentions: spans });
         // A call several of the owner's accounts in a group would take: one of them answers, the others observe.
         if (d.by === "trigger" && agentOf(d.to) && n.threadType === "group") {

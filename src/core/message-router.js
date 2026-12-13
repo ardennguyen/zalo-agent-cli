@@ -78,6 +78,21 @@ export const MENTION_CALLS_DEFAULTS = Object.freeze({ self: true, all: false });
 export const CALL_FORMS = Object.freeze(["@", "#"]);
 /** What every default agent mark (`🤖 <name>:`) and the Companion's own mark start with. */
 export const AI_MARK = "🤖";
+
+/**
+ * The name an assistant's message names itself by, from the mark it starts with (`🤖 <name>: …`, the default mark of
+ * every agent and Companion): its words ({@link nameWords}), or null when the text does not start with such a mark.
+ * At most four words and 40 characters: a longer run before the colon is a sentence, not a name.
+ *
+ * @param {unknown} text
+ * @returns {string[]|null}
+ */
+export function markName(text) {
+    const m = /^\s*\u{1F916}\s*([^:\n]{1,40}):/u.exec(String(text ?? ""));
+    if (!m) return null;
+    const words = nameWords(m[1]);
+    return words.length && words.length <= 4 ? words : null;
+}
 const KINDS = ["text", "photo", "file", "voice", "link", "video", "sticker"];
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const TARGET = /^([a-z][a-z0-9-]{0,23}|human|nobody|staff:[A-Za-z0-9_-]{1,64})$/;
@@ -536,13 +551,18 @@ export function foldText(s) {
  * 2026-12-09), case and accents ignored. `@word` in call position or `#word` anywhere outside quotes of a one-word name
  * (its slug, a word of `myDocuments.words`, a name's words run together: `#ShopAI`); and a name of several words, its
  * own name or a call name, as {@link nameCalled} and {@link tagCalledAnywhere} read it ("@Shop AI …", "Shop AI: …",
- * "… #Shop AI …").
+ * "… #Shop AI …"). `forms` are the agent's call forms (`routing.callForms`): a form left out does not call, the plain
+ * name of a name always does.
  *
  * @param {string} text - the call text
- * @param {{slug: string, agentName?: string|null, words?: string[], names?: string[][], callNames?: string[][]}} o
+ * @param {{slug: string, agentName?: string|null, words?: string[], names?: string[][], callNames?: string[][],
+ *   forms?: readonly string[]}} o
  * @returns {boolean}
  */
-export function myDocumentsCall(text, { slug, agentName = null, words = [], names = [], callNames = [] }) {
+export function myDocumentsCall(
+    text,
+    { slug, agentName = null, words = [], names = [], callNames = [], forms = CALL_FORMS },
+) {
     const t = foldText(text);
     const full = [...(agentName ? [nameWords(agentName)] : []), ...names, ...callNames]
         .map((n) => n.map(foldText).filter(Boolean))
@@ -551,9 +571,11 @@ export function myDocumentsCall(text, { slug, agentName = null, words = [], name
         [slug, ...words, ...full.map((n) => n.join(""))].map((w) => foldText(bareWord(w))).filter(Boolean),
     );
     const hit = (w) => single.has(foldText(bareWord(w)));
-    if (callWords(t).some((w) => w.startsWith("@") && hit(w))) return true;
-    if (hashtagsOutsideQuotes(t).some(hit)) return true;
-    return full.some((n) => Boolean(nameCalled(t, n)) || tagCalledAnywhere(t, n));
+    const at = forms.includes("@");
+    const tag = forms.includes("#");
+    if (at && callWords(t).some((w) => w.startsWith("@") && hit(w))) return true;
+    if (tag && hashtagsOutsideQuotes(t).some(hit)) return true;
+    return full.some((n) => Boolean(nameCalled(t, n, forms)) || (tag && tagCalledAnywhere(t, n)));
 }
 
 /** A trigger word without its `@`/`#`, its spaces and its case ("@AI" and "#ai" are one word). */
@@ -887,7 +909,8 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * Zalo mention of this account (`ctx.mentions` holding `ctx.ownId`, never the sender's own id) calls its Companion
  * when `routing.mentionCalls.self` allows it (@All when `mentionCalls.all` does; `by: "mention"`); then a reply quoting
  * one of its responders. A message addressed elsewhere (a leading mention of another user, an `@word` in call position
- * or a `#word` naming none of this account's responders, a call to a name of one of the owner's other accounts) goes
+ * or a `#word` naming none of this account's responders, a call to a name of one of the owner's other accounts or of
+ * another user's assistant known in the group, `ctx.peerNames`, its plain name too) goes
  * to nobody (`by: "elsewhere"`) and never to the table's untriggered routes or the default; so does any other message
  * from the owner (`by: "own"`), whichever of his accounts sent it.
  *
@@ -905,6 +928,8 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * @param {string|null} [ctx.ownId] - this account's own user id (a group mention of it calls its Companion)
  * @param {Array<{uid?: string, pos?: number, len?: number}>} [ctx.mentions] - the message's Zalo mention spans, with
  *   the user each names (`-1`: @All)
+ * @param {Array<string[]>} [ctx.peerNames] - in a group, the names (their words, {@link nameWords}) other users'
+ *   assistants go by there: calling one of them in call position, plain name included, addresses the message elsewhere
  * @param {Set<string>} [ctx.ownerIds] - the ids found for the owner's phone numbers
  * @param {string[]} [ctx.agentMarks] - the marks of the account's own agents ({@link aiFromOwnerAccount})
  * @param {{by: "owner"|"service", loop?: boolean}|null} [ctx.ai] - the message is an AI's sent through another account
@@ -1060,6 +1085,8 @@ export function decide(msg, ctx) {
     const calls = callWords(callText ?? "");
     const tags = calls.filter((w) => w.startsWith("#"));
     const ats = calls.filter((w) => w.startsWith("@"));
+    // The forms a responder's own short name and call names call in (routing.callForms; both by default).
+    const formsOf = (slug) => cfg.callForms?.[slug] ?? CALL_FORMS;
     // The owner's own My Documents with a handler set (`cfg.myDocuments`): only a tagged message is for an agent; the
     // rest is his notes and files, observed only (owner, 2026-12-02).
     const md = ctx.myDocuments && cfg.myDocuments ? cfg.myDocuments : null;
@@ -1069,14 +1096,15 @@ export function decide(msg, ctx) {
             : (agents.find((a) => a.kind === "companion")?.slug ?? null);
         if (slug) {
             // The call forms that work elsewhere for this agent (owner, 2026-12-09): its slug, its name of one word
-            // or several, its call names and `words`; `@` in call position, `#` anywhere outside quotes; case and
-            // accents ignored.
+            // or several, its call names and `words`; `@` in call position, `#` anywhere outside quotes, each only
+            // when the agent's call forms (routing.callForms) include it; case and accents ignored.
             const tagged = myDocumentsCall(callText ?? "", {
                 slug,
                 agentName: agentOf(slug)?.name ?? null,
                 words: md.words ?? [],
                 names: md.names ?? [],
                 callNames: cfg.callNames?.[slug] ?? [],
+                forms: formsOf(slug),
             });
             if (tagged) {
                 trace.push(`my documents: tagged for ${slug}`);
@@ -1090,8 +1118,6 @@ export function decide(msg, ctx) {
     // The responders the call-position words name (a route's trigger or an agent's short name). Two or more different
     // ones: the message talks about them, it calls none of them (owner, 2026-12-06).
     const isPlainTrigger = (t) => !t.forms?.some((f) => f === "@" || f === "#");
-    // The forms a responder's own short name and call names call in (routing.callForms; both by default).
-    const formsOf = (slug) => cfg.callForms?.[slug] ?? CALL_FORMS;
     const namedBy = (w, first) => {
         const out = new Set();
         const sign = w.startsWith("#") || w.startsWith("@") ? w[0] : "";
@@ -1278,6 +1304,11 @@ export function decide(msg, ctx) {
         for (const a of cfg.peers?.accounts ?? [])
             for (const n of a.names ?? [])
                 if (nameCalled(text, n) || tagCalledAnywhere(text, n)) return `${n.join(" ")} calls another account`;
+        // A name another user's assistant goes by in this group (`ctx.peerNames`, learned from its own messages): its
+        // plain name in call position ("BotB, hi"), as its @ and # forms above (owner's open work 2.7).
+        for (const n of Array.isArray(ctx.peerNames) ? ctx.peerNames : [])
+            if (Array.isArray(n) && n.length && (nameCalled(text, n) || tagCalledAnywhere(text, n)))
+                return `${n.join(" ")} calls another assistant`;
         return null;
     }
 

@@ -29,6 +29,7 @@ import {
     resolveRouting,
 } from "../../src/mcp/agents.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { createAiSends } from "../../src/mcp/ai-sends.js";
 
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
 
@@ -231,7 +232,8 @@ describe("decide: one handler per message, with the reason", () => {
             ];
             const g = { ...owner, threadId: "g9", threadType: "group" };
             assert.equal(to(long, g, { mentionsMe: true, bareText: withoutMentions(long, longSpans) }).to, "helper");
-            assert.equal(to(long, g).to, "human", "unskipped: the names take the call position");
+            // Unskipped, the names take the call position: a message to Lan, nobody's here (owner, 2026-12-13).
+            assert.deepEqual([to(long, g).to, to(long, g).by], ["nobody", "elsewhere"], "unskipped");
         });
 
         it("customer forms keep working: #dev hello, Hi #dev …, hello #dev, hello #dev #urgent", () => {
@@ -1129,5 +1131,417 @@ describe("a responder's call names (routing.callNames, owner 2026-12-07)", () =>
         assert.match(checkRouting({ callNames: { a: ["x".repeat(41)] } }).error, /1 to 40/);
         assert.deepEqual(validatePolicy({ routing: { callNames: names } }).errors, []);
         assert.equal(nameCalled("hi", []), null);
+    });
+});
+
+describe("groups: each account answers only what is addressed to it (owner, 2026-12-13)", () => {
+    // Invented ids. Zalo gives one person a different id per viewer, so every id here is "as account i sees it":
+    // account i's own id is 710i; account j seen by i is 72ij; a stranger seen by i is 73i0, another person 73i1; the
+    // owner's own phone (not an account of the service) seen by i is 74i0. Phone numbers are invented dummies.
+    const T = Date.parse("2026-12-13T12:00:00Z");
+    const G = "g500";
+    const OPEN = { groups: [{ id: "me", who: "owner", level: "full" }], default: "reply" };
+    const own = (i) => `710${i}`;
+    const seen = (i, j) => `72${i}${j}`;
+    const stranger = (i) => `73${i}0`;
+    const person = (i) => `73${i}1`;
+    const ownerPhone = (i) => `74${i}0`;
+    const phone = (j) => `090123000${j}`;
+
+    /**
+     * A fleet of accounts in one group. `fleet[i]`: {slug, names, owner, rank}; accounts with the same `owner` are one
+     * owner's and know each other (ownerPhones, peers); the others are strangers to each other.
+     */
+    function group(fleet, { mentionCalls = {}, aiSends = {}, sentBy = {} } = {}) {
+        const out = {};
+        for (const [i, a] of Object.entries(fleet)) {
+            const mates = Object.entries(fleet).filter(([j, b]) => j !== i && b.owner === a.owner);
+            const phones = Object.fromEntries(mates.map(([j]) => [phone(j), seen(i, j)]));
+            const others = Object.keys(fleet)
+                .filter((j) => j !== i)
+                .map((j) => seen(i, j));
+            const members = [own(i), stranger(i), person(i), ownerPhone(i), ...others];
+            const peers = mates.length
+                ? {
+                      rank: a.rank ?? 0,
+                      accounts: mates.map(([j, b]) => ({
+                          phone: phone(j),
+                          rank: b.rank ?? 0,
+                          names: [`@${b.slug}`, ...b.names],
+                      })),
+                  }
+                : null;
+            const runtime = createRouterRuntime({
+                routingNow: () =>
+                    resolveRouting({
+                        policy: {
+                            routing: {
+                                enabled: true,
+                                owners: [ownerPhone(i)],
+                                ownerPhones: Object.keys(phones),
+                                default: { target: a.slug },
+                                access: OPEN,
+                                callNames: { [a.slug]: a.names },
+                                ...(peers ? { peers } : {}),
+                                ...(mentionCalls[i] ? { mentionCalls: mentionCalls[i] } : {}),
+                                agents: [
+                                    {
+                                        slug: a.slug,
+                                        name: a.names[0],
+                                        credential: `apikey:aaaaaaaa${own(i)}`,
+                                        kind: "companion",
+                                    },
+                                ],
+                            },
+                        },
+                    }),
+                getApi: () => ({
+                    findUser: async (p) => (phones[p] ? { uid: phones[p] } : null),
+                    getGroupInfo: async () => ({
+                        gridInfoMap: { [G]: { memVerList: members.map((m) => `${m}_0`), totalMember: members.length } },
+                    }),
+                    getLabels: async () => ({ labelData: [] }),
+                    sendMessage: async () => ({ message: { msgId: `s${i}` } }),
+                }),
+                ids: () => ({ ownId: own(i), send2meId: null }),
+                presenceOf: () => ({ state: "listening" }),
+                now: () => T,
+                lang: "en",
+                ...(aiSends[i] ? { aiSends: aiSends[i], aiSettleMs: 10 } : {}),
+                ...(sentBy[i] ? { sentBy: sentBy[i] } : {}),
+            });
+            out[i] = { ...a, i, runtime };
+        }
+        return out;
+    }
+
+    /**
+     * Deliver a group message to one account as the daemon does (src/commands/mcp.js): its mention spans, the account's
+     * tag and the leading mentions left out of the call text. Returns [to, by, the Companion's call's `by`]; the
+     * account's own message that reaches nobody is not handed on at all ([null, …]).
+     */
+    async function deliver(acct, m, spans = []) {
+        const ownId = own(acct.i);
+        const mine = spans.filter((x) => x.uid === ownId || x.uid === "-1");
+        const skip = [...new Set([...mine, ...leadingMentions(m.text, spans)])];
+        const r = await acct.runtime.onIncoming(
+            { threadId: G, threadType: "group", type: "text", ...m },
+            {
+                own: m.isSelf === true,
+                mentions: spans,
+                mentionIds: spans.map((x) => x.uid),
+                mentionsMe: mine.length > 0,
+                bareText: skip.length ? withoutMentions(m.text, skip) : null,
+            },
+        );
+        if (r === null) return [null, null, null];
+        return [r.route?.to ?? null, r.route?.by ?? null, r.calls?.[acct.slug]?.by ?? null];
+    }
+    const span = (uid, text, at = 0) => ({ uid, pos: at, len: text.length });
+
+    describe("one account per person", () => {
+        const one = (opts) => group({ 1: { slug: "shop-ai", names: ["@AI", "Shop AI"], owner: 1 } }, opts)[1];
+
+        it("someone's untagged message goes by the default route, as before", async () => {
+            const d = await deliver(one(), { msgId: "a1", senderId: stranger(1), text: "hello everyone" });
+            assert.deepEqual(d, ["shop-ai", "default", "default"]);
+        });
+
+        it("the Companion's name from someone no route lets call it is a call where the default gives it", async () => {
+            const d = await deliver(one(), { msgId: "a2", senderId: stranger(1), text: "@AI giúp em với" });
+            assert.deepEqual(d, ["shop-ai", "trigger", "trigger"]);
+        });
+
+        it("a real mention of the account calls its Companion (mentionCalls.self, on by default)", async () => {
+            const d = await deliver(one(), { msgId: "a3", senderId: stranger(1), text: "@Shop chào em" }, [
+                span(own(1), "@Shop"),
+            ]);
+            assert.deepEqual(d, ["shop-ai", "mention", "mention"]);
+        });
+
+        it("with mentionCalls.self off, a mention is an ordinary message again", async () => {
+            const acct = one({ mentionCalls: { 1: { self: false } } });
+            const d = await deliver(acct, { msgId: "a4", senderId: stranger(1), text: "@Shop chào em" }, [
+                span(own(1), "@Shop"),
+            ]);
+            assert.deepEqual(d, ["shop-ai", "default", "default"]);
+        });
+
+        it("@All calls only with mentionCalls.all", async () => {
+            const m = { msgId: "a5", senderId: stranger(1), text: "@All họp lúc 3 giờ" };
+            assert.deepEqual(await deliver(one(), m, [span("-1", "@All")]), ["shop-ai", "default", "default"]);
+            const all = one({ mentionCalls: { 1: { all: true } } });
+            assert.deepEqual(await deliver(all, m, [span("-1", "@All")]), ["shop-ai", "mention", "mention"]);
+        });
+
+        it("a typed @Name without a mention span is no mention; a mention of the sender's own id never counts", async () => {
+            // Typed, no span: an @word naming none of the account's responders, so addressed elsewhere.
+            const typed = await deliver(one(), { msgId: "a6", senderId: stranger(1), text: "@Shop chào em" });
+            assert.deepEqual(typed, ["nobody", "elsewhere", null]);
+            const self = await deliver(one(), { msgId: "a7", senderId: stranger(1), text: "@Me nhắc nhé" }, [
+                span(stranger(1), "@Me"),
+            ]);
+            assert.deepEqual(self, ["shop-ai", "default", "default"]);
+        });
+
+        it("a message to another person (a leading mention, an @word, a #word) is nobody's here", async () => {
+            const lead = await deliver(one(), { msgId: "a8", senderId: stranger(1), text: "@Lan xem giúp" }, [
+                span(person(1), "@Lan"),
+            ]);
+            assert.deepEqual(lead, ["nobody", "elsewhere", null]);
+            for (const [n, text] of ["@lan ơi xem giúp", "nhờ anh xem #ketoan"].entries()) {
+                const d = await deliver(one(), { msgId: `a9${n}`, senderId: stranger(1), text });
+                assert.deepEqual(d, ["nobody", "elsewhere", null], text);
+            }
+        });
+
+        it("the owner's words to people reach no responder; his call does", async () => {
+            const acct = one();
+            const talk = await deliver(acct, { msgId: "b1", senderId: ownerPhone(1), text: "chào cả nhà" });
+            assert.deepEqual(talk, ["nobody", "own", null]);
+            const call = await deliver(acct, { msgId: "b2", senderId: ownerPhone(1), text: "@AI tóm tắt giúp anh" });
+            assert.deepEqual(call, ["shop-ai", "trigger", "trigger"]);
+            // Typed on the account itself: not handed on at all.
+            const typed = await deliver(acct, { msgId: "b3", senderId: own(1), isSelf: true, text: "chào cả nhà" });
+            assert.equal(typed[0], null);
+        });
+
+        it("a reply quoting a message that called the Companion calls it again, a mention included", async () => {
+            const acct = one();
+            await deliver(acct, { msgId: "c1", senderId: stranger(1), text: "@Shop giá bao nhiêu" }, [
+                span(own(1), "@Shop"),
+            ]);
+            const d = await deliver(acct, {
+                msgId: "c2",
+                senderId: person(1),
+                text: "cho mình hỏi luôn",
+                replyTo: { msgId: "c1", senderId: stranger(1) },
+            });
+            assert.deepEqual(d, ["shop-ai", "reply", "reply"]);
+        });
+    });
+
+    describe("two accounts of one owner (the incident of 2026-12-13)", () => {
+        const pair = () =>
+            group({
+                1: { slug: "main-ai", names: ["@AI", "Main AI"], owner: 1, rank: 0 },
+                2: { slug: "second-ai", names: ["Second AI"], owner: 1, rank: 1 },
+            });
+
+        it("his '@AI test' typed on the main account wakes only the main account's Companion", async () => {
+            const g = pair();
+            const onMain = await deliver(g[1], { msgId: "d1", senderId: own(1), isSelf: true, text: "@AI test" });
+            const onSecond = await deliver(g[2], { msgId: "d1", senderId: seen(2, 1), text: "@AI test" });
+            assert.deepEqual(onMain, ["main-ai", "trigger", "trigger"]);
+            assert.deepEqual(onSecond, ["nobody", "elsewhere", null], "before the fix the second's default took it");
+            // His plain words on the main account: nobody's on either.
+            const plain = await deliver(g[1], { msgId: "d2", senderId: own(1), isSelf: true, text: "test" });
+            assert.equal(plain[0], null);
+            const plainSecond = await deliver(g[2], { msgId: "d2", senderId: seen(2, 1), text: "test" });
+            assert.deepEqual(plainSecond, ["nobody", "own", null]);
+        });
+
+        it("someone calling one account's Companion by name wakes that one only", async () => {
+            const g = pair();
+            const main = await deliver(g[1], { msgId: "d3", senderId: stranger(1), text: "@AI hello" });
+            const second = await deliver(g[2], { msgId: "d3", senderId: stranger(2), text: "@AI hello" });
+            assert.deepEqual(main, ["main-ai", "trigger", "trigger"]);
+            assert.deepEqual(second, ["nobody", "elsewhere", null]);
+            const s1 = await deliver(g[1], { msgId: "d4", senderId: stranger(1), text: "Second AI, giúp em" });
+            const s2 = await deliver(g[2], { msgId: "d4", senderId: stranger(2), text: "Second AI, giúp em" });
+            assert.deepEqual(s1, ["nobody", "elsewhere", null]);
+            assert.deepEqual(s2, ["second-ai", "trigger", "trigger"]);
+        });
+
+        it("a mention of one account wakes its Companion; the other sees a message to someone else", async () => {
+            const g = pair();
+            const text = "@Second xem giúp";
+            const onMain = await deliver(g[1], { msgId: "d5", senderId: stranger(1), text }, [
+                span(seen(1, 2), "@Second"),
+            ]);
+            const onSecond = await deliver(g[2], { msgId: "d5", senderId: stranger(2), text }, [
+                span(own(2), "@Second"),
+            ]);
+            assert.deepEqual(onMain, ["nobody", "elsewhere", null]);
+            assert.deepEqual(onSecond, ["second-ai", "mention", "mention"]);
+        });
+
+        it("someone's untagged message: each account's default, as before", async () => {
+            const g = pair();
+            for (const i of [1, 2]) {
+                const d = await deliver(g[i], { msgId: "d6", senderId: stranger(i), text: "chào cả nhà" });
+                assert.deepEqual(d, [g[i].slug, "default", "default"]);
+            }
+        });
+    });
+
+    describe("three or more accounts of one owner", () => {
+        // Every Companion keeps the built-in "@AI" as well: a shared name is answered by one account only.
+        const three = () =>
+            group({
+                1: { slug: "main-ai", names: ["@AI", "Main AI"], owner: 1, rank: 0 },
+                2: { slug: "second-ai", names: ["@AI", "Second AI"], owner: 1, rank: 1 },
+                3: { slug: "third-ai", names: ["@AI", "Third AI"], owner: 1, rank: 2 },
+            });
+        /** The same message on each account: [to, by] per account. */
+        const onAll = async (g, m, senderOf, spansOf = () => []) => {
+            const out = [];
+            for (const i of [1, 2, 3])
+                out.push((await deliver(g[i], { ...m, senderId: senderOf(i) }, spansOf(i))).slice(0, 2));
+            return out;
+        };
+
+        it("a shared name: the main account answers, the others observe", async () => {
+            const r = await onAll(three(), { msgId: "e1", text: "@AI hello" }, stranger);
+            assert.deepEqual(r, [
+                ["main-ai", "trigger"],
+                ["nobody", "peer"],
+                ["nobody", "peer"],
+            ]);
+        });
+
+        it("his call of the third account's name, from his own phone: the third only", async () => {
+            const r = await onAll(three(), { msgId: "e2", text: "Third AI, tóm tắt giúp anh" }, ownerPhone);
+            assert.deepEqual(r, [
+                ["nobody", "elsewhere"],
+                ["nobody", "elsewhere"],
+                ["third-ai", "trigger"],
+            ]);
+        });
+
+        it("a mention of the third account: the third only", async () => {
+            const r = await onAll(three(), { msgId: "e3", text: "@Third giá sao em" }, stranger, (i) => [
+                span(i === 3 ? own(3) : seen(i, 3), "@Third"),
+            ]);
+            assert.deepEqual(r, [
+                ["nobody", "elsewhere"],
+                ["nobody", "elsewhere"],
+                ["third-ai", "mention"],
+            ]);
+        });
+
+        it("his plain words from his own phone: none of them", async () => {
+            const r = await onAll(three(), { msgId: "e4", text: "cả nhà ăn cơm chưa" }, ownerPhone);
+            assert.deepEqual(r, [
+                ["nobody", "own"],
+                ["nobody", "own"],
+                ["nobody", "own"],
+            ]);
+        });
+    });
+
+    describe("accounts of different owners", () => {
+        // Account 1 is owner 1's, account 2 owner 2's: they know nothing of each other. Owner 2's own phone, as
+        // account 1 sees it, is a stranger there (stranger(1)).
+        const mixed = (opts) =>
+            group(
+                {
+                    1: { slug: "shop-ai", names: ["Shop AI"], owner: 1 },
+                    2: { slug: "home-ai", names: ["Home AI"], owner: 2 },
+                },
+                opts,
+            );
+
+        it("one owner's call of his own Companion: only his account answers", async () => {
+            const g = mixed();
+            const onShop = await deliver(g[1], { msgId: "f1", senderId: stranger(1), text: "@Home AI xem giúp" });
+            const onHome = await deliver(g[2], { msgId: "f1", senderId: ownerPhone(2), text: "@Home AI xem giúp" });
+            assert.deepEqual(onShop, ["nobody", "elsewhere", null]);
+            assert.deepEqual(onHome, ["home-ai", "trigger", "trigger"]);
+        });
+
+        it("a message from the other owner's account mentioning this account calls this one", async () => {
+            const g = mixed();
+            const text = "@Shop giá bao nhiêu";
+            const onShop = await deliver(g[1], { msgId: "f2", senderId: seen(1, 2), text }, [span(own(1), "@Shop")]);
+            const onHome = await deliver(g[2], { msgId: "f2", senderId: own(2), isSelf: true, text }, [
+                span(seen(2, 1), "@Shop"),
+            ]);
+            assert.deepEqual(onShop, ["shop-ai", "mention", "mention"]);
+            assert.equal(onHome[0], null, "on the sender's own account: his words to people");
+        });
+
+        it("one owner's plain words: nobody's on his account, the other account's default as for anyone", async () => {
+            const g = mixed();
+            const onShop = await deliver(g[1], { msgId: "f3", senderId: stranger(1), text: "chào cả nhà" });
+            const onHome = await deliver(g[2], { msgId: "f3", senderId: ownerPhone(2), text: "chào cả nhà" });
+            assert.deepEqual(onShop, ["shop-ai", "default", "default"]);
+            assert.deepEqual(onHome, ["nobody", "own", null]);
+        });
+
+        it("the other account's AI quoting this Companion is an AI's even with no report of its send", async () => {
+            const aiSends = createAiSends({ now: () => T });
+            const sentBy = createSentByStore(null, { now: () => T });
+            const g = mixed({ aiSends: { 1: aiSends }, sentBy: { 1: sentBy } });
+            // This Companion answered in the group earlier; the other account's AI was seen writing (reported).
+            sentBy.record(["h1"], { agent: { slug: "shop-ai", name: "Shop AI" }, sub: null, credential: "x" }, G);
+            aiSends.learn(["k1"]);
+            await deliver(g[1], { msgId: "k1", senderId: seen(1, 2), text: "🤖 Home AI: chào" });
+            // Its next message, marked and quoting this Companion's, comes with no report.
+            const r = await g[1].runtime.onIncoming({
+                threadId: G,
+                threadType: "group",
+                type: "text",
+                msgId: "k2",
+                senderId: seen(1, 2),
+                text: "🤖 Home AI: đúng vậy",
+                replyTo: { msgId: "h1" },
+            });
+            // An AI's: this Companion answered the first AI message already, so the no-AI-to-AI guard holds it back.
+            // Unknown as an AI's, it would be a reply calling the Companion again.
+            assert.equal(r.ai?.by, "service");
+            assert.deepEqual([r.route.to, r.route.by, r.calls], ["nobody", "aiLoop", undefined]);
+        });
+    });
+
+    describe("decide on its own", () => {
+        const AGENT = checkAgents([
+            { slug: "shop-ai", name: "Shop AI", credential: "apikey:0123456789ab", kind: "companion" },
+        ]).value;
+        const c = (patch = {}) => checkRouting({ enabled: true, default: { target: "shop-ai" }, ...patch }).value;
+        const g = (o) => msg({ threadType: "group", threadId: "g9", senderId: "6301", ...o });
+        const ctx = { agents: AGENT, now: DAY, presenceOf: listening, ownId: "6101" };
+
+        it("checks routing.mentionCalls and fills in its defaults", () => {
+            assert.deepEqual(c().mentionCalls, { self: true, all: false });
+            assert.deepEqual(c({ mentionCalls: { all: true } }).mentionCalls, { self: true, all: true });
+            assert.match(checkRouting({ mentionCalls: { self: "yes" } }).error, /mentionCalls\.self/);
+            assert.match(checkRouting({ mentionCalls: { other: true } }).error, /unknown field "other"/);
+            assert.deepEqual(validatePolicy({ routing: { mentionCalls: { self: false } } }).errors, []);
+        });
+
+        it("a mention in a DM changes nothing; with the Companion off a mention falls to the default", () => {
+            const dm = decide(msg({ text: "hi" }), { ...ctx, cfg: c(), mentions: [{ uid: "6101", pos: 0, len: 2 }] });
+            assert.equal(dm.by, "default");
+            const off = checkAgents([
+                {
+                    slug: "shop-ai",
+                    name: "Shop AI",
+                    credential: "apikey:0123456789ab",
+                    kind: "companion",
+                    enabled: false,
+                },
+            ]).value;
+            const d = decide(g({ text: "@Shop hi" }), {
+                ...ctx,
+                agents: off,
+                cfg: c({ default: { target: "human" } }),
+                mentions: [{ uid: "6101", pos: 0, len: 5 }],
+                bareText: "hi",
+            });
+            assert.deepEqual([d.to, d.by], ["human", "default"]);
+        });
+
+        it("an untriggered route of the table (a Behaviour one too) takes no message addressed elsewhere", () => {
+            const cfgR = c({ routes: [{ id: "behaviour-vip", target: "shop-ai", match: { threadType: "group" } }] });
+            const d = decide(g({ text: "@Lan ơi" }), {
+                ...ctx,
+                cfg: cfgR,
+                mentions: [{ uid: "6302", pos: 0, len: 4 }],
+                bareText: "ơi",
+            });
+            assert.deepEqual([d.to, d.by], ["nobody", "elsewhere"]);
+            assert.equal(decide(g({ text: "hello" }), { ...ctx, cfg: cfgR }).ruleId, "behaviour-vip");
+        });
     });
 });

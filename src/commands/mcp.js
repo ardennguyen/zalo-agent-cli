@@ -10,7 +10,7 @@ import { createHmac } from "crypto";
 import { readFileSync, rmSync } from "fs";
 import { join } from "path";
 import { getApi, clearSession, renewLoginWithQR } from "../core/zalo-client.js";
-import { leadingMentions, withoutMentions } from "../core/message-router.js";
+import { leadingMentions, mentionSpans, withoutMentions } from "../core/message-router.js";
 import { liveApi } from "../core/live-api.js";
 import { cachedReplyTo, quotedReply, resolveReplyTo } from "../core/cached-message.js";
 import { parseAccountId, selectDaemonAccount, loginDaemonAccount } from "../core/daemon-account.js";
@@ -1682,6 +1682,7 @@ export function registerMCPCommands(program) {
                     botOwner = false,
                     own = false,
                     mentionIds = [],
+                    mentions = [],
                 } = {},
             ) => {
                 const isHidden = hiddenPolicy.mode !== "include" && hidden.isHidden(n.threadId);
@@ -1691,7 +1692,15 @@ export function registerMCPCommands(program) {
                 if (isHidden && own) return;
                 const routed = isHidden
                     ? Promise.resolve(n)
-                    : buffer.router.onIncoming(n, { mentionsMe, bareText, botTarget, botOwner, own, mentionIds });
+                    : buffer.router.onIncoming(n, {
+                          mentionsMe,
+                          bareText,
+                          botTarget,
+                          botOwner,
+                          own,
+                          mentionIds,
+                          mentions,
+                      });
                 routed
                     .then((m) => {
                         if (!m) return;
@@ -2000,6 +2009,7 @@ export function registerMCPCommands(program) {
                         deliverToAgents(view, {
                             own: true,
                             mentionIds: all.map((x) => String(x?.uid)),
+                            mentions: mentionSpans(all),
                             mentionsMe: mine.length > 0,
                             bareText: skip.length ? withoutMentions(view.text, skip) : null,
                         });
@@ -2105,6 +2115,7 @@ export function registerMCPCommands(program) {
                     const skip = [...new Set([...mine, ...leadingMentions(normalized.text, all)])];
                     deliverToAgents(normalized, {
                         mentionIds: all.map((x) => String(x?.uid)),
+                        mentions: mentionSpans(all),
                         mentionsMe: mine.length > 0,
                         bareText: skip.length ? withoutMentions(normalized.text, skip) : null,
                     });

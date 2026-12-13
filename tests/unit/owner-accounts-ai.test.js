@@ -121,16 +121,23 @@ describe("an AI's message through the owner's other account", () => {
         // The owner typing on his other account is still the owner, with his rights.
         const typed = await b.onIncoming(inGroup({ msgId: "m5", senderId: A_SEEN_BY_B, text: "#pm take this one" }));
         assert.deepEqual([typed.route.to, typed.calls.pm.owner, typed.calls.pm.level], ["pm", true, "full"]);
-        const typedA = await a.onIncoming(inGroup({ msgId: "m6", senderId: B_SEEN_BY_A, text: "what do you think" }));
+        const typedA = await a.onIncoming(
+            inGroup({ msgId: "m6", senderId: B_SEEN_BY_A, text: "@ai what do you think" }),
+        );
         assert.deepEqual([typedA.route.to, typedA.calls.ai.owner], ["ai", true]);
+        // What he says to people in the group, calling nobody, reaches no responder (owner, 2026-12-13).
+        const talk = await a.onIncoming(inGroup({ msgId: "m7", senderId: B_SEEN_BY_A, text: "what do you think" }));
+        assert.deepEqual([talk.route.to, talk.route.by, talk.calls], ["nobody", "own", undefined]);
     });
 
     it("reaches no Companion with routing off either", async () => {
         const b = account({ ownId: B_ID, agents: AGENTS_B, routing: routingFor(A_SEEN_BY_B, { enabled: false }) });
         const ai = await b.onIncoming(inGroup({ msgId: "m1", senderId: A_SEEN_BY_B, text: "🤖 Main AI: hi" }));
         assert.equal(ai.calls, undefined);
-        const typed = await b.onIncoming(inGroup({ msgId: "m2", senderId: A_SEEN_BY_B, text: "hi" }));
-        assert.deepEqual([typed.calls.ai.owner, typed.calls.ai.level], [true, "full"]);
+        const typed = await b.onIncoming(inGroup({ msgId: "m2", senderId: A_SEEN_BY_B, text: "@ai hi" }));
+        assert.deepEqual([typed.calls.ai.owner, typed.calls.ai.level, typed.calls.ai.by], [true, "full", "trigger"]);
+        const talk = await b.onIncoming(inGroup({ msgId: "m3", senderId: A_SEEN_BY_B, text: "hi" }));
+        assert.deepEqual([talk.elsewhere, talk.calls], [true, undefined], "his words to people: not for the Companion");
     });
 
     it("knows the marks SAGENT sends (routing.aiMarks) and the account's own agents' marks", () => {
@@ -382,7 +389,7 @@ describe("AI messages across the service's accounts (exact, by the ids each engi
         const onE = await e.runtime.onIncoming(shop({ msgId: "c1", senderId: C_SEEN_BY_E, text: "noted" }));
         assert.deepEqual([onE.route.to, onE.route.by, onE.calls], ["nobody", "ai", undefined]);
         // He types on C (no report: a person's send): E waits a moment for a report, none comes, it is his call.
-        const typed = await e.runtime.onIncoming(shop({ msgId: "t1", senderId: C_SEEN_BY_E, text: "what next" }));
+        const typed = await e.runtime.onIncoming(shop({ msgId: "t1", senderId: C_SEEN_BY_E, text: "@ai what next" }));
         assert.deepEqual([typed.ai, typed.calls.ai.owner, typed.calls.ai.level], [undefined, true, "full"]);
     });
 
@@ -405,7 +412,7 @@ describe("AI messages across the service's accounts (exact, by the ids each engi
         const fleet = newFleet();
         const c = fleetAccount(fleet, { ownId: C_ID, owners: [E_SEEN_BY_C], settleMs: 0 });
         fleetAccount(fleet, { ownId: E_ID, owners: [C_SEEN_BY_E] });
-        const early = await c.runtime.onIncoming(shop({ msgId: "e9", senderId: E_SEEN_BY_C, text: "done" }));
+        const early = await c.runtime.onIncoming(shop({ msgId: "e9", senderId: E_SEEN_BY_C, text: "@ai done" }));
         assert.equal(early.calls.ai.owner, true, "taken for the owner while nothing said otherwise");
         const ai = { credential: "apikey:0123456789ab", agent: { slug: "ai" } };
         assert.equal(c.runtime.access(ai, "5999", "full", { forMsgId: "e9" }).ok, true, "the owner's, before");
@@ -644,7 +651,10 @@ describe("one answer per call among the owner's accounts in a group (routing.pee
         assert.equal(onA.calls.ai.owner, true);
         assert.equal(onA.elsewhere, undefined);
         assert.deepEqual([onB.elsewhere, onB.calls], [true, undefined]);
-        // A message that calls nobody is each Companion's own to observe, as before.
-        assert.ok((await b.onIncoming(at({ msgId: "p5", senderId: PERSON_SEEN_BY_B, text: "chào cả nhà" }))).calls.ai);
+        // Someone else's message that calls nobody is each Companion's own, as before; the owner's words to people are
+        // not for the Companions (owner, 2026-12-13).
+        assert.ok((await b.onIncoming(at({ msgId: "p5", senderId: "4499", text: "chào cả nhà" }))).calls.ai);
+        const talk = await b.onIncoming(at({ msgId: "p6", senderId: PERSON_SEEN_BY_B, text: "chào cả nhà" }));
+        assert.deepEqual([talk.elsewhere, talk.calls], [true, undefined]);
     });
 });

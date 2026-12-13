@@ -327,6 +327,9 @@ export const POLICY_KEYS = Object.freeze({
     // The owner's other accounts of the service and the names that call their responders: one answer per call among
     // them in a group (src/core/message-router.js peerAnswers; 3.9.2).
     "routing.peers": { check: routingPart("peers"), scopes: ["account"] },
+    // Whether a real Zalo mention of the account (`self`, default true) or @All (`all`, default false) in a group calls
+    // its Companion (src/core/message-router.js decide; 3.13.0).
+    "routing.mentionCalls": { check: routingPart("mentionCalls"), scopes: ["account"] },
     // The owner's guidelines for the routed agents, and the agents that may read the Chat history brief
     // (src/core/agent-guidelines.js; `zalo_inbox` `guidelines` and `brief`).
     "routing.guidelines": { check: checkGuidelines, scopes: ["account"] },

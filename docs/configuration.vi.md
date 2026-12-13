@@ -460,6 +460,19 @@ nhiều tài khoản nhận (cả hai đều trả lời `@AI`), chỉ đúng m�
 có trong nhóm (thành viên đọc từ Zalo tối đa 10 phút một lần, hoặc đã thấy nhắn ở đó). Các tài khoản còn lại chuyển tin
 tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewhere: true` và không có `calls`.
 
+**`routing.mentionCalls`** (tài khoản, 3.13.0) `{self, all}`, mỗi khóa `true` hoặc `false`: một lần nhắc (mention) thật
+của Zalo tới tài khoản trong nhóm (một đoạn mention mang đúng user id của tài khoản, không phải "@Tên" gõ tay) có gọi
+Companion của nó như khi gọi tên hay không (`self`, mặc định `true`), và @All có gọi hay không (`all`, mặc định
+`false`); `route.by` và `call.by` ghi `mention`. Nhắc chính id của người gửi không bao giờ tính. **Trong nhóm, mỗi tài
+khoản chỉ trả lời tin gửi tới nó** (3.13.0): sau các lời gọi của chính nó, lần nhắc tới nó và tin trả lời một responder
+của nó, tin nhóm gửi cho nơi khác (mở đầu bằng lần nhắc một người dùng khác, một `@từ` ở vị trí gọi hoặc một `#từ` không
+gọi responder nào của tài khoản, tên của một tài khoản khác của chủ trong `routing.peers`) tới `nobody`
+(`route.by: "elsewhere"`), không bao giờ tới luồng không có từ kích hoạt hay luồng mặc định; mọi tin nhóm khác của chủ
+(bất kỳ tài khoản hay id nào của chủ) tới `nobody` (`route.by: "own"`). Tin gọi đúng responder mà một luồng hoặc luồng
+mặc định giao cho được ghi `by: "trigger"`. Khi tắt định tuyến, Companion chỉ nhận tin nhóm gửi tới nó hoặc không gửi
+riêng cho ai (`call.by`: `trigger`, `mention`, `reply` hoặc `companion`); tin khác mang `elsewhere: true` và không có
+`calls`.
+
 ```json
 "routing": {
   "enabled": true,

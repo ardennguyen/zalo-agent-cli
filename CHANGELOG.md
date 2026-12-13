@@ -1406,7 +1406,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.12.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.13.0...v3.0-dev
+[3.13.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.13.0
 [3.12.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.12.0
 [3.11.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.11.0
 [3.10.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.10.1

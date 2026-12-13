@@ -1152,7 +1152,7 @@ describe("groups: each account answers only what is addressed to it (owner, 2026
      * A fleet of accounts in one group. `fleet[i]`: {slug, names, owner, rank}; accounts with the same `owner` are one
      * owner's and know each other (ownerPhones, peers); the others are strangers to each other.
      */
-    function group(fleet, { mentionCalls = {}, aiSends = {}, sentBy = {} } = {}) {
+    function group(fleet, { mentionCalls = {}, aiSends = {}, sentBy = {}, callForms = {} } = {}) {
         const out = {};
         for (const [i, a] of Object.entries(fleet)) {
             const mates = Object.entries(fleet).filter(([j, b]) => j !== i && b.owner === a.owner);
@@ -1184,6 +1184,7 @@ describe("groups: each account answers only what is addressed to it (owner, 2026
                                 callNames: { [a.slug]: a.names },
                                 ...(peers ? { peers } : {}),
                                 ...(mentionCalls[i] ? { mentionCalls: mentionCalls[i] } : {}),
+                                ...(callForms[i] ? { callForms: { [a.slug]: callForms[i] } } : {}),
                                 agents: [
                                     {
                                         slug: a.slug,
@@ -1542,6 +1543,124 @@ describe("groups: each account answers only what is addressed to it (owner, 2026
             });
             assert.deepEqual([d.to, d.by], ["nobody", "elsewhere"]);
             assert.equal(decide(g({ text: "hello" }), { ...ctx, cfg: cfgR }).ruleId, "behaviour-vip");
+        });
+    });
+    describe("call forms: @, # or both, for the Companion as for a routed agent (owner, 2026-12-13)", () => {
+        const one = (forms) =>
+            group(
+                { 1: { slug: "shop-ai", names: ["AI", "Shop AI"], owner: 1 } },
+                forms ? { callForms: { 1: forms } } : {},
+            )[1];
+        let n = 0;
+        const call = (acct, text, senderId = stranger(1)) => deliver(acct, { msgId: `f${++n}`, senderId, text });
+
+        it("both (the default): '@AI' in call position and '#AI' anywhere call the Companion", async () => {
+            for (const text of ["@AI hello", "#AI hello", "cho em hỏi #AI"])
+                assert.deepEqual(await call(one(), text), ["shop-ai", "trigger", "trigger"], text);
+            assert.deepEqual(await call(one(["@", "#"]), "#AI hello"), ["shop-ai", "trigger", "trigger"]);
+        });
+
+        it("'@' only: '#AI' names nobody here, so it is addressed elsewhere", async () => {
+            const at = one(["@"]);
+            assert.deepEqual(await call(at, "@AI hello"), ["shop-ai", "trigger", "trigger"]);
+            assert.deepEqual(await call(at, "#AI hello"), ["nobody", "elsewhere", null]);
+            // The owner's '#AI' is no call here either.
+            assert.deepEqual(await call(at, "#AI tóm tắt giúp anh", ownerPhone(1)), ["nobody", "elsewhere", null]);
+        });
+
+        it("'#' only: '#AI' anywhere calls; '@AI' names nobody here; the plain name always calls", async () => {
+            const tag = one(["#"]);
+            assert.deepEqual(await call(tag, "#AI hello"), ["shop-ai", "trigger", "trigger"]);
+            assert.deepEqual(await call(tag, "cho em hỏi #Shop AI"), ["shop-ai", "trigger", "trigger"]);
+            assert.deepEqual(await call(tag, "@AI hello"), ["nobody", "elsewhere", null]);
+            assert.deepEqual(await call(tag, "@AI tóm tắt", ownerPhone(1)), ["nobody", "elsewhere", null]);
+            assert.deepEqual(await call(tag, "AI, tóm tắt giúp anh", ownerPhone(1)), ["shop-ai", "trigger", "trigger"]);
+        });
+
+        it("two accounts of one owner: '#Second AI' reaches the second only, as '@' would", async () => {
+            const g = group({
+                1: { slug: "main-ai", names: ["Main AI"], owner: 1, rank: 0 },
+                2: { slug: "second-ai", names: ["Second AI"], owner: 1, rank: 1 },
+            });
+            const m = { msgId: "f2", text: "#Second AI tóm tắt giúp anh" };
+            assert.deepEqual((await deliver(g[1], { ...m, senderId: seen(1, 2) })).slice(0, 2), [
+                "nobody",
+                "elsewhere",
+            ]);
+            assert.deepEqual((await deliver(g[2], { ...m, senderId: ownerPhone(2) })).slice(0, 2), [
+                "second-ai",
+                "trigger",
+            ]);
+        });
+
+        it("three accounts sharing '#AI': the main account answers, the others observe", async () => {
+            const g = group({
+                1: { slug: "main-ai", names: ["AI", "Main AI"], owner: 1, rank: 0 },
+                2: { slug: "second-ai", names: ["AI", "Second AI"], owner: 1, rank: 1 },
+                3: { slug: "third-ai", names: ["AI", "Third AI"], owner: 1, rank: 2 },
+            });
+            const out = [];
+            for (const i of [1, 2, 3])
+                out.push(
+                    (await deliver(g[i], { msgId: "f3", senderId: stranger(i), text: "cho hỏi #AI" })).slice(0, 2),
+                );
+            assert.deepEqual(out, [
+                ["main-ai", "trigger"],
+                ["nobody", "peer"],
+                ["nobody", "peer"],
+            ]);
+        });
+
+        it("accounts of different owners: '#Home AI' wakes only the account that has it", async () => {
+            const g = group({
+                1: { slug: "shop-ai", names: ["Shop AI"], owner: 1 },
+                2: { slug: "home-ai", names: ["Home AI"], owner: 2 },
+            });
+            const m = { msgId: "f4", text: "#Home AI bật đèn" };
+            assert.deepEqual((await deliver(g[1], { ...m, senderId: stranger(1) })).slice(0, 2), [
+                "nobody",
+                "elsewhere",
+            ]);
+            assert.deepEqual((await deliver(g[2], { ...m, senderId: stranger(2) })).slice(0, 2), [
+                "home-ai",
+                "trigger",
+            ]);
+        });
+
+        it("a routed agent: its route's trigger forms and its own short name's forms decide alike", () => {
+            const ctx = { agents: AGENTS, now: DAY, presenceOf: listening };
+            const g = (text) => msg({ threadType: "group", threadId: "g9", senderId: OWNER, text });
+            const routing = (forms) =>
+                checkRouting({
+                    enabled: true,
+                    owners: [OWNER],
+                    routes: [{ id: "ops", target: "dev", match: { trigger: { word: "ops", forms } } }],
+                    default: { target: "ai" },
+                    // The agent's own short name takes the same forms (routing.callForms).
+                    callForms: { dev: forms },
+                }).value;
+            const to = (forms, text) => {
+                const d = decide(g(text), { ...ctx, cfg: routing(forms) });
+                return [d.to, d.by];
+            };
+            assert.deepEqual(to(["@"], "@ops check"), ["dev", "trigger"]);
+            assert.deepEqual(to(["@"], "@dev check"), ["dev", "trigger"]);
+            assert.deepEqual(to(["@"], "check #ops"), ["nobody", "elsewhere"]);
+            assert.deepEqual(to(["@"], "check #dev"), ["nobody", "elsewhere"]);
+            assert.deepEqual(to(["#"], "check #ops"), ["dev", "trigger"]);
+            assert.deepEqual(to(["#"], "check #dev"), ["dev", "trigger"]);
+            assert.deepEqual(to(["#"], "@ops check"), ["nobody", "elsewhere"]);
+            assert.deepEqual(to(["#"], "@dev check"), ["nobody", "elsewhere"]);
+            for (const text of ["@ops check", "check #ops", "@dev check", "check #dev"])
+                assert.deepEqual(to(["@", "#"], text), ["dev", "trigger"], text);
+        });
+
+        it("callForms is checked: a list of '@', '#' or both per short name", () => {
+            assert.deepEqual(checkRouting({ callForms: { dev: ["#", "@", "#"] } }).value.callForms, {
+                dev: ["@", "#"],
+            });
+            for (const bad of [{ dev: [] }, { dev: ["!"] }, { dev: "@" }, { Dev: ["@"] }, ["@"]])
+                assert.match(checkRouting({ callForms: bad }).error ?? "", /callForms/, JSON.stringify(bad));
         });
     });
 });

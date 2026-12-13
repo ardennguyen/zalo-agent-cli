@@ -458,6 +458,11 @@ when it has a responder the call names; else the account the message @mentions; 
 the ones in the group (its members, read from Zalo at most every 10 minutes, or seen writing there). The others route
 it to `nobody` (`route.by: "peer"`); with routing off the message carries `elsewhere: true` and no `calls`.
 
+**`routing.callForms`** (account, 3.13.0) `{<agent short name>: ["@", "#"]}`: the forms a responder's own short name
+and its `routing.callNames` call in, as a route trigger's `forms`: `@` (at the start of a message or within its first
+few words), `#` (anywhere outside quotes), or both. Left out, a responder takes both. The plain name ("AI, …") always
+calls. A sign the responder does not take names nobody here, so in a group it is addressed elsewhere.
+
 **`routing.mentionCalls`** (account, 3.13.0) `{self, all}`, each `true` or `false`: whether a real Zalo mention of the
 account in a group (a mention span with its own user id, not a typed "@Name") calls its Companion as its name would
 (`self`, default `true`), and whether @All does (`all`, default `false`); `route.by` and `call.by` say `mention`. A

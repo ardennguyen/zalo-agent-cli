@@ -460,6 +460,11 @@ nhiều tài khoản nhận (cả hai đều trả lời `@AI`), chỉ đúng m�
 có trong nhóm (thành viên đọc từ Zalo tối đa 10 phút một lần, hoặc đã thấy nhắn ở đó). Các tài khoản còn lại chuyển tin
 tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewhere: true` và không có `calls`.
 
+**`routing.callForms`** (tài khoản, 3.13.0) `{<tên ngắn của tác tử>: ["@", "#"]}`: các dạng gọi của tên ngắn và các
+`routing.callNames` của một responder, như `forms` của từ kích hoạt một luồng: `@` (ở đầu tin hoặc trong vài từ đầu),
+`#` (ở bất kỳ đâu ngoài phần trích dẫn), hoặc cả hai. Bỏ trống thì responder nhận cả hai. Tên trơn ("AI, …") luôn gọi
+được. Một dấu mà responder không nhận thì không gọi ai ở tài khoản này, nên trong nhóm là tin gửi cho nơi khác.
+
 **`routing.mentionCalls`** (tài khoản, 3.13.0) `{self, all}`, mỗi khóa `true` hoặc `false`: một lần nhắc (mention) thật
 của Zalo tới tài khoản trong nhóm (một đoạn mention mang đúng user id của tài khoản, không phải "@Tên" gõ tay) có gọi
 Companion của nó như khi gọi tên hay không (`self`, mặc định `true`), và @All có gọi hay không (`all`, mặc định

@@ -14,6 +14,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 #### Added
 
 - **A mention of the account in a group calls its Companion.** A real Zalo mention of the account (a mention span with its own user id; a typed "@Name" without one is no mention) now calls the account's Companion as its name would (`route.by` and `call.by`: **`mention`**), with the new account setting **`routing.mentionCalls`** `{self, all}`: `self` (default `true`) for a mention of the account, `all` (default `false`) for @All. A mention of the sender's own id never counts. A reply quoting a message that called by a mention calls again, as a trigger's does. The routes test endpoint takes `mentions` with each span's `uid`.
+- **A responder's call forms: `@`, `#` or both.** The new account setting **`routing.callForms`** `{<short name>: ["@", "#"]}` sets the forms a responder's own short name and its call names call in, as a route trigger's `forms` do. `@` calls in call position and `#` anywhere outside quotes. Left out, both work, as before. The plain name ("AI, …") always calls. A `#word` or `@word` in a form the responder does not take names nobody here, so in a group it counts as addressed elsewhere.
 
 #### Changed
 

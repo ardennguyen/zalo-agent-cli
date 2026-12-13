@@ -49,6 +49,7 @@ export const ROUTING_KEYS = Object.freeze([
     "myDocuments",
     "callNames",
     "peers",
+    "callForms",
     "mentionCalls",
 ]);
 // `guidelines` is read on its own (src/core/agent-guidelines.js), `assistant` (src/mcp/assistant-tools.js) and `access`

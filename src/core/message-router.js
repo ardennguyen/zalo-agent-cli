@@ -32,6 +32,9 @@
  *                        Companion's trigger, its name and its other names, "@AI", "Shop AI"): each calls it like a
  *                        trigger, `@Name` or `#Name` in call position, or the plain name as the whole message or
  *                        followed by "," or ":", a name of several words too ({@link nameCalled}; owner, 2026-12-07)
+ *     callForms          {<agent slug>: ["@", "#"]}: the forms a responder's short name and call names call in, as a
+ *                        route's trigger `forms` (`@` in call position, `#` anywhere outside quotes); left out: both. The
+ *                        plain name always calls (owner, 2026-12-13: the Companion's call words take @, # or both)
  *     peers              {rank, accounts: [{phone, rank, names}]}: the owner's other accounts of the service, each with the
  *                        names that call its responders, and the order among them (the main account first): when a call
  *                        in a group would be taken by several of them, exactly one answers ({@link peerAnswers})
@@ -67,6 +70,12 @@ export const MAX_CALL_NAMES = 20;
 export const MAX_TRIGGER_WORDS = 10;
 /** Whether a mention calls the Companion when `routing.mentionCalls` says nothing (shown as the default in the console). */
 export const MENTION_CALLS_DEFAULTS = Object.freeze({ self: true, all: false });
+
+/**
+ * The forms a responder's short name and call names call in (`routing.callForms`, owner 2026-12-13), as a route's trigger
+ * `forms`: `@` (in call position), `#` (anywhere outside quotes), or both, the default. The plain name ("AI, …") always calls.
+ */
+export const CALL_FORMS = Object.freeze(["@", "#"]);
 /** What every default agent mark (`🤖 <name>:`) and the Companion's own mark start with. */
 export const AI_MARK = "🤖";
 const KINDS = ["text", "photo", "file", "voice", "link", "video", "sticker"];
@@ -383,6 +392,19 @@ export function checkRouting(value) {
             if (names.length) callNames[slug] = names;
         }
     }
+    // The forms each responder's short name and call names call in (CALL_FORMS; left out: both).
+    const callForms = {};
+    if (v.callForms !== undefined && v.callForms !== null) {
+        if (!isObj(v.callForms) || Object.keys(v.callForms).length > MAX_CALL_NAME_AGENTS)
+            return { error: `callForms is not an object of at most ${MAX_CALL_NAME_AGENTS} responders` };
+        for (const [slug, list] of Object.entries(v.callForms)) {
+            if (!/^[a-z][a-z0-9-]{0,23}$/.test(slug))
+                return { error: `callForms.${slug} is not an agent's short name` };
+            if (!Array.isArray(list) || !list.length || list.some((f) => !CALL_FORMS.includes(f)))
+                return { error: `callForms.${slug} is not a list of "@", "#" or both` };
+            callForms[slug] = CALL_FORMS.filter((f) => list.includes(f));
+        }
+    }
     // The owner's other accounts of the service, for one answer per call among them.
     let peers = null;
     if (v.peers !== undefined && v.peers !== null) {
@@ -437,6 +459,7 @@ export function checkRouting(value) {
             awayNotice,
             myDocuments,
             callNames,
+            callForms,
             peers,
             mentionCalls,
         },
@@ -725,9 +748,10 @@ export function callWords(text) {
  *
  * @param {string} text
  * @param {string[]} name
+ * @param {readonly string[]} [forms] - the signs that call ({@link CALL_FORMS}); the plain name always does
  * @returns {{first: boolean, rest: string}|null}
  */
-export function nameCalled(text, name) {
+export function nameCalled(text, name, forms = CALL_FORMS) {
     if (!Array.isArray(name) || name.length === 0) return null;
     const original = String(text ?? "");
     let t = original;
@@ -766,9 +790,10 @@ export function nameCalled(text, name) {
     };
     if (fits(0, "", true)) return { first: true, rest: restAfter() };
     for (let i = 0; i < Math.min(CALL_WINDOW_WORDS, tokens.length); i++)
-        if (fits(i, "@", false) || fits(i, "#", false))
+        if ((forms.includes("@") && fits(i, "@", false)) || (forms.includes("#") && fits(i, "#", false)))
             return { first: i === 0, rest: i === 0 ? restAfter() : original };
-    if (k <= tokens.length && fits(tokens.length - k, "#", false)) return { first: false, rest: original };
+    if (forms.includes("#") && k <= tokens.length && fits(tokens.length - k, "#", false))
+        return { first: false, rest: original };
     return null;
 }
 
@@ -1063,6 +1088,8 @@ export function decide(msg, ctx) {
     // The responders the call-position words name (a route's trigger or an agent's short name). Two or more different
     // ones: the message talks about them, it calls none of them (owner, 2026-12-06).
     const isPlainTrigger = (t) => !t.forms?.some((f) => f === "@" || f === "#");
+    // The forms a responder's own short name and call names call in (routing.callForms; both by default).
+    const formsOf = (slug) => cfg.callForms?.[slug] ?? CALL_FORMS;
     const namedBy = (w, first) => {
         const out = new Set();
         const sign = w.startsWith("#") || w.startsWith("@") ? w[0] : "";
@@ -1073,7 +1100,7 @@ export function decide(msg, ctx) {
             if (sign && t.forms?.includes(sign) && triggerBares(t).includes(bare)) out.add(r.target);
             if (first && isPlainTrigger(t) && triggerPlains(t).some((p) => w === p || w === `${p}:`)) out.add(r.target);
         }
-        if (sign && agentOf(bare)) out.add(bare);
+        if (sign && agentOf(bare) && formsOf(bare).includes(sign)) out.add(bare);
         return out;
     };
     const named = new Set([...namedBy(word, true), ...calls.flatMap((t) => [...namedBy(t, false)])]);
@@ -1081,7 +1108,9 @@ export function decide(msg, ctx) {
     // Whether the call-position words name anyone (a route, an agent, a call name): then a `#word` further on is not read.
     const callsNamedSomeone =
         named.size > 0 ||
-        Object.values(cfg.callNames ?? {}).some((names) => names.some((n) => nameCalled(callText ?? "", n)));
+        Object.entries(cfg.callNames ?? {}).some(([s, names]) =>
+            names.some((n) => nameCalled(callText ?? "", n, formsOf(s))),
+        );
     if (several) trace.push("several responders named: not a call");
     for (const r of several ? [] : cfg.routes) {
         if (!r.enabled || !r.match.trigger) continue;
@@ -1105,8 +1134,12 @@ export function decide(msg, ctx) {
     // lets use its trigger (anyone, the people or the labels it names; owner, 2026-11-30).
     const openTo = (slug) =>
         cfg.routes.some((r) => r.enabled && r.target === slug && r.match.trigger && mayCall(r.match.trigger));
-    const atSlug = several ? null : (ats.map((t) => bareWord(t)).find((t) => agentOf(t)) ?? null);
-    const tagSlug = several ? null : (tags.map((t) => bareWord(t)).find((t) => agentOf(t)) ?? null);
+    const atSlug = several
+        ? null
+        : (ats.map((t) => bareWord(t)).find((t) => agentOf(t) && formsOf(t).includes("@")) ?? null);
+    const tagSlug = several
+        ? null
+        : (tags.map((t) => bareWord(t)).find((t) => agentOf(t) && formsOf(t).includes("#")) ?? null);
     const slugCalled = atSlug ?? tagSlug;
     if (slugCalled && (fromOwner || openTo(slugCalled))) {
         trace.push(`trigger ${atSlug ? "@" : "#"}${slugCalled}`);
@@ -1119,7 +1152,7 @@ export function decide(msg, ctx) {
     for (const [slug, names] of several ? [] : Object.entries(cfg.callNames ?? {})) {
         if (!agentOf(slug) || !(fromOwner || openTo(slug))) continue;
         for (const name of names) {
-            const hit = nameCalled(callText ?? "", name);
+            const hit = nameCalled(callText ?? "", name, formsOf(slug));
             if (!hit) continue;
             trace.push(`trigger ${name.join(" ")} (${slug}'s name)`);
             return hit.first ? { ...result(slug, "trigger"), text: hit.rest } : result(slug, "trigger");
@@ -1140,10 +1173,12 @@ export function decide(msg, ctx) {
         }
         for (const t of anywhere) {
             const slug = bareWord(t);
-            if (agentOf(slug) && (fromOwner || openTo(slug)) && !hits.has(slug)) hits.set(slug, null);
+            if (agentOf(slug) && formsOf(slug).includes("#") && (fromOwner || openTo(slug)) && !hits.has(slug))
+                hits.set(slug, null);
         }
         for (const [slug, names] of anywhere.length ? Object.entries(cfg.callNames ?? {}) : []) {
-            if (!agentOf(slug) || !(fromOwner || openTo(slug)) || hits.has(slug)) continue;
+            if (!agentOf(slug) || !formsOf(slug).includes("#") || !(fromOwner || openTo(slug)) || hits.has(slug))
+                continue;
             if (names.some((n) => tagCalledAnywhere(callText ?? "", n))) hits.set(slug, null);
         }
         if (hits.size > 1) trace.push("#words anywhere name several responders: not a call");
@@ -1228,7 +1263,9 @@ export function decide(msg, ctx) {
         const namesMine =
             callsNamedSomeone ||
             anyTags.some((t) => namedBy(t, false).size > 0) ||
-            Object.values(cfg.callNames ?? {}).some((names) => names.some((n) => tagCalledAnywhere(text, n)));
+            Object.entries(cfg.callNames ?? {}).some(
+                ([s, names]) => formsOf(s).includes("#") && names.some((n) => tagCalledAnywhere(text, n)),
+            );
         if (namesMine) return null;
         if (ats.length) return `${ats[0]} names no responder of this account`;
         if (anyTags.length) return `${anyTags[0]} names no responder of this account`;
@@ -1268,7 +1305,10 @@ export function decide(msg, ctx) {
         const text = callText ?? "";
         if ([word, ...calls].some((w) => namedBy(w, w === word).has(slug))) return true;
         if (hashtagsOutsideQuotes(text).some((t) => namedBy(t, false).has(slug))) return true;
-        return (cfg.callNames?.[slug] ?? []).some((n) => Boolean(nameCalled(text, n)) || tagCalledAnywhere(text, n));
+        const f = formsOf(slug);
+        return (cfg.callNames?.[slug] ?? []).some(
+            (n) => Boolean(nameCalled(text, n, f)) || (f.includes("#") && tagCalledAnywhere(text, n)),
+        );
     }
     for (const r of cfg.routes) {
         if (!r.enabled || r.match.trigger || !otherConditions(r)) continue;

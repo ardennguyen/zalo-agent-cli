@@ -329,6 +329,7 @@ export const POLICY_KEYS = Object.freeze({
     "routing.peers": { check: routingPart("peers"), scopes: ["account"] },
     // Whether a real Zalo mention of the account (`self`, default true) or @All (`all`, default false) in a group calls
     // its Companion (src/core/message-router.js decide; 3.13.0).
+    "routing.callForms": { check: routingPart("callForms"), scopes: ["account"] },
     "routing.mentionCalls": { check: routingPart("mentionCalls"), scopes: ["account"] },
     // The owner's guidelines for the routed agents, and the agents that may read the Chat history brief
     // (src/core/agent-guidelines.js; `zalo_inbox` `guidelines` and `brief`).

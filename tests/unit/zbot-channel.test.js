@@ -676,6 +676,33 @@ describe("notice-only while the account is open elsewhere (owner, 2026-12-09)", 
         ch.stop();
     });
 
+    it("signed out: the owner gets ownerSignedOut, in the policy's time zone; kicked keeps the owner text", async () => {
+        const kn = {
+            ...KN,
+            ownerSignedOut: "Account {account} was signed out at {since}.",
+            timeZone: "America/New_York",
+        };
+        const { ch } = await outage({ kickedNotice: kn });
+        ch.noteAccountState("signed_out");
+        await settle(1);
+        // T0 is 03:00 UTC on 15/11: 22:00 the day before in New York (UTC-5 in November).
+        assert.deepEqual(sends(), [[OWNER_CHAT, "Account Shop Main was signed out at 22:00 14/11."]]);
+        ch.stop();
+        const other = await outage({ kickedNotice: kn });
+        other.ch.noteAccountState("kicked");
+        await settle(1);
+        assert.deepEqual(sends(), [[OWNER_CHAT, "Account Shop Main is open elsewhere since 22:00 14/11."]]);
+        other.ch.stop();
+    });
+
+    it("signed out with no ownerSignedOut in the policy: the owner text, as before", async () => {
+        const { ch } = await outage();
+        ch.noteAccountState("signed_out");
+        await settle(1);
+        assert.deepEqual(sends(), [[OWNER_CHAT, "Account Shop Main is open elsewhere since 10:00 15/11."]]);
+        ch.stop();
+    });
+
     it("back: the held messages go to the agents in order, flagged recovered with their own time, and the outage ends", async () => {
         const { ch, delivered, timers } = await outage();
         ch.noteAccountState("yielded");
@@ -742,8 +769,29 @@ describe("notice-only while the account is open elsewhere (owner, 2026-12-09)", 
     });
 
     it("the texts: bots.kickedNotice, else neutral defaults; placeholders filled", () => {
-        assert.deepEqual(checkKickedNotice(undefined).value, KICKED_NOTICE_DEFAULTS);
-        assert.deepEqual(checkKickedNotice({ chat: " A " }).value, { ...KICKED_NOTICE_DEFAULTS, chat: "A" });
+        const defaults = { ...KICKED_NOTICE_DEFAULTS, ownerSignedOut: KICKED_NOTICE_DEFAULTS.owner };
+        assert.deepEqual(checkKickedNotice(undefined).value, defaults);
+        assert.equal(KICKED_NOTICE_DEFAULTS.timeZone, "Asia/Ho_Chi_Minh");
+        assert.deepEqual(checkKickedNotice({ chat: " A " }).value, { ...defaults, chat: "A" });
+        // ownerSignedOut and timeZone: set, kept; ownerSignedOut unset follows owner.
+        assert.deepEqual(checkKickedNotice({ owner: "O", ownerSignedOut: " S ", timeZone: "Europe/Berlin" }).value, {
+            ...defaults,
+            owner: "O",
+            ownerSignedOut: "S",
+            timeZone: "Europe/Berlin",
+        });
+        assert.equal(checkKickedNotice({ owner: "O" }).value.ownerSignedOut, "O");
+        assert.match(checkKickedNotice({ timeZone: "Mars/Base" }).error, /kickedNotice.timeZone is not an IANA/);
+        assert.match(checkKickedNotice({ timeZone: 7 }).error, /kickedNotice.timeZone/);
+        assert.match(checkKickedNotice({ ownerSignedOut: "" }).error, /kickedNotice.ownerSignedOut/);
+        assert.equal(noticeTime(Date.parse("2026-12-03T16:28:00Z"), "Europe/Berlin"), "17:28 03/12");
+        // Across a DST change: New York is UTC-4 in October, UTC-5 in December.
+        assert.equal(noticeTime(Date.parse("2026-10-20T16:28:00Z"), "America/New_York"), "12:28 20/10");
+        assert.equal(noticeTime(Date.parse("2026-12-03T16:28:00Z"), "America/New_York"), "11:28 03/12");
+        assert.equal(
+            fillNotice("{since}", { since: Date.parse("2026-12-03T16:28:00Z"), timeZone: "Europe/Berlin" }),
+            "17:28 03/12",
+        );
         assert.match(checkKickedNotice({ chat: "" }).error, /kickedNotice.chat/);
         assert.match(checkKickedNotice({ other: "x" }).error, /unknown key "other"/);
         assert.match(checkKickedNotice({ owner: "x".repeat(2001) }).error, /1 to 2000/);
@@ -755,8 +803,8 @@ describe("notice-only while the account is open elsewhere (owner, 2026-12-09)", 
         );
         assert.match(checkBots({ shop: {}, kickedNotice: { chat: 5 } }).error, /kickedNotice.chat/);
         const r = resolveBots({ policy: { bots: { shop: {}, kickedNotice: { owner: KN.owner } } } });
-        assert.deepEqual(r.kickedNotice, { chat: KICKED_NOTICE_DEFAULTS.chat, owner: KN.owner });
-        assert.deepEqual(resolveBots({ policy: {} }).kickedNotice, KICKED_NOTICE_DEFAULTS);
+        assert.deepEqual(r.kickedNotice, { ...defaults, owner: KN.owner, ownerSignedOut: KN.owner });
+        assert.deepEqual(resolveBots({ policy: {} }).kickedNotice, defaults);
         assert.equal(noticeTime(Date.parse("2026-12-03T16:28:00Z")), "23:28 03/12");
         assert.equal(
             fillNotice("Zalo {account} dừng từ {since}.", {
@@ -767,6 +815,11 @@ describe("notice-only while the account is open elsewhere (owner, 2026-12-09)", 
         );
         assert.equal(fillNotice("Zalo {account} off", { account: null, since: 0 }), "Zalo off");
         for (const t of Object.values(KICKED_NOTICE_DEFAULTS)) assert.doesNotMatch(t, /SAGENT/i, "no product name");
+        // A policy with the new keys passes the policy check (the engine refused unknown keys before).
+        assert.deepEqual(
+            checkBots({ shop: {}, kickedNotice: { timeZone: "UTC", ownerSignedOut: "x" } }).error,
+            undefined,
+        );
     });
 });
 

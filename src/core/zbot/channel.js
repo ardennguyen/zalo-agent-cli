@@ -12,8 +12,9 @@
  * - **Notice-only while the account is open elsewhere** (kicked, yielded to another session, signed out: owner,
  *   2026-12-09). The bots keep receiving: each update is stored as always and held for the agents, who get it, flagged
  *   `recovered`, once the account is back; no agent runs meanwhile. Each chat that writes is answered once per outage
- *   with `bots.kickedNotice.chat`, and the bot's owner chats get `bots.kickedNotice.owner` when it starts and again
- *   after 30 minutes (`{account}`, `{since}` filled in). The outage is kept with the bot state, so a restart neither
+ *   with `bots.kickedNotice.chat`, and the bot's owner chats get `bots.kickedNotice.owner` (`ownerSignedOut` when the
+ *   account was signed out) when it starts and again after 30 minutes (`{account}`, `{since}` in
+ *   `bots.kickedNotice.timeZone` filled in). The outage is kept with the bot state, so a restart neither
  *   repeats a notice nor loses a held message.
  * - **Ingest** ({@link createBotChannel} `handleUpdate`): the lease is checked, the update normalized (./ingest.js:
  *   `zb:<bot>:<chat>` threads, a `channel` block), deduplicated (in memory, then the store's insert-if-absent), stored
@@ -33,7 +34,7 @@ import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BotApiError, MAX_TEXT, botTextLength, createBotClient, redactBotToken } from "./api.js";
 import { accountBots, markBotApplied, markBotTakenOver, publicAccountBot } from "./account-bots.js";
-import { BOT_DEFAULTS, KICKED_NOTICE_DEFAULTS, resolveBots } from "./settings.js";
+import { BOT_DEFAULTS, KICKED_NOTICE_DEFAULTS, checkKickedNotice, resolveBots } from "./settings.js";
 import { botSentRow, createSeenIds, normalizeBotUpdate, parseBotThreadId } from "./ingest.js";
 import { createBotState, createPacer } from "./send-state.js";
 import { TAKEN_OVER_REASON } from "./worker.js";
@@ -57,15 +58,16 @@ export const NOTICE_ONLY_REASONS = Object.freeze(["kicked", "yielded", "signed_o
 export const OWNER_NOTICE_AGAIN_MS = 30 * 60_000;
 
 /**
- * A time as the notices say it: HH:mm dd/MM in Vietnam's time zone.
+ * A time as the notices say it: HH:mm dd/MM in the given IANA time zone (Vietnam's unless given).
  *
  * @param {number} ms
+ * @param {string} [timeZone]
  * @returns {string}
  */
-export function noticeTime(ms) {
+export function noticeTime(ms, timeZone = KICKED_NOTICE_DEFAULTS.timeZone) {
     const p = Object.fromEntries(
         new Intl.DateTimeFormat("en-GB", {
-            timeZone: "Asia/Ho_Chi_Minh",
+            timeZone: timeZone || KICKED_NOTICE_DEFAULTS.timeZone,
             hour: "2-digit",
             minute: "2-digit",
             day: "2-digit",
@@ -79,16 +81,16 @@ export function noticeTime(ms) {
 }
 
 /**
- * A notice's text with its placeholders filled: `{account}`, `{since}`.
+ * A notice's text with its placeholders filled: `{account}`, `{since}` (in `timeZone`, Vietnam's unless given).
  *
  * @param {string} template
- * @param {{account?: string|null, since: number}} o
+ * @param {{account?: string|null, since: number, timeZone?: string}} o
  * @returns {string}
  */
-export function fillNotice(template, { account = null, since }) {
+export function fillNotice(template, { account = null, since, timeZone }) {
     return String(template ?? "")
         .replaceAll("{account}", String(account ?? "").trim())
-        .replaceAll("{since}", noticeTime(since))
+        .replaceAll("{since}", noticeTime(since, timeZone))
         .replace(/[ \t]{2,}/g, " ")
         .trim();
 }
@@ -549,9 +551,9 @@ export function createBotChannel({
     /** The texts in effect: the policy's `bots.kickedNotice`, else the defaults. */
     function notices() {
         try {
-            return settingsNow().kickedNotice ?? { ...KICKED_NOTICE_DEFAULTS };
+            return settingsNow().kickedNotice ?? checkKickedNotice(undefined).value;
         } catch {
-            return { ...KICKED_NOTICE_DEFAULTS };
+            return checkKickedNotice(undefined).value;
         }
     }
 
@@ -619,7 +621,9 @@ export function createBotChannel({
         const chatId = parseBotThreadId(m.threadId).chatId;
         if ((b.owners ?? []).includes(String(m.senderId ?? "")) || ownerChats(b).includes(chatId)) return;
         if (!state.tellOnce(b.slug, chatId)) return;
-        await sendNotice(run, chatId, fillNotice(notices().chat, { account: accountName(), since: outageSince() }));
+        const n = notices();
+        const text = fillNotice(n.chat, { account: accountName(), since: outageSince(), timeZone: n.timeZone });
+        await sendNotice(run, chatId, text);
         log(`[bots] ${b.slug}: told ${m.threadId} the assistant is paused (once while the account is open elsewhere)`);
     }
 
@@ -628,7 +632,10 @@ export function createBotChannel({
         const o = state.outage();
         if (!o || !noticeOnly()) return;
         state.noteOwnerSent();
-        const text = fillNotice(notices().owner, { account: accountName(), since: o.since });
+        const n = notices();
+        // Signed out is not "open somewhere else": its own text when the policy sets one (else the owner text).
+        const template = o.reason === "signed_out" ? (n.ownerSignedOut ?? n.owner) : n.owner;
+        const text = fillNotice(template, { account: accountName(), since: o.since, timeZone: n.timeZone });
         let sent = 0;
         for (const b of running().filter((x) => x.enabled)) {
             const chats = ownerChats(b);

@@ -105,7 +105,7 @@ describe("the bots block", () => {
             events: null,
             source: "default",
             error: null,
-            kickedNotice: KICKED_NOTICE_DEFAULTS,
+            kickedNotice: { ...KICKED_NOTICE_DEFAULTS, ownerSignedOut: KICKED_NOTICE_DEFAULTS.owner },
         });
         const config = { bots: { a: {} }, accounts: { 1001: { bots: { b: {} } } } };
         assert.equal(resolveBots({ config, accountId: "1001", policy: null }).bots[0].slug, "b");

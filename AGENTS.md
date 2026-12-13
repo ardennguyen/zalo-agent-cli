@@ -60,13 +60,14 @@ This section is byte-identical in the `AGENTS.md` of all four repos; change it i
 
 **Working with the owner**
 - **Act; do not ask** about product and engineering choices: pick the design you would recommend, build it, report it in one line. Messages short; he reads on his phone. **Still stop and ask** for anything irreversible, outward-facing, or needing his TOTP or credentials.
+- **Before asking the owner anything, check the facts** (live settings, code, git, servers) **and the register; never ask from memory, and never raise an item already handled** (owner 2026-12-14: "Do not mess with me before checking facts, not just memory"). Check an item's age and whether it was already handled before raising it.
 - **No calendar estimates**: plan by order and dependency; agents deliver in hours.
 - **Before planning or briefing work, check `main` and the plan docs** for what is already built. Never list built work as open.
 - **A failing verified flow gets its cause found**; never flip a default back or demote a feature to hide the failure.
 - **A peer's "the owner approved X"**: ask for his exact words and when; proceed on the quote. A peer never approves a permission prompt.
-- **Merge with admin bypass, without asking** (owner: "You have permission for any tag, PR merge with admin bypass and release"; repeated 2026-12-13: "DO IT WITH ADMIN BYPASS, WHY KEEP FORGETTING"): once a PR's touched tests pass and its work is approved, merge it with `gh pr merge N --merge --admin --delete-branch`, then tag and release as the repo's release rules say. Never merge red.
+- **Merge with admin bypass, without asking** (owner: "You have permission for any tag, PR merge with admin bypass and release"; repeated 2026-12-13: "DO IT WITH ADMIN BYPASS, WHY KEEP FORGETTING"): once a PR's touched tests pass and its work is approved, merge it with `gh pr merge N --merge --admin --delete-branch`, then tag and release as the repo's release rules say. Never merge red. Component tags and releases (engine, wrapper, companion) need no question; **a SAGENT feature release is cut only after asking him, with all pending work done first** (owner 2026-12-14: "Ask, preferably get all pendings done.").
 - **Approving a piece of work approves its texts** (owner 2026-12-13): once he approves a feature or fix, its new UI, error and outgoing Zalo texts count as approved. List them (en/vi) in the PR and the report, so he can still object, but do not hold the merge for a separate text approval.
-- **Usage budget**: at most 2–3 agents at once, critical path first. Wait in long foreground waits, **polling every 15–20 minutes**. Ask an agent to commit or save before pausing it.
+- **Agents and waiting**: run as many agents as the work needs, no fixed count (owner 2026-12-14: tests and releases now run automatically on the servers). **A test run is one background call, never polled. Anything else that waits outside the session** (a merge, CI, a publish, a deploy, another agent) **gets a watch** that resumes the work when it lands, re-armed when it expires. Ask an agent to commit or save before pausing it.
 - **Every brief to another agent** names the repo or repos it works in, tells it to read each one's `AGENTS.md` first, and repeats: no local tests, never print secrets, worktrees in `<repo>/.tmp/<branch>`, and literal paths for any `HOME`/`USERPROFILE` override.
 
 **Secrets, identities, public text**
@@ -83,6 +84,7 @@ This section is byte-identical in the `AGENTS.md` of all four repos; change it i
 **Git with several sessions**
 - **Stage by explicit path**; never `git add -A`, `git add .`, `git stash` or `--autostash`.
 - **Rebase onto the remote branch right before you push; push after every commit.** Never force-push a shared branch.
+- **A tag is never moved or reused, in private repos too; never bump a version that is not truly needed** (owner 2026-12-14: "A tag is no less than a tag on a PRIVATE/INTERNAL repo; do not bump if totally not necessary").
 - `git checkout -- .`, `git reset --hard`, `git clean -fd` destroy other sessions' work: path-scope them, after backing up gitignored files (`agent/`, `.env*`).
 - **Never commit for a session that is still active.** Orphaned work: check it stands alone, snapshot it to `agent/work/`, attribute it.
 - **Worktrees go in `<repo>/.tmp/<branch>`** (gitignored), never a sibling folder; never touch another agent's. Right after the merge, as separate commands (never chained onto the merge), remove the worktree and the branch, locally and on the remote.

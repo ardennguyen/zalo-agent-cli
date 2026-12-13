@@ -51,6 +51,7 @@ This section is byte-identical in the `AGENTS.md` of all four repos; change it i
 **Knowledge and artifacts**
 - **Agent knowledge lives in the repo, never in an agent's own memory folder** (Claude's `~/.claude/projects/*/memory/`, a `brain` directory). Standing rule → `AGENTS.md`; its background → `docs/agent-notes.md`; plans, decisions, current state, private detail → `agent/docs/`; scripts, captures, backups → `agent/work/`; scratch → the session scratch directory. `agent/` is gitignored. A document covering two repos goes into `agent/docs/` of each, named so the copies do not collide.
 - **Two rule files per repo: `AGENTS.md` and its byte-identical copy `CLAUDE.md`** (`cp AGENTS.md CLAUDE.md`, same commit). Keep them under 40,000 characters (Claude Code warns past that); long background belongs in `docs/agent-notes.md`.
+- **Owner decisions live in one register, `agent/docs/decisions.md`** (by topic, with his exact words, date, status and where enforced), never only in a release folder or plan. Read it before planning, briefing or asking him anything; record every new decision there the same day, and mark the ones it supersedes.
 
 **Tests**
 - **No test suite runs on the owner's local PC**, not even one file. Every suite runs on the owner's test servers, from a tmpfs copy, through the one test queue, `sagent-test [--pg] <cmd>`: it spreads the runs over every test host's slots (each host's slot count is a file read at every look) and runs each in a container; a suite its runner image cannot run still uses the older `sagent-test-slot`, as the repo's own section says. Remove the copy afterwards. **Start a run as one background call and never poll it**: the waiting happens inside the command, which ends when the run does. **Never write your own wait loop** for a slot, a lock or another agent's containers; no gate except the live-load start gate (`release.testLivePressure`); never kill a run already going. Lint, typecheck and syntax checks locally are fine; docs-only changes need no run. **Agents never run a full suite** (owner 2026-12-08: "They should not do FULL TEST"): only the tests for what the branch changed (.NET classes by `--filter`, the web test files, the fleet test modules, the Companion test files). Full suites run only at the release gate (the release role's test step).
@@ -84,7 +85,7 @@ This section is byte-identical in the `AGENTS.md` of all four repos; change it i
 - **Rebase onto the remote branch right before you push; push after every commit.** Never force-push a shared branch.
 - `git checkout -- .`, `git reset --hard`, `git clean -fd` destroy other sessions' work: path-scope them, after backing up gitignored files (`agent/`, `.env*`).
 - **Never commit for a session that is still active.** Orphaned work: check it stands alone, snapshot it to `agent/work/`, attribute it.
-- **Worktrees go in `<repo>/.tmp/<branch>`** (gitignored), never a sibling folder; never touch another agent's. After the merge, remove the worktree and the branch, locally and on the remote.
+- **Worktrees go in `<repo>/.tmp/<branch>`** (gitignored), never a sibling folder; never touch another agent's. Right after the merge, as separate commands (never chained onto the merge), remove the worktree and the branch, locally and on the remote.
 
 ---
 
@@ -183,7 +184,7 @@ Do **not** commit if any fail. CI runs exactly these on Node 22 and Node 26 plus
 
 ## 7. Git workflow
 
-- **Work lands on the active version branch** — `v2.5-dev` for 2.5.x, `v3.0-dev` for 3.0 — **never directly on `main`.** `main` moves only by a pull request from a version branch, and that PR is a release (§8): **confirm with the user before opening or merging it.**
+- **Work lands on the active version branch** — `v2.5-dev` for 2.5.x, `v3.0-dev` for 3.0 — **never directly on `main`.** `main` moves only by a pull request from a version branch, and that PR is a release (§8): open it and merge it with admin bypass once its work is approved and CI is green (shared rule "Merge with admin bypass, without asking").
 - A feature branch only when the user asks for one; it merges into the version branch, not `main`.
 - **Every `git commit` MUST be immediately followed by `git push`** to the same branch.
 - **`v3.0-dev` never takes `main` with `-s ours` / "keeping this branch's tree".** That records `main` as merged without taking one hunk, so a 2.5.x change made on 2.5 first is lost on v3 while `git log` says it was merged. A change both lines need: write it where found, `git cherry-pick -x <sha>` to the other branch. `main` into `v3.0-dev` only as a real merge.
@@ -205,7 +206,7 @@ The shared git rules above apply; the incidents are in [`docs/agent-notes.md`](d
 Full checklist, including the wrapper and wiki steps after an engine release: **[`docs/RELEASE.md`](docs/RELEASE.md)**. In short:
 
 1. On the version branch: add the `CHANGELOG.md` section, `chore: bump version to X.Y.Z`, push.
-2. PR the version branch into `main` (user approves). Tag `vX.Y.Z` on the merge commit; the tag is the only name a release has — **never create a branch named after a release.**
+2. PR the version branch into `main` and merge it with admin bypass (shared rule; the owner's standing permission). Tag `vX.Y.Z` on the merge commit; the tag is the only name a release has — **never create a branch named after a release.**
 3. A GitHub Release from the tag (body = the CHANGELOG section) triggers `.github/workflows/publish.yml`, which publishes with `--provenance` via npm trusted publishing (no token).
 4. Then bump the wrapper's exact engine pin in its `package.json`, release it, and sweep the wiki (`docs/RELEASE.md`).
 

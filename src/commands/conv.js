@@ -921,7 +921,7 @@ export function registerConvCommands(program, deps = {}) {
             const jsonMode = program.opts().json;
             const note = "Nothing was sent to Zalo; only this machine's copy was removed.";
             if (!targets.length) {
-                output({ success: true, forgotten: 0, messages: 0, files: 0, note }, jsonMode, () =>
+                output({ success: true, forgotten: 0, messages: 0, files: 0, bytes: 0, note }, jsonMode, () =>
                     success("No orphaned conversations — nothing to forget."),
                 );
                 process.exit(0);
@@ -947,11 +947,13 @@ export function registerConvCommands(program, deps = {}) {
 
             let removed = 0;
             let files = 0;
+            let bytes = 0;
             const errors = [];
             for (const t of targets) {
-                // Media first, then rows (src/core/conversation-actions.js); each failure is reported, not fatal.
-                const gone = await forgetConversation(t.threadId);
+                // Rows, then media (src/core/conversation-actions.js); each failure is reported, not fatal.
+                const gone = await forgetConversation(t.threadId, { ownId: activeAcc.ownId });
                 files += gone.files;
+                bytes += gone.bytes;
                 removed += gone.messages;
                 for (const e of gone.errors) errors.push({ threadId: t.threadId, ...e });
             }
@@ -961,6 +963,7 @@ export function registerConvCommands(program, deps = {}) {
                 forgotten: targets.length,
                 messages: removed,
                 files,
+                bytes,
                 ...(errors.length > 0 && { errors }),
                 note,
             };

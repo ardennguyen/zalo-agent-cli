@@ -223,7 +223,7 @@ Zalo posts each update to `webhookUrl` with `X-Bot-Api-Secret-Token`; your edge 
 {"op": "ack", "accountId": "<ownId>", "upTo": "<event id>"}
 ```
 
-An event is acknowledged only once it is stored; one that was not (the login went unhealthy, the store failed) stays queued at the edge. To have an event handled at once, the edge calls the fleet controller's `POST /zalo/admin/accounts/<ownId>/bots/wake` after queuing it: a running daemon pulls now (`200`); a stopped one is started (`202`); `409 BOT_IDLE {reason}` when its login is unhealthy or it was kicked (the event waits; a bot event never takes an account back from another session). A running daemon whose account is open elsewhere pulls it (`200`: notice-only).
+An event is acknowledged only once it is stored; one that was not (the login went unhealthy, the store failed) stays queued at the edge. To have an event handled at once, the edge calls the fleet controller's `POST /zalo/admin/accounts/<ownId>/bots/wake` after queuing it: a running daemon pulls now (`200`); a stopped one is started (`202`); `409 BOT_IDLE {reason}` when its login is unhealthy, it was kicked, or it was stopped on purpose (`reason: "stopped"`: the admin API's `stop`, held until its `start`) (the event waits; a bot event never takes an account back from another session, nor starts one stopped on purpose). A running daemon whose account is open elsewhere pulls it (`200`: notice-only).
 
 ## Limits of the Bot API
 

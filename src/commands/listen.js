@@ -18,6 +18,7 @@ import { CONFIG_DIR, getAccountDir } from "../core/credentials.js";
 import { createStartupGate, resolveStartupSettings } from "../core/startup-gate.js";
 import { acquireLock, releaseLock } from "../core/lock.js";
 import { leaseLost, startDaemonLease } from "../core/fleet-lease.js";
+import { exitIfStopHeld } from "../core/stop-hold.js";
 import { startMediaMigration } from "../core/media-store.js";
 import { startSearchIndexBuilder } from "../core/search-index.js";
 import { getMediaLinks, linkForCachedMessage, startTempfileSweeper } from "../core/media-deliver.js";
@@ -318,6 +319,9 @@ export function registerListenCommand(program) {
 
             // Leased mode (a pool engine, src/core/fleet-lease.js): only with this engine's lease of the account, and
             // before the lock: a lock another engine holds in the shared folder looks stale from here.
+            // Stopped on purpose (src/core/stop-hold.js): a unit's start (a reboot, Restart=always) does not undo it.
+            if (exitIfStopHeld({ ownId: activeAcc.ownId, accountDir, log: (m) => console.error(`[listen] ${m}`) }))
+                return;
             const daemonLease = startDaemonLease({
                 ownId: activeAcc.ownId,
                 accountDir,

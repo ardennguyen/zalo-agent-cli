@@ -13,10 +13,10 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { CONFIG_DIR, getAccountDir } from "../../src/core/credentials.js";
 import { initDb, insertMessage, upsertCloudItem, upsertThread } from "../../src/core/db.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { sealSession } from "../../src/zalo/kernel/cipher.js";
@@ -508,6 +508,39 @@ describe("guarded actions", () => {
         });
         assert.equal(r.body.dryRun, true);
         assert.deepEqual(r.body.conversations, [{ threadId: "4242" }]);
+    });
+
+    it("forget deletes the conversation's media folder and reports the files it removed", async () => {
+        // Production: `zalo_conversation forget` removed the rows and said `files: 0`, leaving media/<threadId>/.
+        const folder = join(getAccountDir(OWN), "media", "4243");
+        mkdirSync(join(folder, "thumbs"), { recursive: true });
+        const photo = join(folder, "photo.jpg");
+        writeFileSync(photo, "photo");
+        writeFileSync(join(folder, "photo_1.jpg"), "second attachment");
+        writeFileSync(join(folder, "thumbs", "photo_thumb.jpg"), "thumb");
+        upsertThread({ threadId: "4243", type: "dm", name: "Gone", lastUpdate: 1 });
+        insertMessage({
+            msgId: "9101",
+            threadId: "4243",
+            senderId: "4243",
+            senderName: "Gone",
+            text: "[photo]",
+            timestamp: 1_750_000_000_000,
+            type: "photo",
+            raw_data: JSON.stringify({ cliMsgId: "8101" }),
+            localPath: photo,
+            has_attachment: true,
+        });
+        const fa = fakeApi();
+        const r = await tools({ api: fa.api }).call("zalo_conversation", {
+            action: "forget",
+            threadId: "4243",
+            confirm: true,
+        });
+        assert.equal(r.isError, false, r.text);
+        assert.deepEqual([r.body.success, r.body.forgotten, r.body.messages, r.body.files], [true, 1, 1, 3], r.text);
+        assert.equal(r.body.bytes, "photo".length + "second attachment".length + "thumb".length);
+        assert.equal(existsSync(folder), false, "the conversation's media folder is left on disk");
     });
 
     it("dryRun on an action that is not asked about is refused, not ignored", async () => {

@@ -714,6 +714,32 @@ function writeConversationIndex(mediaRoot, names, scope) {
 /** The conversation index of each media root, as this process last read or wrote it. */
 const indexCache = new Map();
 
+/**
+ * Take one conversation out of `<mediaRoot>/_conversations.json` (`conv forget`): its folder is gone, so its name
+ * goes too. An index this account cannot read (another account's, in a shared root) is left as it is.
+ *
+ * @param {string} mediaRoot
+ * @param {string} threadId
+ * @param {{id: string, dir: string}} scope - the account
+ * @returns {boolean} true when an entry was removed
+ */
+export function dropConversationIndexEntry(mediaRoot, threadId, scope) {
+    const file = join(mediaRoot, "_conversations.json");
+    if (!fs.existsSync(file)) return false;
+    let index;
+    try {
+        index = readSealedJson(file, scope, MEDIA_INDEX_SPEC) || {};
+    } catch {
+        return false;
+    }
+    const id = String(threadId);
+    if (!Object.hasOwn(index, id)) return false;
+    delete index[id];
+    writeSealedJson(file, scope, MEDIA_INDEX_SPEC, index);
+    indexCache.set(file, { index, scopeId: scope.id, stat: fileStamp(file) });
+    return true;
+}
+
 /** A file's size and time, to tell whether another process wrote it since. */
 function fileStamp(file) {
     try {

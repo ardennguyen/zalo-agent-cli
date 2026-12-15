@@ -6,7 +6,8 @@
 
 import { zaloPost } from "../zalo/receipts.js";
 import { getMessages, forgetThread } from "./db.js";
-import { pruneDownloadedMedia } from "./sync-v2/media.js";
+import { removeConversationMedia } from "./forget-media.js";
+import { getActive } from "./accounts.js";
 
 /**
  * How many cached rows to inspect before giving up on finding an anchor.
@@ -189,26 +190,43 @@ export async function setConversationArchived(api, { threadId, type, archived })
 }
 
 /**
- * Delete this machine's copy of one conversation: its downloaded media first, then its rows. Zalo is not contacted.
+ * Delete this machine's copy of one conversation: its rows, then its downloaded media. Zalo is not contacted.
  *
- * Files first: forgetThread drops the rows that point at them, and a deleted row would leave its media stranded on
- * disk. Each half is best effort, and what failed is reported rather than thrown.
+ * Rows first, in one transaction (forgetThread), then the files they and the conversation's media folder held
+ * (./forget-media.js): a crash in between leaves files with no row, never a row pointing at a deleted file, and
+ * forgetting the same threadId again sweeps the folder. When the rows could not be removed, no file is touched.
  *
  * @param {string} threadId
- * @returns {Promise<{threadId: string, messages: number, files: number, errors: Array<{what: "media"|"rows", message: string}>}>}
+ * @param {{ownId?: string}} [opts] - the account (its media roots); default the active account
+ * @returns {Promise<{threadId: string, messages: number, files: number, bytes: number,
+ *   errors: Array<{what: "media"|"rows", message: string}>}>}
  */
-export async function forgetConversation(threadId) {
+export async function forgetConversation(threadId, { ownId = null } = {}) {
     const id = String(threadId);
-    const out = { threadId: id, messages: 0, files: 0, errors: [] };
+    const out = { threadId: id, messages: 0, files: 0, bytes: 0, errors: [] };
+    let paths;
     try {
-        out.files = (await pruneDownloadedMedia({ all: true, threadId: id })).deleted || 0;
-    } catch (e) {
-        out.errors.push({ what: "media", message: e.message });
-    }
-    try {
-        out.messages = forgetThread(id).messages || 0;
+        const rows = forgetThread(id);
+        out.messages = rows.messages || 0;
+        paths = rows.paths || [];
     } catch (e) {
         out.errors.push({ what: "rows", message: e.message });
+        return out;
+    }
+    try {
+        const account = ownId ?? getActive()?.ownId;
+        if (!account) throw new Error("no account to find the media folders of");
+        const media = removeConversationMedia(String(account), id, { paths });
+        out.files = media.files;
+        out.bytes = media.bytes;
+        if (media.failed) {
+            out.errors.push({
+                what: "media",
+                message: `${media.failed} file(s) could not be deleted (${media.failures[0]?.reason ?? "unknown"})`,
+            });
+        }
+    } catch (e) {
+        out.errors.push({ what: "media", message: e.message });
     }
     return out;
 }

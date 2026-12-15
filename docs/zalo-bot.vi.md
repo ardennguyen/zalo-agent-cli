@@ -223,7 +223,7 @@ Zalo gửi mỗi cập nhật tới `webhookUrl` kèm `X-Bot-Api-Secret-Token`; 
 {"op": "ack", "accountId": "<ownId>", "upTo": "<event id>"}
 ```
 
-Sự kiện chỉ được xác nhận khi đã lưu; sự kiện chưa lưu (phiên đăng nhập hỏng, kho lỗi) vẫn nằm trong hàng đợi của edge. Để sự kiện được xử lý ngay, edge gọi `POST /zalo/admin/accounts/<ownId>/bots/wake` của fleet controller sau khi xếp hàng: daemon đang chạy kéo ngay (`200`); daemon đã dừng được khởi động (`202`); `409 BOT_IDLE {reason}` khi phiên đăng nhập không ổn hoặc tài khoản bị đá ra (sự kiện chờ; sự kiện bot không bao giờ giành lại tài khoản từ phiên khác). Daemon đang chạy mà tài khoản đang mở ở nơi khác vẫn kéo sự kiện (`200`: chỉ thông báo).
+Sự kiện chỉ được xác nhận khi đã lưu; sự kiện chưa lưu (phiên đăng nhập hỏng, kho lỗi) vẫn nằm trong hàng đợi của edge. Để sự kiện được xử lý ngay, edge gọi `POST /zalo/admin/accounts/<ownId>/bots/wake` của fleet controller sau khi xếp hàng: daemon đang chạy kéo ngay (`200`); daemon đã dừng được khởi động (`202`); `409 BOT_IDLE {reason}` khi phiên đăng nhập không ổn, tài khoản bị đá ra, hoặc bị dừng có chủ ý (`reason: "stopped"`: `stop` của admin API, giữ nguyên cho tới `start`) (sự kiện chờ; sự kiện bot không bao giờ giành lại tài khoản từ phiên khác, cũng không khởi động tài khoản bị dừng có chủ ý). Daemon đang chạy mà tài khoản đang mở ở nơi khác vẫn kéo sự kiện (`200`: chỉ thông báo).
 
 ## Giới hạn của Bot API
 

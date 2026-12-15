@@ -9,6 +9,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **Forgetting a conversation deletes its downloaded media.** `conv forget` and `zalo_conversation` `forget` removed only the files a message row still pointed at, so a conversation whose rows were already gone (a group-exit purge, an earlier forget), and every thumbnail or extra attachment no row names, stayed on disk while the reply said `files: 0`. Forget now deletes every file of the conversation's folder `media/<threadId>/` in each of the account's media roots (in a root shared by several accounts, only this account's own files), the folder, and its line in `_conversations.json`; a file another conversation's message points at stays. The reply counts what went: `messages`, `files` and the new `bytes`. The rows go first, in one transaction, then the files, so an interrupted forget never leaves a row pointing at a deleted file, and forgetting the same `threadId` again removes what was left. Deleting one message is unchanged: it removes that message's own file only.
+- **An account stopped through the admin API stays stopped.** `POST /zalo/admin/accounts/<ownId>/stop` stopped the account's unit, and a Zalo Bot event (`bots/wake`) started it again within a minute. The stop now writes a hold (`stopped.json` in the account's folder) before it stops the account, and answers `held: true` with a note. Until `POST .../start` or `.../restart` (or `fleet start|restart <ownId>`, named) releases it, nothing starts the account on its own: `bots/wake` answers `409 BOT_IDLE` with `reason: "stopped"` (the edge keeps the event), the lease reconciler and a bare `fleet start` or `fleet restart --unhealthy|--all` skip it, and a daemon its systemd unit starts (a reboot, `Restart=always`, a hand-run `systemctl start`) exits at once with the new exit code 6 (`STOP_HELD`). The hold is on disk, so it outlives the controller and the machine. A hold that cannot be written fails the stop (`500 STOP_HOLD_FAILED`) and stops nothing. `GET /zalo/admin/accounts` shows `held` per account. The unit `fleet generate` writes has `RestartPreventExitStatus=3 4 5 6` and `SuccessExitStatus=6`: run it again on an existing host, or a held account's unit retries with its back-off after a reboot.
+
 ## [3.15.0] — 2026-12-15
 
 #### Fixed

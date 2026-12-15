@@ -84,6 +84,7 @@ import {
     revokedFile,
 } from "../core/kick-marker.js";
 import { sessionExpiryFor } from "../core/session-expiry.js";
+import { clearStopHold, readStopHold, writeStopHold } from "../core/stop-hold.js";
 import { createSessionNotices, fileNoticeStore, sessionExpiryFromMarker } from "../core/session-notice.js";
 import { fleetPurge } from "../core/fleet-purge.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
@@ -291,6 +292,9 @@ async function startInBatches(
         log(`batch ${b + 1}/${batches.length}: ${batches[b].map((t) => t.ownId).join(", ")}`);
         const done = await Promise.all(
             batches[b].map(async (t) => {
+                // Only an account named on the command line reaches here held stopped: naming it is the explicit start
+                // that releases the hold (src/core/stop-hold.js); a unit started with the hold left exits at once.
+                if (!dryRun && clearStopHold(getAccountDir(t.ownId))) log(`${t.ownId}: its stop hold is released`);
                 if (t.supervisor === "systemd") {
                     const unit = unitName(t.ownId);
                     if (dryRun)
@@ -348,6 +352,26 @@ async function startInBatches(
         }
     }
     return results;
+}
+
+/**
+ * Leave out the accounts held stopped (src/core/stop-hold.js) unless they were named: a bare `fleet start` or
+ * `fleet restart --unhealthy|--all` never undoes an explicit stop.
+ *
+ * @template {{ownId?: string, accountId?: string}} T
+ * @param {T[]} items
+ * @param {string[]} ids - the accounts named on the command line
+ * @param {(line: string) => void} log
+ * @returns {T[]}
+ */
+function withoutHeld(items, ids, log) {
+    const named = new Set(ids.map(String));
+    return items.filter((x) => {
+        const id = String(x.ownId ?? x.accountId);
+        if (named.has(id) || !readStopHold(getAccountDir(id))) return true;
+        log(`${id}: held stopped (an explicit stop); name it to start it`);
+        return false;
+    });
 }
 
 /**
@@ -471,7 +495,12 @@ export function registerFleetCommands(program) {
                     accounts.map((a) => a.ownId),
                 );
             const ports = portsFor(accounts);
-            const idle = accounts.filter((a) => !getDaemonStatus(getAccountDir(a.ownId)).running);
+            const log = (m) => (json() ? console.error(`  ● ${m}`) : info(m));
+            const idle = withoutHeld(
+                accounts.filter((a) => !getDaemonStatus(getAccountDir(a.ownId)).running),
+                ids,
+                log,
+            );
             const sup = await supervisorsOf(idle.map((a) => a.ownId));
             const targets = idle.map((a) => ({
                 ownId: a.ownId,
@@ -479,8 +508,7 @@ export function registerFleetCommands(program) {
                 port: ports[a.ownId],
                 supervisor: sup[a.ownId],
             }));
-            const skipped = accounts.length - targets.length;
-            const log = (m) => (json() ? console.error(`  ● ${m}`) : info(m));
+            const skipped = accounts.filter((a) => getDaemonStatus(getAccountDir(a.ownId)).running).length;
             if (skipped) log(`${skipped} account(s) already have a daemon running and are left alone`);
             const results = await startInBatches(targets, {
                 batch,
@@ -583,8 +611,12 @@ export function registerFleetCommands(program) {
             const accounts = pickAccounts(ids);
             const ports = portsFor(accounts);
             const rows = await collect(accounts, ports, downFor);
-            const chosen = opts.unhealthy && !ids.length ? rows.filter((r) => needsRestart(r.state)) : rows;
             const log = (m) => (json() ? console.error(`  ● ${m}`) : info(m));
+            const chosen = withoutHeld(
+                opts.unhealthy && !ids.length ? rows.filter((r) => needsRestart(r.state)) : rows,
+                ids,
+                log,
+            );
             if (!chosen.length) {
                 output({ restarted: [], considered: rows.length }, json(), () =>
                     info("Every account is serving: nothing to restart."),
@@ -859,6 +891,7 @@ export function registerFleetCommands(program) {
                       readLeases: () => readLeases(leaseFile),
                       writeState: leaseStateFile ? (accounts) => writeLeaseState(leaseStateFile, accounts) : null,
                       kicked: (id) => Boolean(readKickMarker(kickFile(getAccountDir(id)))),
+                      held: (id) => Boolean(readStopHold(getAccountDir(id))),
                       fenceToken: (id) => readFence(getAccountDir(id))?.token ?? null,
                       log,
                   })
@@ -875,6 +908,7 @@ export function registerFleetCommands(program) {
                         driver,
                         leased: Boolean(leaseFile),
                         accountsDir,
+                        releaseHold: (id) => clearStopHold(getAccountDir(id)),
                         log,
                     }),
                 isRunning: (id) => getDaemonStatus(getAccountDir(id)).running,
@@ -921,6 +955,12 @@ export function registerFleetCommands(program) {
                     return true;
                 },
                 runCli: (args) => runSelf(args),
+                // An explicit stop holds until an explicit start (src/core/stop-hold.js), across restarts.
+                stopHold: {
+                    hold: (ownId, via) => writeStopHold(getAccountDir(ownId), { via }),
+                    release: (ownId) => clearStopHold(getAccountDir(ownId)),
+                    held: (ownId) => readStopHold(getAccountDir(ownId)),
+                },
                 jobs,
                 host: createHostMetrics(),
                 describe: (ownId) => ({

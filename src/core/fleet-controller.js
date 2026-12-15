@@ -9,14 +9,18 @@
  * Routes, under `/zalo/admin` and behind the admin credential (./admin-api.js; an agent's token is refused):
  *
  *     GET    /accounts                              every account: name, phone, state, presence, user, port, pid
- *     POST   /accounts/<ownId>/start|stop|restart   drive its unit or process
+ *     POST   /accounts/<ownId>/start|stop|restart   drive its unit or process; a stop holds (`held: true`): nothing
+ *                                                   starts the account again on its own (a bot wake, the lease
+ *                                                   reconciler, its unit after a reboot) until a start or restart
+ *                                                   (./stop-hold.js)
  *     POST   /accounts/<ownId>/presence/wake|park   relayed to the daemon's channel (on-demand presence)
  *     POST   /accounts/<ownId>/presence/resume      relayed: take the account back after a yield (the user closed the
  *                                                   other session of this login; the admin's explicit confirmation)
  *     POST   /accounts/<ownId>/bots/wake            an event for one of the account's Zalo Bots waits at the edge: a
  *                                                   running daemon pulls now (200 {running: true, gate}); a stopped
- *                                                   one is started (202 {started: true}), unless it was kicked or its
- *                                                   login is unhealthy (409 BOT_IDLE {reason}: the edge keeps the event);
+ *                                                   one is started (202 {started: true}), unless it was kicked, held
+ *                                                   stopped or its login is unhealthy (409 BOT_IDLE {reason}: the edge
+ *                                                   keeps the event);
  *                                                   a running daemon whose account is open elsewhere pulls it too
  *                                                   (notice-only: stored and held, the chat told once)
  *     POST   /accounts/<ownId>/logout               guarded: 409 {confirmToken} first, then X-Confirm: <token>
@@ -86,6 +90,9 @@ const ACCOUNT_ID = /^[1-9][0-9]{0,30}$/;
  *   account's saved login ends, read from its saved cookie jar (a running daemon's own reading wins)
  * @param {{due: (ownId: string, expiry: object|null) => boolean}|null} [args.sessionNotices] - which thresholds were
  *   sent (./session-notice.js createSessionNotices); null sends no `session_expiring`
+ * @param {{hold: (ownId: string, via: string) => object, release: (ownId: string) => boolean,
+ *   held: (ownId: string) => object|null}|null} [args.stopHold] - an explicit stop held until an explicit start
+ *   (./stop-hold.js); null: a stop does not hold
  * @param {{holds: (ownId: string) => boolean}|null} [args.lease] - leased mode (./fleet-lease.js createLeaseReconciler):
  *   a start, a restart or a job is refused (409 LEASE_NOT_HELD) for an account this engine holds no lease of
  * @param {(event: object) => void} [args.webhook] - the admin webhook
@@ -109,6 +116,7 @@ export function createFleetController({
     host = null,
     session = () => null,
     sessionNotices = null,
+    stopHold = null,
     lease = null,
     webhook = () => {},
     log = () => {},
@@ -316,6 +324,15 @@ export function createFleetController({
         return true;
     }
 
+    /** The account's stop hold, or null (none, or no hold store). */
+    function heldOf(ownId) {
+        try {
+            return stopHold?.held(ownId) ?? null;
+        } catch {
+            return null;
+        }
+    }
+
     async function accountsView() {
         const out = [];
         for (const { ownId } of listAccounts()) {
@@ -326,6 +343,7 @@ export function createFleetController({
                 state: s?.state ?? null,
                 since: s ? new Date(s.at).toISOString() : null,
                 pid: s?.pid ?? null,
+                held: Boolean(heldOf(ownId)),
                 session: sess ? { expiresAt: sess.expiresAt, daysLeft: sess.daysLeft, expired: sess.expired } : null,
                 ...describe(ownId),
             });
@@ -457,6 +475,34 @@ export function createFleetController({
         if (req.method !== "POST") return (send(res, 405, { error: "POST only", code: "METHOD_NOT_ALLOWED" }), true);
         if (action === "start" || action === "stop" || action === "restart") {
             if (action !== "stop" && refuseUnleased(res, ownId)) return true;
+            // An explicit stop holds before the unit is stopped, so a bot wake or the lease reconciler racing it cannot
+            // start the account again; an explicit start or restart releases it first. A hold that cannot be written
+            // fails the stop: a stop that does not hold would be undone within a minute.
+            let held = null;
+            let released = false;
+            if (action === "stop" && stopHold) {
+                try {
+                    held = stopHold.hold(ownId, "admin-api");
+                } catch (e) {
+                    send(res, 500, {
+                        error: `the stop could not be held (${e.message}): the account was not stopped`,
+                        code: "STOP_HOLD_FAILED",
+                        accountId: ownId,
+                    });
+                    return true;
+                }
+            } else if (action !== "stop" && stopHold) {
+                try {
+                    released = stopHold.release(ownId) === true;
+                } catch (e) {
+                    send(res, 500, {
+                        error: `the stop hold could not be released (${e.message}): the account stays stopped`,
+                        code: "STOP_HOLD_FAILED",
+                        accountId: ownId,
+                    });
+                    return true;
+                }
+            }
             // A start or restart takes a kicked account back: its kick is forgotten, so the daemon logs in again (a
             // daemon started without that stays off Zalo, owner 2026-12-09).
             const hadKick = action !== "stop" && takeBack(ownId) === true;
@@ -471,13 +517,26 @@ export function createFleetController({
             // A start after a kick takes the account back from the other session: a person's decision, logged.
             if (action !== "stop" && before === "kicked") log(`[fleet] ${action} ${ownId} after a kick (takeover)`);
             log(`[fleet] ${action} ${ownId}: ${r.detail} (${ctx.who} ${ctx.ip})`);
-            if (action === "stop" && r.ok) noteState(ownId, "stopped");
+            if (released) log(`[fleet] ${action} ${ownId}: its stop hold is released`);
+            if (action === "stop" && r.ok) noteState(ownId, "stopped", held ? { held: true } : {});
             send(res, r.ok ? 200 : 502, {
                 accountId: ownId,
                 action,
                 ok: r.ok,
                 detail: r.detail,
                 takeover: before === "kicked" && action !== "stop",
+                // Whether the account now stays stopped until POST /accounts/<ownId>/start (a failed stop still holds:
+                // its daemon, once down, is not started again on its own).
+                ...(action === "stop"
+                    ? {
+                          held: Boolean(held),
+                          note: held
+                              ? "Held stopped: nothing starts it again on its own (bot wake, lease, reboot) until " +
+                                `POST /zalo/admin/accounts/${ownId}/start or restart.`
+                              : "Not held: this controller keeps no stop hold, so the account can be started again " +
+                                "on its own.",
+                      }
+                    : { released }),
             });
             return true;
         }
@@ -515,6 +574,16 @@ export function createFleetController({
                     send(res, 409, {
                         error: `the account's daemon runs no bot: ${r.error ?? "no bots block"}`,
                         code: "BOTS_NOT_RUNNING",
+                    }),
+                    true
+                );
+            // Stopped on purpose: only an explicit start brings it back, never a bot event.
+            if (heldOf(ownId))
+                return (
+                    send(res, 409, {
+                        error: "the account was stopped on purpose: a bot event does not start it (POST .../start does)",
+                        code: "BOT_IDLE",
+                        reason: "stopped",
                     }),
                     true
                 );

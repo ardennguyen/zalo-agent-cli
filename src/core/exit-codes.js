@@ -9,4 +9,10 @@ export const EXIT_CODE = Object.freeze({
      * engine of the pool may run it now; the fleet controller starts it again here only with a new lease.
      */
     LEASE_LOST: 5,
+    /**
+     * The account was stopped on purpose (src/core/stop-hold.js) and systemd started its daemon anyway (a reboot, a
+     * hand-run `systemctl start`): it stays stopped until an explicit start. The unit neither restarts it nor counts it
+     * as a failure.
+     */
+    STOP_HELD: 6,
 });

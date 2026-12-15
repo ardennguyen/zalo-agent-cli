@@ -294,6 +294,7 @@ export function spawnLoginChild({ proxy = null, script = process.argv[1] } = {})
  * @param {boolean} [o.leased] - leased mode (./fleet-lease.js): nothing is started here; the controller starts the
  *   account once its lease arrives
  * @param {() => string} [o.makeToken]
+ * @param {(ownId: string) => boolean} [o.releaseHold] - release a stop hold before the start (./stop-hold.js)
  * @param {string|null} [o.accountsDir] - the host's accounts mount (`--accounts-dir`, ./fleet-account-data.js): a new
  *   account's data folder is put there, `<DATA_DIR>/<ownId>` links to it, and its env file names it (ZALO_DATA_DIR)
  * @param {string} [o.dataDir] - DATA_DIR (a test passes its own)
@@ -314,6 +315,7 @@ export async function finishQrAdd({
     makeToken = () => randomBytes(32).toString("hex"),
     accountsDir = null,
     dataDir = DATA_DIR,
+    releaseHold = () => false,
     log = () => {},
 }) {
     const port = assignPorts([ownId]).ports[ownId];
@@ -387,6 +389,8 @@ export async function finishQrAdd({
         return { ...out, restarted: "relogin", started: r.ok };
     }
     if (start) {
+        // Adding the account with `start` is an explicit start: a stop hold left from before is released.
+        if (releaseHold(ownId)) log(`qr add: ${ownId}: its stop hold is released`);
         const r = await driver.start(ownId);
         return { ...out, started: r.ok };
     }

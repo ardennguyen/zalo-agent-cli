@@ -423,6 +423,8 @@ sudo -v && systemd-ask-password -n "Storage passphrase:" \
 
 **Khởi động, dừng và khởi động lại qua systemd.** `systemctl restart zalo-mcp@<ownId>`, hoặc `za fleet start|stop|restart <ownId>`, vốn gọi `systemctl` cho tài khoản mà unit của nó đang chạy (luật polkit `zalo-fleet-polkit.rules` cho `zalo` làm điều đó chỉ với `zalo-mcp@*.service`). Không bao giờ khởi động một daemon bên cạnh unit của nó (`mcp start`, `fleet start --env-dir`): nó tranh `daemon.lock` với unit, và một lần dừng thường bị `Restart=always` đảo ngược 15 giây sau.
 
+**Dừng qua fleet controller thì được giữ.** `POST /zalo/admin/accounts/<ownId>/stop` ghi `stopped.json` vào thư mục của tài khoản và trả `held: true`: cho tới `POST .../start` hoặc `.../restart` (hoặc `za fleet start|restart <ownId>`, có nêu tên), không gì tự khởi động lại tài khoản: sự kiện Zalo Bot (`bots/wake` trả `409 BOT_IDLE`, `reason: "stopped"`), bộ đối chiếu lease, `za fleet start` không nêu tên hay `fleet restart --unhealthy|--all`, cũng không phải unit của nó sau khi khởi động lại máy hay một lệnh `systemctl start` gõ tay (daemon thoát với mã 6, mà `RestartPreventExitStatus` và `SuccessExitStatus` của unit giữ ở trạng thái dừng, không `failed`; unit ghi trước engine 3.16.0 thiếu số `6`: chạy lại `fleet generate`, nếu không unit sẽ thử lại theo nhịp chờ của nó). `GET /zalo/admin/accounts` hiện `held` cho từng tài khoản.
+
 > [!WARNING]
 > **Truyền bearer token qua biến môi trường, không bao giờ dưới dạng `--auth <token>`.** Một cờ là một phần argv của daemon, nên `ps`, `/proc/<pid>/cmdline` và `systemctl status` hiện nó cho mọi user cục bộ. `ZALO_MCP_AUTH_TOKEN` (hoặc `ZALO_MCP_AUTH_TOKEN_<ownId>` cho một tài khoản) được đọc từ môi trường của tiến trình, mà chỉ user dịch vụ và root thấy được.
 

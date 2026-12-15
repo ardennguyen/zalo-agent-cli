@@ -571,7 +571,7 @@ describe("socket host", () => {
     it("keeps the systemd unit from restarting a daemon that ended with either code", () => {
         assert.ok(
             UNIT_TEMPLATE.includes(
-                `RestartPreventExitStatus=${EXIT_CODE.KICKED} ${EXIT_CODE.SESSION_REVOKED} ${EXIT_CODE.LEASE_LOST}`,
+                `RestartPreventExitStatus=${EXIT_CODE.KICKED} ${EXIT_CODE.SESSION_REVOKED} ${EXIT_CODE.LEASE_LOST} ${EXIT_CODE.STOP_HELD}`,
             ),
             "a kicked or refused daemon would be restarted into the same state",
         );

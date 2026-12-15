@@ -421,6 +421,8 @@ sudo -v && systemd-ask-password -n "Storage passphrase:" \
 
 **Start, stop and restart through systemd.** `systemctl restart zalo-mcp@<ownId>`, or `za fleet start|stop|restart <ownId>`, which calls `systemctl` for an account its unit runs (the polkit rule `zalo-fleet-polkit.rules` lets `zalo` do that for `zalo-mcp@*.service` only). Never start a daemon beside its unit (`mcp start`, `fleet start --env-dir`): it races the unit for `daemon.lock`, and a plain stop is undone by `Restart=always` 15 s later.
 
+**A stop through the fleet controller holds.** `POST /zalo/admin/accounts/<ownId>/stop` writes `stopped.json` in the account's folder and answers `held: true`: until `POST .../start` or `.../restart` (or `za fleet start|restart <ownId>`, named), nothing starts the account on its own: a Zalo Bot event (`bots/wake` answers `409 BOT_IDLE`, `reason: "stopped"`), the lease reconciler, a bare `za fleet start` or `fleet restart --unhealthy|--all`, nor its unit after a reboot or a hand-run `systemctl start` (the daemon exits 6, which the unit's `RestartPreventExitStatus` and `SuccessExitStatus` keep down and not `failed`; units written before engine 3.16.0 lack the `6`: run `fleet generate` again, or the unit retries with its back-off). `GET /zalo/admin/accounts` shows `held` per account.
+
 > [!WARNING]
 > **Pass the bearer token in the environment, never as `--auth <token>`.** A flag is part of the daemon's argv, so `ps`, `/proc/<pid>/cmdline` and `systemctl status` show it to every local user. `ZALO_MCP_AUTH_TOKEN` (or `ZALO_MCP_AUTH_TOKEN_<ownId>` for one account) is read from the process environment, which only the service user and root can see.
 

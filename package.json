@@ -1,6 +1,6 @@
 {
     "name": "@ardennguyen/zalo-agent-cli",
-    "version": "3.14.0",
+    "version": "3.15.0",
     "description": "CLI and MCP server for Zalo automation, on its own Zalo-protocol engine — multi-account, proxy, bank transfers, QR payments, Official Account API v3.0",
     "type": "module",
     "bin": {
@@ -62,7 +62,7 @@
         "chalk": "^5.6.2",
         "commander": "^15.0.0",
         "express": "^5.2.1",
-        "google-protobuf": "^3.21.4",
+        "google-protobuf": "^4.0.3",
         "https-proxy-agent": "^9.1.0",
         "image-size": "^2.0.4",
         "qrcode-generator": "^2.0.4",

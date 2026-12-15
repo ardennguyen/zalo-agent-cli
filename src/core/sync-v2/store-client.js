@@ -23,7 +23,8 @@ export { HEARTBEAT_MS } from "../worker-heartbeat.js";
  * @typedef {object} SyncStore
  * @property {"worker"|"inline"} mode
  * @property {(blob: Uint8Array, ctx: object, cls: "M"|"C", o?: {keep?: boolean}) => Promise<{sessionRecord: Uint8Array|null,
- *   handle?: number, summary?: {partitions: string[], senders: string[], messages: number}, objs?: object[]}>} decode
+ *   handle?: number, summary?: {partitions: string[], senders: string[], messages: number}, objs?: object[],
+ *   stats?: {chunks: number, failed: number, firstError: string|null}}>} decode - `stats`: the batch's decode statistics
  * @property {(handle: number, plan: object) => Promise<object>} store - see ./store-core.js `storeChunks`
  * @property {(name: string, items: unknown[]) => Promise<object>} names - see ./store-core.js `runNameWrites`
  * @property {(handle: number) => void} drop
@@ -54,7 +55,7 @@ export function createInlineStore({ decode, aborted = () => false }) {
             if (!keep) return out;
             const handle = ++next;
             held.set(handle, out.objs);
-            return { sessionRecord: out.sessionRecord, handle, summary: summarizeChunks(out.objs) };
+            return { sessionRecord: out.sessionRecord, handle, summary: summarizeChunks(out.objs), stats: out.stats };
         },
         async store(handle, plan) {
             const objs = held.get(handle);

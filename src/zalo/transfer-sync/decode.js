@@ -59,7 +59,8 @@ export function decompress(p) {
  * @param {Uint8Array|null} ctx.sessionRecord - from the metadata batch; a message chunk without one is skipped
  * @param {{zproto: object, M: object, C: object}} codecs
  * @param {"M"|"C"} cls - the message or the conversation protobuf
- * @returns {{sessionRecord: Uint8Array|null, obj: object|null}} `obj` null for a chunk that did not decode
+ * @returns {{sessionRecord: Uint8Array|null, obj: object|null, error?: string}} `obj` null for a chunk that did not
+ *   decode, with `error` saying why
  */
 export function decodeChunk(chunk, ctx, codecs, cls) {
     let sessionRecord = ctx.sessionRecord ?? null;
@@ -69,40 +70,92 @@ export function decodeChunk(chunk, ctx, codecs, cls) {
         sessionRecord = m.sessionRecord;
         plain = m.plaintext;
     } else {
-        if (!sessionRecord) return { sessionRecord, obj: null };
+        if (!sessionRecord) return { sessionRecord, obj: null, error: "no session record to decrypt with" };
         plain = codecs.zproto.decryptMessage(chunk, sessionRecord).plaintext;
     }
-    let obj = null;
     try {
-        obj = codecs[cls].SyncChunk.deserializeBinary(decompress(plain)).toObject();
-    } catch {
-        obj = null;
+        return { sessionRecord, obj: codecs[cls].SyncChunk.deserializeBinary(decompress(plain)).toObject() };
+    } catch (e) {
+        return { sessionRecord, obj: null, error: errorText(e) };
     }
-    return { sessionRecord, obj };
+}
+
+/** The text of a decode error: its type and message only (never the bytes it failed on). */
+function errorText(e) {
+    const msg = String(e?.message ?? e).slice(0, 200);
+    return e?.name && e.name !== "Error" ? `${e.name}: ${msg}` : msg;
+}
+
+/**
+ * Decode statistics, kept across batches: how many chunks there were, how many did not decode, and the first reason.
+ *
+ * @typedef {{chunks: number, failed: number, firstError: string|null}} DecodeStats
+ */
+
+/** @returns {DecodeStats} */
+export function emptyDecodeStats() {
+    return { chunks: 0, failed: 0, firstError: null };
+}
+
+/**
+ * Add one batch's statistics to a running total.
+ *
+ * @param {DecodeStats} into
+ * @param {Partial<DecodeStats>|null|undefined} add
+ * @returns {DecodeStats} `into`
+ */
+export function addDecodeStats(into, add) {
+    if (!add) return into;
+    into.chunks += add.chunks || 0;
+    into.failed += add.failed || 0;
+    into.firstError ??= add.firstError ?? null;
+    return into;
+}
+
+/**
+ * Did decoding fail as a whole, rather than one bad chunk among good ones? True when every chunk failed, or a clear
+ * majority (more than half) did. Such a session has not been read: it must never count as empty or settled.
+ *
+ * @param {Partial<DecodeStats>|null|undefined} st
+ * @returns {boolean}
+ */
+export function decodeFailedSystematically(st) {
+    const chunks = st?.chunks || 0;
+    const failed = st?.failed || 0;
+    return chunks > 0 && failed > 0 && failed * 2 > chunks;
 }
 
 /**
  * Decode a whole batch. A chunk that cannot be decrypted or decoded is skipped, as one bad frame must not drop the
- * rest of the batch.
+ * rest of the batch; the batch's statistics count it, so a caller can tell one bad chunk from a batch that did not
+ * decode at all ({@link decodeFailedSystematically}).
  *
  * @param {Uint8Array} blob - the downloaded batch
  * @param {{batchType: number, keys: object, sessionRecord?: Uint8Array|null}} ctx - see {@link decodeChunk}
  * @param {{zproto: object, M: object, C: object}} codecs
  * @param {"M"|"C"} cls
- * @returns {{sessionRecord: Uint8Array|null, objs: object[]}} the session record after this batch, and its objects
- *   in order
+ * @returns {{sessionRecord: Uint8Array|null, objs: object[], stats: DecodeStats}} the session record after this
+ *   batch, its objects in order, and its decode statistics
  */
 export function decodeBatch(blob, ctx, codecs, cls) {
     let sessionRecord = ctx.sessionRecord ?? null;
     const objs = [];
+    const stats = emptyDecodeStats();
     for (const chunk of splitChunks(blob)) {
+        stats.chunks++;
+        let error = null;
         try {
             const r = decodeChunk(chunk, { ...ctx, sessionRecord }, codecs, cls);
             sessionRecord = r.sessionRecord;
             if (r.obj) objs.push(r.obj);
-        } catch {
-            /* skip a bad chunk */
+            else error = r.error || "the chunk did not decode";
+        } catch (e) {
+            error = errorText(e);
+        }
+        if (error !== null) {
+            stats.failed++;
+            stats.firstError ??= error;
         }
     }
-    return { sessionRecord, objs };
+    return { sessionRecord, objs, stats };
 }

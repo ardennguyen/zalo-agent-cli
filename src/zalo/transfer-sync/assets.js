@@ -15,7 +15,7 @@
  *   -> Zstd (node:zlib) -> protobuf SyncChunk.
  */
 import fs from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -107,12 +107,69 @@ function stripModulePrefix(src, id) {
     return src;
 }
 
+/**
+ * The package depends on the google-protobuf release Zalo's sync protocol build is written for (4.x, whose generated
+ * code reads strings with `readStringRequireUtf8`). Should an older 3.x runtime be resolved instead (a hoisted or
+ * pinned install), these are the 4.x reader and writer methods it lacks, each with the 3.x method that does the same
+ * work. `readStringRequireUtf8` reads a length-delimited UTF-8 string, as `readString` does (a 3.x reader decodes a
+ * malformed sequence leniently instead of throwing; what Zalo sends is valid UTF-8).
+ */
+const RUNTIME_ALIASES = {
+    BinaryReader: { readStringRequireUtf8: "readString" },
+    BinaryWriter: { writeStringRequireUtf8: "writeString" },
+};
+
+/**
+ * Give the protobuf runtime the methods a newer sync protocol build calls and it lacks ({@link RUNTIME_ALIASES}).
+ * Adds only what is missing, so a runtime that has them keeps its own.
+ *
+ * @param {object} jspb - the google-protobuf module
+ * @returns {object} the same module
+ */
+export function patchProtobufRuntime(jspb) {
+    for (const [cls, aliases] of Object.entries(RUNTIME_ALIASES)) {
+        const proto = jspb?.[cls]?.prototype;
+        if (!proto) continue;
+        for (const [name, target] of Object.entries(aliases)) {
+            if (typeof proto[name] !== "function" && typeof proto[target] === "function") proto[name] = proto[target];
+        }
+    }
+    return jspb;
+}
+
+/** The protobuf runtime the codecs run on: the bundled google-protobuf, patched once. */
+function protobufRuntime() {
+    return patchProtobufRuntime(require("google-protobuf"));
+}
+
+/**
+ * The reader and writer methods a build's protobuf sources call (`x.readString(`, `x.writeMessage(`, …) that the
+ * runtime has not. A build that calls one would fail every chunk it decodes, so it must fail loudly at load instead.
+ *
+ * @param {string[]} sources - the build's protobuf module sources
+ * @param {object} jspb - the protobuf runtime (google-protobuf)
+ * @returns {string[]} the missing method names, sorted
+ */
+export function missingRuntimeMethods(sources, jspb) {
+    const has = (name) =>
+        typeof jspb?.BinaryReader?.prototype?.[name] === "function" ||
+        typeof jspb?.BinaryWriter?.prototype?.[name] === "function" ||
+        typeof jspb?.Message?.[name] === "function";
+    const missing = new Set();
+    for (const src of sources) {
+        for (const m of String(src).matchAll(/\.((?:read|write)[A-Z][A-Za-z0-9]*)\s*\(/g)) {
+            if (!has(m[1])) missing.add(m[1]);
+        }
+    }
+    return [...missing].sort();
+}
+
 /** Minimal webpack __webpack_require__ shim covering what these modules use. */
 function makeRequire(extra) {
     const t = (id) => {
         if (id === "yLpj") return globalThis; // webpack global helper
         if (id === "3UD+") return (m) => m; // wasm default-path helper (unused; we pass bytes)
-        if (id === "hRO2") return require("google-protobuf"); // jspb + goog runtime
+        if (id === "hRO2") return protobufRuntime(); // jspb + goog runtime
         if (id === "N3ek") return {}; // base proto namespace
         if (extra && extra[id]) return extra[id];
         throw new Error(`sync-v2 asset required an unmocked module: ${id}`);
@@ -127,8 +184,8 @@ function makeRequire(extra) {
     return t;
 }
 
-function runModule(srcFile, id) {
-    const src = stripModulePrefix(fs.readFileSync(srcFile, "utf8"), id);
+function runModule(srcFile, id, text = null) {
+    const src = stripModulePrefix(text ?? fs.readFileSync(srcFile, "utf8"), id);
     const factory = (0, eval)("(" + src + ")");
     const mod = { exports: {} };
     factory(mod, mod.exports, makeRequire());
@@ -138,10 +195,13 @@ function runModule(srcFile, id) {
 /**
  * Load the crypto (WASM) + protobuf codecs from cached assets.
  *
- * @param {{wasm: string, glue: string, pbMsg: string, pbConv: string}} paths
- * @returns {Promise<{zproto: object, M: object, C: object}>}
+ * @param {{dir?: string, wasm: string, glue: string, pbMsg: string, pbConv: string}} paths
+ * @returns {Promise<{zproto: object, M: object, C: object, buildId: string|null}>} `buildId`: the sync protocol build
+ *   the assets came from (their cache folder's name)
  */
 export async function loadCodecs(paths) {
+    // ---- protobuf (jspb) codecs first: a build this runtime cannot decode is refused before anything else loads ----
+    const proto = loadProtoCodecs(paths);
     // ---- libzproto WASM via the Vox7 wasm-bindgen glue ----
     const it = runModule(paths.glue, "Vox7");
     await it.b(fs.readFileSync(paths.wasm)); // e.b = init(module_or_path); accepts raw bytes
@@ -170,12 +230,37 @@ export async function loadCodecs(paths) {
         },
     };
 
-    // ---- protobuf (jspb) codecs; they register on a global `proto` namespace ----
+    return { zproto, ...proto };
+}
+
+/**
+ * Load the protobuf (jspb) codecs of a build, after checking the runtime has every reader and writer method they call.
+ * A build that calls a method the runtime lacks is refused here, naming the method and the build, rather than loaded
+ * to fail every chunk it decodes (a restore would then read as empty).
+ *
+ * @param {{dir?: string, pbMsg: string, pbConv: string}} paths
+ * @returns {{M: object, C: object, buildId: string|null}}
+ */
+export function loadProtoCodecs(paths) {
+    const buildId = paths.dir ? basename(paths.dir) : null;
+    const msgSrc = fs.readFileSync(paths.pbMsg, "utf8");
+    const convSrc = fs.readFileSync(paths.pbConv, "utf8");
+    const missing = missingRuntimeMethods([msgSrc, convSrc], protobufRuntime());
+    if (missing.length) {
+        throw Object.assign(
+            new Error(
+                `Zalo's sync protocol build ${buildId ?? "unknown"} calls protobuf method(s) this version cannot run ` +
+                    `(${missing.join(", ")}) — nothing was restored; update zalo-agent-cli`,
+            ),
+            { reason: "decode-failed", buildId, missingMethods: missing },
+        );
+    }
+    // The codecs register on a global `proto` namespace.
     if (!globalThis.proto) globalThis.proto = {};
-    runModule(paths.pbMsg, "1y5R");
-    runModule(paths.pbConv, "Ho1Y");
+    runModule(paths.pbMsg, "1y5R", msgSrc);
+    runModule(paths.pbConv, "Ho1Y", convSrc);
     const M = globalThis.proto?.Sync2?.Message;
     const C = globalThis.proto?.Sync2?.Conversation;
     if (!M?.SyncChunk || !C?.SyncChunk) throw new Error("sync-v2 protobuf codecs failed to load");
-    return { zproto, M, C };
+    return { M, C, buildId };
 }

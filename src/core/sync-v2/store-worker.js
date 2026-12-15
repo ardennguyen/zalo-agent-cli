@@ -20,7 +20,8 @@
  *
  * Messages in, each with an `id` (answered `{id, ok: true, ...}` or `{id, ok: false, error}`):
  *   - `{op: "decode", blob, ctx, cls, keep}`: decode a batch; `keep` holds the decoded chunks here under a `handle` and
- *     answers their summary (./store-core.js `summarizeChunks`), else answers the chunks themselves
+ *     answers their summary (./store-core.js `summarizeChunks`), else answers the chunks themselves; either way with
+ *     the batch's decode statistics (`stats`, ../../zalo/transfer-sync/decode.js `decodeBatch`)
  *   - `{op: "store", handle, plan}`: store held chunks (./store-core.js `storeChunks`), then drop them
  *   - `{op: "names", name, items}`: one of the restore's name writes (./store-core.js `runNameWrites`)
  *   - `{op: "drop", handle}`: drop held chunks unstored
@@ -118,10 +119,10 @@ const serial = (fn) => {
 const handlers = {
     async decode({ blob, ctx, cls, keep }) {
         const out = await decode(blob, ctx, cls);
-        if (!keep) return { sessionRecord: out.sessionRecord, objs: out.objs };
+        if (!keep) return { sessionRecord: out.sessionRecord, objs: out.objs, stats: out.stats };
         const handle = ++nextHandle;
         held.set(handle, out.objs);
-        return { sessionRecord: out.sessionRecord, handle, summary: summarizeChunks(out.objs) };
+        return { sessionRecord: out.sessionRecord, handle, summary: summarizeChunks(out.objs), stats: out.stats };
     },
     store: ({ handle, plan }) =>
         serial(async () => {

@@ -233,6 +233,73 @@ describe("a restore against the fake phone", () => {
         assert.equal(getSyncState("lastSyncOkAt"), null);
     });
 
+    describe("batches that arrive but do not decode", () => {
+        /** Codecs whose protobuf classes throw on every chunk, as a build calling a reader method the runtime lacks. */
+        const undecodable = (which) => {
+            const codecs = fakeCodecs();
+            const broken = {
+                SyncChunk: {
+                    deserializeBinary: () => {
+                        throw new TypeError("reader.readSomethingNew is not a function");
+                    },
+                },
+            };
+            for (const k of which) codecs[k] = broken;
+            codecs.buildId = "fakebuild01";
+            return codecs;
+        };
+
+        it("a conversation list none of whose chunks decode fails the run as decode-failed, never empty-window", async () => {
+            const { result, error, phone } = await run({}, { codecs: undecodable(["C", "M"]) });
+            assert.equal(result, null, "no result: the run failed");
+            assert.ok(error);
+            assert.equal(error.reason, "decode-failed");
+            assert.match(error.message, /could not be decoded/);
+            assert.match(error.message, /readSomethingNew is not a function/);
+            assert.match(error.message, /fakebuild01/);
+            assert.equal(error.decode.failed, error.decode.chunks);
+            assert.ok(error.decode.chunks > 0);
+            assert.equal(getSyncState("lastSyncOkAt"), null, "the window is not recorded as settled");
+            assert.equal(phone.asked("message").length, 0, "no message round was asked for");
+        });
+
+        it("message batches none of whose chunks decode fail the run and settle no conversation", async () => {
+            const { result, error } = await run({}, { codecs: undecodable(["M"]) });
+            assert.equal(result, null);
+            assert.ok(error);
+            assert.equal(error.reason, "decode-failed");
+            assert.match(error.message, /could not be decoded/);
+            assert.equal(getSyncState("lastSyncOkAt"), null);
+            const ranges = getSyncRanges();
+            assert.ok(ranges.length > 0);
+            assert.ok(
+                ranges.every((r) => r.status !== "done"),
+                "every conversation is asked for again next run",
+            );
+            assert.ok(ranges.some((r) => r.status === "failed" && r.reason === "decode-failed"));
+        });
+
+        it("one bad chunk among good ones is skipped, counted, and the run still completes", async () => {
+            const codecs = fakeCodecs();
+            const good = codecs.M.SyncChunk.deserializeBinary;
+            let n = 0;
+            const flaky = {
+                SyncChunk: {
+                    deserializeBinary: (buf) => {
+                        // The first message chunk fails; every later one decodes.
+                        if (++n === 1) throw new Error("one bad frame");
+                        return good(buf);
+                    },
+                },
+            };
+            const { result, error } = await run({}, { codecs: { ...codecs, M: flaky } });
+            assert.equal(error, null);
+            assert.equal(result.decode.failed, 1);
+            assert.ok(result.decode.chunks > 1);
+            assert.equal(result.decode.failedSessions, 0);
+        });
+    });
+
     describe("open sessions", () => {
         const many = Array.from({ length: 8 }, (_, i) => ({
             id: `CONV${i}`,

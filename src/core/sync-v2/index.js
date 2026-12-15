@@ -22,7 +22,7 @@
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { getGroupInfoWatched } from "../group-exit.js";
 import crypto from "node:crypto";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import {
     initDb,
     setSyncState,
@@ -38,7 +38,13 @@ import {
 } from "../db.js";
 import { ensureAssets, loadCodecs } from "../../zalo/transfer-sync/assets.js";
 import { lookupUserNames, resolveNonFriendDms } from "../../zalo/custom/gid.js";
-import { decodeChunk, splitChunks } from "../../zalo/transfer-sync/decode.js";
+import {
+    addDecodeStats,
+    decodeChunk,
+    decodeFailedSystematically,
+    emptyDecodeStats,
+    splitChunks,
+} from "../../zalo/transfer-sync/decode.js";
 import { DEFAULT_DECODE_WORKERS, createDecodePool } from "../../zalo/transfer-sync/decode-pool.js";
 import { createSenderResolver } from "./senders.js";
 import { createInlineStore, createWorkerStore } from "./store-client.js";
@@ -229,6 +235,23 @@ export function recordRestoreSuccess(win, opts = {}) {
         }
     }
     return { resolvedGaps };
+}
+
+/**
+ * The error text for a restore whose batches did not decode.
+ *
+ * @param {"conversations"|"messages"} what
+ * @param {string|null|undefined} firstError
+ * @param {string|null|undefined} buildId
+ * @returns {string}
+ */
+export function decodeFailureText(what, firstError, buildId) {
+    const subject = what === "conversations" ? "your conversation list" : "the messages your phone sent";
+    return (
+        `${subject} arrived but could not be decoded` +
+        ` (${firstError || "unknown error"}; Zalo's sync protocol build ${buildId || "unknown"})` +
+        " — nothing was restored and nothing is marked as synced; update zalo-agent-cli"
+    );
 }
 
 export function resolveSyncWindow(days, now = Date.now(), fromTs = undefined) {
@@ -457,11 +480,22 @@ export function createShardSchedule(shardCount, opts = {}) {
  * @param {number} [st.failedBatches] - batches the phone could not serve
  * @param {number} [st.rowErrors] - rows that could not be written to the cache
  * @param {boolean} [st.tooManyFailures] - the run was stopped because too many batches failed
+ * @param {number} [st.decodeFailedSessions] - sessions whose chunks did not decode (all, or most of them)
+ * @param {string} [st.decodeError] - the first reason a chunk did not decode
+ * @param {string} [st.buildId] - the sync protocol build the codecs came from
  * @returns {{reason: string, error: string|null}}
  */
 export function describeRestoreOutcome(st) {
     const resumes = st.resumes || 0;
     const secs = Number.isFinite(st.waitMs) ? Math.round(st.waitMs / 1000) : null;
+
+    // What arrived could not be read: never an empty or a settled window. With nothing saved it is a failure.
+    if (st.decodeFailedSessions > 0) {
+        return {
+            reason: st.messagesSaved ? "partial" : "decode-failed",
+            error: st.messagesSaved ? null : decodeFailureText("messages", st.decodeError, st.buildId),
+        };
+    }
 
     if (st.tooManyFailures) {
         return {
@@ -886,6 +920,8 @@ export class SyncV2 {
             codecs = await loadCodecs(assets);
         }
         const { zproto } = codecs;
+        /** The sync protocol build the codecs came from, for the report. */
+        const buildId = codecs.buildId ?? (assets?.dir ? basename(assets.dir) : null);
         // Decrypting and decoding a message session runs in worker threads. A test's stand-in codecs reach the
         // workers only through a worker entry of their own (`decodeWorker`).
         const decodeWorkers = Number.isInteger(opts.decodeWorkers)
@@ -1321,6 +1357,9 @@ export class SyncV2 {
         /** Where the batches were stored, and how long the longest write transaction held the database. */
         const storeStats = { where: store.mode, batches: 0, transactions: 0, longestTxMs: 0 };
         let reason = "complete";
+        /** Chunks decoded over the whole run, and how many sessions did not decode at all (they settle nothing). */
+        const decodeStats = emptyDecodeStats();
+        let decodeFailedSessions = 0;
         /** What ended the run, when it threw: decides the reason sessions are released with. */
         let runError = null;
         // Did the phone actually answer? transfer_status 4 = Confirmed,
@@ -1338,6 +1377,7 @@ export class SyncV2 {
                 rowErrors,
                 firstRowError,
                 typeCounts: { ...typeCounts },
+                decode: { ...decodeStats, failedSessions: decodeFailedSessions, buildId },
                 ...(requestFailure && { requestFailure: requestFailure.message }),
                 store: { ...storeStats, longestTxMs: Math.round(storeStats.longestTxMs) },
                 eventLoop: loopDelayOf(this._loopDelay),
@@ -1358,20 +1398,29 @@ export class SyncV2 {
             }
             // On this thread: hand the event loop back before each chunk. A single shard can carry tens of thousands of
             // messages, and a blocked loop misses the socket's pings, after which Zalo drops the connection.
+            // A bad chunk is skipped, but counted: a batch none of whose chunks decode must not read as empty.
             let sessionRecord = ctx.sessionRecord ?? null;
             const objs = [];
+            const stats = emptyDecodeStats();
             for (const chunk of splitChunks(blob)) {
                 if (aborted()) break;
                 await new Promise((r) => setImmediate(r));
+                stats.chunks++;
+                let error = null;
                 try {
                     const out = decodeChunk(chunk, { ...ctx, sessionRecord }, codecs, cls);
                     sessionRecord = out.sessionRecord;
                     if (out.obj) objs.push(out.obj);
-                } catch {
-                    /* skip a bad chunk */
+                    else error = out.error || "the chunk did not decode";
+                } catch (e) {
+                    error = e?.message || String(e);
+                }
+                if (error !== null) {
+                    stats.failed++;
+                    stats.firstError ??= error;
                 }
             }
-            return { sessionRecord, objs };
+            return { sessionRecord, objs, stats };
         };
 
         // Decrypt one session's batches, in order, each handed to `onBatch` once decoded. The metadata batch goes
@@ -1385,6 +1434,25 @@ export class SyncV2 {
         const eachBatch = async (s, ek, cls, onBatch) => {
             const keep = cls === "M";
             const downloadFailures = [];
+            // This session's decode statistics. A session whose chunks did not decode (all, or most) has not been
+            // read: it is marked (`s.decodeFailed`), so its partitions are not settled and the run is not a success.
+            const decode = emptyDecodeStats();
+            const finish = () => {
+                addDecodeStats(decodeStats, decode);
+                if (decodeFailedSystematically(decode)) {
+                    s.decodeFailed = true;
+                    decodeFailedSessions++;
+                    onStatus({
+                        phase: "warn",
+                        detail:
+                            `${decode.failed} of ${decode.chunks} chunk(s) of a session could not be decoded ` +
+                            `(${decode.firstError}; sync protocol build ${buildId ?? "unknown"})`,
+                    });
+                } else if (decode.failed) {
+                    log(`${decode.failed} of ${decode.chunks} chunk(s) of a session could not be decoded; skipped`);
+                }
+                return { downloadFailures, decode };
+            };
             const keys = { ikPub: ik.publicKey, ikPriv: ik.privateKey, ekPriv: ek.privateKey };
             const usable = s.batches.filter((b) => b.msgUrl);
             const meta = usable.filter((b) => b.batchType === 2).sort((a, b) => a.idx - b.idx);
@@ -1409,14 +1477,15 @@ export class SyncV2 {
             };
             let sessionRecord = null;
             for (const bt of meta) {
-                if (aborted()) return { downloadFailures };
+                if (aborted()) return finish();
                 const blob = await fetchBlob(bt);
                 if (!blob) continue;
                 const out = await store.decode(blob, { batchType: 2, keys, sessionRecord }, cls, { keep });
                 sessionRecord = out.sessionRecord;
+                addDecodeStats(decode, out.stats);
                 if (aborted()) {
                     drop(out);
-                    return { downloadFailures };
+                    return finish();
                 }
                 await onBatch(out);
             }
@@ -1436,11 +1505,12 @@ export class SyncV2 {
                     drop(out);
                     break;
                 }
+                addDecodeStats(decode, out?.stats);
                 if (out) await onBatch(out);
             }
             // A cancel leaves batches decoding ahead: let them settle, so none runs past the run, and drop them.
             for (const r of await Promise.allSettled(ahead)) if (r.status === "fulfilled") drop(r.value);
-            return { downloadFailures };
+            return finish();
         };
 
         try {
@@ -1517,6 +1587,17 @@ export class SyncV2 {
                         `your conversation list could not be downloaded (${first.kind ?? "error"}: ${first.message}) — nothing was restored`,
                     ),
                     { reason: "download-failed" },
+                );
+            }
+            // A list that arrived but did not decode is not an empty list: say so, and settle nothing.
+            if (convSession.decodeFailed) {
+                throw Object.assign(
+                    new Error(decodeFailureText("conversations", convRead.decode.firstError, buildId)),
+                    {
+                        reason: "decode-failed",
+                        buildId,
+                        decode: { ...convRead.decode },
+                    },
                 );
             }
             // The conversation session stays open with the others: every session of the run is released together at
@@ -1673,6 +1754,12 @@ export class SyncV2 {
             const settleRangesNow = (queries, session) => {
                 for (const q of queries) {
                     const status = rangeStatusAfter(q.partition, session);
+                    if (status === "done" && session.decodeFailed) {
+                        // The phone served it, but what it served could not be read: ask again next run.
+                        setSyncRangeStatus(q.partition, "failed", { reason: "decode-failed" });
+                        failedRanges.set(q.partition, "decode-failed");
+                        continue;
+                    }
                     if (status === "done" && writeFailed.has(q.partition)) {
                         setSyncRangeStatus(q.partition, "failed", { reason: "write-error" });
                         failedRanges.set(q.partition, "write-error");
@@ -2186,8 +2273,16 @@ export class SyncV2 {
                 total: shards.length,
                 resumes: schedule.resumes(),
                 waitMs,
+                decodeFailedSessions,
+                decodeError: decodeStats.firstError,
+                buildId,
             });
-            if (outcome.error) throw new Error(outcome.error);
+            if (outcome.error) {
+                throw Object.assign(
+                    new Error(outcome.error),
+                    outcome.reason === "decode-failed" ? { reason: "decode-failed", buildId } : {},
+                );
+            }
             reason = outcome.reason;
             // Only a run that settled its window counts as a success (Y5a). A partial one records none: the
             // next run asks again, and (with the ranges kept above) only for what it did not get.

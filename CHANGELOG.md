@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.15.0] — 2026-12-15
+
 #### Fixed
 
 - **A phone restore decodes Zalo's new sync protocol build.** Zalo's sync protocol build of 2026-12-15 reads its strings with a protobuf reader method (`readStringRequireUtf8`) the bundled google-protobuf 3.x lacked, so every batch failed to decode, the restore found no conversations and reported `empty-window`, and recorded the window as synced. The engine now runs on google-protobuf 4.0.3, the runtime that build is written for (a 3.x runtime resolved instead is given the missing methods).
@@ -1424,7 +1426,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.14.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.15.0...v3.0-dev
+[3.15.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.15.0
 [3.14.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.14.0
 [3.13.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.13.0
 [3.12.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.12.0

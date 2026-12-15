@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.16.0] — 2026-12-15
+
 #### Fixed
 
 - **Forgetting a conversation deletes its downloaded media.** `conv forget` and `zalo_conversation` `forget` removed only the files a message row still pointed at, so a conversation whose rows were already gone (a group-exit purge, an earlier forget), and every thumbnail or extra attachment no row names, stayed on disk while the reply said `files: 0`. Forget now deletes every file of the conversation's folder `media/<threadId>/` in each of the account's media roots (in a root shared by several accounts, only this account's own files), the folder, and its line in `_conversations.json`; a file another conversation's message points at stays. The reply counts what went: `messages`, `files` and the new `bytes`. The rows go first, in one transaction, then the files, so an interrupted forget never leaves a row pointing at a deleted file, and forgetting the same `threadId` again removes what was left. Deleting one message is unchanged: it removes that message's own file only.
@@ -1431,7 +1433,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.15.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.16.0...v3.0-dev
+[3.16.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.0
 [3.15.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.15.0
 [3.14.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.14.0
 [3.13.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.13.0

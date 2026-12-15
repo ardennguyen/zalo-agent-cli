@@ -120,7 +120,10 @@ RestartMaxDelaySec=300
 # \`failed\` for your alert to catch.
 # Exit 5 means this engine's pool lease of the account ended (ZALO_FLEET_LEASE_FILE): another
 # engine may run it now, and the fleet controller starts it here again only with a new lease.
-RestartPreventExitStatus=3 4 5
+# Exit 6 means the account was stopped on purpose (the fleet controller's stop): it stays down,
+# and not \`failed\`, until an explicit start (the controller's start, or \`fleet start <id>\`).
+RestartPreventExitStatus=3 4 5 6
+SuccessExitStatus=6
 
 StandardOutput=journal
 StandardError=journal

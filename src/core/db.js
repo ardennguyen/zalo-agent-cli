@@ -2506,10 +2506,13 @@ export function markThreadBack(threadId, seenAt) {
  * Delete every local trace of one conversation.
  *
  * Deliberately explicit and never automatic. Files on disk are the caller's
- * job (see pruneDownloadedMedia); this clears the rows, and reports what it
- * removed so the caller can say so rather than claim a silent success.
+ * job (src/core/conversation-actions.js `forgetConversation`): this clears the
+ * rows, in one transaction, and hands back the paths they held, so the caller
+ * deletes the files only once no row can point at them any more. It reports
+ * what it removed so the caller can say so rather than claim a silent success.
  *
- * @returns {{messages:number, threads:number, boardItems:number, reminders:number, reactions:number, cloudItems:number, convState:number}}
+ * @returns {{messages:number, threads:number, boardItems:number, reminders:number, reactions:number,
+ *   cloudItems:number, convState:number, paths:string[]}} `paths`: the media files the removed rows pointed at
  */
 export function forgetThread(threadId) {
     if (!db) throw new Error("Database not initialized");
@@ -2519,6 +2522,13 @@ export function forgetThread(threadId) {
         counts[key] = db.prepare(sql).run(id).changes;
     };
     db.transaction(() => {
+        counts.paths = db
+            .prepare(
+                "SELECT localPath FROM messages WHERE threadId = ? AND localPath IS NOT NULL " +
+                    "UNION SELECT localPath FROM cloud_items WHERE threadId = ? AND localPath IS NOT NULL",
+            )
+            .all(id, id)
+            .map((r) => String(r.localPath));
         run("messages", "DELETE FROM messages WHERE threadId = ?");
         run("reactions", "DELETE FROM reactions WHERE threadId = ?");
         run("boardItems", "DELETE FROM board_items WHERE threadId = ?");

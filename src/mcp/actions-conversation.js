@@ -506,15 +506,17 @@ export const CONVERSATION_ACTIONS = {
         guard: (a) => ({ key: "conv.forget", target: { threadId: a.threadId ?? null, orphans: Boolean(a.orphans) } }),
         // Like `conv forget --dry-run`: the preview lists what would go.
         preview: (a) => ({ conversations: forgetTargets(a) }),
-        async run(a) {
+        async run(a, ctx) {
             const targets = forgetTargets(a);
             let messages = 0;
             let files = 0;
+            let bytes = 0;
             const errors = [];
             for (const t of targets) {
-                const gone = await forgetConversation(t.threadId);
+                const gone = await forgetConversation(t.threadId, { ownId: ctx.ownId() });
                 messages += gone.messages;
                 files += gone.files;
+                bytes += gone.bytes;
                 for (const e of gone.errors) errors.push({ threadId: t.threadId, ...e });
             }
             return {
@@ -522,6 +524,7 @@ export const CONVERSATION_ACTIONS = {
                 forgotten: targets.length,
                 messages,
                 files,
+                bytes,
                 ...(errors.length > 0 && { errors }),
                 note: "Nothing was sent to Zalo; only this machine's copy was removed.",
             };

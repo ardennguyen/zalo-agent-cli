@@ -380,7 +380,8 @@ export function writeLeaseState(file, accounts, { now = Date.now } = {}) {
  * The fleet controller's side of leased mode: every `intervalMs` it starts the accounts that hold a valid lease here
  * and stops the others, {@link START_LEAD_MS} before their deadline at the latest, and writes the state file.
  *
- * An account kept down after a kick (`kicked`) is not started on its own: a person decides (as without leases). A
+ * An account kept down after a kick (`kicked`) or stopped on purpose (`held`, ./stop-hold.js) is not started on its
+ * own: a person decides (as without leases). A
  * start that fails waits longer each time (10 s doubling to 5 min).
  *
  * @param {object} o
@@ -389,6 +390,7 @@ export function writeLeaseState(file, accounts, { now = Date.now } = {}) {
  * @param {() => ReturnType<typeof parseLeases>} o.readLeases
  * @param {((accounts: object) => void)|null} [o.writeState]
  * @param {(ownId: string) => boolean} [o.kicked]
+ * @param {(ownId: string) => boolean} [o.held] - stopped on purpose, until an explicit start
  * @param {(ownId: string) => number|null} [o.fenceToken] - the token of the daemon that runs (its fence)
  * @param {() => number} [o.now]
  * @param {(line: string) => void} [o.log]
@@ -404,6 +406,7 @@ export function createLeaseReconciler({
     readLeases: read,
     writeState = null,
     kicked = () => false,
+    held = () => false,
     fenceToken = () => null,
     now = Date.now,
     log = () => {},
@@ -458,7 +461,7 @@ export function createLeaseReconciler({
             return;
         }
         if (e.running) return;
-        if (e.running === false && now() >= e.nextStart && !kicked(id)) {
+        if (e.running === false && now() >= e.nextStart && !kicked(id) && !held(id)) {
             const r = await driver.start(id);
             e.checkedAt = now();
             if (r?.ok) {

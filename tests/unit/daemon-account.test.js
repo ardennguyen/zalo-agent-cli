@@ -5,7 +5,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, saveCredentials, deleteCredentials, loadCredentials } from "../../src/core/credentials.js";
 import { getActive, setActive } from "../../src/core/accounts.js";
-import { parseAccountId, selectDaemonAccount, loginDaemonAccount } from "../../src/core/daemon-account.js";
+import {
+    parseAccountId,
+    selectDaemonAccount,
+    loginDaemonAccount,
+    isStartLoginRefused,
+} from "../../src/core/daemon-account.js";
+import { ZaloApiError } from "../../src/zalo/errors.js";
 
 before(() => assertSandboxed(CONFIG_DIR));
 beforeEach(() => {
@@ -169,6 +175,43 @@ describe("pinned startup and reconnect authentication", () => {
             await assert.rejects(loginDaemonAccount(selectDaemonAccount("101"), deps), /does not match the pinned ID/);
             assert.equal(calls.filter((c) => c.reset).length, 2);
             assert.equal(state.uid, null);
+        }
+    });
+});
+
+describe("a start-up login Zalo refused (the user's issue, not a fault)", () => {
+    it("is told from the error the pinned login rejects with", async () => {
+        // The shape the login step throws when Zalo answers with no login (src/zalo/login.js).
+        const refused = new ZaloApiError(
+            "Đăng nhập thất bại: The session key was improperly submitted or has reached its timeout. Direct the user " +
+                "to log in again.",
+            102,
+        );
+        const { deps } = fakeLogin({
+            login: async () => {
+                throw refused;
+            },
+        });
+        const e = await loginDaemonAccount(selectDaemonAccount("101"), deps).catch((err) => err);
+        assert.equal(e, refused);
+        assert.equal(isStartLoginRefused(e), true);
+        assert.equal(isStartLoginRefused(new ZaloApiError("Đăng nhập thất bại", 600)), true);
+        assert.equal(isStartLoginRefused(new Error("refused: zpw_sek no longer valid")), true);
+    });
+
+    it("leaves every other start failure a fault (the daemon exits and is restarted)", async () => {
+        const { deps } = fakeLogin({ read: () => null });
+        const missing = await loginDaemonAccount(selectDaemonAccount("101"), deps).catch((err) => err);
+        assert.match(missing.message, /No saved credentials/);
+        for (const e of [
+            missing,
+            Object.assign(new Error("this engine does not hold the account's lease"), { code: "LEASE_NOT_HELD" }),
+            new ZaloApiError("Failed to fetch login info: Bad Gateway"),
+            new ZaloApiError("Đăng nhập thất bại: internal error", 1),
+            new Error("fetch failed"),
+            null,
+        ]) {
+            assert.equal(isStartLoginRefused(e), false, String(e?.message));
         }
     });
 });

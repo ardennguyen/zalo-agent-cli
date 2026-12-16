@@ -12,7 +12,12 @@ import { hiddenSetForCli, unlockOrExit } from "../utils/hidden-access.js";
 import { readControls } from "../zalo/queues/control-queue.js";
 import { success, error, info, warning, output } from "../utils/output.js";
 import { resolveWebhookSecret } from "../utils/secrets.js";
-import { parseAccountId, selectDaemonAccount, loginDaemonAccount } from "../core/daemon-account.js";
+import {
+    parseAccountId,
+    selectDaemonAccount,
+    loginDaemonAccount,
+    isStartLoginRefused,
+} from "../core/daemon-account.js";
 import { updateAccountName, updateAccountProfile } from "../core/accounts.js";
 import { CONFIG_DIR, getAccountDir } from "../core/credentials.js";
 import { createStartupGate, resolveStartupSettings } from "../core/startup-gate.js";
@@ -366,6 +371,12 @@ export function registerListenCommand(program) {
                 gate.leave();
                 releaseLock(accountDir);
                 error(`Pinned account login failed: ${e.message}`);
+                if (isStartLoginRefused(e)) {
+                    // Zalo refused the saved login: as when it refuses it while listening, exit 4 with the revoked
+                    // marker (a unit does not restart it; `fleet status` says signed_out). Anything else: exit 1.
+                    writeRevokedMarker(revokedFile(accountDir));
+                    process.exit(EXIT_CODE.SESSION_REVOKED);
+                }
                 process.exit(1);
             }
             // The account's hidden chats (src/core/hidden-chats.js): left out of every event unless --include-hidden

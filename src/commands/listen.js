@@ -17,6 +17,7 @@ import {
     selectDaemonAccount,
     loginDaemonAccount,
     isStartLoginRefused,
+    accountLockedCode,
 } from "../core/daemon-account.js";
 import { updateAccountName, updateAccountProfile } from "../core/accounts.js";
 import { CONFIG_DIR, getAccountDir } from "../core/credentials.js";
@@ -104,7 +105,7 @@ import {
     resolveDaemonPresence,
 } from "../core/daemon-presence.js";
 import { createAccountStateTracker, describeAccountState } from "../core/account-state.js";
-import { kickFile, revokedFile, writeRevokedMarker } from "../core/kick-marker.js";
+import { kickFile, revokedFile, writeLockedMarker, writeRevokedMarker } from "../core/kick-marker.js";
 import { LOG_LEVELS, messageLineMark } from "../core/log-sink.js";
 import { priv } from "../core/log-privacy.js";
 import { deviceSinceOf } from "../core/device-since.js";
@@ -370,6 +371,14 @@ export function registerListenCommand(program) {
             } catch (e) {
                 gate.leave();
                 releaseLock(accountDir);
+                const lockedCode = accountLockedCode(e);
+                if (lockedCode !== null) {
+                    // Zalo locked or restricted the Zalo account itself: exit 4 with the locked marker (a unit does not
+                    // restart it; `fleet status` says locked until a person acts).
+                    error(`Pinned account login failed: account locked by Zalo (code ${lockedCode}): ${e.message}`);
+                    writeLockedMarker(revokedFile(accountDir), { code: lockedCode });
+                    process.exit(EXIT_CODE.SESSION_REVOKED);
+                }
                 error(`Pinned account login failed: ${e.message}`);
                 if (isStartLoginRefused(e)) {
                     // Zalo refused the saved login: as when it refuses it while listening, exit 4 with the revoked
@@ -1405,6 +1414,22 @@ export function registerListenCommand(program) {
                     accountState.note("login_needed", { exitCode: EXIT_CODE.SESSION_REVOKED });
                     // Left for `fleet status` and the fleet controller: this stop is a refused login (`signed_out`).
                     writeRevokedMarker(revokedFile(accountDir));
+                    dropLock();
+                    process.exit(EXIT_CODE.SESSION_REVOKED);
+                },
+                onLocked: (e) => {
+                    mediaLinks.revokeAll("the session ended");
+                    const code = accountLockedCode(e);
+                    error(
+                        `Zalo locked or restricted this Zalo account (code ${code ?? "?"}): ${e?.message ?? e}. Its ` +
+                            "owner contacts Zalo support, then adds the account again by QR (`zalo-agent login`).",
+                    );
+                    // Kept for the next start either way: `fleet status` says locked until a new login.
+                    writeLockedMarker(revokedFile(accountDir), { code });
+                    // Locked: the daemon stays up (status, a QR re-add) and refuses requests; exit 4 only with
+                    // ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1.
+                    if (daemonPresence.lock(code)) return;
+                    accountState.note("locked", { exitCode: EXIT_CODE.SESSION_REVOKED, ...(code ? { code } : {}) });
                     dropLock();
                     process.exit(EXIT_CODE.SESSION_REVOKED);
                 },

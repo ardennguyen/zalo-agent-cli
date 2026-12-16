@@ -377,6 +377,25 @@ describe("presence: waits, metering, yield", () => {
         assert.equal(clock.pending(), 0, "no timer is left running");
     });
 
+    it("locked: every hold ends and every new one is refused ACCOUNT_LOCKED; only a new login brings it back", async () => {
+        const { p, clock, host } = build({ mode: "always-on" });
+        p.start();
+        p.noteSocketState("connected");
+        p.hold("lease", { ttlMs: 90_000 });
+        p.noteLocked();
+        assert.equal(p.state, "locked");
+        assert.deepEqual(p.snapshot().holds, {});
+        assert.equal(p.hold("tool").refused, "ACCOUNT_LOCKED");
+        assert.equal(p.refusal().code, "ACCOUNT_LOCKED");
+        assert.equal(p.resume().resumed, false, "a resume does not unlock it");
+        p.update({ mode: "always-on" });
+        await clock.advance(60 * MIN);
+        assert.equal(p.state, "locked");
+        assert.deepEqual(host.calls, ["wake:always-on"]);
+        assert.equal(p.noteSignedIn(), true, "a new login ends it");
+        assert.notEqual(p.state, "locked");
+    });
+
     it("kicked and kept up for the bots: every hold ends, every new one is refused KICKED, nothing wakes it", async () => {
         const { p, clock, host } = build({ mode: "always-on" });
         p.start();

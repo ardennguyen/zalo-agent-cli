@@ -148,6 +148,7 @@ function daemon({ presence = {}, env = {}, selfHeal = true, transport = "http", 
         noteParked: () => healthCalls.push("idle"),
         noteYielded: () => healthCalls.push("yielded"),
         noteSignedOut: () => healthCalls.push("signed-out"),
+        noteLocked: (code) => healthCalls.push(`locked:${code}`),
     };
     const accountState = {
         noteSocketState: (s) => notes.push(`sup:${s}`),
@@ -179,6 +180,10 @@ function daemon({ presence = {}, env = {}, selfHeal = true, transport = "http", 
         onRevoked: (e) => {
             if (dp.signOut(e)) return;
             ended.push("revoked");
+        },
+        onLocked: (e) => {
+            if (dp.lock(e?.code ?? null)) return;
+            ended.push("locked");
         },
         isStopping: () => false,
         supervise: (api) => {
@@ -465,6 +470,68 @@ describe("daemon presence: signed out (Zalo refuses the saved login)", () => {
     });
 });
 
+describe("daemon presence: locked (Zalo locked or restricted the account itself)", () => {
+    const locked = (code = 210) => Object.assign(new Error("Đăng nhập thất bại: locked"), { code });
+
+    it("the daemon stays up in locked at the first such answer, refuses everything ACCOUNT_LOCKED, never retries", async () => {
+        const d = daemon({ presence: { mode: "always-on" }, relogin: [locked(210), { id: "never" }] });
+        d.dp.start({ id: 1 });
+        d.made[0].up();
+        d.made[0].emit("session-invalid", { kind: "invalid-account", code: 210 });
+        await until(() => d.dp.presence.state === "locked", "locked");
+        assert.deepEqual(d.ended, [], "no exit 4");
+        assert.ok(d.notes.includes("locked"), "account_state locked");
+        assert.ok(d.healthCalls.includes("locked:210"), "health locked, with Zalo's code");
+        assert.ok(d.made[0].calls.includes("dispose"), "the socket was let go");
+        for (const cls of ["none", "socket", "wait"]) {
+            await assert.rejects(
+                d.dp.admit({ cls }),
+                (e) => e.code === "ACCOUNT_LOCKED" && /Zalo support/.test(e.message),
+            );
+        }
+        await assert.rejects(d.dp.serve({ action: "resume" }), (e) => e.code === "ACCOUNT_LOCKED");
+        await assert.rejects(d.dp.serve({ action: "wake" }), (e) => e.code === "ACCOUNT_LOCKED");
+        await d.clock.advance(60 * MIN);
+        assert.equal(d.made.length, 1, "nothing logged in again");
+    });
+
+    it("ZALO_EXIT_ON_SIGNED_OUT=1 ends a locked daemon too (exit 4, the caller's)", async () => {
+        const d = daemon({ env: { ZALO_EXIT_ON_SIGNED_OUT: "1" }, relogin: [locked(212)] });
+        d.dp.start({ id: 1 });
+        (await d.dp.admit()).release();
+        d.made[0].up();
+        d.made[0].emit("session-invalid", { kind: "invalid-account", code: 212 });
+        await until(() => d.ended.length, "the exit");
+        assert.deepEqual(d.ended, ["locked"]);
+    });
+
+    it("a new login brings a locked daemon back", async () => {
+        const d = daemon({ presence: { mode: "always-on" }, relogin: [locked(210)] });
+        d.dp.start({ id: 1 });
+        d.made[0].up();
+        d.made[0].emit("session-invalid", { kind: "invalid-account", code: 210 });
+        await until(() => d.dp.presence.state === "locked", "locked");
+        assert.equal(d.dp.signIn({ id: "renewed" }), true);
+        assert.notEqual(d.dp.presence.state, "locked");
+        (await d.dp.admit()).release();
+    });
+
+    it("both daemons hold a locked account through the presence and leave the locked marker", () => {
+        // The handlers run only with a live login: read them from the syntax tree. Red if a daemon hands a locked
+        // login to the refused-login path, or does not keep the marker for the next start.
+        for (const name of ["mcp.js", "listen.js"]) {
+            const ast = parseModule(join(SRC, "commands", name));
+            const [host] = callsTo(ast, "createSocketHost");
+            const onLocked = prop(host.arguments[0], "onLocked");
+            assert.ok(onLocked, `${name} passes onLocked to the socket host`);
+            assert.equal(callsTo(onLocked, "lock").length, 1, `${name}: onLocked holds the presence locked`);
+            assert.equal(callsTo(onLocked, "signOut").length, 0, `${name}: not as signed out`);
+            assert.equal(callsTo(onLocked, "writeLockedMarker").length, 1, `${name}: the marker for the next start`);
+            assert.equal(callsTo(onLocked, "writeRevokedMarker").length, 0, `${name}: not the refused-login marker`);
+        }
+    });
+});
+
 describe("daemon presence: the role and --no-self-heal", () => {
     it("stdio MCP and a foreground listen are always-on; --http and a background listen follow the settings", () => {
         assert.equal(presenceTransport({ command: "mcp" }), "stdio");
@@ -697,6 +764,19 @@ describe("health and account_state know yielded and signed-out", () => {
             assert.equal(health.ready().socket, "signed-out", "nothing but a new login ends it");
             assert.equal(accountStateOfHealth(health.snapshot()), "signed_out");
             assert.ok(ACCOUNT_STATES.includes("yielded") && ACCOUNT_STATES.includes("signed_out"));
+            health.noteLocked(210);
+            health.noteDown(1006);
+            health.noteSocketState("connecting");
+            assert.equal(health.ready().socket, "locked", "neither a close nor a supervisor state ends it");
+            assert.equal(health.ready().ready, false);
+            assert.equal(health.snapshot().socket.code, 210, "Zalo's code is shown");
+            assert.ok(health.snapshot().warnings.some((w) => /locked or restricted/.test(w)));
+            assert.equal(accountStateOfHealth(health.snapshot()), "locked");
+            assert.ok(ACCOUNT_STATES.includes("locked"));
+            assert.match(
+                describeAccountState({ accountId: OWN, state: "locked", previous: "connected" }),
+                /Zalo support/,
+            );
             assert.match(
                 describeAccountState({ accountId: OWN, state: "signed_out", previous: "connected" }),
                 /add the account again by QR/,

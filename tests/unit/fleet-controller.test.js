@@ -257,6 +257,19 @@ describe("controller routes", () => {
         assert.equal(controller.states()[A], "stopped", "a login cleared the marker");
     });
 
+    it("a daemon that ended because Zalo locked the account is locked; a running one says it from its health", async () => {
+        const { controller, probes } = await rig();
+        probes.set(A, { running: false, kicked: false, revoked: true, locked: true });
+        await controller.poll();
+        assert.equal(controller.states()[A], "locked");
+        probes.set(A, { running: true, health: { socket: { state: "locked", code: 210 } } });
+        await controller.poll();
+        assert.equal(controller.states()[A], "locked");
+        probes.set(A, { running: false, kicked: false, revoked: false, locked: false });
+        await controller.poll();
+        assert.equal(controller.states()[A], "stopped", "a login cleared the marker");
+    });
+
     it("a start after a kick is a takeover, said in the reply", async () => {
         const { call, controller, probes } = await rig();
         probes.set(A, { running: false, kicked: true });

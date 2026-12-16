@@ -61,16 +61,18 @@ export const REVOKED_LOGIN = /đăng nhập thất bại|login failed|zpw_sek|kh
 export const MAX_REFUSED_LOGINS = 3;
 
 /**
- * What a failed login means, in words the daemon can act on.
+ * What a failed login means, in words the daemon can act on. `locked`: Zalo locked or restricted the Zalo account
+ * itself (210, 212: `invalid-account`), which no login fixes.
  *
  * @param {unknown} err
- * @returns {"kicked"|"maintenance"|"refused"|"other"}
+ * @returns {"kicked"|"maintenance"|"locked"|"refused"|"other"}
  */
 export function classifyLoginFailure(err) {
     const c = classifyServerError(errorCodeOf(err));
     if (c.kind === "kicked") return "kicked";
     if (c.kind === "maintenance") return "maintenance";
-    if (c.kind === "session-invalid" || c.kind === "invalid-account") return "refused";
+    if (c.kind === "invalid-account") return "locked";
+    if (c.kind === "session-invalid") return "refused";
     // No number: a refused login only says so in words, and so does a dead network.
     return REVOKED_LOGIN.test(String(err?.message ?? "")) ? "refused" : "other";
 }
@@ -99,6 +101,9 @@ const sleepFor = (ms, signal) =>
  * @param {() => (boolean|void)} opts.onKicked - end the daemon: release the lock, exit with `EXIT_CODE.KICKED`; or
  *   keep it up for the account's Zalo Bots only and return true (the socket is let go for good)
  * @param {(err: unknown) => void} opts.onRevoked - end the daemon: release the lock, exit with `EXIT_CODE.SESSION_REVOKED`
+ * @param {(err: unknown) => void} [opts.onLocked] - Zalo locked or restricted the account itself (a login answered 210
+ *   or 212): hold the daemon `locked` (at the first such answer: logging in again does not help); `onRevoked` when
+ *   absent
  * @param {() => boolean} opts.isStopping
  * @param {{noteSocketState: (state: string) => void}} [opts.health]
  * @param {string} [opts.anomalyFile] - where the retry history is kept between runs
@@ -125,6 +130,7 @@ export function createSocketHost({
     relogin,
     onKicked,
     onRevoked,
+    onLocked = null,
     isStopping,
     health,
     anomalyFile,
@@ -361,6 +367,12 @@ export function createSocketHost({
                         if (gate.state === "notice") noticeWindow = gate.window ?? null;
                         loginEngine.resetAll();
                         continue;
+                    }
+                    if (kind === "locked") {
+                        // Zalo locked or restricted the account itself: no login fixes it, so no second try.
+                        log("error", `Zalo locked or restricted this account: ${err?.message ?? err}`);
+                        (onLocked ?? onRevoked)(err);
+                        return;
                     }
                     if (kind === "refused") {
                         refused += 1;

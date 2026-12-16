@@ -172,6 +172,26 @@ describe("classifyAccount", () => {
             "a stale revoked marker never overrides a running daemon",
         );
         assert.equal(
+            classifyAccount({ running: false, health: null, revoked: { via: "account-locked", code: 210, at: 3 } }),
+            "locked",
+            "a daemon that ended because Zalo locked the account is locked, not signed out or stopped",
+        );
+        assert.equal(
+            classifyAccount({ running: true, health: { socket: { state: "locked", code: 212 } } }),
+            "locked",
+            "a running daemon held locked",
+        );
+        assert.equal(
+            classifyAccount({
+                running: true,
+                health: { socket: { state: "down" }, accountState: { state: "locked" } },
+            }),
+            "locked",
+            "its account state says it too",
+        );
+        assert.ok(STATES.includes("locked") && !CHECK_PASSES.includes("locked"), "fleet status --check fails it");
+        assert.match(STATE_ADVICE.locked, /Zalo support/);
+        assert.equal(
             classifyAccount({
                 running: true,
                 health: { socket: { state: "up" } },
@@ -229,6 +249,7 @@ describe("classifyAccount", () => {
                 "yielded",
                 "kicked",
                 "signed_out",
+                "locked",
                 "down",
                 "unresponsive",
                 "stopped",
@@ -237,7 +258,7 @@ describe("classifyAccount", () => {
         // kicked is deliberate: a restart would take the account back from the session that took it.
         assert.deepEqual(["idle", "maintenance", "relogin", "kicked"].map(needsRestart), [false, false, false, false]);
         // So are yielded and signed out: a person confirms the resume, or adds the account again by QR.
-        assert.deepEqual(["yielded", "signed_out"].map(needsRestart), [false, false]);
+        assert.deepEqual(["yielded", "signed_out", "locked"].map(needsRestart), [false, false, false]);
     });
 
     it("names a yielded or signed-out daemon instead of calling it starting", () => {

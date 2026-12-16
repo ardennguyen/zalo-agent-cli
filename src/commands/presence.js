@@ -61,7 +61,8 @@ export function registerPresenceCommands(program) {
     const status = presence
         .command("status")
         .description(
-            "Mode, state (parked, waking, connected, yielded, signed-out), open holds, next park, last wake, metered time",
+            "Mode, state (parked, waking, connected, yielded, signed-out, locked), open holds, next park, last wake, metered " +
+                "time",
         )
         .action(async () => {
             const jsonMode = program.opts().json;
@@ -102,6 +103,11 @@ export function registerPresenceCommands(program) {
                     );
                 if (result.state === "signed-out")
                     info("Zalo refuses the saved login (another browser took it): add the account again by QR.");
+                if (result.state === "locked")
+                    info(
+                        "Zalo locked or restricted this Zalo account: its owner contacts Zalo support, then adds the " +
+                            "account again by QR.",
+                    );
                 const holds = Object.entries(result.holds ?? {});
                 info(`holds: ${holds.length ? holds.map(([k, n]) => `${k} ${n}`).join(", ") : "none"}`);
                 if (result.lastWakeMs !== null && result.lastWakeMs !== undefined)

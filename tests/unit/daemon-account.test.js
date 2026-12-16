@@ -10,6 +10,7 @@ import {
     selectDaemonAccount,
     loginDaemonAccount,
     isStartLoginRefused,
+    accountLockedCode,
 } from "../../src/core/daemon-account.js";
 import { ZaloApiError } from "../../src/zalo/errors.js";
 
@@ -212,6 +213,38 @@ describe("a start-up login Zalo refused (the user's issue, not a fault)", () => 
             null,
         ]) {
             assert.equal(isStartLoginRefused(e), false, String(e?.message));
+        }
+    });
+});
+
+describe("a start-up login of an account Zalo locked or restricted (UI-22's user side)", () => {
+    it("is told by Zalo's code, 210 or 212, from the error the pinned login rejects with", async () => {
+        for (const code of [210, 212]) {
+            const locked = new ZaloApiError("Đăng nhập thất bại: the account is not available", code);
+            const { deps } = fakeLogin({
+                login: async () => {
+                    throw locked;
+                },
+            });
+            const e = await loginDaemonAccount(selectDaemonAccount("101"), deps).catch((err) => err);
+            assert.equal(e, locked);
+            assert.equal(accountLockedCode(e), code);
+            // Not a refused saved login: a new QR login alone does not fix it.
+            assert.equal(isStartLoginRefused(e), false);
+        }
+        assert.equal(accountLockedCode(new ZaloApiError("x", "210")), 210, "a code given as text");
+    });
+
+    it("is nothing else: a refused login, a kick, a network error or no code", () => {
+        for (const e of [
+            new ZaloApiError("Đăng nhập thất bại", 102),
+            new ZaloApiError("Đăng nhập thất bại", 600),
+            new ZaloApiError("Failed to fetch login info: Bad Gateway"),
+            new ZaloApiError("x", 211),
+            new Error("account 210 is locked"),
+            null,
+        ]) {
+            assert.equal(accountLockedCode(e), null, String(e?.message));
         }
     });
 });

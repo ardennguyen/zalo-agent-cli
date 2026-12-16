@@ -12,6 +12,8 @@
  *   login_needed   Zalo refused the session (while the daemon logs in again)
  *   signed_out     Zalo keeps refusing the saved login (another browser took the web login): the daemon stays up and
  *                  refuses every request (SIGNED_OUT) until the account is added again by QR
+ *   locked         Zalo locked or restricted the Zalo account itself (its login answer 210 or 212): the daemon stays up
+ *                  and refuses every request (ACCOUNT_LOCKED) until a person acts (with Zalo, then a new login)
  *   maintenance    Zalo is in maintenance; the daemon waits for it
  *
  * Events carry ids only, never a name: `{event: "account_state", accountId, state, previous, at, detail}`.
@@ -27,6 +29,7 @@ export const ACCOUNT_STATES = Object.freeze([
     "yielded",
     "login_needed",
     "signed_out",
+    "locked",
     "maintenance",
 ]);
 
@@ -52,6 +55,7 @@ const FROM_HEALTH = Object.freeze({
     relogin: "login_needed",
     yielded: "yielded",
     "signed-out": "signed_out",
+    locked: "locked",
     maintenance: "maintenance",
     stopping: "stopped",
 });
@@ -157,11 +161,14 @@ export function describeAccountState(e) {
     return `account ${e.accountId}: ${e.previous ?? "start"} -> ${e.state}${why}${advice}`;
 }
 
-/** What a person does about the two states nothing recovers from on its own. */
+/** What a person does about the states nothing recovers from on its own. */
 export const ACCOUNT_STATE_ADVICE = Object.freeze({
     yielded:
         "Another session of this login holds the account; close it, then confirm with `zalo-agent presence resume " +
         "--yes` (or the admin API / MCP). Requests are refused until then",
     signed_out:
         "Another browser or device took the web login; add the account again by QR. Requests are refused until then",
+    locked:
+        "Zalo locked or restricted this Zalo account; its owner contacts Zalo support, then adds the account again by " +
+        "QR. Requests are refused until then",
 });

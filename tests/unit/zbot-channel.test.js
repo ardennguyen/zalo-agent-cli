@@ -164,6 +164,7 @@ describe("the login-health gate", () => {
         for (const [state, reason] of [
             ["login_needed", "login_broken"],
             ["signed_out", "signed_out"],
+            ["locked", "locked"],
             ["yielded", "yielded"],
             ["kicked", "kicked"],
             ["stopped", "stopped"],

@@ -25,6 +25,8 @@
  *  - **Signed out.** Zalo refuses the saved login (the user QR-logged into Zalo in a browser elsewhere, which takes the
  *    one browser login): `signed-out`. Every hold is refused (code `SIGNED_OUT`), nothing retries, and the daemon stays
  *    up so its API, its status and a QR re-add keep working. Only a new login (a restart after the QR) ends it.
+ *  - **Locked.** Zalo locked or restricted the Zalo account itself (a login answered 210 or 212): `locked`. As signed
+ *    out: every hold is refused (code `ACCOUNT_LOCKED`), nothing retries, the daemon stays up; a new login ends it.
  *  - **Kicked, bots only.** Another session took the account and the daemon stays up for its Zalo Bots alone (owner,
  *    2026-12-09: an always-on daemon with a bot no longer exits 3): `kicked`. Every hold is refused (code `KICKED`),
  *    nothing wakes or retries, and the kick stays terminal for the Zalo login: only a restart (a takeover) ends it.
@@ -47,6 +49,7 @@ export const PRESENCE_STATES = Object.freeze([
     "parking",
     "yielded",
     "signed-out",
+    "locked",
     "kicked",
     "stopped",
 ]);
@@ -67,6 +70,13 @@ export const REFUSALS = Object.freeze({
             "Zalo refuses this account's saved login: another browser or device took the browser login (a Zalo QR " +
             "login in a browser elsewhere). Add the account again by QR (`zalo-agent login`, or the fleet " +
             "controller's QR add).",
+    },
+    locked: {
+        code: "ACCOUNT_LOCKED",
+        message:
+            "Zalo locked or restricted this Zalo account, so it cannot sign in. The account's owner contacts Zalo " +
+            "support to unlock it, then adds the account again by QR (`zalo-agent login`, or the fleet controller's QR " +
+            "add). Nothing retries until then.",
     },
     kicked: {
         code: "KICKED",
@@ -554,8 +564,8 @@ export function createPresence({
                     resumed: false,
                     state,
                     reason:
-                        state === "signed-out"
-                            ? REFUSALS["signed-out"].message
+                        state === "signed-out" || state === "locked"
+                            ? REFUSALS[state].message
                             : "the account is not yielded: there is nothing to resume",
                 };
             }
@@ -583,6 +593,23 @@ export function createPresence({
         },
 
         /**
+         * Zalo locked or restricted the Zalo account itself: as {@link noteSignedOut}, every hold ends, nothing
+         * retries, and every new hold is refused (`ACCOUNT_LOCKED`) until a new login (the daemon stays up).
+         */
+        noteLocked() {
+            if (state === "stopped" || state === "locked") return;
+            clearIdle();
+            if (pulseTimer) clock.clearTimeout(pulseTimer);
+            pulseTimer = null;
+            for (const h of holds.values()) if (h.timer) clock.clearTimeout(h.timer);
+            holds.clear();
+            alwaysOnHold = null;
+            catchUpPending = false;
+            setState("locked", { reason: "account locked" });
+            log("presence: Zalo locked or restricted the account; waiting for a person (a new login)");
+        },
+
+        /**
          * Another session took the account and the daemon stays up for its Zalo Bots only: every hold ends, nothing
          * wakes or retries, and every new hold is refused (`KICKED`) until the daemon is restarted (a takeover).
          */
@@ -606,7 +633,7 @@ export function createPresence({
          * @returns {boolean} whether presence came back (false: it was not signed out or yielded)
          */
         noteSignedIn() {
-            if (state !== "signed-out" && state !== "yielded") return false;
+            if (state !== "signed-out" && state !== "locked" && state !== "yielded") return false;
             yieldedAt = null;
             parkedAt = now();
             setState("parked", { reason: "login renewed" });
@@ -660,7 +687,7 @@ export function createPresence({
         update(next) {
             const before = cfg.mode;
             cfg = normalizePresenceSettings({ ...cfg, ...next });
-            if (started && state !== "signed-out" && state !== "kicked" && state !== "stopped") {
+            if (started && !["signed-out", "locked", "kicked", "stopped"].includes(state)) {
                 applyMode();
                 if (before !== cfg.mode) log(`presence: mode ${before} -> ${cfg.mode}`);
                 armPulse(true);

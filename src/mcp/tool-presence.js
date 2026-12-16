@@ -10,8 +10,9 @@
  *            error WARMING with `retryAfterSec`
  *   wait     a long-poll: holds the socket while it waits (presence.waitHoldsSocket)
  *
- * Every class is refused while the account is yielded (YIELDED) or signed out (SIGNED_OUT), except the one call that
- * ends a yield, zalo_profile `presence_resume`, and zalo_official, which never uses the account's socket.
+ * Every class is refused while the account is yielded (YIELDED), signed out (SIGNED_OUT) or locked (ACCOUNT_LOCKED),
+ * except the one call that ends a yield, zalo_profile `presence_resume`, and zalo_official, which never uses the
+ * account's socket.
  */
 import { assertLeaseCurrent, leasedMode } from "../core/fleet-lease.js";
 

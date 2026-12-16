@@ -9,6 +9,10 @@
  * login and the daemon was told to exit rather than stay up signed out). Without it the controller saw only a stopped
  * daemon and the "add the account again by QR" was lost; with it the stopped daemon is `signed_out`. Ids and a time
  * only. Whatever clears the kick marker (a login, a QR add, a renewal, a connect) clears this one too.
+ *
+ * The same file, with `via` {@link LOCKED_VIA} and Zalo's `code`, says that Zalo locked or restricted the Zalo account
+ * itself (its login answer 210: the account is locked, or 212: its identity is not valid; src/zalo/errors.js
+ * `invalid-account`): the daemon is `locked`, held off Zalo until a person acts, and a new login (a QR add) clears it.
  */
 
 import { readFileSync, rmSync } from "node:fs";
@@ -16,6 +20,9 @@ import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 
 const REVOKED_FILE = "revoked.json";
+
+/** The revoked marker's `via` when Zalo locked or restricted the account itself, not a refused saved login. */
+export const LOCKED_VIA = "account-locked";
 
 /**
  * The marker's path for one account.
@@ -94,6 +101,24 @@ export function writeRevokedMarker(file, { at = Date.now() } = {}) {
 }
 
 /**
+ * Record that Zalo locked or restricted the Zalo account itself (its login answer 210 or 212): the account is held
+ * `locked` until a person acts (a new login clears it, as it clears a refused one). Best effort, like the kick.
+ * @param {string} file - the revoked marker's path ({@link revokedFile})
+ * @param {{ code?: number|null, at?: number }} [o] - `code`: Zalo's code (210, 212)
+ * @returns {boolean} whether it was written
+ */
+export function writeLockedMarker(file, { code = null, at = Date.now() } = {}) {
+    try {
+        writeFileAtomic(file, JSON.stringify({ at, via: LOCKED_VIA, code: Number.isInteger(code) ? code : null }), {
+            mode: 0o600,
+        });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * The recorded refused login, or null.
  * @param {string} file
  * @returns {{ at: number, via: string }|null}
@@ -103,21 +128,23 @@ export function readRevokedMarker(file) {
 }
 
 /**
- * How a daemon that no longer runs ended, from the markers it left: `kicked`, `signed_out` (a refused login), or null
- * (an ordinary stop). When both are there the later one wins: a kicked account started again whose saved login is then
- * refused needs a QR login, not a take-back.
+ * How a daemon that no longer runs ended, from the markers it left: `kicked`, `signed_out` (a refused login), `locked`
+ * (Zalo locked or restricted the account: the revoked marker with `via` {@link LOCKED_VIA}), or null (an ordinary
+ * stop). When both are there the later one wins: a kicked account started again whose saved login is then refused needs
+ * a QR login, not a take-back.
  * @param {{at?: number}|null} kicked
- * @param {{at?: number}|null} revoked
- * @returns {"kicked"|"signed_out"|null}
+ * @param {{at?: number, via?: string}|null} revoked
+ * @returns {"kicked"|"signed_out"|"locked"|null}
  */
 export function endedBy(kicked, revoked) {
-    if (kicked && revoked) return (revoked.at ?? 0) > (kicked.at ?? 0) ? "signed_out" : "kicked";
+    const refused = revoked?.via === LOCKED_VIA ? "locked" : "signed_out";
+    if (kicked && revoked) return (revoked.at ?? 0) > (kicked.at ?? 0) ? refused : "kicked";
     if (kicked) return "kicked";
-    if (revoked) return "signed_out";
+    if (revoked) return refused;
     return null;
 }
 
-/** Set to 1 to take a kicked or signed-out account back at the daemon's start (the fleet controller does it). */
+/** Set to 1 to take a kicked, signed-out or locked account back at the daemon's start (the fleet controller does it). */
 export const TAKE_BACK_ENV = "ZALO_TAKE_BACK";
 
 /**
@@ -125,11 +152,13 @@ export const TAKE_BACK_ENV = "ZALO_TAKE_BACK";
  * or yielded: the kick marker) or Zalo refused its saved login (the revoked marker) when its daemon last ran, and
  * nobody took it back since. A start after a rebuild, a crash or a reboot then comes up with no Zalo connection, its
  * Zalo Bots answering with a notice, until an explicit take-back: `ZALO_TAKE_BACK=1` (the fleet controller's start or
- * restart of such an account, `fleet start|restart --take-back`), a login or a QR add (which clear the markers).
+ * restart of such an account, `fleet start|restart --take-back`), a login or a QR add (which clear the markers). Zalo
+ * locking or restricting the account itself (`locked`) holds it the same way.
  *
  * @param {string} accountDir
  * @param {{env?: NodeJS.ProcessEnv}} [o]
- * @returns {{state: "kicked"|"signed_out", at: number|null}|null}
+ * @returns {{state: "kicked"|"signed_out"|"locked", at: number|null, code?: number|null}|null} `code`: Zalo's code,
+ *   for `locked`
  */
 export function heldAtStart(accountDir, { env = process.env } = {}) {
     const state = endedByMarker(accountDir);
@@ -137,13 +166,15 @@ export function heldAtStart(accountDir, { env = process.env } = {}) {
     if (/^(1|true|yes)$/i.test(String(env[TAKE_BACK_ENV] ?? "").trim())) return null;
     const marker =
         state === "kicked" ? readKickMarker(kickFile(accountDir)) : readRevokedMarker(revokedFile(accountDir));
-    return { state, at: Number(marker?.at) > 0 ? Number(marker.at) : null };
+    const at = Number(marker?.at) > 0 ? Number(marker.at) : null;
+    if (state === "locked") return { state, at, code: Number.isInteger(marker?.code) ? marker.code : null };
+    return { state, at };
 }
 
 /**
  * {@link endedBy} for an account folder.
  * @param {string} accountDir
- * @returns {"kicked"|"signed_out"|null}
+ * @returns {"kicked"|"signed_out"|"locked"|null}
  */
 export function endedByMarker(accountDir) {
     return endedBy(readKickMarker(kickFile(accountDir)), readRevokedMarker(revokedFile(accountDir)));

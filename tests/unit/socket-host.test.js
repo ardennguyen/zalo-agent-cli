@@ -112,7 +112,9 @@ describe("socket host", () => {
         it("reads a server code first, then the words, and calls everything else other", () => {
             assert.equal(classifyLoginFailure(loginError("x", 600)), "kicked");
             assert.equal(classifyLoginFailure(loginError("x", 70)), "maintenance");
-            for (const code of [102, 210, 212]) assert.equal(classifyLoginFailure(loginError("x", code)), "refused");
+            assert.equal(classifyLoginFailure(loginError("x", 102)), "refused");
+            // Zalo locked or restricted the account itself: no login fixes it.
+            for (const code of [210, 212]) assert.equal(classifyLoginFailure(loginError("x", code)), "locked");
             assert.equal(classifyLoginFailure(loginError("Đăng nhập thất bại")), "refused");
             assert.equal(classifyLoginFailure(loginError("Login failed: zpw_sek missing")), "refused");
             assert.equal(classifyLoginFailure(loginError("fetch failed")), "other");
@@ -411,13 +413,37 @@ describe("socket host", () => {
             assert.equal(made.length, 1);
         });
 
-        it("reads Zalo's codes: 102, 210 and 212 are refusals", async () => {
-            for (const code of [102, 210, 212]) {
+        it("reads Zalo's codes: 102 is a refusal", async () => {
+            ended = null;
+            const h = host([loginError("x", 102), loginError("x", 102), loginError("x", 102)]);
+            await h.reloginNow("test");
+            assert.equal(ended, "revoked");
+        });
+
+        it("a login Zalo answers 210 or 212 (the account locked or restricted) holds it locked at once", async () => {
+            for (const code of [210, 212]) {
                 ended = null;
-                const h = host([loginError("x", code), loginError("x", code), loginError("x", code)]);
+                let lockedWith = null;
+                const h = host([loginError("x", code), { id: "never-asked" }], {
+                    onLocked: (err) => {
+                        ended = "locked";
+                        lockedWith = err;
+                    },
+                });
                 await h.reloginNow("test");
-                assert.equal(ended, "revoked", `code ${code}`);
+                assert.equal(ended, "locked", `code ${code}`);
+                assert.equal(lockedWith?.code, code, "onLocked gets Zalo's answer");
+                assert.equal(made.length, 0, "a locked account started a supervisor");
+                assert.equal(h.script.length, 1, "it asked again after the account was locked");
+                assert.ok(logged(/Zalo locked or restricted this account/));
             }
+        });
+
+        it("without an onLocked handler a locked account ends as a refused one did", async () => {
+            const h = host([loginError("x", 210)]);
+            await h.reloginNow("test");
+            assert.equal(ended, "revoked");
+            assert.equal(h.script.length, 0);
         });
 
         it("waits for the maintenance gate instead of retrying while Zalo is in maintenance", async () => {

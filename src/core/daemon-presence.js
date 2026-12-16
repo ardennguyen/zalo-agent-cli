@@ -10,11 +10,13 @@
  *    the coming close as planned (`lifecycle.noteParking`, health `idle`) before the supervisor stops.
  *  - **States.** The supervisor's states feed presence, health and `account_state`; a kick on an on-demand daemon ends
  *    in `yielded` (the daemon stays up), a login Zalo keeps refusing ends in `signed-out` (the daemon stays up; exit 4
- *    only with `ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1`).
+ *    only with `ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1`), and Zalo locking or restricting the account itself ends in
+ *    `locked` (the same way).
  *  - **Demand.** `admit()` is the one door for every request that needs the account: an MCP tool call (by its class,
- *    src/mcp/tool-presence.js), a wait, a CLI request over the daemon channel. It refuses while yielded (`YIELDED`) or
- *    signed out (`SIGNED_OUT`), opens a hold, and for `fresh` / `socket` requests waits up to `presence.warmWait` for
- *    the socket; a `socket` request still not connected then gets the retryable `WARMING`.
+ *    src/mcp/tool-presence.js), a wait, a CLI request over the daemon channel. It refuses while yielded (`YIELDED`),
+ *    signed out (`SIGNED_OUT`) or locked (`ACCOUNT_LOCKED`), opens a hold, and for `fresh` / `socket` requests waits
+ *    up to `presence.warmWait` for the socket; a `socket` request still not connected then gets the retryable
+ *    `WARMING`.
  *  - **The routes.** The daemon channel's `/presence` (`presence status|wake|park|resume`), the CRM leases
  *    (./presence-leases.js) and `/status`'s `presence` block.
  */
@@ -24,7 +26,10 @@ import { createPresence } from "./presence.js";
 import { createLeaseRoutes, createLeaseStore } from "./presence-leases.js";
 import { createStartupGate, resolveConnectSettings } from "./startup-gate.js";
 
-/** A request the account cannot take now: `code` YIELDED, SIGNED_OUT or WARMING (retry after `retryAfterSec`). */
+/**
+ * A request the account cannot take now: `code` YIELDED, SIGNED_OUT, ACCOUNT_LOCKED, KICKED or WARMING (retry after
+ * `retryAfterSec`).
+ */
 export class PresenceRefusal extends Error {
     /**
      * @param {{code: string, message: string, state?: string, retryAfterSec?: number}} r
@@ -228,6 +233,8 @@ export function createDaemonPresence({
 
     // Kicked, the daemon up for its Zalo Bots only: the kick stays the last word on the socket.
     let kickHeld = false;
+    // Zalo's code when it locked or restricted the account (210, 212), for health and `account_state`.
+    let lockedCode = null;
 
     const presence = createPresence({
         ownId,
@@ -246,6 +253,12 @@ export function createDaemonPresence({
             } else if (next === "signed-out") {
                 health?.noteSignedOut?.();
                 accountState?.note?.("signed_out", { reason: "Zalo refuses the saved login" });
+            } else if (next === "locked") {
+                health?.noteLocked?.(lockedCode);
+                accountState?.note?.("locked", {
+                    reason: "Zalo locked or restricted the account",
+                    ...(lockedCode !== null ? { code: lockedCode } : {}),
+                });
             }
         },
     });
@@ -334,7 +347,12 @@ export function createDaemonPresence({
             const r = presence.resume();
             if (!r.resumed) {
                 const err = new PresenceRefusal({
-                    code: presence.state === "signed-out" ? "SIGNED_OUT" : "NOT_YIELDED",
+                    code:
+                        presence.state === "signed-out"
+                            ? "SIGNED_OUT"
+                            : presence.state === "locked"
+                              ? "ACCOUNT_LOCKED"
+                              : "NOT_YIELDED",
                     state: presence.state,
                     message: r.reason,
                 });
@@ -450,6 +468,25 @@ export function createDaemonPresence({
         },
 
         /**
+         * Zalo locked or restricted the Zalo account itself (a login answered 210 or 212). As {@link signOut}:
+         * unless `ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1`, the daemon stays up in `locked` (the socket is let go for good,
+         * requests are refused `ACCOUNT_LOCKED`) and this returns true; false: end it with exit 4.
+         *
+         * @param {number|null} [code] - Zalo's code
+         * @returns {boolean}
+         */
+        lock(code = null) {
+            if (exitOnSignedOut) return false;
+            lockedCode = Number.isInteger(code) ? code : null;
+            presence.noteLocked();
+            leaseStore.stop();
+            void getSocketHost()
+                .halt()
+                .catch(() => {});
+            return true;
+        },
+
+        /**
          * A new login of this account (a renewal) while signed out or yielded: the socket host takes its session and
          * presence comes back (always-on connects now; on-demand runs its start-up catch-up).
          *
@@ -458,7 +495,7 @@ export function createDaemonPresence({
          */
         signIn(api) {
             const s = presence.state;
-            if (s !== "signed-out" && s !== "yielded") return false;
+            if (s !== "signed-out" && s !== "locked" && s !== "yielded") return false;
             getSocketHost().adopt(api);
             return presence.noteSignedIn();
         },

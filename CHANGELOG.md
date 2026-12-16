@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.16.2] — 2026-12-16
+
 #### Added
 
 - **An account Zalo locked or restricted is its own state, `locked`, held until a person acts.** When Zalo answers a login with code 210 (the account is locked) or 212 (its identity is not valid), no login fixes it: the account's owner has to contact Zalo support. Before, a daemon starting on such an account exited 1 and its unit restarted it every few minutes with its port closed, and a running daemon logged in three more times and then said `signed_out` (add the account again by QR), which does not help. Now both `mcp start` and `listen` stop at the first such answer and stay up with no Zalo connection, serving their port and status: `account_state`, `/status`'s `socket.state`, `presence status` and `fleet status` say `locked` (Zalo's code beside it), every request is refused with `ACCOUNT_LOCKED`, nothing retries, and the account's revoked marker is written with `via: "account-locked"` and the code, so a restart stays held (`fleet status` says `locked` for a stopped daemon too) until a new login (a QR add) clears it or `ZALO_TAKE_BACK=1` tries again. The start-up line reads `[mcp] Pinned account login failed: account locked by Zalo (code N): …`. `ZALO_EXIT_ON_SIGNED_OUT=1` makes a locked daemon exit 4 too, with the marker; `listen` started on a locked account exits 4 with it. A refused saved login (codes 102, 600) still ends as `signed_out`.

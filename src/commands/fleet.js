@@ -943,6 +943,7 @@ export function registerFleetCommands(program) {
                         health: reply?.ok ? reply.health : null,
                         kicked: ended === "kicked",
                         revoked: ended === "signed_out",
+                        locked: ended === "locked",
                     };
                 },
                 relay: (ownId, path, params) => callViaDaemon(getAccountDir(ownId), path, params),

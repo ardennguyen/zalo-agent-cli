@@ -18,6 +18,7 @@ import {
     readRevokedMarker,
     revokedFile,
     writeKickMarker,
+    writeLockedMarker,
     writeRevokedMarker,
 } from "../../src/core/kick-marker.js";
 
@@ -45,6 +46,37 @@ describe("kick marker", () => {
         } finally {
             rmSync(acc, { recursive: true, force: true });
         }
+    });
+
+    it("an account Zalo locked leaves the marker with its code: held locked at start until a new login", () => {
+        const acc = mkdtempSync(join(tmpdir(), "zalo-locked-"));
+        try {
+            assert.equal(writeLockedMarker(revokedFile(acc), { code: 210, at: 11 }), true);
+            assert.deepEqual(readRevokedMarker(revokedFile(acc)), { at: 11, via: "account-locked", code: 210 });
+            assert.equal(endedByMarker(acc), "locked", "not signed_out: a QR login alone does not fix it");
+            assert.deepEqual(heldAtStart(acc, { env: {} }), { state: "locked", at: 11, code: 210 });
+            assert.equal(heldAtStart(acc, { env: { ZALO_TAKE_BACK: "1" } }), null, "a take-back tries again");
+            // A kick after the lock: the later end wins; a lock after a kick: locked.
+            writeKickMarker(kickFile(acc), { via: "frame-3000", at: 12 });
+            assert.equal(endedByMarker(acc), "kicked");
+            writeLockedMarker(revokedFile(acc), { code: 212, at: 13 });
+            assert.deepEqual(heldAtStart(acc, { env: {} }), { state: "locked", at: 13, code: 212 });
+            // A refused login written over it is signed out again.
+            writeRevokedMarker(revokedFile(acc), { at: 14 });
+            assert.equal(endedByMarker(acc), "signed_out");
+            writeLockedMarker(revokedFile(acc), { code: 210, at: 15 });
+            clearKickMarker(kickFile(acc));
+            assert.equal(heldAtStart(acc, { env: {} }), null, "a login or a QR add clears it");
+        } finally {
+            rmSync(acc, { recursive: true, force: true });
+        }
+    });
+
+    it("endedBy reads the lock from the revoked marker's via", () => {
+        assert.equal(endedBy(null, { at: 1, via: "account-locked", code: 210 }), "locked");
+        assert.equal(endedBy(null, { at: 1, via: "session-revoked" }), "signed_out");
+        assert.equal(endedBy({ at: 0, via: "x" }, { at: 1, via: "account-locked" }), "locked");
+        assert.equal(endedBy({ at: 2, via: "x" }, { at: 1, via: "account-locked" }), "kicked");
     });
 
     it("round-trips a kick and forgets it", () => {

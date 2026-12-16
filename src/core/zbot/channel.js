@@ -47,6 +47,7 @@ const HEALTHY = new Set(["connected", "idle"]);
 const UNHEALTHY = Object.freeze({
     login_needed: "login_broken",
     signed_out: "signed_out",
+    locked: "locked",
     yielded: "yielded",
     kicked: "kicked",
     stopped: "stopped",

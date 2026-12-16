@@ -16,7 +16,8 @@
  * - With no presence (an always-on daemon, or one not wired to presence yet) a lease is accepted and holds nothing:
  *   the socket is connected anyway.
  * - While the account is yielded (another session of the same login holds it) or signed out (Zalo refuses the saved
- *   login), a create or a renew is refused: 409 with `code` YIELDED or SIGNED_OUT. Nothing takes the account back on
+ *   login), a create or a renew is refused: 409 with `code` YIELDED, SIGNED_OUT or ACCOUNT_LOCKED. Nothing takes the
+ *   account back on
  *   a lease; the user resumes it (`presence resume`) or adds it again by QR.
  */
 import { randomBytes } from "node:crypto";
@@ -30,11 +31,11 @@ export const LEASE_TTL = Object.freeze({ defaultSec: 90, minSec: 15, maxSec: 600
 /** Where the routes are mounted. */
 export const PRESENCE_PATH_PREFIX = "/zalo/presence";
 
-/** A lease request that cannot be served: `code` is INVALID, NOT_FOUND, TOO_MANY, YIELDED or SIGNED_OUT. */
+/** A lease request that cannot be served: `code` is INVALID, NOT_FOUND, TOO_MANY, YIELDED, SIGNED_OUT or ACCOUNT_LOCKED. */
 export class LeaseError extends Error {
     /**
      * @param {string} message
-     * @param {"INVALID"|"NOT_FOUND"|"TOO_MANY"|"YIELDED"|"SIGNED_OUT"} code
+     * @param {"INVALID"|"NOT_FOUND"|"TOO_MANY"|"YIELDED"|"SIGNED_OUT"|"ACCOUNT_LOCKED"} code
      */
     constructor(message, code) {
         super(message);
@@ -161,7 +162,7 @@ export function createLeaseStore({
     };
 }
 
-const STATUS = { INVALID: 400, NOT_FOUND: 404, TOO_MANY: 429, YIELDED: 409, SIGNED_OUT: 409 };
+const STATUS = { INVALID: 400, NOT_FOUND: 404, TOO_MANY: 429, YIELDED: 409, SIGNED_OUT: 409, ACCOUNT_LOCKED: 409 };
 
 /**
  * The routes under {@link PRESENCE_PATH_PREFIX}, for an express app, behind the agent's bearer check.

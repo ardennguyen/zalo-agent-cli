@@ -379,7 +379,8 @@ function readJsonBody(req, reply) {
  *   status, reload after a link or an unlink, nudge; src/core/zbot/channel.js `serve`). Without it the route answers 503.
  * @param {(o: {kind: string, cls: "socket"|"wait"}) => Promise<{release: () => void}>} [args.presenceGate] - the
  *   daemon's presence door (src/core/daemon-presence.js `admit`): an upload, a sync stage and a wait each hold the
- *   socket for their duration; a refusal (`code` YIELDED, SIGNED_OUT or WARMING) is answered with that code
+ *   socket for their duration; a refusal (`code` YIELDED, SIGNED_OUT, ACCOUNT_LOCKED or WARMING) is answered with
+ *   that code
  * @param {() => boolean} [args.leaseLost] - leased mode (src/core/fleet-lease.js `leaseLost`): once true, every route
  *   but `/stop` and `/status` is refused with LEASE_LOST (the daemon is on its way out)
  * @returns {Promise<{port: number, stop: () => void}>}
@@ -962,7 +963,8 @@ export function syncViaDaemon(accountDir, { stage, params = {}, onEvent, idleTim
                             error: body.error || `the daemon refused the request (HTTP ${res.statusCode})`,
                             busyStage: body.stage,
                             busySince: body.startedAt,
-                            // On-demand presence: YIELDED, SIGNED_OUT or WARMING (retry after retryAfterSec).
+                            // On-demand presence: YIELDED, SIGNED_OUT, ACCOUNT_LOCKED or WARMING (retry after
+                            // retryAfterSec).
                             ...(body.code ? { code: body.code } : {}),
                             ...(body.retryAfterSec !== undefined ? { retryAfterSec: body.retryAfterSec } : {}),
                         });

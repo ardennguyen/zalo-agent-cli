@@ -18,6 +18,7 @@ import {
     selectDaemonAccount,
     loginDaemonAccount,
     isStartLoginRefused,
+    accountLockedCode,
 } from "../core/daemon-account.js";
 import { getAccount, updateAccountName, updateAccountProfile } from "../core/accounts.js";
 import { CONFIG_DIR, getAccountDir, MEDIA_DIR, readSavedDevice, saveCredentials } from "../core/credentials.js";
@@ -171,7 +172,14 @@ import {
     sessionRenewedSystemEvent,
 } from "../core/session-renew.js";
 import { createSocketHost, EXIT_CODE } from "../core/socket-host.js";
-import { clearKickMarker, heldAtStart, kickFile, revokedFile, writeRevokedMarker } from "../core/kick-marker.js";
+import {
+    clearKickMarker,
+    heldAtStart,
+    kickFile,
+    revokedFile,
+    writeLockedMarker,
+    writeRevokedMarker,
+} from "../core/kick-marker.js";
 import { DEBUG_MARK, LOG_LEVELS, messageLineContent, messageLineMark } from "../core/log-sink.js";
 import { registerMCPWebhookCommands } from "./mcp-webhook.js";
 import { registerMCPApproverCommand } from "./mcp-approver.js";
@@ -844,8 +852,12 @@ export function registerMCPCommands(program) {
                 }
             };
             if (heldStart) {
+                const why = {
+                    kicked: "Another session took this account",
+                    locked: `Zalo locked or restricted this Zalo account (code ${heldStart.code ?? "?"})`,
+                }[heldStart.state];
                 console.error(
-                    `[mcp] ${heldStart.state === "kicked" ? "Another session took this account" : "Zalo refused this account's saved login"} ` +
+                    `[mcp] ${why ?? "Zalo refused this account's saved login"} ` +
                         "when its daemon last ran: starting with no Zalo connection (its Zalo Bots answer with a notice). " +
                         "Take it back with the fleet controller's start, `fleet restart --take-back`, or ZALO_TAKE_BACK=1.",
                 );
@@ -855,21 +867,37 @@ export function registerMCPCommands(program) {
                     await loginDaemonAccount(activeAcc);
                 } catch (e) {
                     gate.leave();
-                    console.error("[mcp] Pinned account login failed:", e.message);
-                    if (!isStartLoginRefused(e)) {
+                    const lockedCode = accountLockedCode(e);
+                    if (lockedCode !== null) {
+                        // Zalo locked or restricted the Zalo account itself (UI-22's user side): no login fixes it, so
+                        // stay up held off Zalo (`locked`, requests refused ACCOUNT_LOCKED) and leave the marker so a
+                        // restart stays held until a person acts. "account locked by Zalo" is what the fleet reads.
+                        console.error(
+                            `[mcp] Pinned account login failed: account locked by Zalo (code ${lockedCode}): ${e.message}`,
+                        );
+                        writeLockedMarker(revokedFile(accountDir), { code: lockedCode });
+                        heldStart = { state: "locked", at: Date.now(), code: lockedCode };
+                        console.error(
+                            "[mcp] Zalo locked or restricted this Zalo account: starting with no Zalo connection. Its " +
+                                "owner contacts Zalo support, then adds the account again by QR.",
+                        );
+                    } else if (isStartLoginRefused(e)) {
+                        // Zalo refused the saved login at start: the user's issue (a new QR login), not a fault. As
+                        // when Zalo refuses it in a running daemon: stay up signed out, serving the port, the status
+                        // and the Zalo Bots (notice-only), and leave the revoked marker so a restart stays signed out.
+                        // Exiting 1 made the unit restart it forever with its port closed.
+                        console.error("[mcp] Pinned account login failed:", e.message);
+                        writeRevokedMarker(revokedFile(accountDir));
+                        heldStart = { state: "signed_out", at: Date.now() };
+                        console.error(
+                            "[mcp] Zalo refused this account's saved login: starting with no Zalo connection (its Zalo " +
+                                "Bots answer with a notice). Add the account again by QR.",
+                        );
+                    } else {
+                        console.error("[mcp] Pinned account login failed:", e.message);
                         dropLock();
                         process.exit(1);
                     }
-                    // Zalo refused the saved login at start: the user's issue (a new QR login), not a fault. As when
-                    // Zalo refuses it in a running daemon: stay up signed out, serving the port, the status and the
-                    // Zalo Bots (notice-only), and leave the revoked marker so a restart stays signed out. Exiting 1
-                    // made the unit restart it forever with its port closed.
-                    writeRevokedMarker(revokedFile(accountDir));
-                    heldStart = { state: "signed_out", at: Date.now() };
-                    console.error(
-                        "[mcp] Zalo refused this account's saved login: starting with no Zalo connection (its Zalo " +
-                            "Bots answer with a notice). Add the account again by QR.",
-                    );
                 }
             }
             try {
@@ -2415,6 +2443,22 @@ export function registerMCPCommands(program) {
                     dropLock();
                     process.exit(EXIT_CODE.SESSION_REVOKED);
                 },
+                onLocked: (e) => {
+                    mediaLinks.revokeAll("the session ended");
+                    const code = accountLockedCode(e);
+                    console.error(
+                        `[mcp] Zalo locked or restricted this Zalo account (code ${code ?? "?"}): ${e?.message ?? e}. ` +
+                            "Its owner contacts Zalo support, then adds the account again by QR (`zalo-agent login`).",
+                    );
+                    // Kept for the next start either way: a restart stays held, off Zalo, until a new login.
+                    writeLockedMarker(revokedFile(accountDir), { code });
+                    // Locked: the daemon stays up (status, API, a QR re-add) and refuses requests; exit 4 only with
+                    // ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1.
+                    if (daemonPresence.lock(code)) return;
+                    accountState.note("locked", { exitCode: EXIT_CODE.SESSION_REVOKED, ...(code ? { code } : {}) });
+                    dropLock();
+                    process.exit(EXIT_CODE.SESSION_REVOKED);
+                },
             });
 
             // Wire listener and start
@@ -2428,6 +2472,12 @@ export function registerMCPCommands(program) {
                         heldAtStart: true,
                         ...(buffer.bots?.active?.() ? { botsOnly: true } : {}),
                     });
+                } else if (heldStart?.state === "locked") {
+                    // Locked: as when Zalo locked the account in this run; exit 4 only when told to.
+                    if (!daemonPresence?.lock(heldStart.code ?? null)) {
+                        dropLock();
+                        process.exit(EXIT_CODE.SESSION_REVOKED);
+                    }
                 } else if (heldStart) {
                     // Signed out: as when Zalo refused the login in this run; exit 4 only when told to.
                     if (!daemonPresence?.signOut(new Error("the saved login was refused before this start"))) {

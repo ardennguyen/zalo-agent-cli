@@ -161,6 +161,7 @@ describe("account_state tracker", () => {
     it("health states map to account states for the controller", () => {
         assert.equal(accountStateOfHealth(null, { running: false }), "stopped");
         assert.equal(accountStateOfHealth({ socket: { state: "idle" } }), "idle");
+        assert.equal(accountStateOfHealth({ socket: { state: "locked", code: 210 } }), "locked");
         assert.equal(accountStateOfHealth({ socket: { state: "up" } }), "connected");
         assert.equal(accountStateOfHealth({ socket: { state: "relogin" } }), "login_needed");
         assert.equal(accountStateOfHealth({ socket: { state: "down" } }), "connecting");

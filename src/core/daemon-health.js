@@ -71,6 +71,8 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
     let everUp = false;
     // Kicked, and the daemon kept up for its Zalo Bots only: `kicked` until a restart, whatever the old socket says.
     let kickHeld = false;
+    // Zalo's code when it locked or restricted the account (210, 212), shown with the `locked` state.
+    let lockedCode = null;
     let reconnects = 0;
     let lastClose = null;
     let lastEventAt = null;
@@ -110,7 +112,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             if (kickHeld) return;
             // A parked socket closed on purpose (on-demand presence), or one let go to another session or after a
             // refused login: that close is not a drop.
-            if (["stopping", "idle", "yielded", "signed-out"].includes(socketState)) return;
+            if (["stopping", "idle", "yielded", "signed-out", "locked"].includes(socketState)) return;
             lastClose = { code: code ?? null, at: now() };
             setState("down");
         },
@@ -145,6 +147,16 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             setState("signed-out");
         },
         /**
+         * Zalo locked or restricted the Zalo account itself: the daemon stays up, a person acts (with Zalo, then a new
+         * login).
+         * @param {number|null} [code] - Zalo's code (210, 212)
+         */
+        noteLocked(code = null) {
+            if (socketState === "stopping") return;
+            lockedCode = Number.isInteger(code) ? code : null;
+            setState("locked");
+        },
+        /**
          * What the socket supervisor says it is doing (src/zalo/socket.js). Up and down are still decided by
          * the listener's own events; this adds the states a person must be able to see from outside:
          * Zalo in maintenance, the account taken by another session, and a login being redone.
@@ -158,7 +170,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             // A wake from idle (or a resume): a new supervisor is connecting.
             if (["idle", "yielded"].includes(socketState) && ["connecting", "retrying", "offline"].includes(state))
                 return setState("connecting");
-            if (socketState === "signed-out") return;
+            if (socketState === "signed-out" || socketState === "locked") return;
             // Any other supervisor state ends a hold, but leaves up and down to the listener's events.
             if (["maintenance", "kicked", "relogin"].includes(socketState)) setState("down");
         },
@@ -238,6 +250,10 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
                 );
             if (socketState === "signed-out")
                 warnings.push("Zalo refuses the saved login (another browser took it); add the account again by QR");
+            if (socketState === "locked")
+                warnings.push(
+                    "Zalo locked or restricted this Zalo account; its owner contacts Zalo support, then adds it again by QR",
+                );
             if (webhook && webhook.pending && webhook.oldestPendingAgeMs >= WEBHOOK_AGE_WARN_MS) {
                 warnings.push(
                     `webhook backlog: ${webhook.pending} queued, oldest ${Math.round(webhook.oldestPendingAgeMs / 1000)}s` +
@@ -267,6 +283,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
                     since: iso(socketSince),
                     forSec: ageSec(socketSince, t),
                     reconnects,
+                    ...(socketState === "locked" && lockedCode !== null ? { code: lockedCode } : {}),
                     lastClose: lastClose && {
                         code: lastClose.code,
                         at: iso(lastClose.at),
@@ -339,7 +356,7 @@ export function renderPrometheus(s) {
             "zalo_presence_state",
             "gauge",
             "1 for the account's current state (idle, connecting, connected, kicked, yielded, login_needed, " +
-                "signed_out, maintenance).",
+                "signed_out, locked, maintenance).",
             [[`state="${esc(s.accountState.state)}",mode="${esc(s.presence?.mode ?? "always-on")}"`, 1]],
         );
     }

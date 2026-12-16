@@ -24,6 +24,7 @@ import {
 } from "../../src/zalo/login.js";
 import { browserHeadersFor, fetchSiteOf, secChUaFor, withBrowserHeaders } from "../../src/zalo/headers.js";
 import { FAKE, FAKE_CREDENTIALS, installFakeZalo } from "./fake-zalo-session.js";
+import { accountLockedCode, isStartLoginRefused } from "../../src/core/daemon-account.js";
 
 /**
  * The signkey Zalo expects: the MD5 of "zsecure", the call's name and every value in key order,
@@ -253,6 +254,23 @@ describe("the login against the fake Zalo", () => {
             loginWithSession(creds(), { ...OPTIONS, upkeep: false }),
             (e) => /Đăng nhập thất bại: zpw_sek is wrong/.test(e.message) && e.code === 600,
         );
+    });
+
+    it("an account Zalo locked (210) or whose identity it refuses (212) fails with that code, read as locked", async () => {
+        for (const answer of [
+            { sealedEnvelope: { error_code: 210, error_message: "locked", data: null } },
+            { body: { error_code: 212, error_message: "identity", data: null } },
+        ]) {
+            fake = installFakeZalo({ loginScript: [answer] });
+            const e = await loginWithSession(creds(), { ...OPTIONS, upkeep: false }).catch((err) => err);
+            const want = answer.sealedEnvelope?.error_code ?? answer.body.error_code;
+            assert.equal(e?.code, want);
+            assert.equal(accountLockedCode(e), want, "the daemon holds such an account locked");
+            assert.equal(isStartLoginRefused(e), false, "not a refused saved login");
+            assert.equal(fake.calls("getLoginInfo").length, 1, "asked once");
+            fake.uninstall();
+            fake = null;
+        }
     });
 
     it("a sealed envelope with an error and no code is still a refusal, never 'context init failed'", async () => {

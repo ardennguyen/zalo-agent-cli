@@ -706,7 +706,7 @@ export function createBotWorker({
         },
         /**
          * The account's login health: open (connected, parked, connecting after a healthy state) or closed with a
-         * reason (login_broken, signed_out, yielded, kicked, stopped, starting).
+         * reason (login_broken, signed_out, locked, yielded, kicked, stopped, starting).
          *
          * @param {{open: boolean, reason?: string|null}} g
          */

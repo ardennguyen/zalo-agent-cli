@@ -3,7 +3,7 @@ import { getActive, getAccount } from "./accounts.js";
 import { getAccountDir, loadCredentials } from "./credentials.js";
 import { loginWithCredentials, clearSession } from "./zalo-client.js";
 import { assertLeaseHeld } from "./fleet-lease.js";
-import { errorCodeOf } from "../zalo/errors.js";
+import { classifyServerError, errorCodeOf } from "../zalo/errors.js";
 
 /**
  * Zalo's codes for a saved login it no longer accepts, as `src/zalo/logout.js` reads them: 600 (another session took
@@ -21,6 +21,19 @@ const START_REFUSED_CODES = new Set([600, 102]);
 export function isStartLoginRefused(e) {
     if (START_REFUSED_CODES.has(errorCodeOf(e))) return true;
     return /session key|zpw_sek/i.test(String(e?.message ?? ""));
+}
+
+/**
+ * Zalo's code when a login failed because Zalo locked or restricted the Zalo account itself, else null: its login
+ * answer 210 (the account is locked) or 212 (its identity is not valid), the codes src/zalo/errors.js names
+ * `invalid-account`.
+ * Logging in again does not help; a person acts (with Zalo, then a new login). The daemon stays up `locked`.
+ * @param {unknown} e - the error a login threw
+ * @returns {number|null}
+ */
+export function accountLockedCode(e) {
+    const code = errorCodeOf(e);
+    return classifyServerError(code).kind === "invalid-account" ? code : null;
 }
 
 /** Validate a full numeric account ID without number coercion, names, or prefix matching. */

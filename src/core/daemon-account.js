@@ -3,6 +3,25 @@ import { getActive, getAccount } from "./accounts.js";
 import { getAccountDir, loadCredentials } from "./credentials.js";
 import { loginWithCredentials, clearSession } from "./zalo-client.js";
 import { assertLeaseHeld } from "./fleet-lease.js";
+import { errorCodeOf } from "../zalo/errors.js";
+
+/**
+ * Zalo's codes for a saved login it no longer accepts, as `src/zalo/logout.js` reads them: 600 (another session took
+ * it) and 102 ("the session key was improperly submitted or has reached its timeout").
+ */
+const START_REFUSED_CODES = new Set([600, 102]);
+
+/**
+ * Whether a daemon's start-up login failed because Zalo refused the saved login (only a new QR login fixes it), as
+ * opposed to anything else (Zalo not answering, a network error, the fleet lease, missing credentials): a refused one
+ * is the user's issue, and the daemon stays up signed out instead of exiting and being restarted in a loop.
+ * @param {unknown} e - the error `loginDaemonAccount` threw
+ * @returns {boolean}
+ */
+export function isStartLoginRefused(e) {
+    if (START_REFUSED_CODES.has(errorCodeOf(e))) return true;
+    return /session key|zpw_sek/i.test(String(e?.message ?? ""));
+}
 
 /** Validate a full numeric account ID without number coercion, names, or prefix matching. */
 export function parseAccountId(value) {

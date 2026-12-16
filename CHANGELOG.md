@@ -9,6 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.16.1] — 2026-12-16
+
+#### Fixed
+
+- **A daemon whose saved login Zalo refuses at start stays up signed out.** `mcp start` ended with exit 1 when Zalo refused the saved login as it started (`Đăng nhập thất bại: The session key was improperly submitted or has reached its timeout`, codes 102 and 600), so its systemd unit restarted it every few minutes, its port stayed closed and nothing said the account was signed out, though only a new QR login fixes it. It now does what a running daemon does when Zalo refuses its login: it stays up with no Zalo connection, serving its port, its status (`signed_out`) and its Zalo Bots (notice-only), refuses requests with `SIGNED_OUT`, and leaves the revoked marker, so a restart stays signed out until the account is added again by QR (`ZALO_EXIT_ON_SIGNED_OUT=1` still makes it exit 4). `listen` exits 4 with the marker, as when Zalo refuses its login while listening. Any other start failure (Zalo or the network not answering, the fleet lease, no saved login) still exits 1 and is retried.
+
 ## [3.16.0] — 2026-12-15
 
 #### Fixed

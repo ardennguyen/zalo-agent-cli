@@ -61,12 +61,15 @@ describe("the sealed device identity", () => {
         assert.equal(record.deviceId, DEVICE_IDS.WEB);
         assert.equal(bundle.preKeys.length, 3);
 
-        // The file on disk is sealed and does not leak the bundle's public key bytes or the registration id.
+        // The file on disk is sealed and does not leak the bundle's public key bytes or the plaintext record. The
+        // registration id is a short number that random sealed bytes can spell by chance, so look for the record's
+        // own JSON field (`"registrationId":<id>`, as the unsealed file would hold it), never the bare digits.
         const raw = readFileSync(e2eeDeviceFile(ownId));
         assert.equal(isSealed(raw), true);
         const text = raw.toString("latin1");
         assert.equal(text.includes(bundle.identityKey), false);
-        assert.equal(text.includes(String(record.registrationId)), false);
+        assert.equal(text.includes(`"registrationId":${record.registrationId}`), false);
+        assert.equal(text.includes('"registrationId"'), false);
 
         // Reloaded, it still holds the keys the bundle was built from.
         const loaded = loadE2eeDevice(ownId);

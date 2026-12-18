@@ -665,7 +665,9 @@ Xoá một tin nhắn ở phía bạn (`everyone: false`, mặc định) hoặc 
 ---
 
 ### `zalo_reminder`
-Tạo, liệt kê, xem chi tiết, xem danh sách phản hồi, sửa hoặc xoá nhắc hẹn (reminder) trong hội thoại 1-1 hoặc nhóm, tương đương nhóm lệnh `reminder`.
+Tạo, liệt kê, xem chi tiết, xem danh sách phản hồi, sửa hoặc xoá nhắc hẹn (reminder) trong hội thoại 1-1 hoặc nhóm, tương đương nhóm lệnh `reminder`. `create`, `list`, `edit`, `remove` dùng được cả trong tin nhắn riêng lẫn nhóm; `info` và `responses` chỉ có ở nhắc hẹn của nhóm.
+
+Mức cần (quy tắc Behaviour): `list`, `info`, `responses` cần `read`; `create` cần `reply` (Đọc và trả lời); `edit`, `remove` cần `full`.
 
 **Tham số:**
 | Tên | Kiểu | Mô tả |
@@ -683,7 +685,9 @@ Tạo, liệt kê, xem chi tiết, xem danh sách phản hồi, sửa hoặc xo�
 ---
 
 ### `zalo_note`
-Tạo/sửa ghi chú nhóm, liệt kê bảng tin nhóm (ghi chú, tin ghim, bình chọn), hoặc ghim/bỏ ghim tin nhắn văn bản ở đầu hội thoại, tương đương `group note-create`/`note-edit` và `msg pin`/`unpin`.
+Tạo/sửa ghi chú nhóm, liệt kê bảng tin nhóm (ghi chú, tin ghim, bình chọn), hoặc ghim/bỏ ghim tin nhắn văn bản ở đầu hội thoại, tương đương `group note-create`/`note-edit` và `msg pin`/`unpin`. Ghi chú chỉ có ở nhóm (Zalo giữ chúng trên bảng tin của nhóm).
+
+Mức cần (quy tắc Behaviour): `list` cần `read`; `create` cần `reply` (Đọc và trả lời); `edit`, `pin_message`, `unpin_message` cần `full`.
 
 **Tham số:**
 | Tên | Kiểu | Mô tả |
@@ -701,7 +705,9 @@ Tạo/sửa ghi chú nhóm, liệt kê bảng tin nhóm (ghi chú, tin ghim, bì
 ---
 
 ### `zalo_poll`
-Tạo, xem kết quả, bình chọn, rút bình chọn, thêm phương án, khoá hoặc chia sẻ khảo sát (poll) trong nhóm, tương đương nhóm lệnh `poll`.
+Tạo, xem kết quả, bình chọn, rút bình chọn, thêm phương án, khoá hoặc chia sẻ khảo sát (poll) trong nhóm, tương đương nhóm lệnh `poll`. Khảo sát chỉ có ở nhóm (Zalo không có khảo sát trong tin nhắn riêng).
+
+Mức cần (quy tắc Behaviour): `info` cần `read`; `create`, `vote`, `unvote`, `add_options`, `share` cần `reply` (Đọc và trả lời); `lock` cần `full`.
 
 **Tham số:**
 | Tên | Kiểu | Mô tả |

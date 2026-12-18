@@ -9,6 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.16.3] — 2026-12-18
+
+#### Changed
+
+- **Reminders, notes and polls are open to a `reply` caller for their everyday actions; changing or removing still needs `full`.** A Behaviour rule's `reply` level ("read and reply") covered sending, reacting and recalling, but every action of `zalo_reminder`, `zalo_note` and `zalo_poll` that was not a read needed `full`, so an assistant answering at `reply` could not set a reminder, add a note, start a poll or vote. Each board tool now goes action by action (`BOARD_ACTION_NEEDS` in `src/mcp/routed-threads.js`): `zalo_reminder` `create`, `zalo_note` `create` and `zalo_poll` `create`, `vote`, `unvote`, `add_options` and `share` need `reply`; `zalo_reminder` `edit` and `remove`, `zalo_note` `edit`, `pin_message` and `unpin_message`, and `zalo_poll` `lock` need `full` (`remove` and `lock` are still asked about first). `zalo_reminder` `responses` only reads now (`read`; it needed `full`). Reminders work in DMs and groups alike; notes and polls stay a group's only, as Zalo has them. The three tools' descriptions say which action needs which level.
+
 ## [3.16.2] — 2026-12-16
 
 #### Added
@@ -1445,7 +1451,10 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.16.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.16.3...v3.0-dev
+[3.16.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.3
+[3.16.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.2
+[3.16.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.1
 [3.16.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.0
 [3.15.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.15.0
 [3.14.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.14.0

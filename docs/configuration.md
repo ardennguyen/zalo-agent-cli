@@ -639,7 +639,12 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   a tagged My Documents message). A message a route of the table, a Zalo Bot's handler or the default route gave it
   called nobody: a reply quoting it is routed like any message.
 - **What a tool call needs**: reading `read`; sending, forwarding, reacting, recalling, typing and marking read
-  `reply`; anything that changes the account or a conversation `full`. Every tool and list uses the one decision: a
+  `reply`; anything that changes the account or a conversation `full`. A conversation's board goes action by action
+  (`BOARD_ACTION_NEEDS`, src/mcp/routed-threads.js): `zalo_reminder` `list`, `info`, `responses`, `zalo_note` `list`
+  and `zalo_poll` `info` read; `zalo_reminder` `create` (in a DM or a group), `zalo_note` `create` and `zalo_poll`
+  `create`, `vote`, `unvote`, `add_options`, `share` are `reply`; `zalo_reminder` `edit`, `remove`, `zalo_note`
+  `edit`, `pin_message`, `unpin_message` and `zalo_poll` `lock` are `full` (`remove` and `lock` are also asked about
+  first). Every tool and list uses the one decision: a
   conversation the call names is checked there (a message, a poll or a reminder named without it, in the one the cache
   knows; one the cache does not know is refused unless the caller has the owner's rights, `OUTSIDE_SENDER_RULE`,
   `FOR_MSG_REQUIRED` or `CALLER_LEVEL`); a call naming none acts account-wide

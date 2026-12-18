@@ -634,7 +634,12 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   lời agent, tin My Documents có gắn thẻ). Tin mà một luồng trong bảng, handler của Zalo Bot hay luồng mặc định giao
   cho agent thì không gọi ai: tin trả lời trích nó được phân công như mọi tin khác.
 - **Một lệnh tool cần gì**: đọc cần `read`; gửi, chuyển tiếp, thả cảm xúc, thu hồi, đang gõ và đánh dấu đã đọc cần
-  `reply`; mọi thứ thay đổi tài khoản hay cuộc trò chuyện cần `full`. Mọi tool và danh sách dùng cùng một quyết định: cuộc
+  `reply`; mọi thứ thay đổi tài khoản hay cuộc trò chuyện cần `full`. Bảng tin của một cuộc trò chuyện xét theo từng
+  action (`BOARD_ACTION_NEEDS`, src/mcp/routed-threads.js): `zalo_reminder` `list`, `info`, `responses`, `zalo_note`
+  `list` và `zalo_poll` `info` cần `read`; `zalo_reminder` `create` (trong tin nhắn riêng hay nhóm), `zalo_note`
+  `create` và `zalo_poll` `create`, `vote`, `unvote`, `add_options`, `share` cần `reply`; `zalo_reminder` `edit`,
+  `remove`, `zalo_note` `edit`, `pin_message`, `unpin_message` và `zalo_poll` `lock` cần `full` (`remove` và `lock`
+  còn được hỏi lại trước). Mọi tool và danh sách dùng cùng một quyết định: cuộc
   trò chuyện mà lệnh nêu được kiểm ở đó (tin nhắn, bình chọn hay nhắc hẹn nêu không kèm cuộc trò chuyện thì theo cuộc bộ
   nhớ đệm biết; cuộc bộ nhớ đệm không biết bị từ chối trừ khi bên gọi có quyền của chủ, `OUTSIDE_SENDER_RULE`,
   `FOR_MSG_REQUIRED` hoặc `CALLER_LEVEL`); lệnh không nêu cuộc nào là việc

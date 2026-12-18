@@ -146,7 +146,10 @@ export const ACCOUNT_TOOLS = new Set([
     "zalo_coverage",
 ]);
 
-/** The actions that only read, on the tools that take an `action`. Anything else changes something (`full`). */
+/**
+ * The actions that only read, on the tools that take an `action` (the board tools: {@link BOARD_ACTION_NEEDS}).
+ * Anything else changes something (`full`).
+ */
 const READ_ACTIONS = new Set([
     "list",
     "get",
@@ -213,6 +216,42 @@ const TOOL_NEEDS = {
 };
 
 /**
+ * A conversation's board (reminders, notes, polls), action by action (owner, 2026-12-18: "Read and reply" includes
+ * notes, polls and reminders; the actions that change or delete need more): reading it is `read`; adding to it as
+ * people in the conversation do (a reminder, a note, a poll, a vote, an option, sharing a poll) is `reply`; changing or
+ * removing what is there (edit, remove, lock, pinning a message) is `full`, and the ones Zalo asks about first stay
+ * guarded (src/core/confirm-guard.js: `reminder remove`, `poll lock`). An action not listed needs `full`.
+ * Reminders live in DMs and groups alike (their DM requests are the `oneone` ones, src/zalo/api/boards.js); notes and
+ * polls are a group's only (their requests name a `group_id`).
+ */
+export const BOARD_ACTION_NEEDS = Object.freeze({
+    zalo_reminder: Object.freeze({
+        list: "read",
+        info: "read",
+        responses: "read",
+        create: "reply",
+        edit: "full",
+        remove: "full",
+    }),
+    zalo_note: Object.freeze({
+        list: "read",
+        create: "reply",
+        edit: "full",
+        pin_message: "full",
+        unpin_message: "full",
+    }),
+    zalo_poll: Object.freeze({
+        info: "read",
+        create: "reply",
+        vote: "reply",
+        unvote: "reply",
+        add_options: "reply",
+        share: "reply",
+        lock: "full",
+    }),
+});
+
+/**
  * What one tool call needs: `read`, `reply` or `full`.
  *
  * @param {string} tool
@@ -223,6 +262,8 @@ export function toolNeed(tool, args = {}) {
     if (TOOL_NEEDS[tool]) return TOOL_NEEDS[tool];
     const action = typeof args?.action === "string" ? args.action : null;
     if (!action) return "full";
+    if (BOARD_ACTION_NEEDS[tool])
+        return Object.hasOwn(BOARD_ACTION_NEEDS[tool], action) ? BOARD_ACTION_NEEDS[tool][action] : "full";
     if (REPLY_ACTIONS.has(action) && tool === "zalo_conversation") return "reply";
     if (tool === "zalo_profile" && action === "settings") return "read";
     if (tool === "zalo_profile" && action === "presence_resume") return "read";

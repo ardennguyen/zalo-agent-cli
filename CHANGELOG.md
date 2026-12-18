@@ -9,6 +9,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Changed
+
+- **Reminders, notes and polls are open to a `reply` caller for their everyday actions; changing or removing still needs `full`.** A Behaviour rule's `reply` level ("read and reply") covered sending, reacting and recalling, but every action of `zalo_reminder`, `zalo_note` and `zalo_poll` that was not a read needed `full`, so an assistant answering at `reply` could not set a reminder, add a note, start a poll or vote. Each board tool now goes action by action (`BOARD_ACTION_NEEDS` in `src/mcp/routed-threads.js`): `zalo_reminder` `create`, `zalo_note` `create` and `zalo_poll` `create`, `vote`, `unvote`, `add_options` and `share` need `reply`; `zalo_reminder` `edit` and `remove`, `zalo_note` `edit`, `pin_message` and `unpin_message`, and `zalo_poll` `lock` need `full` (`remove` and `lock` are still asked about first). `zalo_reminder` `responses` only reads now (`read`; it needed `full`). Reminders work in DMs and groups alike; notes and polls stay a group's only, as Zalo has them. The three tools' descriptions say which action needs which level.
+
 ## [3.16.2] — 2026-12-16
 
 #### Added

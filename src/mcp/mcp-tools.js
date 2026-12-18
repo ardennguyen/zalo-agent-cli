@@ -3588,7 +3588,10 @@ export function registerTools(
                 "Create, list, inspect, view responses, edit, or remove reminders in a Zalo DM or group thread. " +
                 "Actions: 'create' (requires threadId, title), 'list' (requires threadId), 'info' (requires reminderId, group only), " +
                 "'responses' (requires reminderId, group only), 'edit' (requires reminderId, threadId, title), " +
-                "'remove' (requires reminderId, threadId; it cannot be undone, so it is asked about first: `confirm`, `dryRun`).",
+                "'remove' (requires reminderId, threadId; it cannot be undone, so it is asked about first: `confirm`, `dryRun`). " +
+                "Reminders work in DMs and groups alike; 'info' and 'responses' exist for group reminders only. " +
+                "Levels (Behaviour rules): 'list', 'info', 'responses' read; 'create' is answering (`reply`); " +
+                "'edit' and 'remove' change what is there (`full`).",
             inputSchema: z.object({
                 action: z
                     .enum(["create", "list", "info", "responses", "edit", "remove"])
@@ -3796,7 +3799,10 @@ export function registerTools(
                 "a cached text message at the top of a conversation. " +
                 "Actions: 'create' (requires groupId, title), 'edit' (requires groupId, noteId, title), " +
                 "'list' (requires groupId; every board item unless page or count is given), 'pin_message' (requires msgId; threadId optional if cached), " +
-                "'unpin_message' (requires msgId; threadId optional if cached).",
+                "'unpin_message' (requires msgId; threadId optional if cached). " +
+                "Notes are a group's only (Zalo keeps them on a group's board). " +
+                "Levels (Behaviour rules): 'list' reads; 'create' is answering (`reply`); 'edit', 'pin_message' and " +
+                "'unpin_message' change what is there (`full`).",
             inputSchema: z.object({
                 action: z
                     .enum(["create", "edit", "list", "pin_message", "unpin_message"])
@@ -3994,7 +4000,10 @@ export function registerTools(
                 "Actions: 'create' (requires groupId, question, options with >=2 items), 'info' (requires pollId), " +
                 "'vote' (requires pollId, optionIds), 'unvote' (requires pollId), " +
                 "'add_options' (requires pollId, options), 'lock' (requires pollId; closing a poll cannot be undone, so it is " +
-                "asked about first: `confirm`, `dryRun`), 'share' (requires pollId).",
+                "asked about first: `confirm`, `dryRun`), 'share' (requires pollId). " +
+                "Polls are a group's only (Zalo has no poll in a DM). " +
+                "Levels (Behaviour rules): 'info' reads; 'create', 'vote', 'unvote', 'add_options' and 'share' are " +
+                "answering (`reply`); 'lock' closes the poll for everyone (`full`).",
             inputSchema: z.object({
                 action: z
                     .enum(["create", "info", "vote", "unvote", "add_options", "lock", "share"])

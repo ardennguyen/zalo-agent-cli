@@ -376,6 +376,15 @@ export const READS = {
     },
 
     // ── stickers and GIFs (S4 reads) ───────────────────────────────────────
+    "sticker-categories": {
+        host: "sticker",
+        path: "/api/message/sticker/category/list/v2",
+        cmd: 12020,
+        what: "The sticker packs the account can use (pack ids, and the link to their full list)",
+        args: [],
+        body: () => "",
+        verified: false, // set true once seen answering on a live account (tests/unit/reads.test.js holds every read to it)
+    },
     "sticker-category": {
         host: "sticker",
         path: "/api/message/sticker/category/detail",

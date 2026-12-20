@@ -413,16 +413,26 @@ export function createUsageCache({
  * Start a daemon's usage cache ({@link createUsageCache}) and register it, so every reader in this process
  * ({@link describeStorage}, {@link checkDiskRoom}, the storage pass; downloads and purges through
  * {@link noteUsageBytes}) uses it instead of walking the disk on the event loop. With no figure yet, a first walk
- * starts in the background. `stop()` unregisters it.
+ * starts in the background, and a figure older than the TTL is walked again on a timer. `stop()` unregisters it and
+ * stops the timer.
  *
- * @param {Parameters<typeof createUsageCache>[0]} args
+ * @param {Parameters<typeof createUsageCache>[0] & {checkEveryMs?: number}} args - `checkEveryMs`: how often the
+ *   timer looks (default the TTL; 0: no timer)
  * @returns {object} the cache, with `stop()`
  */
 export function startUsageCache(args) {
     const cache = createUsageCache(args);
     usageCaches.set(cache.ownId, cache);
     if (!cache.measured()) cache.refresh().catch((e) => args.log?.(`[storage] measuring usage failed: ${e.message}`));
+    // A figure older than the TTL is walked again on its own, not only when someone reads it: the fleet controller
+    // and SAGENT read the saved figure (quota-state.json), never the cache, so files written beside the daemon (a
+    // `sync-media` run from the CLI) were not counted until an account's usage page was opened (2026-12-21: 84 MB
+    // shown for 138 MB). `snapshot()` starts the walk when the figure is stale; the timer only asks.
+    const every = Number.isFinite(args.checkEveryMs) ? args.checkEveryMs : USAGE_TTL_MS;
+    const timer = every > 0 ? setInterval(() => cache.snapshot(), every) : null;
+    timer?.unref?.();
     cache.stop = () => {
+        if (timer) clearInterval(timer);
         if (usageCaches.get(cache.ownId) === cache) usageCaches.delete(cache.ownId);
     };
     return cache;

@@ -15,6 +15,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
+- **The protocol version announced to Zalo is 699** (`zpw_ver`, `client_version`; `ZALO_API_VERSION` still overrides), as Zalo's current clients send it (it was 695).
+
 - **An attachment Zalo no longer keeps is taken from zCloud more often.** An own message restored with a sender of `0` or empty now finds its zCloud backup (the backup is keyed with the account's id, as Zalo keys it), and a link known to be dead is no longer skipped when zCloud lists the file inside the CDN's window: zCloud is asked, as Zalo falls back to it on any CDN failure. A `sync`'s media stage reports `dead` (known dead links skipped), `oldInCloud` (listed in zCloud but not fetched: no cloud key stored), `cloudBacked` and `fromCloud`, and a stage with dead or unfetched files is `partial`, not `ok`.
 
 ## [3.16.3] — 2026-12-18

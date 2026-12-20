@@ -24,9 +24,9 @@ export const API_TYPE = 30;
  * The protocol version announced when `ZALO_API_VERSION` is not set:
  * `zpw_ver` on every HTTP and WebSocket URL and `client_version` in the login
  * calls, for every call alike. The previous engine defaulted to 685; Zalo's current
- * clients were on 695 when this was last moved (2026-11-06; it was 694).
+ * clients were on 699 when this was last moved (2026-12-21; it was 695, the Web build of 2026-11-06).
  */
-export const DEFAULT_API_VERSION = 695;
+export const DEFAULT_API_VERSION = 699;
 
 /** The `computer_name` sent in the login, server-info and logout calls. */
 export const COMPUTER_NAME = "Web";

@@ -30,16 +30,35 @@ import { randomBytes } from "node:crypto";
 import { leaseHeldHere } from "./fleet-lease.js";
 import { reasonCode } from "./reason-codes.js";
 
+/** The stages of `sync`, by the name of their `--no-<stage>` switch: a sync job's `stages` picks among them. */
+export const JOB_STAGES = Object.freeze(["messages", "reactions", "conv-state", "boards", "cloud", "media"]);
+
 /** Kind -> the CLI arguments after `--json --account <id>`. */
 export const JOB_KINDS = Object.freeze({
-    sync: (o) => ["sync", ...(o.days ? ["--days", String(o.days)] : [])],
+    // `force` restores messages even when nothing is missing (`--force`); `stages` runs only those (the others `--no-`).
+    sync: (o) => [
+        "sync",
+        ...(o.days ? ["--days", String(o.days)] : []),
+        ...(o.force ? ["--force"] : []),
+        ...(o.stages ? JOB_STAGES.filter((s) => !o.stages.includes(s)).map((s) => `--no-${s}`) : []),
+    ],
     "sync-quick": () => ["sync", "--no-messages"],
-    "sync-media": () => ["sync-media"],
+    // `retryDead` asks again links that answered 404/410, `allHistory` looks past the last restore's window,
+    // `fromZcloud` fetches from the account's zCloud with its stored cloud key.
+    "sync-media": (o) => [
+        "sync-media",
+        ...(o.retryDead ? ["--retry-dead"] : []),
+        ...(o.allHistory ? ["--all-history"] : []),
+        ...(o.fromZcloud ? ["--from-zcloud"] : []),
+    ],
     purge: (o) => ["db", "purge", "--yes", ...(o.dryRun ? ["--dry-run"] : [])],
 });
 
 /** Kinds whose run asks the owner's phone to confirm. */
 export const PHONE_KINDS = Object.freeze(["sync"]);
+
+/** Whether this run asks the phone: a sync whose stages include the message restore. */
+const asksPhone = (kind, o = {}) => PHONE_KINDS.includes(kind) && (!o.stages || o.stages.includes("messages"));
 
 export const JOB_STATES = Object.freeze(["running", "succeeded", "failed", "cancelled"]);
 
@@ -63,6 +82,35 @@ export const STAGE_STATES = Object.freeze([
 
 /** Phone states: asking (the request goes out), waiting (the prompt shows on the phone), confirmed, not-needed. */
 export const PHONE_STATES = Object.freeze(["asking", "waiting", "confirmed", "not-needed"]);
+
+/**
+ * A job's options past `days` and `dryRun`, checked: {value} or {error}. sync: `force` (boolean; needs the message
+ * stage), `stages` (a non-empty list of JOB_STAGES). sync-media: `retryDead`, `allHistory`, `fromZcloud` (booleans).
+ *
+ * @param {string} kind
+ * @param {object} body
+ * @returns {{value?: object, error?: string}}
+ */
+export function jobOptions(kind, body = {}) {
+    const flags = { sync: ["force"], "sync-media": ["retryDead", "allHistory", "fromZcloud"] }[kind] ?? [];
+    const value = {};
+    for (const k of ["force", "retryDead", "allHistory", "fromZcloud"]) {
+        if (body[k] === undefined || body[k] === null || body[k] === false) continue;
+        if (body[k] !== true) return { error: `${k} is true or false` };
+        if (!flags.includes(k)) return { error: `${k} applies to ${k === "force" ? "a sync" : "sync-media"} only` };
+        value[k] = true;
+    }
+    if (body.stages !== undefined && body.stages !== null) {
+        if (kind !== "sync") return { error: "stages applies to a sync only" };
+        const list = body.stages;
+        if (!Array.isArray(list) || !list.length || list.some((s) => !JOB_STAGES.includes(s)))
+            return { error: `stages is a non-empty list of: ${JOB_STAGES.join(", ")}` };
+        value.stages = JOB_STAGES.filter((s) => list.includes(s));
+    }
+    if (value.force && value.stages && !value.stages.includes("messages"))
+        return { error: "force restores messages: include the messages stage" };
+    return { value };
+}
 
 /** Counts only (numbers, booleans), one level: a stage's stats as a job shows them. */
 function counts(stats) {
@@ -211,8 +259,10 @@ export function createFleetJobs({
             accountId: ownId,
             kind,
             state: "running",
-            phonePrompt: PHONE_KINDS.includes(kind),
-            params: { ...(opts.days ? { days: opts.days } : {}), ...(opts.dryRun ? { dryRun: true } : {}) },
+            phonePrompt: asksPhone(kind, opts),
+            params: Object.fromEntries(
+                Object.entries(opts).filter(([, v]) => v !== null && v !== undefined && v !== false),
+            ),
             startedAt: new Date(now()).toISOString(),
             endedAt: null,
             exitCode: null,
@@ -220,7 +270,7 @@ export function createFleetJobs({
             error: null,
             // Each stage of the run as it happens, and the phone prompt's state (sync kinds; empty for the others).
             stages: [],
-            phone: PHONE_KINDS.includes(kind) ? null : "not-needed",
+            phone: asksPhone(kind, opts) ? null : "not-needed",
         };
         const run = startCli(args, {
             onProgress: (e) => {
@@ -331,7 +381,12 @@ export function createFleetJobs({
                 });
                 return true;
             }
-            const job = start(ownId, kind, { days, dryRun: body.dryRun === true }, `${ctx.who} ${ctx.ip}`);
+            const opts = jobOptions(kind, body);
+            if (opts.error) {
+                send(res, 400, { error: opts.error, code: "INVALID_JOB_OPTIONS" });
+                return true;
+            }
+            const job = start(ownId, kind, { days, dryRun: body.dryRun === true, ...opts.value }, `${ctx.who} ${ctx.ip}`);
             send(res, 202, view(job));
             return true;
         }

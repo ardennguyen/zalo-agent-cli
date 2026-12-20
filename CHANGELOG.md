@@ -9,6 +9,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **Fleet account jobs take the sync's own options.** `POST /accounts/<ownId>/jobs` accepts, for a `sync`, `force` (restore messages even when nothing is missing, `--force`) and `stages` (run only those stages, the others skipped: `messages`, `reactions`, `conv-state`, `boards`, `cloud`, `media`; the phone is asked only when `messages` is among them), and, for a `sync-media`, `retryDead`, `allHistory` and `fromZcloud`. An option that does not fit the job is refused with `400 INVALID_JOB_OPTIONS`; the options given are kept in the job's `params`. Before, a job could only set `days`, so a forced or a single-stage sync could not be started from a fleet's console.
+
 ## [3.16.3] — 2026-12-18
 
 #### Changed

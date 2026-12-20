@@ -14,7 +14,16 @@ export { createDrStore, loginWithSession, stopUpkeep } from "./login.js";
 export { qrLogin } from "./qr-login.js";
 export { TRUST_FILE, createTrustStore } from "./trust-store.js";
 export { generateDeviceFingerprint } from "./device-fingerprint.js";
-export { API_TYPE, DEFAULT_API_VERSION, getProfile, resolveApiVersion, resolveQrFlow } from "./profile.js";
+export {
+    API_TYPE,
+    DEFAULT_API_VERSION,
+    detectedVersion,
+    getProfile,
+    resolveApiVersion,
+    resolveQrFlow,
+    useDetectedApiVersion,
+} from "./profile.js";
+export { detectWebApiVersion, parseApiVersion } from "./web-version.js";
 export * from "./enums.js";
 export * from "./errors.js";
 

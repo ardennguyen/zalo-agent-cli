@@ -5,6 +5,7 @@
 
 import { join } from "node:path";
 import { getActive } from "./accounts.js";
+import { applyApiVersion } from "./api-version.js";
 import { CONFIG_DIR, getAccountDir, loadCredentials, saveCredentials } from "./credentials.js";
 import { loadTestFakeSession, resolveTestFakeApi } from "./test-fake-session.js";
 import { LeaseError, assertLeaseHeld, leasedMode } from "./fleet-lease.js";
@@ -46,6 +47,9 @@ export function isLoggedIn() {
  * @throws {Error} when ZALO_API_VERSION is invalid -- before any request is made
  */
 function buildOptions(proxyUrl) {
+    // The version Zalo's web client announces now, as last read and kept (./api-version.js; a stale one is read again in
+    // the background for the next session). ZALO_API_VERSION still wins.
+    applyApiVersion();
     return buildSessionOptions(proxyUrl, { logging: !process.env.ZALO_JSON_MODE });
 }
 

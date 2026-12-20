@@ -13,8 +13,8 @@
  * maintenance switch) are read from `getServerInfo` by the items that use
  * them and are not duplicated here.
  *
- * The announced version is {@link DEFAULT_API_VERSION}, Zalo's current client
- * version.
+ * The announced version is `ZALO_API_VERSION` when set, else the one Zalo's web client announces now (read from its
+ * public page, ./web-version.js, kept by the app), else {@link DEFAULT_API_VERSION}.
  */
 
 /** The client class this CLI announces as: `zpw_type` and `type`. */
@@ -47,10 +47,26 @@ export const ACCEPT_LANGUAGE = "en-US,en;q=0.9";
 /** Marks a bad ZALO_API_VERSION, so callers do not mistake it for a revoked session. */
 export const API_VERSION_INVALID = "ZALO_API_VERSION_INVALID";
 
+/** The version Zalo's web client announces now, as the app last read it (./web-version.js), or null. */
+let detectedApiVersion = null;
+
+/**
+ * Use the version read from Zalo's web client for every session built after this (null: back to the default). The app
+ * reads it and keeps it (src/core/api-version.js); `ZALO_API_VERSION` still wins.
+ *
+ * @param {number|null} version
+ */
+export function useDetectedApiVersion(version) {
+    detectedApiVersion = Number.isSafeInteger(version) && version > 0 ? version : null;
+}
+
+/** The version in use from Zalo's web client, or null when none was read. */
+export const detectedVersion = () => detectedApiVersion;
+
 /**
  * The protocol version to announce: `ZALO_API_VERSION` when set (a rollback
  * switch, for example 685 for the previous engine's default), otherwise
- * {@link DEFAULT_API_VERSION}. An empty or blank value counts as unset.
+ * the version read from Zalo's web client ({@link useDetectedApiVersion}), else {@link DEFAULT_API_VERSION}. An empty or blank value counts as unset.
  *
  * @param {object} [env] - the environment to read, `process.env` by default
  * @returns {number}
@@ -60,7 +76,7 @@ export const API_VERSION_INVALID = "ZALO_API_VERSION_INVALID";
 export function resolveApiVersion(env = process.env) {
     const raw = env.ZALO_API_VERSION;
     const value = raw === undefined ? "" : String(raw).trim();
-    if (value === "") return DEFAULT_API_VERSION;
+    if (value === "") return detectedApiVersion ?? DEFAULT_API_VERSION;
     const n = Number(value);
     if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(n)) {
         const err = new Error(

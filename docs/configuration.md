@@ -936,7 +936,8 @@ restart; a `signed_out` or `yielded` daemon comes back, a parked one keeps it fo
 | `ZALO_LOG_FORMAT` | yes | `text` (default, timestamped lines) or `json` (one object per line) | | |
 | `ZALO_LOG_MAX_SIZE`, `ZALO_LOG_KEEP` | yes | rotate `daemon.log` at this size (default `50m`, at least `4k`) and keep this many files (default 3) | | |
 | `ZALO_AGENT_NO_UPDATE_CHECK` |  | any value: never run the `npm view` update check | | |
-| `ZALO_API_VERSION` |  | protocol version announced to Zalo. Default 699 | | |
+| `ZALO_API_VERSION` |  | protocol version announced to Zalo. Unset: the one Zalo's web client announces now (read from its public chat page at most every 6 h, kept in `zalo-web-version.json`), never below the built-in 699 | | |
+| `ZALO_API_VERSION_AUTO` |  | `0` stops reading the version from Zalo's web page (the built-in 699 is then announced). Default on | | |
 | `ZALO_QR_FLOW` |  | which QR login `login` uses: `official` (default: the login sequence Zalo itself uses, with no `verify-client` call, every session redirect of that sequence followed, and the second QR an account with a trusted device is asked to scan, which makes this client a trusted companion device), the only QR login. `legacy` was removed in 3.0.0; it and any other value are refused before Zalo is contacted | | |
 | `ZALO_NET_PROBE` |  | what a daemon asks to learn whether the network is up while its socket is down (every 10 s): a URL, default a global search engine's lightweight page, or `off` to assume the network is always up and contact nothing but Zalo | | |
 | `ZALO_STORAGE_PROVIDER` |  | key provider that protects the saved files at rest: `dpapi`, `keychain`, `secret-service`, `systemd-creds`, `kms`, `passphrase`, `env`. Default by platform; a Linux server without a desktop keyring must set one. See [security.md](security.md) | | |

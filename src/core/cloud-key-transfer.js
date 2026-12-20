@@ -16,9 +16,9 @@
  * time instead (`cloud get --key-stdin` / `--key-prompt`).
  *
  * The orchestration in {@link requestCloudKey} is written over injected transports so it runs offline in tests and so
- * the live send (the socket, or the daemon channel when a daemon holds it) is supplied only by the explicit `cloud key
- * setup` command — never by a code path that runs on its own. Registering the device and requesting the key are LIVE,
- * owner-present steps; nothing here taps the phone unless that command is run.
+ * the live send (the socket, or the daemon's own socket) is supplied by `cloud key setup`, a QR login, or a running
+ * daemon's key step (src/core/after-login.js: each session and plan event, as Zalo does; owner decision 2026-12-21).
+ * The phone answers a registered device without a prompt.
  *
  * SECRETS: no key byte is logged, printed or put in `--json`. A returned/stored key is written only sealed, or held in
  * the caller's memory.
@@ -337,8 +337,7 @@ export function makeCloudKeyUnwrapper({ ownId }) {
 
 /**
  * Receive the cloud key from the phone and seal it. The caller supplies the live transports (`sendRequest`,
- * `subscribe`) from the account's socket, or the daemon channel when a daemon holds it; this function is reached only by
- * the explicit `cloud key setup` command, never automatically. It requires a registered device.
+ * `subscribe`) from the account's socket, or the daemon's own (see the module note). It requires a registered device.
  *
  * @param {object} args
  * @param {string} args.ownId

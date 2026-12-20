@@ -117,6 +117,18 @@ describe("account jobs", () => {
         assert.deepEqual(JOB_KINDS["sync-media"]({}), ["sync-media"]);
     });
 
+    it("cloud-key runs `cloud key setup --confirm`, with no phone prompt and no options", async () => {
+        const { call, started } = await rig();
+        const r = await call(`/accounts/${A}/jobs`, { method: "POST", body: { kind: "cloud-key" } });
+        assert.equal(r.status, 202);
+        assert.equal(r.body.phonePrompt, false);
+        assert.deepEqual(started[0].args, ["--json", "--account", A, "cloud", "key", "setup", "--confirm"]);
+        for (const body of [{ days: 3 }, { force: true }, { stages: ["cloud"] }, { fromZcloud: true }]) {
+            const bad = await call(`/accounts/${B}/jobs`, { method: "POST", body: { kind: "cloud-key", ...body } });
+            assert.equal(bad.status, 400, JSON.stringify(body));
+        }
+    });
+
     it("a sync can be forced or run only some stages; sync-media can retry dead links and read zCloud", async () => {
         const { call, started } = await rig();
         const forced = await call(`/accounts/${A}/jobs`, { method: "POST", body: { kind: "sync", force: true } });
@@ -133,8 +145,14 @@ describe("account jobs", () => {
         assert.equal(cloudOnly.body.phonePrompt, false, "no message stage: the phone is not asked");
         assert.equal(cloudOnly.body.phone, "not-needed");
         assert.deepEqual(started[1].args, [
-            "--json", "--account", B, "sync",
-            "--no-messages", "--no-reactions", "--no-conv-state", "--no-boards",
+            "--json",
+            "--account",
+            B,
+            "sync",
+            "--no-messages",
+            "--no-reactions",
+            "--no-conv-state",
+            "--no-boards",
         ]);
 
         const media = await call(`/accounts/${C}/jobs`, {

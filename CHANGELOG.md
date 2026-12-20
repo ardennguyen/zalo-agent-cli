@@ -11,9 +11,15 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Added
 
+- **A running `listen` / `mcp start` daemon fetches the account's zCloud key on its own**, as Zalo does: at each session start while no key is stored and the account has a zCloud plan or files in zCloud, when zCloud says a plan was set up (the key is fetched again even when one is held), and when the plan changes to a paid one. The phone answers the engine's registered device without a prompt; a request is re-sent up to 3 times, 5 s apart, and a failed try waits 6 hours unless a plan event comes. When the phone refuses, the daemon does not ask again until the next plan event or `cloud key setup`. An account that bought a plan after its QR login now gets its key without logging in again. On a free plan the key is kept while zCloud still holds files. Each request is one line in `daemon.log`.
+
+- **`cloud key setup --confirm` works beside a running daemon**: the daemon registers the device and fetches the key on its own socket (before, the daemon had to be stopped first). With `--json` the result says `viaDaemon: true`. A fleet's account jobs take a new kind, `cloud-key`, which runs it (no options, no phone prompt).
+
 - **Fleet account jobs take the sync's own options.** `POST /accounts/<ownId>/jobs` accepts, for a `sync`, `force` (restore messages even when nothing is missing, `--force`) and `stages` (run only those stages, the others skipped: `messages`, `reactions`, `conv-state`, `boards`, `cloud`, `media`; the phone is asked only when `messages` is among them), and, for a `sync-media`, `retryDead`, `allHistory` and `fromZcloud`. An option that does not fit the job is refused with `400 INVALID_JOB_OPTIONS`; the options given are kept in the job's `params`. Before, a job could only set `days`, so a forced or a single-stage sync could not be started from a fleet's console.
 
 #### Fixed
+
+- **A zCloud key reply that does not decrypt** ("bad MAC", seen right after a fresh device registration) is asked for once more on the same device, its sessions built again, before `cloud key setup` or the daemon gives up; before, the setup had to be run a second time by hand.
 
 - **A running account re-measures its storage on its own** once its figure is older than 10 minutes. The fleet controller and SAGENT read the saved figure, which only changed when someone opened the account's own usage, so files written beside the daemon (a `sync-media` run from the command line) stayed uncounted (84 MB shown for 138 MB).
 

@@ -21,6 +21,8 @@
  *                  attachments, with no phone prompt.
  *     sync-media   `sync-media`: download the attachments still missing their file.
  *     purge        `db purge --yes`: what the quota and retention rules make due (`dryRun` counts only).
+ *     cloud-key    `cloud key setup --confirm`: fetch the account's zCloud key again, on the daemon's socket when one
+ *                  runs (the phone answers the registered device without a prompt). No options.
  *
  * Jobs live in memory (a controller restart forgets them; a running child is stopped with the controller). Each
  * start and end is published as a `job` event on `/events` and the admin webhook. The reply carries the command's
@@ -52,6 +54,7 @@ export const JOB_KINDS = Object.freeze({
         ...(o.fromZcloud ? ["--from-zcloud"] : []),
     ],
     purge: (o) => ["db", "purge", "--yes", ...(o.dryRun ? ["--dry-run"] : [])],
+    "cloud-key": () => ["cloud", "key", "setup", "--confirm"],
 });
 
 /** Kinds whose run asks the owner's phone to confirm. */
@@ -386,7 +389,12 @@ export function createFleetJobs({
                 send(res, 400, { error: opts.error, code: "INVALID_JOB_OPTIONS" });
                 return true;
             }
-            const job = start(ownId, kind, { days, dryRun: body.dryRun === true, ...opts.value }, `${ctx.who} ${ctx.ip}`);
+            const job = start(
+                ownId,
+                kind,
+                { days, dryRun: body.dryRun === true, ...opts.value },
+                `${ctx.who} ${ctx.ip}`,
+            );
             send(res, 202, view(job));
             return true;
         }

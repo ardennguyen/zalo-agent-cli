@@ -23,6 +23,20 @@
  * - **cloudKey**: when the account keeps files in zCloud and no key is stored, register this engine's device and fetch
  *   the key over the daemon's socket, as the login would; zCloud files open at once.
  *
+ * The zCloud key is also fetched without any login file, as Zalo does on every session (owner decision 2026-12-21):
+ *
+ * - **each handshake**: no key stored and the account wants one (a paid plan, or files still in zCloud): fetch it. A
+ *   try that failed is not repeated for {@link CLOUD_KEY_RETRY_AFTER_MS} unless a plan event or a manual request comes.
+ * - **plan events** (cmd 601 `personal_cloud`): `pcloud_setup_completed` fetches the key even when one is held (a new
+ *   plan may bring a new key); `pcloud_change_plan` to a paid plan fetches it when none is held. A free plan keeps the
+ *   key while zCloud still holds files (Zalo drops it; the key is still what opens those files).
+ * - **manual**: `cloud key setup --confirm` beside a running daemon runs the same step on the daemon's socket (its
+ *   `cloud-key` stage, src/core/daemon-sync.js).
+ *
+ * The phone answers a registered device without a prompt. When it refuses (`user_action` 0), the refusal is kept in
+ * `<account dir>/cloud-key-auto.json` and the handshake check does not ask again until a plan event or a manual
+ * request. Each request is one content-free line in daemon.log.
+ *
  * A step that finished (whatever it found) is removed from the file, and the file goes with the last one; a step that
  * failed (no answer from a queue, the restore or the key request threw) stays for the next handshake. A step is never
  * run twice: one run at a time, and a removed step is gone. A person's own login (without `--session-only`) removes
@@ -33,6 +47,59 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 import { classifyLoginOffer, collectControls, readLoginOffer } from "./sync-v2/auto-sync.js";
 import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
+import { readControls } from "../zalo/queues/control-queue.js";
+
+/** The control push that carries the zCloud plan events. */
+const CMD_PUSH_CONTROLS = 601;
+
+/** After a failed automatic key request, the handshake check waits this long (a plan event or a request does not). */
+export const CLOUD_KEY_RETRY_AFTER_MS = 6 * 3600_000;
+/** How long an automatic key request waits for the phone's answer (it is re-sent 3 times, 5 s apart, meanwhile). */
+export const CLOUD_KEY_AUTO_WAIT_MS = 60_000;
+/** A plan event older than this (replayed from the queue after a long stop) starts nothing. */
+export const PLAN_EVENT_MAX_AGE_MS = 24 * 3600_000;
+/** The plan codes a `pcloud_change_plan` names for a paid plan or its grace period (as cloudKeyWanted reads them). */
+const PAID_PLANS = new Set([0, 100]);
+/** The wait asked for, else the manual default (the request's own), else {@link CLOUD_KEY_AUTO_WAIT_MS}. */
+const waitFor = (reason, waitMs) =>
+    Number(waitMs) > 0 ? Number(waitMs) : reason === "manual" ? undefined : CLOUD_KEY_AUTO_WAIT_MS;
+/** The file that keeps the phone's refusal of an automatic key request, in the account folder. */
+export const CLOUD_KEY_AUTO_FILE = "cloud-key-auto.json";
+
+/**
+ * When the phone last refused a zCloud key request, or null.
+ *
+ * @param {string} accountDir
+ * @returns {number|null}
+ */
+export function readCloudKeyRefusal(accountDir) {
+    try {
+        const at = Number(JSON.parse(readFileSync(join(accountDir, CLOUD_KEY_AUTO_FILE), "utf8"))?.refusedAt);
+        return Number.isFinite(at) && at > 0 ? at : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Keep the phone's refusal, so the handshake check does not ask again.
+ *
+ * @param {string} accountDir
+ * @param {number} at
+ */
+export function recordCloudKeyRefusal(accountDir, at) {
+    const body = JSON.stringify({ v: 1, refusedAt: at }, null, 2) + "\n";
+    writeFileAtomic(join(accountDir, CLOUD_KEY_AUTO_FILE), body, { mode: 0o600 });
+}
+
+/** Forget a refusal (the key was fetched). @param {string} accountDir */
+export function clearCloudKeyRefusal(accountDir) {
+    try {
+        rmSync(join(accountDir, CLOUD_KEY_AUTO_FILE), { force: true });
+    } catch {
+        /* gone */
+    }
+}
 
 /** The file, in the account folder. */
 export const AFTER_LOGIN_FILE = "after-login.json";
@@ -138,7 +205,12 @@ const defaultKeySteps = {
  * @param {object} [p.offerTiming] - `authWaitMs`, `pageTimeoutMs`, `pullWaitMs` for {@link readLoginOffer}
  * @param {number} [p.delayMs] - after a handshake, before the steps (the socket settles)
  * @param {() => number} [p.now]
- * @returns {{run: () => Promise<{offer?: string, cloudKey?: string}|null>}} `run` is what a handshake schedules
+ * @param {number} [p.eventDelayMs] - after a plan event, before the key request (the phone finishes its side)
+ * @returns {{run: () => Promise<{offer?: string, cloudKey?: string}|null>,
+ *   keyCheck: (reason: "session"|"setup-completed"|"plan-paid") => Promise<object>,
+ *   cloudKeyStage: (params?: {slot?: number, waitMs?: number}) => Promise<object>}} `run` is the login's steps a
+ *   handshake schedules (null with no file); `keyCheck` the automatic key step, under the stage lock;
+ *   `cloudKeyStage` the manual request, for the daemon's `cloud-key` stage (the channel holds the lock)
  */
 export function attachAfterLogin({
     tap,
@@ -154,9 +226,12 @@ export function attachAfterLogin({
     offerTiming = {},
     delayMs = 1000,
     now = () => Date.now(),
+    eventDelayMs = 2000,
 }) {
     const say = (m) => log(`[after-login] ${m}`);
     let running = null;
+    // The last automatic key request that failed (not a refusal): the handshake check waits after it.
+    let keyFailedAt = null;
     // The controls the socket brings, from the first handshake on: the offer can arrive as a push, or in a page the
     // daemon's own catch-up reads, before this step reads the queues itself.
     let collector = readAfterLogin(accountDir)?.offer ? collectControls(tap) : null;
@@ -219,18 +294,62 @@ export function attachAfterLogin({
         return { done: true, status: "restored" };
     }
 
-    /** @returns {Promise<{done: boolean, status: string}>} */
+    /**
+     * The one zCloud key step behind every trigger; the caller holds the stage lock. Writes one content-free line to
+     * the log for each request it sends.
+     *
+     * - `login` / `session`: only with no key stored, the account wanting one and no refusal kept (`session` also
+     *   waits {@link CLOUD_KEY_RETRY_AFTER_MS} after a failed try)
+     * - `plan-paid`: with no key stored; `setup-completed` and `manual`: always (the key is fetched again)
+     *
+     * @param {object} api
+     * @param {"login"|"session"|"plan-paid"|"setup-completed"|"manual"} reason
+     * @param {{slot?: number, waitMs?: number}} [o]
+     * @returns {Promise<{status: string, keyVersion?: number|null, error?: string}>} status: fetched, refused,
+     *   failed, or why nothing was asked (stored-already, not-wanted, refused-before, backing-off)
+     */
+    async function fetchKey(api, reason, o = {}) {
+        const force = reason === "setup-completed" || reason === "manual";
+        const auto = reason === "login" || reason === "session";
+        if (!force && (await keySteps.stored(ownId))) return { status: "stored-already" };
+        if (auto && readCloudKeyRefusal(accountDir)) return { status: "refused-before" };
+        if (reason === "session" && keyFailedAt !== null && now() - keyFailedAt < CLOUD_KEY_RETRY_AFTER_MS)
+            return { status: "backing-off" };
+        if (auto && !(await keySteps.wanted(api))) return { status: "not-wanted" };
+        try {
+            const { keyVersion = null } =
+                (await keySteps.obtain({
+                    api,
+                    ownId,
+                    send: (payload) => api.listener.sendWs(payload),
+                    tap,
+                    ...(Number.isInteger(o.slot) ? { slot: o.slot } : {}),
+                    waitMs: waitFor(reason, o.waitMs),
+                    onDecryptRetry: (e) => say(`zCloud key (${reason}): the reply did not decrypt (${e?.name}); again`),
+                })) ?? {};
+            keyFailedAt = null;
+            clearCloudKeyRefusal(accountDir);
+            say(`zCloud key (${reason}): fetched and sealed, version ${keyVersion ?? "?"}; zCloud files open now`);
+            return { status: "fetched", keyVersion };
+        } catch (e) {
+            const name = e?.name || "Error";
+            if (name === "CloudKeyRefusedError") {
+                recordCloudKeyRefusal(accountDir, now());
+                say(`zCloud key (${reason}): the phone refused; asked again on a plan event or \`cloud key setup\``);
+                return { status: "refused", error: name };
+            }
+            keyFailedAt = now();
+            say(`zCloud key (${reason}): failed (${name})`);
+            return { status: "failed", error: name };
+        }
+    }
+
+    /** @returns {Promise<{done: boolean, status: string}>} a failed request stays for the next start */
     async function keyStep(api) {
-        if (await keySteps.stored(ownId)) return { done: true, status: "stored-already" };
-        if (!(await keySteps.wanted(api))) return { done: true, status: "not-wanted" };
-        const { keyVersion } = await keySteps.obtain({
-            api,
-            ownId,
-            send: (payload) => api.listener.sendWs(payload),
-            tap,
-        });
-        say(`the zCloud key was fetched and sealed (version ${keyVersion ?? "?"}): zCloud files open now`);
-        return { done: true, status: "fetched" };
+        const r = await fetchKey(api, "login");
+        // A failed request stays for the next start; anything else is settled here, and the handshake check takes
+        // over from now on (a plan bought later is still fetched: "not-wanted" is not final).
+        return { done: r.status !== "failed", status: r.status };
     }
 
     async function runOnce() {
@@ -277,11 +396,76 @@ export function attachAfterLogin({
         return running;
     };
 
+    // A key check asked while the same one waits for the lock joins it.
+    const waiting = new Map();
+    /** The automatic key step under the stage lock. @param {"session"|"setup-completed"|"plan-paid"} reason */
+    const keyCheck = (reason) => {
+        if (waiting.has(reason)) return waiting.get(reason);
+        const leave = () => waiting.get(reason) === p && waiting.delete(reason);
+        const p = (async () => {
+            if (!getApi()?.listener) return { status: "no-socket" };
+            const release = await lock.acquire("after-login-cloud-key");
+            leave();
+            try {
+                const api = getApi();
+                return api?.listener ? await fetchKey(api, reason) : { status: "no-socket" };
+            } finally {
+                release();
+            }
+        })().finally(leave);
+        waiting.set(reason, p);
+        return p;
+    };
+
+    /**
+     * The manual request (`cloud key setup --confirm` beside this daemon): the channel's `cloud-key` stage holds the
+     * stage lock already.
+     *
+     * @param {{slot?: number, waitMs?: number}} [params]
+     * @returns {Promise<{stored: boolean, keyVersion: number|null, status: string, error?: string}>}
+     */
+    const cloudKeyStage = async (params = {}) => {
+        const api = getApi();
+        if (!api?.listener) throw new Error("this daemon has no listener to request the zCloud key on");
+        const r = await fetchKey(api, "manual", params);
+        return {
+            stored: r.status === "fetched",
+            keyVersion: r.keyVersion ?? null,
+            status: r.status,
+            ...(r.error ? { error: r.error } : {}),
+        };
+    };
+
+    // Every handshake: the login's steps when its file is there, then (unless the login's key step just ran) the
+    // session's key check, as Zalo checks at every start.
     tap.on(CMD_AUTHEN, () => {
-        if (!existsSync(afterLoginPath(accountDir))) return;
-        const t = setTimeout(() => void run(), delayMs);
+        const t = setTimeout(async () => {
+            try {
+                const out = existsSync(afterLoginPath(accountDir)) ? await run() : null;
+                if (out && "cloudKey" in out) return;
+                await keyCheck("session");
+            } catch (e) {
+                say(`the zCloud key check failed: ${e?.name || "Error"}`);
+            }
+        }, delayMs);
         t.unref?.();
     });
 
-    return { run };
+    // Plan events (cmd 601 `personal_cloud`): the last `pcloud_change_plan` of a frame counts, as Zalo reads them.
+    tap.on(CMD_PUSH_CONTROLS, (frame) => {
+        let reason = null;
+        for (const c of readControls(frame?.data)) {
+            if (c.actType !== "personal_cloud") continue;
+            if (c.ts !== null && now() - c.ts > PLAN_EVENT_MAX_AGE_MS) continue;
+            if (c.act === "pcloud_setup_completed") reason = "setup-completed";
+            else if (c.act === "pcloud_change_plan" && reason !== "setup-completed")
+                reason = PAID_PLANS.has(Number(c.data?.plan)) ? "plan-paid" : null;
+        }
+        if (!reason) return;
+        say(`zCloud plan event: ${reason}`);
+        const t = setTimeout(() => void keyCheck(reason).catch(() => {}), eventDelayMs);
+        t.unref?.();
+    });
+
+    return { run, keyCheck, cloudKeyStage };
 }

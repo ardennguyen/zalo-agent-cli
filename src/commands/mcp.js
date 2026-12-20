@@ -1102,8 +1102,15 @@ export function registerMCPCommands(program) {
             });
             const socketContext = createSocketContext({ lock: stageLock, monitor: loopMonitor });
             setUserInfoLogger(daemonLog);
+            // The login's steps and the zCloud key (src/core/after-login.js), attached below on the socket tap; the
+            // `cloud-key` stage (`cloud key setup` beside this daemon) runs its key step.
+            let afterLogin = null;
             const syncRunners = createSyncRunners({
                 getApi,
+                cloudKey: (params) => {
+                    if (!afterLogin) throw new Error("this daemon is not ready to request the zCloud key yet");
+                    return afterLogin.cloudKeyStage(params);
+                },
                 accountName: activeAcc.ownId,
                 log: daemonLog,
                 monitor: loopMonitor,
@@ -1877,8 +1884,9 @@ export function registerMCPCommands(program) {
             // `stageLock` is the one created before the server above.
             const socketTap = createSocketTap({ log: (line) => console.error(`[mcp] ${line}`) });
             // What a `login --session-only` left: the phone's "sync messages" offer and the zCloud key, done on this
-            // socket at the handshake (src/core/after-login.js). Same in `listen` and `mcp start`.
-            attachAfterLogin({
+            // socket at the handshake; and the zCloud key on every session and plan event, as Zalo fetches it
+            // (src/core/after-login.js). Same in `listen` and `mcp start`.
+            afterLogin = attachAfterLogin({
                 tap: socketTap,
                 getApi,
                 accountDir,

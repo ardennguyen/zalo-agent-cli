@@ -1852,6 +1852,20 @@ free-plan removal. None of it was built then. **D8 was reversed on 2026-11-15:**
 account's data key (`accounts/<ownId>/cloud-key.json`) and a QR login fetches it for an account with zCloud
 (`src/core/cloud-key-setup.js`, `login --no-cloud-key` skips it).
 
+**A running daemon fetches the key on its own (owner decision 2026-12-21: as Zalo does).** Before, only a login (or `cloud key setup`) fetched it, and the login's step judged the plan once: an account
+that bought a zCloud plan after its QR login never got a key, and its zCloud files stayed closed. Zalo asks for the key at
+every session start while the plan is paid and none is held, again (even with one held) when zCloud says a plan was set
+up, and when the plan changes to a paid one; it re-sends the request 3 times, 5 s apart, and does not repeat a request the
+phone refused. The daemon now does the same (`src/core/after-login.js`): at each handshake with no key stored while
+`accountWantsCloudKey` says yes (a failed try waits 6 hours), on cmd 601 `personal_cloud` `pcloud_setup_completed` (always)
+and `pcloud_change_plan` to plan 0 or 100 (when no key is held); a refusal is kept in `cloud-key-auto.json` and asked again
+only on a plan event or `cloud key setup`. Plan events older than a day (replayed from the queue after a long stop) start
+nothing. One deliberate difference: Zalo drops the key on a free plan; we keep it while zCloud still holds files, because
+it is still what opens them. Each request is one content-free line in `daemon.log`. Beside a running daemon, `cloud key
+setup --confirm` is run by the daemon on its socket (the `cloud-key` stage), and a fleet's `cloud-key` job runs it.
+A reply that did not decrypt ("bad MAC") right after a fresh device registration succeeded on a second run reusing the
+same device, so `obtainCloudKey` asks once more on the stored device, its subdevice sessions built again, before failing.
+
 **The Signal slice is our own code (2026-11-15).** `cloud key setup` later built that device identity
 (`src/zalo/e2ee/`). Its first version ran on a GPL-3.0 Signal library, a release blocker for this license; it was replaced
 by `src/zalo/e2ee/signal-protocol.js` (X3DH both roles, the Double Ratchet, the two message types hand-coded) and

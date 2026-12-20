@@ -1,8 +1,8 @@
 /**
  * The live socket side of the end-to-end-encryption key stack: send a numbered Signal command and await its reply, and
  * subscribe to the `personal_cloud` controls that carry the cloud key. These are the transports the gated `cloud key`
- * command supplies to the orchestration in cloud-key-transfer.js. They are reached ONLY when that command runs with the
- * owner present; nothing here is invoked on its own.
+ * command, a QR login and a running daemon's zCloud key step (src/core/after-login.js) supply to the orchestration in
+ * cloud-key-transfer.js.
  *
  * The correlation primitives ({@link sendSignalCommand}, {@link subscribeCloudControls}) take an injected sender and tap
  * so they are unit-testable offline. {@link withLiveSocket} wraps the real listener lifecycle for the command; that

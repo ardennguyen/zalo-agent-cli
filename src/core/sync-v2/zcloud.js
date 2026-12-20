@@ -314,12 +314,15 @@ export async function syncCloudIndex(opts = {}) {
 
 /**
  * The key the cloud queue files a cached message under, `cliMsgId_conversation_sender`, from the message row: the
- * client message id in its `raw_data`, the thread and the sender. Null when the row has no client message id.
+ * client message id in its `raw_data`, the thread and the sender. A sender (or thread) of "0" or "" is the account
+ * itself, as the queue's own keys spell it (`src/zalo/zcloud.js` zKeyOf): without `ownId` the account's own messages
+ * never matched their backup. Null when the row has no client message id.
  *
  * @param {{threadId?: string, senderId?: string, raw_data?: string}} row - a `messages` row
+ * @param {string|null} [ownId] - the account's own id
  * @returns {string|null}
  */
-export function messageZKey(row) {
+export function messageZKey(row, ownId = null) {
     let cli;
     try {
         cli = JSON.parse(row?.raw_data || "{}")?.cliMsgId;
@@ -330,7 +333,11 @@ export function messageZKey(row) {
     if (row.threadId === undefined || row.threadId === null || row.senderId === undefined || row.senderId === null) {
         return null;
     }
-    return `${cli}_${row.threadId}_${row.senderId}`;
+    const own = (v) => {
+        const s = String(v);
+        return (s === "0" || s === "") && ownId ? String(ownId) : s;
+    };
+    return `${cli}_${own(row.threadId)}_${own(row.senderId)}`;
 }
 
 /**

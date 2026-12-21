@@ -534,6 +534,7 @@ Back up **`~/.zalo-agent-cli/` in full**, and restore it in full.
 ├── qr.png                         # last login QR; transient, exclude
 ├── login-slots/  connect-slots/  qr-flows/  tmp/   # runtime; exclude
 ├── sync-assets/                   # regenerable: the restore's decryption assets, one folder per build
+├── zalo-web-version.json          # regenerable: the protocol version Zalo's chat page declares (ZALO_API_VERSION_AUTO)
 └── accounts/<ownId>/
     ├── keyring.json                        # the account's keys, wrapped by the key provider; back up WITH the credentials
     ├── policy.json                         # the account's runtime policy (sealed)
@@ -542,6 +543,7 @@ Back up **`~/.zalo-agent-cli/` in full**, and restore it in full.
     ├── media/                              # the large part (unless media.downloadDir moves it)
     ├── sync/                               # regenerable: an older zproto-cache/ (now under sync-assets/)
     ├── webhook-outbox.db (+ -wal, -shm)    # events queued for the webhook receiver (encrypted, same keyring); back up with the account (§4.7, `mcp webhook status`)
+    ├── cloud-key-auto.json                 # the daemon's automatic zCloud key requests: a failed try, a phone refusal; regenerable
     ├── kicked.json                         # left by an exit on a kick (fleet status shows it); cleared on the next connect
     ├── daemon.lock                         # runtime; exclude
     └── daemon-channel.json                 # runtime, 0600; exclude

@@ -536,6 +536,7 @@ Sao lưu **toàn bộ `~/.zalo-agent-cli/`**, và khôi phục toàn bộ.
 ├── qr.png                         # QR đăng nhập gần nhất; tạm thời, loại trừ
 ├── login-slots/  connect-slots/  qr-flows/  tmp/   # runtime; loại trừ
 ├── sync-assets/                   # tạo lại được: tài nguyên giải mã của lần khôi phục, mỗi build một thư mục
+├── zalo-web-version.json          # tạo lại được: phiên bản giao thức trang chat của Zalo khai báo (ZALO_API_VERSION_AUTO)
 └── accounts/<ownId>/
     ├── keyring.json                        # khóa của tài khoản, được bộ cung cấp khóa bọc; sao lưu CÙNG thông tin đăng nhập
     ├── policy.json                         # chính sách chạy của tài khoản (đã niêm phong)
@@ -544,6 +545,7 @@ Sao lưu **toàn bộ `~/.zalo-agent-cli/`**, và khôi phục toàn bộ.
     ├── media/                              # phần lớn (trừ khi media.downloadDir dời nó đi)
     ├── sync/                               # tạo lại được: zproto-cache/ cũ (nay nằm ở sync-assets/)
     ├── webhook-outbox.db (+ -wal, -shm)    # sự kiện chờ gửi tới bên nhận webhook (đã mã hóa, cùng keyring); sao lưu cùng tài khoản (§4.7, `mcp webhook status`)
+    ├── cloud-key-auto.json                 # các lần daemon tự xin khóa zCloud: lần thử lỗi, điện thoại từ chối; tạo lại được
     ├── kicked.json                         # để lại khi thoát vì bị đá (fleet status hiển thị); bị xóa ở lần kết nối sau
     ├── daemon.lock                         # runtime; loại trừ
     └── daemon-channel.json                 # runtime, 0600; loại trừ

@@ -160,6 +160,7 @@ zalo-agent cloud ls | cloud plan [--type video --older-than 365 --larger-than 50
 zalo-agent cloud apply <same filters> --dry-run | --yes # Deletes the messages behind those items for this account, as Zalo does (no undo)
 zalo-agent cloud get <noiseId> -o <file>     # One item's file, opened with the stored zCloud key (--key-stdin/--key-prompt give one instead)
 zalo-agent cloud key status | setup --confirm  # Whether the zCloud key is stored (never shown); fetch it from the phone now
+                                               # (a running listen/mcp start daemon also fetches it on its own, as Zalo does; setup works beside it)
 
 # The cache is encrypted (SQLCipher): read it through db, never by opening zalo.db. All local, no login, safe beside a daemon.
 zalo-agent --json db query "SELECT msgId, text FROM messages WHERE threadId = '<id>' ORDER BY timestamp DESC LIMIT 20"   # One read-only statement; hidden chats left out

@@ -74,6 +74,7 @@ tests/                    # Test suite — see tests/README.md
 ├── credentials/cred_<ownId>.json # Session credentials (0600)
 ├── mcp-config.json               # Optional MCP config
 ├── sync-assets/<build>/          # transfer-sync-v2 decryption assets, one folder per build, shared by every account
+├── zalo-web-version.json         # The protocol version Zalo's chat page declares, read at most every 6 h (src/core/api-version.js)
 ├── accounts/<ownId>/
 │   ├── zalo.db                   # SQLite cache (messages, threads, contacts, sync_state, sync_gaps); SQLCipher since 3.0
 │   ├── trusted-device.json       # The device identity of the official QR login: private key + linking secret (0600)
@@ -81,6 +82,7 @@ tests/                    # Test suite — see tests/README.md
 │   ├── sock-anomaly.json         # The week's socket error history for the retry table (0600)
 │   ├── unknown-acts.json         # Socket control acts this client does not know, counted
 │   ├── voice-text.json           # Voice-message transcripts a running daemon heard
+│   ├── cloud-key-auto.json       # The daemon's own zCloud key requests: a failed try, a phone refusal (src/core/after-login.js)
 │   ├── media/                    # Auto-downloaded attachments
 │   ├── sync/                     # open-sessions.json, the sessions on the phone; an older zproto-cache/ (read as a fallback)
 │   ├── daemon.lock               # Held by a running `listen` daemon or `mcp start`

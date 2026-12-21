@@ -130,7 +130,7 @@ describe("account jobs", () => {
     });
 
     it("a sync can be forced or run only some stages; sync-media can retry dead links and read zCloud", async () => {
-        const { call, started } = await rig();
+        const { call, started } = await rig({ maxRunning: 3 }); // three jobs stay running here: a third slot, not a 429
         const forced = await call(`/accounts/${A}/jobs`, { method: "POST", body: { kind: "sync", force: true } });
         assert.equal(forced.status, 202);
         assert.equal(forced.body.phonePrompt, true);

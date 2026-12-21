@@ -12,7 +12,7 @@ export default {
                 path: "/api/board/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -104,7 +104,7 @@ export default {
                 path: "/api/board/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -144,7 +144,7 @@ export default {
                 path: "/api/board/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -184,7 +184,7 @@ export default {
                 path: "/api/board/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -234,7 +234,7 @@ export default {
                 path: "/api/board/topic/createv2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -304,7 +304,7 @@ export default {
                 path: "/api/board/topic/createv2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -374,7 +374,7 @@ export default {
                 path: "/api/board/topic/updatev2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -444,7 +444,7 @@ export default {
                 path: "/api/board/oneone/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -500,7 +500,7 @@ export default {
                 path: "/api/poll/option/add",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -565,7 +565,7 @@ export default {
                 path: "/api/poll/detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -592,7 +592,7 @@ export default {
                 path: "/api/poll/option/add",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -657,7 +657,7 @@ export default {
                 path: "/api/poll/create",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -745,7 +745,7 @@ export default {
                 path: "/api/poll/create",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -817,7 +817,7 @@ export default {
                 path: "/api/poll/detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -888,7 +888,7 @@ export default {
                 path: "/api/poll/end",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -922,7 +922,7 @@ export default {
                 path: "/api/poll/end",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -958,7 +958,7 @@ export default {
                 path: "/api/poll/end",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -992,7 +992,7 @@ export default {
                 path: "/api/poll/end",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1026,7 +1026,7 @@ export default {
                 path: "/api/poll/share",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1060,7 +1060,7 @@ export default {
                 path: "/api/poll/vote",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1125,7 +1125,7 @@ export default {
                 path: "/api/poll/vote",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1190,7 +1190,7 @@ export default {
                 path: "/api/board/oneone/create",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1230,7 +1230,7 @@ export default {
                 path: "/api/board/oneone/create",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1267,7 +1267,7 @@ export default {
                 path: "/api/board/topic/createv2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1337,7 +1337,7 @@ export default {
                 path: "/api/board/oneone/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1364,7 +1364,7 @@ export default {
                 path: "/api/board/oneone/update",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1400,7 +1400,7 @@ export default {
                 path: "/api/board/oneone/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1435,7 +1435,7 @@ export default {
                 path: "/api/board/topic/getReminder",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1462,7 +1462,7 @@ export default {
                 path: "/api/board/topic/updatev2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1529,7 +1529,7 @@ export default {
                 path: "/api/board/topic/getReminder",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1573,7 +1573,7 @@ export default {
                 path: "/api/board/oneone/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1621,7 +1621,7 @@ export default {
                 path: "/api/board/listReminder",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1663,7 +1663,7 @@ export default {
                 path: "/api/board/listReminder",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1705,7 +1705,7 @@ export default {
                 path: "/api/board/oneone/remove",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1739,7 +1739,7 @@ export default {
                 path: "/api/board/topic/remove",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1774,7 +1774,7 @@ export default {
                 path: "/api/board/topic/listResponseEvent",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {

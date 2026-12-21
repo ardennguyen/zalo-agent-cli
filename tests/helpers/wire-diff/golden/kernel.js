@@ -12,7 +12,7 @@ export default {
                 path: "/api/social/profile/me-v2",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "os", "browser"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                     os: "0",
                     browser: "0",
@@ -51,7 +51,7 @@ export default {
                 path: "/api/social/profile/me-v2",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "os", "browser"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                     os: "0",
                     browser: "0",
@@ -88,7 +88,7 @@ export default {
                 path: "/api/social/profile/me-v2",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "os", "browser"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                     os: "0",
                     browser: "0",
@@ -125,7 +125,7 @@ export default {
                 path: "/keepalive",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -159,7 +159,7 @@ export default {
                 path: "/keepalive",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -193,7 +193,7 @@ export default {
                 path: "/keepalive",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -225,7 +225,7 @@ export default {
         result: {
             order: "zpw_ver,zpw_type,params,grid",
             query: {
-                zpw_ver: "695",
+                zpw_ver: "699",
                 zpw_type: "30",
                 params: "a+b/c=",
                 grid: "fake",
@@ -240,7 +240,7 @@ export default {
                 path: "/api/group/fake",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -276,7 +276,7 @@ export default {
                 path: "/api/group/fake",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {

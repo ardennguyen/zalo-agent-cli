@@ -93,8 +93,9 @@ describe("packaging: the built runtime carries what it loads beside itself", () 
     });
 
     it("the installed decode worker starts and answers", async () => {
-        // No decryption assets: the worker loads, cannot load its codecs, and answers the task with that error.
-        // A worker file that is missing or does not load breaks the pool instead ("decode worker stopped").
+        // No downloaded decryption assets: the worker loads and answers the task, with its own decryptor and schema (the
+        // downloaded ones are only the fallback) or with the error of a task it cannot do. A worker file that is missing or
+        // does not load breaks the pool instead ("decode worker stopped").
         const logs = [];
         const pool = createDecodePool({
             size: 1,
@@ -103,12 +104,17 @@ describe("packaging: the built runtime carries what it loads beside itself", () 
             log: (m) => logs.push(m),
         });
         try {
-            const err = await pool.decode(new Uint8Array(0), { batchType: 1, keys: {} }, "M").then(
-                () => null,
-                (e) => e,
+            const answer = await pool.decode(new Uint8Array(0), { batchType: 1, keys: {} }, "M").then(
+                (value) => ({ value }),
+                (error) => ({ error }),
             );
-            assert.ok(err, "a worker without assets cannot have decoded anything");
-            assert.doesNotMatch(err.message, /decode worker stopped|Cannot find module/, err.message);
+            assert.ok("value" in answer || answer.error instanceof Error, "the worker answered the task");
+            if (answer.error)
+                assert.doesNotMatch(
+                    answer.error.message,
+                    /decode worker stopped|Cannot find module/,
+                    answer.error.message,
+                );
             assert.equal(pool.broken(), false, `the worker died: ${logs.join("; ")}`);
         } finally {
             await pool.close();

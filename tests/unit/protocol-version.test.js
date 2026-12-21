@@ -2,7 +2,7 @@
  * The protocol version this CLI announces to Zalo.
  *
  * The previous engine defaulted to zpw_ver=685; Zalo expected 691 on every
- * URL, then 694, and 695 now. `createZalo()` asks for 695, overridable with ZALO_API_VERSION so
+ * URL, then 694, 695, and 699 now. `createZalo()` asks for 699, overridable with ZALO_API_VERSION so
  * a bad bump can be rolled back without a release.
  *
  * Asserted on the wire, through a real login against ./fake-zalo-session.js --
@@ -75,13 +75,13 @@ describe("protocol version (zpw_ver / client_version)", () => {
         else process.env.ZALO_API_VERSION = saved;
     });
 
-    it("announces 695 by default, ZALO_API_VERSION when it is set, and treats an empty one as unset", async () => {
+    it("announces 699 by default, ZALO_API_VERSION when it is set, and treats an empty one as unset", async () => {
         // [case, ZALO_API_VERSION (undefined: unset), the version announced]
         const ROWS = [
-            ["the current protocol version, by default", undefined, "695"],
+            ["the current protocol version, by default", undefined, "699"],
             ["ZALO_API_VERSION instead when it is set", "700", "700"],
             ["a roll back to the previous engine's 685", "685", "685"],
-            ["an empty ZALO_API_VERSION is unset", "  ", "695"],
+            ["an empty ZALO_API_VERSION is unset", "  ", "699"],
         ];
         await checkTable(
             ROWS,

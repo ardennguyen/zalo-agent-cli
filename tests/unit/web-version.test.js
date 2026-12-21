@@ -3,7 +3,7 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { detectWebApiVersion, parseApiVersion, scriptUrls } from "../../src/zalo/web-version.js";
@@ -84,7 +84,10 @@ describe("the version Zalo's web client announces", () => {
 });
 
 describe("the app keeps the version and reads it again in the background", () => {
-    before(() => assertSandboxed(CONFIG_DIR));
+    before(() => {
+        assertSandboxed(CONFIG_DIR);
+        mkdirSync(SANDBOX_CONFIG_DIR, { recursive: true }); // the sandbox HOME is made empty: its config folder is not there yet
+    });
     afterEach(() => useDetectedApiVersion(null));
     const ON = { ZALO_API_VERSION_AUTO: "1", ZALO_SANDBOX_ACTIVE: "1" };
     const dirOf = () => mkdtempSync(join(SANDBOX_CONFIG_DIR, "apiver-"));

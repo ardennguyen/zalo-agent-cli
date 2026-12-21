@@ -389,6 +389,56 @@ describe("decide: one handler per message, with the reason", () => {
         });
     });
 
+    describe("the owner's reply on his own account calls only by quoting an agent's send (owner, 2026-12-21)", () => {
+        // The owner's own account ("8001") in a group, its Companion "ai" answering there. "o1" is the owner's own
+        // message that called the Companion (its #tag), "p1" a person's message that mentioned the account (a call of
+        // the Companion), "a1" a message the Companion sent, tracked by its cliMsgId too.
+        const ME = "8001";
+        const at = new Date(DAY - 60_000).toISOString();
+        const ctx = {
+            ...base,
+            cfg: cfg({ routes: [], default: { target: "ai" } }),
+            ownId: ME,
+            sentByOf: (id, cli) => (id === "a1" || cli === "a1c" ? { agent: "ai", at } : null),
+            state: {
+                routedMessage: (id) =>
+                    id === "o1"
+                        ? { agent: "ai", at, by: "trigger" }
+                        : id === "p1"
+                          ? { agent: "ai", at, by: "mention" }
+                          : null,
+            },
+        };
+        const ownReply = (replyTo, o = {}) =>
+            decide(
+                msg({ threadType: "group", threadId: "g1", senderId: ME, isSelf: true, text: "ok", replyTo, ...o }),
+                { ...ctx, ownCallsOnly: true },
+            );
+
+        it("quoting his own message is never a call, even one that called the Companion", () => {
+            const d = ownReply({ msgId: "o1", senderId: ME });
+            assert.deepEqual([d.to, d.by], ["nobody", "own"]);
+        });
+
+        it("quoting a person's message that called the Companion (a mention of him) is him answering that person", () => {
+            const d = ownReply({ msgId: "p1", senderId: CUSTOMER });
+            assert.deepEqual([d.to, d.by], ["nobody", "own"]);
+            // The same quote from another person still calls the Companion again, as before.
+            const other = decide(
+                msg({ threadType: "group", threadId: "g1", senderId: "5002", text: "ok", replyTo: { msgId: "p1" } }),
+                ctx,
+            );
+            assert.deepEqual([other.to, other.by], ["ai", "reply"]);
+        });
+
+        it("quoting a message the Companion sent is a call, by its msgId or only its cliMsgId", () => {
+            const d = ownReply({ msgId: "a1", senderId: ME });
+            assert.deepEqual([d.to, d.by], ["ai", "reply"]);
+            const byCli = ownReply({ msgId: null, cliMsgId: "a1c", senderId: ME });
+            assert.deepEqual([byCli.to, byCli.by], ["ai", "reply"]);
+        });
+    });
+
     const longAgo = new Date(DAY - 3600_000).toISOString();
     const awayAll = () => ({ state: "away", since: longAgo });
     const offline = (slugs) => (slug) =>

@@ -594,7 +594,8 @@ export function createRouterRuntime({
     /** Whether a message quotes one of this account's responders' own messages. */
     function quotesOwnResponder(n) {
         const q = n?.replyTo?.msgId ? String(n.replyTo.msgId) : null;
-        const by = q ? (sentBy?.lookup?.({ msgId: q }) ?? null) : null;
+        const qc = n?.replyTo?.cliMsgId ? String(n.replyTo.cliMsgId) : null;
+        const by = q || qc ? (sentBy?.lookup?.({ msgId: q, cliMsgId: qc }) ?? null) : null;
         return Boolean(by?.agent && agentOf(by.agent));
     }
     /** After a message was decided: a person's resets its conversation's loop guard; an AI's counts toward it. */
@@ -788,7 +789,7 @@ export function createRouterRuntime({
             myDocuments: isMyDocuments(msg.threadId),
             labelsOf: labelsOf ?? labelOf,
             labelIds: labelsOf ? null : labelIdsNow(),
-            sentByOf: (id) => sentBy?.lookup({ msgId: id }) ?? null,
+            sentByOf: (id, cli = null) => sentBy?.lookup({ msgId: id, cliMsgId: cli }) ?? null,
             state: memory,
             presenceOf,
             connectionOf,

@@ -906,7 +906,8 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  *
  * In a group (owner, 2026-12-13: one account per person, several accounts of one owner, accounts of different owners,
  * in any mix, each Companion answers only what is addressed to its account): after this account's own calls, a reply
- * quoting a message one of its agents sent goes to that agent (`by: "reply"`, before any mention; owner, 2026-12-21);
+ * quoting a message one of its agents sent goes to that agent (`by: "reply"`, before any mention; owner, 2026-12-21;
+ * the owner's own reply calls only that way, never by quoting his own message or a person's);
  * then a real Zalo mention of this account (`ctx.mentions` holding `ctx.ownId`, never the sender's own id) calls its
  * Companion when `routing.mentionCalls.self` allows it (@All when `mentionCalls.all` does; `by: "mention"`); then a
  * reply quoting a message that called one of its responders. A message addressed elsewhere (a leading mention of another user, an `@word` in call position
@@ -942,7 +943,8 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * @param {Set<string>|null} [ctx.labelIds] - the ids of every Zalo label of the account (a label named by an id the
  *   account has never matches by its text)
  * @param {(phones: string[]) => Set<string>} [ctx.idsForPhones] - the ids this account sees for some phone numbers
- * @param {(msgId: string) => {agent: string|null, at: string}|null} [ctx.sentByOf] - who sent a message
+ * @param {(msgId: string|null, cliMsgId?: string|null) => {agent: string|null, at: string}|null} [ctx.sentByOf] -
+ *   which agent sent a message (its tracked send, by msgId or cliMsgId); the owner's reply calls only that way
  * @param {object} [ctx.state] - {routedMessage(msgId)}: the responder a message was routed to
  * @param {(slug: string) => {state: string, lastSeen?: string|null, since?: string}} [ctx.presenceOf]
  * @param {(slug: string) => {online: boolean, since: number}} [ctx.connectionOf] - a client agent's connection
@@ -1223,11 +1225,16 @@ export function decide(msg, ctx) {
         return result("nobody", "myDocuments");
     }
 
-    // The message a reply quotes: one an agent of this account sent (`sentBy`), or one that called a responder.
+    // The message a reply quotes: one an agent of this account sent (`sentBy`, by the ids of its tracked send), or one
+    // that called a responder. The owner's own reply (his account, his other ids) calls an agent only by quoting a
+    // message that agent sent: the owner and his agents share the account, so a quote of his own message, or of a
+    // person's message that called the Companion (a mention of him, a tag), is him answering people, never a call
+    // (owner, 2026-12-21: his Companion answered his reply to another user in a group).
     const qid = msg.replyTo?.msgId ? String(msg.replyTo.msgId) : null;
-    const routedTo = qid ? (state.routedMessage?.(qid) ?? null) : null;
+    const qcli = msg.replyTo?.cliMsgId ? String(msg.replyTo.cliMsgId) : null;
+    const routedTo = qid && !fromOwner ? (state.routedMessage?.(qid) ?? null) : null;
     const calledIt = Boolean(routedTo) && (!routedTo.by || CALL_KINDS.has(routedTo.by));
-    const sentByAgent = qid ? sentByOf(qid) : null;
+    const sentByAgent = qid || qcli ? sentByOf(qid, qcli) : null;
     const quoted = sentByAgent ?? (calledIt ? routedTo : null);
     const quotedAgent = quoted?.agent && !several ? agentOf(quoted.agent) : null;
     const replyCall = Boolean(quotedAgent) && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since);

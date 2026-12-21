@@ -79,7 +79,7 @@ This section is byte-identical in the `AGENTS.md` of all four repos; change it i
 
 **Product rules**
 - **Names are alias-first**: the owner's alias for a contact, else the name Zalo shows for them on that account (a profile `displayName` that differs from the Zalo name, often his phone-contact name), else the Zalo name. User ids are per account: look a person up on the account in question, never with an id from another.
-- **Visible defaults**: a default in effect is shown as the effective value, labelled; no hidden built-in values. A new config key goes into every sample and doc that lists keys.
+- **Visible defaults**: a setting shows the value in effect, never a hidden built-in value. A field at its default shows the default as grey placeholder text inside it (empty = use the default); a select names its default choice "X (default)". No "Default: X" line is printed per option. A value changed from its default gets a small reset action whose tooltip names the default; each card or settings page has one "Reset all" that lists what goes back. A new config key goes into every sample and doc that lists keys.
 - **Never delete what you did not create**: host-wide installs, paid subscription lines, other sessions' worktrees or uncommitted work.
 
 **Git with several sessions**

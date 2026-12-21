@@ -1,6 +1,5 @@
 /**
- * The protocol version this host announces, kept in step with Zalo's web client (owner 2026-12-21, as other Zalo
- * libraries do it): read from Zalo's public chat page (src/zalo/web-version.js), kept in
+ * The protocol version this host announces, kept in step with Zalo's chat page (owner 2026-12-21): read from Zalo's public chat page (src/zalo/web-version.js), kept in
  * `<config dir>/zalo-web-version.json` and used for every session built after it (src/zalo/profile.js). A read is at
  * most every REFRESH_MS, runs in the background and never holds a login: a session starts with the version last kept
  * (or the built-in default) and the next session takes a newer one. `ZALO_API_VERSION` still wins;
@@ -58,7 +57,7 @@ export function readKeptApiVersion(dir) {
  * @param {() => number} [opts.now]
  * @param {Function} [opts.detect] - the page read (tests)
  * @param {(line: string) => void} [opts.log]
- * @returns {number|null} the version now in use from the web client, or null (the default)
+ * @returns {number|null} the version now in use from Zalo's chat page, or null (the default)
  */
 export function applyApiVersion({
     env = process.env,
@@ -108,7 +107,7 @@ export function refreshApiVersion({ dir, now = Date.now, detect = detectWebApiVe
             // a read-only config dir: the version is used in memory only
         }
         if (found?.apiVersion && found.apiVersion !== kept?.apiVersion)
-            log(`[api-version] Zalo's web client announces ${found.apiVersion} (was ${kept?.apiVersion ?? "none"})`);
+            log(`[api-version] Zalo's chat page declares ${found.apiVersion} (was ${kept?.apiVersion ?? "none"})`);
         if (found?.apiVersion && found.apiVersion >= DEFAULT_API_VERSION) useDetectedApiVersion(found.apiVersion);
         return found?.apiVersion ?? null;
     })().finally(() => {

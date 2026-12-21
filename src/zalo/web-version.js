@@ -1,9 +1,8 @@
 /**
- * The protocol version Zalo's own web client announces now, read from its public chat page.
+ * The protocol version Zalo's chat page declares now, read from that public page.
  *
  * Zalo raises its version every few weeks; an engine that announces an old one is behind until someone edits
- * `DEFAULT_API_VERSION`. As Zalo's web client knows its own version from its bundle, this reads the same number from
- * the page's scripts: the app shell, then its config script (`default-embed-render.<hash>.js` first, the others after),
+ * `DEFAULT_API_VERSION`. This reads that number from the page's scripts: the app shell, then its config script (`default-embed-render.<hash>.js` first, the others after),
  * the first `apiVersion:<n>` found. Cookie-less GETs of public files only; no session, nothing sent about the account.
  *
  * Protocol layer: the fetch is injected (the app's proxy-aware one, or the global `fetch`); nothing is written here.
@@ -54,7 +53,7 @@ export function parseApiVersion(text) {
 }
 
 /**
- * Read the version Zalo's web client announces now.
+ * Read the version Zalo's chat page declares now.
  *
  * @param {object} [opts]
  * @param {typeof fetch} [opts.fetch] - default: the global fetch

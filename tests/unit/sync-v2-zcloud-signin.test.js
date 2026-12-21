@@ -563,10 +563,23 @@ describe("zCloud is a partial source", () => {
         // 2026-12-21: the queue keys an own message with the account's id (zKeyOf in src/zalo/zcloud.js), while a
         // restored row may carry "0" or "" as its sender; without ownId such a row never found its backup.
         const cli = JSON.stringify({ cliMsgId: 1790000000044 });
-        assert.equal(zcloud.messageZKey({ threadId: PEER, senderId: "0", raw_data: cli }, OWN), `1790000000044_${PEER}_${OWN}`);
-        assert.equal(zcloud.messageZKey({ threadId: PEER, senderId: "", raw_data: cli }, OWN), `1790000000044_${PEER}_${OWN}`);
-        assert.equal(zcloud.messageZKey({ threadId: PEER, senderId: PEER, raw_data: cli }, OWN), `1790000000044_${PEER}_${PEER}`);
-        assert.equal(zcloud.messageZKey({ threadId: PEER, senderId: "0", raw_data: cli }), `1790000000044_${PEER}_0`, "no ownId: as before");
+        assert.equal(
+            zcloud.messageZKey({ threadId: PEER, senderId: "0", raw_data: cli }, OWN),
+            `1790000000044_${PEER}_${OWN}`,
+        );
+        assert.equal(
+            zcloud.messageZKey({ threadId: PEER, senderId: "", raw_data: cli }, OWN),
+            `1790000000044_${PEER}_${OWN}`,
+        );
+        assert.equal(
+            zcloud.messageZKey({ threadId: PEER, senderId: PEER, raw_data: cli }, OWN),
+            `1790000000044_${PEER}_${PEER}`,
+        );
+        assert.equal(
+            zcloud.messageZKey({ threadId: PEER, senderId: "0", raw_data: cli }),
+            `1790000000044_${PEER}_0`,
+            "no ownId: as before",
+        );
     });
 
     it("has no queue key for a message row that carries no client message id", () => {

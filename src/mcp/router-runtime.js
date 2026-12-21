@@ -1310,6 +1310,98 @@ export function createRouterRuntime({
         };
     }
 
+    // The messages the Companion handed to another agent (msgId -> the agent), memory only: once per message.
+    const handedOff = new Map();
+
+    /**
+     * The Companion hands one incoming message to another agent of the account (owner, 2026-12-21): the original
+     * message goes into that agent's queue as if routed to it (`route.by: "handoff"`, `route.handoff: {from, reason}`),
+     * with its sender's rule as it is, so that agent answers as itself; nothing is posted in the chat. An offline client
+     * keeps it queued and the sender is told of its absence as for any message routed to it. Only the account's own
+     * Companion may hand off, only to another agent that is on, only a message still in the buffer that someone else
+     * wrote, and only once per message; a reply quoting the message then goes to that agent too.
+     *
+     * @param {{agent?: object|null}} who - the caller (src/mcp/agents.js resolveCaller)
+     * @param {{threadId?: string, msgId?: string, to?: string, reason?: string|null}} p
+     * @returns {{handedOff: true, to: string, threadId: string, msgId: string, queued: boolean}|
+     *   {refused: true, code: string, message: string}}
+     */
+    function handOff(who, p = {}) {
+        const refuse = (code, message) => ({ refused: true, code, message });
+        const from = who?.agent ?? null;
+        if (!from || from.kind !== "companion")
+            return refuse("NOT_COMPANION", "Only the account's assistant (its Companion) hands a message to an agent.");
+        const cfg = cfgNow();
+        if (!cfg?.enabled) return refuse("ROUTING_OFF", "The Companion Router is off on this account.");
+        const to = String(p.to ?? "").trim();
+        if (to === from.slug) return refuse("SELF", "A message cannot be handed to yourself.");
+        const agent = agentOf(to);
+        if (!agent) return refuse("UNKNOWN_AGENT", `No agent "${to}" on this account.`);
+        if (!agent.enabled || presenceOf(agent.slug).state === "disabled")
+            return refuse("AGENT_OFF", `The agent "${to}" is turned off.`);
+        const threadId = String(p.threadId ?? "");
+        const msgId = String(p.msgId ?? "");
+        if (!THREAD_ID.test(threadId) || !msgId)
+            return refuse("UNKNOWN_MESSAGE", "Name the message to hand over by its threadId and msgId.");
+        const message = typeof findBuffered === "function" ? findBuffered(threadId, msgId) : null;
+        if (!message || message.isSelf === true || message.system === true)
+            return refuse(
+                "UNKNOWN_MESSAGE",
+                "That message is not an incoming message of this conversation still kept.",
+            );
+        if (handedOff.has(msgId))
+            return refuse("ALREADY_HANDED_OFF", `That message was handed to "${handedOff.get(msgId)}" already.`);
+        handedOff.set(msgId, agent.slug);
+        if (handedOff.size > 10_000) handedOff.delete(handedOff.keys().next().value);
+        const reason = typeof p.reason === "string" && p.reason.trim() ? p.reason.trim().slice(0, 200) : null;
+        // The message as it came, without the buffer's cursor or the decision it had before.
+        const base = { ...message };
+        for (const k of ["_cursor", "calls", "route", "call", "role", "forMe"]) delete base[k];
+        const n = { ...base, threadId, msgId };
+        // The message's own rule result when it was handed on before; else its sender's rule now.
+        const caller = senders.get(msgId) ?? callerOf(n, { ai: base.ai ?? null });
+        noteSender(n, caller);
+        memory.noteMessage(msgId, agent.slug, undefined, "handoff");
+        const route = {
+            to: agent.slug,
+            by: "handoff",
+            ruleId: null,
+            observers: [],
+            handoff: { from: from.slug, ...(reason ? { reason } : {}) },
+        };
+        const calls = { [agent.slug]: reach(n, caller, "handoff") };
+        // An offline client keeps it queued, as a message routed to it would be (an on-demand one is never offline).
+        const conn = agent.type === "client" && agent.delivery !== "onDemand" ? connectionOf(agent.slug) : null;
+        if (conn && !conn.online) {
+            route.queued = true;
+            const absence = absenceFor(
+                { to: agent.slug, notice: { away: { agent: agent.slug, name: agent.name, since: conn.since } } },
+                n,
+                cfg,
+            );
+            if (absence) {
+                route.absence = absence;
+                if (agentOf(absence.notifier)) calls[absence.notifier] = reach(n, caller, "absence");
+            }
+        }
+        if (typeof deliver === "function") deliver({ ...n, route, calls });
+        log(
+            `[router] hand-off: message ${msgId} in ${threadId} from ${from.slug} to ${agent.slug}` +
+                (route.queued ? " (offline: queued for it)" : ""),
+        );
+        emit(route.queued ? "queued" : "routed", {
+            threadId,
+            threadType: n.threadType === "group" ? "group" : "dm",
+            msgId,
+            to: agent.slug,
+            by: "handoff",
+            ruleId: null,
+            from: from.slug,
+            ...(route.absence ? { notifier: route.absence.notifier } : {}),
+        });
+        return { handedOff: true, to: agent.slug, threadId, msgId, queued: Boolean(route.queued) };
+    }
+
     // ── The owner's guidelines for the agents (src/core/agent-guidelines.js) ──
 
     /**
@@ -1726,6 +1818,7 @@ export function createRouterRuntime({
         groupOf,
         guidelinesOf,
         brief,
+        handOff,
         /** Note a refused call (the access decision's code) in the routing events. */
         noteRefused(who, threadId, code) {
             emit("refusedSend", {

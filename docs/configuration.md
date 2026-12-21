@@ -544,7 +544,10 @@ daemon learns them again the next time that assistant writes. A name of this acc
 - **Staff** targets: `staff:<id>` with `channels` `console` (answered in a console) and/or `zalo` (the message is
   forwarded to the staff member's own Zalo; his reply to it is relayed to the customer from this account with his mark).
 - **`@agents`** typed by the owner in any chat is answered in his My Documents with the agents and their presence.
-- `zalo_inbox` has `route_test` and `origin` (`calls`, answering `[]`, and `done`, answering `{closed: [], open: []}`,
+- `zalo_inbox` has `route_test`, `origin` and, from 3.17.0, `handoff`: the account's Companion hands one incoming
+  message (`threadId`, `msgId`) to another agent (`to`, optional `reason`), which gets it in its queue as if routed to
+  it (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; a reply quoting it goes to that
+  agent), nothing posted in the chat, once per message; an offline client keeps it queued with the absence notice (`calls`, answering `[]`, and `done`, answering `{closed: [], open: []}`,
   are still accepted for one release); the admin API answers the same test at
   `POST /access/<ownId>/route-test` (with unsaved routes, for a console's test box; `message` takes `threadId`,
   `threadType`, `senderId`, `fromOwner`, `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`,

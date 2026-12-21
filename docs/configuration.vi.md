@@ -539,7 +539,10 @@ tài khoản nó nhắn từ đó. Các tên này giữ trong bộ nhớ 30 ngà
 - **Nhân viên** `staff:<id>` với `channels` `console` (trả lời trong console) và/hoặc `zalo` (tin được chuyển tới Zalo của
   nhân viên; câu trả lời của họ được gửi lại cho khách từ tài khoản này kèm dấu của họ).
 - **`@agents`** chủ gõ ở bất kỳ cuộc trò chuyện nào được trả lời trong My Documents của chủ.
-- `zalo_inbox` có `route_test` và `origin` (`calls`, trả về `[]`, và `done`, trả về `{closed: [], open: []}`, vẫn
+- `zalo_inbox` có `route_test`, `origin` và, từ 3.17.0, `handoff`: Trợ lý (Companion) của tài khoản chuyển một tin
+  đến (`threadId`, `msgId`) cho agent khác (`to`, `reason` tùy chọn), agent đó nhận tin trong hàng đợi như được định
+  tuyến cho nó (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; tin trả lời trích tin đó
+  tới agent đó), không gì được gửi vào cuộc trò chuyện, mỗi tin một lần; agent ngoại tuyến thì tin chờ nó kèm thông báo vắng mặt (`calls`, trả về `[]`, và `done`, trả về `{closed: [], open: []}`, vẫn
   được nhận thêm một phiên bản); API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
   (với luồng chưa lưu, cho ô thử của console; `message` nhận `threadId`, `threadType`, `senderId`, `fromOwner`,
   `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`, `bareText`, `labels`).

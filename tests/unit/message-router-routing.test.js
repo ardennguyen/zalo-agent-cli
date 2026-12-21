@@ -30,6 +30,7 @@ import {
     resolveRouting,
 } from "../../src/mcp/agents.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { inboxHandler } from "../../src/mcp/inbox-tool.js";
 import { createAiSends } from "../../src/mcp/ai-sends.js";
 
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
@@ -698,6 +699,138 @@ describe("the runtime in the daemon", () => {
         const d = await runtime.onIncoming(msg({}));
         assert.deepEqual([d.route.to, d.route.by, d.route.queued], ["ai", "rule", undefined]);
         assert.equal(sent.length, 0, "no notice: nothing was held back");
+    });
+});
+
+describe("the Companion hands a message to another agent (zalo_inbox handoff, owner 2026-12-21)", () => {
+    const G = "5555";
+    const incoming = {
+        threadId: G,
+        threadType: "group",
+        senderId: CUSTOMER,
+        msgId: "g1",
+        text: "xin chào",
+        _cursor: 3,
+    };
+    const own = { threadId: G, threadType: "group", senderId: "1001", msgId: "g2", text: "ok", isSelf: true };
+    function handRig({
+        routing = { ...ROUTING, default: { target: "ai" } },
+        connectionOf = null,
+        agents = AGENTS,
+    } = {}) {
+        const delivered = [];
+        const logs = [];
+        const routingNow = () =>
+            resolveRouting({
+                policy: {
+                    routing: {
+                        ...routing,
+                        agents: agents.map(({ slug, name, credential, kind, enabled }) => ({
+                            slug,
+                            name,
+                            credential,
+                            kind,
+                            ...(enabled === false ? { enabled } : {}),
+                        })),
+                    },
+                },
+            });
+        const runtime = createRouterRuntime({
+            routingNow,
+            getApi: () => ({ getLabels: async () => ({ labelData: [] }) }),
+            ids: () => ({ ownId: "1001", send2meId: MYDOCS }),
+            presenceOf: listening,
+            connectionOf,
+            now: () => DAY,
+            lang: "en",
+            log: (line) => logs.push(line),
+            findBuffered: (t, id) => [incoming, own].find((m) => m.threadId === t && m.msgId === id) ?? null,
+            deliver: (m) => delivered.push(m),
+        });
+        const ai = { agent: routingNow().agents.find((a) => a.slug === "ai") };
+        const dev = { agent: routingNow().agents.find((a) => a.slug === "dev") };
+        const tool = (who) =>
+            inboxHandler({
+                callerOf: () => ({ ...who, credential: "apikey:x", sub: null }),
+                routingNow,
+                presence: null,
+                router: runtime,
+            });
+        return { runtime, delivered, logs, ai, dev, tool };
+    }
+    const json = (r) => JSON.parse(r.content[0].text);
+
+    it("puts the original message into the agent's queue as routed to it, posting nothing", async () => {
+        const { delivered, logs, ai, tool, runtime } = handRig();
+        const r = await tool(ai)({ action: "handoff", threadId: G, msgId: "g1", to: "dev", reason: "tech question" });
+        assert.equal(r.isError, undefined);
+        assert.deepEqual(json(r), {
+            action: "handoff",
+            handedOff: true,
+            to: "dev",
+            threadId: G,
+            msgId: "g1",
+            queued: false,
+        });
+        assert.equal(delivered.length, 1);
+        const m = delivered[0];
+        assert.deepEqual([m.msgId, m.text, m.senderId, m._cursor], ["g1", "xin chào", CUSTOMER, undefined]);
+        assert.deepEqual(m.route, {
+            to: "dev",
+            by: "handoff",
+            ruleId: null,
+            observers: [],
+            handoff: { from: "ai", reason: "tech question" },
+        });
+        assert.deepEqual(Object.keys(m.calls), ["dev"]);
+        assert.deepEqual([m.calls.dev.by, m.calls.dev.forMsgId], ["handoff", "g1"]);
+        // The agent sees it as its own message; the log line carries ids only.
+        assert.deepEqual(
+            runtime.viewFilter([m], { agent: AGENTS[1] }).map((x) => x.msgId),
+            ["g1"],
+        );
+        assert.ok(logs.some((l) => l.includes("hand-off: message g1") && !l.includes("xin chào")));
+        // A reply quoting the handed message now goes to that agent.
+        const d = runtime.test({
+            threadId: G,
+            threadType: "group",
+            senderId: CUSTOMER,
+            text: "thêm nữa",
+            replyTo: { msgId: "g1" },
+        });
+        assert.deepEqual([d.to, d.by], ["dev", "reply"]);
+    });
+
+    it("refuses: not the Companion, itself, an unknown or turned-off agent, an unknown or own message, twice", async () => {
+        const off = AGENTS.map((a) => (a.slug === "night" ? { ...a, enabled: false } : a));
+        const { ai, dev, tool, delivered } = handRig({ agents: off });
+        const code = async (who, args) => {
+            const r = await tool(who)({ action: "handoff", threadId: G, msgId: "g1", to: "dev", ...args });
+            return r.isError ? r.content[0].text.split(":")[1].trim() : "OK";
+        };
+        assert.equal(await code(dev, {}), "NOT_COMPANION");
+        assert.equal(await code(ai, { to: "ai" }), "SELF");
+        assert.equal(await code(ai, { to: "nobody-here" }), "UNKNOWN_AGENT");
+        assert.equal(await code(ai, { to: "night" }), "AGENT_OFF");
+        assert.equal(await code(ai, { msgId: "zz" }), "UNKNOWN_MESSAGE");
+        assert.equal(await code(ai, { msgId: "g2" }), "UNKNOWN_MESSAGE");
+        assert.equal(await code(ai, {}), "OK");
+        assert.equal(await code(ai, {}), "ALREADY_HANDED_OFF");
+        assert.equal(delivered.length, 1);
+        const offRouting = handRig({ routing: { ...ROUTING, enabled: false } });
+        const r = await offRouting.tool(offRouting.ai)({ action: "handoff", threadId: G, msgId: "g1", to: "dev" });
+        assert.match(r.content[0].text, /ROUTING_OFF/);
+    });
+
+    it("an offline agent keeps it queued, and the sender is told of its absence as for any routed message", async () => {
+        const offline = (slug) => (slug === "dev" ? { online: false, since: 0 } : { online: true, since: 0 });
+        const { ai, tool, delivered } = handRig({ connectionOf: offline });
+        const r = json(await tool(ai)({ action: "handoff", threadId: G, msgId: "g1", to: "dev" }));
+        assert.equal(r.queued, true);
+        const m = delivered[0];
+        assert.deepEqual([m.route.queued, m.route.absence.agent, m.route.absence.notifier], [true, "dev", "ai"]);
+        assert.deepEqual(Object.keys(m.calls).sort(), ["ai", "dev"]);
+        assert.equal(m.calls.ai.by, "absence");
     });
 });
 

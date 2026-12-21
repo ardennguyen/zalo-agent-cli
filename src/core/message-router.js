@@ -1422,10 +1422,11 @@ export function kindOf(msg) {
 /** How long a conversation stays in a staff member's inbox after the last message routed to him. */
 export const STAFF_INBOX_MS = 7 * 24 * 3600_000;
 /**
- * The ways a message calls a responder: a reply quoting such a message calls it again. A message a route of the table,
+ * The ways a message calls a responder (a Companion's hand-off too): a reply quoting such a message calls it again. A
+ * message a route of the table,
  * a Zalo Bot's handler or the default gave it is no call. (A message remembered before 3.9.2 has no `by` and counts.)
  */
-export const CALL_KINDS = new Set(["trigger", "reply", "myDocuments", "mention"]);
+export const CALL_KINDS = new Set(["trigger", "reply", "myDocuments", "mention", "handoff"]);
 
 /** How long the responder a message was routed to is remembered (a reply quoting it goes back to it). */
 export const ROUTED_MESSAGE_MS = 100 * 365 * 24 * 3600_000;

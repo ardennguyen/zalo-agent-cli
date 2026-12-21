@@ -10,6 +10,7 @@
  * | `guidelines` | the owner's guidelines in force for the caller: the account's and its own, and with `threadId` the conversation's and its permission group's |
  * | `brief` | a conversation's Chat history brief (the assistant's memory of it), when the rules let the caller read the conversation |
  * | `assistant` | the account's assistant features the caller may use (no `tool`), or one of them called (`tool`, `args`) |
+ * | `handoff` | the assistant (the account's Companion) hands one incoming message (`threadId`, `msgId`) to another agent (`to`, an optional `reason`): it goes into that agent's queue as if routed to it, nothing is posted in the chat |
  * | `origin` | for message ids, whether this engine sent them (an agent, a notice, a staff relay): a program serving several accounts of one owner (the Companion) tells an AI's message on another account from his own |
  *
  * `calls` (an empty list) and `done` (nothing to do) are still accepted for one release: there are no calls any more
@@ -50,6 +51,7 @@ export const INBOX_ACTIONS = Object.freeze([
     "calls",
     "done",
     "origin",
+    "handoff",
 ]);
 
 /** The most message ids one `origin` asks about. */
@@ -181,12 +183,17 @@ export const INBOX_META = {
         "without `tool` the tools you may use, each with its description and arguments; with `tool` and `args` one " +
         "of them is called, with the rights of the message you answer (`forMsgId`), else the owner's. `origin` (`msgIds`): whether this engine sent those messages (an " +
         "agent, a notice, a staff relay), so that a program serving several accounts of one owner can tell an AI's " +
-        "message seen on another account from one he typed; it waits for the sends still in flight.",
+        "message seen on another account from one he typed; it waits for the sends still in flight. `handoff` (the " +
+        "account's assistant only; `threadId`, `msgId`, `to`, optional `reason`): hand one incoming message to " +
+        "another agent of the account instead of answering it: the message goes into that agent's queue as if " +
+        "routed to it (`route.by: handoff`), so that agent answers as itself; nothing is posted in the chat. Once " +
+        "per message; refused with NOT_COMPANION, ROUTING_OFF, SELF, UNKNOWN_AGENT, AGENT_OFF, UNKNOWN_MESSAGE or " +
+        "ALREADY_HANDED_OFF.",
     inputSchema: z
         .object({
             action: z
                 .enum(INBOX_ACTIONS)
-                .describe("whoami, status, agents, route_test, guidelines, brief, assistant or origin"),
+                .describe("whoami, status, agents, route_test, guidelines, brief, assistant, origin or handoff"),
             status: z
                 .enum(["listening", "away"])
                 .optional()
@@ -200,7 +207,7 @@ export const INBOX_META = {
                 .string()
                 .min(1)
                 .optional()
-                .describe("For route_test, guidelines, brief and assistant: the conversation"),
+                .describe("For route_test, guidelines, brief, assistant and handoff: the conversation"),
             threadType: z
                 .enum(["dm", "group"])
                 .optional()
@@ -230,7 +237,22 @@ export const INBOX_META = {
                 .describe('For assistant: the arguments of the tool, by name, e.g. {"action": "list"}'),
             forMsgId: FOR_MSG_ID_INPUT,
             callId: z.string().max(64).optional().describe("Deprecated, ignored: use forMsgId."),
-            msgId: z.string().max(64).optional().describe("Deprecated, ignored."),
+            msgId: z
+                .string()
+                .max(64)
+                .optional()
+                .describe("For handoff: the message to hand over (its msgId); ignored by the other actions"),
+            to: z
+                .string()
+                .min(1)
+                .max(24)
+                .optional()
+                .describe("For handoff: the short name (slug) of the agent that takes the message"),
+            reason: z
+                .string()
+                .max(200)
+                .optional()
+                .describe("For handoff: why, in a few words (the agent sees it with the message)"),
             msgIds: z
                 .array(z.string().min(1).max(64))
                 .min(1)
@@ -278,7 +300,10 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
         args,
         forMsgId,
         callId,
+        msgId,
         msgIds,
+        to,
+        reason,
     }) => {
         const named = { forMsgId: forMsgId ?? null, callId: callId ?? null };
         const routing = routingNow();
@@ -292,6 +317,12 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
             for (const id of [...new Set(msgIds.map(String))].slice(0, ORIGIN_MAX_IDS))
                 messages.push({ msgId: id, byEngine: (await sentHere(id)) === true });
             return ok({ action, messages });
+        }
+        if (action === "handoff") {
+            if (!router) return err("NOT_ROUTED: this server routes nothing.");
+            const r = router.handOff(who, { threadId, msgId, to, reason });
+            if (r.refused) return err(`${r.code}: ${r.message}`);
+            return ok({ action, ...r });
         }
         if (action === "status") {
             if (!status) return err("`status` needs `status`: listening or away.");

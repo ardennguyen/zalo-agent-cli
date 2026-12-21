@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.17.0] — 2026-12-22
+
 #### Added
 
 - **The Companion can hand a message to another agent: `zalo_inbox` `handoff`** (`threadId`, `msgId`, `to`, optional `reason`). The account's Companion, instead of answering a message that belongs to another agent of the account (a follow-up to that agent's message, a matter a guideline gives to that team), puts the original message into that agent's queue as if routed to it (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`, with its sender's rule as it is), so that agent answers as itself; nothing is posted in the chat, and a reply quoting the message then goes to that agent. An offline client keeps it queued and the sender is told of its absence as for any message routed to it. Only the Companion's own connection may hand off, with routing on, to another agent that is on, a message still in the buffer that someone else wrote, once per message; refused with `NOT_COMPANION`, `ROUTING_OFF`, `SELF`, `UNKNOWN_AGENT`, `AGENT_OFF`, `UNKNOWN_MESSAGE` or `ALREADY_HANDED_OFF`. One log line per hand-off, ids only.
@@ -1487,7 +1489,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.16.3...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.17.0...v3.0-dev
+[3.17.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.17.0
 [3.16.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.3
 [3.16.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.2
 [3.16.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.1

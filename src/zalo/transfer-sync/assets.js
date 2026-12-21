@@ -18,10 +18,16 @@
  *     (metadata: it.j(chunk, ikPub, ikPriv, ekPriv) -> sessionRecord + plaintext;
  *      message:  it.i(chunk, sessionRecord) -> plaintext)
  *   -> Zstd (node:zlib) -> protobuf SyncChunk.
+ *
+ * `loadCodecs` runs the decryption module with our own loader (./zproto-loader.js) and reads chunks with our own
+ * protobuf schema (./sync-schema.js); the downloaded glue and protobuf modules are its fallback (and the only codecs
+ * with `ZALO_SYNC_CODECS=zalo`). The module itself is always the downloaded one.
  */
 import fs from "node:fs";
 import { basename, resolve } from "node:path";
 import { createRequire } from "node:module";
+import { ownProtoCodecs } from "./sync-schema.js";
+import { loadOwnZproto } from "./zproto-loader.js";
 
 const require = createRequire(import.meta.url);
 const APP_ORIGIN = "https://chat.zalo.me";
@@ -401,21 +407,29 @@ function runModule(srcFile, text = null) {
     return mod.exports;
 }
 
+/** The environment variable that chooses the codecs: `zalo` forces the downloaded ones ({@link resolveSyncCodecs}). */
+export const SYNC_CODECS_ENV = "ZALO_SYNC_CODECS";
+
 /**
- * Load the crypto (WASM) + protobuf codecs from cached assets.
+ * Which codecs a restore runs on: `own` (the default: our own loader for the decryption module and our own protobuf
+ * schema, with the downloaded glue and protobuf modules as the fallback) or `zalo` (the downloaded glue and protobuf
+ * modules only, as before), from `ZALO_SYNC_CODECS`. Any value but `zalo` means `own`.
  *
- * @param {{dir?: string, wasm: string, glue: string, pbMsg: string, pbConv: string}} paths
- * @returns {Promise<{zproto: object, M: object, C: object, buildId: string|null}>} `buildId`: the sync protocol build
- *   the assets came from (their cache folder's name)
+ * @param {object} [env] - the environment to read, `process.env` by default
+ * @returns {"own"|"zalo"}
  */
-export async function loadCodecs(paths) {
-    // ---- protobuf (jspb) codecs first: a build this runtime cannot decode is refused before anything else loads ----
-    const proto = loadProtoCodecs(paths);
-    // ---- libzproto WASM via the Vox7 wasm-bindgen glue ----
-    const it = runModule(paths.glue);
-    await it.b(fs.readFileSync(paths.wasm)); // e.b = init(module_or_path); accepts raw bytes
+export function resolveSyncCodecs(env = process.env) {
+    return String(env?.[SYNC_CODECS_ENV] ?? "")
+        .trim()
+        .toLowerCase() === "zalo"
+        ? "zalo"
+        : "own";
+}
+
+/** The three calls a restore makes, on the downloaded glue's exports (`e` key pair, `j` metadata, `i` message). */
+function glueZproto(it) {
     const u8 = (x) => (x instanceof Uint8Array ? x : new Uint8Array(x));
-    const zproto = {
+    return {
         generateKeyPair() {
             const a = it.e();
             const out = { publicKey: Buffer.from(a.publicKey.slice()), privateKey: Buffer.from(a.privateKey.slice()) };
@@ -438,8 +452,142 @@ export async function loadCodecs(paths) {
             return out;
         },
     };
+}
 
-    return { zproto, ...proto };
+/** The decryption module run by the glue downloaded beside it (the extraction path). */
+async function loadGlueZproto(paths, wasmBytes) {
+    const it = runModule(paths.glue);
+    await it.b(wasmBytes ?? fs.readFileSync(paths.wasm)); // e.b = init(module_or_path); accepts raw bytes
+    return glueZproto(it);
+}
+
+/**
+ * Our own loader's calls, each retried on the downloaded glue (`standby`) when ours throws. When the glue answers where
+ * ours failed, the glue serves the rest of the run; when it fails too, its error is thrown (the chunk is bad).
+ */
+function withStandby(own, standby, log) {
+    let active = own;
+    const call = (name, args) => {
+        if (active !== own) return active[name](...args);
+        try {
+            return own[name](...args);
+        } catch (e) {
+            if (!standby) throw e;
+            const out = standby[name](...args);
+            active = standby;
+            log("sync codecs: the built-in loader failed where the downloaded one did not; using the downloaded one");
+            return out;
+        }
+    };
+    return {
+        generateKeyPair: (...args) => call("generateKeyPair", args),
+        decryptMetadata: (...args) => call("decryptMetadata", args),
+        decryptMessage: (...args) => call("decryptMessage", args),
+    };
+}
+
+/**
+ * Our own protobuf schema (./sync-schema.js), each chunk it cannot read retried on the build's downloaded protobuf
+ * modules, loaded the first time one is needed. When they read a chunk ours could not, they read the rest of the run.
+ */
+function schemaWithFallback(paths, log) {
+    const own = ownProtoCodecs();
+    /** The downloaded modules: undefined until first needed, null when they cannot load. */
+    let downloaded;
+    let switched = false;
+    const fallback = () => {
+        if (downloaded === undefined) {
+            try {
+                downloaded = loadProtoCodecs(paths);
+            } catch {
+                downloaded = null;
+            }
+        }
+        return downloaded;
+    };
+    const decodeWith = (codecs, cls, bytes) => {
+        const obj = codecs[cls].SyncChunk.deserializeBinary(bytes).toObject();
+        return { toObject: () => obj };
+    };
+    const chunkClass = (cls) => ({
+        SyncChunk: {
+            deserializeBinary(bytes) {
+                if (switched) return decodeWith(downloaded, cls, bytes);
+                try {
+                    return own[cls].SyncChunk.deserializeBinary(bytes);
+                } catch (e) {
+                    const d = fallback();
+                    if (!d) throw e;
+                    const out = decodeWith(d, cls, bytes);
+                    switched = true;
+                    log(
+                        "sync codecs: the built-in schema failed where the downloaded one did not; using the downloaded one",
+                    );
+                    return out;
+                }
+            },
+        },
+    });
+    return { M: chunkClass("M"), C: chunkClass("C") };
+}
+
+/**
+ * Load the decryption and protobuf codecs from a cached build.
+ *
+ * By default (`own`, {@link resolveSyncCodecs}) the decryption module is run by our own loader
+ * (./zproto-loader.js), after its imports and exports were checked against the ones that loader knows, and chunks are
+ * read with our own protobuf schema (./sync-schema.js). The build's downloaded glue and protobuf modules are the
+ * fallback: the glue runs the module when its interface differs or our loader's trial fails, and stands by for a call
+ * ours fails; the protobuf modules read a chunk our schema cannot. With `zalo` only the downloaded ones are used, as
+ * before. The choice is said once, through `opts.log` (no content).
+ *
+ * @param {{dir?: string, wasm: string, glue: string, pbMsg: string, pbConv: string}} paths
+ * @param {object} [opts]
+ * @param {"own"|"zalo"} [opts.mode] - instead of `ZALO_SYNC_CODECS`
+ * @param {object} [opts.env] - where `ZALO_SYNC_CODECS` is read, `process.env` by default
+ * @param {(m: string) => void} [opts.log]
+ * @returns {Promise<{zproto: object, M: object, C: object, buildId: string|null,
+ *   source: {crypto: "own"|"downloaded", protobuf: "own"|"downloaded", reason: string|null}}>} `buildId`: the sync
+ *   protocol build the assets came from (their cache folder's name); `source`: which codecs run, and why the
+ *   downloaded ones when they do
+ */
+export async function loadCodecs(paths, opts = {}) {
+    const mode = opts.mode ?? resolveSyncCodecs(opts.env);
+    const log = opts.log ?? (() => {});
+    const buildId = paths.dir ? basename(paths.dir) : null;
+    const build = buildId ? ` (build ${buildId})` : "";
+    if (mode === "zalo") {
+        // protobuf first: a build this runtime cannot decode is refused before anything else loads.
+        const proto = loadProtoCodecs(paths);
+        const zproto = await loadGlueZproto(paths);
+        log(`sync codecs: the downloaded loader and protobuf modules${build} (${SYNC_CODECS_ENV}=zalo)`);
+        const source = { crypto: "downloaded", protobuf: "downloaded", reason: `${SYNC_CODECS_ENV}=zalo` };
+        return { zproto, ...proto, source };
+    }
+
+    const wasmBytes = fs.readFileSync(paths.wasm);
+    // The glue stands by beside our loader: it starts asynchronously, so it must be ready before a (synchronous)
+    // decrypt may need it.
+    const standby = loadGlueZproto(paths, wasmBytes).then(
+        (zproto) => ({ zproto }),
+        (error) => ({ error }),
+    );
+    const own = await loadOwnZproto(wasmBytes);
+    const glue = await standby;
+    let zproto;
+    let reason = null;
+    if (own.ok) zproto = withStandby(own.zproto, glue.zproto ?? null, log);
+    else if (glue.zproto) {
+        zproto = glue.zproto;
+        reason = own.reason;
+    } else throw glue.error;
+    const { M, C } = schemaWithFallback(paths, log);
+    log(
+        own.ok
+            ? `sync codecs: built-in loader and protobuf schema${build}`
+            : `sync codecs: the downloaded loader, built-in protobuf schema${build} (built-in loader: ${reason})`,
+    );
+    return { zproto, M, C, buildId, source: { crypto: own.ok ? "own" : "downloaded", protobuf: "own", reason } };
 }
 
 /**

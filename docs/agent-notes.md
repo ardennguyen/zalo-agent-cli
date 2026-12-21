@@ -2249,6 +2249,26 @@ search counts braces outside strings, comments and regex literals and takes the 
 plain brace count misreads some modules of the served worker and swallows the ones after them. Only with nothing cached
 does the page's or extraction's error reach the caller, as before. Tests: `tests/unit/sync-v2-assets.test.js`.
 
+**Our own loader and schema, the downloaded ones as fallback** (`src/zalo/transfer-sync/zproto-loader.js`,
+`sync-schema.js`, `assets.js` `loadCodecs`, 2026-12-21). Of the four downloaded pieces only the protobuf modules ever
+broke a restore (a newer code generator called a reader method the bundled runtime lacked); the protobuf schema itself
+and the wasm module's interface (names and signatures of its imports and exports) stayed the same across every build
+seen. So by default (`ZALO_SYNC_CODECS` unset or `own`) the wasm, still downloaded, is run by our own wasm-bindgen
+loader written for the three calls a restore makes (key pair, metadata decrypt, message decrypt), and every chunk is
+read by our own pure-JS protobuf decoder, which gives exactly the `toObject()` shape the store code reads (unknown
+fields skipped, last value wins, repeated sub-messages in order). Before instantiating, the loader reads the binary's
+type/import/function/export sections and compares them with `WebAssembly.Module.imports/exports` and with what it
+knows: every import must be a `wbg` function it answers (by full name, or by name and signature when only the
+wasm-bindgen hash changed and exactly one entry fits), every export it calls present with its signature, the allocator
+found by signature. Then it makes one key pair as a trial. A mismatch or a failed trial loads the downloaded glue
+instead, said in the run's one `sync codecs: …` line. The glue is loaded beside our loader anyway (its start is
+asynchronous, a decrypt is not), so a call ours fails is retried on it, and when the glue succeeds it serves the rest
+of the run; a chunk our decoder cannot read is retried on the downloaded protobuf modules, loaded on first need, the
+same way. `ZALO_SYNC_CODECS=zalo` is the old path only. Decode and store workers make the same choice from the
+inherited environment and do not log it. Tests: `tests/unit/sync-v2-own-codecs.test.js` (hand-encoded protobuf,
+hand-assembled wasm modules; the comparison with the downloaded protobuf modules runs only when a copy sits in the
+gitignored `agent/work/`).
+
 **What a restore does now** (`src/core/sync-v2/index.js`, `src/zalo/transfer-sync/`):
 
 - **The friend and group lists are read while the phone is asked for the conversation list**, and the message

@@ -921,7 +921,8 @@ export class SyncV2 {
             assets = await ensureAssets(resolve(CONFIG_DIR, "sync-assets"), log, {
                 fallbackDirs: [resolve(this.accountDir, "sync", "zproto-cache")],
             });
-            codecs = await loadCodecs(assets);
+            // Our own loader and schema, the downloaded ones as fallback; the choice is said once, here.
+            codecs = await loadCodecs(assets, { log });
         }
         const { zproto } = codecs;
         /** The sync protocol build the codecs came from, for the report. */

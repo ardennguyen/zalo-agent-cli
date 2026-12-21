@@ -37,6 +37,7 @@ import {
     setSyncRangeStatus,
 } from "../db.js";
 import { ensureAssets, loadCodecs } from "../../zalo/transfer-sync/assets.js";
+import { CONFIG_DIR } from "../credentials.js";
 import { lookupUserNames, resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import {
     addDecodeStats,
@@ -916,7 +917,10 @@ export class SyncV2 {
         let assets = null;
         if (!codecs) {
             onStatus({ phase: "assets", detail: "loading decryption assets" });
-            assets = await ensureAssets(resolve(this.accountDir, "sync", "zproto-cache"), log);
+            // One cache for every account of the host; an account's own older cache is read only as a fallback.
+            assets = await ensureAssets(resolve(CONFIG_DIR, "sync-assets"), log, {
+                fallbackDirs: [resolve(this.accountDir, "sync", "zproto-cache")],
+            });
             codecs = await loadCodecs(assets);
         }
         const { zproto } = codecs;

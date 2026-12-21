@@ -21,6 +21,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
+- **A restore no longer fails because Zalo's chat page or its decryption assets cannot be fetched.** The restore reads the current decryption assets from Zalo's chat page each time; when the page or a download fails, or a re-bundled page moved the pieces it cuts out, it now uses the newest complete set already cached and says so in one log line (which build, and why). It fails only when nothing is cached. The pieces are now found by what they contain when their names change, and the cache is one folder for the whole host, `<config dir>/sync-assets/<build>/`, written whole or not at all; an account's older `sync/zproto-cache/` is still read. A page that does not answer is given up on after 30 seconds.
+
 - **A zCloud key reply that does not decrypt** ("bad MAC", seen right after a fresh device registration) is asked for once more on the same device, its sessions built again, before `cloud key setup` or the daemon gives up; before, the setup had to be run a second time by hand.
 
 - **A running account re-measures its storage on its own** once its figure is older than 10 minutes. The fleet controller and SAGENT read the saved figure, which only changed when someone opened the account's own usage, so files written beside the daemon (a `sync-media` run from the command line) stayed uncounted (84 MB shown for 138 MB).

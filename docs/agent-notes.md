@@ -73,6 +73,7 @@ tests/                    # Test suite — see tests/README.md
 ├── accounts.json.bak             # The registry before the last change
 ├── credentials/cred_<ownId>.json # Session credentials (0600)
 ├── mcp-config.json               # Optional MCP config
+├── sync-assets/<build>/          # transfer-sync-v2 decryption assets, one folder per build, shared by every account
 ├── accounts/<ownId>/
 │   ├── zalo.db                   # SQLite cache (messages, threads, contacts, sync_state, sync_gaps); SQLCipher since 3.0
 │   ├── trusted-device.json       # The device identity of the official QR login: private key + linking secret (0600)
@@ -81,7 +82,7 @@ tests/                    # Test suite — see tests/README.md
 │   ├── unknown-acts.json         # Socket control acts this client does not know, counted
 │   ├── voice-text.json           # Voice-message transcripts a running daemon heard
 │   ├── media/                    # Auto-downloaded attachments
-│   ├── sync/                     # transfer-sync-v2 assets (zproto-cache/) and open-sessions.json, the sessions on the phone
+│   ├── sync/                     # open-sessions.json, the sessions on the phone; an older zproto-cache/ (read as a fallback)
 │   ├── daemon.lock               # Held by a running `listen` daemon or `mcp start`
 │   └── daemon-channel.json       # Loopback port + token of that daemon's upload channel (0600)
 └── qr.png
@@ -2232,6 +2233,21 @@ of downloads for 98 conversations when Zalo does it. The wire was the same (cmd 
   and a wave of 30 was released (each 591 after the previous ack, 3 s at worst) before the next wave was asked for;
 - decrypt and protobuf decode ran on the main thread, beside the socket;
 - there was no quick round for the most recent conversations.
+
+**The decryption assets and their fallback** (`src/zalo/transfer-sync/assets.js`, 2026-12-21). A restore reads
+Zalo's chat page each time to find the sync worker, cuts three webpack modules out of it (the wasm-bindgen glue and the
+message and conversation protobufs) and downloads the libzproto wasm, caching the four files per build. Until this
+date a page that did not answer, a failed download or a re-bundle that renamed the module ids failed the restore even
+with an older complete set on disk. Now the cache is host-wide (`<config dir>/sync-assets/<build>/`, written to a
+`.tmp-*` folder and renamed into place; the caller passes the dirs, since `src/zalo` cannot import `src/core`), an
+account's older `sync/zproto-cache/` is a read-only fallback source, and any failure of the page, a download (30 s
+timeout each, a wasm checked by its magic bytes) or the extraction falls back to the newest complete cached build, with
+one `sync-v2 assets: using cached build <build> (…)` log line. Modules are taken by their old ids first, then by content
+(the glue holds `__wbindgen`, `sessionRecord` and `plaintext`; the protobufs assign `Sync2.Message.SyncChunk` /
+`Sync2.Conversation.SyncChunk`), and saved under the old ids so the loaders never depend on the name. The content
+search counts braces outside strings, comments and regex literals and takes the smallest matching module, because a
+plain brace count misreads some modules of the served worker and swallows the ones after them. Only with nothing cached
+does the page's or extraction's error reach the caller, as before. Tests: `tests/unit/sync-v2-assets.test.js`.
 
 **What a restore does now** (`src/core/sync-v2/index.js`, `src/zalo/transfer-sync/`):
 

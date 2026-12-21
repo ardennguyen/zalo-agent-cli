@@ -279,7 +279,7 @@ Build order that keeps each step shippable: **(1)** a token→profile map, bindi
 - **Node.js 22.19 or later.** `package.json` says `engines.node: ">=22.19.0"` (engine 3.0.0; before, `">=22"`), the floor its locked dependencies set: the lockfile resolves `undici` 8.10.2 (`">=22.19.0"`) and `commander` 15.0.0 (`">=22.12.0"`). Node 26 (the current LTS line) is recommended; CI runs the suite on Node 22 and Node 26 (`.github/workflows/ci.yml`). The SQLite driver, `better-sqlite3-multiple-ciphers` 13.0.3 (a fork of `better-sqlite3` with encryption at rest), is a native N-API module that ships prebuilt binaries for Linux (glibc and musl), macOS and Windows on x64 and arm64; CI loads the Linux x64 one before the tests run.
 - **Linux (x64 or arm64) is the right production target.** The tool is developed mostly on Windows and runs there (the header of `daemon-channel.js` says so), but systemd gives you the restart, log and signal handling this workload needs. macOS works for development.
 - **Install scripts.** The engine's protocol layer is its own code under `src/zalo/`, so a registry install patches nothing and runs no `prepare` step (`tests/unit/packaging.test.js`). Since 3.0.0 no dependency runs an install script either: the SQLite driver's binary is prebuilt inside the package, and `allowScripts` in `package.json` lists `better-sqlite3-multiple-ciphers@13.0.3` as `false` to say so. Nothing is compiled on the host, so no build tools are needed.
-- The phone-backed restore fetches Zalo's `libzproto` and protobuf assets from `chat.zalo.me` on first use and caches them under `accounts/<ownId>/sync/zproto-cache/` (`src/zalo/transfer-sync/assets.js`), inside the directory the unit makes writable (§4.2).
+- The phone-backed restore fetches Zalo's `libzproto` and protobuf assets from `chat.zalo.me` on first use and caches them under `<config dir>/sync-assets/<build>/`, one copy for every account of the host (`src/zalo/transfer-sync/assets.js`), inside the directory the unit makes writable (§4.2). When the page or a download fails, the newest complete set cached is used (an account's older `accounts/<ownId>/sync/zproto-cache/` counts too).
 - If Python is absent, that is fine: it is optional in the `zalo-mcp` wrapper, which skips it (`INSTALLATION.md`, prerequisites).
 
 ### 3.2 CPU and RAM
@@ -533,13 +533,14 @@ Back up **`~/.zalo-agent-cli/` in full**, and restore it in full.
 ├── policy-audit.log               # who changed which policy key, when (no values)
 ├── qr.png                         # last login QR; transient, exclude
 ├── login-slots/  connect-slots/  qr-flows/  tmp/   # runtime; exclude
+├── sync-assets/                   # regenerable: the restore's decryption assets, one folder per build
 └── accounts/<ownId>/
     ├── keyring.json                        # the account's keys, wrapped by the key provider; back up WITH the credentials
     ├── policy.json                         # the account's runtime policy (sealed)
     ├── quota-state.json                    # the quota clock (level, overSince, purgeAt) and the last purge pass
     ├── zalo.db  zalo.db-wal  zalo.db-shm   # back up as one unit
     ├── media/                              # the large part (unless media.downloadDir moves it)
-    ├── sync/                               # regenerable: zproto-cache/
+    ├── sync/                               # regenerable: an older zproto-cache/ (now under sync-assets/)
     ├── webhook-outbox.db (+ -wal, -shm)    # events queued for the webhook receiver (encrypted, same keyring); back up with the account (§4.7, `mcp webhook status`)
     ├── kicked.json                         # left by an exit on a kick (fleet status shows it); cleared on the next connect
     ├── daemon.lock                         # runtime; exclude
@@ -548,7 +549,7 @@ Back up **`~/.zalo-agent-cli/` in full**, and restore it in full.
 
 - **`accounts.json` and `credentials/cred_<ownId>.json` are mode `0600`, and that is deliberate** (`src/core/accounts.js`, `src/core/credentials.js`). Your backup must preserve it, and the modes of `zalo.db` and `media/` too (§4.2 `UMask`). Use `tar --preserve-permissions`/`-p`, `rsync -a`, or a filesystem snapshot. A backup that lands the credentials world-readable has leaked a live Zalo login.
 - **`keyring.json` travels with the credentials.** Since 3.0.0 the saved login and the other secret files are sealed under the account's keys, and those keys open only through the key provider of the machine that made them ([security.md](security.md)). A restore onto another machine or user needs the same provider there (the same KMS key, the same passphrase) or an `account security provider` move before the backup; under DPAPI or systemd-creds the files open only on the original machine, so a disaster-recovery plan is a new QR login.
-- **`sync/` is regenerable.** `zproto-cache/` holds the assets `transfer-sync-v2` fetched from Zalo's CDN; they are fetched again on the next restore. The phone-backed restore generates its own key pairs per run. Backing `sync/` up is harmless; losing it costs nothing.
+- **`sync/` and `sync-assets/` are regenerable.** `<config dir>/sync-assets/` (and an older `sync/zproto-cache/`) holds the assets `transfer-sync-v2` fetched from Zalo's CDN; they are fetched again on the next restore, and a kept copy lets a restore run while that fetch fails. The phone-backed restore generates its own key pairs per run. Backing `sync/` up is harmless; losing it costs nothing.
 - **Exclude `daemon.lock` and `daemon-channel.json`.** They are pid-stamped runtime state. Restoring them is usually harmless (both are reclaimed by a liveness check) but pointless, and a restored lock on a machine where that pid happens to belong to a live process will block a start.
 - **Quiesce the database, or snapshot it correctly.** Copying `zalo.db` while the daemon writes gives you a torn file. Stop the unit (the self-heal then pulls the window back, §4.5), or take a filesystem snapshot of the whole directory. Since 3.0.0 `sqlite3 zalo.db ".backup …"` cannot open the encrypted file and the driver's backup API refuses it; **`zalo-agent db backup --out <file>`** writes an online, encrypted, verified copy (a consistent snapshot while the daemon runs; it never overwrites a file). **A copied or backed-up `zalo.db` opens only together with its `keyring.json` and the same key provider** ([security.md](security.md) §7).
 - **A restored `zalo.db` brings its bookkeeping with it.** The next start files a startup gap from the snapshot's `lastConnectedAt` (clamped to 14 days), and the self-heal asks the offline queue from the snapshot's cursors; whatever the queue no longer holds stays pending for `sync`.

@@ -8,6 +8,11 @@
  * extracted modules locally (they are ~350 KB total and change only when Zalo
  * updates its chat page). Everything runs in-process in Node — no browser.
  *
+ * The cache is one folder per sync protocol build (`<cacheDir>/<build>/`, written to a temporary folder and renamed
+ * into place, so a half-written set is never read). When the page, a download or the extraction fails, the newest
+ * complete set already cached (in `cacheDir` or a fallback folder the caller names) is used instead, with one log
+ * line saying which build and why; only with nothing cached does the restore fail.
+ *
  * Pipeline these assets serve (see src/core/sync-v2/index.js):
  *   msgUrl bytes -> [u32 LE len][payload] chunk -> zproto decrypt
  *     (metadata: it.j(chunk, ikPub, ikPriv, ekPriv) -> sessionRecord + plaintext;
@@ -21,90 +26,294 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const APP_ORIGIN = "https://chat.zalo.me";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36";
+/** How long one page or file download may take before the cached set is used instead. */
+const FETCH_TIMEOUT_MS = 30_000;
 
-/** Extract one webpack module body `"<id>":function(A,e,t){...}` (or `<id>:function…`) by brace matching. */
-function extractModule(src, id) {
-    let start = src.indexOf(`"${id}":function(`);
-    let sliceFrom = start;
-    if (start < 0) {
-        start = src.indexOf(`${id}:function(`);
-        sliceFrom = start;
-    }
-    if (start < 0) throw new Error(`sync-v2 module ${id} not found (Zalo's chat page changed?)`);
-    const braceStart = src.indexOf("{", src.indexOf("function(", start));
-    let depth = 0;
-    for (let i = braceStart; i < src.length; i++) {
-        const c = src[i];
-        if (c === "{") depth++;
-        else if (c === "}") {
-            depth--;
-            if (depth === 0) return src.slice(sliceFrom, i + 1);
-        }
-    }
-    throw new Error(`sync-v2 module ${id} not brace-balanced`);
-}
+/** The four files of one cached build, by role, and the file each is kept in. */
+const ASSET_FILES = {
+    wasm: "libzproto_bg.wasm",
+    glue: "vox7.glue.js",
+    pbMsg: "pb.message.js",
+    pbConv: "pb.conversation.js",
+};
 
-async function fetchText(url) {
-    const r = await fetch(url, { headers: { "User-Agent": UA } });
-    if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
-    return r.text();
-}
-async function fetchBytes(url) {
-    const r = await fetch(url, { headers: { "User-Agent": UA } });
-    if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
-    return Buffer.from(await r.arrayBuffer());
+/**
+ * The webpack modules a build is cut into, each found first by the id it has carried so far and, when a re-bundle
+ * renamed it, by what it contains: the wasm-bindgen glue whose decrypt functions hand back `sessionRecord` and
+ * `plaintext` (what `loadCodecs` reads), and the protobuf modules that define the `SyncChunk` class of the message
+ * and conversation namespaces (what the decoder deserializes). The file is saved under the id below whatever the
+ * module was called, so loading never depends on the id.
+ */
+const MODULES = {
+    glue: {
+        id: "Vox7",
+        matches: (body) => body.includes("__wbindgen") && body.includes("sessionRecord") && body.includes("plaintext"),
+    },
+    pbMsg: { id: "1y5R", matches: (body) => /Sync2\.Message\.SyncChunk\s*=\s*function/.test(body) },
+    pbConv: { id: "Ho1Y", matches: (body) => /Sync2\.Conversation\.SyncChunk\s*=\s*function/.test(body) },
+};
+
+/** Characters after which a `/` starts a regular expression literal rather than a division. */
+const REGEX_AFTER = new Set([
+    "(",
+    ",",
+    "=",
+    ":",
+    "[",
+    "!",
+    "&",
+    "|",
+    "?",
+    "{",
+    "}",
+    ";",
+    "+",
+    "-",
+    "*",
+    "%",
+    "<",
+    ">",
+    "~",
+    "^",
+]);
+
+/** Does the word just before index `at` make a following `/` start a regular expression (`return /x/`)? */
+function keywordBefore(src, at) {
+    const m = /(?:^|[^\w$])(return|typeof|case|in|of|void|delete|throw|else|do|yield|await)\s*$/.exec(
+        src.slice(Math.max(0, at - 12), at),
+    );
+    return Boolean(m);
 }
 
 /**
- * Ensure the extracted assets exist under `cacheDir`, fetching from the CDN
- * once and caching by the sync worker's file hash. Returns absolute paths.
- *
- * @param {string} cacheDir
- * @param {(m: string) => void} [log]
- * @returns {Promise<{dir: string, wasm: string, glue: string, pbMsg: string, pbConv: string}>}
+ * The index just past the brace that closes the one opening at `braceStart`, or -1. Braces inside strings, template
+ * text, comments and regular expression literals are not counted.
  */
-export async function ensureAssets(cacheDir, log = () => {}) {
-    // Discover the sync-v2 worker filename from the app shell.
-    const html = await fetchText(`${APP_ORIGIN}/`);
-    const wm = /__SRC_SYNC_V2_WORKER__\s*=\s*'([^']+)'/.exec(html) || /(sync-v2-worker\.[0-9a-f]+\.js)/.exec(html);
-    if (!wm) throw new Error("could not locate sync-v2 worker in Zalo's chat page");
-    const workerFile = wm[1];
-    const hash = (/\.([0-9a-f]{6,})\.js$/.exec(workerFile) || [, "unknown"])[1];
-    const dir = resolve(cacheDir, hash);
-    const paths = {
-        dir,
-        wasm: resolve(dir, "libzproto_bg.wasm"),
-        glue: resolve(dir, "vox7.glue.js"),
-        pbMsg: resolve(dir, "pb.message.js"),
-        pbConv: resolve(dir, "pb.conversation.js"),
-    };
-    if (
-        fs.existsSync(paths.wasm) &&
-        fs.existsSync(paths.glue) &&
-        fs.existsSync(paths.pbMsg) &&
-        fs.existsSync(paths.pbConv)
-    )
-        return paths;
+function closingBrace(src, braceStart) {
+    if (braceStart < 0) return -1;
+    let depth = 0;
+    let prev = ""; // the last significant character outside strings and comments
+    for (let i = braceStart; i < src.length; i++) {
+        const c = src[i];
+        if (c === '"' || c === "'" || c === "`") {
+            for (i++; i < src.length && src[i] !== c; i++) if (src[i] === "\\") i++;
+            prev = c;
+            continue;
+        }
+        if (c === "/" && src[i + 1] === "/") {
+            while (i < src.length && src[i] !== "\n") i++;
+            continue;
+        }
+        if (c === "/" && src[i + 1] === "*") {
+            const end = src.indexOf("*/", i + 2);
+            if (end < 0) return -1;
+            i = end + 1;
+            continue;
+        }
+        if (c === "/" && (REGEX_AFTER.has(prev) || keywordBefore(src, i))) {
+            let inClass = false;
+            for (i++; i < src.length; i++) {
+                const r = src[i];
+                if (r === "\\") i++;
+                else if (r === "[") inClass = true;
+                else if (r === "]") inClass = false;
+                else if (r === "/" && !inClass) break;
+                else if (r === "\n") return -1;
+            }
+            prev = "/";
+            continue;
+        }
+        if (c === "{") depth++;
+        else if (c === "}") {
+            depth--;
+            if (depth === 0) return i + 1;
+        }
+        if (!/\s/.test(c)) prev = c;
+    }
+    return -1;
+}
 
-    log(`fetching transfer-sync-v2 assets (build ${hash}) from ${APP_ORIGIN}…`);
-    fs.mkdirSync(dir, { recursive: true });
-    const worker = await fetchText(`${APP_ORIGIN}/${workerFile}`);
-    // The libzproto glue module id is "Vox7"; message/conversation protobufs are "1y5R"/"Ho1Y".
-    fs.writeFileSync(paths.glue, extractModule(worker, "Vox7"));
-    fs.writeFileSync(paths.pbMsg, extractModule(worker, "1y5R"));
-    fs.writeFileSync(paths.pbConv, extractModule(worker, "Ho1Y"));
-    const wasmRef = /libs\/libzproto_wasm_bg\.[0-9a-f]+\.wasm/.exec(worker);
-    if (!wasmRef) throw new Error("could not locate libzproto wasm filename in worker");
-    fs.writeFileSync(paths.wasm, await fetchBytes(`${APP_ORIGIN}/${wasmRef[0]}`));
-    log(`cached sync-v2 assets in ${dir}`);
+/**
+ * The body `function(A,e,t){...}` of the webpack module `<id>` (written `"<id>":function(` or `<id>:function(`), by
+ * brace matching, or null when the bundle has no such module or it cannot be cut cleanly.
+ */
+function moduleById(src, id) {
+    for (const key of [`"${id}":function(`, `${id}:function(`]) {
+        let at = src.indexOf(key);
+        // An unquoted id must not be the tail of a longer name.
+        while (at > 0 && !key.startsWith('"') && /[\w$+/]/.test(src[at - 1])) at = src.indexOf(key, at + 1);
+        if (at < 0) continue;
+        const fnAt = at + key.length - "function(".length;
+        const end = closingBrace(src, src.indexOf("{", fnAt));
+        if (end < 0) return null; // not cut cleanly: found by content instead
+        return src.slice(fnAt, end);
+    }
+    return null;
+}
+
+/**
+ * The smallest webpack module `<id>:function(…){…}` within `src[from, to)` whose body `matches`, or null. A module that
+ * matches is searched again inside, so one whose end was misread (swallowing the modules after it) gives way to the
+ * real module it swallowed.
+ */
+function findModule(src, matches, from = 0, to = src.length) {
+    const key = /[{,]\s*(?:"([^"\\]{1,64})"|([\w$+/]{1,64}))\s*:\s*function\s*\(/g;
+    key.lastIndex = from;
+    let best = null;
+    let m;
+    while ((m = key.exec(src)) && m.index < to) {
+        const fnAt = src.indexOf("function", m.index);
+        const open = src.indexOf("{", fnAt);
+        const end = closingBrace(src, open);
+        if (end < 0 || end > to) continue; // not cut cleanly: the scan goes on from just past its key
+        const body = src.slice(fnAt, end);
+        if (matches(body)) {
+            const found = findModule(src, matches, open + 1, end - 1) ?? { id: m[1] ?? m[2], body };
+            if (!best || found.body.length < best.body.length) best = found;
+        }
+        key.lastIndex = end;
+    }
+    return best;
+}
+
+/**
+ * Cut the build's modules out of the sync worker bundle: each by its known id, else by its content
+ * ({@link MODULES}). Each comes back as `"<known id>":function(…){…}`, the form the loaders read.
+ *
+ * @param {string} worker - the sync worker bundle's source
+ * @returns {{glue: string, pbMsg: string, pbConv: string}}
+ * @throws when a module is found neither way
+ */
+export function extractSyncModules(worker) {
+    const out = {};
+    for (const [role, { id, matches }] of Object.entries(MODULES)) {
+        let body = moduleById(worker, id);
+        if (body === null || !matches(body)) body = findModule(worker, matches)?.body ?? null;
+        if (body === null) throw new Error(`sync-v2 module ${id} (${role}) not found in the sync worker`);
+        out[role] = `"${id}":${body}`;
+    }
+    return out;
+}
+
+async function fetchOk(fetchImpl, url) {
+    const r = await fetchImpl(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
+    return r;
+}
+
+/** The paths of the build cached in `dir`. */
+function pathsIn(dir) {
+    const paths = { dir };
+    for (const [role, file] of Object.entries(ASSET_FILES)) paths[role] = resolve(dir, file);
     return paths;
 }
 
-function stripModulePrefix(src, id) {
-    src = src.trim();
-    if (src.startsWith(`"${id}":`)) return src.slice(`"${id}":`.length);
-    if (src.startsWith(`${id}:`)) return src.slice(`${id}:`.length);
-    return src;
+/** Does `dir` hold all four files of a build? */
+function isComplete(dir) {
+    return Object.values(ASSET_FILES).every((file) => {
+        try {
+            return fs.statSync(resolve(dir, file)).size > 0;
+        } catch {
+            return false;
+        }
+    });
+}
+
+/** The newest complete build among the folders of `roots` (by its files' time), or null. */
+function newestCached(roots) {
+    let best = null;
+    for (const root of roots) {
+        let names;
+        try {
+            names = fs.readdirSync(root, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const ent of names) {
+            if (!ent.isDirectory() || ent.name.startsWith(".")) continue;
+            const dir = resolve(root, ent.name);
+            if (!isComplete(dir)) continue;
+            const time = Math.max(...Object.values(ASSET_FILES).map((file) => fs.statSync(resolve(dir, file)).mtimeMs));
+            if (!best || time > best.time) best = { dir, time };
+        }
+    }
+    return best ? pathsIn(best.dir) : null;
+}
+
+/** Fetch and extract build `hash` into `dir`, through a temporary folder renamed into place. */
+async function downloadBuild(fetchImpl, workerFile, hash, cacheDir, dir) {
+    const worker = await (await fetchOk(fetchImpl, `${APP_ORIGIN}/${workerFile}`)).text();
+    const modules = extractSyncModules(worker);
+    const wasmRef = /libs\/libzproto_wasm_bg\.[0-9a-f]+\.wasm/.exec(worker);
+    if (!wasmRef) throw new Error("could not locate libzproto wasm filename in worker");
+    const wasm = Buffer.from(await (await fetchOk(fetchImpl, `${APP_ORIGIN}/${wasmRef[0]}`)).arrayBuffer());
+    if (wasm.length < 8 || wasm.readUInt32BE(0) !== 0x0061736d)
+        throw new Error("libzproto download is not a wasm file");
+
+    const tmp = resolve(cacheDir, `.tmp-${hash}-${process.pid}-${Date.now().toString(36)}`);
+    fs.mkdirSync(tmp, { recursive: true });
+    try {
+        const tmpPaths = pathsIn(tmp);
+        fs.writeFileSync(tmpPaths.glue, modules.glue);
+        fs.writeFileSync(tmpPaths.pbMsg, modules.pbMsg);
+        fs.writeFileSync(tmpPaths.pbConv, modules.pbConv);
+        fs.writeFileSync(tmpPaths.wasm, wasm);
+        // A half-written folder from an older version is replaced; a complete one another process just renamed
+        // into place wins.
+        if (fs.existsSync(dir) && !isComplete(dir)) fs.rmSync(dir, { recursive: true, force: true });
+        try {
+            fs.renameSync(tmp, dir);
+        } catch (e) {
+            if (!isComplete(dir)) throw e;
+        }
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+}
+
+/**
+ * Ensure a build's extracted assets exist under `cacheDir`, fetching the current one from Zalo's CDN once and caching
+ * it by the sync worker's file hash. When the page, a download or the extraction fails, the newest complete build
+ * cached in `cacheDir` or `opts.fallbackDirs` is used, said in one log line; with none, the error is thrown.
+ *
+ * @param {string} cacheDir - where builds are cached, one folder each (shared by every account of the host)
+ * @param {(m: string) => void} [log]
+ * @param {object} [opts]
+ * @param {string[]} [opts.fallbackDirs] - older cache folders read as fallback sources only, never written
+ * @param {typeof fetch} [opts.fetch] - the fetch to use (tests)
+ * @returns {Promise<{dir: string, wasm: string, glue: string, pbMsg: string, pbConv: string}>}
+ */
+export async function ensureAssets(cacheDir, log = () => {}, opts = {}) {
+    const fetchImpl = opts.fetch ?? globalThis.fetch;
+    const fallbackDirs = (opts.fallbackDirs ?? []).filter(Boolean);
+    try {
+        // Discover the sync-v2 worker filename from the app shell.
+        const html = await (await fetchOk(fetchImpl, `${APP_ORIGIN}/`)).text();
+        const wm = /__SRC_SYNC_V2_WORKER__\s*=\s*'([^']+)'/.exec(html) || /(sync-v2-worker\.[0-9a-f]+\.js)/.exec(html);
+        if (!wm) throw new Error("could not locate sync-v2 worker in Zalo's chat page");
+        const workerFile = wm[1];
+        const hash = (/\.([0-9a-f]{6,})\.js$/.exec(workerFile) || [, "unknown"])[1];
+        const dir = resolve(cacheDir, hash);
+        if (isComplete(dir)) return pathsIn(dir);
+        for (const other of fallbackDirs) {
+            if (isComplete(resolve(other, hash))) return pathsIn(resolve(other, hash));
+        }
+        log(`fetching transfer-sync-v2 assets (build ${hash}) from ${APP_ORIGIN}…`);
+        fs.mkdirSync(cacheDir, { recursive: true });
+        await downloadBuild(fetchImpl, workerFile, hash, cacheDir, dir);
+        log(`cached sync-v2 assets in ${dir}`);
+        return pathsIn(dir);
+    } catch (e) {
+        const cached = newestCached([cacheDir, ...fallbackDirs]);
+        if (!cached) throw e;
+        log(`sync-v2 assets: using cached build ${basename(cached.dir)} (current build unavailable: ${e.message})`);
+        return cached;
+    }
+}
+
+/** Drop the leading `"<id>":` / `<id>:` key of a saved module, leaving its `function(…){…}`. */
+function stripModulePrefix(src) {
+    return src.trim().replace(/^(?:"[^"\\]*"|[\w$+/]+)\s*:\s*(?=function\b)/, "");
 }
 
 /**
@@ -184,8 +393,8 @@ function makeRequire(extra) {
     return t;
 }
 
-function runModule(srcFile, id, text = null) {
-    const src = stripModulePrefix(text ?? fs.readFileSync(srcFile, "utf8"), id);
+function runModule(srcFile, text = null) {
+    const src = stripModulePrefix(text ?? fs.readFileSync(srcFile, "utf8"));
     const factory = (0, eval)("(" + src + ")");
     const mod = { exports: {} };
     factory(mod, mod.exports, makeRequire());
@@ -203,7 +412,7 @@ export async function loadCodecs(paths) {
     // ---- protobuf (jspb) codecs first: a build this runtime cannot decode is refused before anything else loads ----
     const proto = loadProtoCodecs(paths);
     // ---- libzproto WASM via the Vox7 wasm-bindgen glue ----
-    const it = runModule(paths.glue, "Vox7");
+    const it = runModule(paths.glue);
     await it.b(fs.readFileSync(paths.wasm)); // e.b = init(module_or_path); accepts raw bytes
     const u8 = (x) => (x instanceof Uint8Array ? x : new Uint8Array(x));
     const zproto = {
@@ -257,8 +466,8 @@ export function loadProtoCodecs(paths) {
     }
     // The codecs register on a global `proto` namespace.
     if (!globalThis.proto) globalThis.proto = {};
-    runModule(paths.pbMsg, "1y5R", msgSrc);
-    runModule(paths.pbConv, "Ho1Y", convSrc);
+    runModule(paths.pbMsg, msgSrc);
+    runModule(paths.pbConv, convSrc);
     const M = globalThis.proto?.Sync2?.Message;
     const C = globalThis.proto?.Sync2?.Conversation;
     if (!M?.SyncChunk || !C?.SyncChunk) throw new Error("sync-v2 protobuf codecs failed to load");

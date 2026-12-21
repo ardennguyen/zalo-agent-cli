@@ -1039,10 +1039,12 @@ describe("the tools with routing on", () => {
         assert.deepEqual([m.route.to, m.route.ruleId], ["dev", "vip"]);
     });
 
-    it("has no claim, release, handoff or claims actions any more (owner, 2026-11-30)", async () => {
+    it("has no claim, release or claims actions any more (owner, 2026-11-30)", async () => {
         const { INBOX_ACTIONS } = await import("../../src/mcp/inbox-tool.js");
-        for (const a of ["claim", "release", "handoff", "claims"]) assert.equal(INBOX_ACTIONS.includes(a), false, a);
+        for (const a of ["claim", "release", "claims"]) assert.equal(INBOX_ACTIONS.includes(a), false, a);
         assert.equal(INBOX_ACTIONS.includes("route_test"), true);
+        // `handoff` is back (owner, 2026-12-21) as the Companion's delivery of one message, never a claim or a lease.
+        assert.equal(INBOX_ACTIONS.includes("handoff"), true);
     });
 });
 

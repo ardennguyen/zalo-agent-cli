@@ -59,25 +59,41 @@ export function decompress(p) {
  * @param {Uint8Array|null} ctx.sessionRecord - from the metadata batch; a message chunk without one is skipped
  * @param {{zproto: object, M: object, C: object}} codecs
  * @param {"M"|"C"} cls - the message or the conversation protobuf
- * @returns {{sessionRecord: Uint8Array|null, obj: object|null, error?: string}} `obj` null for a chunk that did not
- *   decode, with `error` saying why
+ * @returns {{sessionRecord: Uint8Array|null, obj: object|null, error?: string, path?: string}} `obj` null for a chunk
+ *   that did not decode, with `error` saying why; `path` which decryptor answered ("own" or "fallback"), when the
+ *   codecs say (./assets.js `ownDecryptorFirst`)
  */
 export function decodeChunk(chunk, ctx, codecs, cls) {
     let sessionRecord = ctx.sessionRecord ?? null;
-    let plain;
+    let decrypted;
     if (ctx.batchType === 2) {
-        const m = codecs.zproto.decryptMetadata(chunk, ctx.keys.ikPub, ctx.keys.ikPriv, ctx.keys.ekPriv);
-        sessionRecord = m.sessionRecord;
-        plain = m.plaintext;
+        decrypted = codecs.zproto.decryptMetadata(chunk, ctx.keys.ikPub, ctx.keys.ikPriv, ctx.keys.ekPriv);
+        sessionRecord = decrypted.sessionRecord;
     } else {
         if (!sessionRecord) return { sessionRecord, obj: null, error: "no session record to decrypt with" };
-        plain = codecs.zproto.decryptMessage(chunk, sessionRecord).plaintext;
+        decrypted = codecs.zproto.decryptMessage(chunk, sessionRecord);
     }
+    const path = decrypted.path;
+    const said = path ? { path } : {};
     try {
-        return { sessionRecord, obj: codecs[cls].SyncChunk.deserializeBinary(decompress(plain)).toObject() };
+        const obj = codecs[cls].SyncChunk.deserializeBinary(decompress(decrypted.plaintext)).toObject();
+        return { sessionRecord, obj, ...said };
     } catch (e) {
-        return { sessionRecord, obj: null, error: errorText(e) };
+        return { sessionRecord, obj: null, error: errorText(e), ...said };
     }
+}
+
+/**
+ * Count which decryptor answered a chunk into a batch's statistics (`decrypt: {own, fallback}`, added the first time
+ * a chunk says).
+ *
+ * @param {DecodeStats} stats
+ * @param {string|undefined} path
+ */
+export function countDecryptPath(stats, path) {
+    if (path !== "own" && path !== "fallback") return;
+    stats.decrypt ??= { own: 0, fallback: 0 };
+    stats.decrypt[path]++;
 }
 
 /** The text of a decode error: its type and message only (never the bytes it failed on). */
@@ -87,9 +103,11 @@ function errorText(e) {
 }
 
 /**
- * Decode statistics, kept across batches: how many chunks there were, how many did not decode, and the first reason.
+ * Decode statistics, kept across batches: how many chunks there were, how many did not decode, and the first reason;
+ * `decrypt`, once a chunk said, how many our decryptor and its fallback decrypted.
  *
- * @typedef {{chunks: number, failed: number, firstError: string|null}} DecodeStats
+ * @typedef {{chunks: number, failed: number, firstError: string|null, decrypt?: {own: number, fallback: number}}}
+ *   DecodeStats
  */
 
 /** @returns {DecodeStats} */
@@ -109,6 +127,11 @@ export function addDecodeStats(into, add) {
     into.chunks += add.chunks || 0;
     into.failed += add.failed || 0;
     into.firstError ??= add.firstError ?? null;
+    if (add.decrypt) {
+        into.decrypt ??= { own: 0, fallback: 0 };
+        into.decrypt.own += add.decrypt.own || 0;
+        into.decrypt.fallback += add.decrypt.fallback || 0;
+    }
     return into;
 }
 
@@ -147,6 +170,7 @@ export function decodeBatch(blob, ctx, codecs, cls) {
         try {
             const r = decodeChunk(chunk, { ...ctx, sessionRecord }, codecs, cls);
             sessionRecord = r.sessionRecord;
+            countDecryptPath(stats, r.path);
             if (r.obj) objs.push(r.obj);
             else error = r.error || "the chunk did not decode";
         } catch (e) {

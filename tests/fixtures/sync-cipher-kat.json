@@ -1,0 +1,17 @@
+{
+    "note": "test keys and test plaintexts only",
+    "keyLabels": {
+        "sender": "sync-cipher test key sender",
+        "ik": "sync-cipher test key receiver identity",
+        "ek": "sync-cipher test key receiver ephemeral"
+    },
+    "metadata": {
+        "chunk": "CiB+Hr1xmyjJ7FUadNOATXRtzRypx5Bzt7l8ikFYC8uV7BJ929A461KQsCDZ31lH6Q6J7G9XggMDvXPEdXdM4p32glEBCKFCiSpGYRco88oQxrj0Bnss8St2p9/T7gjGMAzU2XykoY1UmB7HCMHIqTBktydUsKyEr+3pPM//ysuES+LcN5sPIP68Z6yk5ji8RMrh+TiLndbG6Zed8RQz6zkaQOB2aDk6xAoeY6+cdziLh+smFT0ZefwBJYfJd8EBzf97f19VScYfDLn7oNctMoFOKSX1X+qb1Cf4uQdRw92RJwQiIQXO+ELR3wAB2qWxjjDTtc5Hmrui0bGN2Ey3e1g35tymZipLbGVvLWiwVeO60LgbCPuJyDhXOJPBubHZxsd/iP46e1oSSEW+7lr7FrRHe4yteJa8jZyVpiEiKvNFq3g5jEyVDCDPiWG7AoDXLrsJMAE4gozer7Wqy5B8",
+        "plaintext": "known-answer metadata plaintext, test data only",
+        "sessionRecord": "CiB+Hr1xmyjJ7FUadNOATXRtzRypx5Bzt7l8ikFYC8uV7BIgTqZFtYPBwcN2kibhxQ4BZABvwEBFfVPIx6sxkyAvoN8Ygozer7Wqy5B8"
+    },
+    "message": {
+        "chunk": "/w3kluPTh0/7w4BGmojfjUSuJBTMkxMF3rUmJMWitRgmX9oQYhFGq1QPkZ3fZya9arZpmZQMhTVg+CX5tddBTj0bZ3FXcarSCIhankduQIKjgJtwJ2cRGJsH8NqkUQlZq36C+Ddu7GZSZF5dLZDqu9RZaH8XYHFLoq06gVg7KDedXYW4xUbrdnaWyiC21YpVURjXy+NhLEZUS3xj2mUbu1ThIQwe2MMN564YgEiKqiGpF+qUQmvT9Kx6uBKcOkgsGQsD1up4ica6DGbJ",
+        "plaintext": "known-answer message plaintext, test data only; known-answer message plaintext, test data only; known-answer message plaintext, test data only; "
+    }
+}

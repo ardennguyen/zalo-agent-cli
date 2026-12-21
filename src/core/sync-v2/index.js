@@ -41,6 +41,7 @@ import { CONFIG_DIR } from "../credentials.js";
 import { lookupUserNames, resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import {
     addDecodeStats,
+    countDecryptPath,
     decodeChunk,
     decodeFailedSystematically,
     emptyDecodeStats,
@@ -1372,7 +1373,16 @@ export class SyncV2 {
         let confirmed = false;
         // Set by the message rounds; read by done(), which can run before them.
         let resumeInfo = { resumes: 0, rePrompted: false };
+        /** Said once per run: which decryptor read the chunks (counts only, never content). */
+        let decryptSaid = false;
+        const sayDecrypt = () => {
+            if (decryptSaid || !decodeStats.decrypt) return;
+            decryptSaid = true;
+            const { own, fallback } = decodeStats.decrypt;
+            log(`sync decrypt: ${own} chunk(s) by the built-in decryptor, ${fallback} by the downloaded module`);
+        };
         const done = (r) =>
+            sayDecrypt() ||
             this._result(conversations, messagesSaved, mappedThreads, unmappedThreads, r, {
                 days: win.days,
                 from: win.from,
@@ -1415,6 +1425,7 @@ export class SyncV2 {
                 try {
                     const out = decodeChunk(chunk, { ...ctx, sessionRecord }, codecs, cls);
                     sessionRecord = out.sessionRecord;
+                    countDecryptPath(stats, out.path);
                     if (out.obj) objs.push(out.obj);
                     else error = out.error || "the chunk did not decode";
                 } catch (e) {

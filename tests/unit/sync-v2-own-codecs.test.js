@@ -6,8 +6,10 @@
  *   unknown fields (every wire type, packed runs, groups) skipped and repeated sub-messages kept in order.
  * - The interface check refuses a module whose imports or exports differ from the ones the loader knows, and accepts
  *   one whose wasm-bindgen hashes alone changed when the name and signature fit one known import only.
- * - `loadCodecs` runs our loader and schema by default, the downloaded glue when the check or the trial fails or a
- *   call of ours fails, and only the downloaded ones with `ZALO_SYNC_CODECS=zalo`; it says which once.
+ * - `loadCodecs` runs our own decryptor (src/zalo/transfer-sync/sync-cipher.js) and schema by default, the module
+ *   (our loader, its glue standing by) for a chunk ours refuses; with `ZALO_SYNC_CODECS=wasm` our loader runs the
+ *   module for every chunk, the downloaded glue when the check or the trial fails or a call of ours fails; only the
+ *   downloaded ones with `ZALO_SYNC_CODECS=zalo`; it says which once.
  *
  * Every byte here is hand-written: protobuf messages encoded by the helpers below, a wasm module assembled by
  * tests/helpers/fake-zproto-wasm.js, a glue and protobuf modules written as stand-ins. The comparison with the
@@ -499,11 +501,13 @@ describe("loadCodecs: our codecs first, the downloaded ones as fallback", () => 
         const lines = [];
         return { lines, log: (m) => lines.push(m) };
     };
+    /** The switch that makes the downloaded module decrypt every chunk (our loader first, its glue standing by). */
+    const WASM = { ZALO_SYNC_CODECS: "wasm" };
 
-    it("by default: our loader and schema run, said in one line", async () => {
+    it("wasm: our loader and schema run the module, said in one line", async () => {
         const { lines, log } = logged();
-        const codecs = await loadCodecs(build("own-ok"), { env: {}, log });
-        assert.deepStrictEqual(codecs.source, { crypto: "own", protobuf: "own", reason: null });
+        const codecs = await loadCodecs(build("own-ok"), { env: WASM, log });
+        assert.deepStrictEqual(codecs.source, { crypto: "own-loader", protobuf: "own", reason: null });
         assert.equal(codecs.buildId, "own-ok");
         // Our loader's answers (the stand-in module gives zero keys and the chunk back), not the glue's.
         assert.deepStrictEqual(codecs.zproto.generateKeyPair().publicKey, Buffer.alloc(33));
@@ -517,15 +521,18 @@ describe("loadCodecs: our codecs first, the downloaded ones as fallback", () => 
             "c",
         );
         assert.equal(lines.length, 1);
-        assert.match(lines[0], /^sync codecs: built-in loader and protobuf schema \(build own-ok\)$/);
+        assert.match(
+            lines[0],
+            /^sync codecs: the downloaded decryption module \(built-in loader\), built-in protobuf schema \(build own-ok\) \(ZALO_SYNC_CODECS=wasm\)$/,
+        );
     });
 
-    it("a module of another interface: the downloaded glue runs it, the reason in the one line", async () => {
+    it("wasm, a module of another interface: the downloaded glue runs it, the reason in the one line", async () => {
         const { lines, log } = logged();
         const codecs = await loadCodecs(
             build("iface", { wasm: fakeZprotoWasm({ dropExports: ["zprotoSync2DecryptMessage"] }) }),
             {
-                env: {},
+                env: WASM,
                 log,
             },
         );
@@ -539,20 +546,51 @@ describe("loadCodecs: our codecs first, the downloaded ones as fallback", () => 
         assert.equal(lines.length, 1);
         assert.match(
             lines[0],
-            /the downloaded loader, built-in protobuf schema \(build iface\) \(built-in loader: interface differs/,
+            /the downloaded loader, built-in protobuf schema \(build iface\) \(ZALO_SYNC_CODECS=wasm; built-in loader: interface differs/,
         );
     });
 
-    it("our loader's trial fails: the downloaded glue runs the module", async () => {
-        const codecs = await loadCodecs(build("trap", { wasm: fakeZprotoWasm({ trapKeyPair: true }) }), { env: {} });
+    it("wasm, our loader's trial fails: the downloaded glue runs the module", async () => {
+        const codecs = await loadCodecs(build("trap", { wasm: fakeZprotoWasm({ trapKeyPair: true }) }), { env: WASM });
         assert.equal(codecs.source.crypto, "downloaded");
         assert.match(codecs.source.reason, /^trial failed/);
         assert.deepStrictEqual(codecs.zproto.generateKeyPair().publicKey, Buffer.alloc(33, 7));
     });
 
-    it("both fail: the glue's error is thrown", async () => {
+    it("wasm, both fail: the glue's error is thrown", async () => {
         const paths = build("both", { wasm: fakeZprotoWasm({ trapKeyPair: true }), glue: BROKEN_GLUE });
-        await assert.rejects(loadCodecs(paths, { env: {} }), /glue cannot start/);
+        await assert.rejects(loadCodecs(paths, { env: WASM }), /glue cannot start/);
+    });
+
+    it("by default, both module loaders fail: our decryptor runs alone, said in the one line", async () => {
+        const { lines, log } = logged();
+        const paths = build("alone", { wasm: fakeZprotoWasm({ trapKeyPair: true }), glue: BROKEN_GLUE });
+        const codecs = await loadCodecs(paths, { env: {}, log });
+        assert.equal(codecs.source.crypto, "own");
+        assert.equal(codecs.source.fallback, null);
+        assert.match(codecs.source.reason, /glue cannot start/);
+        assert.equal(lines.length, 1);
+        assert.match(lines[0], /^sync codecs: built-in decryptor and protobuf schema \(build alone\), no fallback/);
+        // Our decryptor's own error, nothing to fall back on.
+        assert.throws(() => codecs.zproto.decryptMessage(Buffer.from("abc"), Buffer.from("r")), /sync decrypt:/);
+        assert.equal(codecs.zproto.generateKeyPair().publicKey[0], 5);
+    });
+
+    it("by default: our decryptor first, the module (our loader) for a chunk it refuses, said in one line", async () => {
+        const { lines, log } = logged();
+        const codecs = await loadCodecs(build("own-first"), { env: {}, log });
+        assert.deepStrictEqual(codecs.source, { crypto: "own", fallback: "own-loader", protobuf: "own", reason: null });
+        // The stand-in module answers a chunk with the chunk; ours refuses it, so the module's answer comes back.
+        const out = codecs.zproto.decryptMessage(Buffer.from("abc"), Buffer.from("r"));
+        assert.deepStrictEqual(out.plaintext, Buffer.from("abc"));
+        assert.equal(out.path, "fallback");
+        // Key pairs are ours (the stand-in module would give zero keys).
+        assert.notDeepStrictEqual(codecs.zproto.generateKeyPair().publicKey, Buffer.alloc(33));
+        assert.equal(lines.length, 1);
+        assert.match(
+            lines[0],
+            /^sync codecs: built-in decryptor and protobuf schema \(build own-first\), the downloaded module as fallback$/,
+        );
     });
 
     it("the glue cannot start but ours runs: ours serves alone, a failure of ours is thrown", async () => {
@@ -633,10 +671,11 @@ describe("loadCodecs: our codecs first, the downloaded ones as fallback", () => 
         assert.match(lines[0], /the downloaded loader and protobuf modules \(build forced\) \(ZALO_SYNC_CODECS=zalo\)/);
     });
 
-    it("the switch: `zalo` in any case forces the downloaded ones, anything else is ours", () => {
+    it("the switch: `zalo` forces the downloaded ones, `wasm` the module, in any case; anything else is ours", () => {
         assert.equal(resolveSyncCodecs({}), "own");
         assert.equal(resolveSyncCodecs({ ZALO_SYNC_CODECS: "own" }), "own");
         assert.equal(resolveSyncCodecs({ ZALO_SYNC_CODECS: " Zalo " }), "zalo");
+        assert.equal(resolveSyncCodecs({ ZALO_SYNC_CODECS: "WASM" }), "wasm");
         assert.equal(resolveSyncCodecs({ ZALO_SYNC_CODECS: "something" }), "own");
     });
 });

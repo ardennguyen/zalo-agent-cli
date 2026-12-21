@@ -19,15 +19,17 @@
  *      message:  it.i(chunk, sessionRecord) -> plaintext)
  *   -> Zstd (node:zlib) -> protobuf SyncChunk.
  *
- * `loadCodecs` runs the decryption module with our own loader (./zproto-loader.js) and reads chunks with our own
- * protobuf schema (./sync-schema.js); the downloaded glue and protobuf modules are its fallback (and the only codecs
- * with `ZALO_SYNC_CODECS=zalo`). The module itself is always the downloaded one.
+ * `loadCodecs` decrypts with our own decryptor (./sync-cipher.js) and reads chunks with our own protobuf schema
+ * (./sync-schema.js). The downloaded decryption module, run by our own loader (./zproto-loader.js) with the downloaded
+ * glue standing by, decrypts a chunk ours cannot; `ZALO_SYNC_CODECS=wasm` makes the module decrypt everything, and
+ * `ZALO_SYNC_CODECS=zalo` uses only the downloaded glue and protobuf modules.
  */
 import fs from "node:fs";
 import { basename, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { ownProtoCodecs } from "./sync-schema.js";
 import { loadOwnZproto } from "./zproto-loader.js";
+import * as ownCipher from "./sync-cipher.js";
 
 const require = createRequire(import.meta.url);
 const APP_ORIGIN = "https://chat.zalo.me";
@@ -407,23 +409,27 @@ function runModule(srcFile, text = null) {
     return mod.exports;
 }
 
-/** The environment variable that chooses the codecs: `zalo` forces the downloaded ones ({@link resolveSyncCodecs}). */
+/** The environment variable that chooses the codecs ({@link resolveSyncCodecs}). */
 export const SYNC_CODECS_ENV = "ZALO_SYNC_CODECS";
 
 /**
- * Which codecs a restore runs on: `own` (the default: our own loader for the decryption module and our own protobuf
- * schema, with the downloaded glue and protobuf modules as the fallback) or `zalo` (the downloaded glue and protobuf
- * modules only, as before), from `ZALO_SYNC_CODECS`. Any value but `zalo` means `own`.
+ * Which codecs a restore runs on, from `ZALO_SYNC_CODECS`:
+ *  - `own` (the default): our own decryptor and protobuf schema; the downloaded decryption module (run by our own
+ *    loader, the downloaded glue standing by) decrypts any chunk ours cannot, and the downloaded protobuf modules read
+ *    any chunk our schema cannot;
+ *  - `wasm`: the downloaded decryption module decrypts every chunk (run by our own loader, the glue standing by), with
+ *    our own schema;
+ *  - `zalo`: the downloaded glue and protobuf modules only.
+ * Any other value means `own`.
  *
  * @param {object} [env] - the environment to read, `process.env` by default
- * @returns {"own"|"zalo"}
+ * @returns {"own"|"wasm"|"zalo"}
  */
 export function resolveSyncCodecs(env = process.env) {
-    return String(env?.[SYNC_CODECS_ENV] ?? "")
+    const v = String(env?.[SYNC_CODECS_ENV] ?? "")
         .trim()
-        .toLowerCase() === "zalo"
-        ? "zalo"
-        : "own";
+        .toLowerCase();
+    return v === "zalo" || v === "wasm" ? v : "own";
 }
 
 /** The three calls a restore makes, on the downloaded glue's exports (`e` key pair, `j` metadata, `i` message). */
@@ -487,6 +493,35 @@ function withStandby(own, standby, log) {
 }
 
 /**
+ * Our own decryptor (./sync-cipher.js) first, chunk by chunk: a call it fails (a chunk that does not authenticate, or a
+ * shape it does not know) is made again on the downloaded module (`fallback`), for that call only. Each result says
+ * which side produced it (a non-enumerable `path`: "own" or "fallback"), so a run can count them. With no fallback,
+ * our error is thrown; when the fallback fails too, its error is thrown (the chunk is bad).
+ *
+ * @param {object|null} fallback - the downloaded module's calls (`generateKeyPair`, `decryptMetadata`, `decryptMessage`)
+ * @param {object} [cipher] - our decryptor, ./sync-cipher.js by default (a test may pass a stand-in)
+ * @returns {object} the same three calls
+ */
+export function ownDecryptorFirst(fallback, cipher = ownCipher) {
+    const mark = (out, path) => Object.defineProperty(out, "path", { value: path, enumerable: false });
+    const call = (name, args) => {
+        let out;
+        try {
+            out = cipher[name](...args);
+        } catch (e) {
+            if (!fallback) throw e;
+            return mark({ ...fallback[name](...args) }, "fallback");
+        }
+        return mark(out, "own");
+    };
+    return {
+        generateKeyPair: () => call("generateKeyPair", []),
+        decryptMetadata: (...args) => call("decryptMetadata", args),
+        decryptMessage: (...args) => call("decryptMessage", args),
+    };
+}
+
+/**
  * Our own protobuf schema (./sync-schema.js), each chunk it cannot read retried on the build's downloaded protobuf
  * modules, loaded the first time one is needed. When they read a chunk ours could not, they read the rest of the run.
  */
@@ -534,22 +569,25 @@ function schemaWithFallback(paths, log) {
 /**
  * Load the decryption and protobuf codecs from a cached build.
  *
- * By default (`own`, {@link resolveSyncCodecs}) the decryption module is run by our own loader
- * (./zproto-loader.js), after its imports and exports were checked against the ones that loader knows, and chunks are
- * read with our own protobuf schema (./sync-schema.js). The build's downloaded glue and protobuf modules are the
- * fallback: the glue runs the module when its interface differs or our loader's trial fails, and stands by for a call
- * ours fails; the protobuf modules read a chunk our schema cannot. With `zalo` only the downloaded ones are used, as
- * before. The choice is said once, through `opts.log` (no content).
+ * By default (`own`, {@link resolveSyncCodecs}) chunks are decrypted by our own decryptor (./sync-cipher.js) and read
+ * with our own protobuf schema (./sync-schema.js). The downloaded decryption module is the decryptor's fallback, chunk
+ * by chunk ({@link ownDecryptorFirst}): it is run by our own loader (./zproto-loader.js), after its imports and exports
+ * were checked against the ones that loader knows, and the build's downloaded glue runs it when its interface differs
+ * or our loader's trial fails, and stands by for a call our loader fails; the downloaded protobuf modules read a chunk
+ * our schema cannot. When the module cannot be loaded at all, our decryptor runs alone. With `wasm` the module decrypts
+ * every chunk; with `zalo` only the downloaded ones are used, as before. The choice is said once, through `opts.log`
+ * (no content).
  *
  * @param {{dir?: string, wasm: string, glue: string, pbMsg: string, pbConv: string}} paths
  * @param {object} [opts]
- * @param {"own"|"zalo"} [opts.mode] - instead of `ZALO_SYNC_CODECS`
+ * @param {"own"|"wasm"|"zalo"} [opts.mode] - instead of `ZALO_SYNC_CODECS`
  * @param {object} [opts.env] - where `ZALO_SYNC_CODECS` is read, `process.env` by default
  * @param {(m: string) => void} [opts.log]
  * @returns {Promise<{zproto: object, M: object, C: object, buildId: string|null,
- *   source: {crypto: "own"|"downloaded", protobuf: "own"|"downloaded", reason: string|null}}>} `buildId`: the sync
- *   protocol build the assets came from (their cache folder's name); `source`: which codecs run, and why the
- *   downloaded ones when they do
+ *   source: {crypto: "own"|"own-loader"|"downloaded", fallback?: "own-loader"|"downloaded"|null,
+ *   protobuf: "own"|"downloaded", reason: string|null}}>} `buildId`: the sync protocol build the assets came from
+ *   (their cache folder's name); `source`: what decrypts (`own` our decryptor, `own-loader` the downloaded module run
+ *   by our loader, `downloaded` the module run by its glue), its fallback, and why the downloaded ones when they run
  */
 export async function loadCodecs(paths, opts = {}) {
     const mode = opts.mode ?? resolveSyncCodecs(opts.env);
@@ -565,29 +603,65 @@ export async function loadCodecs(paths, opts = {}) {
         return { zproto, ...proto, source };
     }
 
-    const wasmBytes = fs.readFileSync(paths.wasm);
-    // The glue stands by beside our loader: it starts asynchronously, so it must be ready before a (synchronous)
-    // decrypt may need it.
-    const standby = loadGlueZproto(paths, wasmBytes).then(
-        (zproto) => ({ zproto }),
-        (error) => ({ error }),
-    );
-    const own = await loadOwnZproto(wasmBytes);
-    const glue = await standby;
-    let zproto;
+    let wasmZproto = null;
     let reason = null;
-    if (own.ok) zproto = withStandby(own.zproto, glue.zproto ?? null, log);
-    else if (glue.zproto) {
-        zproto = glue.zproto;
-        reason = own.reason;
-    } else throw glue.error;
+    let loader = "own";
+    let wasmError = null;
+    try {
+        const wasmBytes = fs.readFileSync(paths.wasm);
+        // The glue stands by beside our loader: it starts asynchronously, so it must be ready before a (synchronous)
+        // decrypt may need it.
+        const standby = loadGlueZproto(paths, wasmBytes).then(
+            (zproto) => ({ zproto }),
+            (error) => ({ error }),
+        );
+        const own = await loadOwnZproto(wasmBytes);
+        const glue = await standby;
+        if (own.ok) wasmZproto = withStandby(own.zproto, glue.zproto ?? null, log);
+        else if (glue.zproto) {
+            wasmZproto = glue.zproto;
+            reason = own.reason;
+            loader = "downloaded";
+        } else throw glue.error;
+    } catch (e) {
+        // Without the module our decryptor still runs (`own`); `wasm` asked for the module, so it cannot.
+        if (mode === "wasm") throw e;
+        wasmError = String(e?.message ?? e).slice(0, 160);
+    }
     const { M, C } = schemaWithFallback(paths, log);
-    log(
-        own.ok
-            ? `sync codecs: built-in loader and protobuf schema${build}`
-            : `sync codecs: the downloaded loader, built-in protobuf schema${build} (built-in loader: ${reason})`,
-    );
-    return { zproto, M, C, buildId, source: { crypto: own.ok ? "own" : "downloaded", protobuf: "own", reason } };
+    if (mode === "wasm") {
+        log(
+            loader === "own"
+                ? `sync codecs: the downloaded decryption module (built-in loader), built-in protobuf schema${build} (${SYNC_CODECS_ENV}=wasm)`
+                : `sync codecs: the downloaded loader, built-in protobuf schema${build} (${SYNC_CODECS_ENV}=wasm; built-in loader: ${reason})`,
+        );
+        return {
+            zproto: wasmZproto,
+            M,
+            C,
+            buildId,
+            source: { crypto: loader === "own" ? "own-loader" : "downloaded", protobuf: "own", reason },
+        };
+    }
+    const zproto = ownDecryptorFirst(wasmZproto);
+    const fallbackSays = wasmZproto
+        ? loader === "own"
+            ? "the downloaded module as fallback"
+            : `the downloaded module and loader as fallback (built-in loader: ${reason})`
+        : `no fallback (the downloaded module did not load: ${wasmError})`;
+    log(`sync codecs: built-in decryptor and protobuf schema${build}, ${fallbackSays}`);
+    return {
+        zproto,
+        M,
+        C,
+        buildId,
+        source: {
+            crypto: "own",
+            fallback: wasmZproto ? (loader === "own" ? "own-loader" : "downloaded") : null,
+            protobuf: "own",
+            reason: reason ?? (wasmZproto ? null : wasmError),
+        },
+    };
 }
 
 /**

@@ -12,7 +12,7 @@ export default {
                 path: "/api/social/profile/deactive",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -46,7 +46,7 @@ export default {
                 path: "/api/social/profile/ping",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -81,7 +81,7 @@ export default {
                 path: "/api/profile/upavatar",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -127,7 +127,7 @@ export default {
                 path: "/api/profile/upavatar",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -172,7 +172,7 @@ export default {
                 path: "/api/social/del-avatars",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -204,7 +204,7 @@ export default {
                 path: "/api/social/avatar-list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -240,7 +240,7 @@ export default {
                 path: "/api/social/avatar-list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -276,7 +276,7 @@ export default {
                 path: "/api/social/reuse-avatar",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -309,7 +309,7 @@ export default {
                 path: "/api/social/profile/avatar-url",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -344,7 +344,7 @@ export default {
                 path: "/api/social/profile/avatar-url",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -379,7 +379,7 @@ export default {
                 path: "/api/social/profile/status",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -412,7 +412,7 @@ export default {
                 path: "/api/devices/linked",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -446,7 +446,7 @@ export default {
                 path: "/api/social/profile/avatar",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -481,7 +481,7 @@ export default {
                 path: "/api/social/profile/updatelang",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -513,7 +513,7 @@ export default {
                 path: "/api/social/profile/changefgtobg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: null,
@@ -545,7 +545,7 @@ export default {
                 path: "/api/social/profile/update",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -580,7 +580,7 @@ export default {
                 path: "/api/social/profile/update",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -615,7 +615,7 @@ export default {
                 path: "/api/setting/me",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: null,
@@ -647,7 +647,7 @@ export default {
                 path: "/api/setting/update",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {

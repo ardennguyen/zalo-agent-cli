@@ -970,7 +970,7 @@ export async function downloadSyncedMedia(opts = {}) {
     const download = opts.fetchImpl ?? createDownloadFetch(api);
     const isInCloudIndex = (row) => {
         try {
-            return Boolean((opts.cloudLookup ?? lookupCloudBackup)(row.msgId, messageZKey(row))?.found);
+            return Boolean((opts.cloudLookup ?? lookupCloudBackup)(row.msgId, messageZKey(row, ownId))?.found);
         } catch {
             return false; // no local index to ask (no database open): not a verdict
         }
@@ -998,7 +998,7 @@ export async function downloadSyncedMedia(opts = {}) {
         : null;
     const cloudItemOf = (row) => {
         try {
-            const hit = (opts.cloudLookup ?? lookupCloudBackup)(row.msgId, messageZKey(row));
+            const hit = (opts.cloudLookup ?? lookupCloudBackup)(row.msgId, messageZKey(row, ownId));
             return hit?.found ? (hit.item ?? {}) : null;
         } catch {
             return null; // no local index to ask: not a verdict
@@ -1158,6 +1158,27 @@ export async function downloadSyncedMedia(opts = {}) {
                         cloudFail(cloudMiss);
                         return;
                     }
+                    // Inside the CDN's window the link is gone too: zCloud still has the file when it lists it, as
+                    // Zalo falls back to zCloud on any CDN failure. Not asked yet (step 1 is past the window only).
+                    if (!pastWindow && item && cloudSource) {
+                        const fromCloud = await fetchFromCloud({
+                            item,
+                            cloudConversation: myCloud,
+                            cloud: cloudSource,
+                            timeoutMs,
+                            signal,
+                        });
+                        if (fromCloud.aborted) return "stopped";
+                        if (fromCloud.ok) {
+                            got = fromCloud;
+                            source = "cloud";
+                        } else {
+                            cloudFail(fromCloud);
+                            return;
+                        }
+                    }
+                }
+                if (!got?.ok && !retryDead && deadLinks.has(url)) {
                     if (pastWindow && item && !cloudSource) {
                         stats.oldInCloud++;
                         tally("old-in-zcloud");

@@ -12,7 +12,7 @@ export default {
                 path: "/api/group/blockedmems/add",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -45,7 +45,7 @@ export default {
                 path: "/api/group/admins/add",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -79,7 +79,7 @@ export default {
                 path: "/api/group/invite/v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -121,7 +121,7 @@ export default {
                 path: "/api/group/invite/v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -161,7 +161,7 @@ export default {
                 path: "/api/group/upavatar",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -207,7 +207,7 @@ export default {
                 path: "/api/group/upavatar",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -253,7 +253,7 @@ export default {
                 path: "/api/group/upavatar",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -299,7 +299,7 @@ export default {
                 path: "/api/group/upavatar",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -345,7 +345,7 @@ export default {
                 path: "/api/group/updateinfo",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -387,7 +387,7 @@ export default {
                 path: "/api/group/change-owner",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -425,7 +425,7 @@ export default {
                 path: "/api/group/create/v2",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -492,7 +492,7 @@ export default {
                 path: "/api/group/create/v2",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -548,7 +548,7 @@ export default {
                 path: "/api/group/inv-box/mdel-inv",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -583,7 +583,7 @@ export default {
                 path: "/api/group/inv-box/mdel-inv",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -618,7 +618,7 @@ export default {
                 path: "/api/group/link/disable",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -650,7 +650,7 @@ export default {
                 path: "/api/group/disperse",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -684,7 +684,7 @@ export default {
                 path: "/api/group/link/new",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -721,7 +721,7 @@ export default {
                 path: "/api/group/getlg/v4",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: null,
@@ -757,7 +757,7 @@ export default {
                 path: "/api/group/blockedmems/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -799,7 +799,7 @@ export default {
                 path: "/api/group/blockedmems/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -836,7 +836,7 @@ export default {
                 path: "/api/group/getmg-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -896,7 +896,7 @@ export default {
                 path: "/api/group/getmg-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -978,7 +978,7 @@ export default {
                 path: "/api/group/getmg-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1006,7 +1006,7 @@ export default {
                 path: "/api/group/getmg-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1089,7 +1089,7 @@ export default {
                 path: "/api/group/getmg-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1126,7 +1126,7 @@ export default {
                 path: "/api/group/inv-box/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1176,7 +1176,7 @@ export default {
                 path: "/api/group/inv-box/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1226,7 +1226,7 @@ export default {
                 path: "/api/group/link/detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1263,7 +1263,7 @@ export default {
                 path: "/api/group/link/ginfo",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1302,7 +1302,7 @@ export default {
                 path: "/api/group/link/ginfo",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1339,7 +1339,7 @@ export default {
                 path: "/api/social/group/members",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1387,7 +1387,7 @@ export default {
                 path: "/api/social/group/members",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1715,7 +1715,7 @@ export default {
                 path: "/api/social/group/members",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1809,7 +1809,7 @@ export default {
                 path: "/api/social/group/members",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1857,7 +1857,7 @@ export default {
                 path: "/api/group/pending-mems/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1898,7 +1898,7 @@ export default {
                 path: "/api/group/invite/multi",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1940,7 +1940,7 @@ export default {
                 path: "/api/group/invite/multi",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1978,7 +1978,7 @@ export default {
                 path: "/api/group/inv-box/join",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -2011,7 +2011,7 @@ export default {
                 path: "/api/group/link/join",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -2044,7 +2044,7 @@ export default {
                 path: "/api/group/leave",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -2082,7 +2082,7 @@ export default {
                 path: "/api/group/leave",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -2120,7 +2120,7 @@ export default {
                 path: "/api/group/blockedmems/remove",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -2153,7 +2153,7 @@ export default {
                 path: "/api/group/admins/remove",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -2187,7 +2187,7 @@ export default {
                 path: "/api/group/kickout",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -2224,7 +2224,7 @@ export default {
                 path: "/api/group/pending-mems/review",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -2261,7 +2261,7 @@ export default {
                 path: "/api/group/pending-mems/review",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -2297,7 +2297,7 @@ export default {
                 path: "/api/group/upgrade/community",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {

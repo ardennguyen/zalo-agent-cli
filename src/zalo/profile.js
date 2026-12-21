@@ -13,8 +13,8 @@
  * maintenance switch) are read from `getServerInfo` by the items that use
  * them and are not duplicated here.
  *
- * The announced version is {@link DEFAULT_API_VERSION}, Zalo's current client
- * version.
+ * The announced version is `ZALO_API_VERSION` when set, else the one Zalo's chat page declares now (read from its
+ * public page, ./web-version.js, kept by the app), else {@link DEFAULT_API_VERSION}.
  */
 
 /** The client class this CLI announces as: `zpw_type` and `type`. */
@@ -24,9 +24,9 @@ export const API_TYPE = 30;
  * The protocol version announced when `ZALO_API_VERSION` is not set:
  * `zpw_ver` on every HTTP and WebSocket URL and `client_version` in the login
  * calls, for every call alike. The previous engine defaulted to 685; Zalo's current
- * clients were on 695 when this was last moved (2026-11-06; it was 694).
+ * clients were on 699 when this was last moved (2026-12-21; it was 695, the Web build of 2026-11-06).
  */
-export const DEFAULT_API_VERSION = 695;
+export const DEFAULT_API_VERSION = 699;
 
 /** The `computer_name` sent in the login, server-info and logout calls. */
 export const COMPUTER_NAME = "Web";
@@ -47,10 +47,26 @@ export const ACCEPT_LANGUAGE = "en-US,en;q=0.9";
 /** Marks a bad ZALO_API_VERSION, so callers do not mistake it for a revoked session. */
 export const API_VERSION_INVALID = "ZALO_API_VERSION_INVALID";
 
+/** The version Zalo's chat page declares now, as the app last read it (./web-version.js), or null. */
+let detectedApiVersion = null;
+
+/**
+ * Use the version read from Zalo's chat page for every session built after this (null: back to the default). The app
+ * reads it and keeps it (src/core/api-version.js); `ZALO_API_VERSION` still wins.
+ *
+ * @param {number|null} version
+ */
+export function useDetectedApiVersion(version) {
+    detectedApiVersion = Number.isSafeInteger(version) && version > 0 ? version : null;
+}
+
+/** The version in use from Zalo's chat page, or null when none was read. */
+export const detectedVersion = () => detectedApiVersion;
+
 /**
  * The protocol version to announce: `ZALO_API_VERSION` when set (a rollback
  * switch, for example 685 for the previous engine's default), otherwise
- * {@link DEFAULT_API_VERSION}. An empty or blank value counts as unset.
+ * the version read from Zalo's chat page ({@link useDetectedApiVersion}), else {@link DEFAULT_API_VERSION}. An empty or blank value counts as unset.
  *
  * @param {object} [env] - the environment to read, `process.env` by default
  * @returns {number}
@@ -60,7 +76,7 @@ export const API_VERSION_INVALID = "ZALO_API_VERSION_INVALID";
 export function resolveApiVersion(env = process.env) {
     const raw = env.ZALO_API_VERSION;
     const value = raw === undefined ? "" : String(raw).trim();
-    if (value === "") return DEFAULT_API_VERSION;
+    if (value === "") return detectedApiVersion ?? DEFAULT_API_VERSION;
     const n = Number(value);
     if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(n)) {
         const err = new Error(

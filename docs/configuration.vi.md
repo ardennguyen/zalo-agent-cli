@@ -78,7 +78,9 @@ Ba nơi ghi, cùng một cách kiểm tra:
    các cài đặt link `media.*`. `GET /zalo/admin/usage` trả lời ngay từ lần đo gần nhất của daemon: số byte của cơ sở dữ
    liệu là số sống; media, uploads và outbox lấy từ một lượt duyệt thư mục của tài khoản chạy ngầm (không bao giờ trên
    event loop của daemon) khi con số đã cũ hơn 10 phút, và được cộng trừ theo mỗi lần tải media và mỗi lần dọn ở giữa hai
-   lượt. `usage.measuredAt` (ms tính từ epoch) cho biết lần duyệt thư mục gần nhất, `usage.stale: true` cho biết một lượt
+   lượt. Daemon đang chạy tự kiểm tra con số của nó mỗi 10 phút và tự duyệt lại khi đã cũ (3.17.0), nên tệp ghi ra bên
+   cạnh nó (một lệnh `sync-media` chạy từ dòng lệnh) vẫn được tính mà không cần ai mở trang dung lượng, và con số đã lưu
+   mà fleet controller đọc (`quota-state.json`) cũng theo kịp. `usage.measuredAt` (ms tính từ epoch) cho biết lần duyệt thư mục gần nhất, `usage.stale: true` cho biết một lượt
    mới đang chạy; lần gọi đầu tiên sau khi daemon khởi động mà chưa có con số đã lưu thì chờ lượt duyệt đầu tiên.
    `zalo_profile` `usage` và `account status` đọc cùng con số này.
 2. **`zalo-agent policy set|unset <key> [<value>] [--tenant <id>|--user <id>] [--if-match <rev>]`** (và `policy get
@@ -151,7 +153,7 @@ ngay lịch sử cục bộ của nhóm đó. Engine này cũng làm vậy theo 
 
 | Giá trị | Điều gì xảy ra |
 |---|---|
-| `purge` (mặc định) | Ngay khi rời: tin nhắn của nhóm (kèm row MAC và mục tìm kiếm; `secure_delete` ghi đè trang bằng số 0), cảm xúc, mục bảng tin (ghim, ghi chú, bình chọn), nhắc hẹn, chỉ mục cloud và trạng thái hội thoại (ghim, đánh dấu chưa đọc, mốc đã đọc) bị xóa theo từng đợt giới hạn có nhường vòng lặp sự kiện, cùng media đã tải mà không hội thoại nào khác trỏ tới; link media và link export vào nhóm bị thu hồi. Nhóm biến mất khỏi `conv recent`, `zalo_list_conversations` và `zalo_search_threads`. |
+| `purge` (mặc định) | Ngay khi rời: tin nhắn của nhóm (kèm row MAC và mục tìm kiếm; `secure_delete` ghi đè trang bằng số 0), cảm xúc, mục bảng tin (ghim, ghi chú, bình chọn), nhắc hẹn, chỉ mục cloud và trạng thái hội thoại (ghim, đánh dấu chưa đọc, mốc đã đọc) bị xóa theo từng đợt giới hạn có nhường vòng lặp sự kiện, cùng media đã tải của nhóm: các tệp tin nhắn trỏ tới và mọi tệp khác trong thư mục `media/<threadId>/` của nhóm (ảnh thu nhỏ, tệp đính kèm thứ hai trở đi của một tin nhắn; trong thư mục gốc dùng chung `--media-dir` / `media.downloadDir` chỉ các tệp được niêm phong cho tài khoản này), rồi chính thư mục đó, trừ tệp mà một hội thoại khác còn trỏ tới; link media và link export vào nhóm bị thu hồi. Nhóm biến mất khỏi `conv recent`, `zalo_list_conversations` và `zalo_search_threads`. |
 | `keep` | Không xóa gì. Nhóm vẫn đọc được và được liệt kê kèm cờ: `gone: true`, `leftAt` (epoch ms), `goneReason` (`leave`, `removed`, `blocked`, `disbanded`) trong `conv recent`, `zalo_list_conversations`, `zalo_list_threads` và `zalo_search_threads`; `db export` chép các cột đó của `threads`. Gửi vào nhóm (`msg send` và các `msg send-*`, `zalo_send_message`) bị từ chối kèm lý do và ngày. Nhóm được giữ tuân theo thứ tự hạn mức/thời gian lưu giữ thông thường. |
 
 Trong cả hai trường hợp nhóm giữ một **mốc xóa** (`threads.deleteMarkerAt`, như tombstone `deleteAllPrior` của Zalo):
@@ -398,7 +400,8 @@ webhook). Trước hết là các **lệnh gọi**: **từ kích hoạt** của 
 hoặc, khi không từ nào ở vị trí gọi nêu một người xử lý, ở bất kỳ đâu ngoài ngoặc kép,
 từ chủ, hoặc từ bất kỳ ai nếu luồng cho phép; từ kích hoạt được bỏ khỏi `text` và giữ trong `rawText`), tên ngắn của
 chính agent (`@dev …` hoặc `#dev`, từ chủ, hoặc từ bất kỳ ai nếu một luồng tới agent đó cho mọi người dùng từ kích hoạt
-của nó), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã gọi agent đó. Trong nhóm, lệnh gọi không cần
+của nó), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã gọi agent đó (tin trả lời của chính chủ chỉ gọi một agent
+khi trích một tin agent đó đã gửi, 3.17.0: xem **Tin trả lời là một cuộc gọi** bên dưới). Trong nhóm, lệnh gọi không cần
 gắn thẻ tài khoản; khi tài khoản được gắn thẻ, thẻ đó được bỏ đi trước khi đọc lệnh gọi. Sau đó là bảng **luồng** (khớp
 đầu tiên: `threads`, `threadType`, `myDocuments`, `senders`, nhãn Zalo `labels`, `kinds`, khung giờ `window`,
 `mentionsAccount` cho tin nhóm nhắc tới tài khoản hoặc @All; xem **Luồng nhận ai** bên dưới), rồi người xử lý riêng của một Zalo Bot (bot có `handler`
@@ -475,7 +478,9 @@ tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewh
 **`routing.mentionCalls`** (tài khoản, 3.13.0) `{self, all}`, mỗi khóa `true` hoặc `false`: một lần nhắc (mention) thật
 của Zalo tới tài khoản trong nhóm (một đoạn mention mang đúng user id của tài khoản, không phải "@Tên" gõ tay) có gọi
 Companion của nó như khi gọi tên hay không (`self`, mặc định `true`), và @All có gọi hay không (`all`, mặc định
-`false`); `route.by` và `call.by` ghi `mention`. Nhắc chính id của người gửi không bao giờ tính. **Trong nhóm, mỗi tài
+`false`); `route.by` và `call.by` ghi `mention`. Tin trả lời trích một tin do một agent của tài khoản gửi thì tới
+đúng agent đó (`by: "reply"`) kể cả khi tin cũng nhắc tới tài khoản (3.17.0): lời gọi rõ ràng trong tin vẫn được ưu
+tiên, và chỉ lần nhắc không trích tin của agent nào mới gọi Companion. Nhắc chính id của người gửi không bao giờ tính. **Trong nhóm, mỗi tài
 khoản chỉ trả lời tin gửi tới nó** (3.13.0): sau các lời gọi của chính nó, lần nhắc tới nó và tin trả lời một responder
 của nó, tin nhóm gửi cho nơi khác (mở đầu bằng lần nhắc một người dùng khác, một `@từ` hoặc `#từ` ở vị trí gọi không
 gọi responder nào của tài khoản, tên của một tài khoản khác của chủ trong `routing.peers`, dạng `@` hay `#` ở bất kỳ đâu;
@@ -537,7 +542,10 @@ tài khoản nó nhắn từ đó. Các tên này giữ trong bộ nhớ 30 ngà
 - **Nhân viên** `staff:<id>` với `channels` `console` (trả lời trong console) và/hoặc `zalo` (tin được chuyển tới Zalo của
   nhân viên; câu trả lời của họ được gửi lại cho khách từ tài khoản này kèm dấu của họ).
 - **`@agents`** chủ gõ ở bất kỳ cuộc trò chuyện nào được trả lời trong My Documents của chủ.
-- `zalo_inbox` có `route_test` và `origin` (`calls`, trả về `[]`, và `done`, trả về `{closed: [], open: []}`, vẫn
+- `zalo_inbox` có `route_test`, `origin` và, từ 3.17.0, `handoff`: Trợ lý (Companion) của tài khoản chuyển một tin
+  đến (`threadId`, `msgId`) cho agent khác (`to`, `reason` tùy chọn), agent đó nhận tin trong hàng đợi như được định
+  tuyến cho nó (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; tin trả lời trích tin đó
+  tới agent đó), không gì được gửi vào cuộc trò chuyện, mỗi tin một lần; agent ngoại tuyến thì tin chờ nó kèm thông báo vắng mặt (`calls`, trả về `[]`, và `done`, trả về `{closed: [], open: []}`, vẫn
   được nhận thêm một phiên bản); API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
   (với luồng chưa lưu, cho ô thử của console; `message` nhận `threadId`, `threadType`, `senderId`, `fromOwner`,
   `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`, `bareText`, `labels`).
@@ -632,7 +640,11 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   làm thay chủ).
 - **Tin trả lời là một cuộc gọi** khi nó trích tin của một agent, hoặc một tin đã gọi agent đó (từ kích hoạt, tin trả
   lời agent, tin My Documents có gắn thẻ). Tin mà một luồng trong bảng, handler của Zalo Bot hay luồng mặc định giao
-  cho agent thì không gọi ai: tin trả lời trích nó được phân công như mọi tin khác.
+  cho agent thì không gọi ai: tin trả lời trích nó được phân công như mọi tin khác. **Tin trả lời của chính chủ** (từ
+  chính tài khoản hoặc các id khác của chủ) chỉ gọi một agent khi trích một tin agent đó đã gửi (3.17.0): chủ và các
+  agent của chủ dùng chung tài khoản, nên khi chủ trích tin của chính mình, hoặc tin của một người đã gọi Companion (nhắc
+  tên chủ, một `#thẻ`), là chủ đang trả lời mọi người, không phải một cuộc gọi. Tin agent đã gửi được nhận ra theo
+  `msgId`, hoặc theo `cliMsgId` khi tin được trích không có `msgId`. Tin trả lời của người khác gọi như trên.
 - **Một lệnh tool cần gì**: đọc cần `read`; gửi, chuyển tiếp, thả cảm xúc, thu hồi, đang gõ và đánh dấu đã đọc cần
   `reply`; mọi thứ thay đổi tài khoản hay cuộc trò chuyện cần `full`. Bảng tin của một cuộc trò chuyện xét theo từng
   action (`BOARD_ACTION_NEEDS`, src/mcp/routed-threads.js): `zalo_reminder` `list`, `info`, `responses`, `zalo_note`
@@ -906,6 +918,7 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_MCP_TRUSTED_PROXIES` | có | danh sách địa chỉ reverse proxy (phân tách bằng dấu phẩy) mà `X-Forwarded-For` của nó được tin (`127.0.0.1`, hoặc `loopback`). Mặc định không có: địa chỉ client là đầu kia của kết nối | | `trustedProxies` |
 | `ZALO_MCP_GROUP_CONFIRM` |  | đã lỗi thời: `0` nghĩa là chế độ `off`, `1` là `agent`; chế độ xác nhận đặt rõ được ưu tiên | | `groupConfirm` |
 | `ZALO_SYNC_NAME_REFRESH_MAX` |  | giới hạn tùy chọn số tên DM không phải bạn bè mà một lần restore tra. Không đặt (mặc định) = tra tất cả, mỗi yêu cầu 500 id như Zalo; khi bị từ chối mã 221 thì dừng làm mới trong lần đó và tạm gác các id bị từ chối một giờ (hoặc đến `nextTs` của máy chủ) | | |
+| `ZALO_SYNC_CODECS` |  | cách một lần restore giải mã và đọc dữ liệu điện thoại gửi. Không đặt (mặc định) = `own`: mọi chunk được giải mã bằng bộ giải mã riêng của engine (có kiểm tra chữ ký và tag) và đọc bằng schema protobuf riêng của engine; chunk nào bộ giải mã của engine không mở được thì được giải mã bằng module giải mã tải từ Zalo (chạy bằng bộ nạp riêng của engine sau khi đã đối chiếu import và export, glue tải về đứng chờ), và chunk nào schema không đọc được thì đọc bằng các module protobuf tải về. Khi không nạp được module, bộ giải mã của engine chạy một mình. `wasm` = module tải về giải mã mọi chunk (chạy bằng bộ nạp riêng của engine, đọc bằng schema riêng của engine). `zalo` = chỉ dùng glue và các module protobuf tải về, như trước 3.17.0. Lựa chọn được ghi một dòng `sync codecs: …` trong log của lần restore, và mỗi lần chạy có một dòng `sync decrypt: …` đếm số chunk mỗi bộ giải mã đã mở | | |
 | `ZALO_SEND_FORMAT` |  | `markdown` hoặc `plain`: định dạng mặc định khi gửi tin chữ. Không đặt: `msg send` gửi nguyên văn (người gõ), `zalo_send_message` chuyển Markdown (mô hình viết). `--md`/`--markdown` hoặc `format` của tool, khi có, sẽ thắng | | |
 | `ZALO_START_JITTER` | có | chờ một khoảng ngẫu nhiên tối đa chừng này giây (0–600, mặc định 0) trước khi đăng nhập, để một đội daemon khởi động lại cùng lúc không đăng nhập cùng lúc | | |
 | `ZALO_CONNECT_SLOTS` | có | tối đa chừng này daemon trên máy cùng đánh thức socket đang tạm nghỉ một lúc (hiện diện on-demand; 0–64, mặc định 0, không giới hạn; mẫu fleet 16): một lần thức giữ suất cho đến khi lần bắt kịp đầu tiên xong, tối đa 60 giây. `ZALO_CONNECT_SLOT_WAIT` (giây, mặc định 120) là thời gian chờ tối đa trước khi cứ tiếp tục | | |
@@ -921,14 +934,15 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_FLEET_ACCOUNTS_DIR` |  | thư mục mount chứa dữ liệu các tài khoản của máy (phải có sẵn): tài khoản thêm bằng QR qua `fleet serve` giữ dữ liệu ở `<dir>/<ownId>`, `accounts/<ownId>` trong thư mục cấu hình là liên kết tới đó, và file env của nó được ghi `ZALO_DATA_DIR=<dir>` | `fleet serve --accounts-dir` | |
 | `ZALO_FLEET_DOMAIN` |  | tên miền proxy của `fleet generate --domain`: tài khoản thêm bằng QR qua `fleet serve` được ghi `ZALO_MCP_PUBLIC_URL=https://<host>/a/<ownId>` vào file env của nó | `fleet serve --domain` | |
 | `ZALO_FLEET_QR_FLOWS` |  | số lần đăng nhập QR fleet controller chạy cùng lúc (vượt thì `429`). Mặc định `4` | | |
-| `ZALO_FLEET_JOBS` |  | số tác vụ tài khoản (đồng bộ, tải tệp đính kèm, dọn dữ liệu) fleet controller chạy cùng lúc (vượt thì `429 JOBS_BUSY`). Mặc định `2` | | |
+| `ZALO_FLEET_JOBS` |  | số tác vụ tài khoản (đồng bộ, tải media, dọn dữ liệu, khóa zCloud) fleet controller chạy cùng lúc (vượt thì `429 JOBS_BUSY`). Mặc định `2` | | |
 | `ZALO_FLEET_SUPERVISOR` |  | `systemd` hoặc `spawn`: ai khởi động, dừng và khởi động lại từng tài khoản cho `fleet start\|stop\|restart` và `fleet serve`. Không đặt: systemd với tài khoản có unit `zalo-mcp@<ownId>` đã nạp và đang chạy, lỗi hoặc được bật, còn lại thì tự spawn daemon. `common.env` do `fleet generate` tạo đặt `systemd` | | |
 | `ZALO_FLEET_WEBHOOK`, `ZALO_FLEET_WEBHOOK_SECRET` |  | webhook admin của fleet controller: mọi sự kiện `account_state` và sự kiện thêm bằng QR được POST dạng JSON, ký giống webhook của daemon (`Authorization: Bearer` + `X-Zalo-Signature`) khi có secret | | |
 | `ZALO_LOG_LEVEL` | có | `error`, `warn`, `info` (mặc định) hoặc `debug` (thêm một dòng cho mỗi HTTP request và mỗi tin nhắn: id, nội dung riêng tư ghi là `‹private N chars›`, xem [Nội dung riêng tư trong log](#nội-dung-riêng-tư-trong-log-loggingsupportcontent)) | `--log-level` | |
 | `ZALO_LOG_FORMAT` | có | `text` (mặc định, mỗi dòng có thời gian) hoặc `json` (mỗi dòng một đối tượng) | | |
 | `ZALO_LOG_MAX_SIZE`, `ZALO_LOG_KEEP` | có | xoay `daemon.log` khi đạt dung lượng này (mặc định `50m`, tối thiểu `4k`) và giữ chừng này file (mặc định 3) | | |
 | `ZALO_AGENT_NO_UPDATE_CHECK` |  | giá trị bất kỳ: không bao giờ chạy kiểm tra cập nhật `npm view` | | |
-| `ZALO_API_VERSION` |  | phiên bản giao thức báo cho Zalo. Mặc định 695 | | |
+| `ZALO_API_VERSION` |  | phiên bản giao thức báo cho Zalo. Để trống: phiên bản mà trang chat công khai của Zalo đang khai báo (đọc từ trang đó, tối đa 6 giờ một lần, lưu trong `zalo-web-version.json`), không thấp hơn mặc định 699 | | |
+| `ZALO_API_VERSION_AUTO` |  | `0` để không đọc phiên bản từ trang web của Zalo (khi đó dùng 699 có sẵn). Mặc định bật | | |
 | `ZALO_QR_FLOW` |  | cách `login` đăng nhập bằng QR: `official` (mặc định: đúng trình tự đăng nhập mà Zalo dùng, không gọi `verify-client`, đi theo mọi bước chuyển hướng phiên của trình tự đó, kèm mã QR thứ hai mà tài khoản có thiết bị tin cậy phải quét, khiến client này thành một thiết bị tin cậy đi kèm), là cách đăng nhập QR duy nhất. `legacy` đã bị bỏ ở 3.0.0; nó và mọi giá trị khác bị từ chối trước khi liên hệ Zalo | | |
 | `ZALO_NET_PROBE` |  | thứ daemon hỏi để biết mạng còn hoạt động hay không khi socket đang đứt (mỗi 10 giây): một URL, mặc định là một trang nhẹ của công cụ tìm kiếm toàn cầu, hoặc `off` để coi như mạng luôn hoạt động và không liên hệ nơi nào ngoài Zalo | | |
 | `ZALO_STORAGE_PROVIDER` |  | bộ cung cấp khóa bảo vệ các file đã lưu trên đĩa: `dpapi`, `keychain`, `secret-service`, `systemd-creds`, `kms`, `passphrase`, `env`. Mặc định theo nền tảng; server Linux không có desktop keyring phải đặt. Xem [security.vi.md](security.vi.md) | | |
@@ -1153,7 +1167,7 @@ Một tài khoản là một tiến trình, một WebSocket, một tệp SQLite 
 - [`systemd/za`](config-samples/systemd/za): chạy CLI dưới user dịch vụ, cùng home, `common.env` và credential như các unit; [`systemd/zalo-fleet-check.*`](config-samples/systemd/zalo-fleet-check.service) (`fleet status --check` mỗi 5 phút) và [`systemd/zalo-backup.*`](config-samples/systemd/zalo-backup.service) (`db backup` mỗi đêm); [`systemd/zalo-policy-audit.logrotate`](config-samples/systemd/zalo-policy-audit.logrotate).
 - [`systemd/zalo-mcp-purge.service`](config-samples/systemd/zalo-mcp-purge.service) và [`systemd/zalo-mcp-purge.timer`](config-samples/systemd/zalo-mcp-purge.timer): chạy `fleet purge --yes` mỗi giờ, để tài khoản có daemon đang dừng vẫn được xóa theo hạn mức và thời gian lưu giữ (dưới `daemon.lock` của nó), và daemon có lịch riêng bị trễ được yêu cầu chạy ngay.
 - **`zalo-agent fleet generate --out <dir>`** ghi toàn bộ những thứ trên cho các tài khoản được nêu tên, hoặc mọi tài khoản đã đăng ký (unit, timer, file env với token tự sinh cho từng tài khoản, `storage.json`, drop-in, `za`, bảng port, và với `--domain` thì Caddyfile và URL công khai của từng tài khoản), rồi in các bước cài đặt; `fleet status` cho xem mọi daemon trong một bảng, `fleet start` / `restart` khởi động theo từng lô được xáo trộn, và `fleet restart --unhealthy` chỉ khởi động lại những cái đang chết (xem [`docs/deployment.vi.md`](deployment.vi.md) §4.8).
-- **`zalo-agent fleet serve`** là fleet controller cho CRM hoặc console: một admin API cho mỗi máy (`/zalo/admin/accounts`: liệt kê, kèm `name` và `phone` Zalo của chính tài khoản như daemon đọc lần gần nhất, khởi động, dừng, khởi động lại, presence wake/park/resume, đăng xuất và gỡ tài khoản có xác nhận, thêm tài khoản mới bằng QR, tác vụ tài khoản (`/zalo/admin/accounts/<ownId>/jobs`: đồng bộ, tải tệp đính kèm, dọn dữ liệu, chạy bằng chính CLI này), luồng SSE `account_state` ở `GET /zalo/admin/events`), chỉ nhận thông tin xác thực admin, trên `ZALO_FLEET_CONTROLLER_PORT` (mặc định 3899), cùng `ZALO_FLEET_SUPERVISOR`, `ZALO_FLEET_DOMAIN`, `ZALO_FLEET_ACCOUNTS_DIR`, `ZALO_FLEET_QR_FLOWS`, `ZALO_FLEET_JOBS` và `ZALO_FLEET_WEBHOOK[_SECRET]` ở bảng trên; unit mẫu [`systemd/zalo-fleet-controller.service`](config-samples/systemd/zalo-fleet-controller.service). Với hiện diện theo nhu cầu, `ZALO_CONNECT_SLOTS` (mẫu đặt 16) giữ cho nhiều tài khoản không thức cùng lúc.
+- **`zalo-agent fleet serve`** là fleet controller cho CRM hoặc console: một admin API cho mỗi máy (`/zalo/admin/accounts`: liệt kê, kèm `name` và `phone` Zalo của chính tài khoản như daemon đọc lần gần nhất, khởi động, dừng, khởi động lại, presence wake/park/resume, đăng xuất và gỡ tài khoản có xác nhận, thêm tài khoản mới bằng QR, tác vụ tài khoản (`/zalo/admin/accounts/<ownId>/jobs`: đồng bộ, tải media, dọn dữ liệu, lấy khóa zCloud, chạy bằng chính CLI này; đồng bộ nhận `force` và `stages`, tải media nhận `retryDead`, `allHistory` và `fromZcloud` (3.17.0): [command-reference.md](../skill/references/command-reference.md)), luồng SSE `account_state` ở `GET /zalo/admin/events`), chỉ nhận thông tin xác thực admin, trên `ZALO_FLEET_CONTROLLER_PORT` (mặc định 3899), cùng `ZALO_FLEET_SUPERVISOR`, `ZALO_FLEET_DOMAIN`, `ZALO_FLEET_ACCOUNTS_DIR`, `ZALO_FLEET_QR_FLOWS`, `ZALO_FLEET_JOBS` và `ZALO_FLEET_WEBHOOK[_SECRET]` ở bảng trên; unit mẫu [`systemd/zalo-fleet-controller.service`](config-samples/systemd/zalo-fleet-controller.service). Với hiện diện theo nhu cầu, `ZALO_CONNECT_SLOTS` (mẫu đặt 16) giữ cho nhiều tài khoản không thức cùng lúc.
 - Một kế hoạch port, ví dụ `3900 + n`, ghi trong một bảng (`fleet ports` giữ bảng đó giúp bạn). Sau một tên miền: [`proxy/Caddyfile.multi-account`](config-samples/proxy/Caddyfile.multi-account) định tuyến `/a/<ownId>/…` tới đúng port; dùng bearer token, mỗi tài khoản một token.
 - Cho mỗi tài khoản **proxy riêng** khi đăng nhập (`zalo-agent login --proxy …`) và dấu vân tay thiết bị riêng (tự động): hàng trăm tài khoản từ một địa chỉ là điều khiến tài khoản bị khóa.
 - Cài đặt chung trong `mcp-config.json`, khác biệt theo tài khoản trong khối `accounts` của nó ([`mcp-config/multi-account.json`](config-samples/mcp-config/multi-account.json)).

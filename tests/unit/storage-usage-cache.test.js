@@ -116,6 +116,20 @@ describe("the async folder walk", () => {
 });
 
 describe("a daemon's usage cache", () => {
+    it("walks a stale figure again on its own, not only when it is read (2026-12-21: 84 MB shown for 138 MB)", async () => {
+        const a = accountWithMedia(LARGE_TREE);
+        let t = 1_000_000;
+        const cache = startUsageCache({ ownId: a.id, dbBytes: () => 0, now: () => t, ttlMs: 50, checkEveryMs: 20 });
+        caches.push(cache);
+        await cache.settled?.();
+        while (cache.measuring()) await new Promise((r) => setTimeout(r, 5));
+        const first = cache.walks();
+        t += 1000; // the figure is now older than the TTL, and nobody reads it
+        const until = Date.now() + 2000;
+        while (cache.walks() === first && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+        assert.ok(cache.walks() > first, "the timer started a walk");
+    });
+
     it("answers the usage route without blocking: the first figure is walked async, then served from memory", async () => {
         const a = accountWithMedia(LARGE_TREE);
         // The old way, measured on the same tree: the usage route walked the folders synchronously.

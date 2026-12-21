@@ -12,7 +12,7 @@ export default {
                 path: "/api/archivedchat/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -53,7 +53,7 @@ export default {
                 path: "/api/archivedchat/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -94,7 +94,7 @@ export default {
                 path: "/api/message/deleteconver",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -135,7 +135,7 @@ export default {
                 path: "/api/group/deleteconver",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -176,7 +176,7 @@ export default {
                 path: "/api/message/delete",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -220,7 +220,7 @@ export default {
                 path: "/api/message/delete",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -264,7 +264,7 @@ export default {
                 path: "/api/group/deletemsg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -307,7 +307,7 @@ export default {
                 path: "/api/group/deletemsg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -364,7 +364,7 @@ export default {
                 path: "/api/convlabel/update",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -402,7 +402,7 @@ export default {
                 path: "/api/convlabel/get",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -449,7 +449,7 @@ export default {
                 path: "/api/convlabel/update",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -500,7 +500,7 @@ export default {
                 path: "/api/convlabel/get",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -526,7 +526,7 @@ export default {
                 path: "/api/convlabel/manage/update",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -582,7 +582,7 @@ export default {
                 path: "/api/convlabel/get",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -608,7 +608,7 @@ export default {
                 path: "/api/convlabel/manage/delete",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -635,7 +635,7 @@ export default {
                 path: "/api/convlabel/manage/add",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -690,7 +690,7 @@ export default {
                 path: "/api/convlabel/get",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -724,7 +724,7 @@ export default {
                 path: "/api/pinconvers/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -759,7 +759,7 @@ export default {
                 path: "/api/pinconvers/list",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -794,7 +794,7 @@ export default {
                 path: "/api/message/reaction",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -836,7 +836,7 @@ export default {
                 path: "/api/message/reaction",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -878,7 +878,7 @@ export default {
                 path: "/api/group/reaction",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -928,7 +928,7 @@ export default {
                 path: "/api/message/reaction",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -970,7 +970,7 @@ export default {
                 path: "/api/message/undo",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1008,7 +1008,7 @@ export default {
                 path: "/api/message/undo",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1046,7 +1046,7 @@ export default {
                 path: "/api/group/undomsg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1086,7 +1086,7 @@ export default {
                 path: "/api/conv/getUnreadMark",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {},
@@ -1129,7 +1129,7 @@ export default {
                 path: "/api/conv/getUnreadMark",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {},
@@ -1165,7 +1165,7 @@ export default {
                 path: "/api/conv/removeUnreadMark",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {
@@ -1203,7 +1203,7 @@ export default {
                 path: "/api/conv/removeUnreadMark",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "695",
+                    zpw_ver: "699",
                     zpw_type: "30",
                 },
                 params: {

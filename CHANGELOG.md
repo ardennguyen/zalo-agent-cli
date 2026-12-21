@@ -9,6 +9,44 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [3.17.0] — 2026-12-22
+
+#### Added
+
+- **The Companion can hand a message to another agent: `zalo_inbox` `handoff`** (`threadId`, `msgId`, `to`, optional `reason`). The account's Companion, instead of answering a message that belongs to another agent of the account (a follow-up to that agent's message, a matter a guideline gives to that team), puts the original message into that agent's queue as if routed to it (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`, with its sender's rule as it is), so that agent answers as itself; nothing is posted in the chat, and a reply quoting the message then goes to that agent. An offline client keeps it queued and the sender is told of its absence as for any message routed to it. Only the Companion's own connection may hand off, with routing on, to another agent that is on, a message still in the buffer that someone else wrote, once per message; refused with `NOT_COMPANION`, `ROUTING_OFF`, `SELF`, `UNKNOWN_AGENT`, `AGENT_OFF`, `UNKNOWN_MESSAGE` or `ALREADY_HANDED_OFF`. One log line per hand-off, ids only.
+
+- **A running `listen` / `mcp start` daemon fetches the account's zCloud key on its own**, as Zalo does: at each session start while no key is stored and the account has a zCloud plan or files in zCloud, when zCloud says a plan was set up (the key is fetched again even when one is held), and when the plan changes to a paid one. The phone answers the engine's registered device without a prompt; a request is re-sent up to 3 times, 5 s apart, and a failed try waits 6 hours unless a plan event comes. When the phone refuses, the daemon does not ask again until the next plan event or `cloud key setup`. An account that bought a plan after its QR login now gets its key without logging in again. On a free plan the key is kept while zCloud still holds files. Each request is one line in `daemon.log`.
+
+- **`cloud key setup --confirm` works beside a running daemon**: the daemon registers the device and fetches the key on its own socket (before, the daemon had to be stopped first). With `--json` the result says `viaDaemon: true`. A fleet's account jobs take a new kind, `cloud-key`, which runs it (no options, no phone prompt).
+
+- **The protocol version follows Zalo's current one by itself.** Unless `ZALO_API_VERSION` is set, the engine reads the version Zalo's public chat page declares (cookie-less, at most every 6 hours, in the background, never holding a login), keeps it in `<config dir>/zalo-web-version.json`, and announces it from the next session on; it never goes below the built-in 699. `ZALO_API_VERSION_AUTO=0` turns the reading off.
+
+- **Fleet account jobs take the sync's own options.** `POST /accounts/<ownId>/jobs` accepts, for a `sync`, `force` (restore messages even when nothing is missing, `--force`) and `stages` (run only those stages, the others skipped: `messages`, `reactions`, `conv-state`, `boards`, `cloud`, `media`; the phone is asked only when `messages` is among them), and, for a `sync-media`, `retryDead`, `allHistory` and `fromZcloud`. An option that does not fit the job is refused with `400 INVALID_JOB_OPTIONS`; the options given are kept in the job's `params`. Before, a job could only set `days`, so a forced or a single-stage sync could not be started from a fleet's console.
+
+#### Changed
+
+- **A restore decrypts the phone's data with the engine's own decryptor**, the downloaded decryption module kept as the fallback chunk by chunk. The engine now opens the session's metadata chunk (signature, key agreement, sealed session key, sealed plaintext) and every message chunk itself, with every signature and authentication tag checked; a chunk it cannot open is decrypted by the downloaded module instead (run by the engine's own loader, the downloaded glue standing by), and when the module cannot be loaded at all the engine's decryptor runs alone. Restore key pairs are made by the engine too. One `sync decrypt: N chunk(s) by the built-in decryptor, M by the downloaded module` line per run (counts only). `ZALO_SYNC_CODECS=wasm` has the downloaded module, run by the engine's own loader, decrypt every chunk; `zalo` still uses only the downloaded glue and protobuf modules.
+
+- **A restore decrypts and reads the phone's data with the engine's own loader and protobuf schema**, with the downloaded ones as the fallback. The decryption module is still downloaded from Zalo (never shipped); the engine now runs it with a loader of its own, after checking that the module's imports and exports are the ones that loader knows, and reads every chunk with its own protobuf schema, so a change in how the downloaded glue or protobuf modules are written (the kind of change that broke restores in December) no longer stops a restore. When the module differs, the engine's trial of it fails, or a chunk fails the engine's own path, the downloaded glue and protobuf modules take over, as before. The choice is one `sync codecs: …` line in the restore's log. `ZALO_SYNC_CODECS=zalo` uses only the downloaded ones.
+
+#### Fixed
+
+- **Leaving a group (purge mode) deletes its thumbnails too.** The purge removed only the files the group's messages pointed at; the thumbnails and a message's second and later attachments, which no message points at, stayed in `media/<threadId>/`. It now removes everything in the group's own folder (in a shared `--media-dir` / `media.downloadDir` root only the files sealed for this account), then the folder and its line in `_conversations.json`, as `conv forget` does, still keeping a file another conversation points at and still handing the event loop back between files.
+
+- **The owner's own reply calls an agent only by quoting a message that agent sent.** On an account the owner and his agents share, the owner quoting his own message (even one that called the Companion), or a person's message that called it (a mention of him, a `#tag`), is him answering people: no call. Before, such a quote was taken as a call (`by: "reply"`), and the account's Companion answered the owner's reply to another user in a group. A quote is matched to an agent's tracked send by its `cliMsgId` too, when the quote names no `msgId`. Other people's replies route as before.
+
+- **A reply to a message an agent sent goes back to that agent, even when it also mentions the account.** In a group, a person answering a routed agent's message with "@Account …" and no `#tag` was taken as a mention calling the Companion, which then answered in that agent's place. Now a reply quoting a message one of the account's agents sent (`sentBy`) routes to that agent (`route.by: "reply"`) before the mention is read; an explicit call in the reply (a trigger, `@agent`, `#agent`, a call name) still wins, a mention that quotes no agent's message still calls the Companion, and an offline or turned-off agent is handled as for any message routed to it (queued, or its fallback).
+
+- **A restore no longer fails because Zalo's chat page or its decryption assets cannot be fetched.** The restore reads the current decryption assets from Zalo's chat page each time; when the page or a download fails, or a re-bundled page moved the pieces it cuts out, it now uses the newest complete set already cached and says so in one log line (which build, and why). It fails only when nothing is cached. The pieces are now found by what they contain when their names change, and the cache is one folder for the whole host, `<config dir>/sync-assets/<build>/`, written whole or not at all; an account's older `sync/zproto-cache/` is still read. A page that does not answer is given up on after 30 seconds.
+
+- **A zCloud key reply that does not decrypt** ("bad MAC", seen right after a fresh device registration) is asked for once more on the same device, its sessions built again, before `cloud key setup` or the daemon gives up; before, the setup had to be run a second time by hand.
+
+- **A running account re-measures its storage on its own** once its figure is older than 10 minutes. The fleet controller and SAGENT read the saved figure, which only changed when someone opened the account's own usage, so files written beside the daemon (a `sync-media` run from the command line) stayed uncounted (84 MB shown for 138 MB).
+
+- **The protocol version announced to Zalo is 699** (`zpw_ver`, `client_version`; `ZALO_API_VERSION` still overrides), as Zalo's current clients send it (it was 695).
+
+- **An attachment Zalo no longer keeps is taken from zCloud more often.** An own message restored with a sender of `0` or empty now finds its zCloud backup (the backup is keyed with the account's id, as Zalo keys it), and a link known to be dead is no longer skipped when zCloud lists the file inside the CDN's window: zCloud is asked, as Zalo falls back to it on any CDN failure. A `sync`'s media stage reports `dead` (known dead links skipped), `oldInCloud` (listed in zCloud but not fetched: no cloud key stored), `cloudBacked` and `fromCloud`, and a stage with dead or unfetched files is `partial`, not `ok`.
+
 ## [3.16.3] — 2026-12-18
 
 #### Changed
@@ -1451,7 +1489,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.16.3...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.17.0...v3.0-dev
+[3.17.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.17.0
 [3.16.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.3
 [3.16.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.2
 [3.16.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.1

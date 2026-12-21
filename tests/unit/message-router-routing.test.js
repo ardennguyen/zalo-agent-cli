@@ -30,6 +30,7 @@ import {
     resolveRouting,
 } from "../../src/mcp/agents.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { inboxHandler } from "../../src/mcp/inbox-tool.js";
 import { createAiSends } from "../../src/mcp/ai-sends.js";
 
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
@@ -333,6 +334,109 @@ describe("decide: one handler per message, with the reason", () => {
         });
         assert.deepEqual([routed.to, routed.by], ["night", "reply"], "a reply to a message routed to it");
         assert.equal(decide(msg({}), { ...base, cfg: cfg({ claims: false }) }).to, "ai", "claims: ignored");
+    });
+
+    describe("a reply to an agent's message that also mentions the account (owner, 2026-12-21)", () => {
+        // The account (its own id "8001") in a group; Dev sent "s1" there, and "r1" was a message routed to Dev.
+        const ME = "8001";
+        const sentAt = new Date(DAY - 60_000).toISOString();
+        const groupMsg = (o) =>
+            msg({ threadType: "group", threadId: "g1", senderId: CUSTOMER, replyTo: { msgId: "s1" }, ...o });
+        const atMe = [{ uid: ME, pos: 0, len: 5 }];
+        const ctxFor = (extra = {}) => ({
+            ...base,
+            cfg: cfg({ default: { target: "ai" } }),
+            ownId: ME,
+            sentByOf: (id) => (id === "s1" ? { agent: "dev", at: sentAt } : null),
+            state: { routedMessage: (id) => (id === "r1" ? { agent: "dev", at: sentAt, by: "trigger" } : null) },
+            ...extra,
+        });
+        const send = (text, o = {}, extra = {}) =>
+            decide(groupMsg({ text: `@Shop ${text}`, ...o }), {
+                ...ctxFor(extra),
+                mentions: atMe,
+                mentionsMe: true,
+                bareText: text,
+            });
+
+        it("goes to the agent that sent the quoted message, not to the Companion the mention calls", () => {
+            const d = send("cảm ơn em");
+            assert.deepEqual([d.to, d.by], ["dev", "reply"]);
+            assert.ok(d.trace.includes("reply to dev (it sent the quoted message)"));
+        });
+
+        it("an explicit call in the reply still wins", () => {
+            const d = send("#ticket nhờ chị xem");
+            assert.deepEqual([d.to, d.by], ["staff:lan", "trigger"]);
+        });
+
+        it("a plain mention that quotes no agent's message still calls the Companion", () => {
+            const none = send("chào em", { replyTo: undefined });
+            assert.deepEqual([none.to, none.by], ["ai", "mention"]);
+            // A person's message (one that called Dev) quoted with a mention: the mention decides, as before.
+            const person = send("chào em", { replyTo: { msgId: "r1" } });
+            assert.deepEqual([person.to, person.by], ["ai", "mention"]);
+        });
+
+        it("the replied-to agent offline keeps the message queued for it; turned off, it falls back", () => {
+            const offlineDev = (slug) => (slug === "dev" ? { online: false, since: 0 } : { online: true, since: 0 });
+            const q = send("cảm ơn em", {}, { connectionOf: offlineDev });
+            assert.deepEqual([q.to, q.by, q.queued], ["dev", "reply", true]);
+            assert.deepEqual(q.notice, { away: { agent: "dev", name: "Dev", since: 0 } });
+            const agents = AGENTS.map((a) => (a.slug === "dev" ? { ...a, enabled: false } : a));
+            const f = send("cảm ơn em", {}, { agents });
+            assert.deepEqual([f.to, f.by, f.before, f.reason], ["ai", "fallback", "dev", "disabled"]);
+        });
+    });
+
+    describe("the owner's reply on his own account calls only by quoting an agent's send (owner, 2026-12-21)", () => {
+        // The owner's own account ("8001") in a group, its Companion "ai" answering there. "o1" is the owner's own
+        // message that called the Companion (its #tag), "p1" a person's message that mentioned the account (a call of
+        // the Companion), "a1" a message the Companion sent, tracked by its cliMsgId too.
+        const ME = "8001";
+        const at = new Date(DAY - 60_000).toISOString();
+        const ctx = {
+            ...base,
+            cfg: cfg({ routes: [], default: { target: "ai" } }),
+            ownId: ME,
+            sentByOf: (id, cli) => (id === "a1" || cli === "a1c" ? { agent: "ai", at } : null),
+            state: {
+                routedMessage: (id) =>
+                    id === "o1"
+                        ? { agent: "ai", at, by: "trigger" }
+                        : id === "p1"
+                          ? { agent: "ai", at, by: "mention" }
+                          : null,
+            },
+        };
+        const ownReply = (replyTo, o = {}) =>
+            decide(
+                msg({ threadType: "group", threadId: "g1", senderId: ME, isSelf: true, text: "ok", replyTo, ...o }),
+                { ...ctx, ownCallsOnly: true },
+            );
+
+        it("quoting his own message is never a call, even one that called the Companion", () => {
+            const d = ownReply({ msgId: "o1", senderId: ME });
+            assert.deepEqual([d.to, d.by], ["nobody", "own"]);
+        });
+
+        it("quoting a person's message that called the Companion (a mention of him) is him answering that person", () => {
+            const d = ownReply({ msgId: "p1", senderId: CUSTOMER });
+            assert.deepEqual([d.to, d.by], ["nobody", "own"]);
+            // The same quote from another person still calls the Companion again, as before.
+            const other = decide(
+                msg({ threadType: "group", threadId: "g1", senderId: "5002", text: "ok", replyTo: { msgId: "p1" } }),
+                ctx,
+            );
+            assert.deepEqual([other.to, other.by], ["ai", "reply"]);
+        });
+
+        it("quoting a message the Companion sent is a call, by its msgId or only its cliMsgId", () => {
+            const d = ownReply({ msgId: "a1", senderId: ME });
+            assert.deepEqual([d.to, d.by], ["ai", "reply"]);
+            const byCli = ownReply({ msgId: null, cliMsgId: "a1c", senderId: ME });
+            assert.deepEqual([byCli.to, byCli.by], ["ai", "reply"]);
+        });
     });
 
     const longAgo = new Date(DAY - 3600_000).toISOString();
@@ -648,6 +752,138 @@ describe("the runtime in the daemon", () => {
     });
 });
 
+describe("the Companion hands a message to another agent (zalo_inbox handoff, owner 2026-12-21)", () => {
+    const G = "5555";
+    const incoming = {
+        threadId: G,
+        threadType: "group",
+        senderId: CUSTOMER,
+        msgId: "g1",
+        text: "xin chào",
+        _cursor: 3,
+    };
+    const own = { threadId: G, threadType: "group", senderId: "1001", msgId: "g2", text: "ok", isSelf: true };
+    function handRig({
+        routing = { ...ROUTING, default: { target: "ai" } },
+        connectionOf = null,
+        agents = AGENTS,
+    } = {}) {
+        const delivered = [];
+        const logs = [];
+        const routingNow = () =>
+            resolveRouting({
+                policy: {
+                    routing: {
+                        ...routing,
+                        agents: agents.map(({ slug, name, credential, kind, enabled }) => ({
+                            slug,
+                            name,
+                            credential,
+                            kind,
+                            ...(enabled === false ? { enabled } : {}),
+                        })),
+                    },
+                },
+            });
+        const runtime = createRouterRuntime({
+            routingNow,
+            getApi: () => ({ getLabels: async () => ({ labelData: [] }) }),
+            ids: () => ({ ownId: "1001", send2meId: MYDOCS }),
+            presenceOf: listening,
+            connectionOf,
+            now: () => DAY,
+            lang: "en",
+            log: (line) => logs.push(line),
+            findBuffered: (t, id) => [incoming, own].find((m) => m.threadId === t && m.msgId === id) ?? null,
+            deliver: (m) => delivered.push(m),
+        });
+        const ai = { agent: routingNow().agents.find((a) => a.slug === "ai") };
+        const dev = { agent: routingNow().agents.find((a) => a.slug === "dev") };
+        const tool = (who) =>
+            inboxHandler({
+                callerOf: () => ({ ...who, credential: "apikey:x", sub: null }),
+                routingNow,
+                presence: null,
+                router: runtime,
+            });
+        return { runtime, delivered, logs, ai, dev, tool };
+    }
+    const json = (r) => JSON.parse(r.content[0].text);
+
+    it("puts the original message into the agent's queue as routed to it, posting nothing", async () => {
+        const { delivered, logs, ai, tool, runtime } = handRig();
+        const r = await tool(ai)({ action: "handoff", threadId: G, msgId: "g1", to: "dev", reason: "tech question" });
+        assert.equal(r.isError, undefined);
+        assert.deepEqual(json(r), {
+            action: "handoff",
+            handedOff: true,
+            to: "dev",
+            threadId: G,
+            msgId: "g1",
+            queued: false,
+        });
+        assert.equal(delivered.length, 1);
+        const m = delivered[0];
+        assert.deepEqual([m.msgId, m.text, m.senderId, m._cursor], ["g1", "xin chào", CUSTOMER, undefined]);
+        assert.deepEqual(m.route, {
+            to: "dev",
+            by: "handoff",
+            ruleId: null,
+            observers: [],
+            handoff: { from: "ai", reason: "tech question" },
+        });
+        assert.deepEqual(Object.keys(m.calls), ["dev"]);
+        assert.deepEqual([m.calls.dev.by, m.calls.dev.forMsgId], ["handoff", "g1"]);
+        // The agent sees it as its own message; the log line carries ids only.
+        assert.deepEqual(
+            runtime.viewFilter([m], { agent: AGENTS[1] }).map((x) => x.msgId),
+            ["g1"],
+        );
+        assert.ok(logs.some((l) => l.includes("hand-off: message g1") && !l.includes("xin chào")));
+        // A reply quoting the handed message now goes to that agent.
+        const d = runtime.test({
+            threadId: G,
+            threadType: "group",
+            senderId: CUSTOMER,
+            text: "thêm nữa",
+            replyTo: { msgId: "g1" },
+        });
+        assert.deepEqual([d.to, d.by], ["dev", "reply"]);
+    });
+
+    it("refuses: not the Companion, itself, an unknown or turned-off agent, an unknown or own message, twice", async () => {
+        const off = AGENTS.map((a) => (a.slug === "night" ? { ...a, enabled: false } : a));
+        const { ai, dev, tool, delivered } = handRig({ agents: off });
+        const code = async (who, args) => {
+            const r = await tool(who)({ action: "handoff", threadId: G, msgId: "g1", to: "dev", ...args });
+            return r.isError ? r.content[0].text.split(":")[1].trim() : "OK";
+        };
+        assert.equal(await code(dev, {}), "NOT_COMPANION");
+        assert.equal(await code(ai, { to: "ai" }), "SELF");
+        assert.equal(await code(ai, { to: "nobody-here" }), "UNKNOWN_AGENT");
+        assert.equal(await code(ai, { to: "night" }), "AGENT_OFF");
+        assert.equal(await code(ai, { msgId: "zz" }), "UNKNOWN_MESSAGE");
+        assert.equal(await code(ai, { msgId: "g2" }), "UNKNOWN_MESSAGE");
+        assert.equal(await code(ai, {}), "OK");
+        assert.equal(await code(ai, {}), "ALREADY_HANDED_OFF");
+        assert.equal(delivered.length, 1);
+        const offRouting = handRig({ routing: { ...ROUTING, enabled: false } });
+        const r = await offRouting.tool(offRouting.ai)({ action: "handoff", threadId: G, msgId: "g1", to: "dev" });
+        assert.match(r.content[0].text, /ROUTING_OFF/);
+    });
+
+    it("an offline agent keeps it queued, and the sender is told of its absence as for any routed message", async () => {
+        const offline = (slug) => (slug === "dev" ? { online: false, since: 0 } : { online: true, since: 0 });
+        const { ai, tool, delivered } = handRig({ connectionOf: offline });
+        const r = json(await tool(ai)({ action: "handoff", threadId: G, msgId: "g1", to: "dev" }));
+        assert.equal(r.queued, true);
+        const m = delivered[0];
+        assert.deepEqual([m.route.queued, m.route.absence.agent, m.route.absence.notifier], [true, "dev", "ai"]);
+        assert.deepEqual(Object.keys(m.calls).sort(), ["ai", "dev"]);
+        assert.equal(m.calls.ai.by, "absence");
+    });
+});
+
 describe("a client's connection (owner, 2026-11-27)", () => {
     const at = 1_000_000;
     it("is its open waits, plus the reconnect grace after the last one ended; never the time since a call", () => {
@@ -853,10 +1089,12 @@ describe("the tools with routing on", () => {
         assert.deepEqual([m.route.to, m.route.ruleId], ["dev", "vip"]);
     });
 
-    it("has no claim, release, handoff or claims actions any more (owner, 2026-11-30)", async () => {
+    it("has no claim, release or claims actions any more (owner, 2026-11-30)", async () => {
         const { INBOX_ACTIONS } = await import("../../src/mcp/inbox-tool.js");
-        for (const a of ["claim", "release", "handoff", "claims"]) assert.equal(INBOX_ACTIONS.includes(a), false, a);
+        for (const a of ["claim", "release", "claims"]) assert.equal(INBOX_ACTIONS.includes(a), false, a);
         assert.equal(INBOX_ACTIONS.includes("route_test"), true);
+        // `handoff` is back (owner, 2026-12-21) as the Companion's delivery of one message, never a claim or a lease.
+        assert.equal(INBOX_ACTIONS.includes("handoff"), true);
     });
 });
 

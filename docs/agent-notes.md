@@ -73,6 +73,8 @@ tests/                    # Test suite — see tests/README.md
 ├── accounts.json.bak             # The registry before the last change
 ├── credentials/cred_<ownId>.json # Session credentials (0600)
 ├── mcp-config.json               # Optional MCP config
+├── sync-assets/<build>/          # transfer-sync-v2 decryption assets, one folder per build, shared by every account
+├── zalo-web-version.json         # The protocol version Zalo's chat page declares, read at most every 6 h (src/core/api-version.js)
 ├── accounts/<ownId>/
 │   ├── zalo.db                   # SQLite cache (messages, threads, contacts, sync_state, sync_gaps); SQLCipher since 3.0
 │   ├── trusted-device.json       # The device identity of the official QR login: private key + linking secret (0600)
@@ -80,8 +82,9 @@ tests/                    # Test suite — see tests/README.md
 │   ├── sock-anomaly.json         # The week's socket error history for the retry table (0600)
 │   ├── unknown-acts.json         # Socket control acts this client does not know, counted
 │   ├── voice-text.json           # Voice-message transcripts a running daemon heard
+│   ├── cloud-key-auto.json       # The daemon's own zCloud key requests: a failed try, a phone refusal (src/core/after-login.js)
 │   ├── media/                    # Auto-downloaded attachments
-│   ├── sync/                     # transfer-sync-v2 assets (zproto-cache/) and open-sessions.json, the sessions on the phone
+│   ├── sync/                     # open-sessions.json, the sessions on the phone; an older zproto-cache/ (read as a fallback)
 │   ├── daemon.lock               # Held by a running `listen` daemon or `mcp start`
 │   └── daemon-channel.json       # Loopback port + token of that daemon's upload channel (0600)
 └── qr.png
@@ -117,7 +120,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
-| Offline tests | **6721** as of 2026-12-15 (6716 pass, 5 skipped, 0 todo; Linux, Node 26, CI's summary line on the 3.16.0 branch) | `npm test` | the run's own summary line |
+| Offline tests | **6848** as of 2026-12-22 (6839 pass, 9 skipped, 0 todo; Linux, Node 26, the 3.17.0 release gate on the test server) | `npm test` | the run's own summary line |
 
 The test count is a snapshot, not a contract — re-measure rather than trusting it. It has been
 reported wrong before: a count of 1153 came from globbing only `tests/`, omitting the suites that
@@ -1852,6 +1855,20 @@ free-plan removal. None of it was built then. **D8 was reversed on 2026-11-15:**
 account's data key (`accounts/<ownId>/cloud-key.json`) and a QR login fetches it for an account with zCloud
 (`src/core/cloud-key-setup.js`, `login --no-cloud-key` skips it).
 
+**A running daemon fetches the key on its own (owner decision 2026-12-21: as Zalo does).** Before, only a login (or `cloud key setup`) fetched it, and the login's step judged the plan once: an account
+that bought a zCloud plan after its QR login never got a key, and its zCloud files stayed closed. Zalo asks for the key at
+every session start while the plan is paid and none is held, again (even with one held) when zCloud says a plan was set
+up, and when the plan changes to a paid one; it re-sends the request 3 times, 5 s apart, and does not repeat a request the
+phone refused. The daemon now does the same (`src/core/after-login.js`): at each handshake with no key stored while
+`accountWantsCloudKey` says yes (a failed try waits 6 hours), on cmd 601 `personal_cloud` `pcloud_setup_completed` (always)
+and `pcloud_change_plan` to plan 0 or 100 (when no key is held); a refusal is kept in `cloud-key-auto.json` and asked again
+only on a plan event or `cloud key setup`. Plan events older than a day (replayed from the queue after a long stop) start
+nothing. One deliberate difference: Zalo drops the key on a free plan; we keep it while zCloud still holds files, because
+it is still what opens them. Each request is one content-free line in `daemon.log`. Beside a running daemon, `cloud key
+setup --confirm` is run by the daemon on its socket (the `cloud-key` stage), and a fleet's `cloud-key` job runs it.
+A reply that did not decrypt ("bad MAC") right after a fresh device registration succeeded on a second run reusing the
+same device, so `obtainCloudKey` asks once more on the stored device, its subdevice sessions built again, before failing.
+
 **The Signal slice is our own code (2026-11-15).** `cloud key setup` later built that device identity
 (`src/zalo/e2ee/`). Its first version ran on a GPL-3.0 Signal library, a release blocker for this license; it was replaced
 by `src/zalo/e2ee/signal-protocol.js` (X3DH both roles, the Double Ratchet, the two message types hand-coded) and
@@ -2218,6 +2235,41 @@ of downloads for 98 conversations when Zalo does it. The wire was the same (cmd 
   and a wave of 30 was released (each 591 after the previous ack, 3 s at worst) before the next wave was asked for;
 - decrypt and protobuf decode ran on the main thread, beside the socket;
 - there was no quick round for the most recent conversations.
+
+**The decryption assets and their fallback** (`src/zalo/transfer-sync/assets.js`, 2026-12-21). A restore reads
+Zalo's chat page each time to find the sync worker, cuts three webpack modules out of it (the wasm-bindgen glue and the
+message and conversation protobufs) and downloads the libzproto wasm, caching the four files per build. Until this
+date a page that did not answer, a failed download or a re-bundle that renamed the module ids failed the restore even
+with an older complete set on disk. Now the cache is host-wide (`<config dir>/sync-assets/<build>/`, written to a
+`.tmp-*` folder and renamed into place; the caller passes the dirs, since `src/zalo` cannot import `src/core`), an
+account's older `sync/zproto-cache/` is a read-only fallback source, and any failure of the page, a download (30 s
+timeout each, a wasm checked by its magic bytes) or the extraction falls back to the newest complete cached build, with
+one `sync-v2 assets: using cached build <build> (…)` log line. Modules are taken by their old ids first, then by content
+(the glue holds `__wbindgen`, `sessionRecord` and `plaintext`; the protobufs assign `Sync2.Message.SyncChunk` /
+`Sync2.Conversation.SyncChunk`), and saved under the old ids so the loaders never depend on the name. The content
+search counts braces outside strings, comments and regex literals and takes the smallest matching module, because a
+plain brace count misreads some modules of the served worker and swallows the ones after them. Only with nothing cached
+does the page's or extraction's error reach the caller, as before. Tests: `tests/unit/sync-v2-assets.test.js`.
+
+**Our own loader and schema, the downloaded ones as fallback** (`src/zalo/transfer-sync/zproto-loader.js`,
+`sync-schema.js`, `assets.js` `loadCodecs`, 2026-12-21). Of the four downloaded pieces only the protobuf modules ever
+broke a restore (a newer code generator called a reader method the bundled runtime lacked); the protobuf schema itself
+and the wasm module's interface (names and signatures of its imports and exports) stayed the same across every build
+seen. So by default (`ZALO_SYNC_CODECS` unset or `own`) the wasm, still downloaded, is run by our own wasm-bindgen
+loader written for the three calls a restore makes (key pair, metadata decrypt, message decrypt), and every chunk is
+read by our own pure-JS protobuf decoder, which gives exactly the `toObject()` shape the store code reads (unknown
+fields skipped, last value wins, repeated sub-messages in order). Before instantiating, the loader reads the binary's
+type/import/function/export sections and compares them with `WebAssembly.Module.imports/exports` and with what it
+knows: every import must be a `wbg` function it answers (by full name, or by name and signature when only the
+wasm-bindgen hash changed and exactly one entry fits), every export it calls present with its signature, the allocator
+found by signature. Then it makes one key pair as a trial. A mismatch or a failed trial loads the downloaded glue
+instead, said in the run's one `sync codecs: …` line. The glue is loaded beside our loader anyway (its start is
+asynchronous, a decrypt is not), so a call ours fails is retried on it, and when the glue succeeds it serves the rest
+of the run; a chunk our decoder cannot read is retried on the downloaded protobuf modules, loaded on first need, the
+same way. `ZALO_SYNC_CODECS=zalo` is the old path only. Decode and store workers make the same choice from the
+inherited environment and do not log it. Tests: `tests/unit/sync-v2-own-codecs.test.js` (hand-encoded protobuf,
+hand-assembled wasm modules; the comparison with the downloaded protobuf modules runs only when a copy sits in the
+gitignored `agent/work/`).
 
 **What a restore does now** (`src/core/sync-v2/index.js`, `src/zalo/transfer-sync/`):
 

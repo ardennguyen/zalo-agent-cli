@@ -905,10 +905,12 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * other is the owner talking to people, and goes to nobody.
  *
  * In a group (owner, 2026-12-13: one account per person, several accounts of one owner, accounts of different owners,
- * in any mix, each Companion answers only what is addressed to its account): after this account's own calls, a real
- * Zalo mention of this account (`ctx.mentions` holding `ctx.ownId`, never the sender's own id) calls its Companion
- * when `routing.mentionCalls.self` allows it (@All when `mentionCalls.all` does; `by: "mention"`); then a reply quoting
- * one of its responders. A message addressed elsewhere (a leading mention of another user, an `@word` in call position
+ * in any mix, each Companion answers only what is addressed to its account): after this account's own calls, a reply
+ * quoting a message one of its agents sent goes to that agent (`by: "reply"`, before any mention; owner, 2026-12-21;
+ * the owner's own reply calls only that way, never by quoting his own message or a person's);
+ * then a real Zalo mention of this account (`ctx.mentions` holding `ctx.ownId`, never the sender's own id) calls its
+ * Companion when `routing.mentionCalls.self` allows it (@All when `mentionCalls.all` does; `by: "mention"`); then a
+ * reply quoting a message that called one of its responders. A message addressed elsewhere (a leading mention of another user, an `@word` in call position
  * or a `#word` naming none of this account's responders, a call to a name of one of the owner's other accounts or of
  * another user's assistant known in the group, `ctx.peerNames`, its plain name too) goes
  * to nobody (`by: "elsewhere"`) and never to the table's untriggered routes or the default; so does any other message
@@ -941,7 +943,8 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * @param {Set<string>|null} [ctx.labelIds] - the ids of every Zalo label of the account (a label named by an id the
  *   account has never matches by its text)
  * @param {(phones: string[]) => Set<string>} [ctx.idsForPhones] - the ids this account sees for some phone numbers
- * @param {(msgId: string) => {agent: string|null, at: string}|null} [ctx.sentByOf] - who sent a message
+ * @param {(msgId: string|null, cliMsgId?: string|null) => {agent: string|null, at: string}|null} [ctx.sentByOf] -
+ *   which agent sent a message (its tracked send, by msgId or cliMsgId); the owner's reply calls only that way
  * @param {object} [ctx.state] - {routedMessage(msgId)}: the responder a message was routed to
  * @param {(slug: string) => {state: string, lastSeen?: string|null, since?: string}} [ctx.presenceOf]
  * @param {(slug: string) => {online: boolean, since: number}} [ctx.connectionOf] - a client agent's connection
@@ -1222,6 +1225,28 @@ export function decide(msg, ctx) {
         return result("nobody", "myDocuments");
     }
 
+    // The message a reply quotes: one an agent of this account sent (`sentBy`, by the ids of its tracked send), or one
+    // that called a responder. The owner's own reply (his account, his other ids) calls an agent only by quoting a
+    // message that agent sent: the owner and his agents share the account, so a quote of his own message, or of a
+    // person's message that called the Companion (a mention of him, a tag), is him answering people, never a call
+    // (owner, 2026-12-21: his Companion answered his reply to another user in a group).
+    const qid = msg.replyTo?.msgId ? String(msg.replyTo.msgId) : null;
+    const qcli = msg.replyTo?.cliMsgId ? String(msg.replyTo.cliMsgId) : null;
+    const routedTo = qid && !fromOwner ? (state.routedMessage?.(qid) ?? null) : null;
+    const calledIt = Boolean(routedTo) && (!routedTo.by || CALL_KINDS.has(routedTo.by));
+    const sentByAgent = qid || qcli ? sentByOf(qid, qcli) : null;
+    const quoted = sentByAgent ?? (calledIt ? routedTo : null);
+    const quotedAgent = quoted?.agent && !several ? agentOf(quoted.agent) : null;
+    const replyCall = Boolean(quotedAgent) && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since);
+
+    // 1b2. A reply to a message one of this account's agents sent answers that agent, even when it also mentions the
+    // account (owner, 2026-12-21: people answer the agent that spoke to them with "@Account …" and no #tag): an explicit
+    // call above still wins, a plain mention that quotes no agent's message still calls the Companion (1c).
+    if (replyCall && sentByAgent) {
+        trace.push(`reply to ${quoted.agent} (it sent the quoted message)`);
+        return result(quoted.agent, "reply");
+    }
+
     // 1c. A real Zalo mention of this account in a group calls its Companion, as its name would (owner, 2026-12-13):
     // only a mention span of the account's own id (a typed "@Name" without one is no mention), never a mention of the
     // sender's own id, and @All only when the account's setting says so.
@@ -1246,12 +1271,8 @@ export function decide(msg, ctx) {
     // it), is a new call to it. No time limit on the way back (owner, 2026-11-30). A message the table, a Zalo Bot's
     // handler or the default route gave it called nobody: quoting it is no call (someone answering a person by quoting
     // him does not call the agent that person's message went to); the routes decide such a reply like any message.
-    const qid = msg.replyTo?.msgId ? String(msg.replyTo.msgId) : null;
-    const routedTo = qid ? (state.routedMessage?.(qid) ?? null) : null;
-    const calledIt = Boolean(routedTo) && (!routedTo.by || CALL_KINDS.has(routedTo.by));
-    const quoted = qid ? (sentByOf(qid) ?? (calledIt ? routedTo : null)) : null;
-    const quotedAgent = quoted?.agent && !several ? agentOf(quoted.agent) : null;
-    if (quotedAgent && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since)) {
+    // (Read above, before 1c: a reply to a message an agent sent is decided there.)
+    if (replyCall) {
         trace.push(`reply to ${quoted.agent}`);
         return result(quoted.agent, "reply");
     }
@@ -1408,10 +1429,11 @@ export function kindOf(msg) {
 /** How long a conversation stays in a staff member's inbox after the last message routed to him. */
 export const STAFF_INBOX_MS = 7 * 24 * 3600_000;
 /**
- * The ways a message calls a responder: a reply quoting such a message calls it again. A message a route of the table,
+ * The ways a message calls a responder (a Companion's hand-off too): a reply quoting such a message calls it again. A
+ * message a route of the table,
  * a Zalo Bot's handler or the default gave it is no call. (A message remembered before 3.9.2 has no `by` and counts.)
  */
-export const CALL_KINDS = new Set(["trigger", "reply", "myDocuments", "mention"]);
+export const CALL_KINDS = new Set(["trigger", "reply", "myDocuments", "mention", "handoff"]);
 
 /** How long the responder a message was routed to is remembered (a reply quoting it goes back to it). */
 export const ROUTED_MESSAGE_MS = 100 * 365 * 24 * 3600_000;

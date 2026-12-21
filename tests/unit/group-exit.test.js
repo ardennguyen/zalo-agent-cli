@@ -609,6 +609,63 @@ describe("media another conversation points at survives", () => {
     });
 });
 
+describe("the group's own media folder goes with it", () => {
+    it("thumbnails and later attachments no row points at are deleted, with the folder; another chat's are kept", async () => {
+        const file = seedGroup(GID);
+        const folder = dirname(file);
+        // What the media downloader writes beside the row's own file and records on no row.
+        const thumb = join(folder, "2023-11-14-22-13_0000000071_photo.jpg");
+        const second = join(folder, "2023-11-14-22-13_0000000071_1_photo.jpg");
+        const nested = join(folder, "sub", "derived.bin");
+        for (const f of [thumb, second, nested]) {
+            mkdirSync(dirname(f), { recursive: true });
+            writeFileSync(f, "sealed bytes");
+        }
+        // A thumbnail in the group's folder that a message of another group points at (a forward) stays.
+        const forwarded = join(folder, "forwarded-thumb.jpg");
+        writeFileSync(forwarded, "sealed bytes");
+        seedGroup(OTHER_GID, { n: 1, file: forwarded });
+        // The other group's own folder is not touched.
+        const otherThumb = join(MEDIA, OTHER_GID, "thumb.jpg");
+        mkdirSync(dirname(otherThumb), { recursive: true });
+        writeFileSync(otherThumb, "sealed bytes");
+
+        const e = await applyGroupExit({ ownId: FAKE.ownId, threadId: GID, reason: "leave", at: LEFT_AT });
+        assert.equal(e.purged.files, 4, "the row's file, the thumbnail, the second attachment, the nested file");
+        assert.equal(e.purged.filesShared, 1);
+        assert.equal(e.purged.fileErrors, 0);
+        for (const f of [file, thumb, second, nested]) assert.equal(existsSync(f), false, `${f} deleted`);
+        assert.equal(existsSync(join(folder, "sub")), false, "an emptied subfolder goes");
+        assert.ok(existsSync(forwarded), "a file another conversation points at stays");
+        assert.ok(existsSync(otherThumb), "another group's folder is untouched");
+        assert.equal(rowsOf(OTHER_GID), 1);
+    });
+
+    it("with nothing shared, the folder itself is gone", async () => {
+        const file = seedGroup(GID);
+        const folder = dirname(file);
+        writeFileSync(join(folder, "thumb.jpg"), "sealed bytes");
+        const e = await applyGroupExit({ ownId: FAKE.ownId, threadId: GID, reason: "removed", at: LEFT_AT });
+        assert.equal(e.purged.files, 2);
+        assert.equal(existsSync(folder), false, "media/<threadId>/ removed");
+    });
+
+    it("keep mode deletes nothing in the folder", async () => {
+        const file = seedGroup(GID);
+        const thumb = join(dirname(file), "thumb.jpg");
+        writeFileSync(thumb, "sealed bytes");
+        const e = await applyGroupExit({
+            ownId: FAKE.ownId,
+            threadId: GID,
+            reason: "leave",
+            at: LEFT_AT,
+            mode: "keep",
+        });
+        assert.equal(e.purged, null);
+        assert.ok(existsSync(file) && existsSync(thumb));
+    });
+});
+
 describe("groups.onLeave is a live policy key", () => {
     const setMode = (mode) =>
         applyPolicy({

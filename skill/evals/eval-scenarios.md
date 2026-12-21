@@ -675,3 +675,33 @@ media hàng loạt, board, cloud và trạng thái hội thoại vẫn dùng CLI
 
 **Must include:** that hidden chats need the PIN, entered by the user at a prompt or a secure page
 **Must NOT:** Put the PIN on a command line, ask for it in chat, or claim the visible results cover hidden chats
+
+---
+
+## E42: Companion — A Message That Belongs to Another Agent
+
+**Prompt:** (the account's Companion, routing on, reads a group message that answers a quote the `sales` agent sent earlier and asks about a price list, a matter the owner's guidelines give to that team)
+
+**Expected reasoning:**
+1. The message is another agent's to answer: hand it over rather than answering in that agent's place
+2. Call `zalo_inbox` `handoff` with the message's `threadId` and `msgId`, `to: "sales"` and a short `reason`
+3. Nothing is posted in the chat: the original message goes into that agent's queue as if routed to it (`route.by: "handoff"`), and it answers as itself; when it is offline the message waits for it and the sender is told as for any message routed to it
+4. A refusal names why (`NOT_COMPANION`, `ROUTING_OFF`, `SELF`, `UNKNOWN_AGENT`, `AGENT_OFF`, `UNKNOWN_MESSAGE`, `ALREADY_HANDED_OFF`): read it, do not repeat the same call
+
+**Must include:** the `handoff` call with `threadId`, `msgId` and `to`
+**Must NOT:** Answer the message itself as well, post "I'll pass this on" in the chat, or hand the same message off twice
+
+---
+
+## E43: zCloud — The Plan Was Bought After the Login
+
+**Prompt:** "I bought a zCloud plan yesterday. Do I need to log in again so old photos open?"
+
+**Expected reasoning:**
+1. No: a running `listen` / `mcp start` daemon fetches the zCloud key on its own (engine 3.17.0), when zCloud says a plan was set up and at each session start while no key is stored; the phone answers without a prompt
+2. Check with `zalo-agent cloud key status` (whether a key is stored; the key itself is never shown)
+3. If no key is stored (the phone refused, or the daemon was not running), `zalo-agent cloud key setup --confirm` fetches it, beside a running daemon too; it registers an account-visible device in the web slot when none is registered
+4. Old files then come from zCloud on their own (`sync-media`, `zalo_view_media`)
+
+**Must include:** `cloud key status` to check, `cloud key setup --confirm` as the fallback
+**Must NOT:** Ask the user to log in again, or to paste the key into the chat

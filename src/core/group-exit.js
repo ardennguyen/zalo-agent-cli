@@ -39,6 +39,7 @@ import {
 } from "./db.js";
 import { recordGroupInfoMembers } from "./known-ids.js";
 import { readStorageFile } from "./keystore/config.js";
+import { emptyMediaCounts, removeConversationMediaSteps } from "./forget-media.js";
 import { getMediaLinks } from "./media-deliver.js";
 import { policyFor } from "./policy-layer.js";
 import { stepPause } from "./sync-v2/slices.js";
@@ -231,11 +232,16 @@ const CHUNK_DONE = "chunk";
  * The purge of one group, as steps: a bounded chunk of messages per step, then the other rows, then the files no
  * other conversation points at. Drained at once ({@link purgeGroupHistorySync}) or sliced ({@link purgeGroupHistory}).
  *
+ * With the account's id, the files are those the rows pointed at and every other file of the group's own folder
+ * `media/<threadId>/` in each media root (thumbnails, a message's second and later attachments, which no row points
+ * at), then the folder and its line in `_conversations.json`, as `conv forget` does (./forget-media.js). In an
+ * override root only a file sealed for this account is the account's own.
+ *
  * @param {string} threadId
  * @param {object} out - the counts, filled in
- * @param {{chunk?: number}} [opts]
+ * @param {{chunk?: number, ownId?: string}} [opts]
  */
-function* purgeSteps(threadId, out, { chunk = 500 } = {}) {
+function* purgeSteps(threadId, out, { chunk = 500, ownId } = {}) {
     const files = [];
     let newest = 0;
     for (;;) {
@@ -257,6 +263,15 @@ function* purgeSteps(threadId, out, { chunk = 500 } = {}) {
     out.convState += side.convState;
     files.push(...side.files);
     yield CHUNK_DONE;
+    if (ownId) {
+        const media = emptyMediaCounts();
+        const sweep = removeConversationMediaSteps(ownId, threadId, media, { paths: files.map(String) });
+        while (!sweep.next().done) yield CHUNK_DONE;
+        out.files += media.files;
+        out.filesShared += media.shared;
+        out.fileErrors += media.failed;
+        return;
+    }
     // A file another conversation still points at stays (a forward can share one).
     const unique = [...new Set(files.map(String))];
     const kept = referencedMediaPaths(unique);
@@ -293,11 +308,12 @@ function emptyCounts() {
  * Purge one group's local history at once (`fleet purge`, `db purge`: no socket is served on the thread).
  *
  * @param {string} threadId
+ * @param {{ownId?: string}} [opts] - the account: its folder of the group goes too (see purgeSteps)
  * @returns {ReturnType<typeof emptyCounts>}
  */
-export function purgeGroupHistorySync(threadId) {
+export function purgeGroupHistorySync(threadId, { ownId } = {}) {
     const out = emptyCounts();
-    const steps = purgeSteps(String(threadId), out);
+    const steps = purgeSteps(String(threadId), out, { ownId });
     while (!steps.next().done);
     return out;
 }
@@ -306,14 +322,14 @@ export function purgeGroupHistorySync(threadId) {
  * Purge one group's local history, handing the event loop back every `sliceMs` (a daemon's socket is on the thread).
  *
  * @param {string} threadId
- * @param {{sliceMs?: number, pause?: () => Promise<void>, chunk?: number}} [opts] - `pause`: how the loop is handed back
- *   (tests)
+ * @param {{sliceMs?: number, pause?: () => Promise<void>, chunk?: number, ownId?: string}} [opts] - `pause`: how the
+ *   loop is handed back (tests); `ownId`: the account, whose folder of the group goes too (see purgeSteps)
  * @returns {Promise<ReturnType<typeof emptyCounts>>}
  */
-export async function purgeGroupHistory(threadId, { sliceMs = 25, pause = stepPause, chunk = 500 } = {}) {
+export async function purgeGroupHistory(threadId, { sliceMs = 25, pause = stepPause, chunk = 500, ownId } = {}) {
     const out = emptyCounts();
     let sliceStart = performance.now();
-    const steps = purgeSteps(String(threadId), out, { chunk });
+    const steps = purgeSteps(String(threadId), out, { chunk, ownId });
     while (!steps.next().done) {
         if (performance.now() - sliceStart < sliceMs) continue;
         await pause();
@@ -369,7 +385,7 @@ export function applyGroupExit({ ownId, threadId, reason, at = Date.now(), mode,
         const { mode: chosen, source: modeSource } = mode ? { mode, source: "pinned" } : resolveGroupOnLeave(ownId);
         let purged = null;
         if (chosen === "purge") {
-            purged = await purgeGroupHistory(id, slice);
+            purged = await purgeGroupHistory(id, { ...slice, ownId });
             purged.links = revokeLinks(id, { exports: purged.messages > 0 });
         }
         const event = groupGoneEvent({
@@ -545,7 +561,7 @@ export function purgeKeptGoneGroupsSync(ownId, { dryRun = false, policy } = {}) 
             out.messages += g.messages;
             continue;
         }
-        const r = purgeGroupHistorySync(g.threadId);
+        const r = purgeGroupHistorySync(g.threadId, { ownId });
         revokeLinks(g.threadId);
         out.messages += r.messages;
         out.files += r.files;

@@ -37,9 +37,11 @@ import {
     setSyncRangeStatus,
 } from "../db.js";
 import { ensureAssets, loadCodecs } from "../../zalo/transfer-sync/assets.js";
+import { CONFIG_DIR } from "../credentials.js";
 import { lookupUserNames, resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import {
     addDecodeStats,
+    countDecryptPath,
     decodeChunk,
     decodeFailedSystematically,
     emptyDecodeStats,
@@ -916,8 +918,12 @@ export class SyncV2 {
         let assets = null;
         if (!codecs) {
             onStatus({ phase: "assets", detail: "loading decryption assets" });
-            assets = await ensureAssets(resolve(this.accountDir, "sync", "zproto-cache"), log);
-            codecs = await loadCodecs(assets);
+            // One cache for every account of the host; an account's own older cache is read only as a fallback.
+            assets = await ensureAssets(resolve(CONFIG_DIR, "sync-assets"), log, {
+                fallbackDirs: [resolve(this.accountDir, "sync", "zproto-cache")],
+            });
+            // Our own loader and schema, the downloaded ones as fallback; the choice is said once, here.
+            codecs = await loadCodecs(assets, { log });
         }
         const { zproto } = codecs;
         /** The sync protocol build the codecs came from, for the report. */
@@ -1367,7 +1373,16 @@ export class SyncV2 {
         let confirmed = false;
         // Set by the message rounds; read by done(), which can run before them.
         let resumeInfo = { resumes: 0, rePrompted: false };
+        /** Said once per run: which decryptor read the chunks (counts only, never content). */
+        let decryptSaid = false;
+        const sayDecrypt = () => {
+            if (decryptSaid || !decodeStats.decrypt) return;
+            decryptSaid = true;
+            const { own, fallback } = decodeStats.decrypt;
+            log(`sync decrypt: ${own} chunk(s) by the built-in decryptor, ${fallback} by the downloaded module`);
+        };
         const done = (r) =>
+            sayDecrypt() ||
             this._result(conversations, messagesSaved, mappedThreads, unmappedThreads, r, {
                 days: win.days,
                 from: win.from,
@@ -1410,6 +1425,7 @@ export class SyncV2 {
                 try {
                     const out = decodeChunk(chunk, { ...ctx, sessionRecord }, codecs, cls);
                     sessionRecord = out.sessionRecord;
+                    countDecryptPath(stats, out.path);
                     if (out.obj) objs.push(out.obj);
                     else error = out.error || "the chunk did not decode";
                 } catch (e) {

@@ -172,6 +172,8 @@ function traceRunners(runners, { log, monitor }) {
  * @param {{takeMax: () => number}} [args.monitor] - event-loop monitor; its worst stall is added to the
  *   "still running" lines
  * @param {typeof syncCloudIndex} [args.cloudWalk] - the cloud walker (tests)
+ * @param {(params: {slot?: number, waitMs?: number}) => Promise<object>} [args.cloudKey] - the zCloud key request
+ *   (src/core/after-login.js `cloudKeyStage`); with it the daemon runs a `cloud-key` stage
  * @returns {Record<string, (params: object, onEvent: (e: object) => void) => Promise<object>>}
  */
 export function createSyncRunners({
@@ -182,6 +184,7 @@ export function createSyncRunners({
     log = () => {},
     monitor = null,
     cloudWalk = syncCloudIndex,
+    cloudKey = null,
 }) {
     /** The live api, or a refusal the CLI can print. */
     const liveApi = (what) => {
@@ -384,6 +387,23 @@ export function createSyncRunners({
             });
         },
     };
+
+    if (typeof cloudKey === "function") {
+        /**
+         * `cloud key setup --confirm` beside this daemon: register the device and fetch the zCloud key on this socket,
+         * the same step the daemon runs on its own (src/core/after-login.js). The phone answers a registered device
+         * without a prompt. Never the key itself in the result.
+         *
+         * @param {{slot?: number, wait?: number}} params - `wait` in seconds
+         * @returns {Promise<{stored: boolean, keyVersion: number|null, status: string, error?: string}>}
+         */
+        runners["cloud-key"] = async (params = {}) => {
+            liveApi("zCloud key request");
+            const slot = Number.isInteger(params.slot) ? params.slot : undefined;
+            const waitMs = Number(params.wait) > 0 ? Number(params.wait) * 1000 : undefined;
+            return cloudKey({ slot, waitMs });
+        };
+    }
 
     return traceRunners(runners, { log, monitor });
 }

@@ -92,9 +92,10 @@ const LOG_FILE = "daemon.log";
 
 /**
  * Sync stages a daemon will run on its own socket, as `POST /sync/<stage>`. `cloud` is REST, not socket: it runs here so
- * that it never walks the cloud queue beside the daemon's own cmd 621 walk (both hold the stage lock).
+ * that it never walks the cloud queue beside the daemon's own cmd 621 walk (both hold the stage lock). `cloud-key` is
+ * `cloud key setup` beside a running daemon: the zCloud key request on the daemon's socket.
  */
-const SYNC_ROUTE = /^\/sync\/(messages|reactions|history|cloud)$/;
+const SYNC_ROUTE = /^\/sync\/(messages|reactions|history|cloud|cloud-key)$/;
 
 /** Every fixed path the channel serves (the sync stages are SYNC_ROUTE). The dispatch serves exactly these. */
 export const CHANNEL_ROUTES = new Set([
@@ -886,7 +887,7 @@ export function cancelViaDaemon(accountDir, { timeoutMs = 10_000, stage } = {}) 
  *
  * @param {string} accountDir
  * @param {object} req
- * @param {"messages"|"reactions"|"history"|"cloud"} req.stage
+ * @param {"messages"|"reactions"|"history"|"cloud"|"cloud-key"} req.stage
  * @param {object} [req.params] - stage options, passed through to the runner
  * @param {(event: object) => void} [req.onEvent] - one call per progress callback
  * @param {number} [req.idleTimeoutMs=90000] - give up after this long with no

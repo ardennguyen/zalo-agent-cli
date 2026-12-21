@@ -10,7 +10,7 @@ import { once } from "node:events";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { createFleetController } from "../../src/core/fleet-controller.js";
 import { buildControllerApp } from "../../src/core/fleet-serve.js";
-import { JOB_KINDS, createFleetJobs, parseJobResult } from "../../src/core/fleet-jobs.js";
+import { JOB_KINDS, createFleetJobs, jobOptions, parseJobResult } from "../../src/core/fleet-jobs.js";
 import { createHostMetrics } from "../../src/core/host-metrics.js";
 
 const A = "1000000000000000981";
@@ -115,6 +115,63 @@ describe("account jobs", () => {
             ],
         );
         assert.deepEqual(JOB_KINDS["sync-media"]({}), ["sync-media"]);
+    });
+
+    it("cloud-key runs `cloud key setup --confirm`, with no phone prompt and no options", async () => {
+        const { call, started } = await rig();
+        const r = await call(`/accounts/${A}/jobs`, { method: "POST", body: { kind: "cloud-key" } });
+        assert.equal(r.status, 202);
+        assert.equal(r.body.phonePrompt, false);
+        assert.deepEqual(started[0].args, ["--json", "--account", A, "cloud", "key", "setup", "--confirm"]);
+        for (const body of [{ days: 3 }, { force: true }, { stages: ["cloud"] }, { fromZcloud: true }]) {
+            const bad = await call(`/accounts/${B}/jobs`, { method: "POST", body: { kind: "cloud-key", ...body } });
+            assert.equal(bad.status, 400, JSON.stringify(body));
+        }
+    });
+
+    it("a sync can be forced or run only some stages; sync-media can retry dead links and read zCloud", async () => {
+        const { call, started } = await rig({ maxRunning: 3 }); // three jobs stay running here: a third slot, not a 429
+        const forced = await call(`/accounts/${A}/jobs`, { method: "POST", body: { kind: "sync", force: true } });
+        assert.equal(forced.status, 202);
+        assert.equal(forced.body.phonePrompt, true);
+        assert.deepEqual(forced.body.params, { force: true });
+        assert.deepEqual(started[0].args, ["--json", "--account", A, "sync", "--force"]);
+
+        const cloudOnly = await call(`/accounts/${B}/jobs`, {
+            method: "POST",
+            body: { kind: "sync", stages: ["media", "cloud"] },
+        });
+        assert.equal(cloudOnly.status, 202);
+        assert.equal(cloudOnly.body.phonePrompt, false, "no message stage: the phone is not asked");
+        assert.equal(cloudOnly.body.phone, "not-needed");
+        assert.deepEqual(started[1].args, [
+            "--json",
+            "--account",
+            B,
+            "sync",
+            "--no-messages",
+            "--no-reactions",
+            "--no-conv-state",
+            "--no-boards",
+        ]);
+
+        const media = await call(`/accounts/${C}/jobs`, {
+            method: "POST",
+            body: { kind: "sync-media", retryDead: true, fromZcloud: true },
+        });
+        assert.equal(media.status, 202);
+        assert.deepEqual(started[2].args, ["--json", "--account", C, "sync-media", "--retry-dead", "--from-zcloud"]);
+    });
+
+    it("refuses options that do not fit the job", () => {
+        assert.match(jobOptions("sync", { force: true, stages: ["cloud"] }).error, /include the messages stage/);
+        assert.match(jobOptions("sync", { stages: [] }).error, /non-empty list/);
+        assert.match(jobOptions("sync", { stages: ["everything"] }).error, /non-empty list/);
+        assert.match(jobOptions("sync-media", { force: true }).error, /a sync only/);
+        assert.match(jobOptions("sync", { retryDead: true }).error, /sync-media only/);
+        assert.match(jobOptions("purge", { stages: ["media"] }).error, /a sync only/);
+        assert.match(jobOptions("sync", { force: "yes" }).error, /true or false/);
+        assert.deepEqual(jobOptions("sync", { force: false, stages: null }), { value: {} });
     });
 
     it("keeps the result of a job that succeeds and the error tail of one that fails, with a job event for each", async () => {

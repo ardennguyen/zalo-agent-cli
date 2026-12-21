@@ -80,6 +80,7 @@ const codecsReady = (async () => {
         return mod.loadCodecs(data.codecsData);
     }
     if (!data.assets) return null;
+    // The same choice of codecs as the main thread (ZALO_SYNC_CODECS is inherited); said there, not here.
     return loadCodecs(data.assets);
 })();
 codecsReady.catch(() => {});

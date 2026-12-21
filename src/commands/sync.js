@@ -2499,7 +2499,7 @@ async function runUnifiedSync(activeAcc, opts, jsonMode) {
             const m = await fetchMediaAfterRestore(accountDir, api, since, { limit: opts.mediaLimit });
             if (!m) record("media", "ok", "nothing waiting to download");
             else {
-                const short = m.expired || m.throttled || m.unknown || m.abortedEarly;
+                const short = m.expired || m.throttled || m.unknown || m.abortedEarly || m.dead || m.oldInCloud;
                 record("media", short ? "partial" : "ok", "", {
                     downloaded: m.downloaded,
                     considered: m.considered,
@@ -2507,6 +2507,12 @@ async function runUnifiedSync(activeAcc, opts, jsonMode) {
                     expired: m.expired,
                     throttled: m.throttled,
                     unknown: m.unknown,
+                    // known dead links skipped, zCloud items not fetched for want of the cloud key, files that are
+                    // gone but listed in zCloud, and files zCloud gave: why a media stage is partial, in counts
+                    dead: m.dead ?? 0,
+                    oldInCloud: m.oldInCloud ?? 0,
+                    cloudBacked: m.cloudBacked ?? 0,
+                    fromCloud: m.fromCloud ?? 0,
                     reasons: m.reasons,
                 });
             }

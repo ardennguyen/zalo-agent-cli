@@ -10,4 +10,5 @@ import { workerData } from "node:worker_threads";
 import { loadCodecs } from "./assets.js";
 import { runDecodeWorker } from "./decode-worker-core.js";
 
+// The same choice of codecs as the thread that started it (ZALO_SYNC_CODECS is inherited); said there, not here.
 runDecodeWorker(() => loadCodecs(workerData.assets));

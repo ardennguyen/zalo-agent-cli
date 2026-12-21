@@ -409,7 +409,7 @@ Thông tin xác thực Official Account được lưu riêng tại `~/.zalo-agen
 
 ## Tham chiếu nhanh lệnh CLI (qua `npx zalo-agent <lệnh>`)
 
-Thêm `--json` vào bất kỳ lệnh nào để nhận kết quả JSON phục vụ tự động hóa. Dưới đây là các lệnh tiêu biểu — tài liệu tham chiếu đầy đủ cho toàn bộ 327 lệnh nằm tại [skill/references/command-reference.md](skill/references/command-reference.md).
+Thêm `--json` vào bất kỳ lệnh nào để nhận kết quả JSON phục vụ tự động hóa. Dưới đây là các lệnh tiêu biểu — tài liệu tham chiếu đầy đủ cho toàn bộ 349 lệnh nằm tại [skill/references/command-reference.md](skill/references/command-reference.md).
 
 ### Phiên đăng nhập & bảo trì
 | Lệnh | Mô tả |
@@ -485,7 +485,7 @@ Xem file mẫu tại [`.env.example`](.env.example).
 | `ZALO_MEDIA_DIR` | Thư mục gốc chứa media tải về `<threadId>/` và `_conversations.json` cho mọi lệnh (mặc định `<DATA_DIR>/<ownId>/media`; tương đương `--media-dir`) |
 | `ZALO_OA_DIR` | Thư mục chứa `oa-credentials.json` của Official Account (mặc định `~/.zalo-agent`; tương đương `--oa-dir`) |
 | `ZALO_AGENT_NO_UPDATE_CHECK` | Đặt bất kỳ giá trị nào để tắt kiểm tra phiên bản mới chạy ngầm |
-| `ZALO_API_VERSION` | Phiên bản giao thức công bố với Zalo (`zpw_ver` / `client_version`) trên cả HTTP và WebSocket. Mặc định `695` (giá trị Zalo hiện yêu cầu); đặt một giá trị cũ hơn như `685` nếu muốn quay lại. Phải là số nguyên dương: mọi giá trị khác bị từ chối trước khi liên hệ Zalo, nên một giá trị sai làm mọi lần đăng nhập thất bại thay vì âm thầm quay về mặc định. Chỉ đăng nhập đọc biến này. |
+| `ZALO_API_VERSION` | Phiên bản giao thức công bố với Zalo (`zpw_ver` / `client_version`) trên cả HTTP và WebSocket. Để trống: phiên bản mà trang chat công khai của Zalo đang khai báo (đọc từ trang đó, tối đa 6 giờ một lần; `ZALO_API_VERSION_AUTO=0` để tắt), không thấp hơn `699` có sẵn; đặt một giá trị cũ hơn như `685` nếu muốn quay lại. Phải là số nguyên dương: mọi giá trị khác bị từ chối trước khi liên hệ Zalo, nên một giá trị sai làm mọi lần đăng nhập thất bại thay vì âm thầm quay về mặc định. Chỉ đăng nhập đọc biến này. |
 | `ZALO_QR_FLOW` | Cách `login` đăng nhập bằng QR: `official` (mặc định, và là giá trị duy nhất: kèm mã QR thứ hai mà tài khoản có thiết bị tin cậy phải quét, khiến client này thành một thiết bị tin cậy đi kèm). `legacy` đã bị bỏ ở 3.0.0 và, như mọi giá trị khác `official`, bị từ chối trước khi liên hệ Zalo. Chỉ đăng nhập QR đọc biến này |
 | `ZALO_NET_PROBE` | Thứ daemon hỏi để biết mạng còn hoạt động hay không khi socket đang đứt (mỗi 10 giây). Một URL, mặc định là một trang nhẹ của công cụ tìm kiếm toàn cầu; `off` coi như mạng luôn hoạt động và không liên hệ nơi nào ngoài Zalo |
 | `ZALO_JSON_MODE` | Được CLI tự động đặt ở chế độ `--json` và `mcp`, để stdout chỉ chứa kết quả dạng máy đọc được. Không cần tự đặt bằng tay |

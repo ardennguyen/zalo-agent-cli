@@ -79,7 +79,9 @@ Three writers, all checked the same way:
    `media.*` link settings. `GET /zalo/admin/usage` answers at once from the daemon's last measurement: the database's
    bytes are live, media, uploads and outbox come from a walk of the account's folders that runs in the background
    (never on the daemon's event loop) when the figure is older than 10 minutes, and move with each download and purge
-   in between. `usage.measuredAt` (ms since the epoch) says when the folders were last walked and `usage.stale: true`
+   in between. A running daemon checks its figure every 10 minutes and walks a stale one on its own (3.17.0), so files
+   written beside it (a command-line `sync-media`) are counted without anyone opening the usage, and the saved figure
+   the fleet controller reads (`quota-state.json`) follows. `usage.measuredAt` (ms since the epoch) says when the folders were last walked and `usage.stale: true`
    that a newer walk is under way; the first call after a daemon start with no saved figure waits for its first walk.
    `zalo_profile` `usage` and `account status` read the same figure.
 2. **`zalo-agent policy set|unset <key> [<value>] [--tenant <id>|--user <id>] [--if-match <rev>]`** (and `policy get
@@ -152,7 +154,7 @@ deletes that group's local history at once. So does this engine by default:
 
 | Value | What happens |
 |---|---|
-| `purge` (default) | At the exit: the group's messages (their row MACs and search entries with them; `secure_delete` zeroes the pages), reactions, board items (pins, notes, polls), reminders, cloud index and conversation state (pin, unread mark, read watermark) are deleted in bounded chunks that hand the event loop back, and the downloaded media no other conversation points at; media and export links into it are revoked. The group leaves `conv recent`, `zalo_list_conversations` and `zalo_search_threads`. |
+| `purge` (default) | At the exit: the group's messages (their row MACs and search entries with them; `secure_delete` zeroes the pages), reactions, board items (pins, notes, polls), reminders, cloud index and conversation state (pin, unread mark, read watermark) are deleted in bounded chunks that hand the event loop back, and its downloaded media: the files its messages point at and everything else in its folder `media/<threadId>/` (thumbnails, a message's second and later attachments; in a shared `--media-dir` / `media.downloadDir` root only the files sealed for this account), then the folder itself, except a file another conversation points at; media and export links into it are revoked. The group leaves `conv recent`, `zalo_list_conversations` and `zalo_search_threads`. |
 | `keep` | Nothing is deleted. The group stays readable and is listed flagged: `gone: true`, `leftAt` (epoch ms), `goneReason` (`leave`, `removed`, `blocked`, `disbanded`) in `conv recent`, `zalo_list_conversations`, `zalo_list_threads` and `zalo_search_threads`; `db export` copies the same columns of `threads`. A send to it (`msg send` and the other `msg send-*`, `zalo_send_message`) is refused with the reason and the date. Kept groups follow the normal quota/retention order. |
 
 Either way the group keeps a **delete marker** (`threads.deleteMarkerAt`, like Zalo's `deleteAllPrior` tombstone): no
@@ -398,7 +400,8 @@ webhook). First the **calls**: a route's **trigger** (its `word` and `words`, at
 call position or, when nothing there names a responder, anywhere outside quotes; from the owner, or from anyone when
 the route allows it; the trigger is removed from `text` and kept in `rawText`), the agent's own short
 name (`@dev …` or `#dev`, from the owner, or from anyone when a route to that agent lets anyone use its trigger), and
-**a reply** quoting a message an agent sent or one that called it. In a group a call needs no tag of the
+**a reply** quoting a message an agent sent or one that called it (the owner's own reply calls an agent only by quoting a
+message that agent sent, 3.17.0: see **A reply is a call** below). In a group a call needs no tag of the
 account; when the account is tagged, its tag is left out before the call is read. Then the **routes** table (first
 match: `threads`, `threadType`, `myDocuments`, `senders`, Zalo `labels`, `kinds`, a time `window`, `mentionsAccount` for
 a group message that mentions the account or @All; see **Who a route takes** below), then a Zalo Bot's own handler (a bot whose `handler` names an agent:
@@ -473,6 +476,9 @@ calls. A sign the responder does not take, in call position, names nobody here, 
 **`routing.mentionCalls`** (account, 3.13.0) `{self, all}`, each `true` or `false`: whether a real Zalo mention of the
 account in a group (a mention span with its own user id, not a typed "@Name") calls its Companion as its name would
 (`self`, default `true`), and whether @All does (`all`, default `false`); `route.by` and `call.by` say `mention`. A
+reply quoting a message one of the account's agents sent goes to that agent (`by: "reply"`) even when it also mentions
+the account (3.17.0): an explicit call in it still wins, and only a mention that quotes no agent's message calls the
+Companion. A
 mention of the sender's own id never counts. **Each account answers only what is addressed to it in a group** (3.13.0):
 after its own calls, a mention of it and a reply to one of its responders, a group message addressed elsewhere (a
 leading mention of another user, an `@word` or a `#word` in call position naming none of its responders, a name of one
@@ -541,7 +547,10 @@ daemon learns them again the next time that assistant writes. A name of this acc
 - **Staff** targets: `staff:<id>` with `channels` `console` (answered in a console) and/or `zalo` (the message is
   forwarded to the staff member's own Zalo; his reply to it is relayed to the customer from this account with his mark).
 - **`@agents`** typed by the owner in any chat is answered in his My Documents with the agents and their presence.
-- `zalo_inbox` has `route_test` and `origin` (`calls`, answering `[]`, and `done`, answering `{closed: [], open: []}`,
+- `zalo_inbox` has `route_test`, `origin` and, from 3.17.0, `handoff`: the account's Companion hands one incoming
+  message (`threadId`, `msgId`) to another agent (`to`, optional `reason`), which gets it in its queue as if routed to
+  it (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; a reply quoting it goes to that
+  agent), nothing posted in the chat, once per message; an offline client keeps it queued with the absence notice (`calls`, answering `[]`, and `done`, answering `{closed: [], open: []}`,
   are still accepted for one release); the admin API answers the same test at
   `POST /access/<ownId>/route-test` (with unsaved routes, for a console's test box; `message` takes `threadId`,
   `threadType`, `senderId`, `fromOwner`, `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`,
@@ -637,7 +646,11 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   longer acts as the owner).
 - **A reply is a call** when it quotes a responder's message, or a message that called it (a trigger, a reply to it,
   a tagged My Documents message). A message a route of the table, a Zalo Bot's handler or the default route gave it
-  called nobody: a reply quoting it is routed like any message.
+  called nobody: a reply quoting it is routed like any message. **The owner's own reply** (from the account itself or
+  his other ids) calls an agent only by quoting a message that agent sent (3.17.0): the owner and his agents share the
+  account, so his quote of his own message, or of a person's message that called the Companion (a mention of him, a
+  `#tag`), is him answering people, never a call. An agent's send is matched by its `msgId`, or by its `cliMsgId` when
+  the quote names no `msgId`. Other people's replies call as above.
 - **What a tool call needs**: reading `read`; sending, forwarding, reacting, recalling, typing and marking read
   `reply`; anything that changes the account or a conversation `full`. A conversation's board goes action by action
   (`BOARD_ACTION_NEEDS`, src/mcp/routed-threads.js): `zalo_reminder` `list`, `info`, `responses`, `zalo_note` `list`
@@ -914,6 +927,7 @@ restart; a `signed_out` or `yielded` daemon comes back, a parked one keeps it fo
 | `ZALO_MCP_TRUSTED_PROXIES` | yes | comma list of reverse-proxy addresses whose `X-Forwarded-For` is believed (`127.0.0.1`, or `loopback`). Default none: the client address is the connection's peer | | `trustedProxies` |
 | `ZALO_MCP_GROUP_CONFIRM` |  | deprecated: `0` means confirm mode `off`, `1` means `agent`; an explicit confirm mode wins | | `groupConfirm` |
 | `ZALO_SYNC_NAME_REFRESH_MAX` |  | opt-in cap on the non-friend DM names one sync restore looks up. Unset (default) = all of them, in requests of 500 as Zalo does; a 221 refusal stops the refresh for that run and parks the refused ids for an hour (or until the server's `nextTs`) | | |
+| `ZALO_SYNC_CODECS` |  | how a sync restore decrypts and reads what the phone sends. Unset (default) = `own`: every chunk is decrypted by the engine's own decryptor (signature and tags checked) and read with the engine's own protobuf schema; a chunk the engine's decryptor cannot open is decrypted by the decryption module downloaded from Zalo instead (run by the engine's own loader after its imports and exports were checked, the downloaded glue standing by), and a chunk the schema cannot read by the downloaded protobuf modules. When the module cannot be loaded, the engine's decryptor runs alone. `wasm` = the downloaded module decrypts every chunk (run by the engine's own loader, read with its own schema). `zalo` = only the downloaded glue and protobuf modules, as before 3.17.0. The choice is one `sync codecs: …` line in the restore's log, and one `sync decrypt: …` line per run counts the chunks each decryptor opened | | |
 | `ZALO_SEND_FORMAT` |  | `markdown` or `plain`: the default format of a text send. Unset: `msg send` sends plain (a person typed it), `zalo_send_message` converts Markdown (a model wrote it). An explicit `--md`/`--markdown` or the tool's `format` wins | | |
 | `ZALO_START_JITTER` | yes | wait a random time up to this many seconds (0–600, default 0) before logging in, so a fleet restarting together does not log in together | | |
 | `ZALO_LOGIN_SLOTS` | yes | at most this many daemons on the machine logging in and loading their lists at once (0–64; default 0, no cap); the rest wait for a slot. `ZALO_LOGIN_SLOT_WAIT` (seconds, default 900) is how long one waits before going ahead anyway | | |
@@ -929,14 +943,15 @@ restart; a `signed_out` or `yielded` daemon comes back, a parked one keeps it fo
 | `ZALO_FLEET_ACCOUNTS_DIR` |  | the host's accounts mount (it must exist): an account added by QR through `fleet serve` keeps its data in `<dir>/<ownId>`, the config dir's `accounts/<ownId>` links to it, and its env file gets `ZALO_DATA_DIR=<dir>` | `fleet serve --accounts-dir` | |
 | `ZALO_FLEET_DOMAIN` |  | the proxy host of `fleet generate --domain`: an account added by QR through `fleet serve` gets `ZALO_MCP_PUBLIC_URL=https://<host>/a/<ownId>` in its env file | `fleet serve --domain` | |
 | `ZALO_FLEET_QR_FLOWS` |  | QR logins the fleet controller runs at once (more is `429`). Default `4` | | |
-| `ZALO_FLEET_JOBS` |  | Account jobs (sync, attachment download, purge) the fleet controller runs at once (more is `429 JOBS_BUSY`). Default `2` | | |
+| `ZALO_FLEET_JOBS` |  | Account jobs (sync, media download, purge, zCloud key) the fleet controller runs at once (more is `429 JOBS_BUSY`). Default `2` | | |
 | `ZALO_FLEET_SUPERVISOR` |  | `systemd` or `spawn`: who starts, stops and restarts each account for `fleet start\|stop\|restart` and `fleet serve`. Unset: systemd for an account whose `zalo-mcp@<ownId>` unit is loaded and active, failed or enabled, else a spawned daemon. `fleet generate`'s `common.env` sets `systemd` | | |
 | `ZALO_FLEET_WEBHOOK`, `ZALO_FLEET_WEBHOOK_SECRET` |  | the fleet controller's admin webhook: every `account_state` and QR-add event POSTed as JSON, signed like the daemons' webhooks (`Authorization: Bearer` + `X-Zalo-Signature`) when the secret is set | | |
 | `ZALO_LOG_LEVEL` | yes | `error`, `warn`, `info` (default) or `debug` (adds a line per HTTP request and per message: ids, private content as `‹private N chars›`, see [Private content in the logs](#private-content-in-the-logs-loggingsupportcontent)) | `--log-level` | |
 | `ZALO_LOG_FORMAT` | yes | `text` (default, timestamped lines) or `json` (one object per line) | | |
 | `ZALO_LOG_MAX_SIZE`, `ZALO_LOG_KEEP` | yes | rotate `daemon.log` at this size (default `50m`, at least `4k`) and keep this many files (default 3) | | |
 | `ZALO_AGENT_NO_UPDATE_CHECK` |  | any value: never run the `npm view` update check | | |
-| `ZALO_API_VERSION` |  | protocol version announced to Zalo. Default 695 | | |
+| `ZALO_API_VERSION` |  | protocol version announced to Zalo. Unset: the one Zalo's public chat page declares now (read from it at most every 6 h, kept in `zalo-web-version.json`), never below the built-in 699 | | |
+| `ZALO_API_VERSION_AUTO` |  | `0` stops reading the version from Zalo's web page (the built-in 699 is then announced). Default on | | |
 | `ZALO_QR_FLOW` |  | which QR login `login` uses: `official` (default: the login sequence Zalo itself uses, with no `verify-client` call, every session redirect of that sequence followed, and the second QR an account with a trusted device is asked to scan, which makes this client a trusted companion device), the only QR login. `legacy` was removed in 3.0.0; it and any other value are refused before Zalo is contacted | | |
 | `ZALO_NET_PROBE` |  | what a daemon asks to learn whether the network is up while its socket is down (every 10 s): a URL, default a global search engine's lightweight page, or `off` to assume the network is always up and contact nothing but Zalo | | |
 | `ZALO_STORAGE_PROVIDER` |  | key provider that protects the saved files at rest: `dpapi`, `keychain`, `secret-service`, `systemd-creds`, `kms`, `passphrase`, `env`. Default by platform; a Linux server without a desktop keyring must set one. See [security.md](security.md) | | |
@@ -1161,7 +1176,7 @@ One account is one process, one WebSocket, one SQLite file and one port: there i
 - [`systemd/za`](config-samples/systemd/za): runs the CLI as the service user, with the units' home, `common.env` and credential; [`systemd/zalo-fleet-check.*`](config-samples/systemd/zalo-fleet-check.service) (`fleet status --check` every 5 minutes) and [`systemd/zalo-backup.*`](config-samples/systemd/zalo-backup.service) (nightly `db backup`); [`systemd/zalo-policy-audit.logrotate`](config-samples/systemd/zalo-policy-audit.logrotate).
 - [`systemd/zalo-mcp-purge.service`](config-samples/systemd/zalo-mcp-purge.service) and [`systemd/zalo-mcp-purge.timer`](config-samples/systemd/zalo-mcp-purge.timer): `fleet purge --yes` every hour, so an account whose daemon is stopped still has its quota and retention purge (under its `daemon.lock`), and a daemon whose own timer is behind is asked to run it.
 - **`zalo-agent fleet generate --out <dir>`** writes all of the above for the accounts named, or every registered one (units, timers, env files with a generated token each, `storage.json`, the drop-in, `za`, port table, and with `--domain` the Caddyfile and each account's public URL), and prints the install steps; `fleet status` shows every daemon in one table, `fleet start` / `restart` bring them up in shuffled batches, and `fleet restart --unhealthy` restarts only the ones that are down (see [`docs/deployment.md`](deployment.md) §4.8).
-- **`zalo-agent fleet serve`** is the fleet controller for a CRM or console: one admin API per host (`/zalo/admin/accounts`: list, each with the account's own Zalo `name` and `phone` as its daemon last read them, start, stop, restart, presence wake/park/resume, a guarded logout and removal, the QR add of a new account, account jobs (`/zalo/admin/accounts/<ownId>/jobs`: a sync, an attachment download, a purge, run as this CLI), an SSE stream of `account_state` at `GET /zalo/admin/events`), behind the admin credential only, on `ZALO_FLEET_CONTROLLER_PORT` (default 3899), with `ZALO_FLEET_SUPERVISOR`, `ZALO_FLEET_DOMAIN`, `ZALO_FLEET_ACCOUNTS_DIR`, `ZALO_FLEET_QR_FLOWS`, `ZALO_FLEET_JOBS` and `ZALO_FLEET_WEBHOOK[_SECRET]` from the table above; sample unit [`systemd/zalo-fleet-controller.service`](config-samples/systemd/zalo-fleet-controller.service). Under on-demand presence, `ZALO_CONNECT_SLOTS` (the samples set 16) keeps many accounts from waking at once.
+- **`zalo-agent fleet serve`** is the fleet controller for a CRM or console: one admin API per host (`/zalo/admin/accounts`: list, each with the account's own Zalo `name` and `phone` as its daemon last read them, start, stop, restart, presence wake/park/resume, a guarded logout and removal, the QR add of a new account, account jobs (`/zalo/admin/accounts/<ownId>/jobs`: a sync, a media download, a purge, a zCloud key request, run as this CLI; a sync takes `force` and `stages`, a media download `retryDead`, `allHistory` and `fromZcloud` (3.17.0): [command-reference.md](../skill/references/command-reference.md)), an SSE stream of `account_state` at `GET /zalo/admin/events`), behind the admin credential only, on `ZALO_FLEET_CONTROLLER_PORT` (default 3899), with `ZALO_FLEET_SUPERVISOR`, `ZALO_FLEET_DOMAIN`, `ZALO_FLEET_ACCOUNTS_DIR`, `ZALO_FLEET_QR_FLOWS`, `ZALO_FLEET_JOBS` and `ZALO_FLEET_WEBHOOK[_SECRET]` from the table above; sample unit [`systemd/zalo-fleet-controller.service`](config-samples/systemd/zalo-fleet-controller.service). Under on-demand presence, `ZALO_CONNECT_SLOTS` (the samples set 16) keeps many accounts from waking at once.
 - A port plan, e.g. `3900 + n`, kept in one table (`fleet ports` keeps it for you). Behind one hostname: [`proxy/Caddyfile.multi-account`](config-samples/proxy/Caddyfile.multi-account) routes `/a/<ownId>/…` to the right port; use bearer tokens, one per account.
 - Give each account **its own proxy** at login (`zalo-agent login --proxy …`) and its own device fingerprint (automatic): hundreds of accounts from one address is what gets accounts banned.
 - Shared settings in `mcp-config.json`, per-account differences in its `accounts` block ([`mcp-config/multi-account.json`](config-samples/mcp-config/multi-account.json)).

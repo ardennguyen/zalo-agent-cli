@@ -21,7 +21,7 @@ import { getActive } from "../core/accounts.js";
 import { findMessageByClientId, getCloudItems, getThreadNames, initDb } from "../core/db.js";
 import { CLEANUP_WARNING, applyCloudCleanup, planCloudCleanup } from "../core/cloud-plan.js";
 import { gateCli, guardSubcommand } from "../core/confirm-guard.js";
-import { getDaemonStatus } from "../core/daemon-channel.js";
+import { getDaemonStatus, getSyncChannel, syncViaDaemon } from "../core/daemon-channel.js";
 import { autoLogin, getApi } from "../core/zalo-client.js";
 import { error, info, output, success, warning } from "../utils/output.js";
 import { parseIntAtLeast } from "../utils/parse-options.js";
@@ -505,6 +505,68 @@ function refuseIfDaemonHoldsSocket(accountDir) {
     }
 }
 
+/** What a daemon's `cloud-key` stage reports when no key came, as `cloud key setup` says it. */
+const DAEMON_KEY_FAILURES = {
+    refused: "The phone refused the cloud-key request.",
+    CloudKeyTimeoutError: "No approval came from the phone in time.",
+    CloudKeyDecryptError: "Could not decrypt the key the phone sent (end-to-end layer), also on a second request.",
+    ZCloudError: "The cloud-key request to zCloud failed (transport layer).",
+};
+
+/**
+ * `cloud key setup` beside a running daemon: the daemon registers the device and fetches the key on its own socket
+ * (its `cloud-key` stage), the same step it runs on its own. Still needs `--confirm`.
+ *
+ * @param {string} accountDir
+ * @param {{slot: number, opts: object, jsonMode: boolean}} o
+ */
+async function setupViaDaemon(accountDir, { slot, opts, jsonMode }) {
+    gateCli(
+        "cloud.registerDevice",
+        { platform: platformName(slot) },
+        { yes: opts.confirm, dryRun: opts.dryRun },
+        { json: jsonMode },
+    );
+    if (!jsonMode) info("A daemon holds this account's socket: it requests the cloud key there. Waiting for the key…");
+    const r = await syncViaDaemon(accountDir, {
+        stage: "cloud-key",
+        params: { slot, ...(Number.isFinite(opts.wait) ? { wait: opts.wait } : {}) },
+    });
+    if (!r) {
+        error("The daemon stopped before the request; run `cloud key setup --confirm` again.");
+        process.exitCode = 1;
+        return;
+    }
+    if (!r.ok) {
+        error(`The daemon did not request the cloud key: ${r.error}`);
+        process.exitCode = 1;
+        return;
+    }
+    const res = r.result ?? {};
+    if (!res.stored) {
+        error(
+            DAEMON_KEY_FAILURES[res.status === "refused" ? "refused" : res.error] ??
+                `Setup failed (${res.error ?? res.status ?? "unknown"}).`,
+        );
+        process.exitCode = 1;
+        return;
+    }
+    output(
+        {
+            registered: true,
+            slot,
+            platform: platformName(slot),
+            viaDaemon: true,
+            cloudKey: { stored: true, keyVersion: res.keyVersion ?? null },
+        },
+        jsonMode,
+        () =>
+            success(
+                "The cloud key was fetched and sealed. `cloud get` and `sync-media --from-zcloud` now use it automatically.",
+            ),
+    );
+}
+
 /**
  * `cloud key`: manage the account's cloud key and the end-to-end-encryption device that fetches it from the phone.
  *
@@ -651,8 +713,13 @@ function registerCloudKeyGroup(cloud, program) {
             const jsonMode = program.opts().json;
             const account = activeAccountOrExit();
             const ownId = account.ownId;
-            refuseIfDaemonHoldsSocket(getAccountDir(ownId));
             const slot = Number.isFinite(opts.slot) ? opts.slot : DEVICE_IDS.WEB;
+            // Beside a running daemon, the daemon runs the request on its own socket (one WebSocket per account).
+            if (getSyncChannel(getAccountDir(ownId), "cloud-key")) {
+                await setupViaDaemon(getAccountDir(ownId), { slot, opts, jsonMode });
+                return;
+            }
+            refuseIfDaemonHoldsSocket(getAccountDir(ownId));
             await autoLogin(jsonMode);
             let api;
             try {
@@ -704,6 +771,9 @@ function registerCloudKeyGroup(cloud, program) {
                         },
                         onPrompt: () => {
                             if (!jsonMode) info("Waiting for the cloud key…");
+                        },
+                        onDecryptRetry: () => {
+                            if (!jsonMode) info("The key did not decrypt; asking once more on the same device.");
                         },
                     });
                     output(

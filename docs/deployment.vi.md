@@ -281,7 +281,7 @@ Thứ tự xây dựng giữ cho mỗi bước đều phát hành được: **(1
 - **Node.js 22.19 trở lên.** `package.json` ghi `engines.node: ">=22.19.0"` (engine 3.0.0; trước đó là `">=22"`), đúng mức sàn mà các phụ thuộc đã khóa đặt ra: lockfile phân giải `undici` 8.10.2 (`">=22.19.0"`) và `commander` 15.0.0 (`">=22.12.0"`). Khuyến nghị dùng Node 26 (dòng LTS hiện tại); CI chạy bộ test trên Node 22 và Node 26 (`.github/workflows/ci.yml`). Driver SQLite, `better-sqlite3-multiple-ciphers` 13.0.3 (bản fork của `better-sqlite3` có mã hóa khi lưu), là một module N-API native mang sẵn binary dựng sẵn cho Linux (glibc và musl), macOS và Windows trên x64 và arm64; CI nạp bản Linux x64 trước khi chạy test.
 - **Linux (x64 hoặc arm64) là đích production đúng.** Công cụ chủ yếu được phát triển trên Windows và chạy được ở đó (phần đầu của `daemon-channel.js` nói vậy), nhưng systemd cho bạn cơ chế khởi động lại, log và xử lý tín hiệu mà tác vụ này cần. macOS dùng được cho phát triển.
 - **Script cài đặt.** Lớp giao thức của engine là mã của chính nó dưới `src/zalo/`, nên cài từ registry không vá gì và không chạy bước `prepare` nào (`tests/unit/packaging.test.js`). Từ 3.0.0 cũng không phụ thuộc nào chạy script cài đặt: binary của driver SQLite được dựng sẵn bên trong gói, và `allowScripts` trong `package.json` ghi `better-sqlite3-multiple-ciphers@13.0.3` là `false` để nói rõ điều đó. Máy chủ không biên dịch gì, nên không cần công cụ build.
-- Lần khôi phục từ điện thoại tải các tài nguyên `libzproto` và protobuf của Zalo từ `chat.zalo.me` ở lần dùng đầu và lưu cache dưới `accounts/<ownId>/sync/zproto-cache/` (`src/zalo/transfer-sync/assets.js`), bên trong thư mục mà unit cho phép ghi (§4.2).
+- Lần khôi phục từ điện thoại tải các tài nguyên `libzproto` và protobuf của Zalo từ `chat.zalo.me` ở lần dùng đầu và lưu cache dưới `<config dir>/sync-assets/<build>/`, một bản dùng chung cho mọi tài khoản trên máy (`src/zalo/transfer-sync/assets.js`), bên trong thư mục mà unit cho phép ghi (§4.2). Khi không tải được trang hoặc tài nguyên, bộ đầy đủ mới nhất đã lưu sẽ được dùng (kể cả `accounts/<ownId>/sync/zproto-cache/` cũ của tài khoản).
 - Nếu không có Python, không sao: nó là tùy chọn trong wrapper `zalo-mcp`, vốn bỏ qua nó (`INSTALLATION.md`, phần yêu cầu trước).
 
 ### 3.2 CPU và RAM
@@ -535,14 +535,17 @@ Sao lưu **toàn bộ `~/.zalo-agent-cli/`**, và khôi phục toàn bộ.
 ├── policy-audit.log               # ai đổi khóa chính sách nào, khi nào (không có giá trị)
 ├── qr.png                         # QR đăng nhập gần nhất; tạm thời, loại trừ
 ├── login-slots/  connect-slots/  qr-flows/  tmp/   # runtime; loại trừ
+├── sync-assets/                   # tạo lại được: tài nguyên giải mã của lần khôi phục, mỗi build một thư mục
+├── zalo-web-version.json          # tạo lại được: phiên bản giao thức trang chat của Zalo khai báo (ZALO_API_VERSION_AUTO)
 └── accounts/<ownId>/
     ├── keyring.json                        # khóa của tài khoản, được bộ cung cấp khóa bọc; sao lưu CÙNG thông tin đăng nhập
     ├── policy.json                         # chính sách chạy của tài khoản (đã niêm phong)
     ├── quota-state.json                    # đồng hồ hạn mức (level, overSince, purgeAt) và lần dọn gần nhất
     ├── zalo.db  zalo.db-wal  zalo.db-shm   # sao lưu như một khối
     ├── media/                              # phần lớn (trừ khi media.downloadDir dời nó đi)
-    ├── sync/                               # tạo lại được: zproto-cache/
+    ├── sync/                               # tạo lại được: zproto-cache/ cũ (nay nằm ở sync-assets/)
     ├── webhook-outbox.db (+ -wal, -shm)    # sự kiện chờ gửi tới bên nhận webhook (đã mã hóa, cùng keyring); sao lưu cùng tài khoản (§4.7, `mcp webhook status`)
+    ├── cloud-key-auto.json                 # các lần daemon tự xin khóa zCloud: lần thử lỗi, điện thoại từ chối; tạo lại được
     ├── kicked.json                         # để lại khi thoát vì bị đá (fleet status hiển thị); bị xóa ở lần kết nối sau
     ├── daemon.lock                         # runtime; loại trừ
     └── daemon-channel.json                 # runtime, 0600; loại trừ
@@ -550,7 +553,7 @@ Sao lưu **toàn bộ `~/.zalo-agent-cli/`**, và khôi phục toàn bộ.
 
 - **`accounts.json` và `credentials/cred_<ownId>.json` có quyền `0600`, và đó là có chủ ý** (`src/core/accounts.js`, `src/core/credentials.js`). Bản sao lưu của bạn phải giữ nguyên nó, và cả quyền của `zalo.db` và `media/` (§4.2 `UMask`). Dùng `tar --preserve-permissions`/`-p`, `rsync -a`, hoặc snapshot hệ thống file. Một bản sao lưu để thông tin đăng nhập ai cũng đọc được là đã làm lộ một phiên đăng nhập Zalo đang sống.
 - **`keyring.json` đi cùng thông tin đăng nhập.** Từ 3.0.0 phiên đăng nhập đã lưu và các file bí mật khác được niêm phong dưới khóa của tài khoản, và các khóa đó chỉ mở được qua bộ cung cấp khóa của máy đã tạo ra chúng ([security.vi.md](security.vi.md)). Khôi phục sang máy hoặc user khác cần cùng bộ cung cấp ở đó (cùng khóa KMS, cùng passphrase) hoặc một lần chuyển `account security provider` trước khi sao lưu; dưới DPAPI hay systemd-creds các file chỉ mở được trên máy gốc, nên kế hoạch khắc phục thảm họa là một lần đăng nhập QR mới.
-- **`sync/` tạo lại được.** `zproto-cache/` chứa các tài nguyên `transfer-sync-v2` đã tải từ CDN của Zalo; chúng được tải lại ở lần khôi phục kế tiếp. Lần khôi phục từ điện thoại tự tạo cặp khóa riêng cho mỗi lần chạy. Sao lưu `sync/` thì vô hại; mất nó cũng không tốn gì.
+- **`sync/` và `sync-assets/` tạo lại được.** `<config dir>/sync-assets/` (và `sync/zproto-cache/` cũ) chứa các tài nguyên `transfer-sync-v2` đã tải từ CDN của Zalo; chúng được tải lại ở lần khôi phục kế tiếp, và bản đã lưu giúp lần khôi phục vẫn chạy khi không tải được. Lần khôi phục từ điện thoại tự tạo cặp khóa riêng cho mỗi lần chạy. Sao lưu `sync/` thì vô hại; mất nó cũng không tốn gì.
 - **Loại trừ `daemon.lock` và `daemon-channel.json`.** Chúng là trạng thái runtime gắn pid. Khôi phục chúng thường vô hại (cả hai đều được thu hồi bằng một lần kiểm tra còn sống) nhưng vô ích, và một khóa được khôi phục trên máy mà pid đó tình cờ thuộc về một tiến trình đang sống sẽ chặn việc khởi động.
 - **Cho cơ sở dữ liệu nghỉ, hoặc snapshot nó đúng cách.** Chép `zalo.db` khi daemon đang ghi cho bạn một file rách. Dừng unit (self-heal sau đó kéo khoảng trống về, §4.5), hoặc chụp snapshot hệ thống file của cả thư mục. Từ 3.0.0 `sqlite3 zalo.db ".backup …"` không mở được file đã mã hóa và API backup của driver từ chối nó; **`zalo-agent db backup --out <file>`** ghi ra một bản sao trực tuyến, đã mã hóa, đã kiểm tra (một bản chụp nhất quán trong lúc daemon chạy; nó không bao giờ ghi đè một file). **Một `zalo.db` đã chép hay đã sao lưu chỉ mở được cùng `keyring.json` của nó và cùng bộ cung cấp khóa** ([security.vi.md](security.vi.md) §7).
 - **Một `zalo.db` được khôi phục mang theo sổ sách của nó.** Lần khởi động kế tiếp ghi một khoảng hở khởi động từ `lastConnectedAt` của bản chụp (giới hạn 14 ngày), và self-heal hỏi hàng đợi ngoại tuyến từ các con trỏ của bản chụp; những gì hàng đợi không còn giữ thì chờ `sync`.

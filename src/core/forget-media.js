@@ -79,18 +79,44 @@ function sealedFor(file, ownId) {
  *   failures: Array<{file: string, reason: string}>}} `files`/`bytes`: what was deleted (bytes before sealing);
  *   `shared`: files a row of another conversation still points at, kept; `folders`: conversation folders removed
  */
-export function removeConversationMedia(ownId, threadId, { paths = [], roots = mediaRoots(ownId) } = {}) {
-    const out = { files: 0, bytes: 0, shared: 0, failed: 0, folders: 0, indexEntries: 0, failures: [] };
+export function removeConversationMedia(ownId, threadId, opts = {}) {
+    const out = emptyMediaCounts();
+    const steps = removeConversationMediaSteps(ownId, threadId, out, opts);
+    while (!steps.next().done);
+    return out;
+}
+
+/** The counts {@link removeConversationMedia} reports, all zero. */
+export function emptyMediaCounts() {
+    return { files: 0, bytes: 0, shared: 0, failed: 0, folders: 0, indexEntries: 0, failures: [] };
+}
+
+/** Files looked at between two yields while a conversation's folders are walked. */
+const WALK_STEP = 200;
+
+/**
+ * {@link removeConversationMedia} as steps: it yields after every file removed (and every {@link WALK_STEP} files
+ * walked), so a daemon can hand its event loop back between them (src/core/group-exit.js). `out` is filled in.
+ *
+ * @param {string} ownId
+ * @param {string} threadId
+ * @param {ReturnType<typeof emptyMediaCounts>} out
+ * @param {{paths?: string[], roots?: Array<{dir: string, own: boolean}>}} [opts]
+ * @returns {Generator<void>}
+ */
+export function* removeConversationMediaSteps(ownId, threadId, out, { paths = [], roots = mediaRoots(ownId) } = {}) {
     const id = String(threadId);
     // resolved path -> the path as a row may have stored it
     const candidates = new Map();
     for (const p of paths) if (p) candidates.set(resolve(String(p)), String(p));
     const folders = [];
+    let walked = 0;
     for (const root of roots) {
         const dir = join(root.dir, threadFolder(id));
         if (!existsSync(dir)) continue;
         folders.push(dir);
         for (const f of filesUnder(dir)) {
+            if (++walked % WALK_STEP === 0) yield;
             const key = resolve(f);
             if (candidates.has(key)) continue;
             if (root.own || sealedFor(f, ownId)) candidates.set(key, f);
@@ -114,6 +140,7 @@ export function removeConversationMedia(ownId, threadId, { paths = [], roots = m
             out.failed++;
             if (out.failures.length < 20) out.failures.push({ file: key, reason: e.message });
         }
+        yield;
     }
     for (const dir of folders) if (removeEmptyFolders(dir)) out.folders++;
     const scope = scopeOfDir(getAccountDir(String(ownId)));
@@ -126,5 +153,4 @@ export function removeConversationMedia(ownId, threadId, { paths = [], roots = m
     }
     // The daemon's usage figure gives back what was removed (no-op outside a daemon).
     if (out.bytes) noteUsageBytes(-out.bytes, { ownId: String(ownId) });
-    return out;
 }

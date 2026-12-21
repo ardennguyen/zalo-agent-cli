@@ -335,6 +335,59 @@ describe("decide: one handler per message, with the reason", () => {
         assert.equal(decide(msg({}), { ...base, cfg: cfg({ claims: false }) }).to, "ai", "claims: ignored");
     });
 
+    describe("a reply to an agent's message that also mentions the account (owner, 2026-12-21)", () => {
+        // The account (its own id "8001") in a group; Dev sent "s1" there, and "r1" was a message routed to Dev.
+        const ME = "8001";
+        const sentAt = new Date(DAY - 60_000).toISOString();
+        const groupMsg = (o) =>
+            msg({ threadType: "group", threadId: "g1", senderId: CUSTOMER, replyTo: { msgId: "s1" }, ...o });
+        const atMe = [{ uid: ME, pos: 0, len: 5 }];
+        const ctxFor = (extra = {}) => ({
+            ...base,
+            cfg: cfg({ default: { target: "ai" } }),
+            ownId: ME,
+            sentByOf: (id) => (id === "s1" ? { agent: "dev", at: sentAt } : null),
+            state: { routedMessage: (id) => (id === "r1" ? { agent: "dev", at: sentAt, by: "trigger" } : null) },
+            ...extra,
+        });
+        const send = (text, o = {}, extra = {}) =>
+            decide(groupMsg({ text: `@Shop ${text}`, ...o }), {
+                ...ctxFor(extra),
+                mentions: atMe,
+                mentionsMe: true,
+                bareText: text,
+            });
+
+        it("goes to the agent that sent the quoted message, not to the Companion the mention calls", () => {
+            const d = send("cảm ơn em");
+            assert.deepEqual([d.to, d.by], ["dev", "reply"]);
+            assert.ok(d.trace.includes("reply to dev (it sent the quoted message)"));
+        });
+
+        it("an explicit call in the reply still wins", () => {
+            const d = send("#ticket nhờ chị xem");
+            assert.deepEqual([d.to, d.by], ["staff:lan", "trigger"]);
+        });
+
+        it("a plain mention that quotes no agent's message still calls the Companion", () => {
+            const none = send("chào em", { replyTo: undefined });
+            assert.deepEqual([none.to, none.by], ["ai", "mention"]);
+            // A person's message (one that called Dev) quoted with a mention: the mention decides, as before.
+            const person = send("chào em", { replyTo: { msgId: "r1" } });
+            assert.deepEqual([person.to, person.by], ["ai", "mention"]);
+        });
+
+        it("the replied-to agent offline keeps the message queued for it; turned off, it falls back", () => {
+            const offlineDev = (slug) => (slug === "dev" ? { online: false, since: 0 } : { online: true, since: 0 });
+            const q = send("cảm ơn em", {}, { connectionOf: offlineDev });
+            assert.deepEqual([q.to, q.by, q.queued], ["dev", "reply", true]);
+            assert.deepEqual(q.notice, { away: { agent: "dev", name: "Dev", since: 0 } });
+            const agents = AGENTS.map((a) => (a.slug === "dev" ? { ...a, enabled: false } : a));
+            const f = send("cảm ơn em", {}, { agents });
+            assert.deepEqual([f.to, f.by, f.before, f.reason], ["ai", "fallback", "dev", "disabled"]);
+        });
+    });
+
     const longAgo = new Date(DAY - 3600_000).toISOString();
     const awayAll = () => ({ state: "away", since: longAgo });
     const offline = (slugs) => (slug) =>

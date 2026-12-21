@@ -475,7 +475,9 @@ tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewh
 **`routing.mentionCalls`** (tài khoản, 3.13.0) `{self, all}`, mỗi khóa `true` hoặc `false`: một lần nhắc (mention) thật
 của Zalo tới tài khoản trong nhóm (một đoạn mention mang đúng user id của tài khoản, không phải "@Tên" gõ tay) có gọi
 Companion của nó như khi gọi tên hay không (`self`, mặc định `true`), và @All có gọi hay không (`all`, mặc định
-`false`); `route.by` và `call.by` ghi `mention`. Nhắc chính id của người gửi không bao giờ tính. **Trong nhóm, mỗi tài
+`false`); `route.by` và `call.by` ghi `mention`. Tin trả lời trích một tin do một agent của tài khoản gửi thì tới
+đúng agent đó (`by: "reply"`) kể cả khi tin cũng nhắc tới tài khoản (3.17.0): lời gọi rõ ràng trong tin vẫn được ưu
+tiên, và chỉ lần nhắc không trích tin của agent nào mới gọi Companion. Nhắc chính id của người gửi không bao giờ tính. **Trong nhóm, mỗi tài
 khoản chỉ trả lời tin gửi tới nó** (3.13.0): sau các lời gọi của chính nó, lần nhắc tới nó và tin trả lời một responder
 của nó, tin nhóm gửi cho nơi khác (mở đầu bằng lần nhắc một người dùng khác, một `@từ` hoặc `#từ` ở vị trí gọi không
 gọi responder nào của tài khoản, tên của một tài khoản khác của chủ trong `routing.peers`, dạng `@` hay `#` ở bất kỳ đâu;

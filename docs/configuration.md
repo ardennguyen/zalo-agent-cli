@@ -473,6 +473,9 @@ calls. A sign the responder does not take, in call position, names nobody here, 
 **`routing.mentionCalls`** (account, 3.13.0) `{self, all}`, each `true` or `false`: whether a real Zalo mention of the
 account in a group (a mention span with its own user id, not a typed "@Name") calls its Companion as its name would
 (`self`, default `true`), and whether @All does (`all`, default `false`); `route.by` and `call.by` say `mention`. A
+reply quoting a message one of the account's agents sent goes to that agent (`by: "reply"`) even when it also mentions
+the account (3.17.0): an explicit call in it still wins, and only a mention that quotes no agent's message calls the
+Companion. A
 mention of the sender's own id never counts. **Each account answers only what is addressed to it in a group** (3.13.0):
 after its own calls, a mention of it and a reply to one of its responders, a group message addressed elsewhere (a
 leading mention of another user, an `@word` or a `#word` in call position naming none of its responders, a name of one

@@ -25,6 +25,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
+- **A reply to a message an agent sent goes back to that agent, even when it also mentions the account.** In a group, a person answering a routed agent's message with "@Account …" and no `#tag` was taken as a mention calling the Companion, which then answered in that agent's place. Now a reply quoting a message one of the account's agents sent (`sentBy`) routes to that agent (`route.by: "reply"`) before the mention is read; an explicit call in the reply (a trigger, `@agent`, `#agent`, a call name) still wins, a mention that quotes no agent's message still calls the Companion, and an offline or turned-off agent is handled as for any message routed to it (queued, or its fallback).
+
 - **A restore no longer fails because Zalo's chat page or its decryption assets cannot be fetched.** The restore reads the current decryption assets from Zalo's chat page each time; when the page or a download fails, or a re-bundled page moved the pieces it cuts out, it now uses the newest complete set already cached and says so in one log line (which build, and why). It fails only when nothing is cached. The pieces are now found by what they contain when their names change, and the cache is one folder for the whole host, `<config dir>/sync-assets/<build>/`, written whole or not at all; an account's older `sync/zproto-cache/` is still read. A page that does not answer is given up on after 30 seconds.
 
 - **A zCloud key reply that does not decrypt** ("bad MAC", seen right after a fresh device registration) is asked for once more on the same device, its sessions built again, before `cloud key setup` or the daemon gives up; before, the setup had to be run a second time by hand.

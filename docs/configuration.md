@@ -493,7 +493,14 @@ With routing off the Companion gets a group message only when it is addressed to
 user's assistant is known in a group once it has written there and its message is known as an AI's (its send reported
 through the service, or one of the owner's accounts): by the name its mark gives (`🤖 <name>:`) and the Zalo name of the
 account it wrote from. They are kept in memory for 30 days from its last message there, per group; after a restart the
-daemon learns them again the next time that assistant writes. A name of this account's own responders always wins.
+daemon learns them again the next time that assistant writes. A name of this account's own responders that no other
+owner's assistant there goes by wins over theirs. **A name both go by** (3.17.1; both Companions are "AI"): a typed
+`@AI …`, `#AI` or `AI, …` calls none of this account's responders, the owner's own typed call included: the message
+goes on as one that names no one (the table and the default, `route.by` and `call.by` as for an uncalled message) and
+carries `route.ambiguous: {name}` (routing on) and `ambiguous: {name}` on each responder's `call` (routing on or off);
+its routing event carries `ambiguous: true` (ids only). A real mention of the account, a reply quoting one of its
+agents' messages and a route's own trigger still call. A name learned from one of the owner's own accounts never makes
+a call ambiguous (`routing.peers` picks the one that answers).
 
 ```json
 "routing": {

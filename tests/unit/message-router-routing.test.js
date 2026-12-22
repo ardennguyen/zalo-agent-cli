@@ -18,6 +18,7 @@ import {
     nameCalled,
     nameWords,
     markName,
+    ambiguousCall,
 } from "../../src/core/message-router.js";
 import { checkAgents } from "../../src/core/routing-policy.js";
 import { validatePolicy } from "../../src/core/policy-schema.js";
@@ -1898,6 +1899,129 @@ describe("groups: each account answers only what is addressed to it (owner, 2026
         });
     });
 
+    describe("two owners' assistants with the same name: a typed call calls neither (owner, 2026-12-22)", () => {
+        // Account 1 is owner 1's, account 3 owner 2's; both Companions answer to "AI". Each AI's send is reported
+        // service-wide (aiSends), so each account learns the other's name from its mark ("🤖 AI: …").
+        const twins = ({ sentBy = {} } = {}) => {
+            const sends = { 1: createAiSends({ now: () => T }), 3: createAiSends({ now: () => T }) };
+            const g = group(
+                {
+                    1: { slug: "shop-ai", names: ["AI"], owner: 1 },
+                    3: { slug: "home-ai", names: ["AI"], owner: 2 },
+                },
+                { aiSends: sends, sentBy },
+            );
+            return { g, sends };
+        };
+        /** The other owner's AI writes in the group, as account `i` sees it (account `j`'s id there). */
+        const otherAiWrites = async (g, sends, i, j, msgId) => {
+            sends[i].learn([msgId]);
+            return deliver(g[i], { msgId, senderId: seen(i, j), text: "🤖 AI: chào cả nhà" });
+        };
+
+        it("'@AI …', '#AI', 'AI, …' from anyone call neither account once the other's 'AI' wrote here", async () => {
+            const { g, sends } = twins();
+            const texts = ["@AI giá bao nhiêu", "#AI xem giúp", "AI, giá sao", "giá sao #AI"];
+            // Before the other owner's AI has written: each is this account's call, as before.
+            for (const [n, text] of texts.entries())
+                assert.deepEqual(
+                    await deliver(g[1], { msgId: `b${n}`, senderId: stranger(1), text }),
+                    ["shop-ai", "trigger", "trigger"],
+                    text,
+                );
+            await otherAiWrites(g, sends, 1, 3, "w1");
+            await otherAiWrites(g, sends, 3, 1, "w3");
+            for (const [n, text] of texts.entries())
+                for (const i of [1, 3]) {
+                    const d = await deliver(g[i], { msgId: `a${n}`, senderId: stranger(i), text });
+                    assert.deepEqual(d, [g[i].slug, "default", "default"], `${text} on account ${i}`);
+                }
+        });
+
+        it("the message says why: route.ambiguous and the Companion's call carry the name, the event a flag", async () => {
+            const { g, sends } = twins();
+            await otherAiWrites(g, sends, 1, 3, "w1");
+            const r = await g[1].runtime.onIncoming({
+                threadId: G,
+                threadType: "group",
+                type: "text",
+                msgId: "e1",
+                senderId: stranger(1),
+                text: "@AI giá bao nhiêu",
+            });
+            assert.deepEqual(r.route.ambiguous, { name: "ai" });
+            assert.deepEqual(r.calls["shop-ai"].ambiguous, { name: "ai" });
+            assert.equal(r.calls["shop-ai"].by, "default");
+            // The routing event says so with a flag, ids only (never the name).
+            const { events } = await g[1].runtime.serve({ action: "events" });
+            const ev = events.find((e) => e.msgId === "e1");
+            assert.deepEqual([ev.to, ev.by, ev.ambiguous], ["shop-ai", "default", true]);
+            assert.equal(JSON.stringify(ev).includes('"ai"'), false);
+            const plain = await g[1].runtime.onIncoming({
+                threadId: G,
+                threadType: "group",
+                type: "text",
+                msgId: "e2",
+                senderId: stranger(1),
+                text: "chào cả nhà",
+            });
+            assert.equal(plain.route.ambiguous, undefined, "an uncalled message is not ambiguous");
+            assert.equal(plain.calls["shop-ai"].ambiguous, undefined);
+        });
+
+        it("the owner's typed '@AI' calls neither either; his mention and his reply still do", async () => {
+            const sentBy = createSentByStore(null, { now: () => T });
+            const { g, sends } = twins({ sentBy: { 1: sentBy } });
+            const typed = { senderId: ownerPhone(1), text: "@AI xem giúp" };
+            assert.deepEqual(await deliver(g[1], { msgId: "o0", ...typed }), ["shop-ai", "trigger", "trigger"]);
+            await otherAiWrites(g, sends, 1, 3, "w1");
+            assert.deepEqual(await deliver(g[1], { msgId: "o1", ...typed }), ["nobody", "own", null]);
+            // Typed on his own account: his words to people, not handed on at all.
+            const self = await deliver(g[1], { msgId: "o2", senderId: own(1), isSelf: true, text: "@AI xem giúp" });
+            assert.deepEqual(self, [null, null, null]);
+            // A reply quoting this Companion's own message still calls it, from him and from anyone.
+            sentBy.record(["h1"], { agent: { slug: "shop-ai", name: "AI" }, sub: null, credential: "x" }, G);
+            for (const senderId of [ownerPhone(1), stranger(1)])
+                assert.deepEqual(
+                    await deliver(g[1], { msgId: `o3${senderId}`, senderId, text: "@AI ok", replyTo: { msgId: "h1" } }),
+                    ["shop-ai", "reply", "reply"],
+                    senderId,
+                );
+        });
+
+        it("a real Zalo mention of the account still calls its Companion, ambiguous name or not", async () => {
+            const { g, sends } = twins();
+            await otherAiWrites(g, sends, 1, 3, "w1");
+            const text = "@Shop AI, xem giúp";
+            const d = await deliver(g[1], { msgId: "m1", senderId: stranger(1), text }, [span(own(1), "@Shop")]);
+            assert.deepEqual(d, ["shop-ai", "mention", "mention"]);
+        });
+
+        it("one owner's two accounts with the same name stay a call (routing.peers picks one), never ambiguous", async () => {
+            const sends = { 1: createAiSends({ now: () => T }) };
+            const g = group(
+                {
+                    1: { slug: "main-ai", names: ["AI"], owner: 1, rank: 0 },
+                    2: { slug: "second-ai", names: ["AI"], owner: 1, rank: 1 },
+                },
+                { aiSends: sends },
+            );
+            // His second account's AI writes "🤖 AI: …": an AI of his own, its name learned but not another owner's.
+            sends[1].learn(["v1"]);
+            const seenAi = await deliver(g[1], { msgId: "v1", senderId: seen(1, 2), text: "🤖 AI: chào" });
+            assert.deepEqual(seenAi, ["nobody", "ai", null]);
+            const r = await g[1].runtime.onIncoming({
+                threadId: G,
+                threadType: "group",
+                type: "text",
+                msgId: "v2",
+                senderId: stranger(1),
+                text: "@AI hello",
+            });
+            assert.deepEqual([r.route.to, r.route.by, r.route.ambiguous], ["main-ai", "trigger", undefined]);
+        });
+    });
+
     describe("decide on its own", () => {
         const AGENT = checkAgents([
             { slug: "shop-ai", name: "Shop AI", credential: "apikey:0123456789ab", kind: "companion" },
@@ -2076,5 +2200,81 @@ describe("groups: each account answers only what is addressed to it (owner, 2026
             for (const bad of [{ dev: [] }, { dev: ["!"] }, { dev: "@" }, { Dev: ["@"] }, ["@"]])
                 assert.match(checkRouting({ callForms: bad }).error ?? "", /callForms/, JSON.stringify(bad));
         });
+    });
+});
+
+describe("decide: a typed name another owner's assistant goes by too (owner, 2026-12-22)", () => {
+    const ME = "8001";
+    const routing = (patch = {}) => cfg({ routes: [], default: { target: "ai" }, ...patch });
+    const inGroup = (o) => msg({ threadType: "group", threadId: "g1", senderId: CUSTOMER, ...o });
+    const base = { agents: AGENTS, now: DAY, presenceOf: listening, ownId: ME };
+    const decideIn = (o, extra = {}) => decide(inGroup(o), { ...base, cfg: routing(), ...extra });
+
+    it("someone's '@ai …' calls the Companion until another owner's assistant goes by 'ai' there", () => {
+        const before = decideIn({ text: "@ai giá bao nhiêu" });
+        assert.deepEqual([before.to, before.by, before.ambiguous], ["ai", "trigger", undefined]);
+        const after = decideIn({ text: "@ai giá bao nhiêu" }, { peerNames: [["ai"]] });
+        assert.deepEqual([after.to, after.by, after.ambiguous], ["ai", "default", { name: "ai" }]);
+        assert.ok(after.trace.some((t) => t.includes("another user's assistant goes by this name too")));
+        // In a DM there is no other assistant: the same names change nothing.
+        const dm = decide(msg({ text: "@ai hi" }), { ...base, cfg: routing(), peerNames: [["ai"]] });
+        assert.equal(dm.ambiguous, undefined);
+    });
+
+    it("the owner's typed call: his own when the name is his alone, nobody's when it is ambiguous", () => {
+        const mine = decideIn({ senderId: OWNER, text: "@ai xem" }, { foreignNames: [["bot", "b"]] });
+        assert.deepEqual([mine.to, mine.by], ["ai", "trigger"]);
+        const both = decideIn({ senderId: OWNER, text: "@ai xem" }, { peerNames: [["ai"]] });
+        assert.deepEqual([both.to, both.by], ["nobody", "own"]);
+    });
+
+    it("only another owner's names count (ctx.foreignNames); the owner's other accounts' names do not", () => {
+        const d = decideIn({ text: "@ai hi" }, { peerNames: [["ai"]], foreignNames: [] });
+        assert.deepEqual([d.to, d.by, d.ambiguous], ["ai", "trigger", undefined]);
+    });
+
+    it("a call name, joined or spaced, is ambiguous as the short name is", () => {
+        const names = { callNames: { dev: ["Shop Helper"] } };
+        const ctxN = { cfg: routing({ ...names, default: { target: "human" } }), peerNames: [["shop", "helper"]] };
+        for (const text of ["#ShopHelper xem", "Shop Helper, xem", "@Shop Helper xem"]) {
+            const d = decideIn({ senderId: OWNER, text }, ctxN);
+            assert.deepEqual([d.to, d.by, d.ambiguous], ["nobody", "own", { name: "shop helper" }], text);
+            const plainOwner = decideIn({ senderId: OWNER, text }, { cfg: routing({ ...names }) });
+            assert.deepEqual([plainOwner.to, plainOwner.by], ["dev", "trigger"], `${text} without the other`);
+        }
+    });
+
+    it("a route's own trigger, a mention of the account and a reply to its agent still call", () => {
+        const trig = routing({
+            routes: [{ id: "help", target: "dev", match: { trigger: { word: "#helper", who: "anyone" } } }],
+            callNames: { dev: ["Helper"] },
+        });
+        const t = decideIn({ text: "#helper xem" }, { cfg: trig, peerNames: [["helper"]] });
+        assert.deepEqual([t.to, t.by, t.ruleId], ["dev", "trigger", "help"]);
+        const mention = decideIn(
+            { text: "@Shop @ai xem" },
+            { peerNames: [["ai"]], mentions: [{ uid: ME, pos: 0, len: 5 }], mentionsMe: true, bareText: "@ai xem" },
+        );
+        assert.deepEqual([mention.to, mention.by, mention.ambiguous], ["ai", "mention", { name: "ai" }]);
+        const reply = decideIn(
+            { text: "@ai cảm ơn", replyTo: { msgId: "s1" } },
+            {
+                peerNames: [["ai"]],
+                sentByOf: (id) => (id === "s1" ? { agent: "dev", at: new Date(DAY).toISOString() } : null),
+            },
+        );
+        assert.deepEqual([reply.to, reply.by], ["dev", "reply"]);
+    });
+
+    it("ambiguousCall reads only typed calls in the responder's forms", () => {
+        const mine = [["shop-ai", ["shop", "ai"]]];
+        const others = [["shop", "ai"]];
+        assert.deepEqual(ambiguousCall("#ShopAI xem", { others, mine }), { name: "shop ai" });
+        assert.deepEqual(ambiguousCall("Shop AI: xem", { others, mine }), { name: "shop ai" });
+        assert.equal(ambiguousCall("Shop AI là gì vậy", { others, mine }), null, "a plain name starting a sentence");
+        assert.equal(ambiguousCall('ghi "@Shop AI" vào sổ', { others, mine }), null, "quoted");
+        assert.equal(ambiguousCall("#ShopAI xem", { others, mine, formsOf: () => ["@"] }), null, "# not its form");
+        assert.equal(ambiguousCall("#ShopAI xem", { others: [["bot", "b"]], mine }), null, "another name");
+        assert.equal(ambiguousCall("#ShopAI xem", { others: [], mine }), null);
     });
 });

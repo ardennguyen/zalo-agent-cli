@@ -9,6 +9,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Changed
+
+- **In a group, a typed name that two owners' assistants share calls neither.** When another owner's assistant in the group goes by a name of one of the account's responders (both Companions are "AI", learned from its mark `🤖 AI:` or its account's Zalo name once its message is known as an AI's), a typed `@AI …`, `#AI` or `AI, …` no longer calls this account's responder, the owner's own typed call included: the message goes on as one that names no one (the table and the default; `route.by` and `call.by` as for an uncalled message) and carries `route.ambiguous: {name}` (routing on) and `ambiguous: {name}` on each responder's `call`; its routing event carries `ambiguous: true`. A real Zalo mention of the account, a reply quoting one of its agents' messages and a route's own trigger still call. Names learned from the owner's own other accounts never make a call ambiguous (`routing.peers` still picks the one that answers). One log line per such message, ids only. Before, each account's own name won, so both assistants answered.
+
 ## [3.17.0] — 2026-12-22
 
 #### Added

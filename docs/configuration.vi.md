@@ -493,7 +493,14 @@ riêng cho ai (`call.by`: `trigger`, `mention`, `reply` hoặc `companion`); tin
 `calls`. Trợ lý của một người dùng khác được biết trong một nhóm khi nó đã nhắn ở đó và tin của nó được biết là của một
 AI (lần gửi được báo qua dịch vụ, hoặc từ một tài khoản của chủ): theo tên trong dấu của nó (`🤖 <tên>:`) và tên Zalo của
 tài khoản nó nhắn từ đó. Các tên này giữ trong bộ nhớ 30 ngày kể từ tin cuối của nó ở đó, theo từng nhóm; sau khi khởi
-động lại, daemon học lại khi trợ lý đó nhắn lần sau. Tên của các responder của chính tài khoản này luôn được ưu tiên.
+động lại, daemon học lại khi trợ lý đó nhắn lần sau. Tên của các responder của chính tài khoản này mà không trợ lý
+nào của chủ khác trong nhóm dùng thì được ưu tiên hơn tên của họ. **Tên cả hai cùng dùng** (3.17.1; cả hai Companion
+đều tên "AI"): một lời gọi gõ tay `@AI …`, `#AI` hay `AI, …` không gọi responder nào của tài khoản này, kể cả lời gọi
+gõ tay của chủ: tin đi tiếp như tin không gọi ai (bảng luồng và luồng mặc định, `route.by` và `call.by` như tin không
+gọi ai) và mang `route.ambiguous: {name}` (khi bật định tuyến) và `ambiguous: {name}` trên `call` của mỗi responder
+(bật hay tắt định tuyến); sự kiện định tuyến của nó mang `ambiguous: true` (chỉ id). Lần nhắc thật tới tài khoản, tin
+trả lời trích tin của một agent của nó và từ kích hoạt riêng của một luồng vẫn gọi. Tên học từ một tài khoản của chính
+chủ không bao giờ làm lời gọi thành mơ hồ (`routing.peers` chọn tài khoản trả lời).
 
 ```json
 "routing": {

@@ -574,22 +574,29 @@ export function createRouterRuntime({
         const g = String(n.threadId);
         const names = peerNamesIn.get(g) ?? new Map();
         peerNamesIn.delete(g);
+        // Whether another owner's assistant goes by it (not one of this owner's accounts): a call of such a name that
+        // is also one of this account's responders' names calls neither (decide, `ctx.foreignNames`).
+        const foreign = ai.by !== "owner";
         for (const w of found) {
             const key = w.join(" ");
+            const was = names.get(key);
             names.delete(key);
-            names.set(key, { words: w, at: now() });
+            names.set(key, { words: w, at: now(), foreign: foreign || Boolean(was?.foreign) });
         }
         cap(names, PEER_NAMES_PER_GROUP);
         peerNamesIn.set(g, names);
         cap(peerNamesIn, PEER_NAMES_GROUPS);
     }
-    /** The names other users' assistants go by in a group, as learned there (their words). */
-    function peerNamesOf(threadId) {
+    /**
+     * The names other users' assistants go by in a group, as learned there (their words); with `foreign`, only the
+     * ones another owner's assistant goes by.
+     */
+    function peerNamesOf(threadId, { foreign = false } = {}) {
         const names = peerNamesIn.get(String(threadId));
         if (!names) return [];
         const floor = now() - PEER_NAMES_TTL_MS;
         for (const [key, e] of names) if (e.at < floor) names.delete(key);
-        return [...names.values()].map((e) => e.words);
+        return [...names.values()].filter((e) => !foreign || e.foreign).map((e) => e.words);
     }
     /** Whether a message quotes one of this account's responders' own messages. */
     function quotesOwnResponder(n) {
@@ -597,6 +604,12 @@ export function createRouterRuntime({
         const qc = n?.replyTo?.cliMsgId ? String(n.replyTo.cliMsgId) : null;
         const by = q || qc ? (sentBy?.lookup?.({ msgId: q, cliMsgId: qc }) ?? null) : null;
         return Boolean(by?.agent && agentOf(by.agent));
+    }
+    /** The log line of a typed call that names another owner's assistant too (ids only, never the name). */
+    function logAmbiguous(n) {
+        log(
+            `[router] message ${n.msgId ?? "-"} in ${n.threadId}: its typed call names another user's assistant too, no call`,
+        );
     }
     /** After a message was decided: a person's resets its conversation's loop guard; an AI's counts toward it. */
     function afterAi(n, ai, out) {
@@ -772,6 +785,7 @@ export function createRouterRuntime({
     ) {
         return decide(msg, {
             peerNames: msg?.threadType === "group" ? peerNamesOf(msg.threadId) : [],
+            foreignNames: msg?.threadType === "group" ? peerNamesOf(msg.threadId, { foreign: true }) : [],
             cfg,
             agents,
             now: at,
@@ -1027,6 +1041,7 @@ export function createRouterRuntime({
             // responder's or another account's name) or the owner talking to people reaches it marked `elsewhere`, with
             // no call.
             let by = "companion";
+            let ambiguous = null;
             if (n.threadType === "group" && n.channel?.kind !== "bot") {
                 const d = test(n, {
                     cfg: { ...cfg, routes: [], default: { target: companion.slug, fallback: null } },
@@ -1044,14 +1059,17 @@ export function createRouterRuntime({
                         msgId: n.msgId ? String(n.msgId) : null,
                         to: "nobody",
                         by: d.by,
+                        ...(d.ambiguous ? { ambiguous: true } : {}),
                     });
                     return { ...n, ...(ai ? { ai } : {}), elsewhere: true };
                 }
                 if (["trigger", "mention", "reply"].includes(d.by)) by = d.by;
+                ambiguous = d.ambiguous ?? null;
+                if (ambiguous) logAmbiguous(n);
             }
             const caller = callerOf(n, { botOwner, ai });
             noteSender(n, caller);
-            const out = { [companion.slug]: reach(n, caller, by) };
+            const out = { [companion.slug]: { ...reach(n, caller, by), ...(ambiguous ? { ambiguous } : {}) } };
             afterAi(n, ai, out);
             return { ...n, ...(ai ? { ai } : {}), calls: out };
         }
@@ -1136,6 +1154,11 @@ export function createRouterRuntime({
             );
         }
         apply(d, n, routed, caller);
+        if (d.ambiguous) {
+            routed.route.ambiguous = d.ambiguous;
+            for (const c of Object.values(routed.calls ?? {})) if (c) c.ambiguous = d.ambiguous;
+            logAmbiguous(n);
+        }
         if (!own) afterAi(n, ai, routed.calls);
         // A fallback is never silent: logged here, kept as a routing event (the console's Activity) and told to the owner.
         if (d.by === "fallback")
@@ -1154,6 +1177,7 @@ export function createRouterRuntime({
             ...(d.before ? { before: d.before } : {}),
             ...(d.reason ? { reason: d.reason } : {}),
             ...(routed.route.absence ? { notifier: routed.route.absence.notifier } : {}),
+            ...(d.ambiguous ? { ambiguous: true } : {}),
         });
         if (d.text !== undefined && d.text !== n.text) Object.assign(routed, { rawText: n.text, text: d.text });
         if (d.to.startsWith("staff:")) {

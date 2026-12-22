@@ -822,6 +822,36 @@ export function nameCalled(text, name, forms = CALL_FORMS) {
 }
 
 /**
+ * The name of this account's responders a group message calls in a typed form (`@Name`/`#Name` in call position,
+ * `#Name` anywhere outside quotes, the plain name as the whole message or followed by "," or ":"; a responder's own
+ * forms, {@link nameCalled}) when another owner's assistant in that group goes by the same name (`others`, their
+ * words, {@link nameWords}; "Shop AI" and "#ShopAI" are one name): `{name}`, its words joined by a space, or null.
+ * Both accounts' assistants answer to such a call, so it calls neither (owner, 2026-12-22).
+ *
+ * @param {string} text - the call text
+ * @param {{others?: Array<string[]>, mine?: Array<[string, string[]]>, calls?: string[],
+ *   formsOf?: (slug: string) => readonly string[]}} o - `mine`: [responder short name, one of its names' words]
+ * @returns {{name: string}|null}
+ */
+export function ambiguousCall(text, { others = [], mine = [], calls = callWords(text), formsOf = () => CALL_FORMS }) {
+    const valid = (n) => Array.isArray(n) && n.length > 0 && n.every((w) => typeof w === "string" && w);
+    const theirs = (Array.isArray(others) ? others : []).filter(valid);
+    if (!theirs.length) return null;
+    const spaced = new Set(theirs.map((n) => n.join(" ")));
+    const joined = new Set(theirs.map((n) => n.join("")));
+    for (const [slug, n] of mine) {
+        if (!valid(n) || !(spaced.has(n.join(" ")) || joined.has(n.join("")))) continue;
+        const forms = formsOf(slug);
+        const typed =
+            Boolean(nameCalled(text, n, forms)) ||
+            (forms.includes("#") && tagCalledAnywhere(text, n)) ||
+            calls.some((w) => forms.includes(w[0]) && bareWord(w) === n.join(""));
+        if (typed) return { name: n.join(" ") };
+    }
+    return null;
+}
+
+/**
  * The mentions a text starts with (Zalo's `{pos, len}` spans, people or the account, one after another with only
  * spaces or punctuation between): a quote-reply in a group starts with the quoted person's @Name. A call is read after
  * them.
@@ -914,7 +944,9 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * or a `#word` naming none of this account's responders, a call to a name of one of the owner's other accounts or of
  * another user's assistant known in the group, `ctx.peerNames`, its plain name too) goes
  * to nobody (`by: "elsewhere"`) and never to the table's untriggered routes or the default; so does any other message
- * from the owner (`by: "own"`), whichever of his accounts sent it.
+ * from the owner (`by: "own"`), whichever of his accounts sent it. A typed call (`@`, `#`, plain) of a name another
+ * owner's assistant in the group goes by too (`ctx.foreignNames`) calls none of this account's responders: the message
+ * goes on as an uncalled one and the decision carries `ambiguous: {name}` (owner, 2026-12-22).
  *
  * @param {object} msg - a normalized message: threadId, threadType (dm|group), senderId, text, type, replyTo, isSelf
  * @param {object} ctx
@@ -932,6 +964,9 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  *   the user each names (`-1`: @All)
  * @param {Array<string[]>} [ctx.peerNames] - in a group, the names (their words, {@link nameWords}) other users'
  *   assistants go by there: calling one of them in call position, plain name included, addresses the message elsewhere
+ * @param {Array<string[]>} [ctx.foreignNames] - of those, the ones of assistants that are not the owner's (another
+ *   owner's account): one that is also a name of this account's responders makes a typed call of it ambiguous, a call
+ *   of neither (`ambiguous: {name}`, owner 2026-12-22); unset: `ctx.peerNames`
  * @param {Set<string>} [ctx.ownerIds] - the ids found for the owner's phone numbers
  * @param {string[]} [ctx.agentMarks] - the marks of the account's own agents ({@link aiFromOwnerAccount})
  * @param {{by: "owner"|"service", loop?: boolean}|null} [ctx.ai] - the message is an AI's sent through another account
@@ -950,7 +985,8 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * @param {(slug: string) => {online: boolean, since: number}} [ctx.connectionOf] - a client agent's connection
  *   (src/mcp/agents.js connectionState); unset: every agent counts as connected
  * @returns {{to: string, by: string, ruleId: string|null, observers: string[], before?: string,
- *   reason?: "disabled", queued?: boolean, text?: string, owner: boolean, trace: string[], notice?: object}}
+ *   reason?: "disabled", queued?: boolean, text?: string, owner: boolean, trace: string[], notice?: object,
+ *   ambiguous?: {name: string}}}
  */
 export function decide(msg, ctx) {
     const { cfg, agents = [], now = Date.now(), labelsOf = () => [], sentByOf = () => null, state = {} } = ctx;
@@ -980,7 +1016,10 @@ export function decide(msg, ctx) {
         t.who === "anyone" ||
         (t.who === "people" && isPerson(t.users, t.phones)) ||
         (t.who === "labels" && Boolean(senderId) && anyLabel(t.labels, labelsOf(senderId) ?? [], labelIds));
-    const result = (to, by, extra = {}) => withFallback({ to, by, ruleId: null, observers: [], ...extra });
+    // A typed call of a name another owner's assistant in this group goes by too (set below, step 1): no call, said here.
+    let ambiguous = null;
+    const result = (to, by, extra = {}) =>
+        withFallback({ to, by, ruleId: null, observers: [], ...(ambiguous ? { ambiguous } : {}), ...extra });
     const agentOf = (slug) => agents.find((a) => a.slug === slug) ?? null;
 
     // Whether an agent is turned off (by the owner, or past the plan's allowance): the only thing that stops a message
@@ -1090,6 +1129,22 @@ export function decide(msg, ctx) {
     const ats = calls.filter((w) => w.startsWith("@"));
     // The forms a responder's own short name and call names call in (routing.callForms; both by default).
     const formsOf = (slug) => cfg.callForms?.[slug] ?? CALL_FORMS;
+    // In a group where another owner's assistant goes by a name of one of this account's responders (both "AI"), a
+    // typed "@AI …", "#AI" or "AI, …" calls neither (owner, 2026-12-22): none of this account's responders is called by
+    // a name, a short name or a call name, and the message goes on as an uncalled one (`ambiguous` says which name).
+    // A real mention of the account, a reply quoting one of its agents' messages and a route's own trigger still call;
+    // so does the owner only by those.
+    if (msg.threadType === "group" && msg.channel?.kind !== "bot" && !ctx.myDocuments)
+        ambiguous = ambiguousCall(callText ?? "", {
+            others: Array.isArray(ctx.foreignNames) ? ctx.foreignNames : ctx.peerNames,
+            mine: [
+                ...agents.map((a) => [a.slug, [a.slug]]),
+                ...Object.entries(cfg.callNames ?? {}).flatMap(([s, names]) => names.map((n) => [s, n])),
+            ].filter(([s]) => agentOf(s)),
+            calls,
+            formsOf,
+        });
+    if (ambiguous) trace.push(`${ambiguous.name}: another user's assistant goes by this name too, not a call`);
     // The owner's own My Documents with a handler set (`cfg.myDocuments`): only a tagged message is for an agent; the
     // rest is his notes and files, observed only (owner, 2026-12-02).
     const md = ctx.myDocuments && cfg.myDocuments ? cfg.myDocuments : null;
@@ -1165,10 +1220,11 @@ export function decide(msg, ctx) {
     // lets use its trigger (anyone, the people or the labels it names; owner, 2026-11-30).
     const openTo = (slug) =>
         cfg.routes.some((r) => r.enabled && r.target === slug && r.match.trigger && mayCall(r.match.trigger));
-    const atSlug = several
+    const byNameOff = several || Boolean(ambiguous);
+    const atSlug = byNameOff
         ? null
         : (ats.map((t) => bareWord(t)).find((t) => agentOf(t) && formsOf(t).includes("@")) ?? null);
-    const tagSlug = several
+    const tagSlug = byNameOff
         ? null
         : (tags.map((t) => bareWord(t)).find((t) => agentOf(t) && formsOf(t).includes("#")) ?? null);
     const slugCalled = atSlug ?? tagSlug;
@@ -1180,7 +1236,7 @@ export function decide(msg, ctx) {
     }
     // A responder's other names, as the console shows them (`callNames`: the Companion's "@AI", "Shop AI"): a call like
     // its own short name, from the owner, or from a sender a route to it lets use its trigger (owner, 2026-12-07).
-    for (const [slug, names] of several ? [] : Object.entries(cfg.callNames ?? {})) {
+    for (const [slug, names] of byNameOff ? [] : Object.entries(cfg.callNames ?? {})) {
         if (!agentOf(slug) || !(fromOwner || openTo(slug))) continue;
         for (const name of names) {
             const hit = nameCalled(callText ?? "", name, formsOf(slug));
@@ -1202,12 +1258,12 @@ export function decide(msg, ctx) {
             if (!mayCall(r.match.trigger) || !otherConditions(r, { skipTrigger: true })) continue;
             if (!hits.has(r.target)) hits.set(r.target, r);
         }
-        for (const t of anywhere) {
+        for (const t of ambiguous ? [] : anywhere) {
             const slug = bareWord(t);
             if (agentOf(slug) && formsOf(slug).includes("#") && (fromOwner || openTo(slug)) && !hits.has(slug))
                 hits.set(slug, null);
         }
-        for (const [slug, names] of anywhere.length ? Object.entries(cfg.callNames ?? {}) : []) {
+        for (const [slug, names] of anywhere.length && !ambiguous ? Object.entries(cfg.callNames ?? {}) : []) {
             if (!agentOf(slug) || !formsOf(slug).includes("#") || !(fromOwner || openTo(slug)) || hits.has(slug))
                 continue;
             if (names.some((n) => tagCalledAnywhere(callText ?? "", n))) hits.set(slug, null);
@@ -1310,6 +1366,7 @@ export function decide(msg, ctx) {
         const text = callText ?? "";
         const anyTags = hashtagsOutsideQuotes(text);
         const namesMine =
+            Boolean(ambiguous) ||
             callsNamedSomeone ||
             anyTags.some((t) => namedBy(t, false).size > 0) ||
             Object.entries(cfg.callNames ?? {}).some(
@@ -1357,7 +1414,7 @@ export function decide(msg, ctx) {
     // In a group, a message a route or the default gives to the very responder it names was a call of it all the same
     // (a sender no route lets call it by name, the default being that responder): it says so (`trigger`), so the
     // responder knows it was asked and one account of the owner's answers it (owner, 2026-12-13).
-    const byName = (to) => (inGroup && !several && agentOf(to) && namesResponder(to) ? "trigger" : null);
+    const byName = (to) => (inGroup && !byNameOff && agentOf(to) && namesResponder(to) ? "trigger" : null);
     function namesResponder(slug) {
         const text = callText ?? "";
         if ([word, ...calls].some((w) => namedBy(w, w === word).has(slug))) return true;

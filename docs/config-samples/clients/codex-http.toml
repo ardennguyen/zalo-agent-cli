@@ -1,0 +1,38 @@
+# Codex over HTTP: ~/.codex/config.toml (or `codex mcp add zalo --url https://zalo.example.com/mcp`).
+# The token stays in the environment: export ZALO_MCP_TOKEN before starting Codex.
+[mcp_servers.zalo]
+url = "https://zalo.example.com/mcp"
+bearer_token_env_var = "ZALO_MCP_TOKEN"
+# zalo_wait_for_message waits up to 300 s; Codex stops a tool call after 60 s by default.
+tool_timeout_sec = 330
+startup_timeout_sec = 30
+default_tools_approval_mode = "writes"
+# An agent that only reads and answers: list the tools it gets (the rest stay hidden from it).
+enabled_tools = [
+    "zalo_get_messages",
+    "zalo_wait_for_message",
+    "zalo_mark_read",
+    "zalo_get_history",
+    "zalo_search_messages",
+    "zalo_search_threads",
+    "zalo_get_group_members",
+    "zalo_view_media",
+    "zalo_send_message",
+    "zalo_react",
+    "zalo_inbox",
+]
+
+[mcp_servers.zalo.tools.zalo_get_messages]
+approval_mode = "approve"
+
+[mcp_servers.zalo.tools.zalo_wait_for_message]
+approval_mode = "approve"
+
+[mcp_servers.zalo.tools.zalo_mark_read]
+approval_mode = "approve"
+
+[mcp_servers.zalo.tools.zalo_get_history]
+approval_mode = "approve"
+
+[mcp_servers.zalo.tools.zalo_search_messages]
+approval_mode = "approve"

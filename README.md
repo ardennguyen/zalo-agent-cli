@@ -25,13 +25,14 @@ Engine do dự án tự viết theo giao thức của Zalo (từ 3.0, không cò
 > Lệnh `oa`, `zbs`, `social` và `bot` là ngoại lệ — chúng dùng **API chính thức** của Zalo (OA, ZBS, Social API, Zalo Bot API), không có rủi ro ban.
 
 > [!TIP]
-> **AI Agent Skill** — Dùng với OpenClaw, Claude Code, hoặc bất kỳ agent nào hỗ trợ SKILL.md:
+> **Agent Skill** — các skill nhỏ cho Claude Code, Codex, Antigravity và mọi agent hỗ trợ SKILL.md, mỗi việc một skill, viết cho các MCP tool ([`skills/`](skills/)):
 > ```bash
-> clawhub install zalo-agent          # OpenClaw (từ ClawHub registry)
-> cp -r skill/ ~/.claude/skills/zalo-agent/   # Claude Code
+> zalo-mcp init --skills claude            # .claude/skills của dự án (Claude Code)
+> zalo-mcp init --skills agents --scope user   # ~/.agents/skills (Codex, Antigravity)
+> clawhub install zalo-agent               # OpenClaw: skill dùng CLI
 > ```
 > 27 nhóm lệnh · 349 lệnh · listen mode + webhook · 60+ ngân hàng VN · đa tài khoản + proxy
-> Xem [skill/SKILL.md](skill/SKILL.md) · [Tham chiếu lệnh đầy đủ](skill/references/command-reference.md) · [Eval scenarios](skill/evals/)
+> Xem [docs/skills.vi.md](docs/skills.vi.md) · [Hướng dẫn CLI](skill/README.md) · [Tham chiếu lệnh đầy đủ](skill/references/command-reference.md) · [Eval scenarios](skill/evals/)
 
 > [!NOTE]
 > **Zalo Official Account (OA) và ZBS** — API chính thức của Zalo OA và ZBS Template Message:
@@ -207,7 +208,8 @@ Xem thêm: [Đa tài khoản & Proxy](https://github.com/ardennguyen/zalo-agent-
 | [docs/configuration.vi.md](docs/configuration.vi.md) ([EN](docs/configuration.md)) | Mọi biến môi trường, khóa `mcp-config.json` / `storage.json`, chính sách runtime, hạn mức, hiện diện on-demand, `groups.onLeave` và các cách cấu hình khuyến nghị |
 | [docs/config-samples/use-cases/](docs/config-samples/use-cases/) | Bộ file cấu hình đầy đủ cho từng trường hợp: máy cá nhân (stdio), LAN qua HTTP, VPS vài tài khoản, backend CRM, SaaS với KMS (README song ngữ) |
 | [docs/security.vi.md](docs/security.vi.md) ([EN](docs/security.md)) | Mã hóa dữ liệu trên đĩa: những gì được niêm phong, bộ cung cấp khóa (DPAPI, systemd-creds, KMS, passphrase), lớp dkey, nâng cấp từ 2.x, row MAC, file xuất mã hóa bằng mật khẩu, sao lưu và xử lý sự cố |
-| [skill/SKILL.md](skill/SKILL.md) | Skill cho AI agent |
+| [docs/skills.vi.md](docs/skills.vi.md) ([EN](docs/skills.md)) | Agent Skill cho AI client (`skills/`): danh sách, cách cài cho Claude Code, Codex, Antigravity |
+| [skill/README.md](skill/README.md) | Hướng dẫn CLI (tài liệu, không phải skill) |
 | [skill/references/command-reference.md](skill/references/command-reference.md) | Tham chiếu lệnh đầy đủ (nguồn chuẩn) |
 | [skill/references/mcp-guide.md](skill/references/mcp-guide.md) | Hướng dẫn MCP server (tiếng Việt) |
 | [skill/references/oa-command-reference.md](skill/references/oa-command-reference.md) | Tham chiếu lệnh OA và ZBS cho agent |
@@ -246,13 +248,14 @@ Its engine is this project's own implementation of Zalo's protocol (since 3.0, n
 > The `oa`, `zbs`, `social` and `bot` commands are the exception — they use Zalo's **official APIs** (OA, ZBS, Social API, Zalo Bot API) and carry no ban risk.
 
 > [!TIP]
-> **AI Agent Skill** — Use with OpenClaw, Claude Code, or any SKILL.md-compatible agent:
+> **Agent Skills** — small skills for Claude Code, Codex, Antigravity and any SKILL.md-compatible agent, one per task, written for the MCP tools ([`skills/`](skills/)):
 > ```bash
-> clawhub install zalo-agent                    # OpenClaw (from ClawHub registry)
-> cp -r skill/ ~/.claude/skills/zalo-agent/     # Claude Code
+> zalo-mcp init --skills claude                  # the project's .claude/skills (Claude Code)
+> zalo-mcp init --skills agents --scope user     # ~/.agents/skills (Codex, Antigravity)
+> clawhub install zalo-agent                     # OpenClaw: the CLI skill
 > ```
 > 27 command groups · 349 commands · listen mode + webhook · 60+ VN banks · multi-account + proxy
-> See [skill/SKILL.md](skill/SKILL.md) · [Full command reference](skill/references/command-reference.md) · [Eval scenarios](skill/evals/)
+> See [docs/skills.md](docs/skills.md) · [CLI guide](skill/README.md) · [Full command reference](skill/references/command-reference.md) · [Eval scenarios](skill/evals/)
 
 > [!NOTE]
 > **Zalo Official Account (OA) and ZBS** — Zalo's official OA API and ZBS Template Message:
@@ -392,7 +395,8 @@ See also: [Multi-Account & Proxy](https://github.com/ardennguyen/zalo-agent-cli/
 | [docs/configuration.md](docs/configuration.md) ([VI](docs/configuration.vi.md)) | Every environment variable, `mcp-config.json` / `storage.json` key, the runtime policy, quotas, on-demand presence, `groups.onLeave`, and the recommended setups |
 | [docs/config-samples/use-cases/](docs/config-samples/use-cases/) | A complete config set per use case: desktop (stdio), LAN over HTTP, a VPS with a few accounts, a CRM backend, SaaS with KMS (bilingual READMEs) |
 | [docs/security.md](docs/security.md) ([VI](docs/security.vi.md)) | Encryption at rest: what is sealed, key providers (DPAPI, systemd-creds, KMS, passphrase), the dkey layer, upgrading from 2.x, row MACs, the password-encrypted export file, backups and incident steps |
-| [skill/SKILL.md](skill/SKILL.md) | AI agent skill |
+| [docs/skills.md](docs/skills.md) ([VI](docs/skills.vi.md)) | Agent Skills for AI clients (`skills/`): the list, installing them for Claude Code, Codex, Antigravity |
+| [skill/README.md](skill/README.md) | The CLI guide (documentation, not a skill) |
 | [skill/references/command-reference.md](skill/references/command-reference.md) | Exhaustive command reference (source of truth) |
 | [skill/references/mcp-guide.md](skill/references/mcp-guide.md) | MCP server guide (Vietnamese) |
 | [skill/references/oa-command-reference.md](skill/references/oa-command-reference.md) | OA and ZBS reference for agents |

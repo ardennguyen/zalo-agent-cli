@@ -1096,11 +1096,22 @@ Each setup lists the files and the commands. Replace `1000000000000000001` with 
 
 ### 3.1 Local · AI agent · stdio
 
-For Claude Code, Claude Desktop or Cursor on the machine that holds the account. No port, no token: the client starts the server and talks to it over stdin/stdout.
+For Claude Code, Claude Desktop, Codex, Antigravity or Cursor on the machine that holds the account. No port, no token: the client starts the server and talks to it over stdin/stdout.
 
 - Files: none required. Optional [`mcp-config/local-agent.json`](config-samples/mcp-config/local-agent.json) at `~/.zalo-agent-cli/mcp-config.json`.
-- Client: [`clients/claude-code-stdio.json`](config-samples/clients/claude-code-stdio.json) (`~/.claude/settings.json`, or the client's equivalent).
+- Client: one entry per client below; `zalo-mcp init --client claude|codex|antigravity [--account <ID>]` writes it and keeps the rest of the file.
 - Several accounts: one server entry per account, each with its own `--account`.
+- Agent Skills: `zalo-mcp init --skills claude|agents|both` ([skills.md](skills.md)).
+
+| Client | Where | Sample | Settings that matter |
+|---|---|---|---|
+| Claude Code | `.mcp.json` at the project root, or `claude mcp add --scope user zalo -- zalo-mcp --account <ID>` (never `~/.claude/settings.json`: no MCP server is read there) | [`claude-code-stdio.json`](config-samples/clients/claude-code-stdio.json), HTTP [`claude-code-http.json`](config-samples/clients/claude-code-http.json) | `"type": "http"` and `"Authorization": "Bearer ${ZALO_MCP_TOKEN}"` for HTTP (`.mcp.json` expands variables) |
+| Claude Desktop | `claude_desktop_config.json` | [`claude-desktop.json`](config-samples/clients/claude-desktop.json) | stdio only in this file |
+| Codex | `~/.codex/config.toml`, or a trusted project's `.codex/config.toml` (`codex mcp add zalo -- zalo-mcp --account <ID>` adds the table) | [`codex-stdio.toml`](config-samples/clients/codex-stdio.toml), [`codex-http.toml`](config-samples/clients/codex-http.toml) | `tool_timeout_sec = 330` (default 60: a 300-second `zalo_wait_for_message` is cut off), `startup_timeout_sec = 30`, `default_tools_approval_mode = "writes"` with `[mcp_servers.zalo.tools.<tool>] approval_mode = "approve"` for the reads, `enabled_tools` to give an agent fewer tools; HTTP: `url` + `bearer_token_env_var` |
+| Antigravity | `~/.gemini/config/mcp_config.json`, or a workspace's `.agents/mcp_config.json` | [`antigravity-stdio.json`](config-samples/clients/antigravity-stdio.json), [`antigravity-http.json`](config-samples/clients/antigravity-http.json) | `timeoutSeconds: 330` (default 180 a call); HTTP: `serverUrl` and `headers` (written as is: no variables, so keep the file private); `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` ([`antigravity-permissions.json`](config-samples/clients/antigravity-permissions.json): the reads; `mcp(zalo/*)` allows every tool, and guarded actions are still asked about by the server); server names without `_` |
+| Cursor | Cursor's `mcp.json` | as Claude Code | |
+
+Each client loads skills from its own folder (`.claude/skills` for Claude Code, `.agents/skills` for Codex and Antigravity). Run unattended (`claude -p`, `codex exec`, `agy -p`), a client cannot show a confirmation form: guarded actions then take the `confirm` or secure-link path ([guarded actions](../skills/zalo-guarded-actions/SKILL.md)), and a tool the client's approval settings do not allow is refused or cancelled, so allow what the agent needs.
 
 ### 3.2 Local · same machine · HTTP on loopback
 

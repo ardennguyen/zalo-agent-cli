@@ -8,7 +8,7 @@
  *       "agents": [
  *         {"slug": "dev", "name": "Dev", "credential": "apikey:0123456789ab", "mark": "🤖 Dev:"},
  *         {"slug": "ai", "name": "AI", "kind": "companion", "type": "service", "credential": "apikey:ba9876543210",
- *          "markDisplay": "everywhere"},
+ *          "voice": "assistant"},
  *         {"slug": "claude", "name": "Claude", "credential": "oauth:claude-ai", "delivery": "onDemand"}
  *       ]
  *     }
@@ -17,6 +17,12 @@
  * `oauth:<clientId>/<grantId>` (an OAuth client, or one grant of it), `legacy` (the deploy token), `open` (a server
  * that asks for no token), `stdio` or `stdio:<name>` (a local stdio server; the name is ZALO_MCP_AGENT). The agent is
  * never a name the caller types.
+ *
+ * Each agent's **voice** (owner, 2026-12-22) is how it speaks to everyone but the owner: `assistant` (its mark in front,
+ * `🤖 <name>:` or its own) or `me` (no mark: the owner's own voice). A Behaviour group (`routing.access.groups[j].voice`)
+ * sets it for its senders instead; the owner always gets `assistant`. An agent with no `voice` keeps what its older
+ * mark settings said: `markDisplay` `everywhere` (or `inherit` under the account's `marks: "shown"`) is `assistant`,
+ * `none` and `owner` (or `inherit` under `marks: "hidden"`) are `me` ({@link agentVoice}).
  *
  * This module has no imports: the policy schema (./policy-schema.js) checks the same shape with it.
  */
@@ -27,6 +33,11 @@ export const AGENT_KINDS = Object.freeze(["companion", "mcp-key", "mcp-oauth", "
 export const MARK_DISPLAYS = Object.freeze(["inherit", "everywhere", "owner", "none"]);
 export const ACCOUNT_MARKS = Object.freeze(["shown", "hidden"]);
 export const DELIVERIES = Object.freeze(["live", "onDemand"]);
+/**
+ * How a responder speaks to an audience (owner, 2026-12-22): `assistant` (as the owner's assistant, its mark in front)
+ * or `me` (as the owner, no mark). The owner himself always gets `assistant`.
+ */
+export const VOICES = Object.freeze(["assistant", "me"]);
 /**
  * What an agent is, set on its record and never guessed from its traffic: a `service` (the companion: woken when a
  * message comes, always ready, only turned off) or a `client` (an interactive client, such as an MCP session that can
@@ -78,6 +89,7 @@ export function checkAgents(value) {
             "credential",
             "mark",
             "markDisplay",
+            "voice",
             "delivery",
             "enabled",
             "since",
@@ -110,6 +122,10 @@ export function checkAgents(value) {
         const markDisplay = a.markDisplay ?? "inherit";
         if (!MARK_DISPLAYS.includes(markDisplay))
             return { error: `${at}.markDisplay is not one of ${MARK_DISPLAYS.join(", ")}` };
+        // Unset: the older mark settings decide ({@link agentVoice}), so an agent set up before 3.17.1 speaks as it did.
+        const voice = a.voice === undefined || a.voice === null ? null : a.voice;
+        if (voice !== null && !VOICES.includes(voice))
+            return { error: `${at}.voice is not one of ${VOICES.join(", ")}` };
         const delivery = a.delivery ?? (kind === "mcp-oauth" ? "onDemand" : "live");
         if (!DELIVERIES.includes(delivery)) return { error: `${at}.delivery is not one of ${DELIVERIES.join(", ")}` };
         const type = a.type ?? (kind === "companion" ? "service" : "client");
@@ -133,6 +149,7 @@ export function checkAgents(value) {
             credential,
             mark,
             markDisplay,
+            voice,
             delivery,
             enabled: a.enabled !== false,
             ...(since ? { since } : {}),
@@ -185,16 +202,49 @@ export function agentForCredential(agents, credential, agentHint = null, issuedA
 }
 
 /**
- * The mark text for one send, or "" when none goes on: the agent's display setting, else the account's.
+ * An agent's voice for everyone but the owner: its `voice`, else what its older mark settings said (`markDisplay`
+ * `everywhere`, or `inherit` under the account's marks shown: `assistant`; `none`, `owner`, or `inherit` under the
+ * account's marks hidden: `me`).
  *
  * @param {object|null} agent
- * @param {{marks?: "shown"|"hidden", ownerChat?: boolean}} opts - `ownerChat`: the send goes to My Documents
+ * @param {"shown"|"hidden"} [marks] - the account's older marks switch
+ * @returns {"assistant"|"me"}
+ */
+export function agentVoice(agent, marks = "shown") {
+    if (!agent) return "assistant";
+    if (VOICES.includes(agent.voice)) return agent.voice;
+    const display = agent.markDisplay ?? "inherit";
+    if (display === "inherit") return marks === "hidden" ? "me" : "assistant";
+    return display === "everywhere" ? "assistant" : "me";
+}
+
+/**
+ * An agent's voice for one audience (owner, 2026-12-22): the owner always gets `assistant`; a sender in a Behaviour
+ * group with its own `voice` gets that; anyone else the agent's own ({@link agentVoice}).
+ *
+ * @param {object|null} agent
+ * @param {{owner?: boolean, group?: {voice?: string}|null, marks?: "shown"|"hidden"}} [audience]
+ * @returns {"assistant"|"me"}
+ */
+export function voiceFor(agent, { owner = false, group = null, marks = "shown" } = {}) {
+    if (owner) return "assistant";
+    if (group && VOICES.includes(group.voice)) return group.voice;
+    return agentVoice(agent, marks);
+}
+
+/**
+ * The mark text for one send, or "" when none goes on: the agent's mark when its voice for the audience is `assistant`
+ * ({@link voiceFor}), none when it is `me`. In My Documents (`ownerChat`) the audience is the owner. With no audience
+ * given, the agent's voice for everyone but the owner.
+ *
+ * @param {object|null} agent
+ * @param {{marks?: "shown"|"hidden", ownerChat?: boolean, owner?: boolean, group?: {voice?: string}|null,
+ *   voice?: "assistant"|"me"|null}} [opts] - `ownerChat`: the send goes to My Documents; `owner`/`group`: who the send
+ *   answers; `voice`: the voice already worked out
  * @returns {string}
  */
-export function markFor(agent, { marks = "shown", ownerChat = false } = {}) {
+export function markFor(agent, { marks = "shown", ownerChat = false, owner = false, group = null, voice = null } = {}) {
     if (!agent) return "";
-    const display = agent.markDisplay === "inherit" ? (marks === "hidden" ? "none" : "everywhere") : agent.markDisplay;
-    if (display === "none") return "";
-    if (display === "owner" && !ownerChat) return "";
-    return agent.mark || defaultMark(agent);
+    const v = VOICES.includes(voice) ? voice : voiceFor(agent, { owner: owner || ownerChat, group, marks });
+    return v === "me" ? "" : agent.mark || defaultMark(agent);
 }

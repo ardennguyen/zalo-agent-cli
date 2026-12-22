@@ -79,7 +79,11 @@ const inGroup = (o) => ({ threadId: GROUP, threadType: "group", type: "text", ..
 
 describe("an AI's message through the owner's other account", () => {
     it("is no call on the other account, either way; what he types himself is his call", async () => {
-        const a = account({ ownId: A_ID, agents: AGENTS_A, routing: routingFor(B_SEEN_BY_A) });
+        const a = account({
+            ownId: A_ID,
+            agents: AGENTS_A,
+            routing: routingFor(B_SEEN_BY_A, { callNames: { ai: ["Main AI"] } }),
+        });
         const b = account({ ownId: B_ID, agents: AGENTS_B, routing: routingFor(A_SEEN_BY_B) });
 
         // A third person asks in the group; on A it goes to A's Companion by the default route.
@@ -118,23 +122,38 @@ describe("an AI's message through the owner's other account", () => {
         );
         assert.equal(tagged.route.to, "nobody");
 
-        // The owner typing on his other account is still the owner, with his rights.
-        const typed = await b.onIncoming(inGroup({ msgId: "m5", senderId: A_SEEN_BY_B, text: "#pm take this one" }));
+        // The owner typing on his other account is still the owner, with his rights; in a group his typed call names the
+        // account first, as anyone's does (owner, 2026-12-22).
+        const typed = await b.onIncoming(
+            inGroup({ msgId: "m5", senderId: A_SEEN_BY_B, text: "@Second #pm take this one" }),
+            { mentions: [{ uid: B_ID, pos: 0, len: 7 }], bareText: "#pm take this one" },
+        );
         assert.deepEqual([typed.route.to, typed.calls.pm.owner, typed.calls.pm.level], ["pm", true, "full"]);
         const typedA = await a.onIncoming(
-            inGroup({ msgId: "m6", senderId: B_SEEN_BY_A, text: "@ai what do you think" }),
+            inGroup({ msgId: "m6", senderId: B_SEEN_BY_A, text: "@Main Main AI, what do you think" }),
+            { mentions: [{ uid: A_ID, pos: 0, len: 5 }], bareText: "Main AI, what do you think" },
         );
         assert.deepEqual([typedA.route.to, typedA.calls.ai.owner], ["ai", true]);
+        // Without the mention, his "#pm" from another of his accounts is him talking to people.
+        const bare = await b.onIncoming(inGroup({ msgId: "m5b", senderId: A_SEEN_BY_B, text: "#pm take this one" }));
+        assert.deepEqual([bare.route.to, bare.route.by], ["nobody", "own"]);
         // What he says to people in the group, calling nobody, reaches no responder (owner, 2026-12-13).
         const talk = await a.onIncoming(inGroup({ msgId: "m7", senderId: B_SEEN_BY_A, text: "what do you think" }));
         assert.deepEqual([talk.route.to, talk.route.by, talk.calls], ["nobody", "own", undefined]);
     });
 
     it("reaches no Companion with routing off either", async () => {
-        const b = account({ ownId: B_ID, agents: AGENTS_B, routing: routingFor(A_SEEN_BY_B, { enabled: false }) });
+        const b = account({
+            ownId: B_ID,
+            agents: AGENTS_B,
+            routing: routingFor(A_SEEN_BY_B, { enabled: false, callNames: { ai: ["Second AI"] } }),
+        });
         const ai = await b.onIncoming(inGroup({ msgId: "m1", senderId: A_SEEN_BY_B, text: "🤖 Main AI: hi" }));
         assert.equal(ai.calls, undefined);
-        const typed = await b.onIncoming(inGroup({ msgId: "m2", senderId: A_SEEN_BY_B, text: "@ai hi" }));
+        const typed = await b.onIncoming(inGroup({ msgId: "m2", senderId: A_SEEN_BY_B, text: "@B Second AI, hi" }), {
+            mentions: [{ uid: B_ID, pos: 0, len: 2 }],
+            bareText: "Second AI, hi",
+        });
         assert.deepEqual([typed.calls.ai.owner, typed.calls.ai.level, typed.calls.ai.by], [true, "full", "trigger"]);
         const talk = await b.onIncoming(inGroup({ msgId: "m3", senderId: A_SEEN_BY_B, text: "hi" }));
         assert.deepEqual([talk.elsewhere, talk.calls], [true, undefined], "his words to people: not for the Companion");
@@ -180,7 +199,10 @@ describe("a reply quoting a routed message", () => {
         // Account B, whose agent PM the `#pm` route names.
         const a = account({ ownId: B_ID, agents: AGENTS_B, routing: routingFor(A_SEEN_BY_B) });
         await a.onIncoming(inGroup({ msgId: "q1", senderId: THIRD_SEEN_BY_A, text: "hello all" }));
-        await a.onIncoming(inGroup({ msgId: "q2", senderId: THIRD_SEEN_BY_A, text: "#pm the report" }));
+        await a.onIncoming(inGroup({ msgId: "q2", senderId: THIRD_SEEN_BY_A, text: "@Second #pm the report" }), {
+            mentions: [{ uid: B_ID, pos: 0, len: 7 }],
+            bareText: "#pm the report",
+        });
         // Someone else quoting a message the default route gave the Companion: routed as any message (here the
         // default again), not a reply call.
         const r1 = await a.onIncoming(
@@ -284,13 +306,20 @@ describe("AI messages across the service's accounts (exact, by the ids each engi
     const companion = (id) => [{ slug: "ai", name: `AI ${id}`, credential: `apikey:${id}abcdef01`, kind: "companion" }];
 
     /** One account of the fleet; `fleet` relays each AI send's event to every other account, as the controller does. */
-    function fleetAccount(fleet, { ownId, owners = [], enabled = true, settleMs = 300 }) {
+    function fleetAccount(fleet, { ownId, owners = [], enabled = true, settleMs = 300, callNames = undefined }) {
         const aiSends = createAiSends();
         const runtime = createRouterRuntime({
             routingNow: () =>
                 resolveRouting({
                     policy: {
-                        routing: { enabled, owners, default: { target: "ai" }, access: OPEN, agents: companion(ownId) },
+                        routing: {
+                            enabled,
+                            owners,
+                            default: { target: "ai" },
+                            access: OPEN,
+                            agents: companion(ownId),
+                            ...(callNames ? { callNames } : {}),
+                        },
                     },
                 }),
             getApi: () => ({ sendMessage: async () => ({ message: { msgId: `n${ownId}` } }) }),
@@ -381,7 +410,7 @@ describe("AI messages across the service's accounts (exact, by the ids each engi
     it("the owner's two accounts, unmarked AI messages: nobody either way; what he types is still his", async () => {
         const fleet = newFleet();
         const c = fleetAccount(fleet, { ownId: C_ID, owners: [E_SEEN_BY_C] });
-        const e = fleetAccount(fleet, { ownId: E_ID, owners: [C_SEEN_BY_E] });
+        const e = fleetAccount(fleet, { ownId: E_ID, owners: [C_SEEN_BY_E], callNames: { ai: ["AI"] } });
         await e.aiSends("e1");
         const onC = await c.runtime.onIncoming(shop({ msgId: "e1", senderId: E_SEEN_BY_C, text: "the summary" }));
         assert.deepEqual([onC.route.to, onC.route.by, onC.calls], ["nobody", "ai", undefined]);
@@ -389,7 +418,10 @@ describe("AI messages across the service's accounts (exact, by the ids each engi
         const onE = await e.runtime.onIncoming(shop({ msgId: "c1", senderId: C_SEEN_BY_E, text: "noted" }));
         assert.deepEqual([onE.route.to, onE.route.by, onE.calls], ["nobody", "ai", undefined]);
         // He types on C (no report: a person's send): E waits a moment for a report, none comes, it is his call.
-        const typed = await e.runtime.onIncoming(shop({ msgId: "t1", senderId: C_SEEN_BY_E, text: "@ai what next" }));
+        const typed = await e.runtime.onIncoming(
+            shop({ msgId: "t1", senderId: C_SEEN_BY_E, text: "@E @ai what next" }),
+            { mentions: [{ uid: E_ID, pos: 0, len: 2 }], bareText: "@ai what next" },
+        );
         assert.deepEqual([typed.ai, typed.calls.ai.owner, typed.calls.ai.level], [undefined, true, "full"]);
     });
 
@@ -410,9 +442,12 @@ describe("AI messages across the service's accounts (exact, by the ids each engi
 
     it("a report that comes after the decision takes back the owner's rights its message was given", async () => {
         const fleet = newFleet();
-        const c = fleetAccount(fleet, { ownId: C_ID, owners: [E_SEEN_BY_C], settleMs: 0 });
+        const c = fleetAccount(fleet, { ownId: C_ID, owners: [E_SEEN_BY_C], settleMs: 0, callNames: { ai: ["AI"] } });
         fleetAccount(fleet, { ownId: E_ID, owners: [C_SEEN_BY_E] });
-        const early = await c.runtime.onIncoming(shop({ msgId: "e9", senderId: E_SEEN_BY_C, text: "@ai done" }));
+        const early = await c.runtime.onIncoming(shop({ msgId: "e9", senderId: E_SEEN_BY_C, text: "@C @ai done" }), {
+            mentions: [{ uid: C_ID, pos: 0, len: 2 }],
+            bareText: "@ai done",
+        });
         assert.equal(early.calls.ai.owner, true, "taken for the owner while nothing said otherwise");
         const ai = { credential: "apikey:0123456789ab", agent: { slug: "ai" } };
         assert.equal(c.runtime.access(ai, "5999", "full", { forMsgId: "e9" }).ok, true, "the owner's, before");
@@ -602,17 +637,29 @@ describe("one answer per call among the owner's accounts in a group (routing.pee
             );
             assert.deepEqual([sent.route.to, sent.route.by], ["ai", "trigger"], `${from} answers its own`);
             const other = await acc[to].onIncoming(at({ msgId: `o-${from}`, senderId: seen, text: "@AI hello" }));
-            assert.deepEqual([other.route.to, other.route.by], ["nobody", "peer"], `${to} observes`);
+            // Not mentioned, the other account takes no typed call from his account (owner, 2026-12-22).
+            assert.deepEqual([other.route.to, other.route.by], ["nobody", "own"], `${to} observes`);
             assert.equal(other.calls, undefined);
         }
     });
 
-    it("a shared short name is one call too: '@ai' from his phone is answered by the main account only", async () => {
+    it("'@AI' from his phone calls no account until he tags one; the tagged one answers (owner, 2026-12-22)", async () => {
         const { a, b } = pair();
-        const onA = await a.onIncoming(at({ msgId: "p1", senderId: PERSON_SEEN_BY_A, text: "@ai xem giúp" }));
-        const onB = await b.onIncoming(at({ msgId: "p1", senderId: PERSON_SEEN_BY_B, text: "@ai xem giúp" }));
-        assert.deepEqual([onA.route.to, onA.route.by, onA.calls.ai.owner], ["ai", "trigger", true]);
-        assert.deepEqual([onB.route.to, onB.route.by], ["nobody", "peer"]);
+        const onA = await a.onIncoming(at({ msgId: "p1", senderId: PERSON_SEEN_BY_A, text: "@AI xem giúp" }));
+        const onB = await b.onIncoming(at({ msgId: "p1", senderId: PERSON_SEEN_BY_B, text: "@AI xem giúp" }));
+        assert.deepEqual([onA.route.to, onA.route.by], ["nobody", "own"]);
+        assert.deepEqual([onB.route.to, onB.route.by], ["nobody", "own"]);
+        const text = "@Main @AI xem giúp";
+        const tA = await a.onIncoming(at({ msgId: "p1b", senderId: PERSON_SEEN_BY_A, text }), {
+            mentions: [{ uid: A_ID, pos: 0, len: 5 }],
+            bareText: "@AI xem giúp",
+        });
+        const tB = await b.onIncoming(at({ msgId: "p1b", senderId: PERSON_SEEN_BY_B, text }), {
+            mentions: [{ uid: A_SEEN_BY_B, pos: 0, len: 5 }],
+            bareText: "@AI xem giúp",
+        });
+        assert.deepEqual([tA.route.to, tA.route.by, tA.calls.ai.owner], ["ai", "trigger", true]);
+        assert.deepEqual([tB.route.to, tB.route.by], ["nobody", "elsewhere"]);
     });
 
     it("the account his message @mentions answers, even the second one", async () => {
@@ -621,33 +668,44 @@ describe("one answer per call among the owner's accounts in a group (routing.pee
         const onA = await a.onIncoming(at({ ...tagged, senderId: PERSON_SEEN_BY_A }), {
             bareText: "@AI xem giúp",
             mentionIds: [B_SEEN_BY_A],
+            mentions: [{ uid: B_SEEN_BY_A, pos: 0, len: 7 }],
         });
         const onB = await b.onIncoming(at({ ...tagged, senderId: PERSON_SEEN_BY_B }), {
             bareText: "@AI xem giúp",
             mentionsMe: true,
             mentionIds: [B_ID],
+            mentions: [{ uid: B_ID, pos: 0, len: 7 }],
         });
-        assert.deepEqual([onA.route.to, onA.route.by], ["nobody", "peer"]);
+        assert.deepEqual([onA.route.to, onA.route.by], ["nobody", "elsewhere"]);
         assert.deepEqual([onB.route.to, onB.route.by], ["ai", "trigger"]);
     });
 
     it("his other account not in the group: this one answers", async () => {
         const { b } = pair();
         const { a } = pair({ inGroup: false });
-        assert.equal(
-            (await a.onIncoming(at({ msgId: "p3", senderId: PERSON_SEEN_BY_A, text: "@AI hi" }))).route.to,
-            "ai",
-        );
-        assert.equal(
-            (await b.onIncoming(at({ msgId: "p3", senderId: PERSON_SEEN_BY_B, text: "@AI hi" }))).route.to,
-            "nobody",
-        );
+        const text = "@Main @AI hi";
+        const onA = await a.onIncoming(at({ msgId: "p3", senderId: PERSON_SEEN_BY_A, text }), {
+            mentions: [{ uid: A_ID, pos: 0, len: 5 }],
+            bareText: "@AI hi",
+        });
+        assert.deepEqual([onA.route.to, onA.route.by], ["ai", "trigger"]);
+        const onB = await b.onIncoming(at({ msgId: "p3", senderId: PERSON_SEEN_BY_B, text }), {
+            mentions: [{ uid: A_SEEN_BY_B, pos: 0, len: 5 }],
+            bareText: "@AI hi",
+        });
+        assert.equal(onB.route.to, "nobody");
     });
 
     it("routing off: the second account's Companion gets no call and the message says another answers", async () => {
         const { a, b } = pair({ enabled: false });
-        const onA = await a.onIncoming(at({ msgId: "p4", senderId: PERSON_SEEN_BY_A, text: "@AI hi" }));
-        const onB = await b.onIncoming(at({ msgId: "p4", senderId: PERSON_SEEN_BY_B, text: "@AI hi" }));
+        const onA = await a.onIncoming(at({ msgId: "p4", senderId: PERSON_SEEN_BY_A, text: "@Main @AI hi" }), {
+            mentions: [{ uid: A_ID, pos: 0, len: 5 }],
+            bareText: "@AI hi",
+        });
+        const onB = await b.onIncoming(at({ msgId: "p4", senderId: PERSON_SEEN_BY_B, text: "@Main @AI hi" }), {
+            mentions: [{ uid: A_SEEN_BY_B, pos: 0, len: 5 }],
+            bareText: "@AI hi",
+        });
         assert.equal(onA.calls.ai.owner, true);
         assert.equal(onA.elsewhere, undefined);
         assert.deepEqual([onB.elsewhere, onB.calls], [true, undefined]);

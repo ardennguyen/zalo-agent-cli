@@ -613,8 +613,15 @@ export function createAccessApi({
                         ownCallsOnly: m.fromOwner === true && m.fromDevice === true && m.myDocuments !== true,
                         // `mentions` with the user each names: a group mention of the account calls its Companion, a
                         // leading one of another user addresses the message elsewhere (3.13).
+                        // A console that says only `mentionsMe` (no spans) tags the account: in a group a typed call
+                        // from anyone but the account counts only after a real mention of it (3.17.1).
                         ownId,
-                        mentions: Array.isArray(m.mentions) ? mentionSpans(m.mentions.slice(0, 50)) : [],
+                        mentions:
+                            Array.isArray(m.mentions) && m.mentions.length
+                                ? mentionSpans(m.mentions.slice(0, 50))
+                                : m.mentionsMe === true && ownId
+                                  ? [{ uid: String(ownId), pos: 0, len: 0 }]
+                                  : [],
                         // `labels`: the conversation's Zalo labels; `senderLabels`: those on the sender's DM (a
                         // trigger for people with a label). Each `{id, text}` or the text.
                         labelsOf: (t) => {

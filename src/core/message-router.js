@@ -28,18 +28,22 @@
  *                        "," or ":" for a name), case and accents ignored ({@link myDocumentsCall}); with `routes` a
  *                        route's trigger or `@<agent>`. Anything else goes to nobody (observed only). Unset: My
  *                        Documents is routed like any chat.
- *     callNames          {<agent slug>: [names]}: the other names a responder answers to, as the console shows them (the
- *                        Companion's trigger, its name and its other names, "@AI", "Shop AI"): each calls it like a
- *                        trigger, `@Name` or `#Name` in call position, or the plain name as the whole message or
- *                        followed by "," or ":", a name of several words too ({@link nameCalled}; owner, 2026-12-07)
- *     callForms          {<agent slug>: ["@", "#"]}: the forms a responder's short name and call names call in, as a
- *                        route's trigger `forms` (`@` in call position, `#` anywhere outside quotes); left out: both. The
- *                        plain name always calls (owner, 2026-12-13: the Companion's call words take @, # or both)
+ *     callNames          {<companion slug>: [names]}: the Companion's handle and call words, as the console shows them
+ *                        ("@AI", "Shop AI"): each calls it like a trigger, `@Name` or `#Name` in call position, or the
+ *                        plain name as the whole message or followed by "," or ":", a name of several words too
+ *                        ({@link nameCalled}; owner, 2026-12-07). Names listed for any other agent call nobody: a routed
+ *                        agent is called by its routes' triggers only, and its short name is its MCP address only
+ *                        (owner, 2026-12-22)
+ *     callForms          {<companion slug>: ["@", "#"]}: the forms the Companion's call names call in, as a route's
+ *                        trigger `forms` (`@` in call position, `#` anywhere outside quotes); left out: both. The plain
+ *                        name always calls (owner, 2026-12-13: the Companion's call words take @, # or both)
  *     peers              {rank, accounts: [{phone, rank, names}]}: the owner's other accounts of the service, each with the
  *                        names that call its responders, and the order among them (the main account first): when a call
  *                        in a group would be taken by several of them, exactly one answers ({@link peerAnswers})
- *     mentionCalls       {self, all}: whether a real Zalo mention of this account in a group (`self`, default true) or
- *                        @All (`all`, default false) calls its Companion (`route.by: "mention"`; owner, 2026-12-13)
+ *     mentionCalls       {self, all}: whether a real Zalo mention of this account in a group by someone else (`self`,
+ *                        default false: "Leave it to me") or another person's @All (`all`, default true) calls its
+ *                        Companion (`route.by: "mention"`; owner, 2026-12-13, defaults 2026-12-22). The owner's own @All,
+ *                        from any of his accounts, never calls
  *
  * A target is an agent slug, `human` (the owner in the Zalo apps), `nobody`, or `staff:<id>`.
  *
@@ -69,7 +73,7 @@ export const MAX_CALL_NAMES = 20;
 /** The most words one route's trigger answers to (`match.trigger.words`). */
 export const MAX_TRIGGER_WORDS = 10;
 /** Whether a mention calls the Companion when `routing.mentionCalls` says nothing (shown as the default in the console). */
-export const MENTION_CALLS_DEFAULTS = Object.freeze({ self: true, all: false });
+export const MENTION_CALLS_DEFAULTS = Object.freeze({ self: false, all: true });
 
 /**
  * The forms a responder's short name and call names call in (`routing.callForms`, owner 2026-12-13), as a route's trigger
@@ -926,10 +930,18 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
 /**
  * Which handler gets one incoming message, and why. A message that calls a responder goes to it: a route's trigger
  * (`@word` or `#word` in call position ({@link callWords}: among the first words, or tags at the end; never further
- * into a sentence or in quotes), or a plain word first), `@<agent>`, or a reply quoting a message of the responder
- * (or one routed to it). Words that name two or more different responders call none of them. In a group the account need not be tagged first (owner, 2026-12-06); when it is, its tag is
- * left out before the call is read (`ctx.bareText`). With no call, the route rules decide: the table, a Zalo Bot's own
- * handler, then the default route.
+ * into a sentence or in quotes), or a plain word first), the Companion's call names (`callNames`), or a reply quoting a
+ * message of the responder (or one routed to it). A routed agent is called by its routes' triggers only: its short name
+ * and any call names listed for it call nobody (owner, 2026-12-22). Words that name two or more different responders
+ * call none of them.
+ *
+ * Typed calls (owner, 2026-12-22, restoring 2026-11-29): in a group, from anyone but the account itself (the owner's
+ * other accounts included), a trigger, a call name or a `#word` counts only when the message carries a real Zalo
+ * mention of the account (`@Account #dev …`); its tag is left out before the call is read (`ctx.bareText`). Typed on
+ * the account itself, the trigger alone calls. In a DM no mention is needed, and anyone may call: the Companion
+ * (Behaviour decides what it may do for him, by the level on `call`), an agent when its route's trigger `who` lets the
+ * sender use it. A typed call that does not count leaves the message an uncalled one. With no call, the route rules
+ * decide: the table, a Zalo Bot's own handler, then the default route.
  *
  * The account's own messages typed on a device (`ctx.ownCallsOnly`) are routed only when they call a responder; any
  * other is the owner talking to people, and goes to nobody.
@@ -937,9 +949,11 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * In a group (owner, 2026-12-13: one account per person, several accounts of one owner, accounts of different owners,
  * in any mix, each Companion answers only what is addressed to its account): after this account's own calls, a reply
  * quoting a message one of its agents sent goes to that agent (`by: "reply"`, before any mention; owner, 2026-12-21;
- * the owner's own reply calls only that way, never by quoting his own message or a person's);
+ * the owner's own reply calls only that way, never by quoting his own message or a person's, and in a DM, typed on
+ * the account itself, never by a quote at all: there only an explicit call counts, R1);
  * then a real Zalo mention of this account (`ctx.mentions` holding `ctx.ownId`, never the sender's own id) calls its
- * Companion when `routing.mentionCalls.self` allows it (@All when `mentionCalls.all` does; `by: "mention"`); then a
+ * Companion when `routing.mentionCalls.self` allows it (another person's @All when `mentionCalls.all` does, never the
+ * owner's own; `by: "mention"`); then a
  * reply quoting a message that called one of its responders. A message addressed elsewhere (a leading mention of another user, an `@word` in call position
  * or a `#word` naming none of this account's responders, a call to a name of one of the owner's other accounts or of
  * another user's assistant known in the group, `ctx.peerNames`, its plain name too) goes
@@ -985,8 +999,9 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * @param {(slug: string) => {online: boolean, since: number}} [ctx.connectionOf] - a client agent's connection
  *   (src/mcp/agents.js connectionState); unset: every agent counts as connected
  * @returns {{to: string, by: string, ruleId: string|null, observers: string[], before?: string,
- *   reason?: "disabled", queued?: boolean, text?: string, owner: boolean, trace: string[], notice?: object,
- *   ambiguous?: {name: string}}}
+ *   reason?: "disabled", calledBy?: string, queued?: boolean, text?: string, owner: boolean, trace: string[],
+ *   notice?: object, ambiguous?: {name: string}}} - `calledBy`: on a fallback, how the message reached the agent it
+ *   was for (`trigger`, `mention`, `reply`, `rule`, …): the call it keeps
  */
 export function decide(msg, ctx) {
     const { cfg, agents = [], now = Date.now(), labelsOf = () => [], sentByOf = () => null, state = {} } = ctx;
@@ -1021,6 +1036,24 @@ export function decide(msg, ctx) {
     const result = (to, by, extra = {}) =>
         withFallback({ to, by, ruleId: null, observers: [], ...(ambiguous ? { ambiguous } : {}), ...extra });
     const agentOf = (slug) => agents.find((a) => a.slug === slug) ?? null;
+    // The Companion's call names (its handle and call words): the only names that call (owner, 2026-12-22). A routed
+    // agent is called by its routes' triggers only.
+    const companionSlug = agents.find((a) => a.kind === "companion")?.slug ?? null;
+    const companionNames =
+        companionSlug && cfg.callNames?.[companionSlug] ? [[companionSlug, cfg.callNames[companionSlug]]] : [];
+
+    // In a group: the message's real Zalo mentions (never the sender's own id) and whether one is of this account.
+    const inGroup = msg.threadType === "group" && msg.channel?.kind !== "bot" && !ctx.myDocuments;
+    const ownId = ctx.ownId === undefined || ctx.ownId === null || ctx.ownId === "" ? null : String(ctx.ownId);
+    const spans =
+        inGroup && Array.isArray(ctx.mentions)
+            ? ctx.mentions.filter((m) => m && m.uid !== undefined && m.uid !== null)
+            : [];
+    const mentioned = new Set(spans.map((m) => String(m.uid)).filter((u) => u !== senderId));
+    const accountMentioned = Boolean(ownId) && mentioned.has(ownId);
+    // A typed call (a trigger, a call name, a `#word`) counts in a group only after a real mention of the account,
+    // unless the account itself sent it (owner, 2026-12-22, restoring 2026-11-29); in a DM always.
+    const typedOk = !inGroup || msg.isSelf === true || Boolean(ctx.ownCallsOnly) || accountMentioned;
 
     // Whether an agent is turned off (by the owner, or past the plan's allowance): the only thing that stops a message
     // reaching it. Presence never does (owner, 2026-11-27).
@@ -1058,20 +1091,23 @@ export function decide(msg, ctx) {
         }
         trace.push(`${a.slug} is turned off: fallback`);
         const route = r.ruleId ? cfg.routes.find((x) => x.id === r.ruleId) : null;
+        // The message keeps the call it was (owner, 2026-12-22): `calledBy` is how it reached the agent it was for.
         const fell = (to, extra = {}) => ({
             ...r,
             before: r.to,
             to,
             by: "fallback",
+            calledBy: r.by,
             reason: "disabled",
             notice: { owner: true },
             ...extra,
         });
-        // A Zalo Bot's message: the Companion, when it is on, before the default route (step 4b below).
-        const botCompanion = msg.channel?.kind === "bot" ? (companionOn()?.slug ?? null) : null;
+        // The Companion, when it is on, takes the work of an agent turned off, right after the route's own fallback
+        // list (owner, 2026-12-22: "if all routed agents are off, Companion takes the work automatically").
+        const companion = companionOn()?.slug ?? null;
         const steps = [
             ...(route?.fallback ?? []),
-            ...(botCompanion ? [botCompanion] : []),
+            ...(companion ? [companion] : []),
             cfg.default.target,
             ...(cfg.default.fallback ?? []),
         ];
@@ -1137,14 +1173,12 @@ export function decide(msg, ctx) {
     if (msg.threadType === "group" && msg.channel?.kind !== "bot" && !ctx.myDocuments)
         ambiguous = ambiguousCall(callText ?? "", {
             others: Array.isArray(ctx.foreignNames) ? ctx.foreignNames : ctx.peerNames,
-            mine: [
-                ...agents.map((a) => [a.slug, [a.slug]]),
-                ...Object.entries(cfg.callNames ?? {}).flatMap(([s, names]) => names.map((n) => [s, n])),
-            ].filter(([s]) => agentOf(s)),
+            mine: companionNames.flatMap(([s, names]) => names.map((n) => [s, n])),
             calls,
             formsOf,
         });
     if (ambiguous) trace.push(`${ambiguous.name}: another user's assistant goes by this name too, not a call`);
+    if (!typedOk) trace.push("a group message that does not mention the account: typed calls do not count");
     // The owner's own My Documents with a handler set (`cfg.myDocuments`): only a tagged message is for an agent; the
     // rest is his notes and files, observed only (owner, 2026-12-02).
     const md = ctx.myDocuments && cfg.myDocuments ? cfg.myDocuments : null;
@@ -1173,7 +1207,7 @@ export function decide(msg, ctx) {
         }
         trace.push("my documents: no agent for the handler, the routes decide");
     }
-    // The responders the call-position words name (a route's trigger or an agent's short name). Two or more different
+    // The responders the call-position words name (a route's trigger). Two or more different
     // ones: the message talks about them, it calls none of them (owner, 2026-12-06).
     const isPlainTrigger = (t) => !t.forms?.some((f) => f === "@" || f === "#");
     const namedBy = (w, first) => {
@@ -1186,7 +1220,6 @@ export function decide(msg, ctx) {
             if (sign && t.forms?.includes(sign) && triggerBares(t).includes(bare)) out.add(r.target);
             if (first && isPlainTrigger(t) && triggerPlains(t).some((p) => w === p || w === `${p}:`)) out.add(r.target);
         }
-        if (sign && agentOf(bare) && formsOf(bare).includes(sign)) out.add(bare);
         return out;
     };
     const named = new Set([...namedBy(word, true), ...calls.flatMap((t) => [...namedBy(t, false)])]);
@@ -1194,11 +1227,9 @@ export function decide(msg, ctx) {
     // Whether the call-position words name anyone (a route, an agent, a call name): then a `#word` further on is not read.
     const callsNamedSomeone =
         named.size > 0 ||
-        Object.entries(cfg.callNames ?? {}).some(([s, names]) =>
-            names.some((n) => nameCalled(callText ?? "", n, formsOf(s))),
-        );
+        companionNames.some(([s, names]) => names.some((n) => nameCalled(callText ?? "", n, formsOf(s))));
     if (several) trace.push("several responders named: not a call");
-    for (const r of several ? [] : cfg.routes) {
+    for (const r of several || !typedOk ? [] : cfg.routes) {
         if (!r.enabled || !r.match.trigger) continue;
         const t = r.match.trigger;
         const mayUse = mayCall(t);
@@ -1216,28 +1247,12 @@ export function decide(msg, ctx) {
         const isFirst = viaWord || ws.some((w) => lead(`@${w}`));
         return t.strip && !viaTag && isFirst ? { ...out, text: rest } : out;
     }
-    // The agent's own short name as a call: `@dev …` or `#dev`, from the owner, or from a sender a route to that agent
-    // lets use its trigger (anyone, the people or the labels it names; owner, 2026-11-30).
-    const openTo = (slug) =>
-        cfg.routes.some((r) => r.enabled && r.target === slug && r.match.trigger && mayCall(r.match.trigger));
-    const byNameOff = several || Boolean(ambiguous);
-    const atSlug = byNameOff
-        ? null
-        : (ats.map((t) => bareWord(t)).find((t) => agentOf(t) && formsOf(t).includes("@")) ?? null);
-    const tagSlug = byNameOff
-        ? null
-        : (tags.map((t) => bareWord(t)).find((t) => agentOf(t) && formsOf(t).includes("#")) ?? null);
-    const slugCalled = atSlug ?? tagSlug;
-    if (slugCalled && (fromOwner || openTo(slugCalled))) {
-        trace.push(`trigger ${atSlug ? "@" : "#"}${slugCalled}`);
-        return atSlug && bareWord(word) === atSlug
-            ? { ...result(slugCalled, "trigger"), text: rest }
-            : result(slugCalled, "trigger");
-    }
-    // A responder's other names, as the console shows them (`callNames`: the Companion's "@AI", "Shop AI"): a call like
-    // its own short name, from the owner, or from a sender a route to it lets use its trigger (owner, 2026-12-07).
-    for (const [slug, names] of byNameOff ? [] : Object.entries(cfg.callNames ?? {})) {
-        if (!agentOf(slug) || !(fromOwner || openTo(slug))) continue;
+    // A routed agent's short name never calls (owner, 2026-12-22: it is its MCP address only). The Companion's call
+    // names (its handle, "@AI", "Shop AI"; `callNames`) call it like a trigger, for anyone: what it may do for the sender
+    // is the Behaviour rules' (the level on `call`).
+    const byNameOff = several || Boolean(ambiguous) || !typedOk;
+    for (const [slug, names] of byNameOff ? [] : companionNames) {
+        if (!agentOf(slug)) continue;
         for (const name of names) {
             const hit = nameCalled(callText ?? "", name, formsOf(slug));
             if (!hit) continue;
@@ -1246,10 +1261,9 @@ export function decide(msg, ctx) {
         }
     }
     // 1b. `#word` anywhere in the message (owner, 2026-12-08: "#dev can be anywhere"), when nothing in call position
-    // named a responder: a route's word in its `#` form, an agent's short name, a responder's call name ("#AI",
-    // "#Shop AI"). Never in quotes; two or more different responders named that way call none of them; the caller must
-    // be allowed as above.
-    if (!several && !callsNamedSomeone) {
+    // named a responder: a route's word in its `#` form, the Companion's call name ("#AI", "#Shop AI"). Never in
+    // quotes; two or more different responders named that way call none of them; the caller must be allowed as above.
+    if (!several && !callsNamedSomeone && typedOk) {
         const anywhere = hashtagsOutsideQuotes(callText ?? "");
         const hits = new Map();
         for (const r of anywhere.length ? cfg.routes : []) {
@@ -1258,14 +1272,8 @@ export function decide(msg, ctx) {
             if (!mayCall(r.match.trigger) || !otherConditions(r, { skipTrigger: true })) continue;
             if (!hits.has(r.target)) hits.set(r.target, r);
         }
-        for (const t of ambiguous ? [] : anywhere) {
-            const slug = bareWord(t);
-            if (agentOf(slug) && formsOf(slug).includes("#") && (fromOwner || openTo(slug)) && !hits.has(slug))
-                hits.set(slug, null);
-        }
-        for (const [slug, names] of anywhere.length && !ambiguous ? Object.entries(cfg.callNames ?? {}) : []) {
-            if (!agentOf(slug) || !formsOf(slug).includes("#") || !(fromOwner || openTo(slug)) || hits.has(slug))
-                continue;
+        for (const [slug, names] of anywhere.length && !ambiguous ? companionNames : []) {
+            if (!agentOf(slug) || !formsOf(slug).includes("#") || hits.has(slug)) continue;
             if (names.some((n) => tagCalledAnywhere(callText ?? "", n))) hits.set(slug, null);
         }
         if (hits.size > 1) trace.push("#words anywhere name several responders: not a call");
@@ -1290,7 +1298,14 @@ export function decide(msg, ctx) {
     const qcli = msg.replyTo?.cliMsgId ? String(msg.replyTo.cliMsgId) : null;
     const routedTo = qid && !fromOwner ? (state.routedMessage?.(qid) ?? null) : null;
     const calledIt = Boolean(routedTo) && (!routedTo.by || CALL_KINDS.has(routedTo.by));
-    const sentByAgent = qid || qcli ? sentByOf(qid, qcli) : null;
+    // R1 (owner, 2026-12-22): in a DM, the account's own quote of a responder's message is the owner answering the
+    // person there, never a call; only an explicit call (above) counts.
+    const ownDmQuote =
+        (msg.isSelf === true || Boolean(ctx.ownCallsOnly)) &&
+        msg.threadType === "dm" &&
+        msg.channel?.kind !== "bot" &&
+        !ctx.myDocuments;
+    const sentByAgent = (qid || qcli) && !ownDmQuote ? sentByOf(qid, qcli) : null;
     const quoted = sentByAgent ?? (calledIt ? routedTo : null);
     const quotedAgent = quoted?.agent && !several ? agentOf(quoted.agent) : null;
     const replyCall = Boolean(quotedAgent) && !(quotedAgent.since && Date.parse(quoted.at) < quotedAgent.since);
@@ -1305,19 +1320,15 @@ export function decide(msg, ctx) {
 
     // 1c. A real Zalo mention of this account in a group calls its Companion, as its name would (owner, 2026-12-13):
     // only a mention span of the account's own id (a typed "@Name" without one is no mention), never a mention of the
-    // sender's own id, and @All only when the account's setting says so.
-    const inGroup = msg.threadType === "group" && msg.channel?.kind !== "bot" && !ctx.myDocuments;
-    const ownId = ctx.ownId === undefined || ctx.ownId === null || ctx.ownId === "" ? null : String(ctx.ownId);
-    const spans =
-        inGroup && Array.isArray(ctx.mentions)
-            ? ctx.mentions.filter((m) => m && m.uid !== undefined && m.uid !== null)
-            : [];
-    const mentioned = new Set(spans.map((m) => String(m.uid)).filter((u) => u !== senderId));
+    // sender's own id, and only when the account's setting says so (`self`, off by default: "Leave it to me"). Another
+    // person's @All calls it when `all` says so (on by default): it reads the chat and may say nothing. The owner's own
+    // @All, from any of his accounts, never calls (owner, 2026-12-22).
     const mc = cfg.mentionCalls ?? MENTION_CALLS_DEFAULTS;
-    if (inGroup && ((ownId && mc.self && mentioned.has(ownId)) || (mc.all && mentioned.has("-1")))) {
+    const allCalls = mc.all && mentioned.has("-1") && !fromOwner;
+    if (inGroup && ((mc.self && accountMentioned) || allCalls)) {
         const c = companionOn();
         if (c) {
-            trace.push(ownId && mentioned.has(ownId) ? "the account is mentioned" : "@All");
+            trace.push(mc.self && accountMentioned ? "the account is mentioned" : "@All");
             return result(c.slug, "mention");
         }
         trace.push("the account is mentioned, but its Companion is off");
@@ -1369,7 +1380,7 @@ export function decide(msg, ctx) {
             Boolean(ambiguous) ||
             callsNamedSomeone ||
             anyTags.some((t) => namedBy(t, false).size > 0) ||
-            Object.entries(cfg.callNames ?? {}).some(
+            companionNames.some(
                 ([s, names]) => formsOf(s).includes("#") && names.some((n) => tagCalledAnywhere(text, n)),
             );
         if (namesMine) return null;
@@ -1420,7 +1431,7 @@ export function decide(msg, ctx) {
         if ([word, ...calls].some((w) => namedBy(w, w === word).has(slug))) return true;
         if (hashtagsOutsideQuotes(text).some((t) => namedBy(t, false).has(slug))) return true;
         const f = formsOf(slug);
-        return (cfg.callNames?.[slug] ?? []).some(
+        return (slug === companionSlug ? (cfg.callNames?.[slug] ?? []) : []).some(
             (n) => Boolean(nameCalled(text, n, f)) || (f.includes("#") && tagCalledAnywhere(text, n)),
         );
     }
@@ -1609,13 +1620,46 @@ export function createRoutingMemory({ now = Date.now, onChange = () => {} } = {}
 }
 
 /**
- * The `@agents` answer: each agent, its presence and its trigger, for the owner reading it in a Zalo app.
+ * How each responder is called (owner, 2026-12-22): a routed agent by its enabled routes' trigger words, the Companion
+ * by its call names (`callNames`, in its `callForms`). One entry per set of forms, the words once and the forms once
+ * ("dev, code" with `@` or `#`); a plain word has no form.
  *
- * @param {Array<{slug: string, name: string, presence?: {state: string}}>} agents
+ * @param {string} slug
+ * @param {object} cfg - checked routing settings ({@link checkRouting})
+ * @param {{companion?: boolean}} [o] - the responder is the account's Companion
+ * @returns {Array<{words: string[], forms: string[]}>}
+ */
+export function callWordsOf(slug, cfg, { companion = false } = {}) {
+    const groups = new Map();
+    const add = (word, forms) => {
+        const key = forms.join("");
+        if (!groups.has(key)) groups.set(key, { words: [], forms: [...forms] });
+        const g = groups.get(key);
+        if (word && !g.words.includes(word)) g.words.push(word);
+    };
+    for (const r of cfg?.routes ?? []) {
+        if (!r.enabled || r.target !== slug || !r.match?.trigger) continue;
+        const t = r.match.trigger;
+        const forms = (t.forms ?? []).filter((f) => f === "@" || f === "#");
+        if (forms.length) for (const w of triggerBares(t)) add(w, forms);
+        else for (const w of triggerPlains(t)) add(w, []);
+    }
+    if (companion)
+        for (const n of cfg?.callNames?.[slug] ?? []) add(n.join(" "), [...(cfg.callForms?.[slug] ?? CALL_FORMS)]);
+    return [...groups.values()].filter((g) => g.words.length);
+}
+
+/**
+ * The `@agents` answer: each agent, how it is called ({@link callWordsOf}) and its presence, for the owner reading it in
+ * a Zalo app.
+ *
+ * @param {Array<{slug: string, name: string, kind?: string, presence?: {state: string}}>} agents
  * @param {string} lang - "vi" or "en"
+ * @param {object|null} [cfg] - checked routing settings: the routes' triggers and the Companion's call names
  * @returns {string}
  */
-export function agentsListText(agents, lang = "vi") {
+export function agentsListText(agents, lang = "vi", cfg = null) {
+    const en = lang === "en";
     const state = {
         vi: {
             ready: "sẵn sàng",
@@ -1633,16 +1677,21 @@ export function agentsListText(agents, lang = "vi") {
             idle: "not seen",
             disabled: "off",
         },
-    }[lang === "en" ? "en" : "vi"];
-    const head = lang === "en" ? "Agents on this account:" : "Các trợ lý của tài khoản này:";
+    }[en ? "en" : "vi"];
+    const or = en ? " or " : " hoặc ";
+    const head = en ? "Agents on this account:" : "Các trợ lý của tài khoản này:";
+    const callsOf = (a) => {
+        const list = callWordsOf(a.slug, cfg, { companion: a.kind === "companion" });
+        if (!list.length) return en ? "no trigger" : "chưa có từ gọi";
+        return list.map((g) => g.words.join(", ") + (g.forms.length ? ` · ${g.forms.join(or)}` : "")).join("; ");
+    };
     const lines = agents.map(
-        (a) => `• ${a.name} (@${a.slug}): ${state[a.presence?.state] ?? a.presence?.state ?? "?"}`,
+        (a) => `• ${a.name} (${callsOf(a)}): ${state[a.presence?.state] ?? a.presence?.state ?? "?"}`,
     );
-    const foot =
-        lang === "en"
-            ? "Write @<name> at the start of a message to talk to one. Each agent works by the rules you set for " +
-              "the people in a conversation."
-            : "Gõ @<tên> ở đầu tin để nói với một trợ lý. Mỗi trợ lý làm việc theo các quy tắc bạn đặt cho những " +
-              "người trong cuộc trò chuyện.";
+    const foot = en
+        ? "Call one by its trigger (#dev). In a group, others tag the account first: @Account #dev. Each agent works " +
+          "by the rules you set for the people in a conversation."
+        : "Gọi một trợ lý bằng từ gọi của nó (#dev). Trong nhóm, người khác gắn thẻ tài khoản trước: @TàiKhoản #dev. " +
+          "Mỗi trợ lý làm việc theo các quy tắc bạn đặt cho những người trong cuộc trò chuyện.";
     return [head, ...(lines.length ? lines : ["–"]), foot].join("\n");
 }

@@ -321,15 +321,16 @@ export const POLICY_KEYS = Object.freeze({
     "routing.settings": { check: routingPart("settings") },
     "routing.awayNotice": { check: routingPart("awayNotice"), scopes: ["account"] },
     "routing.myDocuments": { check: routingPart("myDocuments"), scopes: ["account"] },
-    // The other names each responder answers to, as the console shows them (the Companion's trigger and names): each a
-    // call like a trigger (src/core/message-router.js nameCalled; 3.9.2).
+    // The Companion's handle and call words, as the console shows them: each a call like a trigger
+    // (src/core/message-router.js nameCalled; 3.9.2). Names listed for a routed agent call nobody since 3.17.1.
     "routing.callNames": { check: routingPart("callNames"), scopes: ["account"] },
     // The owner's other accounts of the service and the names that call their responders: one answer per call among
     // them in a group (src/core/message-router.js peerAnswers; 3.9.2).
     "routing.peers": { check: routingPart("peers"), scopes: ["account"] },
-    // Whether a real Zalo mention of the account (`self`, default true) or @All (`all`, default false) in a group calls
-    // its Companion (src/core/message-router.js decide; 3.13.0).
+    // The forms the Companion's call names call in (`@`, `#` or both).
     "routing.callForms": { check: routingPart("callForms"), scopes: ["account"] },
+    // Whether a real Zalo mention of the account by someone else (`self`, default false) or another person's @All
+    // (`all`, default true) in a group calls its Companion (src/core/message-router.js decide; 3.13.0, defaults 3.17.1).
     "routing.mentionCalls": { check: routingPart("mentionCalls"), scopes: ["account"] },
     // The owner's guidelines for the routed agents, and the agents that may read the Chat history brief
     // (src/core/agent-guidelines.js; `zalo_inbox` `guidelines` and `brief`).

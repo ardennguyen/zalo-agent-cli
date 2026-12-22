@@ -864,8 +864,9 @@ export function registerTools(
     // The daemon's Companion Router (src/mcp/router-runtime.js); absent in a bare test server.
     const router = buffer?.router ?? null;
     const callerOf = (consumer = null) => resolveCaller(server?.caller ?? null, routingNow(), consumer);
-    // The mark this caller's text starts with in this conversation ("" for none), by the agent's and account's settings.
-    const markOf = (who, threadId) => {
+    // The mark this caller's text starts with in this conversation ("" for none): the agent's mark when its voice for
+    // the people it answers is `assistant` (src/core/routing-policy.js markFor; the owner always gets `assistant`).
+    const markOf = (who, threadId, named = {}) => {
         if (!who.agent || who.agent.enabled === false) return "";
         let send2meId = null;
         try {
@@ -874,7 +875,13 @@ export function registerTools(
             /* no context: not My Documents */
         }
         const ownerChat = [ownIdOf(api), send2meId].some((id) => id && String(id) === String(threadId));
-        return markFor(who.agent, { marks: routingNow().marks, ownerChat });
+        let audience = { owner: false, group: null };
+        try {
+            audience = router?.audienceOf?.(threadId, named) ?? audience;
+        } catch {
+            /* no router decision: the agent's own voice */
+        }
+        return markFor(who.agent, { marks: routingNow().marks, ownerChat, ...audience });
     };
 
     // A send tool's handler, run through the daemon's record of the agents' own sends (src/mcp/self-messages.js), the
@@ -962,7 +969,9 @@ export function registerTools(
         if (!bots) return err("BOT_UNKNOWN: this server runs no Zalo Bot");
         const refusal = botSendRefusal(args);
         if (refusal) return err(refusal);
-        const mark = who ? markOf(who, args.threadId) : "";
+        const mark = who
+            ? markOf(who, args.threadId, { forMsgId: args.forMsgId ?? null, callId: args.callId ?? null })
+            : "";
         const text = args.text ? (mark ? prefixMark({ text: args.text }, mark).text : args.text) : undefined;
         // A voice file goes as a file: the Bot API sends an AAC file as a voice message.
         const items = Array.isArray(args.files)
@@ -1528,6 +1537,8 @@ export function registerTools(
                     quoteMsgId,
                     urgency: urgencyIn,
                     format: formatIn,
+                    forMsgId = null,
+                    callId = null,
                 },
                 _extra,
                 who = null,
@@ -1541,7 +1552,7 @@ export function registerTools(
                 }
                 const { threadId, threadType } = thread;
                 // The caller's agent mark (src/mcp/agents.js), in front of every text and caption it sends here.
-                const mark = who ? markOf(who, threadId) : "";
+                const mark = who ? markOf(who, threadId, { forMsgId, callId }) : "";
                 const marked = (t) => (mark ? prefixMark({ text: t || "" }, mark).text : t);
                 // A caption is read as a text is: its `@[userId]` tokens become the names, and the tags go with the
                 // media message (photo, link), or with the caption sent beside it, so every device, the phones

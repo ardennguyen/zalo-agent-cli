@@ -358,7 +358,7 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   "agents": [
     {"slug": "dev", "name": "Dev", "credential": "apikey:0123456789ab"},
     {"slug": "ai", "name": "AI", "kind": "companion", "credential": "apikey:ba9876543210", "mark": "🤖 AI:"},
-    {"slug": "claude", "name": "Claude", "credential": "oauth:claude-app", "markDisplay": "owner"}
+    {"slug": "claude", "name": "Claude", "credential": "oauth:claude-app", "voice": "me"}
   ]
 }
 ```
@@ -375,10 +375,16 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   làm audience. Token như vậy mở được địa chỉ đó và `/mcp`, không bao giờ mở địa chỉ của agent khác; nó là agent gắn bằng
   `connector:<slug>`, hoặc không là agent nào khi chưa có agent như thế (từ chối mặc định). Các thông tin xác thực khác
   (API key, token triển khai) dùng ở địa chỉ này như ở `/mcp`.
-- **`mark`** (mặc định `🤖 <name>:`) được thêm vào đầu mọi văn bản và chú thích agent gửi bằng `zalo_send_message`, trừ
-  khi văn bản đã bắt đầu bằng nó. **`marks`** (`shown`, mặc định, hoặc `hidden`) là thiết lập của tài khoản;
-  **`markDisplay`** của agent ghi đè nó: `inherit` (mặc định), `everywhere`, `owner` (chỉ trong My Documents) hoặc
-  `none`.
+- **`voice`** (3.17.1): agent nói với mọi người trừ chủ theo giọng nào, `assistant` (là trợ lý của chủ: **`mark`** của
+  nó, mặc định `🤖 <name>:`, được thêm vào đầu mọi văn bản và chú thích nó gửi bằng `zalo_send_message`, trừ khi văn
+  bản đã bắt đầu bằng nó) hoặc `me` (là chính chủ: không có dấu). Với chủ luôn là `assistant`, kể cả trong My
+  Documents. `voice` riêng của một nhóm Hành vi (`routing.access.groups[j].voice`, bên dưới) thắng cho những người gửi
+  thuộc nhóm đó. Mỗi tin agent nhận mang giọng của nó với người gửi trong `call.voice`, và tin gửi để trả lời một tin
+  (`forMsgId`) được gắn dấu theo giọng với người gửi đó (không nêu tin nào: theo nhóm Hành vi của những người trong
+  cuộc trò chuyện). Agent không có `voice` giữ đúng điều các thiết lập cũ nói, đọc một lần: **`marks`** của tài khoản
+  (`shown`, mặc định, hoặc `hidden`) và **`markDisplay`** của agent (`inherit`, mặc định, `everywhere`, `owner`,
+  `none`): `everywhere`, hoặc `inherit` khi dấu hiện, là `assistant`; `none`, `owner`, hoặc `inherit` khi dấu ẩn, là
+  `me`.
 - **`type`**: `service` (mặc định cho loại `companion`) hoặc `client` (mặc định cho mọi loại khác). Dịch vụ được đánh
   thức khi có tin: luôn `ready` (sẵn sàng), không bao giờ vắng, và chỉ khi tắt (`enabled: false`) thì tin của nó mới
   không tới. Client (ứng dụng tương tác, như một phiên MCP có thể đóng) có thể ngoại tuyến (bên dưới). Đặt trên bản ghi, không bao giờ đoán
@@ -398,11 +404,19 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
 (src/core/message-router.js) và gắn vào tin dưới dạng `route: {to, by, ruleId, observers}` (cả trong
 webhook). Trước hết là các **lệnh gọi**: **từ kích hoạt** của một luồng (`word` và danh sách `words`, tối đa 10: `@từ` ở vị trí gọi, `#từ` ở vị trí gọi
 hoặc, khi không từ nào ở vị trí gọi nêu một người xử lý, ở bất kỳ đâu ngoài ngoặc kép,
-từ chủ, hoặc từ bất kỳ ai nếu luồng cho phép; từ kích hoạt được bỏ khỏi `text` và giữ trong `rawText`), tên ngắn của
-chính agent (`@dev …` hoặc `#dev`, từ chủ, hoặc từ bất kỳ ai nếu một luồng tới agent đó cho mọi người dùng từ kích hoạt
-của nó), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã gọi agent đó (tin trả lời của chính chủ chỉ gọi một agent
-khi trích một tin agent đó đã gửi, 3.17.0: xem **Tin trả lời là một cuộc gọi** bên dưới). Trong nhóm, lệnh gọi không cần
-gắn thẻ tài khoản; khi tài khoản được gắn thẻ, thẻ đó được bỏ đi trước khi đọc lệnh gọi. Sau đó là bảng **luồng** (khớp
+từ chủ, hoặc từ bất kỳ ai nếu luồng cho phép; từ kích hoạt được bỏ khỏi `text` và giữ trong `rawText`), tên gọi của
+Trợ lý (`routing.callNames`), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã gọi agent đó (tin trả lời của
+chính chủ chỉ gọi một agent khi trích một tin agent đó đã gửi, 3.17.0: xem **Tin trả lời là một cuộc gọi** bên dưới).
+**Agent được phân công chỉ được gọi bằng từ kích hoạt của các luồng tới nó** (3.17.1): tên ngắn của nó (`@dev`, `#dev`)
+là địa chỉ MCP và không gọi ai. **Trong nhóm, lệnh gọi gõ tay cần nhắc thật tới tài khoản trước** (3.17.1): từ bất kỳ ai
+ngoài chính tài khoản (kể cả các tài khoản khác của chủ), từ kích hoạt, tên gọi hay `#từ` chỉ được tính khi tin mang một
+đoạn mention Zalo của tài khoản này (`@TàiKhoản #dev …`), thẻ đó được bỏ đi trước khi đọc lệnh gọi; gõ trên chính tài
+khoản thì chỉ cần từ kích hoạt; lệnh gọi không được tính thì tin là tin không gọi ai (bảng luồng và mặc định, không bao
+giờ `by: "trigger"`). Tin trả lời trích tin của một người xử lý không cần nhắc. **Trong tin nhắn riêng** không cần nhắc
+và ai cũng gọi được: Trợ lý bằng tên gọi của nó (nó được làm gì cho người gửi là theo mức Hành vi của người đó trên
+`call`), một agent khi `who` của từ kích hoạt cho người gửi dùng. Tin của chính tài khoản trích tin của một người xử lý
+trong tin nhắn riêng (ngoài My Documents) là chủ trả lời người ở đó, không phải lệnh gọi: chỉ lệnh gọi rõ ràng trong tin
+mới tính (3.17.1). Sau đó là bảng **luồng** (khớp
 đầu tiên: `threads`, `threadType`, `myDocuments`, `senders`, nhãn Zalo `labels`, `kinds`, khung giờ `window`,
 `mentionsAccount` cho tin nhóm nhắc tới tài khoản hoặc @All; xem **Luồng nhận ai** bên dưới), rồi người xử lý riêng của một Zalo Bot (bot có `handler`
 là một agent: `route.by: "bot"`), rồi, với tin của Zalo Bot, **Trợ lý (Companion)** của tài khoản khi nó đang bật (không bị
@@ -421,9 +435,12 @@ thông báo cho người gửi, theo quy tắc của chính nó, rằng client �
 kèm quy tắc của người gửi đúng như vậy, như mọi người xử lý khác. Engine không tự gửi câu chữ nào cho việc này;
 **`routing.awayNotice`** (tài khoản, tối đa 500 ký tự) là gợi ý của chủ cho thông báo đó. Chỉ agent bị tắt
 (`enabled: false`, hoặc vượt hạn mức của gói) mới chuyển tin đi: theo danh sách `fallback` riêng của luồng đúng như chủ
-viết (agent khác, `human`, hoặc `{autoReply: text}`), rồi tới đích của luồng mặc định, rồi danh sách `fallback` của
-luồng mặc định, và chỉ sau cùng tới chủ (`human`); mỗi lần như vậy được ghi log, giữ thành sự kiện `fallback` kèm
-`before` và `reason`, và báo cho chủ trong My Documents. Trả lời theo tin và dự phòng luôn áp dụng. **Từ 3.9.0**
+viết (agent khác, `human`, hoặc `{autoReply: text}`), rồi tới **Trợ lý** của tài khoản khi nó đang bật (3.17.1), rồi tới
+đích của luồng mặc định, rồi danh sách `fallback` của luồng mặc định, và chỉ sau cùng tới chủ (`human`); mỗi lần như vậy
+được ghi log, giữ thành sự kiện `fallback` kèm `before` và `reason`, và báo cho chủ trong My Documents. Tin giữ nguyên
+lệnh gọi vốn có (3.17.1): `route.by` là `fallback` và `route.before` là agent bị tắt, còn `call.by` của người xử lý kế
+tiếp giữ đúng cách tin đã tới agent đó (`trigger`, `mention`, `reply`, `rule`, …) kèm `call.before: <agent>`. Trả lời
+theo tin và dự phòng luôn áp dụng. **Từ 3.9.0**
 `routing.claims`, `routing.isolation`, `routing.settings` (`claimTtl`, `humanPause`, `stickyTtl`, `affinityTtl`) và
 `sticky` của từ kích hoạt vẫn được nhận nhưng bị bỏ qua: tạm dừng khi chủ trả lời, tập trung, nhận việc và riêng tư theo
 agent không còn nữa. Không gì được giao, nhận hay sở hữu: các quy tắc Hành vi bên dưới quyết định agent nào được làm
@@ -454,13 +471,14 @@ của `zalo_inbox` và ô thử của console đi đúng đường đó cho cu�
 định tuyến như mọi cuộc trò chuyện. `owners` của một Zalo Bot (`bots.<tên>.owners`) làm tin của chủ gửi bot được tính
 là của chủ với `senders: owner`.
 
-**`routing.callNames`** (tài khoản, 3.9.2) `{"<slug agent>": ["@AI", "Shop AI", ...]}`, tối đa 50 agent, mỗi agent 20
-tên: các tên khác một responder trả lời, như console hiển thị (từ kích hoạt của Companion, tên và các tên khác của nó).
-Mỗi tên gọi nó: `@Tên` hoặc `#Tên` trong ba từ đầu, `#Tên` ở cuối, hoặc tên trơn là cả tin nhắn hoặc theo sau là ","
-hay ":" ("AI, …", "Shop AI: …"), kể cả tên nhiều từ ("@Shop AI chào"); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ
-mở đầu một câu ("AI là gì…") là lời của chính người gửi. Từ chủ thì luôn được,
-kể cả tin chính chủ gõ trong bất kỳ cuộc trò chuyện nào; từ người khác khi một luồng tới agent đó cho người ấy dùng từ
-kích hoạt của nó. Tên ở đầu tin được bỏ khỏi văn bản như `strip` của từ kích hoạt.
+**`routing.callNames`** (tài khoản, 3.9.2) `{"<slug của Trợ lý>": ["@AI", "Shop AI", ...]}`, tối đa 50 mục, mỗi mục 20
+tên: tên gọi (handle) và các từ gọi của Trợ lý, như console hiển thị. Mỗi tên gọi nó: `@Tên` hoặc `#Tên` trong ba từ
+đầu, `#Tên` ở cuối, hoặc tên trơn là cả tin nhắn hoặc theo sau là "," hay ":" ("AI, …", "Shop AI: …"), kể cả tên nhiều
+từ ("@Shop AI chào"); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ mở đầu một câu ("AI là gì…") là lời của chính
+người gửi. Từ bất kỳ ai (3.17.1), theo các quy tắc gọi ở trên (trong nhóm, sau khi nhắc tới tài khoản, trừ khi chính tài
+khoản gửi). Tên ở đầu tin được bỏ khỏi văn bản như `strip` của từ kích hoạt. **Từ 3.17.1 tên ghi cho agent khác không gọi
+ai**: agent được phân công chỉ được gọi bằng từ kích hoạt của các luồng tới nó (chúng vẫn dùng được trong My Documents
+với người xử lý `agent:<slug>`).
 
 **`routing.peers`** (tài khoản, 3.9.2) `{rank, accounts: [{phone, rank, names}]}`, tối đa 20 tài khoản, mỗi tài khoản 60
 tên: các tài khoản khác của chủ trên dịch vụ, mỗi tài khoản theo số điện thoại (tra qua tài khoản này, như
@@ -470,15 +488,18 @@ nhiều tài khoản nhận (cả hai đều trả lời `@AI`), chỉ đúng m�
 có trong nhóm (thành viên đọc từ Zalo tối đa 10 phút một lần, hoặc đã thấy nhắn ở đó). Các tài khoản còn lại chuyển tin
 tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewhere: true` và không có `calls`.
 
-**`routing.callForms`** (tài khoản, 3.13.0) `{<tên ngắn của tác tử>: ["@", "#"]}`: các dạng gọi của tên ngắn và các
-`routing.callNames` của một responder, như `forms` của từ kích hoạt một luồng: `@` (ở đầu tin hoặc trong vài từ đầu),
+**`routing.callForms`** (tài khoản, 3.13.0) `{<tên ngắn của Trợ lý>: ["@", "#"]}`: các dạng gọi của các
+`routing.callNames` của Trợ lý, như `forms` của từ kích hoạt một luồng: `@` (ở đầu tin hoặc trong vài từ đầu),
 `#` (ở bất kỳ đâu ngoài phần trích dẫn), hoặc cả hai. Bỏ trống thì responder nhận cả hai. Tên trơn ("AI, …") luôn gọi
 được. Một dấu mà responder không nhận, ở vị trí gọi, thì không gọi ai ở tài khoản này, nên trong nhóm là tin gửi cho nơi khác.
 
 **`routing.mentionCalls`** (tài khoản, 3.13.0) `{self, all}`, mỗi khóa `true` hoặc `false`: một lần nhắc (mention) thật
 của Zalo tới tài khoản trong nhóm (một đoạn mention mang đúng user id của tài khoản, không phải "@Tên" gõ tay) có gọi
-Companion của nó như khi gọi tên hay không (`self`, mặc định `true`), và @All có gọi hay không (`all`, mặc định
-`false`); `route.by` và `call.by` ghi `mention`. Tin trả lời trích một tin do một agent của tài khoản gửi thì tới
+Companion của nó như khi gọi tên hay không (`self`, từ 3.17.1 mặc định `false`: "Để tôi tự trả lời"; `true`: "Để trợ lý
+trả lời"), lần nhắc do người khác gửi; và @All của người khác có gọi hay không (`all`, từ 3.17.1 mặc định `true`: Trợ lý
+đọc cuộc trò chuyện và có thể không nói gì); `route.by` và `call.by` ghi `mention`. @All của chính chủ, từ tài khoản này
+hay tài khoản khác của chủ, không bao giờ gọi. Nhắc tới tài khoản vẫn mở lệnh gọi gõ sau nó (`@TàiKhoản #dev`) dù `self`
+thế nào. Tin trả lời trích một tin do một agent của tài khoản gửi thì tới
 đúng agent đó (`by: "reply"`) kể cả khi tin cũng nhắc tới tài khoản (3.17.0): lời gọi rõ ràng trong tin vẫn được ưu
 tiên, và chỉ lần nhắc không trích tin của agent nào mới gọi Companion. Nhắc chính id của người gửi không bao giờ tính. **Trong nhóm, mỗi tài
 khoản chỉ trả lời tin gửi tới nó** (3.13.0): sau các lời gọi của chính nó, lần nhắc tới nó và tin trả lời một responder
@@ -519,8 +540,8 @@ chủ không bao giờ làm lời gọi thành mơ hồ (`routing.peers` chọn 
 
 - **Luồng nhận ai (3.9.0).** **`who`** của từ kích hoạt: `owner` (mặc định), `anyone`, `people` (kèm `users` và/hoặc
   `phones`, tra qua tài khoản như `ownerPhones`) hoặc `labels` (kèm `labels`: nhãn Zalo trên tin nhắn riêng của người
-  gửi, dù họ viết ở đâu); chủ luôn dùng được từ kích hoạt, và `@slug`/`#slug` của chính agent mở cho đúng những người
-  gửi mà từ kích hoạt của một luồng tới agent đó cho phép. **`match.senders`**: một danh sách (`owner`, `anyone`, user
+  gửi, dù họ viết ở đâu); chủ luôn dùng được từ kích hoạt (từ 3.17.1 `@slug`/`#slug` của chính agent không gọi ai).
+  **`match.senders`**: một danh sách (`owner`, `anyone`, user
   id) hoặc `{users, phones}`. **`match.labels`** (nhãn Zalo của cuộc trò chuyện, tối đa 50): mỗi nhãn là `{id, text}`
   hoặc chỉ phần chữ. Nhãn được khớp **theo id trước**, nên đổi tên nhãn trong Zalo vẫn giữ luồng; theo chữ (không phân
   biệt hoa thường) khi luồng không ghi id, hoặc id đó không còn là nhãn của tài khoản; nhãn có id mà tài khoản vẫn còn
@@ -545,10 +566,13 @@ chủ không bao giờ làm lời gọi thành mơ hồ (`routing.peers` chọn 
   lặng trừ khi nó là Trợ lý (hoặc `route.by` là `default`, người xử lý của luồng mặc định).
 - Mỗi agent đọc tin của mình: `zalo_get_messages` và `zalo_wait_for_message` nhận `view: "mine"` (mặc định khi bật phân
   luồng: tin phân cho nó, tin nó quan sát có `role: "observe"`) hoặc `"all"` (thêm mọi tin khác quy tắc cho nó đọc, mỗi tin
-  có `forMe`).
+  có `forMe`). Kết nối không gắn với agent nào (khóa của chính chủ, CLI hay stdio của tài khoản) thấy mọi tin, đã phân hay
+  chưa (3.17.1).
 - **Nhân viên** `staff:<id>` với `channels` `console` (trả lời trong console) và/hoặc `zalo` (tin được chuyển tới Zalo của
   nhân viên; câu trả lời của họ được gửi lại cho khách từ tài khoản này kèm dấu của họ).
-- **`@agents`** chủ gõ ở bất kỳ cuộc trò chuyện nào được trả lời trong My Documents của chủ.
+- **`@agents`** chủ gõ ở bất kỳ cuộc trò chuyện nào được trả lời trong My Documents của chủ: các agent, cách gọi từng
+  agent (từ kích hoạt của các luồng tới nó, tên gọi của Trợ lý, mỗi dạng gọi ghi một lần: `build · @ hoặc #`) và trạng
+  thái của chúng.
 - `zalo_inbox` có `route_test`, `origin` và, từ 3.17.0, `handoff`: Trợ lý (Companion) của tài khoản chuyển một tin
   đến (`threadId`, `msgId`) cho agent khác (`to`, `reason` tùy chọn), agent đó nhận tin trong hàng đợi như được định
   tuyến cho nó (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; tin trả lời trích tin đó
@@ -570,7 +594,7 @@ chủ không bao giờ làm lời gọi thành mơ hồ (`routing.peers` chọn 
 
 **Mức quyền (`routing.access`, tài khoản; 3.9.0, 3.11.0).** Agent nào được đọc và làm gì trong một cuộc trò chuyện
 chỉ do các quy tắc Hành vi của chủ cho những người ở đó quyết định, như nhau cho Trợ lý và mọi agent được phân công. Ai
-trả lời một tin (từ kích hoạt, `@agent` hoặc `#agent`, trả lời tin của nó, một luồng trong bảng, luồng mặc định, người
+trả lời một tin (từ kích hoạt, tên gọi của Trợ lý, trả lời tin của nó, một luồng trong bảng, luồng mặc định, người
 xử lý của Zalo Bot, chuyển giao của một quy tắc Trợ lý, agent quan sát, thông báo vắng) là chuyện giao tin, không bao giờ
 cho hay lấy quyền: không gì được giao, nhận, sở hữu hay ràng buộc, và không gì còn mở. Mỗi tin agent nhận mang **quy tắc
 của người gửi** (mức của người gửi, bên dưới), và lệnh tool nêu tin mà nó trả lời (**`forMsgId`**) được quyết định theo
@@ -596,8 +620,8 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
 "access": {
   "groups": [
     {"id": "me", "who": "owner", "level": "full"},
-    {"id": "vip", "who": "people", "users": ["<user id>"], "phones": ["0901234567"], "level": "reply"},
-    {"id": "whole", "who": "labels", "labels": [{"id": "3", "text": "Khách sỉ"}], "level": "reply"},
+    {"id": "vip", "who": "people", "users": ["<user id>"], "phones": ["0901234567"], "level": "reply", "voice": "assistant"},
+    {"id": "whole", "who": "labels", "labels": [{"id": "3", "text": "Khách sỉ"}], "level": "reply", "voice": "me"},
     {"id": "team", "who": "everyone", "where": {"kind": "threads", "threads": ["<group id>"]}, "level": "full"},
     {"id": "dms", "who": "everyone", "where": {"kind": "dm"}, "level": "reply"},
     {"id": "all", "who": "everyone", "level": "read"}
@@ -615,7 +639,9 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   **`who: "groups"`** kèm `groups` (id cuộc trò chuyện) vẫn được đọc như `who: "everyone"` với
   `where: {"kind": "threads"}`; cách viết này **đã lỗi thời** và không nhận `where`. **`level`**: `none`, `read`,
   `reply` hoặc `full`. **`default`**: mức của người gọi không khớp nhóm nào
-  (`read` nếu không đặt). Tối đa 100 nhóm; `id` gồm 1 tới 64 chữ, số, `_` hoặc `-`. **Không có khối này thì chủ là
+  (`read` nếu không đặt). **`voice`** (không bắt buộc, 3.17.1): `assistant` hoặc `me`, mọi người xử lý nói với người gửi
+  thuộc nhóm này theo giọng nào (có dấu hay không), thay cho `voice` riêng của từng agent; nhóm của chủ không nhận (với chủ
+  luôn là `assistant`). Tối đa 100 nhóm; `id` gồm 1 tới 64 chữ, số, `_` hoặc `-`. **Không có khối này thì chủ là
   `full`, mọi người gọi khác là `reply`** (được trả lời trong chính cuộc trò chuyện của họ, không gì ngoài đó). Khối không hợp lệ thì đóng chặt (không nhóm nào,
   `default: read`) và được ghi log.
 - **Người gọi** của một tin: người kia trong tin nhắn riêng, người gửi trong nhóm (nếu không có thì chính nhóm); là chủ

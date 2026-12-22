@@ -26,6 +26,8 @@
  * `full` (Toàn quyền). The owner always gets the level of the first `owner` group whose `where` takes the conversation
  * (`full` when there is none), wherever that group sits in the list; `default` is the level of a caller no group
  * matches (`read` when unset). Without the block the owner is `full` and anyone else `reply` ({@link callerLevel}).
+ * A group other than the owner's may also say how the responders speak to its senders (`voice`: `assistant` or `me`,
+ * src/core/routing-policy.js voiceFor); the owner's group takes none (the owner always gets `assistant`).
  *
  * This module imports nothing of the engine but the pure ./audience.js: the policy schema (./policy-schema.js) checks
  * the same shape with it.
@@ -37,6 +39,8 @@ export const LEVELS = Object.freeze(["none", "read", "reply", "full"]);
 /** `groups` is the older spelling of `everyone` + `where: {kind: "threads"}` (deprecated, still read). */
 export const ACCESS_WHO = Object.freeze(["owner", "people", "labels", "everyone", "groups"]);
 export const MAX_ACCESS_GROUPS = 100;
+/** A group's `voice` (src/core/routing-policy.js VOICES, kept here so this module imports nothing of the engine). */
+export const GROUP_VOICES = Object.freeze(["assistant", "me"]);
 /** The level of a caller no group matches, when the block sets none ("Mọi người khác" defaults to read). */
 export const DEFAULT_LEVEL = "read";
 
@@ -94,7 +98,7 @@ export function checkAccess(value) {
         const at = `groups[${i}]`;
         if (!isObj(g)) return { error: `${at} is not an object` };
         const bad = Object.keys(g).find(
-            (k) => !["id", "who", "users", "phones", "groups", "labels", "where", "level"].includes(k),
+            (k) => !["id", "who", "users", "phones", "groups", "labels", "where", "level", "voice"].includes(k),
         );
         if (bad) return { error: `${at} has an unknown field "${bad}"` };
         const id = String(g.id ?? "").trim();
@@ -116,6 +120,11 @@ export function checkAccess(value) {
         if (where.error) return where;
         if (who === "groups" && where.value.kind !== "any")
             return { error: `${at}: who "groups" takes no where (write who "everyone" with where threads)` };
+        // How the responders speak to this group's senders (owner, 2026-12-22): `assistant` or `me`; unset: each
+        // responder's own voice. The owner's group has none: the owner always gets `assistant`.
+        const voice = g.voice === undefined || g.voice === null ? null : g.voice;
+        if (voice !== null && !GROUP_VOICES.includes(voice))
+            return { error: `${at}.voice is not one of ${GROUP_VOICES.join(", ")}` };
         ids.add(id);
         groups.push({
             id,
@@ -126,6 +135,7 @@ export function checkAccess(value) {
             groups: threads.value,
             labels: labels.value,
             where: where.value,
+            ...(voice && who !== "owner" ? { voice } : {}),
         });
     }
     const def = value.default === undefined || value.default === null ? DEFAULT_LEVEL : String(value.default);

@@ -132,7 +132,7 @@ Annotated `src/` tree and runtime storage layout: [`docs/agent-notes.md`](docs/a
 
 Enforced by Prettier + ESLint — do not hand-format.
 
-**`npm run format` covers `src/` and `tests/` only.** Never run prettier by hand on `skill/`, `docs/` or the wiki: those have never been prettier-formatted, so it reformats the whole file instead of your hunk and lands on whatever someone else has uncommitted. Edit them by hand.
+**`npm run format` covers `src/` and `tests/` only.** Never run prettier by hand on `skill/`, `skills/`, `docs/` or the wiki: those have never been prettier-formatted, so it reformats the whole file instead of your hunk and lands on whatever someone else has uncommitted. Edit them by hand.
 
 | Setting | Value |
 |---|---|
@@ -231,7 +231,8 @@ Full checklist, including the wrapper and wiki steps after an engine release: **
 | File | Update when |
 |---|---|
 | `skill/references/command-reference.md` | Any command, subcommand, flag or default (**source of truth**) |
-| `skill/SKILL.md` | Any user-visible command surface change |
+| `skill/README.md` (the CLI guide; documentation, not a skill) | Any user-visible command surface change |
+| `skills/<name>/SKILL.md` (Agent Skills for AI clients, shipped in npm) | An MCP tool, action or behavior an agent relies on changes (`tests/unit/skills.test.js` checks frontmatter, sizes and tool names) |
 | `skill/references/mcp-guide.md` (VN), `login-flow.md`, `listen-mode-guide.md`, `skill/evals/eval-scenarios.md` | The matching MCP / login / listener / skill behavior changes |
 | `skill/references/oa-command-reference.md` (EN), `docs/official-account.{md,vi.md}`, `docs/zalo-bot.{md,vi.md}` | Any `oa`/`zbs`/`social`/`bot` change |
 | `README.md` (VN/EN) | A command group is added/removed, or a headline feature ships |

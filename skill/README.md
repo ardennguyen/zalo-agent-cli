@@ -1,11 +1,7 @@
----
-name: zalo-agent
-description: "Automate Zalo messaging, Official Account (OA), and MCP server integration via zalo-agent-cli. Triggers: 'zalo', 'send zalo', 'zalo OA', 'official account', 'bank card', 'QR transfer', 'VietQR', 'listen zalo', 'zalo webhook', 'zalo group', 'zalo friend', 'zalo MCP', 'MCP server'."
-homepage: https://github.com/ardennguyen/zalo-agent-cli
-metadata: {"openclaw": {"requires": {"bins": ["zalo-agent"]}, "os": ["darwin", "linux"]}}
----
 
 # Zalo Agent CLI
+
+> **The CLI guide, not a skill.** This folder (`skill/`, kept at its old path) is the CLI's reference documentation: this guide and `references/`. The Agent Skills for AI clients are in [`../skills/`](../skills/) (one small skill per task, written for the MCP tools, plus `zalo-cli` for shell use); install them with `zalo-mcp init --skills` or by copying the folders ([docs/skills.md](../docs/skills.md)).
 
 Automate Zalo messaging, groups, contacts, payments, and real-time events via `zalo-agent` CLI.
 
@@ -288,7 +284,7 @@ zalo-agent mcp mark-read <cursor> -c <bot> --json   # Advance consumer read curs
 ```
 The `zalo-mcp` deployment wrapper (`zalo-mcp` or `node mcp-server.js`) spawns `zalo-agent mcp start` when given no subcommand, and forwards any CLI subcommand (`zalo-mcp --account <ID> conv recent --json`, `zalo-mcp login`, etc.) directly to `zalo-agent`. Both the **MCP tool surface** and the **flag surface** (`--account`, `--http`, `--auth`, `--host`, `--cert`, `--key`, `--client-id`, `--client-secret`, `--public-url`, `--issuer-url`, `-w`/`--webhook`, `--webhook-secret`, `--config`, `--no-self-heal`, `--no-delivered-receipts`, `--log-level`, `-d`/`--daemon`, `--stop`, `--status`, plus global storage flags) are identical. Note that a deployed `zalo-mcp` folder serves the `@ardennguyen/zalo-agent-cli` version installed inside its `node_modules/` (update with `zalo-mcp.ps1 update` / `./zalo-mcp.sh update`).
 
-To run **multiple Zalo accounts live at once**, launch one MCP server per account with `--account <ID>` (e.g. multiple entries in `.claude/settings.json` `mcpServers` for stdio, or separate `--http <port>` instances on a VPS) and pass `--account <ID>` when shelling out to CLI commands. See `references/mcp-guide.md`.
+To run **multiple Zalo accounts live at once**, launch one MCP server per account with `--account <ID>` (e.g. multiple entries in the project's `.mcp.json` `mcpServers` for stdio, or `claude mcp add` per account, or separate `--http <port>` instances on a VPS) and pass `--account <ID>` when shelling out to CLI commands. See `references/mcp-guide.md`.
 
 **MCP tools exposed (38 — 37 for the personal account, plus `zalo_official` for the official APIs):**
 

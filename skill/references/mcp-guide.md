@@ -46,7 +46,7 @@ Tool nào mô phỏng một lệnh CLI (`zalo_react` ↔ `msg react`, `zalo_undo
 zalo-agent mcp start
 ```
 
-Thêm vào `.claude/settings.json` (yêu cầu `zalo-agent` đã cài global hoặc `npm link`):
+Thêm vào `.mcp.json` ở thư mục gốc dự án, hoặc chạy `claude mcp add --scope user zalo -- zalo-agent mcp start` cho mọi dự án (yêu cầu `zalo-agent` đã cài global hoặc `npm link`). Claude Code không đọc MCP server trong `.claude/settings.json`. Codex (`~/.codex/config.toml`, `tool_timeout_sec = 330`) và Antigravity (`~/.gemini/config/mcp_config.json`, `timeoutSeconds: 330`): xem bảng client trong [docs/configuration.vi.md §3.1](../../docs/configuration.vi.md#31-trên-máy--ai-agent--stdio); `zalo-mcp init --client …` ghi cấu hình, `zalo-mcp init --skills …` cài các Agent Skill ([docs/skills.vi.md](../../docs/skills.vi.md)).
 
 ```json
 {
@@ -165,7 +165,7 @@ Mỗi tài khoản Zalo cá nhân có cơ sở dữ liệu (`<DATA_DIR>/<ownId>/
    ```
 
 2. **Chạy nhiều MCP server cùng lúc ở chế độ stdio (Claude Code / Cursor):**
-   Khai báo mỗi tài khoản là một MCP server riêng trong `.claude/settings.json` — AI client sẽ thấy đồng thời cả hai tài khoản và tự định tuyến tool theo từng server mà không bao giờ đụng tới `activeAccount` dùng chung trong `accounts.json`:
+   Khai báo mỗi tài khoản là một MCP server riêng trong `.mcp.json` của dự án (hoặc mỗi tài khoản một lệnh `claude mcp add`) — AI client sẽ thấy đồng thời cả hai tài khoản và tự định tuyến tool theo từng server mà không bao giờ đụng tới `activeAccount` dùng chung trong `accounts.json`:
    ```json
    {
      "mcpServers": {

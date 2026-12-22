@@ -1087,11 +1087,22 @@ Mỗi mô hình nêu các tệp và lệnh. Thay `1000000000000000001` bằng id
 
 ### 3.1 Trên máy · AI agent · stdio
 
-Cho Claude Code, Claude Desktop hoặc Cursor trên chính máy giữ tài khoản. Không port, không token: client tự khởi động máy chủ và nói chuyện qua stdin/stdout.
+Cho Claude Code, Claude Desktop, Codex, Antigravity hoặc Cursor trên chính máy giữ tài khoản. Không port, không token: client tự khởi động máy chủ và nói chuyện qua stdin/stdout.
 
 - Tệp: không bắt buộc. Tùy chọn [`mcp-config/local-agent.json`](config-samples/mcp-config/local-agent.json) tại `~/.zalo-agent-cli/mcp-config.json`.
-- Client: [`clients/claude-code-stdio.json`](config-samples/clients/claude-code-stdio.json) (`~/.claude/settings.json`, hoặc tệp tương đương của client).
+- Client: mỗi client một mục như bảng dưới; `zalo-mcp init --client claude|codex|antigravity [--account <ID>]` ghi mục đó và giữ nguyên phần còn lại của tệp.
 - Nhiều tài khoản: mỗi tài khoản một mục máy chủ, mỗi mục có `--account` riêng.
+- Agent Skill: `zalo-mcp init --skills claude|agents|both` ([skills.vi.md](skills.vi.md)).
+
+| Client | Ở đâu | Mẫu | Thiết lập quan trọng |
+|---|---|---|---|
+| Claude Code | `.mcp.json` ở thư mục gốc dự án, hoặc `claude mcp add --scope user zalo -- zalo-mcp --account <ID>` (không bao giờ là `~/.claude/settings.json`: ở đó không có MCP server nào được đọc) | [`claude-code-stdio.json`](config-samples/clients/claude-code-stdio.json), HTTP [`claude-code-http.json`](config-samples/clients/claude-code-http.json) | `"type": "http"` và `"Authorization": "Bearer ${ZALO_MCP_TOKEN}"` cho HTTP (`.mcp.json` thay biến môi trường) |
+| Claude Desktop | `claude_desktop_config.json` | [`claude-desktop.json`](config-samples/clients/claude-desktop.json) | tệp này chỉ có stdio |
+| Codex | `~/.codex/config.toml`, hoặc `.codex/config.toml` của một dự án đã tin cậy (`codex mcp add zalo -- zalo-mcp --account <ID>` thêm bảng) | [`codex-stdio.toml`](config-samples/clients/codex-stdio.toml), [`codex-http.toml`](config-samples/clients/codex-http.toml) | `tool_timeout_sec = 330` (mặc định 60: một `zalo_wait_for_message` 300 giây bị cắt ngang), `startup_timeout_sec = 30`, `default_tools_approval_mode = "writes"` với `[mcp_servers.zalo.tools.<tool>] approval_mode = "approve"` cho các tool đọc, `enabled_tools` để giao cho một agent ít tool hơn; HTTP: `url` + `bearer_token_env_var` |
+| Antigravity | `~/.gemini/config/mcp_config.json`, hoặc `.agents/mcp_config.json` của một workspace | [`antigravity-stdio.json`](config-samples/clients/antigravity-stdio.json), [`antigravity-http.json`](config-samples/clients/antigravity-http.json) | `timeoutSeconds: 330` (mặc định 180 giây một lời gọi); HTTP: `serverUrl` và `headers` (ghi nguyên văn: không có biến, nên giữ tệp ở chế độ riêng tư); `permissions.allow` trong `~/.gemini/antigravity-cli/settings.json` ([`antigravity-permissions.json`](config-samples/clients/antigravity-permissions.json): các tool đọc; `mcp(zalo/*)` cho phép mọi tool, và thao tác được bảo vệ vẫn do server hỏi); tên server không có `_` |
+| Cursor | `mcp.json` của Cursor | như Claude Code | |
+
+Mỗi client nạp skill từ thư mục riêng (`.claude/skills` cho Claude Code, `.agents/skills` cho Codex và Antigravity). Khi chạy không người trông (`claude -p`, `codex exec`, `agy -p`), client không hiện được form xác nhận: thao tác được bảo vệ khi đó đi đường `confirm` hoặc link duyệt ([thao tác được bảo vệ](../skills/zalo-guarded-actions/SKILL.md)), và tool mà thiết lập duyệt của client không cho phép sẽ bị từ chối hoặc hủy, nên hãy cho phép những gì agent cần.
 
 ### 3.2 Trên máy · cùng máy · HTTP trên loopback
 

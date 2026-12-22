@@ -28,6 +28,11 @@
  *   code units, 2000 a message), never inside a surrogate pair.
  * - **Typing** ({@link createBotChannel} `typing`): zalo_conversation `typing` on a `zb:` thread, by `sendChatAction`;
  *   the same gate (BOT_IDLE), one try, not counted toward the quota.
+ * - **Groups**: a group message's call is read without its leading "@<bot name>" (`bareText`, ./ingest.js
+ *   withoutBotMention, by the bot's `name` setting); a group is named "<bot name> group N" until the account's own group
+ *   seen with the same message names it ({@link createBotChannel} `notePersonalGroup`).
+ * - **Follow-ups** (RTE-41): the agent that answered a person in a bot chat gets that person's next message that calls
+ *   nobody within the bot's `followUpMinutes` (`botFollowUp` for the router; memory only, no content).
  */
 import { fork } from "node:child_process";
 import { extname } from "node:path";
@@ -35,7 +40,7 @@ import { fileURLToPath } from "node:url";
 import { BotApiError, MAX_TEXT, botTextLength, createBotClient, redactBotToken } from "./api.js";
 import { accountBots, markBotApplied, markBotTakenOver, publicAccountBot } from "./account-bots.js";
 import { BOT_DEFAULTS, KICKED_NOTICE_DEFAULTS, checkKickedNotice, resolveBots } from "./settings.js";
-import { botSentRow, createSeenIds, normalizeBotUpdate, parseBotThreadId } from "./ingest.js";
+import { botSentRow, createSeenIds, normalizeBotUpdate, parseBotThreadId, withoutBotMention } from "./ingest.js";
 import { createBotState, createPacer } from "./send-state.js";
 import { TAKEN_OVER_REASON } from "./worker.js";
 import { supportContentFor } from "../log-privacy.js";
@@ -198,11 +203,19 @@ const SEND_ERRORS = Object.freeze({
  * @param {(token: string) => object} [deps.createClient]
  * @param {() => object} [deps.spawnWorker] - fork the worker process (tests pass an in-process stand-in)
  * @param {object} [deps.settings] - stands in for resolveBots (tests)
+ * @param {(threadId: string) => "dm"|"group"|null} [deps.threadTypeOf] - a conversation's stored kind (the store)
+ * @param {(threadId: string) => string|null} [deps.personalThreadName] - the name of one of the account's own (personal)
+ *   conversations, to name a bot group the account is also in
  */
 /** How long after a bot's send its echo in the account's own chats is recognized. */
 export const ECHO_WINDOW_MS = 60_000;
 /** How long `reclaim` waits for the worker to put the bot back before it answers (the `bot` event follows anyway). */
 export const RECLAIM_WAIT_MS = 10_000;
+
+/** How long a bot group message and the same message seen by the account in one of its own groups are matched. */
+export const GROUP_MATCH_WINDOW_MS = 60_000;
+/** The most (bot chat, person) follow-ups kept in memory. */
+export const MAX_FOLLOW_UPS = 5000;
 
 /** A text as the echo check compares it: letters and digits only, lowercase (formatting may differ between the two). */
 export function echoKey(text) {
@@ -239,6 +252,8 @@ export function createBotChannel({
     accountName = () => null,
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = (t) => clearTimeout(t),
+    threadTypeOf = () => null,
+    personalThreadName = () => null,
 }) {
     const state = createBotState({ accountDir, now, log });
     const seen = createSeenIds();
@@ -253,8 +268,19 @@ export function createBotChannel({
     // The bots' recent sends, to know their echo: a bot's reply to the account owner's own chat with it shows up in the
     // account's personal chats too, as a message from the bot (its id there is not the bot's), and must not reach the
     // agents as a new message (it would start a run answering the assistant's own reply).
-    const recentSends = []; // {bot, text, at}
+    const recentSends = []; // {bot, threadId, text, at}
     const echoSenders = new Map(); // personal sender id -> bot slug
+    // The kind of each bot conversation heard from (a send reports it; the store's after a restart).
+    const threadTypes = new Map(); // threadId -> "dm" | "group"
+    // A bot group's own name: the account is often a member of the same group, and Zalo delivers the same message
+    // there; matched by its text within a minute (either may come first), the bot group takes the group's name.
+    const recentBotGroup = []; // {threadId, key, at}
+    const recentPersonalGroup = []; // {groupId, key, at}
+    let sawBotGroup = false; // a bot group was heard from (since the start): only then are the account's groups compared
+    // Follow-ups (RTE-41): a Zalo Bot gives no reply or quote data, so a message calling nobody goes back to the agent
+    // that last answered that person in that chat within the bot's window. In memory only: who and when, no content.
+    const followUps = new Map(); // `${threadId}\n${person}` -> {agent, at}
+    const lastSender = new Map(); // threadId -> the sender of its last incoming message
 
     const settingsNow = () => (settings ? settings() : resolveBots({ config, accountId, log }));
     /** Whether the account is open elsewhere: the bots receive, store and hold, and answer with notices only. */
@@ -475,7 +501,7 @@ export function createBotChannel({
             try {
                 const r = store.insert(n.row);
                 if (r?.changes === 0) fresh = false;
-                if (fresh) store.upsertThread({ ...n.thread, lastUpdate: n.message.timestamp });
+                if (fresh) store.upsertThread({ ...threadRow(b, n), lastUpdate: n.message.timestamp });
             } catch (e) {
                 if (e?.code === "LEASE_LOST") return { stored: false, leaseLost: true };
                 log(`[bots] ${slug}: update not stored (${e.message})`);
@@ -488,6 +514,12 @@ export function createBotChannel({
             return { stored: true, duplicate: true };
         }
         const chatId = parseBotThreadId(n.message.threadId).chatId;
+        threadTypes.set(n.message.threadId, n.message.threadType);
+        if (n.message.senderId) remember(lastSender, n.message.threadId, String(n.message.senderId), MAX_FOLLOW_UPS);
+        if (n.message.threadType === "group") {
+            sawBotGroup = true;
+            noteBotGroup(n.message);
+        }
         state.noteContact(slug, chatId, n.message.senderId);
         if (n.message.threadType === "dm") state.noteDm(slug, n.message.senderId, chatId);
         if (n.row.has_attachment) {
@@ -499,13 +531,7 @@ export function createBotChannel({
         }
         const users = state.users(slug);
         if (users === 45) log(`[bots] ${slug}: 45 people wrote to this bot (Zalo's free plan: 50 a bot)`);
-        const opts = {
-            // In a group a bot hears only mentions of it and replies to it: each one is addressed to the bot.
-            mentionsMe: n.message.threadType === "group",
-            bareText: null,
-            // The owner as this bot sees him (the console's "This is me"): a route on the owner holds for him.
-            botOwner: (b.owners ?? []).includes(String(n.message.senderId ?? "")),
-        };
+        const opts = routeOptions(b, n.message);
         if (noticeOnly()) {
             // The account is open elsewhere: no agent runs. The message is held for them (handed over, flagged
             // `recovered`, once the account is back) and the chat is told once.
@@ -526,7 +552,7 @@ export function createBotChannel({
                 (supportContentFor(accountId) ? messageLineContent(n.message) : ""),
         );
         try {
-            deliver(n.message, { ...opts, botTarget: target });
+            deliver(n.message, { ...opts, botTarget: target, botFollowUp: followUpOf(b, n.message) });
         } catch (e) {
             log(`[bots] ${slug}: message not handed to the agents (${e.message})`);
         }
@@ -545,6 +571,118 @@ export function createBotChannel({
         }
         if (b.handler === "companion") return agents.find((a) => a.kind === "companion")?.slug ?? null;
         return null;
+    }
+
+    /**
+     * How the router reads a bot message: in a group every update is a mention of the bot or a reply to it (Zalo
+     * delivers nothing else), and its call is read without the leading "@Bot …" mention (`bareText`); the sender its
+     * bot names as the owner ("This is me") is the owner.
+     */
+    function routeOptions(b, m) {
+        const group = m.threadType === "group";
+        return {
+            mentionsMe: group,
+            bareText: group ? withoutBotMention(m.text, b.name ?? null) : null,
+            botOwner: (b.owners ?? []).includes(String(m.senderId ?? "")),
+        };
+    }
+
+    /** The store's conversation row: a group without a name of its own yet is "<bot name> group N" until one is known. */
+    function threadRow(b, n) {
+        if (n.thread.type !== "group" || n.thread.name) return n.thread;
+        const chatId = parseBotThreadId(n.thread.threadId).chatId;
+        // Fills a name in only: a name found later (the account's own view of the group) is never replaced by it.
+        return { ...n.thread, name: `${b.name ?? "Bot"} group ${state.groupNumber(b.slug, chatId)}`, nameHint: true };
+    }
+
+    const remember = (map, key, value, max) => {
+        map.delete(key);
+        map.set(key, value);
+        while (map.size > max) map.delete(map.keys().next().value);
+    };
+    const prune = (list, ms) => {
+        const t = now();
+        while (list.length > 200 || (list.length && t - list[0].at > ms)) list.shift();
+    };
+
+    /** The person a follow-up is kept for: a DM's one person (the chat), a group's sender. */
+    const personKey = (threadId, threadType, personId) =>
+        `${threadId}\n${threadType === "group" ? String(personId ?? "") : ""}`;
+
+    /**
+     * The agent a bot message goes back to as a follow-up (RTE-41), or null: the agent that last answered this person
+     * in this chat within the bot's `followUpMinutes` (0: never). An explicit call still wins (the router decides).
+     *
+     * @param {object} b - the bot's settings
+     * @param {{threadId: string, threadType?: string, senderId?: unknown}} m
+     * @returns {string|null}
+     */
+    function followUpOf(b, m) {
+        const minutes = Number(b?.followUpMinutes ?? BOT_DEFAULTS.followUpMinutes);
+        if (!(minutes > 0)) return null;
+        const type = m.threadType ?? threadTypes.get(String(m.threadId)) ?? "dm";
+        if (type === "group" && !m.senderId) return null;
+        const f = followUps.get(personKey(String(m.threadId), type, m.senderId));
+        if (!f || now() - f.at > minutes * 60_000) return null;
+        return f.agent;
+    }
+
+    /** An agent answered in a bot chat: kept as the follow-up for the person it answered there. */
+    function noteFollowUp(threadId, agent, personId) {
+        if (!agent) return;
+        const type = threadTypeOfBot(threadId);
+        const person = type === "group" ? (personId ?? lastSender.get(String(threadId)) ?? null) : null;
+        if (type === "group" && !person) return;
+        remember(
+            followUps,
+            personKey(String(threadId), type, person),
+            { agent: String(agent), at: now() },
+            MAX_FOLLOW_UPS,
+        );
+    }
+
+    /** Give a bot group the name of the account's own group it is (its group seen sending the same text). */
+    function nameBotGroup(threadId, groupId) {
+        const name = personalThreadName(String(groupId));
+        if (!name || name === String(groupId) || !store) return;
+        try {
+            store.upsertThread({ threadId, type: "group", name, lastUpdate: null });
+        } catch (e) {
+            log(`[bots] a bot group's name was not stored (${e.message})`);
+        }
+    }
+
+    /** One match among the recent entries with that text, or null when none or several. */
+    const onlyMatch = (list, key, idOf) => {
+        const t = now();
+        const ids = [...new Set(list.filter((x) => x.key === key && t - x.at <= GROUP_MATCH_WINDOW_MS).map(idOf))];
+        return ids.length === 1 ? ids[0] : null;
+    };
+
+    function noteBotGroup(m) {
+        const key = echoKey(m.text);
+        if (key.length < 3) return;
+        prune(recentBotGroup, GROUP_MATCH_WINDOW_MS);
+        recentBotGroup.push({ threadId: m.threadId, key, at: now() });
+        const groupId = onlyMatch(recentPersonalGroup, key, (x) => x.groupId);
+        if (groupId) nameBotGroup(m.threadId, groupId);
+    }
+
+    /**
+     * A message in one of the account's own groups (the personal listener): when a bot group heard the same text in
+     * the last minute (a mention of the bot, or the bot's own send), that bot group takes this group's name.
+     *
+     * @param {{threadId?: unknown, threadType?: string, text?: unknown}} m - a normalized personal message
+     */
+    function notePersonalGroup(m) {
+        if (!sawBotGroup || !m || m.threadType !== "group" || !m.threadId) return;
+        const key = echoKey(m.text);
+        if (key.length < 3) return;
+        prune(recentPersonalGroup, GROUP_MATCH_WINDOW_MS);
+        recentPersonalGroup.push({ groupId: String(m.threadId), key, at: now() });
+        const sent = recentSends.filter((x) => x.threadType === "group");
+        const threadId = onlyMatch(recentBotGroup, key, (x) => x.threadId) ?? onlyMatch(sent, key, (x) => x.threadId);
+        if (threadId) nameBotGroup(threadId, m.threadId);
     }
 
     // ── Notice-only mode (the account open elsewhere) ──
@@ -711,6 +849,7 @@ export function createBotChannel({
      * @param {string} [p.voiceUrl]
      * @param {string} [p.sticker] - a sticker id
      * @param {{agent: string, name: string}|null} [p.sentBy]
+     * @param {string|null} [p.forSenderId] - the sender of the message this send answers (a group's follow-up is his)
      * @returns {Promise<{msgId: string, msgIds: string[], parts: number, threadId: string, threadType: string,
      *   channel: object, quota: object}>}
      */
@@ -752,7 +891,16 @@ export function createBotChannel({
         return { success: true, threadId: String(threadId), action: "typing", channel: { kind: "bot", bot: t.bot } };
     }
 
-    async function send({ threadId, text, format = "markdown", files = [], voiceUrl, sticker, sentBy = null }) {
+    async function send({
+        threadId,
+        text,
+        format = "markdown",
+        files = [],
+        voiceUrl,
+        sticker,
+        sentBy = null,
+        forSenderId = null,
+    }) {
         const { t, b } = openBotThread(threadId);
         if (!state.hasContact(t.bot, t.chatId))
             throw new BotSendError(
@@ -778,7 +926,7 @@ export function createBotChannel({
             const r = await callWithRetry(t.bot, () => sendOne(client, t.chatId, it, format), limits);
             const id = r?.message_id ? String(r.message_id) : null;
             state.noteSent(t.bot, limits);
-            noteSend(t.bot, it.text ?? it.caption ?? "");
+            noteSend(t.bot, threadId, it.text ?? it.caption ?? "");
             if (!id) continue;
             const row = botSentRow({
                 bot: t.bot,
@@ -798,29 +946,45 @@ export function createBotChannel({
             }
         }
         publishChanges();
+        if (sentBy?.agent) noteFollowUp(threadId, sentBy.agent, forSenderId);
         return {
             msgId: msgIds.at(-1) ?? null,
             msgIds,
             parts: items.length,
             threadId,
-            threadType: "dm",
+            threadType: threadTypeOfBot(threadId),
             channel: { kind: "bot", bot: t.bot },
             quota: state.quota(t.bot, limits),
         };
     }
 
-    function noteSend(bot, text) {
+    /** A bot conversation's kind: as heard, else as stored, else a direct chat. */
+    function threadTypeOfBot(threadId) {
+        const known = threadTypes.get(String(threadId));
+        if (known) return known;
+        let stored = null;
+        try {
+            stored = threadTypeOf(String(threadId));
+        } catch {
+            stored = null;
+        }
+        if (stored === "dm" || stored === "group") threadTypes.set(String(threadId), stored);
+        return stored === "group" ? "group" : "dm";
+    }
+
+    function noteSend(bot, threadId, text) {
         const key = echoKey(text);
         if (!key) return;
-        recentSends.push({ bot, text: key, at: now() });
+        recentSends.push({ bot, threadId: String(threadId), threadType: threadTypeOfBot(threadId), key, at: now() });
         while (recentSends.length > 200 || (recentSends.length && now() - recentSends[0].at > ECHO_WINDOW_MS))
             recentSends.shift();
     }
 
     /**
      * The bot whose own reply a personal message is (its echo in the account's chats), or null: a direct message whose
-     * sender carries a linked bot's name, with the text that bot sent in the last minute. Its sender is remembered as that
-     * bot's (in memory) so its later messages are known at once.
+     * sender carries the bot's name as people see it (its `name` setting; getMe gives only the bot.… handle) or, with no
+     * name set, any name starting "Bot " as Zalo requires of a bot's name, with the text that bot sent in the last
+     * minute. Its sender is remembered as that bot's (in memory) so its later messages are known at once.
      *
      * @param {{senderId?: unknown, senderName?: unknown, text?: unknown, threadType?: string}} m - a normalized message
      * @returns {string|null}
@@ -833,11 +997,14 @@ export function createBotChannel({
         const name = nameKey(m.senderName);
         const key = echoKey(m.text);
         if (!name || !key) return null;
-        const recs = linked();
+        const named = new Map(settingsNow().bots.map((b) => [b.slug, nameKey(b.name)]));
         const t = now();
-        const hit = recentSends.find(
-            (x) => t - x.at <= ECHO_WINDOW_MS && x.text === key && nameKey(recs[x.bot]?.name) === name,
-        );
+        const nameFits = (bot) => {
+            const own = named.get(bot);
+            if (own) return own === name || `bot ${own}` === name;
+            return name.startsWith("bot ");
+        };
+        const hit = recentSends.find((x) => t - x.at <= ECHO_WINDOW_MS && x.key === key && nameFits(x.bot));
         if (!hit) return null;
         echoSenders.set(sender, hit.bot);
         log(
@@ -1013,6 +1180,37 @@ export function createBotChannel({
         typing,
         status,
         echoOf,
+        notePersonalGroup,
+        /**
+         * How the router would take a message in a bot conversation (zalo_inbox `route_test`): the message's bot channel
+         * and kind, and the options its ingest passes (mention, bare text, owner, handler, follow-up). Null for a
+         * conversation of no bot that runs here.
+         *
+         * @param {{threadId: string, threadType?: "dm"|"group"|null, senderId?: string|null, text?: string}} p
+         * @returns {{message: object, opts: object}|null}
+         */
+        routeContext({ threadId, threadType = null, senderId = null, text = "" }) {
+            const t = parseBotThreadId(threadId);
+            const b = t ? settingsNow().bots.find((x) => x.slug === t.bot) : null;
+            if (!b) return null;
+            const rec = linked()[t.bot] ?? null;
+            const type = threadType ?? threadTypeOfBot(threadId);
+            // No sender named: the owner as this bot sees him.
+            const sender = senderId ?? b.owners?.[0] ?? null;
+            const message = {
+                threadId: String(threadId),
+                threadType: type,
+                senderId: sender,
+                isSelf: false,
+                text: String(text ?? ""),
+                type: "text",
+                replyTo: null,
+                channel: { kind: "bot", bot: t.bot, botId: rec?.botId ?? null, event: "message.text.received" },
+            };
+            const opts = routeOptions(b, message);
+            if (!senderId) opts.botOwner = true;
+            return { message, opts: { ...opts, botTarget: handlerTarget(b), botFollowUp: followUpOf(b, message) } };
+        },
         /** Whether the channel runs any bot (a `bots` block with a linked bot). */
         active: () => running().length > 0,
         /** The slugs of the bots that run (for the agents' instructions). */

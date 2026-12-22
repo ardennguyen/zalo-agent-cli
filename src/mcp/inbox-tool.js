@@ -24,6 +24,7 @@ import { agentView } from "./agents.js";
 import { markFor } from "../core/routing-policy.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 import { assistantReply } from "./assistant-tools.js";
+import { isBotId } from "../core/zbot/ingest.js";
 
 /**
  * The input every tool takes (src/mcp/mcp-tools.js adds it to each): the message a tool call answers
@@ -204,9 +205,19 @@ export const INBOX_META = {
  *   `assistant` calls (null: this server cannot reach the assistant)
  * @param {((id: string) => Promise<boolean>)|null} [ctx.sentHere] - whether this engine sent a message (by its
  *   `msgId` or `cliMsgId`), after the sends in flight (src/mcp/self-messages.js ownMessageOrigin)
+ * @param {((p: object) => {message: object, opts: object}|null)|null} [ctx.botRoute] - how a message in a Zalo Bot
+ *   conversation is routed (src/core/zbot/channel.js `routeContext`): `route_test` on a `zb:` thread takes it
  * @returns {(args: object) => Promise<object>}
  */
-export function inboxHandler({ callerOf, routingNow, presence, router = null, assistant = null, sentHere = null }) {
+export function inboxHandler({
+    callerOf,
+    routingNow,
+    presence,
+    router = null,
+    assistant = null,
+    sentHere = null,
+    botRoute = null,
+}) {
     return async ({
         action,
         status,
@@ -276,6 +287,14 @@ export function inboxHandler({ callerOf, routingNow, presence, router = null, as
                 return err("The Companion Router is off on this account: nothing is routed.");
             if (!threadId) return err(`${action} needs threadId.`);
             await router.ready?.();
+            // A Zalo Bot conversation is decided as its ingest hands it on: the bot channel, the mention left out in a
+            // group, the bot's owner, its handler and a follow-up (no sender named: the bot's owner).
+            if (isBotId(threadId)) {
+                const b = botRoute ? botRoute({ threadId, threadType: threadType ?? null, senderId, text }) : null;
+                if (!b) return err(`BOT_UNKNOWN: no Zalo Bot of this account runs ${threadId}.`);
+                const d = router.test(b.message, b.opts);
+                return ok({ action, to: d.to, by: d.by, ruleId: d.ruleId, before: d.before ?? null, trace: d.trace });
+            }
             const d = router.test({
                 threadId,
                 threadType: threadType === "group" ? "group" : "dm",

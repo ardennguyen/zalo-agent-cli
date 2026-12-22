@@ -85,6 +85,30 @@ describe("current user labels", () => {
         assert.equal(rows[0].senderName, "Self");
     });
 
+    it("a Zalo Bot conversation's people: named as the bot's update named them, never looked up on the account", async () => {
+        const api = apiNames();
+        const asked = [];
+        const lookup = api.getUserInfo;
+        api.getUserInfo = async (ids) => (asked.push(...ids), lookup(ids));
+        const rows = await withCurrentSenderNames(
+            api,
+            [
+                { senderId: "u-botscoped1", senderName: "Khach Hang", threadId: "zb:shop:chat1", msgId: "zb:shop:m1" },
+                { senderId: "101", senderName: "Historical Name", threadId: "101", msgId: "p1" },
+            ],
+            ["zb:shop:chat1", "101"],
+        );
+        assert.deepEqual(
+            [rows[0].senderDisplayName, rows[0].senderDisplayNameSource, rows[0].senderName],
+            ["Khach Hang", "display", "Khach Hang"],
+            "the name Zalo's bot update gave, not the bot-scoped id",
+        );
+        assert.equal(rows[0].threadName, undefined, "a bot chat's title is not looked up either");
+        assert.equal(asked.includes("u-botscoped1"), false, "the bot-scoped id never reaches the personal account");
+        assert.equal(asked.includes("zb:shop:chat1"), false);
+        assert.equal(rows[1].senderDisplayName, "My Alias", "a personal message as before");
+    });
+
     it("falls back to UID on profile failure, including after a previously successful read", async () => {
         const api = apiNames();
         await resolveCurrentUserNames(api, ["101"]);

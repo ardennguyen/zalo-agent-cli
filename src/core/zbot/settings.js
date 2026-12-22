@@ -17,7 +17,12 @@
  *                                          //   a larger value is held at 50: its gateway ends a longer wait)
  *         "webhookUrl": "https://edge.example.com/hooks/zbot/<ref>",   // what setWebhook registers (webhook mode)
  *         "pacing": {"perChat": "1s", "perBot": 10},                  // at most one send a second per chat, ten per bot
- *         "quota": {"monthly": 3000, "warnAt": 0.8}                   // Zalo Basic's 3,000 sends a month
+ *         "quota": {"monthly": 3000, "warnAt": 0.8},                  // Zalo Basic's 3,000 sends a month
+ *         "name": "Bot Shop",              // the bot's name as people see it (set in Zalo Bot Creator; getMe has only
+ *                                          //   the bot.… handle): its "@Bot Shop" mention is left out before a
+ *                                          //   group message's call is read, and its echo is known by it
+ *         "followUpMinutes": 15            // a message calling nobody goes back to the agent that answered that
+ *                                          //   person in that chat within this many minutes (0: off; at most 120)
  *       },
  *       "kickedNotice": {                  // not a bot: the notices while the account is open elsewhere (kicked,
  *         "chat": "…",                     //   yielded, signed out): once to each chat that writes to a bot, and to
@@ -48,7 +53,13 @@ export const BOT_DEFAULTS = Object.freeze({
     perBot: 10,
     monthly: 3000,
     warnAt: 0.8,
+    followUpMinutes: 15,
 });
+
+/** The longest follow-up window, in minutes (`followUpMinutes`; 0 turns it off). */
+export const MAX_FOLLOW_UP_MINUTES = 120;
+/** The longest bot display name (`name`). */
+export const MAX_BOT_NAME = 100;
 
 /** The key of the `bots` block that names no bot: the notices while the account is open elsewhere. */
 export const KICKED_NOTICE_KEY = "kickedNotice";
@@ -122,7 +133,18 @@ export const MAX_ACCOUNT_BOTS = 10;
 /** A bot's name on the account (as ./credentials.js BOT_SLUG; kept here so the policy schema loads no key layer). */
 const BOT_SLUG = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const AGENT = /^agent:[a-z][a-z0-9-]{0,23}$/;
-const KNOWN = ["mode", "handler", "owners", "enabled", "pollTimeout", "webhookUrl", "pacing", "quota"];
+const KNOWN = [
+    "mode",
+    "handler",
+    "owners",
+    "enabled",
+    "pollTimeout",
+    "webhookUrl",
+    "pacing",
+    "quota",
+    "name",
+    "followUpMinutes",
+];
 /** A bot-scoped user id, as the Bot API gives it (`from.id`). */
 const BOT_USER = /^[A-Za-z0-9._~@+=-]{1,128}$/;
 /** The most owner ids one bot names (the owner on several of his Zalo accounts). */
@@ -209,6 +231,18 @@ function checkOne(slug, v) {
         return { error: `${at}.quota.monthly is a whole number of sends a month` };
     const warnAt = quota.warnAt === undefined ? BOT_DEFAULTS.warnAt : Number(quota.warnAt);
     if (!(warnAt > 0 && warnAt <= 1)) return { error: `${at}.quota.warnAt is a fraction above 0 and at most 1` };
+    let name = null;
+    if (v.name !== undefined && v.name !== null) {
+        name = typeof v.name === "string" ? v.name.normalize("NFC").trim().replace(/\s+/g, " ") : "";
+        if (!name || name.length > MAX_BOT_NAME)
+            return { error: `${at}.name is not a text of 1 to ${MAX_BOT_NAME} characters` };
+    }
+    const followUpMinutes =
+        v.followUpMinutes === undefined || v.followUpMinutes === null
+            ? BOT_DEFAULTS.followUpMinutes
+            : Number(v.followUpMinutes);
+    if (!Number.isInteger(followUpMinutes) || followUpMinutes < 0 || followUpMinutes > MAX_FOLLOW_UP_MINUTES)
+        return { error: `${at}.followUpMinutes is 0 (off) to ${MAX_FOLLOW_UP_MINUTES} minutes` };
     return {
         value: {
             slug,
@@ -222,6 +256,8 @@ function checkOne(slug, v) {
             perBot,
             monthly,
             warnAt,
+            name,
+            followUpMinutes,
         },
     };
 }

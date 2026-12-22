@@ -33,6 +33,8 @@ import {
     setContactName,
     getThreadType,
     getThreadNames,
+    getThreadNamesOf,
+    getBotThreads,
     getConvState,
     getReadStates,
 } from "../core/db.js";
@@ -122,6 +124,10 @@ import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from ".
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler } from "./inbox-tool.js";
 import { ownMessageOrigin } from "./self-messages.js";
 import { botSendRefusal, botThreadsMiddleware } from "./bot-threads.js";
+import { isBotId } from "../core/zbot/ingest.js";
+import { accountBotMe, accountBots } from "../core/zbot/account-bots.js";
+import { createBotClient } from "../core/zbot/api.js";
+import { matchThreads } from "./thread-name-cache.js";
 import { BotSendError } from "../core/zbot/channel.js";
 import {
     annotateSentBy,
@@ -997,6 +1003,13 @@ export function registerTools(
             return null; // no database (a bare server): unknown, refused while limited
         }
     };
+    /** The stored names of the Zalo Bot conversations among some thread ids (`zb:`), by thread id. */
+    const botThreadNames = (threadIds) => {
+        const ids = [...new Set(threadIds.map(String).filter((id) => isBotId(id)))];
+        if (!ids.length) return new Map();
+        const m = cached(() => getThreadNamesOf(ids)) ?? new Map();
+        return new Map([...m].filter(([id, v]) => v.name && v.name !== id).map(([id, v]) => [id, v.name]));
+    };
     const look = {
         messageThread: (msgId) => cached(() => getMessageById(String(msgId))?.threadId ?? null),
         pollThreads: (pollId) => cached(() => getBoardThreadsOf("poll", pollId)) ?? [],
@@ -1058,6 +1071,10 @@ export function registerTools(
                 voiceUrl: args.voiceUrl,
                 sticker: args.sticker,
                 sentBy: who?.agent ? { agent: who.agent.slug, name: who.agent.name } : null,
+                // The person this send answers (its `forMsgId`'s sender): in a group the follow-up is his.
+                forSenderId: args.forMsgId
+                    ? (cached(() => getMessageById(String(args.forMsgId))?.senderId) ?? null)
+                    : null,
             });
             return ok({
                 success: true,
@@ -1374,6 +1391,10 @@ export function registerTools(
                         if (info) msg.threadName = info.name;
                     }
                 }
+                // A Zalo Bot conversation is named by the store (a person's name, a group's name or "Bot group N").
+                const botNames = botThreadNames(result.messages.map((m) => m.threadId));
+                for (const msg of result.messages)
+                    if (botNames.has(msg.threadId)) msg.threadName = botNames.get(msg.threadId);
                 const dmIds = result.messages
                     .filter((m) => (nameCache?.get(m.threadId)?.type || buffer.getThreadType?.(m.threadId)) === "dm")
                     .map((m) => m.threadId);
@@ -2027,10 +2048,14 @@ export function registerTools(
             try {
                 // Unread is per consumer: after what this consumer marked read.
                 const stats = withoutHidden(buffer.getStats(buffer.readCursor(consumer)), hiddenSet(), hiddenMode());
+                // A Zalo Bot conversation's person has a bot-scoped id: named from the store, never looked up.
                 const dmNames = await resolveCurrentUserNames(
                     api,
-                    stats.filter((t) => buffer.getThreadType(t.threadId) === "dm").map((t) => t.threadId),
+                    stats
+                        .filter((t) => buffer.getThreadType(t.threadId) === "dm" && !isBotId(t.threadId))
+                        .map((t) => t.threadId),
                 );
+                const botNames = botThreadNames(stats.map((t) => t.threadId));
                 const reads = readStatesOf(
                     api,
                     stats.map((t) => String(t.threadId)),
@@ -2043,7 +2068,11 @@ export function registerTools(
                     return {
                         ...t,
                         threadType,
-                        name: dmNames.get(String(t.threadId))?.name ?? cached?.name ?? null,
+                        name:
+                            dmNames.get(String(t.threadId))?.name ??
+                            cached?.name ??
+                            botNames.get(String(t.threadId)) ??
+                            null,
                         ...(cached?.memberCount !== undefined && { memberCount: cached.memberCount }),
                         readState: describeReadState(reads.get(String(t.threadId))),
                         // Left, removed, blocked or disbanded (src/core/group-exit.js); sends to it are refused.
@@ -2078,9 +2107,14 @@ export function registerTools(
                     return err("Thread name cache not initialized yet. Try again shortly.");
                 }
                 await nameCache.refreshUsers?.(api);
-                // Over-fetch by the hidden count, so a left-out conversation does not shorten the list.
+                // Over-fetch by the hidden count, so a left-out conversation does not shorten the list. The account's
+                // Zalo Bot conversations (`zb:`, named in the store) are found by name too.
+                const over = limit ? limit + hiddenIds().length : null;
+                const botHits = buffer?.bots
+                    ? matchThreads(cached(() => getBotThreads()) ?? new Map(), query, type)
+                    : [];
                 const all = withoutHidden(
-                    nameCache.search(query, type, limit ? limit + hiddenIds().length : null),
+                    [...nameCache.search(query, type, over), ...botHits],
                     hiddenSet(),
                     hiddenMode(),
                 );
@@ -2748,9 +2782,10 @@ export function registerTools(
         async ({ type, limit }) => {
             try {
                 const threads = recentConversations(limit, type, { excludeThreadIds: hiddenIds() });
+                // A Zalo Bot conversation (`zb:`) keeps its stored name: its person's id is the bot's, never looked up.
                 const dmNames = await resolveCurrentUserNames(
                     api,
-                    threads.filter((t) => t.type !== "group").map((t) => String(t.threadId)),
+                    threads.filter((t) => t.type !== "group" && !isBotId(t.threadId)).map((t) => String(t.threadId)),
                 );
                 const reads = readStatesOf(
                     api,
@@ -3896,10 +3931,11 @@ export function registerTools(
                     .max(MAX_SETTLE_MS)
                     .default(0)
                     .describe(`Wait this long after the first message for a burst (ms, max ${MAX_SETTLE_MS})`),
+                consumer: consumerSchema,
                 view: viewSchema,
             }),
         },
-        async ({ threadId, since, timeoutSec = 55, limit, settleMs = 0 }, ctx) => {
+        async ({ threadId, since, timeoutSec = 55, limit, settleMs = 0, consumer }, ctx) => {
             // A client that gave a progress token hears from the wait every 20 s, so its own timeout can reset.
             const progress = progressOf(ctx);
             const beat = progress ? setInterval(() => progress(null, null, "waiting for a message"), 20_000) : null;
@@ -3911,9 +3947,19 @@ export function registerTools(
                 const clampedSec = Math.max(1, Math.min(300, Number(timeoutSec) || 55));
                 const batch = batchParams({ limit, settleMs });
                 if (isHiddenThread(cleanThreadId)) return err(HIDDEN_THREAD);
+                // A Zalo Bot conversation named without `since`: what waits there unread comes back at once (a bot
+                // message can be handed on before the wait starts; the Bot API has no history to catch it up from).
+                const given = typeof since === "number" && Number.isFinite(since) ? since : undefined;
+                const start =
+                    given === undefined &&
+                    cleanThreadId &&
+                    isBotId(cleanThreadId) &&
+                    typeof buffer.readCursor === "function"
+                        ? buffer.readCursor(consumer)
+                        : given;
                 const waited = await buffer.waitForMessages({
                     threadId: cleanThreadId,
-                    since: typeof since === "number" && Number.isFinite(since) ? since : undefined,
+                    since: start,
                     timeoutMs: clampedSec * 1000,
                     // The client's cancel (notifications/cancelled, or its HTTP request closing) ends the wait.
                     signal: ctx?.mcpReq?.signal,
@@ -3929,12 +3975,12 @@ export function registerTools(
                             Number(waited.messages.at(-1)?._cursor) || 0,
                             typeof since === "number" && Number.isFinite(since) ? since : 0,
                             Number(buffer._globalCursor) || 0,
-                            typeof buffer.readCursor === "function" ? buffer.readCursor() : 0,
+                            typeof buffer.readCursor === "function" ? buffer.readCursor(consumer) : 0,
                         ),
                         decorate: (msg) => {
                             if (msg.hidden || msg.system) return msg;
                             const tid = String(msg.threadId || "");
-                            let threadName = nameCache?.get(tid)?.name || null;
+                            let threadName = nameCache?.get(tid)?.name || botThreadNames([tid]).get(tid) || null;
                             if (!threadName && tid) {
                                 try {
                                     threadName = getDisplayName(tid) || null;
@@ -4549,7 +4595,19 @@ export function registerTools(
     tools.registerTool("zalo_link", LINK_META, actionTool("zalo_link", LINK_ACTIONS, toolCtx));
 
     // --- zalo_official: the oa / zbs / social commands, run as the CLI runs them (./official-tool.js) ---
-    tools.registerTool("zalo_official", officialMeta(), officialTool(toolCtx));
+    // `bot me` on a bot linked to this account reads it through the account's bot store (src/core/zbot/account-bots.js).
+    tools.registerTool(
+        "zalo_official",
+        officialMeta(),
+        officialTool(toolCtx, {
+            accountBots: accountDir
+                ? {
+                      slugs: () => Object.keys(accountBots(accountDir)),
+                      me: (slug) => accountBotMe(accountDir, slug, (token) => createBotClient({ token })),
+                  }
+                : null,
+        }),
+    );
 
     // --- zalo_read ---
     tools.registerTool(
@@ -4641,6 +4699,8 @@ export function registerTools(
             presence: buffer?.agentPresence ?? null,
             router,
             assistant: buffer?.assistant ?? null,
+            // `route_test` on a Zalo Bot conversation: as the bot channel hands its messages to the router.
+            botRoute: (p) => buffer?.bots?.routeContext?.(p) ?? null,
             // `origin`: whether this engine sent a message (an agent, a notice, a staff relay), as for its own echo.
             sentHere: buffer?.sentBy
                 ? async (id) =>

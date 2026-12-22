@@ -16,6 +16,7 @@ import {
     isBotId,
     normalizeBotUpdate,
     parseBotThreadId,
+    withoutBotMention,
 } from "../../src/core/zbot/ingest.js";
 import { threadFolder } from "../../src/core/sync-v2/media.js";
 
@@ -153,6 +154,20 @@ describe("normalizeBotUpdate: every event Zalo documents", () => {
         assert.equal(n.row.has_attachment, 0);
     });
 
+    it("link: the words typed with it come first (a group's @Bot mention and call are there), then URL and title", () => {
+        const n = norm(
+            update("message.link.received", {
+                link_url: "https://shop.example.com/x",
+                title: "Sản phẩm",
+                caption: "@Bot Shop #dev is this page right?",
+            }),
+        );
+        assert.equal(n.message.text, "@Bot Shop #dev is this page right?\nhttps://shop.example.com/x\nSản phẩm");
+        assert.equal(n.row.text, n.message.text, "the stored row keeps the words too");
+        const bare = norm(update("message.link.received", { link_url: "https://shop.example.com/x", caption: "" }));
+        assert.equal(bare.message.text, "https://shop.example.com/x", "an empty caption adds nothing");
+    });
+
     it("unsupported (a protected sender): no content, marked so nobody answers it as text", () => {
         const n = norm(update("message.unsupported.received"));
         assert.equal(n.message.type, "unsupported");
@@ -213,5 +228,31 @@ describe("sent rows and dedupe", () => {
         assert.equal(s.seen("a"), false);
         assert.equal(s.seen("c"), true);
         assert.equal(s.size(), 2);
+    });
+});
+
+describe("withoutBotMention: a group message read without its leading mention of the bot", () => {
+    it("the name set, exactly (case aside), with or without its 'Bot ' start", () => {
+        assert.equal(withoutBotMention("@Bot Shop @dev fix it", "Bot Shop"), "@dev fix it");
+        assert.equal(withoutBotMention("@bot shop dev: fix it", "Bot Shop"), "dev: fix it");
+        assert.equal(withoutBotMention("@Bot Shop, #dev please", "Shop"), "#dev please", "name typed without Bot");
+        assert.equal(withoutBotMention("@Bot Shop Online hi", "Bot Shop Online"), "hi");
+        assert.equal(withoutBotMention("@Bot Shop", "Bot Shop"), "", "the mention alone");
+    });
+
+    it("no name known (or another one): @Bot and at most four words, ending before a call", () => {
+        assert.equal(withoutBotMention("@Bot Arden AI @dev fix", null), "@dev fix");
+        assert.equal(withoutBotMention("@Bot Arden AI #dev ping", null), "#dev ping");
+        assert.equal(withoutBotMention("@Bot Arden AI dev: fix", null), "dev: fix");
+        assert.equal(withoutBotMention("@Bot Shop, dev please", null), "dev please", "a comma ends the name");
+        assert.equal(withoutBotMention("@Bot One Two Three Four five six", null), "five six", "four words at most");
+        assert.equal(withoutBotMention("@Bot Arden AI @dev fix", "Bot Other"), "@dev fix", "a name set but not used");
+    });
+
+    it("no leading mention: null (the text is read as it is)", () => {
+        assert.equal(withoutBotMention("hello @Bot Shop", "Bot Shop"), null);
+        assert.equal(withoutBotMention("@dev fix it", null), null, "a call, not a bot mention");
+        assert.equal(withoutBotMention("", null), null);
+        assert.equal(withoutBotMention(null, "Bot Shop"), null);
     });
 });

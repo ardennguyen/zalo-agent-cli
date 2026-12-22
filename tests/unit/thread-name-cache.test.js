@@ -1,7 +1,7 @@
 import "../helpers/sandbox.js"; // first: the name helpers now reach the account db (src/core/contact-names.js)
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { ThreadNameCache } from "../../src/mcp/thread-name-cache.js";
+import { ThreadNameCache, matchThreads } from "../../src/mcp/thread-name-cache.js";
 
 /** Create a mock API that returns predictable group/friend data */
 function createMockApi(groups = {}, friends = [], aliases = []) {
@@ -161,5 +161,30 @@ describe("ThreadNameCache", () => {
             cache.set("new1", { name: "New Group", type: "group", memberCount: 3 });
             assert.deepEqual(cache.get("new1"), { name: "New Group", type: "group", memberCount: 3 });
         });
+    });
+});
+
+describe("matchThreads: any conversation list searched by name (Zalo Bot conversations from the store)", () => {
+    const bots = new Map([
+        ["zb:shop:zgr-a1", { name: "Nhóm Bán Hàng", type: "group" }],
+        ["zb:shop:c9", { name: "Khách Lan", type: "dm" }],
+        ["zb:shop:zgr-b2", { name: "Bot Shop group 2", type: "group" }],
+    ]);
+    it("finds by part of the name, accents and case aside; the type filters; prefix matches first", () => {
+        assert.deepEqual(
+            matchThreads(bots, "ban hang").map((r) => r.threadId),
+            ["zb:shop:zgr-a1"],
+        );
+        assert.deepEqual(
+            matchThreads(bots, "lan", "dm").map((r) => [r.threadId, r.name, r.type]),
+            [["zb:shop:c9", "Khách Lan", "dm"]],
+        );
+        assert.deepEqual(matchThreads(bots, "lan", "group"), []);
+        assert.deepEqual(
+            matchThreads(bots, "n").map((r) => r.threadId),
+            ["zb:shop:zgr-a1", "zb:shop:c9"],
+            "'Nhóm…' starts with it, 'Khách Lan' holds it",
+        );
+        assert.equal(matchThreads(bots, "group", "all", 1).length, 1);
     });
 });

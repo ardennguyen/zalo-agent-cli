@@ -89,6 +89,7 @@ import {
     getPendingSyncGaps,
     getSyncState,
     getThreadNames,
+    getThreadNamesOf,
     insertMessageIfAbsent,
     setSyncState,
     upsertThread,
@@ -1685,6 +1686,10 @@ export function registerMCPCommands(program) {
                 deliver: (n, o) => deliverToAgents(n, o),
                 routing: () => resolveRouting({ config, accountId: activeAcc.ownId }),
                 store: { insert: (row) => insertMessageIfAbsent(row), upsertThread: (t) => upsertThread(t) },
+                // A bot conversation's stored kind (a send reports it), and the name of the account's own group a bot
+                // group is (matched by the same message seen in both).
+                threadTypeOf: (threadId) => getThreadType(threadId),
+                personalThreadName: (threadId) => getThreadNamesOf([threadId]).get(String(threadId))?.name ?? null,
                 // Zalo's file URLs may not stay valid: fetched at once, by the one downloader, into the bot
                 // conversation's own folder. A plain fetch (a Bot API file URL needs no session).
                 fetchMedia: (threadId, msgId) =>
@@ -1742,6 +1747,7 @@ export function registerMCPCommands(program) {
                     bareText = null,
                     botTarget = null,
                     botOwner = false,
+                    botFollowUp = null,
                     own = false,
                     mentionIds = [],
                     mentions = [],
@@ -1759,6 +1765,7 @@ export function registerMCPCommands(program) {
                           bareText,
                           botTarget,
                           botOwner,
+                          botFollowUp,
                           own,
                           mentionIds,
                           mentions,
@@ -2174,6 +2181,8 @@ export function registerMCPCommands(program) {
                     // A Zalo Bot's reply to the owner's own chat with it, echoed into the account's chats: stored, never
                     // handed to the agents as a new message (src/core/zbot/channel.js echoOf).
                     const echo = !msg?.isSelf ? (buffer.bots?.echoOf?.(normalized) ?? null) : null;
+                    // A group the account shares with one of its bots: the bot's conversation of it takes its name.
+                    if (normalized.threadType === "group") buffer.bots?.notePersonalGroup?.(normalized);
                     if (echo) {
                         console.error(
                             `${DEBUG_MARK}[mcp] bot ${echo}: its own reply in ${normalized.threadId}, not buffered`,

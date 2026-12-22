@@ -874,3 +874,171 @@ describe("the owner on a bot, and the bot's own replies in the account's chats",
         assert.equal(echoKey("**Chào** anh!"), echoKey("Chào anh"));
     });
 });
+
+describe("bot groups, follow-ups and the bot's name (RTE-41)", () => {
+    const GROUP = "zgr-fakegroup01";
+    const inGroup = (id, body, from = "u-member1", name = "Member One") => ({
+        event_name: "message.text.received",
+        message: {
+            message_id: id,
+            date: T0,
+            text: body,
+            from: { id: from, display_name: name },
+            chat: { id: GROUP, chat_type: "GROUP" },
+        },
+    });
+    const gThread = `zb:shop:${GROUP}`;
+    const dThread = `zb:shop:${CHAT}`;
+
+    it("a group message is read without its leading @<bot name>: by the name set, else @Bot and its name's words", async () => {
+        const named = rig({ bots: { shop: { name: "Bot Fake Shop" } } });
+        named.ch.noteAccountState("connected");
+        await named.ch.handleUpdate({ slug: "shop", update: inGroup("g1", "@Bot Fake Shop @dev fix the build") });
+        assert.equal(named.delivered[0].o.mentionsMe, true);
+        assert.equal(named.delivered[0].o.bareText, "@dev fix the build");
+        const unnamed = rig();
+        unnamed.ch.noteAccountState("connected");
+        await unnamed.ch.handleUpdate({ slug: "shop", update: inGroup("g2", "@Bot Fake Shop dev: fix it") });
+        assert.equal(unnamed.delivered[0].o.bareText, "dev: fix it", "no name set: @Bot and the name's words");
+        await unnamed.ch.handleUpdate({ slug: "shop", update: text("d1", "@Bot Fake Shop dev: hi") });
+        assert.equal(unnamed.delivered[1].o.bareText, null, "a direct chat has no mention to leave out");
+    });
+
+    it("a bot group gets '<bot name> group N' until its own name is known; the store keeps any better name", async () => {
+        const { ch, threads } = rig({ bots: { shop: { name: "Bot Fake Shop" } } });
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g1", "@Bot Fake Shop hello") });
+        const t = threads.find((x) => x.threadId === gThread);
+        assert.equal(t.type, "group");
+        assert.equal(t.name, "Bot Fake Shop group 1");
+        assert.equal(t.nameHint, true, "fills a name in only, never replaces one");
+        const dm = rig();
+        dm.ch.noteAccountState("connected");
+        await dm.ch.handleUpdate({ slug: "shop", update: inGroup("g1", "@Bot hi") });
+        assert.equal(dm.threads.find((x) => x.threadId === gThread).name, "Bot group 1", "no name set");
+    });
+
+    it("the account's own group seen with the same message within a minute names the bot group (either first)", async () => {
+        const named = [];
+        const r = rig({ bots: { shop: { name: "Bot Fake Shop" } } });
+        r.ch.noteAccountState("connected");
+        // The rig's store records upserts; the account's own conversation names come from personalThreadName.
+        const ch = createBotChannel({
+            accountId: r.ownId,
+            accountDir: r.accountDir,
+            deliver: () => {},
+            routing: () => ({ agents: [{ slug: "ai", kind: "companion" }] }),
+            store: { insert: () => ({ changes: 1 }), upsertThread: (t) => named.push(t) },
+            now: () => r.clock.t,
+            spawnWorker: () => ({ send() {}, on() {}, kill() {} }),
+            settings: () => ({
+                present: true,
+                bots: checkBots({ shop: { name: "Bot Fake Shop" } }).value,
+                events: null,
+                source: "test",
+                error: null,
+            }),
+            personalThreadName: (id) => (id === "7000111" ? "Weekend Team" : null),
+        });
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g1", "@Bot Fake Shop when do we meet?") });
+        ch.notePersonalGroup({ threadType: "group", threadId: "7000222", text: "something else entirely" });
+        assert.equal(named.filter((t) => t.name === "Weekend Team").length, 0, "another text names nothing");
+        ch.notePersonalGroup({ threadType: "group", threadId: "7000111", text: "@Bot Fake Shop when do we meet?" });
+        assert.deepEqual(
+            named.filter((t) => t.name === "Weekend Team").map((t) => [t.threadId, t.type, t.nameHint]),
+            [[gThread, "group", undefined]],
+            "the group's name, replacing the placeholder",
+        );
+        // The account's message first, the bot's update after: matched too; past the minute: not.
+        ch.notePersonalGroup({ threadType: "group", threadId: "7000111", text: "@Bot Fake Shop second one" });
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g2", "@Bot Fake Shop second one") });
+        assert.equal(named.filter((t) => t.name === "Weekend Team").length, 2);
+        ch.notePersonalGroup({ threadType: "group", threadId: "7000111", text: "@Bot Fake Shop third one" });
+        r.clock.t += 61_000;
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g3", "@Bot Fake Shop third one") });
+        assert.equal(named.filter((t) => t.name === "Weekend Team").length, 2, "past the minute");
+    });
+
+    it("a send reports the conversation's kind: group for a bot group (it said dm before)", async () => {
+        const { ch } = rig();
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g1", "@Bot hi") });
+        await ch.handleUpdate({ slug: "shop", update: text("d1") });
+        assert.equal((await ch.send({ threadId: gThread, text: "hello group" })).threadType, "group");
+        assert.equal((await ch.send({ threadId: dThread, text: "hello you" })).threadType, "dm");
+    });
+
+    it("follow-up: the agent that answered goes with the person's next message, within the window only", async () => {
+        const { ch, delivered, clock } = rig({ bots: { shop: { followUpMinutes: 15 } } });
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: text("d1") });
+        assert.equal(delivered[0].o.botFollowUp, null, "nobody answered yet");
+        await ch.send({ threadId: dThread, text: "which version?", sentBy: { agent: "dev", name: "Dev" } });
+        clock.t += 15 * 60_000;
+        await ch.handleUpdate({ slug: "shop", update: text("d2", "3.17") });
+        assert.equal(delivered[1].o.botFollowUp, "dev", "at the window's edge: still the follow-up");
+        clock.t += 1;
+        await ch.handleUpdate({ slug: "shop", update: text("d3", "hello?") });
+        assert.equal(delivered[2].o.botFollowUp, null, "past the window");
+        // A send with no agent (a notice) keeps no follow-up.
+        await ch.send({ threadId: dThread, text: "paused" });
+        await ch.handleUpdate({ slug: "shop", update: text("d4", "ok") });
+        assert.equal(delivered[3].o.botFollowUp, null);
+    });
+
+    it("follow-up in a group: only for the person the agent answered; 0 minutes turns it off", async () => {
+        const { ch, delivered } = rig();
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g1", "@Bot #dev build?", "u-a", "A") });
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g2", "@Bot hello", "u-b", "B") });
+        // dev answers A (its forMsgId's sender), although B wrote last.
+        await ch.send({ threadId: gThread, text: "on it", sentBy: { agent: "dev", name: "Dev" }, forSenderId: "u-a" });
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g3", "@Bot thanks", "u-a", "A") });
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g4", "@Bot me too", "u-b", "B") });
+        assert.equal(delivered[2].o.botFollowUp, "dev", "the person it answered");
+        assert.equal(delivered[3].o.botFollowUp, null, "someone else in the group");
+        // No forSenderId: the sender of the chat's last message.
+        await ch.send({ threadId: gThread, text: "and you?", sentBy: { agent: "ai", name: "AI" } });
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g5", "@Bot yes", "u-b", "B") });
+        assert.equal(delivered[4].o.botFollowUp, "ai");
+        const off = rig({ bots: { shop: { followUpMinutes: 0 } } });
+        off.ch.noteAccountState("connected");
+        await off.ch.handleUpdate({ slug: "shop", update: text("d1") });
+        await off.ch.send({ threadId: dThread, text: "hi", sentBy: { agent: "dev", name: "Dev" } });
+        await off.ch.handleUpdate({ slug: "shop", update: text("d2") });
+        assert.equal(off.delivered[1].o.botFollowUp, null);
+    });
+
+    it("echoOf: the bot's echo is known by the name its owner set (getMe has only the bot.… handle)", async () => {
+        const { ch } = rig({ bots: { shop: { name: "Bot Real Name" } } });
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: text("e1") });
+        await ch.send({ threadId: dThread, text: "Done, see you!" });
+        const echo = { threadType: "dm", senderId: "5550009", text: "Done, see you!" };
+        assert.equal(ch.echoOf({ ...echo, senderName: "Bot Fake Shop" }), null, "not the name set");
+        assert.equal(ch.echoOf({ ...echo, senderName: "Bot Real Name" }), "shop");
+        // No name set: a sender whose name starts "Bot " (Zalo requires it of a bot), with the text just sent.
+        const any = rig();
+        any.ch.noteAccountState("connected");
+        await any.ch.handleUpdate({ slug: "shop", update: text("e1") });
+        await any.ch.send({ threadId: dThread, text: "Done, see you!" });
+        assert.equal(any.ch.echoOf({ ...echo, senderName: "Robert" }), null, "not a bot's name");
+        assert.equal(any.ch.echoOf({ ...echo, senderName: "Bot Whatever" }), "shop");
+    });
+
+    it("routeContext: route_test sees a bot message as its ingest hands it on", async () => {
+        const { ch } = rig({ bots: { shop: { name: "Bot Fake Shop", owners: ["u-owner"], handler: "agent:dev" } } });
+        ch.noteAccountState("connected");
+        await ch.handleUpdate({ slug: "shop", update: inGroup("g1", "@Bot Fake Shop hi") });
+        const c = ch.routeContext({ threadId: gThread, text: "@Bot Fake Shop dev: go", senderId: "u-x" });
+        assert.equal(c.message.channel.kind, "bot");
+        assert.equal(c.message.threadType, "group", "the kind heard");
+        assert.deepEqual(
+            { ...c.opts },
+            { mentionsMe: true, bareText: "dev: go", botOwner: false, botTarget: "dev", botFollowUp: null },
+        );
+        assert.equal(ch.routeContext({ threadId: gThread, text: "x" }).opts.botOwner, true, "no sender: the owner");
+        assert.equal(ch.routeContext({ threadId: "zb:other:c1", text: "x" }), null, "no such bot");
+    });
+});

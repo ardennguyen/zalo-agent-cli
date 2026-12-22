@@ -102,9 +102,23 @@ describe("the id vocabulary is stated where an agent needs it", () => {
 
 describe("the server instructions", () => {
     it("stay short enough to sit in every session's context", () => {
-        // 4000 until the FILES section (what a caller on another machine sends instead of a path); 4400 until the rule to
-        // leave chats unread on Zalo (read marks are asked for, never a side effect).
-        assert.ok(Buffer.byteLength(SERVER_INSTRUCTIONS, "utf8") < 4600);
+        // Claude Code cuts the instructions at 4,096 characters; the longer guidance lives in the skills.
+        assert.ok(SERVER_INSTRUCTIONS.length < 4096, `${SERVER_INSTRUCTIONS.length} characters`);
+    });
+
+    it("carry the core rules in the first 512 characters, all a client like Codex reads", () => {
+        const core = SERVER_INSTRUCTIONS.slice(0, 512);
+        for (const needle of [
+            "zalo_mark_read",
+            "`cursor`",
+            "threadId",
+            "msgId",
+            "zalo_sync",
+            "dryRun",
+            "confirm: true",
+        ]) {
+            assert.ok(core.includes(needle), `the first 512 characters miss: ${needle}`);
+        }
     });
 
     it("name the rules a model gets wrong unprompted", () => {

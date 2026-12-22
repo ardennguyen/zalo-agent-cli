@@ -26,7 +26,8 @@ import {
 } from "../../src/core/daemon-presence.js";
 import { createHTTPServer } from "../../src/mcp/mcp-http-transport.js";
 import { sendViaDaemon, startDaemonChannel } from "../../src/core/daemon-channel.js";
-import { TOOL_PRESENCE, gateToolsByPresence, presenceClassOf } from "../../src/mcp/tool-presence.js";
+import { TOOL_PRESENCE, presenceClassOf, presenceMiddleware } from "../../src/mcp/tool-presence.js";
+import { createToolLayer } from "../../src/mcp/tool-layer.js";
 import { PARK_RETRY_MS, createPresence } from "../../src/core/presence.js";
 import { createDaemonHealth, renderPrometheus } from "../../src/core/daemon-health.js";
 import { ACCOUNT_STATES, accountStateOfHealth, describeAccountState } from "../../src/core/account-state.js";
@@ -666,7 +667,7 @@ describe("daemon presence: the HTTP routes and the daemon channel", () => {
 describe("MCP tools: every tool has a presence class", () => {
     it("the class table names exactly the tools registerTools registers", () => {
         const src = readFileSync(join(SRC, "mcp", "mcp-tools.js"), "utf8");
-        const registered = new Set([...src.matchAll(/server\.registerTool\(\s*"(zalo_\w+)"/g)].map((m) => m[1]));
+        const registered = new Set([...src.matchAll(/tools\.registerTool\(\s*"(zalo_\w+)"/g)].map((m) => m[1]));
         assert.ok(registered.size >= 30, "found the tools");
         assert.deepEqual([...registered].sort(), Object.keys(TOOL_PRESENCE).sort());
         for (const c of Object.values(TOOL_PRESENCE))
@@ -689,8 +690,9 @@ describe("MCP tools: every tool has a presence class", () => {
             },
         };
         const handlers = {};
-        const server = { registerTool: (name, _meta, h) => (handlers[name] = h) };
-        gateToolsByPresence(server, door);
+        const server = createToolLayer({ registerTool: (name, _meta, h) => (handlers[name] = h) }, [
+            presenceMiddleware(door),
+        ]);
         server.registerTool("zalo_get_messages", {}, async () => ({ content: [{ type: "text", text: '{"n":1}' }] }));
         server.registerTool("zalo_sync", {}, async () => ({ content: [{ type: "text", text: "{}" }] }));
         server.registerTool("zalo_profile", {}, async (a) => ({

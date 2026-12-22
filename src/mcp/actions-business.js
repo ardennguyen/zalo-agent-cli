@@ -83,43 +83,17 @@ export const AUTO_REPLY_ACTIONS = {
 export const AUTO_REPLY_META = {
     title: "Manage Zalo Auto-Replies",
     description:
-        "List, create, update or delete this account's auto-reply rules (the `auto-reply` commands): Zalo answers " +
-        "incoming messages with `content` while a rule is enabled and inside its window. Actions: 'list', " +
-        "'create' (`content`, optional `enabled`, `startTime`, `endTime`, `scope`, `userIds`), 'update' (the " +
-        "same, for `autoReplyId`) and 'delete' (asked about first: `confirm`, `dryRun`). A rule with no window " +
-        "starts now and runs for a year.",
+        "This account's auto-reply rules. Actions: list (read-only), create (content; optional enabled, startTime, endTime, scope, userIds), update (the same, with autoReplyId), delete (guarded). A rule with no window runs for a year from now.",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(AUTO_REPLY_ACTIONS)).describe("Auto-reply operation to perform"),
-            autoReplyId: z
-                .string()
-                .min(1)
-                .optional()
-                .describe("The rule's id, from 'list' (required for 'update' and 'delete')"),
-            content: z
-                .string()
-                .min(1)
-                .max(2000)
-                .optional()
-                .describe("The reply text (required for 'create' and 'update')"),
-            enabled: z.boolean().optional().describe("Whether the rule is on (default true)"),
-            startTime: z.number().int().min(0).optional().describe("When the rule starts, epoch ms (default now)"),
-            endTime: z
-                .number()
-                .int()
-                .min(0)
-                .optional()
-                .describe("When the rule ends, epoch ms (default a year after the start)"),
-            scope: z
-                .enum(Object.keys(AUTO_REPLY_SCOPES))
-                .optional()
-                .describe("Who it answers: all (default), friends or strangers"),
-            userIds: z
-                .array(z.string().min(1))
-                .min(1)
-                .max(100)
-                .optional()
-                .describe("Only these users, instead of a whole scope"),
+            action: z.enum(Object.keys(AUTO_REPLY_ACTIONS)).describe("Auto-reply operation"),
+            autoReplyId: z.string().min(1).optional().describe("Rule id from list (update, delete)"),
+            content: z.string().min(1).max(2000).optional().describe("Reply text (create, update)"),
+            enabled: z.boolean().optional().describe("Rule on (default true)"),
+            startTime: z.number().int().min(0).optional().describe("Start, epoch ms (default now)"),
+            endTime: z.number().int().min(0).optional().describe("End, epoch ms (default a year later)"),
+            scope: z.enum(Object.keys(AUTO_REPLY_SCOPES)).optional().describe("all (default), friends or strangers"),
+            userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Only these users"),
             confirm: confirmInput("'delete'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'delete'"),
@@ -176,28 +150,14 @@ export const QUICK_MESSAGE_ACTIONS = {
 export const QUICK_MESSAGE_META = {
     title: "Manage Zalo Quick Messages",
     description:
-        "List, add, update or remove this account's quick messages (the `quick-msg` commands): saved texts the " +
-        "apps insert when the owner types `/keyword`. Actions: 'list', 'add' (`keyword`, `title`: the text), " +
-        "'update' (the same, for `quickMessageId`), 'remove' (`quickMessageIds`; asked about first: " +
-        "`confirm`, `dryRun`), and 'enable' / 'disable' (turn the quick-message feature on or off for " +
-        "the account, as Zalo's switch does).",
+        "This account's quick messages (texts inserted on `/keyword`). Actions: list (read-only), add and update (keyword, title; update needs quickMessageId), remove (quickMessageIds; guarded), enable and disable (the feature).",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(QUICK_MESSAGE_ACTIONS)).describe("Quick-message operation to perform"),
-            quickMessageId: z.string().min(1).optional().describe("The quick message's id, from 'list' (for 'update')"),
-            quickMessageIds: z
-                .array(z.string().min(1))
-                .min(1)
-                .max(100)
-                .optional()
-                .describe("Quick message ids, from 'list' (for 'remove')"),
-            keyword: z
-                .string()
-                .min(1)
-                .max(50)
-                .optional()
-                .describe("The shortcut typed after / (for 'add' and 'update')"),
-            title: z.string().min(1).max(2000).optional().describe("The saved text itself (for 'add' and 'update')"),
+            action: z.enum(Object.keys(QUICK_MESSAGE_ACTIONS)).describe("Quick-message operation"),
+            quickMessageId: z.string().min(1).optional().describe("Id from list (update)"),
+            quickMessageIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Ids from list (remove)"),
+            keyword: z.string().min(1).max(50).optional().describe("Shortcut after / (add, update)"),
+            title: z.string().min(1).max(2000).optional().describe("The saved text (add, update)"),
             confirm: confirmInput("'remove'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'remove'"),
@@ -319,61 +279,27 @@ export const CATALOG_ACTIONS = {
 export const CATALOG_META = {
     title: "Manage the Zalo Shop Catalog",
     description:
-        "Manage this account's Zalo Shop catalogs and their products (the `catalog` commands). Actions: 'list', " +
-        "'create' (`name`), 'rename' (`catalogId`, `name`), 'delete' (a catalog and every product in it), " +
-        "'products' (a catalog's products), 'product' (one product by `productId`), 'add_product' / 'update_product' (`name`, `price`, `description`, " +
-        "optional `photoUrls` from 'upload_photo'), 'delete_product' (`productIds`), 'upload_photo' (an " +
-        "image, `file`: {fileId}, {url} or {data, name}, or `filePath` for a caller on the server's machine; returns its URL) and 'register' (turn the catalog feature on or off). 'delete' and " +
-        "'delete_product' are asked about first: `confirm`, `dryRun`.",
+        "Zalo Shop catalogs and products. Read-only: list, products, product. Changing: create, rename, add_product, update_product, upload_photo (returns a URL for photoUrls), register. Guarded: delete (with its products), delete_product.",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(CATALOG_ACTIONS)).describe("Catalog operation to perform"),
-            catalogId: z.string().min(1).optional().describe("The catalog's id, from 'list'"),
-            productId: z
-                .string()
-                .min(1)
-                .optional()
-                .describe("The product's id, from 'products' (for 'product' and 'update_product')"),
-            productIds: z
-                .array(z.string().min(1))
-                .min(1)
-                .max(100)
-                .optional()
-                .describe("Product ids, from 'products' (for 'delete_product')"),
-            name: z.string().min(1).max(200).optional().describe("A catalog's or a product's name"),
-            price: z.string().min(1).max(30).optional().describe("A product's price, as Zalo shows it (e.g. '150000')"),
-            description: z.string().max(5000).optional().describe("A product's description"),
+            action: z.enum(Object.keys(CATALOG_ACTIONS)).describe("Catalog operation"),
+            catalogId: z.string().min(1).optional().describe("Catalog id from list"),
+            productId: z.string().min(1).optional().describe("Product id (product, update_product)"),
+            productIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Product ids (delete_product)"),
+            name: z.string().min(1).max(200).optional().describe("Catalog or product name"),
+            price: z.string().min(1).max(30).optional().describe("Price as Zalo shows it, e.g. '150000'"),
+            description: z.string().max(5000).optional().describe("Product description"),
             photoUrls: z
                 .array(z.string().url())
                 .min(1)
                 .max(5)
                 .optional()
-                .describe("Up to five product photo URLs (from 'upload_photo')"),
-            filePath: z
-                .string()
-                .min(1)
-                .optional()
-                .describe(
-                    "Only for 'upload_photo': an image path on the machine this server runs on (a caller on that " +
-                        "machine only; anyone else sends `file`)",
-                ),
+                .describe("Up to 5 photo URLs from upload_photo"),
+            filePath: z.string().min(1).optional().describe("upload_photo: local image path (local callers only)"),
             file: fileInput("'upload_photo'"),
-            enabled: z.boolean().optional().describe("Only for 'register': true turns the catalog on, false off"),
-            limit: z
-                .number()
-                .int()
-                .min(1)
-                .max(200)
-                .optional()
-                .describe(
-                    "Page size for 'list' (20) and 'products' (100); one page is read when limit or page is given",
-                ),
-            page: z
-                .number()
-                .int()
-                .min(0)
-                .optional()
-                .describe("Read only this page of 'list' and 'products', from 0 (omit limit and page for all)"),
+            enabled: z.boolean().optional().describe("register: on (true) or off"),
+            limit: z.number().int().min(1).max(200).optional().describe("Page size (list 20, products 100)"),
+            page: z.number().int().min(0).optional().describe("This page only, from 0"),
             confirm: confirmInput("'delete' and 'delete_product'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'delete' and 'delete_product'"),
@@ -452,36 +378,17 @@ export const BANK_ACTIONS = {
 export const BANK_META = {
     title: "Manage Saved Zalo Bank Accounts",
     description:
-        "The banks Zalo supports and the bank accounts saved on this Zalo account (the `bank` commands). Actions: " +
-        "'banks' (the supported banks with their BIN, optionally filtered by `query`), 'accounts' (the saved " +
-        "accounts), 'add' (`bank`, `accountNumber`, `holderName`), 'update' (the same, for `bankAccountId`) and " +
-        "'remove' (asked about first: `confirm`, `dryRun`). To send a bank card or a VietQR transfer image to a " +
-        "conversation, use zalo_send_message (`bankCard`, `qrTransfer`).",
+        "Banks Zalo supports and bank accounts saved on this account. Read-only: banks (`query` filters), accounts. Changing: add, update (bankAccountId). Guarded: remove. To send a bank card or VietQR image use zalo_send_message.",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(BANK_ACTIONS)).describe("Bank operation to perform"),
-            query: z.string().min(1).optional().describe("Only for 'banks': part of a bank's name, short name or BIN"),
-            bankAccountId: z
-                .string()
-                .min(1)
-                .optional()
-                .describe("A saved account's id, from 'accounts' (for 'update' and 'remove')"),
-            bank: z.string().min(1).optional().describe("The bank: a short name such as vcb, ocb or bidv, or its BIN"),
-            accountNumber: z.string().min(1).max(40).optional().describe("The bank account number"),
-            holderName: z.string().min(1).max(100).optional().describe("The account holder's name"),
-            page: z
-                .number()
-                .int()
-                .min(0)
-                .optional()
-                .describe("Only for 'accounts': read only this page, from 0 (omit page and limit for every account)"),
-            limit: z
-                .number()
-                .int()
-                .min(1)
-                .max(100)
-                .optional()
-                .describe("Only for 'accounts': page size (one page is read when page or limit is given; 20 a page)"),
+            action: z.enum(Object.keys(BANK_ACTIONS)).describe("Bank operation"),
+            query: z.string().min(1).optional().describe("banks: part of a name, short name or BIN"),
+            bankAccountId: z.string().min(1).optional().describe("Saved account id (update, remove)"),
+            bank: z.string().min(1).optional().describe("Bank short name (vcb, ocb, bidv) or BIN"),
+            accountNumber: z.string().min(1).max(40).optional().describe("Bank account number"),
+            holderName: z.string().min(1).max(100).optional().describe("Account holder's name"),
+            page: z.number().int().min(0).optional().describe("accounts: this page only, from 0"),
+            limit: z.number().int().min(1).max(100).optional().describe("accounts: page size (20)"),
             confirm: confirmInput("'remove'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'remove'"),

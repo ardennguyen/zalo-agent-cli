@@ -35,7 +35,8 @@ import {
 } from "../../src/core/fleet-lease.js";
 import { createFleetController } from "../../src/core/fleet-controller.js";
 import { loginDaemonAccount } from "../../src/core/daemon-account.js";
-import { gateToolsByLease } from "../../src/mcp/tool-presence.js";
+import { leaseMiddleware } from "../../src/mcp/tool-presence.js";
+import { createToolLayer } from "../../src/mcp/tool-layer.js";
 
 const A = "1000000000000000981";
 const B = "1000000000000000982";
@@ -532,19 +533,21 @@ describe("the controller's routes in leased mode", () => {
 describe("the MCP tools in leased mode", () => {
     it("refuse with LEASE_LOST once the lease ended; nothing is wrapped outside leased mode", async () => {
         const registered = {};
-        const server = { registerTool: (name, _meta, handler) => (registered[name] = handler) };
-        gateToolsByLease(server, { env: {} });
+        const raw = { registerTool: (name, _meta, handler) => (registered[name] = handler) };
+        assert.equal(leaseMiddleware({ env: {} }), null, "nothing is wrapped outside leased mode");
+        const server = createToolLayer(raw, [leaseMiddleware({ env: {} })]);
         server.registerTool("zalo_send_message", {}, async () => "sent");
         assert.equal(await registered.zalo_send_message({}), "sent");
 
-        const server2 = { registerTool: (name, _meta, handler) => (registered[name] = handler) };
         let ended = false;
-        gateToolsByLease(server2, {
-            env: { [LEASE_FILE_ENV]: leaseFile },
-            current: () => {
-                if (ended) throw Object.assign(new Error("lease ended"), { code: "LEASE_LOST" });
-            },
-        });
+        const server2 = createToolLayer(raw, [
+            leaseMiddleware({
+                env: { [LEASE_FILE_ENV]: leaseFile },
+                current: () => {
+                    if (ended) throw Object.assign(new Error("lease ended"), { code: "LEASE_LOST" });
+                },
+            }),
+        ]);
         server2.registerTool("zalo_send_message", {}, async () => "sent");
         assert.equal(await registered.zalo_send_message({}), "sent");
         ended = true;

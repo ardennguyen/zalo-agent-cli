@@ -15,7 +15,8 @@ import { validatePolicy } from "../../src/core/policy-schema.js";
 import { checkRouting, decide } from "../../src/core/message-router.js";
 import { createRouterRuntime } from "../../src/mcp/router-runtime.js";
 import { resolveRouting, inboxInstructions } from "../../src/mcp/agents.js";
-import { BOT_READ_TOOLS, botSendRefusal, gateBotThreads, namesBotId } from "../../src/mcp/bot-threads.js";
+import { BOT_READ_TOOLS, botSendRefusal, botThreadsMiddleware, namesBotId } from "../../src/mcp/bot-threads.js";
+import { createToolLayer } from "../../src/mcp/tool-layer.js";
 import { createAccessApi } from "../../src/core/access-api.js";
 import { accountBots } from "../../src/core/zbot/account-bots.js";
 import { BotApiError } from "../../src/core/zbot/api.js";
@@ -252,14 +253,16 @@ describe("the MCP tools and zb: ids", () => {
     it("a send goes to the bot path, a read passes with its known-id check off, anything else is refused", async () => {
         const server = fakeServer();
         const calls = [];
-        gateBotThreads(server, {
-            send: async (args) => (calls.push(["send", args.threadId]), { ok: "sent" }),
-            history: async (args) => (calls.push(["history", args.threadId]), { ok: "history" }),
-            err: (m) => ({ isError: true, text: m }),
-        });
+        const layer = createToolLayer(server, [
+            botThreadsMiddleware({
+                send: async (args) => (calls.push(["send", args.threadId]), { ok: "sent" }),
+                history: async (args) => (calls.push(["history", args.threadId]), { ok: "history" }),
+                err: (m) => ({ isError: true, text: m }),
+            }),
+        ]);
         const inner = (name) => async (args) => (calls.push([name, args.allowUnknown ?? null]), { ok: name });
         for (const name of ["zalo_send_message", "zalo_get_history", "zalo_get_messages", "zalo_react", "zalo_undo"])
-            server.registerTool(name, {}, inner(name));
+            layer.registerTool(name, {}, inner(name));
         const t = (name) => server.tools.get(name);
         assert.deepEqual(await t("zalo_send_message")({ threadId: "zb:shop:c1", text: "x" }), { ok: "sent" });
         assert.deepEqual(await t("zalo_get_history")({ threadId: "zb:shop:c1" }), { ok: "history" });
@@ -284,13 +287,15 @@ describe("the MCP tools and zb: ids", () => {
     it("zalo_conversation typing in a bot conversation goes to the bot; its other actions are refused", async () => {
         const server = fakeServer();
         const calls = [];
-        gateBotThreads(server, {
-            send: async () => ({ ok: "sent" }),
-            history: async () => ({ ok: "history" }),
-            typing: async (args) => (calls.push(["typing", args.threadId]), { ok: "typing" }),
-            err: (m) => ({ isError: true, text: m }),
-        });
-        server.registerTool("zalo_conversation", {}, async (args) => (calls.push(["personal", args.action]), {}));
+        const layer = createToolLayer(server, [
+            botThreadsMiddleware({
+                send: async () => ({ ok: "sent" }),
+                history: async () => ({ ok: "history" }),
+                typing: async (args) => (calls.push(["typing", args.threadId]), { ok: "typing" }),
+                err: (m) => ({ isError: true, text: m }),
+            }),
+        ]);
+        layer.registerTool("zalo_conversation", {}, async (args) => (calls.push(["personal", args.action]), {}));
         const conv = server.tools.get("zalo_conversation");
         assert.deepEqual(await conv({ action: "typing", threadId: "zb:shop:c1" }), { ok: "typing" });
         const pin = await conv({ action: "pin", threadId: "zb:shop:c1" });

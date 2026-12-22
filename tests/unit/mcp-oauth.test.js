@@ -43,6 +43,7 @@ import {
 } from "../../src/mcp/mcp-oauth.js";
 import { resolveOAuthOptions } from "../../src/commands/mcp.js";
 import { parseDuration } from "../../src/mcp/mcp-config.js";
+import { clientFromMetadata, fetchClientMetadata, isClientIdUrl, isNonPublicIp } from "../../src/mcp/oauth-cimd.js";
 
 const ACCOUNT_A = "1000000000000000001";
 const ACCOUNT_B = "1000000000000000002";
@@ -83,6 +84,7 @@ async function start({
     accountDir = mkdtempSync(join(ROOT, "acc-")),
     approver = fakeApprover,
     trustedProxies,
+    cimdFetch,
 } = {}) {
     const securePage = new SecurePage({ accountId });
     const deps = {
@@ -92,6 +94,7 @@ async function start({
         securePage,
         ...(approver ? { oauthApprover: approver } : {}),
         ...(trustedProxies ? { trustedProxies } : {}),
+        ...(cimdFetch ? { cimdFetch } : {}),
     };
     const server = createHTTPServer(
         () => {},
@@ -1100,5 +1103,159 @@ describe("binding a /mcp grant to an agent on the approve page", () => {
         const iss = (await req(s.port, "/.well-known/oauth-authorization-server")).json.issuer;
         const a = await approve(s.port, { extra: { resource: `${iss}/mcp/a/dev` } });
         assert.doesNotMatch(a.page.text, /name="agent"/);
+    });
+});
+
+// ── CIMD: client ID metadata documents beside dynamic registration ──────────────
+
+describe("CIMD: a client named by its metadata document URL", () => {
+    const META_URL = "https://app.example.com/oauth/client.json";
+    const doc = (over = {}) => ({
+        client_id: META_URL,
+        client_name: "Example App",
+        redirect_uris: [CLAUDE_CB],
+        token_endpoint_auth_method: "none",
+        ...over,
+    });
+    const stubFetch =
+        (body, calls = []) =>
+        async (url, { now }) => {
+            calls.push(url);
+            return clientFromMetadata(url, body, { now: now(), ttlMs: 3600_000 });
+        };
+
+    it("automatic mode advertises it beside registration; specific mode does not", async () => {
+        const auto = await start({ oauth: { allowDynamicRegistration: true } });
+        const meta = (await req(auto.port, "/.well-known/oauth-authorization-server")).json;
+        assert.equal(meta.client_id_metadata_document_supported, true);
+        assert.ok(meta.registration_endpoint, "DCR is kept");
+        const specific = await start();
+        const m2 = (await req(specific.port, "/.well-known/oauth-authorization-server")).json;
+        assert.equal(m2.client_id_metadata_document_supported, undefined);
+        assert.equal(m2.registration_endpoint, undefined);
+    });
+
+    it("the document's redirect URIs admit the sign-in, the owner approves, and the code redeems without a secret", async () => {
+        const calls = [];
+        const s1 = await start({ oauth: { allowDynamicRegistration: true }, cimdFetch: stubFetch(doc(), calls) });
+        const a = await approve(s1.port, { clientId: META_URL });
+        assert.ok(a.code, "a code after the owner approved");
+        assert.match(a.page.text, /Example App/, "the approve page names the app from its document");
+        const res = await tokenRequest(s1.port, {
+            grant_type: "authorization_code",
+            code: a.code,
+            redirect_uri: CLAUDE_CB,
+            code_verifier: a.verifier,
+            client_id: META_URL,
+        });
+        assert.equal(res.status, 200, res.text);
+        assert.ok(res.json.access_token && res.json.refresh_token);
+        assert.deepEqual(calls, [META_URL], "read once, then kept while its cache time lasts");
+        await approve(s1.port, { clientId: META_URL });
+        assert.equal(calls.length, 1);
+    });
+
+    it("a redirect URI the document does not list, a refused document, or specific mode: no code", async () => {
+        const s1 = await start({ oauth: { allowDynamicRegistration: true }, cimdFetch: stubFetch(doc()) });
+        const { challenge } = pkce();
+        const params = {
+            response_type: "code",
+            client_id: META_URL,
+            redirect_uri: "https://evil.example.net/cb",
+            code_challenge: challenge,
+            code_challenge_method: "S256",
+        };
+        const bad = await req(s1.port, authorizePath(params));
+        assert.equal(bad.status, 400);
+        assert.match(bad.json.error_description, /redirect_uri is not registered/);
+
+        const s2 = await start({
+            oauth: { allowDynamicRegistration: true },
+            cimdFetch: stubFetch(doc({ client_id: "https://other.example.com/c.json" })),
+        });
+        const refused = await req(s2.port, authorizePath({ ...params, redirect_uri: CLAUDE_CB }));
+        assert.equal(refused.status, 400);
+        assert.equal(refused.json.error, "invalid_client");
+        assert.match(refused.json.error_description, /client_id metadata: .*own URL/);
+
+        const s3 = await start({ cimdFetch: stubFetch(doc()) });
+        const off = await req(s3.port, authorizePath({ ...params, redirect_uri: CLAUDE_CB }));
+        assert.equal(off.status, 400);
+        assert.match(off.json.error_description, /Unknown client_id/);
+    });
+
+    it("the document checks: its own URL, public client, https redirect URIs, no secret", () => {
+        const now = Date.now();
+        const ok = clientFromMetadata(META_URL, doc(), { now, ttlMs: 60_000 });
+        assert.equal(ok.client.clientId, META_URL);
+        assert.equal(ok.client.secretHash, null);
+        assert.ok(ok.client.metadataExpiresAt > now);
+        for (const bad of [
+            doc({ client_id: "https://x.example.com/y" }),
+            doc({ token_endpoint_auth_method: "client_secret_basic" }),
+            doc({ client_secret: "x" }),
+            doc({ redirect_uris: ["http://app.example.com/cb"] }),
+            doc({ redirect_uris: [] }),
+            doc({ grant_types: ["client_credentials"] }),
+        ])
+            assert.ok(clientFromMetadata(META_URL, bad, { now, ttlMs: 60_000 }).error, JSON.stringify(bad));
+        assert.ok(
+            clientFromMetadata(META_URL, doc({ redirect_uris: ["http://127.0.0.1:8080/cb"] }), { now, ttlMs: 1 })
+                .client,
+        );
+    });
+
+    it("only https URLs with a path are client ids; private and loopback addresses are never fetched", async () => {
+        assert.equal(isClientIdUrl(META_URL), true);
+        for (const id of [
+            "dyn_abc",
+            "http://app.example.com/c.json",
+            "https://app.example.com/",
+            "https://u:p@a.example.com/c",
+            "https://a.example.com/c#x",
+        ])
+            assert.equal(isClientIdUrl(id), false, id);
+        for (const ip of [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.20.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "0.0.0.0",
+        ])
+            assert.equal(isNonPublicIp(ip), true, ip);
+        for (const ip of ["93.184.216.34", "2606:2800:220:1::1"]) assert.equal(isNonPublicIp(ip), false, ip);
+
+        let fetched = 0;
+        const fetchImpl = async () => {
+            fetched++;
+            return new Response(JSON.stringify(doc()), { status: 200, headers: { "cache-control": "max-age=120" } });
+        };
+        const internal = await fetchClientMetadata(META_URL, {
+            fetchImpl,
+            lookup: async () => [{ address: "10.0.0.5" }],
+        });
+        assert.match(internal.error, /not a public address/);
+        assert.equal(fetched, 0, "an internal address is never fetched");
+        const good = await fetchClientMetadata(META_URL, {
+            fetchImpl,
+            lookup: async () => [{ address: "93.184.216.34" }],
+        });
+        assert.equal(good.client.clientId, META_URL);
+        const redirected = await fetchClientMetadata(META_URL, {
+            fetchImpl: async () => new Response(null, { status: 302, headers: { location: "http://10.0.0.5/" } }),
+            lookup: async () => [{ address: "93.184.216.34" }],
+        });
+        assert.match(redirected.error, /HTTP 302/);
+        const big = await fetchClientMetadata(META_URL, {
+            fetchImpl: async () => new Response("x".repeat(20_000), { status: 200 }),
+            lookup: async () => [{ address: "93.184.216.34" }],
+        });
+        assert.match(big.error, /too large/);
     });
 });

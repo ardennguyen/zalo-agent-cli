@@ -152,37 +152,12 @@ export const FRIEND_EXTRA_ACTIONS = {
 
 /** zalo_friend's inputs for the actions above. */
 export const FRIEND_EXTRA_INPUTS = {
-    userIds: z
-        .array(z.string().min(1))
-        .min(1)
-        .max(100)
-        .optional()
-        .describe("Several Zalo user ids (required for 'qr' and 'common_groups')"),
-    phones: z
-        .array(z.string().min(3))
-        .min(1)
-        .max(50)
-        .optional()
-        .describe("Phone numbers to look up (required for 'find_phones'), e.g. '0901234567'"),
-    unblock: z
-        .boolean()
-        .optional()
-        .describe("Only for 'block_feed': true shows the user's posts in the feed again instead of hiding them"),
-    askAnyway: z
-        .boolean()
-        .optional()
-        .describe(
-            "Only for 'last_online': ask Zalo even when this account's own online status is hidden (by default " +
-                'nothing is asked then and the reply says hiddenBy "you", as Zalo does)',
-        ),
-    cached: z
-        .boolean()
-        .optional()
-        .describe("Only for 'last_online': answer from the listener's cache of Zalo's presence pushes; send nothing"),
-    isOA: z
-        .boolean()
-        .optional()
-        .describe("Only for 'last_online': the user is an Official Account (skips the profile lookup that tells)"),
+    userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("User ids (qr, common_groups)"),
+    phones: z.array(z.string().min(3)).min(1).max(50).optional().describe("find_phones: phone numbers"),
+    unblock: z.boolean().optional().describe("block_feed: show posts again"),
+    askAnyway: z.boolean().optional().describe("last_online: ask even if your status is hidden"),
+    cached: z.boolean().optional().describe("last_online: from the presence cache"),
+    isOA: z.boolean().optional().describe("last_online: the user is an OA"),
 };
 
 // --- zalo_group ---
@@ -451,65 +426,22 @@ export const GROUP_EXTRA_ACTIONS = {
 
 /** zalo_group's inputs for the actions above. */
 export const GROUP_EXTRA_INPUTS = {
-    groupIds: z
-        .array(z.string().min(1))
-        .min(1)
-        .max(100)
-        .optional()
-        .describe("Several group ids (required for 'delete_invite' and 'invite_to')"),
-    filePath: z
-        .string()
-        .min(1)
-        .optional()
-        .describe(
-            "Only for 'avatar': an image path on the machine this server runs on (a caller on that machine " +
-                "only; anyone else sends `file`)",
-        ),
+    groupIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Group ids (delete_invite, invite_to)"),
+    filePath: z.string().min(1).optional().describe("avatar: local image path (local callers only)"),
     file: fileInput("'avatar'"),
-    link: z
-        .string()
-        .url()
-        .optional()
-        .describe("A group invite link, https://zalo.me/g/... (required for 'join' and 'link_preview')"),
+    link: z.string().url().optional().describe("Invite link https://zalo.me/g/... (join, link_preview)"),
     settings: z
         .object(
             Object.fromEntries(
-                Object.entries(SETTING_FLAGS).map(([flag, key]) => [
-                    key,
-                    z.boolean().optional().describe(`true or false, as \`group settings --${flag}\` / --no-${flag}`),
-                ]),
+                Object.entries(SETTING_FLAGS).map(([, key]) => [key, z.boolean().optional().describe("true or false")]),
             ),
         )
         .strict()
         .optional()
         .describe(
-            "Only for 'settings': the settings to change, each true or false; the rest keep their values. blockName " +
-                "(members cannot rename or change the avatar), signAdminMsg (highlight admins' messages), " +
-                "enableMsgHistory (new members read recent messages), joinAppr (joining needs approval; turning it " +
-                "off is asked about first), lockCreatePost (members cannot create notes or reminders), " +
-                "lockCreatePoll, lockSendMsg (members cannot send messages), lockViewMember (hide the member list, " +
-                "communities only), setTopicOnly (only admins pin to the top of the chat)",
+            "settings: flags to change (true or false), the rest kept: blockName, signAdminMsg, enableMsgHistory, joinAppr (off is guarded), lockCreatePost, lockCreatePoll, lockSendMsg, lockViewMember, setTopicOnly",
         ),
-    page: z
-        .number()
-        .int()
-        .min(1)
-        .optional()
-        .describe(
-            "Only this page for 'blocked', or this member page for 'link_preview' and 'invite_info' (omit for every page)",
-        ),
-    limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(200)
-        .optional()
-        .describe(
-            "Page size for 'blocked' (one page is read when page or limit is given; 50 a page), and members per " +
-                "request for 'invite_info' (10)",
-        ),
-    blockFutureInvites: z
-        .boolean()
-        .optional()
-        .describe("Only for 'delete_invite': also refuse future invitations from these groups"),
+    page: z.number().int().min(1).optional().describe("This page only (blocked, link_preview, invite_info)"),
+    limit: z.number().int().min(1).max(200).optional().describe("Page size (blocked 50, invite_info 10)"),
+    blockFutureInvites: z.boolean().optional().describe("delete_invite: refuse future invites"),
 };

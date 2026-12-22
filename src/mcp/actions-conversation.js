@@ -576,110 +576,37 @@ function forgetTargets(a) {
 export const CONVERSATION_META = {
     title: "Manage Zalo Conversations",
     description:
-        "Change how a conversation sits in this account's list, as the `conv` commands do. Actions: " +
-        "'pinned', 'archived', 'muted', 'hidden' and 'auto_delete_status' list them; " +
-        "'pin' / 'unpin', 'archive' / 'unarchive' (Zalo's Other tab), 'mute' (for `durationSeconds`, default " +
-        "forever) / 'unmute', 'read' (Zalo's \"Mark as read\": a seen receipt for every cached incoming message " +
-        "newer than the read position, up to 50, a reaction-seen receipt when a reaction is unread, and the unread " +
-        'mark removed when set; the sender sees "Seen" unless this account\'s seen status is hidden, ' +
-        "zalo_profile 'set' seen-status 0; `markOnly` removes only the unread mark and the real unread count stays; " +
-        "zalo_mark_read only moves this server's own cursor) / 'unread', 'seen' (mark the cached messages `msgIds`, " +
-        "or the newest incoming one, seen; it also moves this account's read position). 'read' and 'seen' mark the " +
-        "chat read for the account owner on every device: call them only when asked (with the account's read marks " +
-        "off, the default, nothing marks a chat read on its own; the reply says `readMarks`). 'block_sharing' " +
-        "(`enabled`; needs zBusiness Max, unverified), 'hide' / 'unhide' " +
-        "(threadIds, all DMs or all groups; hide needs a PIN set, unhide needs the PIN), 'hidden_pin' (set or " +
-        "change the 4-digit PIN of hidden conversations), 'hidden_pin_reset' (remove the PIN and, as Zalo " +
-        "does, delete every hidden conversation), 'auto_delete' (`ttl`), 'delete' (delete the conversation's history on Zalo for this " +
-        "account), 'forget' (delete this machine's copy: messages, board items and media; Zalo is not contacted), " +
-        "'typing' (show the typing indicator; refused for a stranger in a DM, as Zalo never sends it there) and 'report' (report the user or group to Zalo). " +
-        "'unhide', 'hidden_pin_reset', 'delete' and 'forget' are asked about first: `confirm`, `dryRun`. " +
-        "The PIN is never typed into this tool: 'hidden' (to list the threads), 'unhide' and 'hidden_pin' reply " +
-        "pinRequired with a one-time secureUrl for the account owner; repeat the call with its `ticket`.",
+        "How a conversation sits in this account's list. Read-only: pinned, archived, muted, hidden, auto_delete_status. Changing: pin, unpin, archive, unarchive, mute (durationSeconds), unmute, unread, block_sharing, hide, hidden_pin, auto_delete (ttl), typing, report; read and seen mark the chat read for the owner on every device: only when asked. Guarded: unhide, hidden_pin_reset (deletes every hidden chat), delete, forget (this machine's copy). Never ask for the hidden-chat PIN: the reply gives a one-time secureUrl, then repeat with `ticket`.",
     inputSchema: z
         .object({
-            action: z
-                .enum(Object.keys(CONVERSATION_ACTIONS))
-                .describe("Conversation operation to perform (the `conv` subcommand, with _ for -)"),
-            threadId: z
-                .string()
-                .min(1)
-                .optional()
-                .describe(
-                    "The conversation: a user id for a DM, a group id for a group (zalo_list_conversations lists them)",
-                ),
+            action: z.enum(Object.keys(CONVERSATION_ACTIONS)).describe("Conversation operation"),
+            threadId: z.string().min(1).optional().describe("User id (DM) or group id"),
             threadIds: z
                 .array(z.string().min(1))
                 .min(1)
                 .max(100)
                 .optional()
-                .describe("Several conversations, all DMs or all groups (required for 'hide' and 'unhide')"),
-            threadType: z
-                .enum(["dm", "group"])
-                .optional()
-                .describe('"dm" or "group". Leave it out: the type stored for the thread is used.'),
+                .describe("Several conversations, all DMs or all groups (hide, unhide)"),
+            threadType: z.enum(["dm", "group"]).optional().describe("dm or group (omit to infer)"),
             allowUnknown: allowUnknownInput(),
-            durationSeconds: z
-                .number()
-                .int()
-                .min(-1)
-                .optional()
-                .describe("Only for 'mute': how long, in seconds; -1 (the default) mutes until unmuted"),
-            ttl: z
-                .enum(Object.keys(AUTO_DELETE_TTLS))
-                .optional()
-                .describe("Only for 'auto_delete': delete messages after 1d, 7d or 14d, or 'off'"),
-            pin: z
-                .string()
-                .optional()
-                .describe(
-                    "Refused unless the server sets allowPinArgument (it puts the PIN in this client's logs): the " +
-                        "current hidden-chat PIN, for 'hidden', 'unhide' and 'hidden_pin'. Leave it out and use the " +
-                        "secureUrl the reply gives",
-                ),
-            newPin: z
-                .string()
-                .optional()
-                .describe("Refused unless the server sets allowPinArgument: the new 4-digit PIN, for 'hidden_pin'"),
-            orphans: z
-                .boolean()
-                .optional()
-                .describe("Only for 'forget': every conversation the account no longer has, instead of threadId"),
-            senderId: z
-                .string()
-                .optional()
-                .describe(
-                    "Only for 'delete': the sender of the newest message to delete back from (with cliMsgId, msgId)",
-                ),
-            cliMsgId: z
-                .string()
-                .optional()
-                .describe(
-                    "Only for 'delete': that message's cliMsgId; leave all three out to use the newest cached one",
-                ),
-            msgId: z.string().optional().describe("Only for 'delete': that message's msgId (from zalo_get_history)"),
-            reason: z
-                .enum(Object.keys(REPORT_REASONS))
-                .optional()
-                .describe("Only for 'report': why (sensitive, annoy, fraud, or other with `content`)"),
-            content: z
-                .string()
-                .optional()
-                .describe("Only for 'report': what happened; required with reason 'other' and refused otherwise"),
-            markOnly: z
-                .boolean()
-                .optional()
-                .describe(
-                    "Only for 'read': remove only the manual unread mark; Zalo's real unread count stays and nothing " +
-                        "is marked seen",
-                ),
+            durationSeconds: z.number().int().min(-1).optional().describe("mute: seconds (-1 = until unmuted)"),
+            ttl: z.enum(Object.keys(AUTO_DELETE_TTLS)).optional().describe("auto_delete: 1d, 7d, 14d or off"),
+            pin: z.string().optional().describe("Refused unless allowPinArgument; use the secureUrl"),
+            newPin: z.string().optional().describe("Refused unless allowPinArgument"),
+            orphans: z.boolean().optional().describe("forget: every conversation no longer the account's"),
+            senderId: z.string().optional().describe("delete: sender of the newest message to delete from"),
+            cliMsgId: z.string().optional().describe("delete: that message's cliMsgId"),
+            msgId: z.string().optional().describe("delete: that message's msgId"),
+            reason: z.enum(Object.keys(REPORT_REASONS)).optional().describe("report: sensitive, annoy, fraud or other"),
+            content: z.string().optional().describe("report: details (with reason other)"),
+            markOnly: z.boolean().optional().describe("read: only remove the unread mark"),
             msgIds: z
                 .array(z.string().min(1))
                 .min(1)
                 .max(50)
                 .optional()
-                .describe("Only for 'seen': cached incoming messages to mark seen; leave it out for the newest one"),
-            enabled: z.boolean().optional().describe("Only for 'block_sharing': true turns it on, false off"),
+                .describe("seen: cached messages (default: newest)"),
+            enabled: z.boolean().optional().describe("block_sharing: on or off"),
             confirm: confirmInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),
             dryRun: dryRunInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),
             ticket: ticketInput(),

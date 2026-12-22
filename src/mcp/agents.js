@@ -593,7 +593,7 @@ export function createSentByStore(
  * @returns {object}
  */
 export function annotateSentBy(result, store) {
-    if (!store || !store.size() || !result || result.isError) return result;
+    if (!store || !store.size() || !result || result.isError || !Array.isArray(result.content)) return result;
     let changed = false;
     const content = (result.content ?? []).map((c) => {
         if (c?.type !== "text" || typeof c.text !== "string" || !c.text.startsWith("{")) return c;

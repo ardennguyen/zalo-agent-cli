@@ -1,6 +1,7 @@
 /**
- * Express server wrapping MCP StreamableHTTP transport with bearer token and OAuth 2.0 auth.
- * Uses stateless mode — each POST /mcp request creates a fresh server+transport.
+ * Express server serving MCP over HTTP with bearer token and OAuth 2.0 auth. The MCP endpoint is the SDK's
+ * `createMcpHandler` (2.x): a 2026-07-28 request (`server/discover`, then per-request envelopes) and a 2025-era request
+ * (`initialize`, stateless) are both served, each by a fresh server instance per request.
  */
 
 import { createApiKeyChecker, sweepApiKeys } from "../core/api-keys.js";
@@ -28,7 +29,9 @@ import { UPLOAD_PATH_PREFIX, handleUploadRequest, maskUploadPath } from "../core
 import { getUploadStore } from "../core/upload-store.js";
 import { resolveUploads } from "../core/deploy-policy.js";
 import { readAccountFileLimit } from "../core/zalo-file-limit.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { loadServerSkills } from "./server-extensions.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // __ZALO_PKG_VERSION__ is substituted by esbuild in the published bundle (scripts/build.mjs); undefined from source.
@@ -311,6 +314,8 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
             deps.oauthApprover ||
             (() => approverFor({ mode: "password", throughAgent: true, accountDir: deps.accountDir || null })),
         onRemoved: (removed) => recordRemovals(deps.accountDir || null, removed),
+        // Reads a client ID metadata document (src/mcp/oauth-cimd.js); tests stand in.
+        ...(deps.cimdFetch ? { cimdFetch: deps.cimdFetch } : {}),
     });
     // The account's automatic clean-up (src/core/access-removals.js): unused grants, registered clients and API keys,
     // once shortly after start and then daily. Stopped when the server closes.
@@ -385,32 +390,24 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
         });
     });
 
-    // MCP endpoint — stateless, fresh server+transport per request (POST, GET, DELETE per Streamable HTTP spec)
+    // The MCP endpoint: one handler for both protocol eras, a fresh server per request (stateless). The request's
+    // caller and whether it runs on this machine reach the server factory through `authInfo`, which the SDK passes
+    // through untouched (it never reads it from the headers itself).
     // `/mcp/a/<slug>`: one agent's connector address (a Claude app project's own connector); OAuth grants made for it
     // are that agent's (src/mcp/mcp-oauth.js), any other credential is the same as on `/mcp`.
-    app.all(["/mcp", AGENT_PATH], async (req, res) => {
-        try {
-            // The caller: the credential the bearer check found (src/mcp/agents.js binds it to an agent); a server
-            // that asks for no token has one caller, `open`.
-            // `X-Zalo-Call: none`: the Companion's runtime's own work, answering none of its calls (agents.js).
-            const caller = withCallHeader(
-                req.auth?.extra?.credential ? req.auth.extra : { credential: "open" },
-                req.headers,
-            );
-            const server = newMcpServer(pkg.version, deps.instructionsFor ? deps.instructionsFor(caller) : "");
-            server.caller = caller;
-            // This server lives for one request, so it cannot ask the person anything and hear back: the guard
-            // reads this and refuses confirmMode "human" at once instead of waiting (src/core/confirm-guard.js).
+    loadServerSkills().catch(() => null);
+    const mcpHandler = createMcpHandler(
+        async (ctx) => {
+            await loadServerSkills();
+            const call = ctx?.authInfo?.extra?.zaloCall ?? { caller: { credential: "open" }, clientLoopback: false };
+            const server = newMcpServer(pkg.version, deps.instructionsFor ? deps.instructionsFor(call.caller) : "", {
+                accountDir: deps.accountDir || null,
+            });
+            server.caller = call.caller;
+            // This server lives for one request: it cannot push a question to the client and wait for the answer
+            // (a 2026-07-28 client is asked in the call's own result instead; src/core/confirm-guard.js).
             server.statelessHttp = true;
-            // Whether this request's client runs on this machine: only then can a tempfile path mean anything to it
-            // (src/core/media-deliver.js chooseDelivery). X-Forwarded-For counts only from a trusted proxy.
-            // A request a proxy forwarded (X-Forwarded-For, Forwarded, X-Real-IP) from a peer that is not a trusted proxy
-            // is not taken for this machine's own: behind a proxy on this host every caller would otherwise look local
-            // and could name this machine's paths (src/core/file-inputs.js).
-            const clientIp = clientIpOf(req, deps.trustedProxies || []);
-            const forwarded = ["x-forwarded-for", "forwarded", "x-real-ip"].some((h) => req.headers[h]);
-            server.clientLoopback =
-                isLoopbackIp(clientIp) && !(forwarded && clientIp === normalizeIp(req.socket?.remoteAddress));
+            server.clientLoopback = call.clientLoopback === true;
             registerToolsFn(
                 server,
                 deps.api,
@@ -423,18 +420,39 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
                 deps.syncJobs,
                 { presence: deps.presence ?? null },
             );
-
-            const transport = new StreamableHTTPServerTransport({
-                sessionIdGenerator: undefined, // stateless mode
-            });
-
-            res.on("close", () => {
-                transport.close();
-                server.close();
-            });
-
-            await server.connect(transport);
-            await transport.handleRequest(req, res, req.body);
+            return server;
+        },
+        { onerror: (e) => console.error("[mcp-http] MCP:", e?.message ?? String(e)) },
+    );
+    const serveMcp = toNodeHandler(mcpHandler, {
+        onerror: (e) => console.error("[mcp-http] MCP:", e?.message ?? String(e)),
+    });
+    app.all(["/mcp", AGENT_PATH], async (req, res) => {
+        try {
+            // The caller: the credential the bearer check found (src/mcp/agents.js binds it to an agent); a server
+            // that asks for no token has one caller, `open`.
+            // `X-Zalo-Call: none`: the Companion's runtime's own work, answering none of its calls (agents.js).
+            const caller = withCallHeader(
+                req.auth?.extra?.credential ? req.auth.extra : { credential: "open" },
+                req.headers,
+            );
+            // Whether this request's client runs on this machine: only then can a tempfile path mean anything to it
+            // (src/core/media-deliver.js chooseDelivery). X-Forwarded-For counts only from a trusted proxy.
+            // A request a proxy forwarded (X-Forwarded-For, Forwarded, X-Real-IP) from a peer that is not a trusted proxy
+            // is not taken for this machine's own: behind a proxy on this host every caller would otherwise look local
+            // and could name this machine's paths (src/core/file-inputs.js).
+            const clientIp = clientIpOf(req, deps.trustedProxies || []);
+            const forwarded = ["x-forwarded-for", "forwarded", "x-real-ip"].some((h) => req.headers[h]);
+            const clientLoopback =
+                isLoopbackIp(clientIp) && !(forwarded && clientIp === normalizeIp(req.socket?.remoteAddress));
+            req.auth = {
+                token: "",
+                clientId: caller.credential,
+                scopes: [],
+                ...req.auth,
+                extra: { ...(req.auth?.extra ?? {}), zaloCall: { caller, clientLoopback } },
+            };
+            await serveMcp(req, res, req.body);
         } catch (err) {
             console.error("MCP HTTP error:", err);
             if (!res.headersSent) {
@@ -569,7 +587,10 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
                 }
             });
         }
-        primary.on("close", () => cleanup?.stop());
+        primary.on("close", () => {
+            cleanup?.stop();
+            mcpHandler.close().catch(() => null);
+        });
         return primary;
     }
 
@@ -578,6 +599,9 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
             console.error(`MCP HTTP server listening on ${host}:${port}`);
         }),
     );
-    plain.on("close", () => cleanup?.stop());
+    plain.on("close", () => {
+        cleanup?.stop();
+        mcpHandler.close().catch(() => null);
+    });
     return plain;
 }

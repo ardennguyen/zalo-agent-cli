@@ -20,7 +20,7 @@ import { registerZbsCommands } from "../commands/zbs.js";
 import { registerSocialCommands } from "../commands/social.js";
 import { registerBotCommands } from "../commands/bot.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
-import { REMOTE_FILE_HINT, fileSourceSchema } from "./file-input.js";
+import { fileSourceSchema } from "./file-input.js";
 
 /** Official commands with no MCP counterpart, and why. Mirrored in skill/references/mcp-guide.md. */
 export const OFFICIAL_CLI_ONLY = Object.freeze({
@@ -251,46 +251,26 @@ export function officialMeta() {
     return {
         title: "Zalo Official APIs (OA, ZBS, Social, Bot)",
         description:
-            "Run one of Zalo's official-API commands, the same as the CLI `zalo-agent <command>`: Official Account " +
-            "(`oa …`: consultation messages, followers, tags, articles, OA group chats, calls), ZBS Template Message " +
-            "(`zbs …`: paid template messages by phone number or user id), the Social API (`social …`: the profile " +
-            "of a user who logged in to the owner's app) and Zalo Bot (`bot …`: send as the owner's Zalo Bot, " +
-            "`bot poll` for its updates, `bot webhook info|delete|test`; `--bot <name>` picks one of several). " +
-            "These use the owner's official logins, never the personal account. Omit `command` to list every command with its arguments and options. `args` are the " +
-            "positional arguments in order; `options` are named by the CLI flag without dashes, e.g. " +
-            '{"oa-id": "shop", "quote": "<message id>"}; a switch takes true. The logins themselves (`oa login`, ' +
-            "`oa setup`, `oa init`, `social setup`, `social login`, `bot login`, `bot webhook set`) and `oa listen` are " +
-            "run by the owner on the CLI. " +
-            "Guarded commands (deletions, `oa purchase confirm-order`, `oa call consent-request`) take `confirm` " +
-            "and `dryRun` like every guarded action. A command that takes a file (its listing names its `fileArgs`, " +
-            "e.g. `oa upload image`'s 'file-path') takes it in `fileArgs` as {fileId}, {url} or {data, name}; a " +
-            "path in `args`/`options` is read only for a caller on the machine this server runs on.",
+            "Run an official-API CLI command (`zalo-agent <command>`): Official Account (`oa …`), ZBS template messages (`zbs …`), Social API (`social …`) or Zalo Bot (`bot …`), on the owner's official logins, never the personal account. Omit `command` to list them all; logins run on the CLI only. Guarded commands take `confirm` and `dryRun`; files go in `fileArgs` as {fileId}, {url} or {data, name}.",
         inputSchema: z
             .object({
-                command: z
-                    .enum(names)
-                    .optional()
-                    .describe("The command, as on the CLI (e.g. 'oa msg text'); omit to list them all"),
+                command: z.enum(names).optional().describe("CLI command, e.g. 'oa msg text' (omit to list)"),
                 args: z
                     .array(z.union([z.string(), z.number()]))
                     .max(100)
                     .optional()
-                    .describe("Positional arguments, in the command's order (ids as strings)"),
+                    .describe("Positional arguments in order (ids as strings)"),
                 options: z
                     .record(
                         z.string(),
                         z.union([z.string(), z.number(), z.boolean(), z.array(z.union([z.string(), z.number()]))]),
                     )
                     .optional()
-                    .describe('Options by CLI flag name without dashes, e.g. {"oa-id": "shop", "all": true}'),
+                    .describe('Options by flag name, e.g. {"oa-id": "shop"}'),
                 fileArgs: z
                     .record(z.string(), fileSourceSchema())
                     .optional()
-                    .describe(
-                        "A command's file arguments or options, by name (its listing's `fileArgs`), as files: e.g. " +
-                            '{"file-path": {"fileId": "f_..."}} for `oa upload image`. ' +
-                            REMOTE_FILE_HINT,
-                    ),
+                    .describe("File arguments by name (the listing's fileArgs) as {fileId}, {url} or {data, name}"),
                 confirm: confirmInput("a guarded command (deletions, paying an order, a call consent request)"),
                 dryRun: dryRunInput("a guarded command"),
                 ticket: ticketInput(),

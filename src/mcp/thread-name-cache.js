@@ -25,6 +25,35 @@ function normalizeVietnamese(text) {
         .toLowerCase();
 }
 
+/**
+ * The conversations whose name holds `query` (case and accents ignored), the ones starting with it first, then by
+ * name.
+ *
+ * @param {Iterable<[string, {name: string, type: string}]>} entries - threadId -> {name, type, …}
+ * @param {string} query
+ * @param {"group"|"dm"|"all"} [type="all"]
+ * @param {number|null} [limit] - omitted, null or <= 0 = every match
+ * @returns {Array<{threadId: string, name: string, type: string}>}
+ */
+export function matchThreads(entries, query, type = "all", limit = null) {
+    const normalizedQuery = normalizeVietnamese(query);
+    const results = [];
+    for (const [threadId, info] of entries) {
+        if (type !== "all" && info.type !== type) continue;
+        if (normalizeVietnamese(String(info.name ?? "")).includes(normalizedQuery)) results.push({ threadId, ...info });
+    }
+    // Sort: exact prefix match first, then alphabetical
+    results.sort((a, b) => {
+        const aNorm = normalizeVietnamese(a.name);
+        const bNorm = normalizeVietnamese(b.name);
+        const aPrefix = aNorm.startsWith(normalizedQuery) ? 0 : 1;
+        const bPrefix = bNorm.startsWith(normalizedQuery) ? 0 : 1;
+        if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+        return aNorm.localeCompare(bNorm);
+    });
+    return Number(limit) > 0 ? results.slice(0, limit) : results;
+}
+
 export class ThreadNameCache {
     constructor() {
         /** @type {Map<string, { name: string, type: "group"|"dm", memberCount?: number }>} */
@@ -190,29 +219,7 @@ export class ThreadNameCache {
      * @returns {Array<{ threadId: string, name: string, type: "group"|"dm", memberCount?: number }>}
      */
     search(query, type = "all", limit = null) {
-        const normalizedQuery = normalizeVietnamese(query);
-        const results = [];
-
-        for (const [threadId, info] of this._cache) {
-            if (type !== "all" && info.type !== type) continue;
-
-            const normalizedName = normalizeVietnamese(info.name);
-            if (normalizedName.includes(normalizedQuery)) {
-                results.push({ threadId, ...info });
-            }
-        }
-
-        // Sort: exact prefix match first, then alphabetical
-        results.sort((a, b) => {
-            const aNorm = normalizeVietnamese(a.name);
-            const bNorm = normalizeVietnamese(b.name);
-            const aPrefix = aNorm.startsWith(normalizedQuery) ? 0 : 1;
-            const bPrefix = bNorm.startsWith(normalizedQuery) ? 0 : 1;
-            if (aPrefix !== bPrefix) return aPrefix - bPrefix;
-            return aNorm.localeCompare(bNorm);
-        });
-
-        return Number(limit) > 0 ? results.slice(0, limit) : results;
+        return matchThreads(this._cache, query, type, limit);
     }
 
     /**

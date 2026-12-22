@@ -206,6 +206,35 @@ export function accountBotSecret(accountDir, slug) {
 }
 
 /**
+ * A linked bot as Zalo sees it now (getMe through its own token): its id, handle, account type and whether it can join
+ * groups, kept in its record (no token change, so no claim) and returned as {@link publicAccountBot} shows it with
+ * Zalo's answer. Null when the account has no such bot.
+ *
+ * @param {string} accountDir
+ * @param {string} slug
+ * @param {(token: string) => {getMe: () => Promise<object>}} createClient
+ * @returns {Promise<{bot: object, result: object}|null>}
+ */
+export async function accountBotMe(accountDir, slug, createClient) {
+    const name = checkBotSlug(slug);
+    const token = accountBotToken(accountDir, name);
+    if (!token) return null;
+    const me = await createClient(token).getMe();
+    const fields = {
+        botId: me?.id !== undefined && me?.id !== null ? String(me.id) : null,
+        name: me?.account_name ?? null,
+        accountType: me?.account_type ?? null,
+        canJoinGroups: typeof me?.can_join_groups === "boolean" ? me.can_join_groups : null,
+    };
+    const { record } = linkAccountBot(
+        accountDir,
+        name,
+        Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== null)),
+    );
+    return { bot: publicAccountBot(name, record), result: me ?? null };
+}
+
+/**
  * What a reply shows of a linked bot: never the token or the webhook secret.
  *
  * @param {string} slug

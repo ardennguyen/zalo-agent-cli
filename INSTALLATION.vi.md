@@ -155,7 +155,9 @@ Hướng dẫn chi tiết về OA, cách mở webhook và bảng mã lỗi: [doc
 
 Trỏ AI client của bạn vào lệnh toàn cục `zalo-mcp` (hoặc `zalo-agent mcp start`):
 
-**Claude Code (`~/.claude/settings.json`):**
+**Claude Code:** server của một dự án nằm trong `.mcp.json` ở thư mục gốc dự án (bên dưới), server của riêng bạn nằm ở phạm vi người dùng của Claude Code: `claude mcp add --scope user zalo -- zalo-mcp --account <ID>`. Không đặt trong `~/.claude/settings.json`: Claude Code không đọc MCP server ở đó. `zalo-mcp init --client claude` ghi mục `.mcp.json` giúp bạn.
+
+`.mcp.json`:
 ```json
 {
   "mcpServers": {
@@ -178,6 +180,12 @@ Nếu bạn cài CLI toàn cục mà không dùng wrapper, trỏ trực tiếp v
 ```
 
 **Cursor / các stdio client khác:** `zalo-mcp` (hoặc `node /duong/dan/tuyet/doi/den/zalo-mcp/mcp-server.js`)
+
+**Codex** (`~/.codex/config.toml`, hoặc `.codex/config.toml` của một dự án đã tin cậy): bảng `[mcp_servers.zalo]` với `command = "zalo-mcp"`, `args = ["--account", "<ID>"]` và `tool_timeout_sec = 330`: `zalo_wait_for_message` chờ tới 300 giây, còn Codex mặc định dừng một lời gọi sau 60 giây. Mẫu: [stdio](docs/config-samples/clients/codex-stdio.toml), [HTTP](docs/config-samples/clients/codex-http.toml); `zalo-mcp init --client codex --scope user` ghi giúp bạn.
+
+**Antigravity** (`~/.gemini/config/mcp_config.json`, hoặc `.agents/mcp_config.json` của một workspace): `{"mcpServers": {"zalo": {"command": "zalo-mcp", "args": ["--account", "<ID>"], "timeoutSeconds": 330}}}` (mặc định của nó là 180 giây một lời gọi). Mẫu: [stdio](docs/config-samples/clients/antigravity-stdio.json), [HTTP](docs/config-samples/clients/antigravity-http.json), [quyền](docs/config-samples/clients/antigravity-permissions.json); `zalo-mcp init --client antigravity` ghi giúp bạn.
+
+**Agent Skill:** `zalo-mcp init --skills claude|agents|both` cài các skill của engine (`skills/`) vào nơi Claude Code, Codex và Antigravity đọc: [docs/skills.vi.md](docs/skills.vi.md). Chi tiết từng client: [docs/configuration.vi.md §3.1](docs/configuration.vi.md#31-trên-máy--ai-agent--stdio).
 
 ### Giao thức HTTP / HTTPS (remote / VPS / cloud agents)
 
@@ -257,7 +265,7 @@ Mỗi tài khoản cá nhân đã đăng ký có cơ sở dữ liệu SQLite (`<
    zalo-agent account login -p "http://user:pass@proxy2:8080" -n "Shop B"
    zalo-agent account list
    ```
-2. **Chạy nhiều stdio MCP server trong Claude Code / Cursor (`~/.claude/settings.json`, dùng ID minh họa `101` và `202`):**
+2. **Chạy nhiều stdio MCP server trong Claude Code / Cursor (`.mcp.json` của dự án / `mcp.json` của Cursor, dùng ID minh họa `101` và `202`):**
    ```json
    {
      "mcpServers": {
@@ -331,9 +339,9 @@ Engine này đăng ký **39 MCP tools** trong `src/mcp/mcp-tools.js`: 38 tool ch
 
 Xem thêm [Chi tiết sử dụng đồng bộ qua MCP](docs/mcp-sync.vi.md) / [English](docs/mcp-sync.md).
 
-Mọi lệnh CLI đều có hành động MCP tương ứng. **Chỉ có trên CLI**: các lệnh đăng nhập và listener của API chính thức (`oa login|setup|init|listen`, `social setup|login`: nhận secret, mở trình duyệt hoặc chạy máy chủ), đăng nhập và đăng xuất (`login`, `logout`, `status`), danh sách tài khoản trên máy (`account list|login|switch|remove|info|export`), các bước của người vận hành trên khóa và dữ liệu của máy này (`account security …`, `db query|backup|export|verify|purge`), chính sách runtime (`policy …`: agent không bao giờ xem hay đổi giới hạn của chính nó), các lệnh daemon và fleet (`listen`, `mcp start`, `mcp webhook …`, `mcp approver`, `presence status|wake|park`, `fleet …`), `update`, `profile lost-focus`, và `cloud get` (cần khóa cloud của tài khoản); AI agent dùng chúng bằng cách gọi `zalo-agent <lệnh> --json` (hoặc `zalo-mcp <lệnh> --json`).
+Mọi lệnh CLI đều có hành động MCP tương ứng. **Chỉ có trên CLI**: các lệnh đăng nhập và listener của API chính thức (`oa login|setup|init|listen`, `social setup|login`, `bot login`, `bot webhook set`: nhận secret hoặc token, mở trình duyệt hoặc chạy máy chủ), đăng nhập và đăng xuất (`login`, `logout`, `status`), danh sách tài khoản trên máy (`account list|login|switch|remove|info|export`), các bước của người vận hành trên khóa và dữ liệu của máy này (`account security …`, `db query|backup|export|verify|purge`), chính sách runtime (`policy …`: agent không bao giờ xem hay đổi giới hạn của chính nó), các lệnh daemon và fleet (`listen`, `mcp start`, `mcp webhook …`, `mcp approver`, `presence status|wake|park`, `fleet …`), `session renew` (đăng nhập lại, quét bằng điện thoại của tài khoản), `update`, `profile lost-focus`, `cloud get` (cần khóa cloud của tài khoản) và `cloud key …` (các bước của người vận hành trên khóa và thiết bị của tài khoản); AI agent dùng chúng bằng cách gọi `zalo-agent <lệnh> --json` (hoặc `zalo-mcp <lệnh> --json`).
 
-Tham chiếu đầy đủ về MCP tools (tham số, cấu trúc trả về, cấu hình): [skill/references/mcp-guide.md](skill/references/mcp-guide.md).
+Hướng dẫn MCP theo việc cần làm (tools, tham số, kiến trúc, khắc phục sự cố): trang [MCP Server](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server-(VN)) trên wiki; cấu hình: [docs/configuration.vi.md](docs/configuration.vi.md); tham chiếu tool đầy đủ (tiếng Anh): [skills/zalo-cli/references/mcp-tools.md](skills/zalo-cli/references/mcp-tools.md). Mỗi tool cũng tự mang tham số của nó (input schema), và các tool đọc mang cả cấu trúc trả về (output schema).
 
 ### Cấu hình MCP (`mcp-config.json`)
 
@@ -352,7 +360,7 @@ File tùy chọn tại `~/.zalo-agent-cli/mcp-config.json` — được gộp n�
 }
 ```
 
-`publicUrl` là địa chỉ duy nhất mà người dùng và client truy cập server khi đứng sau proxy hoặc TLS: endpoint MCP, OAuth issuer, các trang duyệt, trang PIN và trang QR dùng một lần, và link media. `confirmMode`, `hiddenChats`, `approval.*`, `media.*` (trừ `downloadDir`), `webhook*` và `presence.*` còn đổi được khi server đang chạy, qua chính sách runtime (`zalo-agent policy set <key> <value>` hoặc admin API), và chính sách này được ưu tiên hơn file. Bảng đầy đủ các trường và giá trị mặc định: [docs/configuration.vi.md](docs/configuration.vi.md) và [skill/references/mcp-guide.md](skill/references/mcp-guide.md).
+`publicUrl` là địa chỉ duy nhất mà người dùng và client truy cập server khi đứng sau proxy hoặc TLS: endpoint MCP, OAuth issuer, các trang duyệt, trang PIN và trang QR dùng một lần, và link media. `confirmMode`, `hiddenChats`, `approval.*`, `media.*` (trừ `downloadDir`), `webhook*` và `presence.*` còn đổi được khi server đang chạy, qua chính sách runtime (`zalo-agent policy set <key> <value>` hoặc admin API), và chính sách này được ưu tiên hơn file. Bảng đầy đủ các trường và giá trị mặc định: [docs/configuration.vi.md](docs/configuration.vi.md).
 
 ---
 
@@ -409,7 +417,7 @@ Thông tin xác thực Official Account được lưu riêng tại `~/.zalo-agen
 
 ## Tham chiếu nhanh lệnh CLI (qua `npx zalo-agent <lệnh>`)
 
-Thêm `--json` vào bất kỳ lệnh nào để nhận kết quả JSON phục vụ tự động hóa. Dưới đây là các lệnh tiêu biểu — tài liệu tham chiếu đầy đủ cho toàn bộ 349 lệnh nằm tại [skill/references/command-reference.md](skill/references/command-reference.md).
+Thêm `--json` vào bất kỳ lệnh nào để nhận kết quả JSON phục vụ tự động hóa. Dưới đây là các lệnh tiêu biểu — tài liệu tham chiếu đầy đủ cho toàn bộ 349 lệnh nằm tại [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
 
 ### Phiên đăng nhập & bảo trì
 | Lệnh | Mô tả |
@@ -459,7 +467,7 @@ Thêm `--json` vào bất kỳ lệnh nào để nhận kết quả JSON phục 
 | `npx zalo-agent zbs send <phone> <templateId> <data-json>` | Gửi tin template ZBS qua số điện thoại (tin giao dịch/truyền thông) |
 | `npx zalo-agent zbs status <messageId>` | Trạng thái gửi của tin ZBS |
 
-Tham chiếu đầy đủ: [skill/references/command-reference.md](skill/references/command-reference.md) và [docs/official-account.vi.md](docs/official-account.vi.md).
+Tham chiếu đầy đủ: [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md) và [docs/official-account.vi.md](docs/official-account.vi.md).
 
 ---
 

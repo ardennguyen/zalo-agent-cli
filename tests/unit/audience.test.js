@@ -303,12 +303,14 @@ describe("routes: callers by people and labels, labels by id, senders by phone",
         const other = msg({ threadId: OTHER, senderId: OTHER, text: "#dev help" });
         assert.equal(decide(other, ctx).to, "human", "someone else's trigger is no call");
         assert.equal(decide(msg({ threadId: OWNER, senderId: OWNER, text: "#dev x" }), ctx).to, "dev", "the owner");
-        // The label on the sender's DM, in a group too.
-        const inGroup = msg({ threadId: GROUP, threadType: "group", text: "#vip price?" });
-        assert.equal(decide(inGroup, ctx).ruleId, "l");
-        assert.equal(decide({ ...inGroup, senderId: OTHER }, ctx).to, "human");
-        // The agent's own short name opens to the same people.
-        assert.equal(decide(msg({ text: "@dev hi" }), ctx).to, "dev");
+        // The label on the sender's DM, in a group too, after a real mention of the account (owner, 2026-12-22).
+        const inGroup = msg({ threadId: GROUP, threadType: "group", text: "@Shop #vip price?" });
+        const tagged = { ...ctx, ownId: "1001", mentions: [{ uid: "1001", pos: 0, len: 5 }], bareText: "#vip price?" };
+        assert.equal(decide(inGroup, tagged).ruleId, "l");
+        assert.equal(decide({ ...inGroup, senderId: OTHER }, tagged).to, "human");
+        assert.equal(decide(inGroup, { ...ctx, ownId: "1001" }).ruleId, null, "no mention of the account: no call");
+        // The agent's own short name calls nobody (owner, 2026-12-22): its routes' triggers only.
+        assert.equal(decide(msg({ text: "@dev hi" }), ctx).to, "human");
         assert.equal(decide(msg({ threadId: OTHER, senderId: OTHER, text: "@dev hi" }), ctx).to, "human");
     });
 

@@ -77,6 +77,13 @@ packs it nor runs `npm ci` by it.
 4. **Before `git push`**, from the wiki checkout: `bash ../zalo-agent-cli/.agents/check-wiki-leaks.sh`
    — exit 0 or do not push. A wiki push publishes instantly.
 
+## 3b. ClawHub (the `zalo-cli` skill)
+
+The OpenClaw skill is published to ClawHub under the slug `zalo-agent` (`clawhub install zalo-agent`), from the folder
+`skills/zalo-cli` (its `SKILL.md` and `references/`), never from the repository root. Publish it again when a release
+changed that folder. The eight MCP skills are not published there: they ship in the npm package, are served over MCP
+and installed by `zalo-mcp init --skills`.
+
 ## 4. After everything
 
 - `agent/docs/release-notes_vX.Y.Z.md` is no longer needed: `CHANGELOG.md` is the record. If a

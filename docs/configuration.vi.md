@@ -358,7 +358,7 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   "agents": [
     {"slug": "dev", "name": "Dev", "credential": "apikey:0123456789ab"},
     {"slug": "ai", "name": "AI", "kind": "companion", "credential": "apikey:ba9876543210", "mark": "🤖 AI:"},
-    {"slug": "claude", "name": "Claude", "credential": "oauth:claude-app", "markDisplay": "owner"}
+    {"slug": "claude", "name": "Claude", "credential": "oauth:claude-app", "voice": "me"}
   ]
 }
 ```
@@ -375,10 +375,16 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   làm audience. Token như vậy mở được địa chỉ đó và `/mcp`, không bao giờ mở địa chỉ của agent khác; nó là agent gắn bằng
   `connector:<slug>`, hoặc không là agent nào khi chưa có agent như thế (từ chối mặc định). Các thông tin xác thực khác
   (API key, token triển khai) dùng ở địa chỉ này như ở `/mcp`.
-- **`mark`** (mặc định `🤖 <name>:`) được thêm vào đầu mọi văn bản và chú thích agent gửi bằng `zalo_send_message`, trừ
-  khi văn bản đã bắt đầu bằng nó. **`marks`** (`shown`, mặc định, hoặc `hidden`) là thiết lập của tài khoản;
-  **`markDisplay`** của agent ghi đè nó: `inherit` (mặc định), `everywhere`, `owner` (chỉ trong My Documents) hoặc
-  `none`.
+- **`voice`** (4.0.0): agent nói với mọi người trừ chủ theo giọng nào, `assistant` (là trợ lý của chủ: **`mark`** của
+  nó, mặc định `🤖 <name>:`, được thêm vào đầu mọi văn bản và chú thích nó gửi bằng `zalo_send_message`, trừ khi văn
+  bản đã bắt đầu bằng nó) hoặc `me` (là chính chủ: không có dấu). Với chủ luôn là `assistant`, kể cả trong My
+  Documents. `voice` riêng của một nhóm Hành vi (`routing.access.groups[j].voice`, bên dưới) thắng cho những người gửi
+  thuộc nhóm đó. Mỗi tin agent nhận mang giọng của nó với người gửi trong `call.voice`, và tin gửi để trả lời một tin
+  (`forMsgId`) được gắn dấu theo giọng với người gửi đó (không nêu tin nào: theo nhóm Hành vi của những người trong
+  cuộc trò chuyện). Agent không có `voice` giữ đúng điều các thiết lập cũ nói, đọc một lần: **`marks`** của tài khoản
+  (`shown`, mặc định, hoặc `hidden`) và **`markDisplay`** của agent (`inherit`, mặc định, `everywhere`, `owner`,
+  `none`): `everywhere`, hoặc `inherit` khi dấu hiện, là `assistant`; `none`, `owner`, hoặc `inherit` khi dấu ẩn, là
+  `me`.
 - **`type`**: `service` (mặc định cho loại `companion`) hoặc `client` (mặc định cho mọi loại khác). Dịch vụ được đánh
   thức khi có tin: luôn `ready` (sẵn sàng), không bao giờ vắng, và chỉ khi tắt (`enabled: false`) thì tin của nó mới
   không tới. Client (ứng dụng tương tác, như một phiên MCP có thể đóng) có thể ngoại tuyến (bên dưới). Đặt trên bản ghi, không bao giờ đoán
@@ -398,11 +404,21 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
 (src/core/message-router.js) và gắn vào tin dưới dạng `route: {to, by, ruleId, observers}` (cả trong
 webhook). Trước hết là các **lệnh gọi**: **từ kích hoạt** của một luồng (`word` và danh sách `words`, tối đa 10: `@từ` ở vị trí gọi, `#từ` ở vị trí gọi
 hoặc, khi không từ nào ở vị trí gọi nêu một người xử lý, ở bất kỳ đâu ngoài ngoặc kép,
-từ chủ, hoặc từ bất kỳ ai nếu luồng cho phép; từ kích hoạt được bỏ khỏi `text` và giữ trong `rawText`), tên ngắn của
-chính agent (`@dev …` hoặc `#dev`, từ chủ, hoặc từ bất kỳ ai nếu một luồng tới agent đó cho mọi người dùng từ kích hoạt
-của nó), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã gọi agent đó (tin trả lời của chính chủ chỉ gọi một agent
-khi trích một tin agent đó đã gửi, 3.17.0: xem **Tin trả lời là một cuộc gọi** bên dưới). Trong nhóm, lệnh gọi không cần
-gắn thẻ tài khoản; khi tài khoản được gắn thẻ, thẻ đó được bỏ đi trước khi đọc lệnh gọi. Sau đó là bảng **luồng** (khớp
+từ chủ, hoặc từ bất kỳ ai nếu luồng cho phép; từ kích hoạt được bỏ khỏi `text` và giữ trong `rawText`), tên gọi của
+Trợ lý (`routing.callNames`), và **tin trả lời** trích một tin agent đã gửi hoặc một tin đã gọi agent đó (tin trả lời của
+chính chủ chỉ gọi một agent khi trích một tin agent đó đã gửi, 3.17.0: xem **Tin trả lời là một cuộc gọi** bên dưới).
+**Agent được phân công chỉ được gọi bằng từ kích hoạt của các luồng tới nó** (4.0.0): tên ngắn của nó (`@dev`, `#dev`)
+là địa chỉ MCP và không gọi ai. **Trong nhóm, lệnh gọi gõ tay cần nhắc thật tới tài khoản trước** (4.0.0): từ bất kỳ ai
+ngoài chính tài khoản (kể cả các tài khoản khác của chủ), từ kích hoạt, tên gọi hay `#từ` chỉ được tính khi tin mang một
+đoạn mention Zalo của tài khoản này (`@TàiKhoản #dev …`), thẻ đó được bỏ đi trước khi đọc lệnh gọi; gõ trên chính tài
+khoản thì chỉ cần từ kích hoạt; lệnh gọi không được tính thì tin là tin không gọi ai (bảng luồng và mặc định, không bao
+giờ `by: "trigger"`). Tin trả lời trích tin của một người xử lý không cần nhắc. **Trong tin nhắn riêng** không cần nhắc
+và ai cũng gọi được: Trợ lý bằng tên gọi của nó (nó được làm gì cho người gửi là theo mức Hành vi của người đó trên
+`call`), một agent khi `who` của từ kích hoạt cho người gửi dùng. Tin của chính tài khoản trích tin của một người xử lý
+trong tin nhắn riêng (ngoài My Documents) là chủ trả lời người ở đó, không phải lệnh gọi: chỉ lệnh gọi rõ ràng trong tin
+mới tính (4.0.0). Tin của Zalo Bot không gọi ai tiếp theo đi tới agent vừa trả lời người đó trong cuộc trò chuyện
+ấy trong `followUpMinutes` của bot (`route.by: "followUp"`; Bot API không cho dữ liệu trả lời;
+[zalo-bot.vi.md](zalo-bot.vi.md)). Sau đó là bảng **luồng** (khớp
 đầu tiên: `threads`, `threadType`, `myDocuments`, `senders`, nhãn Zalo `labels`, `kinds`, khung giờ `window`,
 `mentionsAccount` cho tin nhóm nhắc tới tài khoản hoặc @All; xem **Luồng nhận ai** bên dưới), rồi người xử lý riêng của một Zalo Bot (bot có `handler`
 là một agent: `route.by: "bot"`), rồi, với tin của Zalo Bot, **Trợ lý (Companion)** của tài khoản khi nó đang bật (không bị
@@ -421,9 +437,12 @@ thông báo cho người gửi, theo quy tắc của chính nó, rằng client �
 kèm quy tắc của người gửi đúng như vậy, như mọi người xử lý khác. Engine không tự gửi câu chữ nào cho việc này;
 **`routing.awayNotice`** (tài khoản, tối đa 500 ký tự) là gợi ý của chủ cho thông báo đó. Chỉ agent bị tắt
 (`enabled: false`, hoặc vượt hạn mức của gói) mới chuyển tin đi: theo danh sách `fallback` riêng của luồng đúng như chủ
-viết (agent khác, `human`, hoặc `{autoReply: text}`), rồi tới đích của luồng mặc định, rồi danh sách `fallback` của
-luồng mặc định, và chỉ sau cùng tới chủ (`human`); mỗi lần như vậy được ghi log, giữ thành sự kiện `fallback` kèm
-`before` và `reason`, và báo cho chủ trong My Documents. Trả lời theo tin và dự phòng luôn áp dụng. **Từ 3.9.0**
+viết (agent khác, `human`, hoặc `{autoReply: text}`), rồi tới **Trợ lý** của tài khoản khi nó đang bật (4.0.0), rồi tới
+đích của luồng mặc định, rồi danh sách `fallback` của luồng mặc định, và chỉ sau cùng tới chủ (`human`); mỗi lần như vậy
+được ghi log, giữ thành sự kiện `fallback` kèm `before` và `reason`, và báo cho chủ trong My Documents. Tin giữ nguyên
+lệnh gọi vốn có (4.0.0): `route.by` là `fallback` và `route.before` là agent bị tắt, còn `call.by` của người xử lý kế
+tiếp giữ đúng cách tin đã tới agent đó (`trigger`, `mention`, `reply`, `rule`, …) kèm `call.before: <agent>`. Trả lời
+theo tin và dự phòng luôn áp dụng. **Từ 3.9.0**
 `routing.claims`, `routing.isolation`, `routing.settings` (`claimTtl`, `humanPause`, `stickyTtl`, `affinityTtl`) và
 `sticky` của từ kích hoạt vẫn được nhận nhưng bị bỏ qua: tạm dừng khi chủ trả lời, tập trung, nhận việc và riêng tư theo
 agent không còn nữa. Không gì được giao, nhận hay sở hữu: các quy tắc Hành vi bên dưới quyết định agent nào được làm
@@ -454,13 +473,14 @@ của `zalo_inbox` và ô thử của console đi đúng đường đó cho cu�
 định tuyến như mọi cuộc trò chuyện. `owners` của một Zalo Bot (`bots.<tên>.owners`) làm tin của chủ gửi bot được tính
 là của chủ với `senders: owner`.
 
-**`routing.callNames`** (tài khoản, 3.9.2) `{"<slug agent>": ["@AI", "Shop AI", ...]}`, tối đa 50 agent, mỗi agent 20
-tên: các tên khác một responder trả lời, như console hiển thị (từ kích hoạt của Companion, tên và các tên khác của nó).
-Mỗi tên gọi nó: `@Tên` hoặc `#Tên` trong ba từ đầu, `#Tên` ở cuối, hoặc tên trơn là cả tin nhắn hoặc theo sau là ","
-hay ":" ("AI, …", "Shop AI: …"), kể cả tên nhiều từ ("@Shop AI chào"); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ
-mở đầu một câu ("AI là gì…") là lời của chính người gửi. Từ chủ thì luôn được,
-kể cả tin chính chủ gõ trong bất kỳ cuộc trò chuyện nào; từ người khác khi một luồng tới agent đó cho người ấy dùng từ
-kích hoạt của nó. Tên ở đầu tin được bỏ khỏi văn bản như `strip` của từ kích hoạt.
+**`routing.callNames`** (tài khoản, 3.9.2) `{"<slug của Trợ lý>": ["@AI", "Shop AI", ...]}`, tối đa 50 mục, mỗi mục 20
+tên: tên gọi (handle) và các từ gọi của Trợ lý, như console hiển thị. Mỗi tên gọi nó: `@Tên` hoặc `#Tên` trong ba từ
+đầu, `#Tên` ở cuối, hoặc tên trơn là cả tin nhắn hoặc theo sau là "," hay ":" ("AI, …", "Shop AI: …"), kể cả tên nhiều
+từ ("@Shop AI chào"); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ mở đầu một câu ("AI là gì…") là lời của chính
+người gửi. Từ bất kỳ ai (4.0.0), theo các quy tắc gọi ở trên (trong nhóm, sau khi nhắc tới tài khoản, trừ khi chính tài
+khoản gửi). Tên ở đầu tin được bỏ khỏi văn bản như `strip` của từ kích hoạt. **Từ 4.0.0 tên ghi cho agent khác không gọi
+ai**: agent được phân công chỉ được gọi bằng từ kích hoạt của các luồng tới nó (chúng vẫn dùng được trong My Documents
+với người xử lý `agent:<slug>`).
 
 **`routing.peers`** (tài khoản, 3.9.2) `{rank, accounts: [{phone, rank, names}]}`, tối đa 20 tài khoản, mỗi tài khoản 60
 tên: các tài khoản khác của chủ trên dịch vụ, mỗi tài khoản theo số điện thoại (tra qua tài khoản này, như
@@ -470,15 +490,18 @@ nhiều tài khoản nhận (cả hai đều trả lời `@AI`), chỉ đúng m�
 có trong nhóm (thành viên đọc từ Zalo tối đa 10 phút một lần, hoặc đã thấy nhắn ở đó). Các tài khoản còn lại chuyển tin
 tới `nobody` (`route.by: "peer"`); khi tắt định tuyến, tin mang `elsewhere: true` và không có `calls`.
 
-**`routing.callForms`** (tài khoản, 3.13.0) `{<tên ngắn của tác tử>: ["@", "#"]}`: các dạng gọi của tên ngắn và các
-`routing.callNames` của một responder, như `forms` của từ kích hoạt một luồng: `@` (ở đầu tin hoặc trong vài từ đầu),
+**`routing.callForms`** (tài khoản, 3.13.0) `{<tên ngắn của Trợ lý>: ["@", "#"]}`: các dạng gọi của các
+`routing.callNames` của Trợ lý, như `forms` của từ kích hoạt một luồng: `@` (ở đầu tin hoặc trong vài từ đầu),
 `#` (ở bất kỳ đâu ngoài phần trích dẫn), hoặc cả hai. Bỏ trống thì responder nhận cả hai. Tên trơn ("AI, …") luôn gọi
 được. Một dấu mà responder không nhận, ở vị trí gọi, thì không gọi ai ở tài khoản này, nên trong nhóm là tin gửi cho nơi khác.
 
 **`routing.mentionCalls`** (tài khoản, 3.13.0) `{self, all}`, mỗi khóa `true` hoặc `false`: một lần nhắc (mention) thật
 của Zalo tới tài khoản trong nhóm (một đoạn mention mang đúng user id của tài khoản, không phải "@Tên" gõ tay) có gọi
-Companion của nó như khi gọi tên hay không (`self`, mặc định `true`), và @All có gọi hay không (`all`, mặc định
-`false`); `route.by` và `call.by` ghi `mention`. Tin trả lời trích một tin do một agent của tài khoản gửi thì tới
+Companion của nó như khi gọi tên hay không (`self`, từ 4.0.0 mặc định `false`: "Để tôi tự trả lời"; `true`: "Để trợ lý
+trả lời"), lần nhắc do người khác gửi; và @All của người khác có gọi hay không (`all`, từ 4.0.0 mặc định `true`: Trợ lý
+đọc cuộc trò chuyện và có thể không nói gì); `route.by` và `call.by` ghi `mention`. @All của chính chủ, từ tài khoản này
+hay tài khoản khác của chủ, không bao giờ gọi. Nhắc tới tài khoản vẫn mở lệnh gọi gõ sau nó (`@TàiKhoản #dev`) dù `self`
+thế nào. Tin trả lời trích một tin do một agent của tài khoản gửi thì tới
 đúng agent đó (`by: "reply"`) kể cả khi tin cũng nhắc tới tài khoản (3.17.0): lời gọi rõ ràng trong tin vẫn được ưu
 tiên, và chỉ lần nhắc không trích tin của agent nào mới gọi Companion. Nhắc chính id của người gửi không bao giờ tính. **Trong nhóm, mỗi tài
 khoản chỉ trả lời tin gửi tới nó** (3.13.0): sau các lời gọi của chính nó, lần nhắc tới nó và tin trả lời một responder
@@ -493,7 +516,14 @@ riêng cho ai (`call.by`: `trigger`, `mention`, `reply` hoặc `companion`); tin
 `calls`. Trợ lý của một người dùng khác được biết trong một nhóm khi nó đã nhắn ở đó và tin của nó được biết là của một
 AI (lần gửi được báo qua dịch vụ, hoặc từ một tài khoản của chủ): theo tên trong dấu của nó (`🤖 <tên>:`) và tên Zalo của
 tài khoản nó nhắn từ đó. Các tên này giữ trong bộ nhớ 30 ngày kể từ tin cuối của nó ở đó, theo từng nhóm; sau khi khởi
-động lại, daemon học lại khi trợ lý đó nhắn lần sau. Tên của các responder của chính tài khoản này luôn được ưu tiên.
+động lại, daemon học lại khi trợ lý đó nhắn lần sau. Tên của các responder của chính tài khoản này mà không trợ lý
+nào của chủ khác trong nhóm dùng thì được ưu tiên hơn tên của họ. **Tên cả hai cùng dùng** (4.0.0; cả hai Companion
+đều tên "AI"): một lời gọi gõ tay `@AI …`, `#AI` hay `AI, …` không gọi responder nào của tài khoản này, kể cả lời gọi
+gõ tay của chủ: tin đi tiếp như tin không gọi ai (bảng luồng và luồng mặc định, `route.by` và `call.by` như tin không
+gọi ai) và mang `route.ambiguous: {name}` (khi bật định tuyến) và `ambiguous: {name}` trên `call` của mỗi responder
+(bật hay tắt định tuyến); sự kiện định tuyến của nó mang `ambiguous: true` (chỉ id). Lần nhắc thật tới tài khoản, tin
+trả lời trích tin của một agent của nó và từ kích hoạt riêng của một luồng vẫn gọi. Tên học từ một tài khoản của chính
+chủ không bao giờ làm lời gọi thành mơ hồ (`routing.peers` chọn tài khoản trả lời).
 
 ```json
 "routing": {
@@ -512,8 +542,8 @@ tài khoản nó nhắn từ đó. Các tên này giữ trong bộ nhớ 30 ngà
 
 - **Luồng nhận ai (3.9.0).** **`who`** của từ kích hoạt: `owner` (mặc định), `anyone`, `people` (kèm `users` và/hoặc
   `phones`, tra qua tài khoản như `ownerPhones`) hoặc `labels` (kèm `labels`: nhãn Zalo trên tin nhắn riêng của người
-  gửi, dù họ viết ở đâu); chủ luôn dùng được từ kích hoạt, và `@slug`/`#slug` của chính agent mở cho đúng những người
-  gửi mà từ kích hoạt của một luồng tới agent đó cho phép. **`match.senders`**: một danh sách (`owner`, `anyone`, user
+  gửi, dù họ viết ở đâu); chủ luôn dùng được từ kích hoạt (từ 4.0.0 `@slug`/`#slug` của chính agent không gọi ai).
+  **`match.senders`**: một danh sách (`owner`, `anyone`, user
   id) hoặc `{users, phones}`. **`match.labels`** (nhãn Zalo của cuộc trò chuyện, tối đa 50): mỗi nhãn là `{id, text}`
   hoặc chỉ phần chữ. Nhãn được khớp **theo id trước**, nên đổi tên nhãn trong Zalo vẫn giữ luồng; theo chữ (không phân
   biệt hoa thường) khi luồng không ghi id, hoặc id đó không còn là nhãn của tài khoản; nhãn có id mà tài khoản vẫn còn
@@ -538,10 +568,13 @@ tài khoản nó nhắn từ đó. Các tên này giữ trong bộ nhớ 30 ngà
   lặng trừ khi nó là Trợ lý (hoặc `route.by` là `default`, người xử lý của luồng mặc định).
 - Mỗi agent đọc tin của mình: `zalo_get_messages` và `zalo_wait_for_message` nhận `view: "mine"` (mặc định khi bật phân
   luồng: tin phân cho nó, tin nó quan sát có `role: "observe"`) hoặc `"all"` (thêm mọi tin khác quy tắc cho nó đọc, mỗi tin
-  có `forMe`).
+  có `forMe`). Kết nối không gắn với agent nào (khóa của chính chủ, CLI hay stdio của tài khoản) thấy mọi tin, đã phân hay
+  chưa (4.0.0).
 - **Nhân viên** `staff:<id>` với `channels` `console` (trả lời trong console) và/hoặc `zalo` (tin được chuyển tới Zalo của
   nhân viên; câu trả lời của họ được gửi lại cho khách từ tài khoản này kèm dấu của họ).
-- **`@agents`** chủ gõ ở bất kỳ cuộc trò chuyện nào được trả lời trong My Documents của chủ.
+- **`@agents`** chủ gõ ở bất kỳ cuộc trò chuyện nào được trả lời trong My Documents của chủ: các agent, cách gọi từng
+  agent (từ kích hoạt của các luồng tới nó, tên gọi của Trợ lý, mỗi dạng gọi ghi một lần: `build · @ hoặc #`) và trạng
+  thái của chúng.
 - `zalo_inbox` có `route_test`, `origin` và, từ 3.17.0, `handoff`: Trợ lý (Companion) của tài khoản chuyển một tin
   đến (`threadId`, `msgId`) cho agent khác (`to`, `reason` tùy chọn), agent đó nhận tin trong hàng đợi như được định
   tuyến cho nó (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; tin trả lời trích tin đó
@@ -563,7 +596,7 @@ tài khoản nó nhắn từ đó. Các tên này giữ trong bộ nhớ 30 ngà
 
 **Mức quyền (`routing.access`, tài khoản; 3.9.0, 3.11.0).** Agent nào được đọc và làm gì trong một cuộc trò chuyện
 chỉ do các quy tắc Hành vi của chủ cho những người ở đó quyết định, như nhau cho Trợ lý và mọi agent được phân công. Ai
-trả lời một tin (từ kích hoạt, `@agent` hoặc `#agent`, trả lời tin của nó, một luồng trong bảng, luồng mặc định, người
+trả lời một tin (từ kích hoạt, tên gọi của Trợ lý, trả lời tin của nó, một luồng trong bảng, luồng mặc định, người
 xử lý của Zalo Bot, chuyển giao của một quy tắc Trợ lý, agent quan sát, thông báo vắng) là chuyện giao tin, không bao giờ
 cho hay lấy quyền: không gì được giao, nhận, sở hữu hay ràng buộc, và không gì còn mở. Mỗi tin agent nhận mang **quy tắc
 của người gửi** (mức của người gửi, bên dưới), và lệnh tool nêu tin mà nó trả lời (**`forMsgId`**) được quyết định theo
@@ -589,8 +622,8 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
 "access": {
   "groups": [
     {"id": "me", "who": "owner", "level": "full"},
-    {"id": "vip", "who": "people", "users": ["<user id>"], "phones": ["0901234567"], "level": "reply"},
-    {"id": "whole", "who": "labels", "labels": [{"id": "3", "text": "Khách sỉ"}], "level": "reply"},
+    {"id": "vip", "who": "people", "users": ["<user id>"], "phones": ["0901234567"], "level": "reply", "voice": "assistant"},
+    {"id": "whole", "who": "labels", "labels": [{"id": "3", "text": "Khách sỉ"}], "level": "reply", "voice": "me"},
     {"id": "team", "who": "everyone", "where": {"kind": "threads", "threads": ["<group id>"]}, "level": "full"},
     {"id": "dms", "who": "everyone", "where": {"kind": "dm"}, "level": "reply"},
     {"id": "all", "who": "everyone", "level": "read"}
@@ -608,7 +641,9 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   **`who: "groups"`** kèm `groups` (id cuộc trò chuyện) vẫn được đọc như `who: "everyone"` với
   `where: {"kind": "threads"}`; cách viết này **đã lỗi thời** và không nhận `where`. **`level`**: `none`, `read`,
   `reply` hoặc `full`. **`default`**: mức của người gọi không khớp nhóm nào
-  (`read` nếu không đặt). Tối đa 100 nhóm; `id` gồm 1 tới 64 chữ, số, `_` hoặc `-`. **Không có khối này thì chủ là
+  (`read` nếu không đặt). **`voice`** (không bắt buộc, 4.0.0): `assistant` hoặc `me`, mọi người xử lý nói với người gửi
+  thuộc nhóm này theo giọng nào (có dấu hay không), thay cho `voice` riêng của từng agent; nhóm của chủ không nhận (với chủ
+  luôn là `assistant`). Tối đa 100 nhóm; `id` gồm 1 tới 64 chữ, số, `_` hoặc `-`. **Không có khối này thì chủ là
   `full`, mọi người gọi khác là `reply`** (được trả lời trong chính cuộc trò chuyện của họ, không gì ngoài đó). Khối không hợp lệ thì đóng chặt (không nhóm nào,
   `default: read`) và được ghi log.
 - **Người gọi** của một tin: người kia trong tin nhắn riêng, người gửi trong nhóm (nếu không có thì chính nhóm); là chủ
@@ -902,11 +937,12 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_WEBHOOK_SECRET` | có | ký webhook (`Authorization: Bearer` + `X-Zalo-Signature: sha256=…`) | `--webhook-secret` (hiện trong `ps`) | `webhookSecret` |
 | `ZALO_WEBHOOK_BATCH_SIZE` | có | số sự kiện mỗi POST webhook, 1–100. Mặc định 1: mỗi sự kiện một POST | | `webhookBatchSize` |
 | `ZALO_WEBHOOK_MAX_AGE` | có | thời gian thử lại một sự kiện chưa giao được trước khi chuyển vào dead-letter (`6h`, `24h`; tối thiểu `1m`). Mặc định `24h` | | `webhookMaxAge` |
-| `ZALO_MCP_CONFIRM_MODE` | có | ai xác nhận một thao tác không hoàn tác được của tool (thu hồi, xóa, rời nhóm, …): `agent` (mặc định; bên gọi gửi `confirm: true`), `human` (server tự hỏi người dùng: qua MCP form elicitation khi chạy stdio, còn lại qua một trang duyệt dùng một lần có link trong kết quả, dùng được cả qua HTTP) hoặc `off` (không hỏi; `zalo_write` vẫn cần `confirm`) | | `confirmMode` |
+| `ZALO_MCP_CONFIRM_MODE` | có | ai xác nhận một thao tác không hoàn tác được của tool (thu hồi, xóa, rời nhóm, …): `agent` (mặc định; bên gọi gửi `confirm: true`), `human` (server tự hỏi người dùng: ngay trong lệnh gọi với client 2026-07-28 hỗ trợ form, qua stdio hay HTTP; qua MCP form elicitation khi chạy stdio với client cũ hơn; còn lại qua một trang duyệt dùng một lần có link trong kết quả, dùng được cả qua HTTP) hoặc `off` (không hỏi; `zalo_write` vẫn cần `confirm`) | | `confirmMode` |
 | `ZALO_MCP_HIDDEN_CHATS` | có | MCP server cho thấy gì về các cuộc trò chuyện ẩn: `exclude` (mặc định: bỏ khỏi mọi danh sách, tìm kiếm, lịch sử và sự kiện), `contentless` (bỏ khỏi danh sách; sự kiện trong đó chỉ đến dưới dạng `{event, hidden: true}`, không có thread id hay nội dung) hoặc `include` (hiện như mọi cuộc khác: giao chúng cho agent) | | `hiddenChats` |
 | `ZALO_MCP_OWN_MY_DOCUMENTS` | có | `true` chuyển tin nhắn chính tài khoản gửi trong My Documents của mình (Cloud của tôi, `me`) tới agent: `zalo_get_messages`, `zalo_wait_for_message`, notifier và webhook, mỗi tin có `isSelf: true`, để chủ tài khoản trò chuyện với trợ lý ở đó. Mọi tin tự gửi khác vẫn bị bỏ, và tin trả lời của chính agent qua `zalo_send_message` không quay lại agent. Mặc định `false`: không tin tự gửi nào tới agent | | `ownMyDocuments` |
 | `ZALO_MCP_READ_MARKS` | có | Agent và add-on làm việc trên tài khoản có được tự đánh dấu đã đọc trên Zalo hay không: `off` (mặc định) để mọi cuộc trò chuyện vẫn chưa đọc cho chủ tài khoản trên điện thoại và máy tính, `on` dành cho tài khoản tự động hoàn toàn. Engine không tự đánh dấu đã đọc trong cả hai trường hợp: `zalo_conversation` `read` và `seen` chỉ đánh dấu khi được gọi, và phản hồi ghi rõ cài đặt (`readMarks`, `readMarksSource`). Không phải con trỏ cục bộ: `zalo_mark_read` không đánh dấu gì trên Zalo. CLI không đọc biến này (`conv read` và `msg seen` cần `--read`) | | `readMarks` |
 | `ZALO_MCP_AGENT` | không | Tên người gọi của máy chủ stdio cục bộ: là `stdio:<tên>` cho khối `routing` (chữ thường, số, `-`). Chưa đặt: `stdio` | | |
+| `ZALO_MCP_SKILLS_DIR` | không | Thư mục skill (mỗi skill là một thư mục có `SKILL.md`) mà máy chủ MCP phục vụ cho client hỗ trợ skill qua MCP (skills extension). Chưa đặt: thư mục `skills/` của gói (tám skill MCP; `zalo-cli`, dành cho shell, không được phục vụ). Skill nào có `metadata` trong frontmatter ghi `"mcp": "false"` thì bị bỏ ra. Thư mục không có hoặc rỗng thì không phục vụ skill nào | | |
 | `ZALO_MCP_ALLOW_PIN_ARGUMENT` | có | `true` cho phép các tool trò chuyện ẩn nhận mã PIN qua input `pin`. Mặc định `false`: input bị ghi vào log của MCP client và ngữ cảnh của mô hình. Chỉ dành cho client không phải AI | | `allowPinArgument` |
 | `ZALO_MCP_APPROVAL_SECRET` | có | trang duyệt (`confirmMode: "human"`) hỏi thêm gì ngoài một cú bấm, để một agent mở được link cũng không tự duyệt được hành động của chính nó: `pin` (mã PIN trò chuyện ẩn, có khóa tạm khi sai), `password` (mật khẩu xác nhận đặt bằng `zalo-agent mcp approver set`, chỉ lưu dạng băm scrypt có salt), `none` (bấm là duyệt: yếu hơn) hoặc `auto` (mặc định: mật khẩu xác nhận khi đã đặt và link đi qua agent, nếu không thì không hỏi gì và kết quả ghi `approverSecret: false`) | | `approval.secret` |
 | `ZALO_MCP_APPROVAL_DELIVER` | có | link của trang duyệt hoặc trang PIN được gửi đi đâu: `result` (mặc định: trong kết quả của tool), `webhook` (chỉ gửi tới webhook MCP, dạng sự kiện `approval_requested`; kết quả của tool không có link) hoặc `both` | | `approval.deliver` |
@@ -1012,7 +1048,7 @@ Các API chính thức không có khóa `mcp-config.json` nào; biến môi trư
 | `ownMyDocuments` | chưa đặt (= `false`) | `true` chuyển tin của chủ tài khoản trong My Documents của mình tới agent, có `isSelf: true` (xem biến ở trên) |
 | `readMarks` | chưa đặt (= `"off"`) | `"on"` cho phép tự đánh dấu đã đọc các cuộc trò chuyện của tài khoản trên Zalo (tài khoản tự động hoàn toàn); `"off"` để chúng chưa đọc cho chủ tài khoản (xem biến ở trên) |
 | `routing` | chưa đặt (không có agent, hiện dấu, `90s`) | `{agents, marks, presenceWindow}`: các agent dùng chung tài khoản, gắn với thông tin xác thực, và dấu của chúng (§1 "Nhiều agent dùng chung một tài khoản") |
-| `bots` | chưa đặt (không bot nào chạy, không gì thay đổi) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota}, kickedNotice?: {chat, owner, ownerSignedOut, timeZone}}`: các Zalo Bot của tài khoản mà daemon chạy, và các thông báo chúng gửi khi tài khoản đang mở ở nơi khác (`kickedNotice`, mặc định tiếng Anh trung tính) (mặc định: `webhook` khi bot có `webhookUrl`, nếu không thì `poll` (chỉ để phát triển và thử nghiệm: Zalo không giữ hàng đợi), `companion`, `30` (tối đa 50), `1s` mỗi cuộc trò chuyện, `10` lần mỗi giây mỗi bot, `3000` mỗi tháng); token đến qua admin API, không bao giờ ở đây ([zalo-bot.vi.md](zalo-bot.vi.md#trong-daemon-của-tài-khoản-kênh-bot)) |
+| `bots` | chưa đặt (không bot nào chạy, không gì thay đổi) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota, name, followUpMinutes}, kickedNotice?: {chat, owner, ownerSignedOut, timeZone}}`: các Zalo Bot của tài khoản mà daemon chạy, và các thông báo chúng gửi khi tài khoản đang mở ở nơi khác (`kickedNotice`, mặc định tiếng Anh trung tính) (mặc định: `webhook` khi bot có `webhookUrl`, nếu không thì `poll` (chỉ để phát triển và thử nghiệm: Zalo không giữ hàng đợi), `companion`, `30` (tối đa 50), `1s` mỗi cuộc trò chuyện, `10` lần mỗi giây mỗi bot, `3000` mỗi tháng, không `name`, `15` phút tiếp nối); token đến qua admin API, không bao giờ ở đây ([zalo-bot.vi.md](zalo-bot.vi.md#trong-daemon-của-tài-khoản-kênh-bot)) |
 | `botEvents` | chưa đặt | `{url}`: luồng sự kiện của edge mà các bot chế độ webhook được kéo từ đó ([zalo-bot.vi.md](zalo-bot.vi.md#4-chế-độ-webhook-luồng-sự-kiện-của-edge)) |
 | `allowPinArgument` | chưa đặt (= `false`) | `true` cho các tool trò chuyện ẩn nhận PIN qua input; khi đó PIN nằm trong log của client |
 | `approval.secret` | không đặt (= `auto`) | `auto`, `pin`, `password` hoặc `none`: trang duyệt hỏi thêm gì ngoài một cú bấm (xem biến ở trên) |
@@ -1054,11 +1090,22 @@ Mỗi mô hình nêu các tệp và lệnh. Thay `1000000000000000001` bằng id
 
 ### 3.1 Trên máy · AI agent · stdio
 
-Cho Claude Code, Claude Desktop hoặc Cursor trên chính máy giữ tài khoản. Không port, không token: client tự khởi động máy chủ và nói chuyện qua stdin/stdout.
+Cho Claude Code, Claude Desktop, Codex, Antigravity hoặc Cursor trên chính máy giữ tài khoản. Không port, không token: client tự khởi động máy chủ và nói chuyện qua stdin/stdout.
 
 - Tệp: không bắt buộc. Tùy chọn [`mcp-config/local-agent.json`](config-samples/mcp-config/local-agent.json) tại `~/.zalo-agent-cli/mcp-config.json`.
-- Client: [`clients/claude-code-stdio.json`](config-samples/clients/claude-code-stdio.json) (`~/.claude/settings.json`, hoặc tệp tương đương của client).
+- Client: mỗi client một mục như bảng dưới; `zalo-mcp init --client claude|codex|antigravity [--account <ID>]` ghi mục đó và giữ nguyên phần còn lại của tệp.
 - Nhiều tài khoản: mỗi tài khoản một mục máy chủ, mỗi mục có `--account` riêng.
+- Agent Skill: `zalo-mcp init --skills claude|agents|both` ([skills.vi.md](skills.vi.md)).
+
+| Client | Ở đâu | Mẫu | Thiết lập quan trọng |
+|---|---|---|---|
+| Claude Code | `.mcp.json` ở thư mục gốc dự án, hoặc `claude mcp add --scope user zalo -- zalo-mcp --account <ID>` (không bao giờ là `~/.claude/settings.json`: ở đó không có MCP server nào được đọc) | [`claude-code-stdio.json`](config-samples/clients/claude-code-stdio.json), HTTP [`claude-code-http.json`](config-samples/clients/claude-code-http.json) | `"type": "http"` và `"Authorization": "Bearer ${ZALO_MCP_TOKEN}"` cho HTTP (`.mcp.json` thay biến môi trường) |
+| Claude Desktop | `claude_desktop_config.json` | [`claude-desktop.json`](config-samples/clients/claude-desktop.json) | tệp này chỉ có stdio |
+| Codex | `~/.codex/config.toml`, hoặc `.codex/config.toml` của một dự án đã tin cậy (`codex mcp add zalo -- zalo-mcp --account <ID>` thêm bảng) | [`codex-stdio.toml`](config-samples/clients/codex-stdio.toml), [`codex-http.toml`](config-samples/clients/codex-http.toml) | `tool_timeout_sec = 330` (mặc định 60: một `zalo_wait_for_message` 300 giây bị cắt ngang), `startup_timeout_sec = 30`, `default_tools_approval_mode = "writes"` với `[mcp_servers.zalo.tools.<tool>] approval_mode = "approve"` cho các tool đọc, `enabled_tools` để giao cho một agent ít tool hơn; HTTP: `url` + `bearer_token_env_var` |
+| Antigravity | `~/.gemini/config/mcp_config.json`, hoặc `.agents/mcp_config.json` của một workspace | [`antigravity-stdio.json`](config-samples/clients/antigravity-stdio.json), [`antigravity-http.json`](config-samples/clients/antigravity-http.json) | `timeoutSeconds: 330` (mặc định 180 giây một lời gọi); HTTP: `serverUrl` và `headers` (ghi nguyên văn: không có biến, nên giữ tệp ở chế độ riêng tư); `permissions.allow` trong `~/.gemini/antigravity-cli/settings.json` ([`antigravity-permissions.json`](config-samples/clients/antigravity-permissions.json): các tool đọc; `mcp(zalo/*)` cho phép mọi tool, và thao tác được bảo vệ vẫn do server hỏi); tên server không có `_` |
+| Cursor | `mcp.json` của Cursor | như Claude Code | |
+
+Mỗi client nạp skill từ thư mục riêng (`.claude/skills` cho Claude Code, `.agents/skills` cho Codex và Antigravity). Khi chạy không người trông (`claude -p`, `codex exec`, `agy -p`), client không hiện được form xác nhận: thao tác được bảo vệ khi đó đi đường `confirm` hoặc link duyệt ([thao tác được bảo vệ](../skills/zalo-guarded-actions/SKILL.md)), và tool mà thiết lập duyệt của client không cho phép sẽ bị từ chối hoặc hủy, nên hãy cho phép những gì agent cần.
 
 ### 3.2 Trên máy · cùng máy · HTTP trên loopback
 
@@ -1167,7 +1214,7 @@ Một tài khoản là một tiến trình, một WebSocket, một tệp SQLite 
 - [`systemd/za`](config-samples/systemd/za): chạy CLI dưới user dịch vụ, cùng home, `common.env` và credential như các unit; [`systemd/zalo-fleet-check.*`](config-samples/systemd/zalo-fleet-check.service) (`fleet status --check` mỗi 5 phút) và [`systemd/zalo-backup.*`](config-samples/systemd/zalo-backup.service) (`db backup` mỗi đêm); [`systemd/zalo-policy-audit.logrotate`](config-samples/systemd/zalo-policy-audit.logrotate).
 - [`systemd/zalo-mcp-purge.service`](config-samples/systemd/zalo-mcp-purge.service) và [`systemd/zalo-mcp-purge.timer`](config-samples/systemd/zalo-mcp-purge.timer): chạy `fleet purge --yes` mỗi giờ, để tài khoản có daemon đang dừng vẫn được xóa theo hạn mức và thời gian lưu giữ (dưới `daemon.lock` của nó), và daemon có lịch riêng bị trễ được yêu cầu chạy ngay.
 - **`zalo-agent fleet generate --out <dir>`** ghi toàn bộ những thứ trên cho các tài khoản được nêu tên, hoặc mọi tài khoản đã đăng ký (unit, timer, file env với token tự sinh cho từng tài khoản, `storage.json`, drop-in, `za`, bảng port, và với `--domain` thì Caddyfile và URL công khai của từng tài khoản), rồi in các bước cài đặt; `fleet status` cho xem mọi daemon trong một bảng, `fleet start` / `restart` khởi động theo từng lô được xáo trộn, và `fleet restart --unhealthy` chỉ khởi động lại những cái đang chết (xem [`docs/deployment.vi.md`](deployment.vi.md) §4.8).
-- **`zalo-agent fleet serve`** là fleet controller cho CRM hoặc console: một admin API cho mỗi máy (`/zalo/admin/accounts`: liệt kê, kèm `name` và `phone` Zalo của chính tài khoản như daemon đọc lần gần nhất, khởi động, dừng, khởi động lại, presence wake/park/resume, đăng xuất và gỡ tài khoản có xác nhận, thêm tài khoản mới bằng QR, tác vụ tài khoản (`/zalo/admin/accounts/<ownId>/jobs`: đồng bộ, tải media, dọn dữ liệu, lấy khóa zCloud, chạy bằng chính CLI này; đồng bộ nhận `force` và `stages`, tải media nhận `retryDead`, `allHistory` và `fromZcloud` (3.17.0): [command-reference.md](../skill/references/command-reference.md)), luồng SSE `account_state` ở `GET /zalo/admin/events`), chỉ nhận thông tin xác thực admin, trên `ZALO_FLEET_CONTROLLER_PORT` (mặc định 3899), cùng `ZALO_FLEET_SUPERVISOR`, `ZALO_FLEET_DOMAIN`, `ZALO_FLEET_ACCOUNTS_DIR`, `ZALO_FLEET_QR_FLOWS`, `ZALO_FLEET_JOBS` và `ZALO_FLEET_WEBHOOK[_SECRET]` ở bảng trên; unit mẫu [`systemd/zalo-fleet-controller.service`](config-samples/systemd/zalo-fleet-controller.service). Với hiện diện theo nhu cầu, `ZALO_CONNECT_SLOTS` (mẫu đặt 16) giữ cho nhiều tài khoản không thức cùng lúc.
+- **`zalo-agent fleet serve`** là fleet controller cho CRM hoặc console: một admin API cho mỗi máy (`/zalo/admin/accounts`: liệt kê, kèm `name` và `phone` Zalo của chính tài khoản như daemon đọc lần gần nhất, khởi động, dừng, khởi động lại, presence wake/park/resume, đăng xuất và gỡ tài khoản có xác nhận, thêm tài khoản mới bằng QR, tác vụ tài khoản (`/zalo/admin/accounts/<ownId>/jobs`: đồng bộ, tải media, dọn dữ liệu, lấy khóa zCloud, chạy bằng chính CLI này; đồng bộ nhận `force` và `stages`, tải media nhận `retryDead`, `allHistory` và `fromZcloud` (3.17.0): [fleet.md](../skills/zalo-cli/references/fleet.md)), luồng SSE `account_state` ở `GET /zalo/admin/events`), chỉ nhận thông tin xác thực admin, trên `ZALO_FLEET_CONTROLLER_PORT` (mặc định 3899), cùng `ZALO_FLEET_SUPERVISOR`, `ZALO_FLEET_DOMAIN`, `ZALO_FLEET_ACCOUNTS_DIR`, `ZALO_FLEET_QR_FLOWS`, `ZALO_FLEET_JOBS` và `ZALO_FLEET_WEBHOOK[_SECRET]` ở bảng trên; unit mẫu [`systemd/zalo-fleet-controller.service`](config-samples/systemd/zalo-fleet-controller.service). Với hiện diện theo nhu cầu, `ZALO_CONNECT_SLOTS` (mẫu đặt 16) giữ cho nhiều tài khoản không thức cùng lúc.
 - Một kế hoạch port, ví dụ `3900 + n`, ghi trong một bảng (`fleet ports` giữ bảng đó giúp bạn). Sau một tên miền: [`proxy/Caddyfile.multi-account`](config-samples/proxy/Caddyfile.multi-account) định tuyến `/a/<ownId>/…` tới đúng port; dùng bearer token, mỗi tài khoản một token.
 - Cho mỗi tài khoản **proxy riêng** khi đăng nhập (`zalo-agent login --proxy …`) và dấu vân tay thiết bị riêng (tự động): hàng trăm tài khoản từ một địa chỉ là điều khiến tài khoản bị khóa.
 - Cài đặt chung trong `mcp-config.json`, khác biệt theo tài khoản trong khối `accounts` của nó ([`mcp-config/multi-account.json`](config-samples/mcp-config/multi-account.json)).

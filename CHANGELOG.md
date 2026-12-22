@@ -9,6 +9,113 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.0.0] — 2026-12-22
+
+**4.0 moves the MCP server to the 2.x MCP library and changes how a message calls an agent.** The server speaks
+protocol revision 2026-07-28 beside 2025-11-25 and older on the same stdio and HTTP endpoints, asks a guarded action's
+question inside the call, runs `zalo_sync` as a cancellable task, serves the Agent Skills over MCP, and lists its tools
+in half the size. The Companion Router calls an agent by its routes' trigger words only, wants a real mention of the
+account before a typed call in a group, and gives every responder a voice per audience. The command reference is now
+the `zalo-cli` skill's `references/`, and the `skill/` folder is gone.
+
+#### ⚠️ Breaking changes at a glance
+
+Each one is described in its section below.
+
+- **`callId` is no longer a tool input** (deprecated since 3.12): send `forMsgId`, the id of the message being
+  answered. Only `zalo_inbox` still reads `callId`.
+- **The engine needs `@modelcontextprotocol/server` 2.x** in place of `@modelcontextprotocol/sdk` 1.x. A program that
+  embeds the engine and imported the 1.x SDK through it moves too; `createMCPServer` resolves to the stdio connection's
+  handle (`close()`), not an `McpServer`.
+- **In a group, a typed call needs a real Zalo mention of the account first** (`@Account #dev …`), from anyone but the
+  account itself. A bare `#dev`, or `@dev` in call position, no longer calls in a group. DMs, a reply quoting a
+  responder's message, and a call typed on the account itself work as before.
+- **A routed agent is called by its routes' trigger words only.** Its short name (`@dev`, `#dev`) and any name listed
+  for it in `routing.callNames` call nobody; `routing.callNames` and `routing.callForms` now apply to the Companion only.
+- **`routing.mentionCalls` defaults to `{self: false, all: true}`** (it was `{self: true, all: false}`): a mention of the
+  account no longer calls the Companion unless `self` is on, and another person's @All calls it.
+- **An agent that is turned off hands its message to the Companion first**, before the default route's target, and the
+  Companion's `call.by` is the call the message was (`trigger`, `mention`, `reply`, …), no longer `fallback`.
+- **A connection bound to no agent sees every message** with routing on (the owner's own key, the account's CLI or
+  stdio), routed or not; before, only the messages no route had taken.
+- **`skill/` is removed.** The command reference is `skills/zalo-cli/references/` (one file per command group, index
+  `commands.md`), the CLI guide `docs/cli-guide.md`; the Vietnamese MCP guide is gone (the wiki's MCP Server pages hold
+  it).
+
+#### Upgrading from 3.x
+
+1. **MCP clients keep working without a change.** A client that opens with `initialize` (protocol 2025-11-25 or older)
+   is served as before, over stdio and over HTTP on the same `/mcp` and `/mcp/a/<slug>` with the same bearer token or
+   OAuth. A client on 2026-07-28 (`server/discover`) gets the new parts on its own: confirmation forms in the call,
+   `zalo_sync` as a task, skills over MCP. Reload the tool list after updating: the descriptions are shorter (the
+   guidance moved into the skills), and a file input is one flat object, a path string or exactly one of `{fileId}`,
+   `{url, name?}` or `{data, name, mimeType?}`.
+2. **Agents and bots answering a message send `forMsgId`** (the message's `msgId`) where they sent `callId`.
+3. **Check how people call your agents** (`docs/configuration.md`, "Agents sharing one account"):
+   - Give each routed agent the trigger words people type, on its routes (`word` / `words`), and take agents' names out
+     of `routing.callNames`: an agent's short name and its call names no longer call it.
+   - In groups, people mention the account first (`@Account #dev …`). A reply to an agent's own message still reaches
+     it without a mention.
+   - To keep 3.x's mention behavior, set `routing.mentionCalls` to `{"self": true, "all": false}`.
+   - `voice` (`assistant` or `me`) on an agent (`routing.agents[i].voice`) or a Behaviour group
+     (`routing.access.groups[j].voice`) says how it speaks to people. An agent with none keeps what `routing.marks` and
+     `markDisplay` said (both still accepted, mapped on read); set `voice` to make it explicit.
+4. **Skills:** install them with the wrapper's `zalo-mcp init --skills claude|agents|both` (`--cli` adds `zalo-cli` for
+   a shell agent), and remove an older copy of `skill/` from a client's skills folder. Links or scripts that read
+   `skill/…` move to `skills/zalo-cli/references/…` or `docs/cli-guide.md`.
+5. **A program that embeds the engine** depends on `@modelcontextprotocol/server` 2.x instead of
+   `@modelcontextprotocol/sdk`, and treats `createMCPServer`'s result as the stdio connection's handle.
+6. **Nothing on disk is migrated.** 4.0 reads a 3.x home, `zalo.db` and `mcp-config.json` as they are; each account
+   folder gains `mcp-sync-jobs.json` (the last ten sync jobs) and, for a client using tasks, `mcp-tasks.json`.
+
+#### Added
+
+- **The MCP server speaks protocol revision 2026-07-28 as well as 2025-11-25 and older** (`@modelcontextprotocol/server` 2.x, replacing `@modelcontextprotocol/sdk` 1.x). Over stdio (`serveStdio`) a client that opens with `server/discover` gets 2026-07-28 and one that opens with `initialize` the 2025 protocol; over HTTP (`createMcpHandler`) both are served on the same `/mcp` and `/mcp/a/<slug>`, stateless, with the bearer, OAuth and every side route as before. Lists carry `ttlMs`/`cacheScope: private` for 2026-07-28 clients.
+- **Guarded actions ask in the call.** A 2026-07-28 client that declares form elicitation gets a guarded action's question (one "Yes, do it" checkbox) back as `input_required` and repeats the call with the answer; the action runs only on an accepted `confirm: true`. The question's state is sealed (HMAC) and bound to the caller, the tool, its arguments and five minutes, so an answer counts only for the call it was asked in. In `agent` mode such a client is asked instead of refused when `confirm` is missing. Every other client keeps `dryRun` / `confirm` / `secureUrl`; secrets (the hidden-chat PIN, the approver password) are still asked only on the secure page.
+- **`zalo_sync` as an MCP task.** A 2026-07-28 client that declares the tasks extension (`io.modelcontextprotocol/tasks`) gets the sync job as a task: `tasks/get` reads its progress line and, when it ends, the job as `zalo_sync_status` returns it; `tasks/cancel` cancels the job. Tasks are kept in the account folder (`mcp-tasks.json`), so a result outlives a restart.
+- **Sync jobs survive a restart and can be cancelled.** The last ten jobs are kept in the account folder (`mcp-sync-jobs.json`); a job that was running when the server stopped reads `interrupted`. `zalo_sync` takes `cancelJobId`: `messages` and `media` stop at once and keep what they stored; the other stages finish what they started and report `cancelRequested`.
+- **Skills over MCP.** The package's `skills/` folder is served with the skills extension (`io.modelcontextprotocol/skills`: `skills/list`, `skills/get`, files as resources) to clients that support it; `ZALO_MCP_SKILLS_DIR` points elsewhere. A missing or empty folder serves none. The eight MCP skills are served; `zalo-cli` is not (its commands are already the `zalo_*` tools): a skill whose frontmatter `metadata` says `"mcp": "false"` is left out of `skills/list` and its files are not readable.
+- **Every tool carries all five behavior hints** (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), honest for the tools that mix reading and changing actions. The read, list, search, history and status tools declare an `outputSchema` and answer with `structuredContent` beside the same JSON text and a one-line summary; `zalo_view_media` and `zalo_profile` add a `resource_link` when the reply names a download `url`. `zalo_send_message` and `zalo_get_messages` carry `_meta["anthropic/alwaysLoad"]`.
+- **Cancel and progress.** `zalo_wait_for_message` ends when the client cancels the call and, given a progress token, sends a progress heartbeat every 20 s; `zalo_get_history`'s fetch stops before its socket scan on a cancel and reports its steps as progress.
+- **OAuth: client ID metadata documents (CIMD) beside dynamic registration.** In `automatic` mode a client may name itself with an https `client_id`; the server reads its name and redirect URIs from that URL (https only, never a loopback, private or link-local address, no redirects, 16 KiB, 5 s) and keeps it like a registered public client. The authorization server metadata says `client_id_metadata_document_supported: true`; `/register` stays.
+- **Agent Skills for AI clients, in the npm package: `skills/<name>/SKILL.md`.** Eight small skills written for the MCP tools, one per task: `zalo-messaging`, `zalo-history-search`, `zalo-sync-media`, `zalo-groups-friends`, `zalo-guarded-actions`, `zalo-routing-agents`, `zalo-official`, `zalo-account-settings`; and `zalo-cli` for an agent in a shell (it carries the OpenClaw metadata, is published to ClawHub as `zalo-agent`, and holds the command reference in its `references/`). Each has a `name` equal to its folder and a description that says when to use it, stays near 8 KB (long lists in `references/`), and together they teach every MCP tool. Claude Code reads them from `.claude/skills`, Codex and Antigravity from `.agents/skills`; the wrapper's `zalo-mcp init --skills claude|agents|both` installs the MCP skills, and `zalo-cli` with `--cli` ([docs/skills.md](docs/skills.md)). `tests/unit/skills.test.js` checks frontmatter, sizes, links, tool names and coverage, and that no id, phone number, email, token or internal host is in them.
+- **Codex and Antigravity client samples** in `docs/config-samples/clients/`: `codex-stdio.toml`, `codex-http.toml` (`tool_timeout_sec = 330` above the 300-second wait, `startup_timeout_sec`, `default_tools_approval_mode = "writes"` with the read-only tools approved, `enabled_tools`, the token by `bearer_token_env_var`), `antigravity-stdio.json`, `antigravity-http.json` (`serverUrl`, `timeoutSeconds: 330`) and `antigravity-permissions.json` (`permissions.allow` for the reads). `config-samples.test.js` holds them to the real tool list and keeps the guarded tools out of every auto-approval. `docs/configuration.md` §3.1 (and `.vi`) has a table per client.
+
+- **Voice per responder and per audience: `routing.agents[i].voice` and `routing.access.groups[j].voice`** (`assistant` or `me`). An agent speaks to everyone but the owner in its `voice`: `assistant`, as the owner's assistant, with its mark in front of what it sends (`🤖 <name>:` or its own `mark`), or `me`, as the owner, with no mark. A Behaviour group's `voice` wins for its senders; the owner always gets `assistant` (the owner's group takes no voice). Every responder's `call` on a message now carries `voice` for that message's sender, and a send answering a message (`forMsgId`) is marked by that sender's voice (naming none: by the Behaviour group of the conversation's people; My Documents is the owner). `zalo_inbox` `whoami` and `mcp agents` show each agent's `voice`. An agent with no `voice` keeps what the older settings said, mapped on read: `markDisplay` `everywhere`, or `inherit` under `routing.marks: "shown"`, is `assistant`; `none`, `owner`, or `inherit` under `"hidden"`, is `me`. `routing.marks` and `markDisplay` stay accepted.
+
+- **Zalo Bot follow-ups (`bots.<name>.followUpMinutes`, default 15, 0 off, at most 120).** The Bot API gives no reply or quote data, so in a bot's chat a message that calls nobody goes back to the agent that last answered that person there (a DM's one person; in a group the sender of the message the agent answered, its `forMsgId`) within the window, before the routes table and the bot's handler: `route.by: "followUp"`. An explicit call still wins; past the window the usual order applies; an agent turned off hands it on as any message for it (the Companion first, `calledBy: "followUp"`). Kept in memory only: who answered whom and when, no content.
+- **A bot's name (`bots.<name>.name`).** The name people see (set in Zalo Bot Creator; `getMe` has only the `bot.…` handle), 1-100 characters, sent by the product that runs the bot. A group message's call is read without its leading "@<name>" mention, so "@Bot Shop @dev …" and "@Bot Shop dev: …" call `dev` as "@Bot Shop #dev …" did; with no name set, "@Bot" and up to four words of the name are left out (ending before a word starting `@`/`#` or ending `:`).
+- **`zalo_official` `bot me` on a bot linked to the account** reads `getMe` through the account's bot store (the CLI's own `bot login` store is separate and empty on a server), returning `canJoinGroups` and `accountType` and keeping them in the bot's record.
+- **`zalo_wait_for_message` takes `consumer`**, like `zalo_get_messages`: its read cursor is the one a timeout's `cursor` and a bot conversation's wait (below) start from.
+
+#### Changed
+
+- **The command reference is the `zalo-cli` skill's `references/`, in the Agent Skills layout; the `skill/` folder is gone.** The 308 KB `skill/references/command-reference.md` is now one self-contained file per command group in `skills/zalo-cli/references/` (`msg.md`, `group.md`, `conv.md`, `sync.md`, `mcp.md`, `mcp-tools.md`, `fleet.md`, `official.md`, …) with the index `commands.md`, still the source of truth; `login-flow.md`, `listen-mode-guide.md` and `oa-command-reference.md` moved beside them, and `skills/zalo-cli/SKILL.md` links each one. What is for people moved to `docs/`: the CLI guide (`skill/README.md`) is `docs/cli-guide.md`, and the eval scenarios are `tests/evals/eval-scenarios.md`. The Vietnamese MCP guide (`skill/references/mcp-guide.md`) is removed: the wiki's MCP Server pages (English and Vietnamese), `docs/configuration.{md,vi.md}`, `INSTALLATION.{md,vi.md}` and `mcp-tools.md` already held what it said; the CLI-only list in INSTALLATION now names `bot login`, `bot webhook set`, `session renew` and `cloud key …` too. `tests/cli/surface.test.js` now also fails when a command has no row in its group's reference file.
+- **Shorter tool descriptions and server instructions.** Descriptions are keyword-first; the guidance they carried is in the `skills/` (and `docs/tool-guidance-moved.md` for what no skill holds yet). The instructions are 2,857 characters (the core rules in the first 512, which Codex reads; Claude Code reads 4,096). The tool list a client loads went from 152,175 to about 77,800 characters (`$schema` and `minLength: 1` are left out of the listed schemas; the server still checks them), and a file input is one flat object instead of three alternatives.
+- **⚠️ Breaking: `callId` is no longer an input of the tools** (deprecated since 3.12; `forMsgId` replaces it). `zalo_inbox` still reads it.
+- **⚠️ Breaking: the engine needs `@modelcontextprotocol/server` 2.x;** an embedder that imported `@modelcontextprotocol/sdk` through it must move too. `createMCPServer` resolves to the stdio connection's handle (`close()`), not an `McpServer`.
+- **One explicit tool middleware layer** (`src/mcp/tool-layer.js`) replaces the five stacked `server.registerTool` patches: Zalo Bot conversations, the fleet lease, the daemon's presence, the caller's access, the per-account id check, in that order. The lease is now checked before presence, as its comment always said, so a tool whose lease ended wakes nothing.
+- **docs: Claude Code reads MCP servers from `.mcp.json` or `claude mcp add`**, not `~/.claude/settings.json` as INSTALLATION, configuration, the MCP guide and the CLI guide said; INSTALLATION (and `.vi`) adds Codex and Antigravity.
+- **⚠️ Behavior change: in a group, a typed call needs a real mention of the account first.** From anyone but the account itself (the owner's other accounts and ids included), a route's trigger, the Companion's call name or a `#word` counts only when the message carries a Zalo mention span of this account (`@Account #dev …`); typed on the account itself, the trigger alone still calls. A typed call that does not count leaves the message an uncalled one (the routes table and the default; never `by: "trigger"`). In a DM no mention is needed and anyone may call: the Companion by its call names (what it may do for the sender stays his Behaviour level on `call`), an agent when its route trigger's `who` lets the sender use it. A reply quoting a responder's tracked message still calls, mention or not. Before (since 3.9.0), a bare `#dev` anywhere or `@dev` in call position called in a group.
+- **⚠️ Behavior change: a routed agent is called by its routes' trigger words only.** Its short name (`@dev`, `#dev`) is its MCP address and calls nobody, from the owner either; names listed for it in `routing.callNames` call nobody. `routing.callNames` and `routing.callForms` now apply to the account's Companion only (its handle and call words), and the Companion's own short name is no call either. In My Documents an `agent:<slug>` handler still takes its agent's names. `@agents` lists each agent with its routes' trigger words and the Companion with its call names, each with its forms once (`build · @ or #`).
+- **⚠️ Behavior change: `routing.mentionCalls` defaults to `{self: false, all: true}`.** A mention of the account in a group no longer calls the Companion unless `self` is on ("Let my assistant answer"); another person's @All calls it (it reads the chat and may say nothing). The owner's own @All, from this account or any of his, never calls. A mention of the account still opens a typed call after it.
+- **An agent that is turned off hands its message to the Companion first, keeping the call.** After the route's own `fallback` list, the account's Companion (when on) takes it, before the default route's target; `route.by` stays `fallback` with `route.before`, while the Companion's `call.by` is the call the message was (`trigger`, `mention`, `reply`, `rule`, …) and `call.before` names the agent. Before, `call.by` said `fallback` and the chain skipped the Companion unless it was the default. An offline agent still keeps its message queued with the away notice.
+- **The account's own quote of a responder's message in a DM is no call.** Typed on the account (outside My Documents), quoting the Companion's or an agent's message is the owner answering the person there; only an explicit call in it counts. In a group his quote of an agent's own message still calls it.
+- **A connection bound to no agent sees every message** with routing on (the owner's own key, the account's CLI or stdio), routed or not. Before, it saw only the messages no route had taken.
+- **With routing off, a DM call of the Companion says so**: its name or a reply quoting its message in a DM reaches it with `call.by` `trigger` or `reply` (before: always `companion`).
+- **In a group, a typed name that two owners' assistants share calls neither.** When another owner's assistant in the group goes by a name of one of the account's responders (both Companions are "AI", learned from its mark `🤖 AI:` or its account's Zalo name once its message is known as an AI's), a typed `@AI …`, `#AI` or `AI, …` no longer calls this account's responder, the owner's own typed call included: the message goes on as one that names no one (the table and the default; `route.by` and `call.by` as for an uncalled message) and carries `route.ambiguous: {name}` (routing on) and `ambiguous: {name}` on each responder's `call`; its routing event carries `ambiguous: true`. A real Zalo mention of the account, a reply quoting one of its agents' messages and a route's own trigger still call. Names learned from the owner's own other accounts never make a call ambiguous (`routing.peers` still picks the one that answers). One log line per such message, ids only. Before, each account's own name won, so both assistants answered.
+
+#### Fixed
+
+- **A Zalo Bot link message keeps the words typed with it.** Its text is the caption first, then the URL and the title (the caption was dropped, and with it a group's "@Bot …" mention and any call sent with a link).
+- **A link sent with words is stored with its URL once** on the personal side (it read "words URL — URL — URL").
+- **The bot's own replies echoed into the account's 1-1 chat with it are held back from the agents again.** They were matched on the bot's `getMe` handle (`bot.…`), never the name its echo carries; now on the bot's `name`, or with none set any sender name starting "Bot ", with the text it sent in the last minute.
+- **Bot group conversations have a name**: the account's own group of the same name when it is in it (the same message seen in both within a minute), else "<bot name> group N"; a bot chat's messages name their senders by Zalo's display name, the conversation lists name bot chats from the store, and `zalo_search_threads` finds bot conversations by name. Bot-scoped ids are no longer looked up on the personal account (`zalo_get_messages`, `zalo_list_threads`, `zalo_list_conversations`).
+- **A send to a bot group reports `threadType: "group"`** from the bot channel (it said `dm` for every bot send).
+- **A bot group's call never asks the personal account about a `zb:` group**: the check whether another of the owner's accounts answers it is skipped for bot messages.
+- **`zalo_inbox route_test` on a `zb:` conversation decides as the live message would be** (the bot channel, its stored kind, the mention left out, the bot's owner, handler and follow-up); it answered `by: "default"` as for a personal DM.
+- **`zalo_wait_for_message` on a bot conversation without `since` returns a message already waiting** there unread (it waited for the next one and timed out).
+
 ## [3.17.0] — 2026-12-22
 
 #### Added
@@ -1489,7 +1596,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v3.17.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.0.0...v3.0-dev
+[4.0.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.0.0
 [3.17.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.17.0
 [3.16.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.3
 [3.16.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.2

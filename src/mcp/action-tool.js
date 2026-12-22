@@ -35,14 +35,7 @@ const NUMERIC_INPUTS = {
  * @returns {import("zod").ZodOptional<import("zod").ZodBoolean>}
  */
 export const confirmInput = (which) =>
-    z
-        .boolean()
-        .optional()
-        .describe(
-            `Set true to go ahead with ${which}, which is asked about first. The deployment's confirmMode ` +
-                'decides what counts: "agent" (the default) needs this; "human" asks the user through the client ' +
-                'instead, and this does not answer for them; "off" asks nothing',
-        );
+    z.boolean().optional().describe(`true to go ahead with ${which} (guarded; see confirmationRequired)`);
 
 /**
  * `ticket`: the token of a one-time secure page (src/core/secure-page.js) the account owner completed, which the call
@@ -56,23 +49,15 @@ export const ticketInput = () =>
         .min(1)
         .max(64)
         .optional()
-        .describe(
-            "Only when a reply asked for it (confirmationRequired or pinRequired, with a secureUrl or " +
-                "approvalPending): the ticket from that reply, once the account owner completed the page. Repeat " +
-                "the same call with it; it works once",
-        );
+        .describe("From a confirmationRequired/pinRequired reply, after the owner approved; works once");
 
 /**
  * `dryRun` for the same tools: a preview that sends nothing.
  *
- * @param {string} which - the actions it applies to, for the description
+ * @param {string} _which - the actions it applies to (kept for the callers; the text is the same for all)
  * @returns {import("zod").ZodOptional<import("zod").ZodBoolean>}
  */
-export const dryRunInput = (which) =>
-    z
-        .boolean()
-        .optional()
-        .describe(`Set true to preview ${which}: the reply says what it would do, and nothing is sent`);
+export const dryRunInput = (_which) => z.boolean().optional().describe("true: say what would happen, send nothing");
 
 /** True for an input the caller left out or left empty. */
 function missing(v) {

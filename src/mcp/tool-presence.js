@@ -125,13 +125,13 @@ function withPresence(reply, block) {
  * warming behavior of its class.
  *
  * @param {string} tool
- * @param {Function} handler - `(args, extra) => reply`
+ * @param {Function} handler - `(args, ctx) => reply`
  * @param {{admit: Function}} daemonPresence - src/core/daemon-presence.js
  * @returns {Function}
  */
 export function presenceGatedHandler(tool, handler, daemonPresence) {
-    return async (args, extra) => {
-        if (passesRefusal(tool, args)) return handler(args, extra);
+    return async (args, ctx) => {
+        if (passesRefusal(tool, args)) return handler(args, ctx);
         const cls = presenceClassOf(tool, args);
         let ticket;
         try {
@@ -141,7 +141,7 @@ export function presenceGatedHandler(tool, handler, daemonPresence) {
             throw e;
         }
         try {
-            return withPresence(await handler(args, extra), ticket.warming);
+            return withPresence(await handler(args, ctx), ticket.warming);
         } finally {
             ticket.release();
         }
@@ -149,40 +149,36 @@ export function presenceGatedHandler(tool, handler, daemonPresence) {
 }
 
 /**
- * Make every tool registered on `server` from now on go through the daemon's presence.
+ * The tool-layer middleware (./tool-layer.js) that sends every tool through the daemon's presence, or null when the
+ * server runs none.
  *
- * @param {{registerTool: Function}} server
- * @param {object|null} daemonPresence - null: no presence (the tools run as they are; in leased mode the lease still
- *   gates them, {@link gateToolsByLease})
+ * @param {object|null} daemonPresence - src/core/daemon-presence.js; null: no presence
+ * @returns {import("./tool-layer.js").ToolMiddleware|null}
  */
-export function gateToolsByPresence(server, daemonPresence) {
-    if (daemonPresence && typeof server?.registerTool === "function") {
-        const raw = server.registerTool.bind(server);
-        server.registerTool = (name, meta, handler) =>
-            raw(name, meta, presenceGatedHandler(name, handler, daemonPresence));
-    }
-    // Leased mode: the lease is checked before presence (outermost), so a tool whose lease ended wakes nothing.
-    gateToolsByLease(server);
+export function presenceMiddleware(daemonPresence) {
+    if (!daemonPresence) return null;
+    return { id: "presence", wrap: (name, handler) => presenceGatedHandler(name, handler, daemonPresence) };
 }
 
 /**
- * Leased mode (src/core/fleet-lease.js): make every tool registered on `server` from now on refuse with LEASE_LOST once
- * this engine's pool lease of the account has ended (a clock check, no I/O). Outside leased mode nothing is wrapped.
+ * Leased mode (src/core/fleet-lease.js): the tool-layer middleware that refuses every tool with LEASE_LOST once this
+ * engine's pool lease of the account has ended (a clock check, no I/O). Outside leased mode: null (nothing wrapped).
  *
- * @param {{registerTool: Function}} server
  * @param {{env?: NodeJS.ProcessEnv, current?: () => void}} [o]
+ * @returns {import("./tool-layer.js").ToolMiddleware|null}
  */
-export function gateToolsByLease(server, { env = process.env, current = assertLeaseCurrent } = {}) {
-    if (!leasedMode(env) || typeof server?.registerTool !== "function") return;
-    const raw = server.registerTool.bind(server);
-    server.registerTool = (name, meta, handler) =>
-        raw(name, meta, async (args, extra) => {
+export function leaseMiddleware({ env = process.env, current = assertLeaseCurrent } = {}) {
+    if (!leasedMode(env)) return null;
+    return {
+        id: "lease",
+        wrap: (_name, handler) => async (args, ctx) => {
             try {
                 current();
             } catch (e) {
                 if (e?.code) return refusalReply(e);
                 throw e;
             }
-            return handler(args, extra);
-        });
+            return handler(args, ctx);
+        },
+    };
 }

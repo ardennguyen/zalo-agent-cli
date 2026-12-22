@@ -22,7 +22,7 @@ import {
     nameWords,
 } from "../core/message-router.js";
 import { groupRole } from "../core/group-departure.js";
-import { defaultMark } from "../core/routing-policy.js";
+import { defaultMark, voiceFor as agentVoiceFor } from "../core/routing-policy.js";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -118,14 +118,18 @@ export function fallbackNoticeText(d, threadId, lang = "vi") {
  * A message's sender's rule as the responder it reaches sees it (`call` on the message): the level the owner's
  * Behaviour rules give the sender, whether he is the owner, his group and id, how the message reached this responder
  * (`by`), and `forMsgId`, the id to name in the tool calls that answer it. `id` is null: kept one release for clients
- * written for the calls of 3.9 to 3.11 (nothing is opened any more).
+ * written for the calls of 3.9 to 3.11 (nothing is opened any more). `voice` is how this responder speaks to the
+ * sender (`assistant`, its mark in front, or `me`, none: src/core/routing-policy.js voiceFor; the owner always gets
+ * `assistant`). A message for an agent that is turned off reaches the next responder with the call it was: `by`
+ * unchanged (`trigger`, `mention`, `reply`, …) and `before`, the agent it was for (owner, 2026-12-22).
  *
  * @param {{msgId?: string|null, level: string, owner: boolean, group?: string|null, callerId?: string|null,
  *   by?: string|null}|null} c - a sender's rule result
  * @param {string|null} [by] - how the message reached the responder
+ * @param {{voice?: string|null, before?: string|null}} [extra]
  * @returns {object|null}
  */
-export const callView = (c, by = null) =>
+export const callView = (c, by = null, { voice = null, before = null } = {}) =>
     c
         ? {
               id: null,
@@ -135,6 +139,8 @@ export const callView = (c, by = null) =>
               callerId: c.callerId ?? null,
               by: by ?? c.by ?? null,
               forMsgId: c.msgId ?? null,
+              ...(voice ? { voice } : {}),
+              ...(before ? { before } : {}),
           }
         : null;
 
@@ -452,7 +458,9 @@ export function createRouterRuntime({
      */
     async function peerTakes(n, { text, mentionIds, own }) {
         const p = cfgNow()?.peers;
-        if (!p?.accounts?.length || n.threadType !== "group") return null;
+        // A Zalo Bot's group is the bot's (`zb:` ids): the owner's other accounts are not in it as such, and its id is
+        // never one the personal account's group lookup may be asked about.
+        if (!p?.accounts?.length || n.threadType !== "group" || n.channel?.kind === "bot") return null;
         const byPhone = new Map([...ownerPhoneIds].filter(([, k]) => k.id).map(([ph, k]) => [ph, k.id]));
         const known = p.accounts.map((a) => ({ ...a, id: byPhone.get(a.phone) ?? null })).filter((a) => a.id);
         if (!known.length) return null;
@@ -574,22 +582,29 @@ export function createRouterRuntime({
         const g = String(n.threadId);
         const names = peerNamesIn.get(g) ?? new Map();
         peerNamesIn.delete(g);
+        // Whether another owner's assistant goes by it (not one of this owner's accounts): a call of such a name that
+        // is also one of this account's responders' names calls neither (decide, `ctx.foreignNames`).
+        const foreign = ai.by !== "owner";
         for (const w of found) {
             const key = w.join(" ");
+            const was = names.get(key);
             names.delete(key);
-            names.set(key, { words: w, at: now() });
+            names.set(key, { words: w, at: now(), foreign: foreign || Boolean(was?.foreign) });
         }
         cap(names, PEER_NAMES_PER_GROUP);
         peerNamesIn.set(g, names);
         cap(peerNamesIn, PEER_NAMES_GROUPS);
     }
-    /** The names other users' assistants go by in a group, as learned there (their words). */
-    function peerNamesOf(threadId) {
+    /**
+     * The names other users' assistants go by in a group, as learned there (their words); with `foreign`, only the
+     * ones another owner's assistant goes by.
+     */
+    function peerNamesOf(threadId, { foreign = false } = {}) {
         const names = peerNamesIn.get(String(threadId));
         if (!names) return [];
         const floor = now() - PEER_NAMES_TTL_MS;
         for (const [key, e] of names) if (e.at < floor) names.delete(key);
-        return [...names.values()].map((e) => e.words);
+        return [...names.values()].filter((e) => !foreign || e.foreign).map((e) => e.words);
     }
     /** Whether a message quotes one of this account's responders' own messages. */
     function quotesOwnResponder(n) {
@@ -597,6 +612,12 @@ export function createRouterRuntime({
         const qc = n?.replyTo?.cliMsgId ? String(n.replyTo.cliMsgId) : null;
         const by = q || qc ? (sentBy?.lookup?.({ msgId: q, cliMsgId: qc }) ?? null) : null;
         return Boolean(by?.agent && agentOf(by.agent));
+    }
+    /** The log line of a typed call that names another owner's assistant too (ids only, never the name). */
+    function logAmbiguous(n) {
+        log(
+            `[router] message ${n.msgId ?? "-"} in ${n.threadId}: its typed call names another user's assistant too, no call`,
+        );
     }
     /** After a message was decided: a person's resets its conversation's loop guard; an AI's counts toward it. */
     function afterAi(n, ai, out) {
@@ -765,6 +786,7 @@ export function createRouterRuntime({
             bareText = null,
             botTarget = null,
             botOwner = false,
+            botFollowUp = null,
             ownCallsOnly = false,
             ai = null,
             mentions = [],
@@ -772,6 +794,7 @@ export function createRouterRuntime({
     ) {
         return decide(msg, {
             peerNames: msg?.threadType === "group" ? peerNamesOf(msg.threadId) : [],
+            foreignNames: msg?.threadType === "group" ? peerNamesOf(msg.threadId, { foreign: true }) : [],
             cfg,
             agents,
             now: at,
@@ -779,6 +802,7 @@ export function createRouterRuntime({
             bareText,
             botTarget,
             botOwner,
+            botFollowUp,
             ownCallsOnly,
             ai,
             mentions,
@@ -943,8 +967,26 @@ export function createRouterRuntime({
         if (callId && legacyCalls.has(String(callId))) return { sender: legacyCalls.get(String(callId)) };
         return { sender: null };
     }
-    /** One responder's entry on a message: its sender's rule and how it reached the responder. */
-    const reach = (n, caller, by) => callView({ ...caller, msgId: n?.msgId ? String(n.msgId) : null }, by);
+    /**
+     * How a responder speaks to a sender (src/core/routing-policy.js voiceFor): the owner always `assistant`; a sender
+     * in a Behaviour group with its own `voice` that one; anyone else the responder's own.
+     *
+     * @param {string|null} slug
+     * @param {{owner?: boolean, group?: string|null}|null} caller - a sender's rule result
+     * @returns {"assistant"|"me"}
+     */
+    function voiceOf(slug, caller) {
+        const r = routingNow();
+        const agent = r?.agents?.find((a) => a.slug === slug) ?? null;
+        const group = caller?.group ? ((r?.access?.groups ?? []).find((g) => g.id === caller.group) ?? null) : null;
+        return agentVoiceFor(agent, { owner: Boolean(caller?.owner), group, marks: r?.marks });
+    }
+    /** One responder's entry on a message: its sender's rule, how it reached the responder and its voice to him. */
+    const reach = (n, caller, by, slug, { before = null } = {}) =>
+        callView({ ...caller, msgId: n?.msgId ? String(n.msgId) : null }, by, {
+            voice: slug ? voiceOf(slug, caller) : null,
+            before,
+        });
 
     /**
      * A message for the responders, before it reaches them. Returns the message with its `route` (routing on; the
@@ -955,7 +997,8 @@ export function createRouterRuntime({
      *
      * @param {object} n - a normalized message
      * @param {{mentionsMe?: boolean, bareText?: string|null, botTarget?: string|null, botOwner?: boolean,
-     *   own?: boolean, mentionIds?: string[], mentions?: Array<{uid: string, pos: number, len: number}>}} [o] - `own`:
+     *   botFollowUp?: string|null, own?: boolean, mentionIds?: string[],
+     *   mentions?: Array<{uid: string, pos: number, len: number}>}} [o] - `own`:
      *   the account's own message typed on a device, outside My Documents; `mentionIds`: the ids the message @mentions;
      *   `mentions`: its mention spans (a group mention of the account calls its Companion, a leading one of another
      *   user addresses the message elsewhere)
@@ -968,6 +1011,7 @@ export function createRouterRuntime({
             bareText = null,
             botTarget = null,
             botOwner = false,
+            botFollowUp = null,
             own = false,
             mentionIds = [],
             mentions = [],
@@ -1003,9 +1047,48 @@ export function createRouterRuntime({
                 await labelsFirst();
                 refreshLabels();
             }
+            // In a group, the Companion gets only what is addressed to its account (owner, 2026-12-13): a call of it
+            // (`trigger`), a mention of the account (`mention`), a reply to it (`reply`), or a message addressed to
+            // nobody in particular (`companion`, as before). One addressed elsewhere (another user's mention, another
+            // responder's or another account's name) or the owner talking to people reaches it marked `elsewhere`, with
+            // no call. In a DM every message reaches it; a call of it there (its name, a reply to it) says so.
+            let by = "companion";
+            let ambiguous = null;
+            const d =
+                n.channel?.kind !== "bot"
+                    ? test(n, {
+                          cfg: { ...cfg, routes: [], default: { target: companion.slug, fallback: null } },
+                          mentionsMe,
+                          bareText,
+                          botOwner,
+                          ai,
+                          mentions: spans,
+                      })
+                    : null;
+            if (d && n.threadType === "group" && d.to !== companion.slug) {
+                log(`[router] message ${n.msgId ?? "-"} in ${n.threadId}: not for the Companion (${d.by})`);
+                emit("routed", {
+                    threadId: String(n.threadId),
+                    threadType: "group",
+                    msgId: n.msgId ? String(n.msgId) : null,
+                    to: "nobody",
+                    by: d.by,
+                    ...(d.ambiguous ? { ambiguous: true } : {}),
+                });
+                return { ...n, ...(ai ? { ai } : {}), elsewhere: true };
+            }
+            if (d && d.to === companion.slug && ["trigger", "mention", "reply"].includes(d.by)) by = d.by;
+            if (d && n.threadType === "group") {
+                ambiguous = d.ambiguous ?? null;
+                if (ambiguous) logAmbiguous(n);
+            }
             // Several of the owner's accounts in a group answer the Companion's call: one of them only.
-            const names = [[companion.slug], ...(cfg?.callNames?.[companion.slug] ?? [])];
-            if (n.threadType === "group" && names.some((nm) => nameCalled(bareText ?? n.text ?? "", nm))) {
+            const names = cfg?.callNames?.[companion.slug] ?? [];
+            if (
+                n.threadType === "group" &&
+                by === "trigger" &&
+                names.some((nm) => nameCalled(bareText ?? n.text ?? "", nm))
+            ) {
                 const other = await peerTakes(n, { text: bareText ?? n.text ?? "", mentionIds: mentioned, own: false });
                 if (other) {
                     log(
@@ -1021,37 +1104,11 @@ export function createRouterRuntime({
                     return { ...n, ...(ai ? { ai } : {}), elsewhere: true };
                 }
             }
-            // In a group, the Companion gets only what is addressed to its account (owner, 2026-12-13): a call of it
-            // (`trigger`), a mention of the account (`mention`), a reply to it (`reply`), or a message addressed to
-            // nobody in particular (`companion`, as before). One addressed elsewhere (another user's mention, another
-            // responder's or another account's name) or the owner talking to people reaches it marked `elsewhere`, with
-            // no call.
-            let by = "companion";
-            if (n.threadType === "group" && n.channel?.kind !== "bot") {
-                const d = test(n, {
-                    cfg: { ...cfg, routes: [], default: { target: companion.slug, fallback: null } },
-                    mentionsMe,
-                    bareText,
-                    botOwner,
-                    ai,
-                    mentions: spans,
-                });
-                if (d.to !== companion.slug) {
-                    log(`[router] message ${n.msgId ?? "-"} in ${n.threadId}: not for the Companion (${d.by})`);
-                    emit("routed", {
-                        threadId: String(n.threadId),
-                        threadType: "group",
-                        msgId: n.msgId ? String(n.msgId) : null,
-                        to: "nobody",
-                        by: d.by,
-                    });
-                    return { ...n, ...(ai ? { ai } : {}), elsewhere: true };
-                }
-                if (["trigger", "mention", "reply"].includes(d.by)) by = d.by;
-            }
             const caller = callerOf(n, { botOwner, ai });
             noteSender(n, caller);
-            const out = { [companion.slug]: reach(n, caller, by) };
+            const out = {
+                [companion.slug]: { ...reach(n, caller, by, companion.slug), ...(ambiguous ? { ambiguous } : {}) },
+            };
             afterAi(n, ai, out);
             return { ...n, ...(ai ? { ai } : {}), calls: out };
         }
@@ -1095,7 +1152,17 @@ export function createRouterRuntime({
         const ownCall = own && !isMyDocuments(n.threadId);
         const ai = own ? null : await aiOrigin(n, cfg);
         notePeerAssistant(n, ai);
-        let d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner, ownCallsOnly: ownCall, ai, mentions: spans });
+        let d = test(n, {
+            cfg,
+            mentionsMe,
+            bareText,
+            botTarget,
+            botOwner,
+            botFollowUp,
+            ownCallsOnly: ownCall,
+            ai,
+            mentions: spans,
+        });
         // A call several of the owner's accounts in a group would take: one of them answers, the others observe.
         if (d.by === "trigger" && agentOf(d.to) && n.threadType === "group") {
             const other = await peerTakes(n, { text: bareText ?? n.text ?? "", mentionIds: mentioned, own });
@@ -1136,6 +1203,11 @@ export function createRouterRuntime({
             );
         }
         apply(d, n, routed, caller);
+        if (d.ambiguous) {
+            routed.route.ambiguous = d.ambiguous;
+            for (const c of Object.values(routed.calls ?? {})) if (c) c.ambiguous = d.ambiguous;
+            logAmbiguous(n);
+        }
         if (!own) afterAi(n, ai, routed.calls);
         // A fallback is never silent: logged here, kept as a routing event (the console's Activity) and told to the owner.
         if (d.by === "fallback")
@@ -1154,6 +1226,7 @@ export function createRouterRuntime({
             ...(d.before ? { before: d.before } : {}),
             ...(d.reason ? { reason: d.reason } : {}),
             ...(routed.route.absence ? { notifier: routed.route.absence.notifier } : {}),
+            ...(d.ambiguous ? { ambiguous: true } : {}),
         });
         if (d.text !== undefined && d.text !== n.text) Object.assign(routed, { rawText: n.text, text: d.text });
         if (d.to.startsWith("staff:")) {
@@ -1197,10 +1270,15 @@ export function createRouterRuntime({
         if (n.msgId && d.by !== "fallback" && agentOf(d.to)) memory.noteMessage(n.msgId, d.to, undefined, d.by);
         if (d.to.startsWith("staff:")) memory.noteStaff(d.to, n.threadId);
         const out = {};
-        if (agentOf(d.to)) out[d.to] = reach(n, caller, d.by);
-        for (const o of d.observers ?? []) if (agentOf(o) && !out[o]) out[o] = reach(n, caller, "observe");
+        // A fallback keeps the call it was (owner, 2026-12-22): `by` as it reached the agent turned off, and `before`.
+        if (agentOf(d.to))
+            out[d.to] =
+                d.by === "fallback"
+                    ? reach(n, caller, d.calledBy ?? "fallback", d.to, { before: d.before ?? null })
+                    : reach(n, caller, d.by, d.to);
+        for (const o of d.observers ?? []) if (agentOf(o) && !out[o]) out[o] = reach(n, caller, "observe", o);
         const notifier = routed.route.absence?.notifier;
-        if (notifier && agentOf(notifier) && !out[notifier]) out[notifier] = reach(n, caller, "absence");
+        if (notifier && agentOf(notifier) && !out[notifier]) out[notifier] = reach(n, caller, "absence", notifier);
         if (Object.keys(out).length) routed.calls = out;
     }
 
@@ -1232,7 +1310,7 @@ export function createRouterRuntime({
             const list = r.agents.filter((a) => a.enabled).map((a) => ({ ...a, presence: presenceOf(a.slug) }));
             const { send2meId, ownId } = ids();
             // Answered in My Documents only: typed in a customer's chat, the list must not reach the customer.
-            await send(agentsListText(list, lang), send2meId || ownId, "dm").catch((e) =>
+            await send(agentsListText(list, lang, cfgNow()), send2meId || ownId, "dm").catch((e) =>
                 log(`[router] @agents: ${e.message}`),
             );
             return "answered";
@@ -1285,7 +1363,7 @@ export function createRouterRuntime({
             // The message's own rule result when it was handed on before; else its sender's rule now.
             const caller = senders.get(msgId) ?? callerOf(n, { ai: base.ai ?? null });
             noteSender(n, caller);
-            callOut = reach(n, caller, "pass");
+            callOut = reach(n, caller, "pass", to);
         } else memory.noteStaff(to, threadId);
         for (const [id, m] of [
             [quotedId, quoted],
@@ -1370,7 +1448,7 @@ export function createRouterRuntime({
             observers: [],
             handoff: { from: from.slug, ...(reason ? { reason } : {}) },
         };
-        const calls = { [agent.slug]: reach(n, caller, "handoff") };
+        const calls = { [agent.slug]: reach(n, caller, "handoff", agent.slug) };
         // An offline client keeps it queued, as a message routed to it would be (an on-demand one is never offline).
         const conn = agent.type === "client" && agent.delivery !== "onDemand" ? connectionOf(agent.slug) : null;
         if (conn && !conn.online) {
@@ -1382,7 +1460,7 @@ export function createRouterRuntime({
             );
             if (absence) {
                 route.absence = absence;
-                if (agentOf(absence.notifier)) calls[absence.notifier] = reach(n, caller, "absence");
+                if (agentOf(absence.notifier)) calls[absence.notifier] = reach(n, caller, "absence", absence.notifier);
             }
         }
         if (typeof deliver === "function") deliver({ ...n, route, calls });
@@ -1576,6 +1654,25 @@ export function createRouterRuntime({
     }
 
     /**
+     * Who a send in a conversation speaks to, for its voice and mark (owner, 2026-12-22): the sender of the message it
+     * answers (`forMsgId`), else the people of the conversation by its rule ({@link conversationRule}); My Documents is
+     * the owner.
+     *
+     * @param {string|null} threadId
+     * @param {{forMsgId?: string|null, callId?: string|null}} [o]
+     * @returns {{owner: boolean, group: object|null}}
+     */
+    function audienceOf(threadId, { forMsgId = null, callId = null } = {}) {
+        const groupById = (id) => (id ? ((accessNow()?.groups ?? []).find((g) => g.id === id) ?? null) : null);
+        const { sender } = senderFor({ forMsgId, callId });
+        if (sender) return { owner: Boolean(sender.owner), group: sender.owner ? null : groupById(sender.group) };
+        const t = threadId === null || threadId === undefined ? null : String(threadId);
+        if (t === null) return { owner: false, group: null };
+        if (t.toLowerCase() === "me" || isMyDocuments(t)) return { owner: true, group: null };
+        return { owner: false, group: groupById(conversationRule(t).group) };
+    }
+
+    /**
      * May this caller do something that needs `need` in `threadId` (null: something account-wide)? The message the
      * tool call answers (`forMsgId`) decides by its sender's rule; naming none, a signed-in connection acts as the
      * owner and an agent on a server that asks for no token may only look things up (src/core/access.js decideAccess).
@@ -1647,7 +1744,7 @@ export function createRouterRuntime({
             const mine = slug && all ? all[slug] : null;
             if (mine) return { ...rest, call: mine };
             const s = slug && m.msgId ? senders.get(String(m.msgId)) : null;
-            return s ? { ...rest, call: callView(s, null) } : rest;
+            return s ? { ...rest, call: callView(s, null, { voice: voiceOf(slug, s) }) } : rest;
         };
         if (!on()) return messages.map(own);
         const shown = filterView(messages, who, view).map(own);
@@ -1667,6 +1764,9 @@ export function createRouterRuntime({
 
     function filterView(messages, who, view) {
         const slug = who.agent?.slug ?? null;
+        // The owner's own connection, or the account's, bound to no agent, sees every message: routing is always on
+        // (owner, 2026-12-22), and such a view must lose nothing to the responders' routes.
+        if (!slug && isOwnerConnection(who)) return messages;
         const mine = (m) =>
             !m.route ||
             m.system ||
@@ -1809,6 +1909,7 @@ export function createRouterRuntime({
         messageThread: (msgId) => senderOf(msgId)?.threadId ?? null,
         ownerLevel,
         isOwner,
+        audienceOf,
         /** My Documents: the owner's own chat (a send there is telling him). */
         isMyDocuments,
         /** Before a routing decision: a setting naming a label matches by the labels read. */

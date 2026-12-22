@@ -22,6 +22,9 @@ import { askOnSecurePage, getSecurePage } from "./secure-page.js";
 import { approverFor } from "./approval.js";
 import { resolveApproval } from "./deploy-policy.js";
 import { policyFor } from "./policy-layer.js";
+import { createHash } from "node:crypto";
+import { inputRequired, inputResponse } from "@modelcontextprotocol/server";
+import { asksInCall, requestStateCodec } from "../mcp/server-extensions.js";
 
 /** What an unconfirmed guarded CLI command exits with: distinct from a failure (1). */
 export const CONFIRM_EXIT_CODE = 2;
@@ -660,6 +663,92 @@ export const STATELESS_HUMAN_NOTE =
 /** How long the server waits for a person to answer an elicitation. */
 export const ELICIT_TIMEOUT_MS = 5 * 60_000;
 
+/** A stable hash of a value (object keys sorted), for binding a form's state to a call's arguments. */
+function digest(value) {
+    const canon = (v) =>
+        Array.isArray(v)
+            ? v.map(canon)
+            : v && typeof v === "object"
+              ? Object.fromEntries(
+                    Object.keys(v)
+                        .sort()
+                        .map((k) => [k, canon(v[k])]),
+                )
+              : v;
+    return createHash("sha256")
+        .update(JSON.stringify(canon(value ?? null)))
+        .digest("base64url")
+        .slice(0, 22);
+}
+
+/**
+ * The one-checkbox question of a guarded action, asked in the call's own result (protocol revision 2026-07-28
+ * `input_required`) to a client that declared form elicitation. The client shows the form to its user and repeats the
+ * call with the answer and the state this returns; the state is sealed by the process's HMAC codec, bound to the
+ * caller (src/mcp/server-extensions.js), and names the tool, a digest of its arguments and the approvals already
+ * given in this call, so an answer counts only for the very call it was asked in, within REQUEST_STATE_TTL_SEC.
+ *
+ * @param {string} key - the GUARDS key
+ * @param {object} target
+ * @param {object} d - describeGuarded's answer
+ * @param {object} ctx - the call's context (src/mcp/tool-layer.js withToolCall)
+ * @param {string} mode - the confirm mode, for the refusal
+ * @returns {Promise<object|null>} null to go ahead, the input_required result, or the refusal of a declined form
+ */
+async function askInCall(key, target, d, ctx, mode) {
+    const call = ctx.toolCall ?? { name: "", args: {}, approved: new Set() };
+    const id = digest({ key, target });
+    const argsDigest = digest(call.args);
+    let state;
+    try {
+        state = ctx.mcpReq?.requestState?.();
+    } catch {
+        state = undefined;
+    }
+    const ours = state && typeof state === "object" && state.tool === call.name && state.args === argsDigest;
+    if (ours) for (const a of Array.isArray(state.approved) ? state.approved : []) call.approved.add(a);
+    if (call.approved.has(id)) return null;
+    const inputKey = `confirm_${id}`;
+    if (ours && state.pending === id) {
+        const answer = inputResponse(ctx.mcpReq?.inputResponses, inputKey);
+        if (answer.kind === "elicit") {
+            if (answer.action === "accept" && answer.content?.confirm === true) {
+                call.approved.add(id);
+                return null;
+            }
+            const why =
+                `Not done: the user did not confirm (${answer.action === "accept" ? "answered no" : answer.action}), ` +
+                `so nothing was sent: ${d.wouldDo}. Do not repeat the call unless the user asks for it again.`;
+            return mcpError({ error: why, declined: true, confirmMode: mode, ...d }, why);
+        }
+    }
+    const requestState = await requestStateCodec.mint(
+        { v: 1, tool: call.name, args: argsDigest, approved: [...call.approved], pending: id },
+        ctx,
+    );
+    return inputRequired({
+        inputRequests: {
+            [inputKey]: inputRequired.elicit({
+                mode: "form",
+                message: `Zalo: ${d.action} would ${sentence(d)}. Go ahead?`,
+                requestedSchema: {
+                    type: "object",
+                    properties: {
+                        confirm: {
+                            type: "boolean",
+                            title: "Yes, do it",
+                            description: `Do it: ${d.wouldDo}`,
+                            default: false,
+                        },
+                    },
+                    required: ["confirm"],
+                },
+            }),
+        },
+        requestState,
+    });
+}
+
 /**
  * Settle a guarded MCP action: null to go ahead, otherwise the reply to return instead (a dry-run report, or
  * an error that says why nothing was done). Call it after the arguments are checked and the ids resolved, and
@@ -713,8 +802,11 @@ export async function gateMcp(
     let { mode } = resolveConfirmMode({ config, env, accountId });
     if (mode === "off" && always) mode = "agent";
     if (mode === "off") return null;
+    // A 2026-07-28 client that declared form elicitation is asked in the call itself (askInCall): its user answers.
+    const formInCall = asksInCall(server, extra);
     if (mode === "agent") {
         if (confirm === true) return null;
+        if (formInCall) return askInCall(key, target, describeGuarded(key, target, "mcp"), extra, mode);
         return mcpError(confirmationRefusal(key, target, "mcp"), refusalLine(key, target, "mcp"));
     }
 
@@ -728,7 +820,9 @@ export async function gateMcp(
         const why = `Not done: ${used.message} Nothing was sent: ${d.wouldDo}.`;
         return mcpError({ error: why, ticketRefused: used.reason, confirmMode: "human", ...d }, why);
     }
-    const asker = stateless ? null : server?.server;
+    if (formInCall) return askInCall(key, target, d, extra, mode);
+    // A push question only on a 2025-era connection that declared form elicitation (stdio).
+    const asker = stateless || extra?.mcpReq?.envelope ? null : server?.server;
     const elicitation = asker?.getClientCapabilities?.()?.elicitation;
     if (!elicitation?.form) {
         // No form question possible here (stateless HTTP, or a client without form elicitation): the approve page.
@@ -816,7 +910,9 @@ export async function gateMcp(
             },
             {
                 timeout: ELICIT_TIMEOUT_MS,
-                ...(extra?.requestId !== undefined && { relatedRequestId: extra.requestId }),
+                ...((extra?.mcpReq?.id ?? extra?.requestId) !== undefined && {
+                    relatedRequestId: extra?.mcpReq?.id ?? extra?.requestId,
+                }),
             },
         );
     } catch (e) {

@@ -152,39 +152,16 @@ export const FILE_ACTIONS = {
 export const FILE_META = {
     title: "Upload Files to the Zalo Server",
     description:
-        "Get a file onto this server before sending it, for a caller on another machine (an HTTP connection), " +
-        "which cannot pass a path: the file tools then take `{fileId}`. Actions: 'upload_begin' (a one-time upload " +
-        "link: PUT the raw file to `uploadUrl`, e.g. `curl -T photo.jpg <uploadUrl>`, no token needed; returns the " +
-        "`fileId` it will have; for large files, up to the account's Zalo file limit), 'upload' (a file given as `data` (base64, " +
-        "with `name`) or as a `url` this server downloads, stored now so several sends can use it), 'info' (a " +
-        "`fileId`'s name, size and expiry, or whether its upload link is still waiting), 'list' (the stored files " +
-        "and the space they use) and 'delete'. An upload is removed as soon as a send used it and the message is " +
-        "recorded ('info' then says `consumed` and names the msgId); a file whose send failed is kept for a retry, " +
-        "and an unused one for a day. A small file can also go straight into a send as {data, name}, and a file on the web " +
-        "as {url}, without this tool.",
+        "Upload a file to this server for a caller on another machine, then pass `{fileId}` to the file tools. Actions: upload_begin (a one-time `uploadUrl` to PUT the raw file to, no token; for large files), upload (`data` base64 with `name`, or `url`), info and list (read-only), delete. A file is removed once a send used it, else after a day.",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(FILE_ACTIONS)).describe("Upload store operation to perform"),
-            fileId: fileIdSchema().optional().describe("For 'info' and 'delete': the file's id"),
-            name: z
-                .string()
-                .min(1)
-                .max(200)
-                .optional()
-                .describe(
-                    "For 'upload_begin' and 'upload': the file name with its extension (photo.jpg); required with `data`",
-                ),
-            mimeType: z.string().min(3).max(100).optional().describe("For 'upload_begin' and 'upload': its media type"),
-            size: z
-                .number()
-                .int()
-                .min(1)
-                .optional()
-                .describe(
-                    "Only for 'upload_begin': the file's size in bytes, when known (refused at once when too big)",
-                ),
-            data: z.string().min(1).optional().describe("Only for 'upload': the file's bytes, base64"),
-            url: z.string().url().optional().describe("Only for 'upload': an http(s) link this server downloads"),
+            action: z.enum(Object.keys(FILE_ACTIONS)).describe("Upload store operation"),
+            fileId: fileIdSchema().optional().describe("info, delete: the file's id"),
+            name: z.string().min(1).max(200).optional().describe("File name with extension (required with data)"),
+            mimeType: z.string().min(3).max(100).optional().describe("Its media type"),
+            size: z.number().int().min(1).optional().describe("upload_begin: size in bytes, if known"),
+            data: z.string().min(1).optional().describe("upload: bytes as base64"),
+            url: z.string().url().optional().describe("upload: http(s) link to download"),
         })
         .strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },

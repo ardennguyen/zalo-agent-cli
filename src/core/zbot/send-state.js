@@ -152,6 +152,19 @@ export function createBotState({ accountDir = null, now = Date.now, log = () => 
             if (keys.length > MAX_CONTACTS) delete b.dms[keys[0]];
             changed();
         },
+        /**
+         * A group chat's number among the bot's groups (1 for the first one it heard from), kept for good: the name a
+         * group has until its own is known ("Bot group 2").
+         */
+        groupNumber(slug, chatId) {
+            const b = botOf(slug);
+            b.groups ??= [];
+            const i = b.groups.indexOf(String(chatId));
+            if (i >= 0) return i + 1;
+            b.groups.push(String(chatId));
+            changed();
+            return b.groups.length;
+        },
         /** A person's direct chat with the bot (by the bot-scoped id), or null when none is known. */
         dmOf: (slug, senderId) => botOf(slug).dms?.[String(senderId)] ?? null,
         /**

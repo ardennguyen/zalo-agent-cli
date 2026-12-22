@@ -318,6 +318,7 @@ describe("the runtime: each message carries its sender's rule; nothing opens or 
             callerId: FRIEND,
             by: "trigger",
             forMsgId: "m2",
+            voice: "assistant",
         });
         assert.equal(f.route.ownership, undefined, "nobody owns a conversation");
         const named = { forMsgId: "m2" };
@@ -550,15 +551,17 @@ describe("decide: calls without the account's tag, the owner list, the bot route
     }).value;
     const base = { cfg, agents, presenceOf: () => ({ state: "listening" }) };
 
-    it("a call in a group needs no tag; with a tag the call is read after it", () => {
+    it("a call in a group needs a real mention of the account; the call is read after it (owner, 2026-12-22)", () => {
         const g = msg({ threadType: "group", threadId: GROUP, text: "#pm the report" });
-        assert.deepEqual([decide(g, base).to, decide(g, base).by], ["dev", "trigger"]);
+        assert.deepEqual([decide(g, base).to, decide(g, base).by], ["nobody", "rule"], "no mention: no call");
         const tagged = decide(msg({ threadType: "group", threadId: GROUP, text: "@Shop #pm x" }), {
             ...base,
             mentionsMe: true,
+            ownId: "1001",
+            mentions: [{ uid: "1001", pos: 0, len: 5 }],
             bareText: "#pm x",
         });
-        assert.equal(tagged.to, "dev");
+        assert.deepEqual([tagged.to, tagged.by], ["dev", "trigger"]);
         assert.equal(decide(msg({ threadType: "group", threadId: GROUP, text: "hi all" }), base).to, "nobody");
     });
 

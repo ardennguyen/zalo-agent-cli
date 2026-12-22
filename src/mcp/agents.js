@@ -22,6 +22,7 @@ import {
     ACCOUNT_MARKS,
     DEFAULT_PRESENCE_WINDOW_MS,
     agentForCredential,
+    agentVoice,
     checkAgents,
     defaultMark,
     markFor,
@@ -271,6 +272,9 @@ export function agentView(agent, routing) {
         mark: agent.mark ?? null,
         effectiveMark: agent.mark || defaultMark(agent),
         markDisplay: agent.markDisplay,
+        // How it speaks to everyone but the owner (the owner always gets `assistant`): set, or read from the older mark
+        // settings.
+        voice: agentVoice(agent, routing.marks),
         marksShown: markFor(agent, { marks: routing.marks, ownerChat: false }) !== "",
         delivery: agent.delivery,
         enabled: agent.enabled,
@@ -589,7 +593,7 @@ export function createSentByStore(
  * @returns {object}
  */
 export function annotateSentBy(result, store) {
-    if (!store || !store.size() || !result || result.isError) return result;
+    if (!store || !store.size() || !result || result.isError || !Array.isArray(result.content)) return result;
     let changed = false;
     const content = (result.content ?? []).map((c) => {
         if (c?.type !== "text" || typeof c.text !== "string" || !c.text.startsWith("{")) return c;
@@ -636,10 +640,12 @@ export function inboxInstructions(who, routing, bots = []) {
     }
     const others = routing.agents.filter((a) => a.slug !== who.agent?.slug && a.enabled).map((a) => a.name);
     if (who.agent) {
-        const mark = markFor(who.agent, { marks: routing.marks });
+        const mark = markFor(who.agent, { marks: routing.marks, owner: true });
         lines.push(
             `- You are ${who.agent.name} (agent \`${who.agent.slug}\`) on this account.` +
-                (mark ? ` The server starts each text you send with your mark "${mark}"; do not add it yourself.` : ""),
+                ` The server starts each text you send with your mark "${mark}" when you speak as the owner's ` +
+                "assistant (always to the owner; to others when the message's `call.voice` is `assistant`); with " +
+                "`call.voice` `me` you speak as the owner himself, with no mark. Never add the mark yourself.",
         );
     } else {
         lines.push("- Your connection is not bound to an agent of this account; it acts for the owner.");

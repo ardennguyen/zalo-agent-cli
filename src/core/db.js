@@ -1817,6 +1817,26 @@ export function getThreadNames(limit = null) {
 }
 
 /**
+ * The account's Zalo Bot conversations (`zb:` thread ids) with their stored names and kinds: they are not in the
+ * personal account's lists, so a search by name reads them here.
+ *
+ * @returns {Map<string, {name: string, type: string|null}>}
+ */
+export function getBotThreads() {
+    const map = new Map();
+    try {
+        // `zb:` sorts between "zb9" and "zb;": a range on the primary key, no LIKE scan of every conversation.
+        const rows = db
+            .prepare("SELECT threadId, name, type FROM threads WHERE threadId >= 'zb:' AND threadId < 'zb;'")
+            .all();
+        for (const t of rows) map.set(String(t.threadId), { name: t.name || String(t.threadId), type: t.type });
+    } catch {
+        /* no cache: no bot conversations known */
+    }
+    return map;
+}
+
+/**
  * {@link getThreadNames} for some conversations only: one indexed read each, not a read of every conversation.
  *
  * @param {Iterable<string>} threadIds

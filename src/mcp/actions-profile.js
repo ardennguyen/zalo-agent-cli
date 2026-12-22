@@ -183,99 +183,30 @@ export const PROFILE_ACTIONS = {
 export const PROFILE_META = {
     title: "Manage This Zalo Account's Profile",
     description:
-        "Change this account's own profile and settings, as the `profile` commands do (read the profile itself " +
-        "with zalo_lookup_user `self: true`). Actions: 'avatar' (set the avatar from an image, `file`: {fileId}, {url} or {data, name}; `filePath` only for a caller on the server's machine), " +
-        "'bio' (read it, or set it to `bio`), 'update' (`name`, `dob`, `gender`), 'settings' (the privacy " +
-        "settings, the read-only ones, and every other key Zalo sent under `other`) and 'set' (one of them: " +
-        "`setting`, `value`), 'avatars' (the avatar gallery), 'full_avatar' " +
-        "(a user's full-size avatar), 'avatar_url' (several users' avatar URLs), 'delete_avatar' (photos from " +
-        "the gallery; asked about first: `confirm`, `dryRun`), 'reuse_avatar' (an earlier photo as the avatar), " +
-        "'active' (this session's presence, active or away, as Zalo sends when its window gains or " +
-        "loses focus; it does not hide the online status, which is 'set' with setting 'online-status'), " +
-        "'lang' (the account language), 'devices' (the phone and " +
-        "the devices linked to this account) and 'usage' (read-only: this account's storage on the server, its " +
-        "database, media and webhook outbox in bytes, its quota and retention rules, and the quota level ok, warn or " +
-        "over with the purge date, as `db usage` prints it; the server also sends `storage_quota` system events " +
-        "through zalo_get_messages and zalo_wait_for_message), and 'presence_resume' (after an `account_state` " +
-        '"yielded" event, when every call is refused with YIELDED: the user closed the other session of this ' +
-        "login, take the account back; asked about first: `confirm`, `dryRun`). Everyone who sees this account " +
-        "sees what changes here.",
+        "This account's own profile and settings (read it with zalo_lookup_user `self`). Read-only: settings, avatars, full_avatar, avatar_url, devices, usage (storage and quota). Changing: avatar, bio, update (name, dob, gender), set (setting, value), reuse_avatar, active, lang. Guarded: delete_avatar, presence_resume (take the account back after a `yielded` event). Everyone sees profile changes.",
     inputSchema: z
         .object({
-            action: z
-                .enum(Object.keys(PROFILE_ACTIONS))
-                .describe("Profile operation to perform (the `profile` subcommand, with _ for -)"),
-            filePath: z
-                .string()
-                .min(1)
-                .optional()
-                .describe(
-                    "Only for 'avatar': an image path on the machine this server runs on (a caller on that machine " +
-                        "only; anyone else sends `file`)",
-                ),
+            action: z.enum(Object.keys(PROFILE_ACTIONS)).describe("Profile operation"),
+            filePath: z.string().min(1).optional().describe("avatar: local image path (local callers only)"),
             file: fileInput("'avatar'"),
-            bio: z
-                .string()
-                .max(500)
-                .optional()
-                .describe("Only for 'bio': the new bio; leave it out to read the current one"),
-            name: z.string().min(1).max(100).optional().describe("Only for 'update': the new display name"),
+            bio: z.string().max(500).optional().describe("bio: new text (omit to read)"),
+            name: z.string().min(1).max(100).optional().describe("update: display name"),
             dob: z
                 .string()
                 .regex(/^\d{4}-\d{2}-\d{2}$/)
                 .optional()
-                .describe("Only for 'update': the date of birth, YYYY-MM-DD"),
-            gender: z.enum(["male", "female"]).optional().describe("Only for 'update': male or female"),
-            setting: z
-                .enum(Object.keys(SETTING_MAP))
-                .optional()
-                .describe("Only for 'set': which privacy setting ('settings' shows each with its values)"),
-            value: z
-                .number()
-                .int()
-                .min(0)
-                .max(9)
-                .optional()
-                .describe("Only for 'set': the setting's new value, a number 'settings' lists for it"),
-            userId: z.string().min(1).optional().describe("Only for 'full_avatar': the user whose avatar to fetch"),
-            userIds: z
-                .array(z.string().min(1))
-                .min(1)
-                .max(100)
-                .optional()
-                .describe("Only for 'avatar_url': the users whose avatar URLs to fetch"),
-            photoIds: z
-                .array(z.string().min(1))
-                .min(1)
-                .max(50)
-                .optional()
-                .describe("Only for 'delete_avatar': gallery photo ids, from 'avatars'"),
-            photoId: z
-                .string()
-                .min(1)
-                .optional()
-                .describe("Only for 'reuse_avatar': a gallery photo id, from 'avatars'"),
-            enabled: z
-                .boolean()
-                .optional()
-                .describe(
-                    "Only for 'active': true marks this session active, false away (session presence, not the " +
-                        "online-status privacy setting)",
-                ),
-            language: z.enum(["vi", "en"]).optional().describe("Only for 'lang': vi or en"),
-            limit: z
-                .number()
-                .int()
-                .min(1)
-                .max(200)
-                .optional()
-                .describe("Only for 'avatars': page size (one page is read when limit or page is given; 50 a page)"),
-            page: z
-                .number()
-                .int()
-                .min(1)
-                .optional()
-                .describe("Only for 'avatars': read only this page (omit limit and page for the whole gallery)"),
+                .describe("update: YYYY-MM-DD"),
+            gender: z.enum(["male", "female"]).optional().describe("update: male or female"),
+            setting: z.enum(Object.keys(SETTING_MAP)).optional().describe("set: which setting (see settings)"),
+            value: z.number().int().min(0).max(9).optional().describe("set: its new value"),
+            userId: z.string().min(1).optional().describe("full_avatar: the user"),
+            userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("avatar_url: the users"),
+            photoIds: z.array(z.string().min(1)).min(1).max(50).optional().describe("delete_avatar: ids from avatars"),
+            photoId: z.string().min(1).optional().describe("reuse_avatar: id from avatars"),
+            enabled: z.boolean().optional().describe("active: true active, false away"),
+            language: z.enum(["vi", "en"]).optional().describe("lang: vi or en"),
+            limit: z.number().int().min(1).max(200).optional().describe("avatars: page size (50)"),
+            page: z.number().int().min(1).optional().describe("avatars: this page only"),
             confirm: confirmInput("'delete_avatar'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'delete_avatar'"),

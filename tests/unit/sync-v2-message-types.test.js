@@ -211,6 +211,19 @@ describe("classifySyncMessage — per type", () => {
         };
         assert.match(classifySyncMessage(msg(12, "", attach)).text, /Some article — A summary/);
     });
+
+    it("writes a link sent with words once: the URL its title already holds is not repeated", () => {
+        const attach = {
+            action: "recommened.link",
+            title: "look at this https://example.com/a",
+            description: "https://example.com/a",
+            href: "https://example.com/a",
+            params: "{}",
+        };
+        const text = classifySyncMessage(msg(12, "", attach)).text;
+        assert.equal(text, "look at this https://example.com/a");
+        assert.equal(text.split("https://example.com/a").length - 1, 1, "the URL once");
+    });
 });
 
 describe("classifySyncMessage — forward compatibility", () => {

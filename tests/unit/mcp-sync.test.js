@@ -10,10 +10,9 @@ import { SyncV2 } from "../../src/core/sync-v2/index.js";
 import { createSyncJobs } from "../../src/mcp/sync-jobs.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { createHTTPServer } from "../../src/mcp/mcp-http-transport.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { fileURLToPath } from "node:url";
 
 assertSandboxed(CONFIG_DIR);
@@ -200,7 +199,7 @@ it("retains bounded progress and returns immutable snapshots", async () => {
     await tick();
 });
 
-it("ten-job retention, account isolation and restart loss are explicit", async () => {
+it("ten-job retention and account isolation are explicit (a tracker with no file keeps nothing)", async () => {
     const f = fixture();
     const first = f.jobs.start(request);
     await tick();
@@ -212,10 +211,10 @@ it("ten-job retention, account isolation and restart loss are explicit", async (
         f.finish({});
         await tick();
     }
-    assert.throws(() => f.jobs.status(first.jobId), /Unknown or expired/);
+    assert.throws(() => f.jobs.status(first.jobId), /Unknown sync job/);
     const another = fixture();
     assert.deepEqual(another.jobs.status(), { state: "idle" });
-    assert.throws(() => another.jobs.status(f.jobs.status().jobId), /Unknown or expired/);
+    assert.throws(() => another.jobs.status(f.jobs.status().jobId), /Unknown sync job/);
 });
 
 it("reaction jobs forward removal control and need no phone restore", async () => {
@@ -274,7 +273,7 @@ it("unknown jobs and unavailable tracker return MCP errors, never a new sync", a
     const f = fixture();
     const unknown = await tools(f.jobs).call("zalo_sync_status", { jobId: "00000000-0000-4000-8000-000000000001" });
     assert.equal(unknown.isError, true);
-    assert.match(unknown.content[0].text, /Unknown or expired/);
+    assert.match(unknown.content[0].text, /Unknown sync job/);
     for (const name of ["zalo_sync", "zalo_sync_status"]) {
         const result = await tools(undefined).call(name, name === "zalo_sync" ? request : {});
         assert.equal(result.isError, true);

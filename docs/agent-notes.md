@@ -53,7 +53,7 @@ src/
 │   ├── mcp-config.js     # ~/.zalo-agent-cli/mcp-config.json defaults & merge
 │   └── message-buffer.js  thread-filter.js  thread-name-cache.js  notifier.js
 └── utils/                # Pure helpers (bank BINs, proxy masking, QR, output, quote, …)
-skill/                    # Agent-facing skill (SKILL.md + references/ + evals/)
+skills/                   # Agent Skills: skills/<name>/SKILL.md + references/, shipped in npm; zalo-cli/references/ is the command reference
 docs/official-account.md  # Full OA reference (Vietnamese)
 docs/agent-notes.md       # This file
 tests/                    # Test suite — see tests/README.md
@@ -120,7 +120,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
-| Offline tests | **6848** as of 2026-12-22 (6839 pass, 9 skipped, 0 todo; Linux, Node 26, the 3.17.0 release gate on the test server) | `npm test` | the run's own summary line |
+| Offline tests | **7016** as of 2026-12-22 (7008 pass, 8 skipped, 0 todo; Linux, Node 26, the 4.0.0 release gate on the test server) | `npm test` | the run's own summary line |
 
 The test count is a snapshot, not a contract — re-measure rather than trusting it. It has been
 reported wrong before: a count of 1153 came from globbing only `tests/`, omitting the suites that
@@ -1068,7 +1068,8 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
 | the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerIds` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
-| an open call (3.9 to 3.10, gone in 3.11) | `callId` | accepted and ignored one release (mapped to its message when a daemon still holds a 3.10 state's call); `call.id` is null |
+| an open call (3.9 to 3.10, gone in 3.11) | `callId` | accepted and ignored one release (mapped to its message when a daemon still holds a 3.10 state's call); `call.id` is null; no longer an input of the tools in 4.0 (`zalo_inbox` still reads it) |
+| a sync job (4.0) | `jobId`, `cancelJobId` | `jobId` from zalo_sync, read with zalo_sync_status; `cancelJobId` is a jobId given to zalo_sync to cancel that job |
 
 Rules for whoever adds or changes an MCP tool:
 
@@ -1090,7 +1091,7 @@ Rules for whoever adds or changes an MCP tool:
 `tests/unit/mcp-naming.test.js` enforces the table (banned synonyms, the allowed id names, `msgId` and `userId` in the
 replies, no old names, `threadType` as the same two words everywhere); `tests/unit/mcp-descriptions.test.js` enforces the
 descriptions and the server `instructions` (`src/mcp/instructions.js`, sent to every client on connect). The rules an
-agent that *uses* the tools needs are in those instructions and in the "Using the MCP tools" section of `skill/SKILL.md`.
+agent that *uses* the tools needs are in those instructions, in the Agent Skills under `skills/` (above all `zalo-messaging` and `zalo-guarded-actions`), and in the "Using the MCP tools" section of `docs/cli-guide.md`.
 
 ## Defaults follow what Zalo does, and no hidden limit (2026-11-09)
 
@@ -2679,3 +2680,74 @@ missing refreshes it at once. The script checks the answer the same way and writ
 The QR image: qr.sepay.vn draws the banks in `BIN_TO_SEPAY` (with logo and frame); any other bank, or a SePay answer
 that is not an image, gets the VietQR payload built locally (`src/utils/vietqr.js`, EMVCo/NAPAS 247, CRC-16/CCITT-FALSE)
 and drawn by `qrPng`.
+
+## Agent Skills: `skills/` for AI clients, the command reference inside `zalo-cli` (2026-12-22)
+
+Until 3.17 the one "skill" was `skill/SKILL.md`: 60 KB written for the CLI, plus about 550 KB of references, never in
+the npm package and never served over MCP. Copied into `~/.claude/skills` it loaded the whole CLI guide for an agent
+that only had the MCP tools, and Antigravity's shared 20k-token budget for skills and tools cannot hold it at all.
+
+- **`skills/<name>/SKILL.md`** are the Agent Skills (Agent Skills / SEP-2640 format): one small skill per task, written
+  for the `zalo_*` MCP tools, frontmatter `name` = the folder name, a `description` that says when to use it, short
+  `references/*.md` only where a list is long. They ship in npm (`files`), `zalo-mcp init --skills` installs them into
+  `.claude/skills` (Claude Code) and `.agents/skills` (Codex, Antigravity), and a later engine serves them over MCP
+  with the skills extension. `zalo-cli` is the skill for shell use; it carries the OpenClaw `metadata`, so ClawHub
+  publishes that folder (slug `zalo-agent`).
+- **`zalo-cli` is never served over MCP** (owner, 2026-12-22: keep the task skills, but the CLI skill over MCP would
+  repeat the `zalo_*` tools as shell commands). Its frontmatter metadata says `"mcp": "false"`;
+  `src/mcp/server-extensions.js` (`servedOverMcp`, `mcpSkillFiles`) leaves such a skill out of `skills/list` and
+  refuses its files, and `zalo-mcp init --skills` installs it only when asked (`--cli`). One marker in the skill, read
+  by both, rather than a name list in two repos.
+- **`tests/unit/skills.test.js`** holds them to it: frontmatter the clients parse, name = folder, sizes (SKILL.md at most
+  10 KB, one reference 64 KB, an MCP skill's folder 32 KB and all MCP skills 96 KB, the descriptions together 6,000
+  characters, since every client reads every description up front), every reference linked from SKILL.md (one level
+  deep, as the Agent Skills layout wants), links that stay inside the skill, only tool names `src/mcp/mcp-tools.js`
+  registers (and the daemon's `zalo_*` metric names), every tool taught by some MCP skill, and no ids, phones, emails,
+  tokens or internal hosts.
+- **The old `skill/` folder is gone** (2026-12-22; owner: "Is skill\README.md standard for CLI use?"). A README.md in a
+  folder named `skill` is no Agent Skill. The 308 KB `command-reference.md` became
+  `skills/zalo-cli/references/`, one self-contained file per command group plus the index `commands.md` (the source of
+  truth; `tests/cli/surface.test.js` checks every command has a row in its group's file, `docs-contract.test.js` reads
+  the counts from the whole folder); `login-flow.md`, `listen-mode-guide.md` and `oa-command-reference.md` moved
+  beside them. What is for people went to `docs/`: the CLI guide (`skill/README.md`) is `docs/cli-guide.md`, the
+  Vietnamese MCP guide is under `docs/` (owner: "Why is there VN MCP docs inside cli skills?"), and the maintainers'
+  eval scenarios are `tests/evals/eval-scenarios.md`. Skills hold only AI instructions.
+- **Tool descriptions keep the contract, skills keep the guidance.** A description says what the tool does and what it
+  returns; how to use it well (workflows, when to ask the owner, which tool when) belongs in a skill, so it costs context
+  only when the task needs it.
+
+## MCP server on SDK 2.x: eras, the tool layer, per-call capabilities (2026-12-22)
+
+- **Library.** `@modelcontextprotocol/server` 2.x (+ `@modelcontextprotocol/node` for Express) replaced
+  `@modelcontextprotocol/sdk` 1.x, whose newest protocol was 2025-11-25. Stdio is served by `serveStdio(factory)`
+  (src/mcp/mcp-server.js) and HTTP by one `createMcpHandler(factory)` wrapped with `toNodeHandler`
+  (src/mcp/mcp-http-transport.js). Both serve 2026-07-28 (`server/discover`, a `_meta` envelope on every request) and
+  the 2025 family (`initialize`) from the same factory; HTTP is stateless either way. The HTTP caller (credential,
+  loopback) reaches the factory as `authInfo.extra.zaloCall`, which the SDK passes through untouched.
+- **One tool layer** (src/mcp/tool-layer.js) replaced five stacked `server.registerTool` monkey-patches. The order is
+  written once in `registerTools`: structured results, tool metadata, Zalo Bot conversations, fleet lease, daemon
+  presence, call access (agent presence, Behaviour rules, `forMsgId`), known ids, the tool. The patches ran the lease
+  inside presence although its comment said the reverse; the layer runs the lease first, as intended. Tests build a
+  layer with the one middleware they test (`createToolLayer(stub, [presenceMiddleware(door)])`).
+- **Tool metadata in one table** (src/mcp/tool-meta.js): the five hints per tool, the output shapes of the reading
+  tools, `anthropic/alwaysLoad` on zalo_send_message and zalo_get_messages. Mixed action tools are marked not
+  read-only, destructive when any action removes or overwrites; their descriptions name the read-only actions.
+  Structured results keep the JSON as the first text block (clients that read only text, and every helper here that
+  parses `content[0]`), then add one summary line. A stand-in server in tests gets no outputSchema (it validates none).
+- **Per-call capabilities** (src/mcp/server-extensions.js): what a request's client declared is read per call, from
+  its envelope on 2026-07-28, else from `initialize`. A guarded action asks a 2026-07-28 form client in the call
+  (`input_required`, src/core/confirm-guard.js `askInCall`): the `requestState` is the SDK's HMAC codec, a random key
+  per process (a restart invalidates open questions, which then ask again), bound to the caller and the method, and its
+  payload names the tool, a digest of its arguments and the approvals given so far in this call, so a call with two
+  guarded steps asks twice and an answer never carries to other arguments. A 2025-era stdio client keeps the push
+  elicitation; stateless 2025 HTTP keeps the approve page. Secrets are never asked in a form.
+- **Long work.** zalo_sync is a task (io.modelcontextprotocol/tasks) for a client that declares the extension; the
+  task store (src/mcp/task-store.js, `mcp-tasks.json`) and the sync jobs (`mcp-sync-jobs.json`) live in the account
+  folder. Only `messages` and `media` runners take a stop signal; the others finish and report `cancelRequested`.
+- **Tool list size.** 152,175 characters before (about 42k tokens), about 77.8k after. Without any description at all
+  it would still be about 42k characters: the remaining weight is the number of parameters (send has dozens), the
+  action enums and the hints. Going under 15k tokens needs fewer parameters per tool, which is a surface change.
+- **Not built: the files extension** (io.modelcontextprotocol/files, experimental). Claude transfers files only for
+  connectors in the Connectors Directory, so a self-hosted engine gains nothing yet, and SDK 2.6 has no module for it.
+  Follow-up: new tools with `x-mcp-file` arguments whose upload targets are today's one-time `uploadUrl`
+  (zalo_file `upload_begin`), downloads announced in `_meta`; the existing `{data|url|fileId}` inputs stay.

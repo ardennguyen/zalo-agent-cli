@@ -44,6 +44,7 @@ const ALLOWED = {
     reminderId: "a reminder",
     labelId: "a label",
     jobId: "a sync job",
+    cancelJobId: "a sync job to cancel (zalo_sync)",
     requestId: "a sync request key",
     groupIds: "several groups",
     photoId: "a photo in this account's avatar gallery",

@@ -285,8 +285,16 @@ export function extractSyncText(msg, type, attachments = []) {
             return a.title ? `[${type}] ${a.title}` : `[${type}]`;
         case "link":
         case "card":
-        case "profile_card":
-            return [a.title, a.description, a.url].filter(Boolean).join(" — ") || `[${type}]`;
+        case "profile_card": {
+            // A link sent with words carries them and the URL as its title, and the URL again as its description
+            // and its url: each part already said is left out, so the URL is written once.
+            const parts = [];
+            for (const p of [a.title, a.description, a.url]) {
+                const v = p === undefined || p === null ? "" : String(p).trim();
+                if (v && !parts.some((x) => x.includes(v))) parts.push(v);
+            }
+            return parts.join(" — ") || `[${type}]`;
+        }
         case "event":
         case "group_event":
         case "poll_event": {

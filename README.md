@@ -25,13 +25,14 @@ Engine do dự án tự viết theo giao thức của Zalo (từ 3.0, không cò
 > Lệnh `oa`, `zbs`, `social` và `bot` là ngoại lệ — chúng dùng **API chính thức** của Zalo (OA, ZBS, Social API, Zalo Bot API), không có rủi ro ban.
 
 > [!TIP]
-> **AI Agent Skill** — Dùng với OpenClaw, Claude Code, hoặc bất kỳ agent nào hỗ trợ SKILL.md:
+> **Agent Skill** — các skill nhỏ cho Claude Code, Codex, Antigravity và mọi agent hỗ trợ SKILL.md, mỗi việc một skill, viết cho các MCP tool ([`skills/`](skills/)):
 > ```bash
-> clawhub install zalo-agent          # OpenClaw (từ ClawHub registry)
-> cp -r skill/ ~/.claude/skills/zalo-agent/   # Claude Code
+> zalo-mcp init --skills claude            # .claude/skills của dự án (Claude Code)
+> zalo-mcp init --skills agents --scope user   # ~/.agents/skills (Codex, Antigravity)
+> clawhub install zalo-agent               # OpenClaw: skill dùng CLI
 > ```
 > 27 nhóm lệnh · 349 lệnh · listen mode + webhook · 60+ ngân hàng VN · đa tài khoản + proxy
-> Xem [skill/SKILL.md](skill/SKILL.md) · [Tham chiếu lệnh đầy đủ](skill/references/command-reference.md) · [Eval scenarios](skill/evals/)
+> Xem [docs/skills.vi.md](docs/skills.vi.md) · [Hướng dẫn CLI](docs/cli-guide.md) · [Tham chiếu lệnh đầy đủ](skills/zalo-cli/references/commands.md) · [Eval scenarios](tests/evals/eval-scenarios.md)
 
 > [!NOTE]
 > **Zalo Official Account (OA) và ZBS** — API chính thức của Zalo OA và ZBS Template Message:
@@ -59,7 +60,7 @@ Engine do dự án tự viết theo giao thức của Zalo (từ 3.0, không cò
 
 > [Sync qua MCP](docs/mcp-sync.vi.md) · [Ghim đa tài khoản live](docs/account-pinning.vi.md) · [Triển khai Production](docs/deployment.vi.md) · [Cấu hình](docs/configuration.vi.md).
 > Hiện diện on-demand (server HTTP chỉ giữ socket khi có việc; `presence.mode: "always-on"` khi cần thời gian thực) · thread filter · noise reduction · tự tải media · thông báo qua nhóm Zalo · chạy song song nhiều tài khoản (`--account <ID>`)
-> Xem [MCP Guide](skill/references/mcp-guide.md) · [INSTALLATION.vi.md](INSTALLATION.vi.md)
+> Xem [MCP Server (wiki)](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server-(VN)) · [INSTALLATION.vi.md](INSTALLATION.vi.md)
 
 ---
 
@@ -133,7 +134,7 @@ zalo-agent msg send <THREAD_ID> "Xin chào nhóm!" -t 1
 
 ## Danh sách lệnh
 
-Tất cả lệnh hỗ trợ `--json`. Tài liệu đầy đủ: **[Wiki](https://github.com/ardennguyen/zalo-agent-cli/wiki)** · [Tham chiếu lệnh đầy đủ](skill/references/command-reference.md)
+Tất cả lệnh hỗ trợ `--json`. Tài liệu đầy đủ: **[Wiki](https://github.com/ardennguyen/zalo-agent-cli/wiki)** · [Tham chiếu lệnh đầy đủ](skills/zalo-cli/references/commands.md)
 
 | Nhóm lệnh | Số lệnh | Mô tả | Docs |
 |------------|:---:|--------|------|
@@ -148,17 +149,17 @@ Tất cả lệnh hỗ trợ `--json`. Tài liệu đầy đủ: **[Wiki](https:
 | `reminder` | 6 | Tạo, sửa, xóa nhắc nhở | [Nhắc nhở](https://github.com/ardennguyen/zalo-agent-cli/wiki/Nh%E1%BA%AFc-Nh%E1%BB%9F) |
 | `auto-reply` | 4 | Quản lý trả lời tự động | [Trả lời tự động](https://github.com/ardennguyen/zalo-agent-cli/wiki/Tr%E1%BA%A3-L%E1%BB%9Di-T%E1%BB%B1-%C4%90%E1%BB%99ng) |
 | `quick-msg` | 6 | Tin nhắn nhanh đã lưu, bật/tắt tính năng | [Tin nhắn nhanh](https://github.com/ardennguyen/zalo-agent-cli/wiki/Tin-Nh%E1%BA%AFn-Nhanh) |
-| `read` | 2 | Các endpoint chỉ-đọc của Zalo chưa có lệnh riêng: sticker, GIF, hạng hồ sơ, danh sách chặn, biệt danh… (chỉ đọc, không thay đổi gì) | [Tham chiếu lệnh](skill/references/command-reference.md) |
-| `write` | 2 | Các endpoint thay đổi trạng thái của Zalo chưa có lệnh riêng: ghim, RSVP nhắc hẹn, thu hồi nhiều tin… (`--dry-run` để xem yêu cầu, `--yes` mới gửi thật) | [Tham chiếu lệnh](skill/references/command-reference.md) |
+| `read` | 2 | Các endpoint chỉ-đọc của Zalo chưa có lệnh riêng: sticker, GIF, hạng hồ sơ, danh sách chặn, biệt danh… (chỉ đọc, không thay đổi gì) | [Tham chiếu lệnh](skills/zalo-cli/references/read.md) |
+| `write` | 2 | Các endpoint thay đổi trạng thái của Zalo chưa có lệnh riêng: ghim, RSVP nhắc hẹn, thu hồi nhiều tin… (`--dry-run` để xem yêu cầu, `--yes` mới gửi thật) | [Tham chiếu lệnh](skills/zalo-cli/references/write.md) |
 | `label` | 5 | Nhãn hội thoại: liệt kê, tạo, đổi tên, xoá, cập nhật | [Nhãn](https://github.com/ardennguyen/zalo-agent-cli/wiki/Nh%C3%A3n) |
 | `catalog` | 11 | zBusiness — danh mục sản phẩm | [zBusiness](https://github.com/ardennguyen/zalo-agent-cli/wiki/zBusiness) |
 | `bank` | 5 | Tài khoản ngân hàng đã lưu, danh sách ngân hàng được hỗ trợ | [Ngân hàng](https://github.com/ardennguyen/zalo-agent-cli/wiki/Ng%C3%A2n-H%C3%A0ng) |
-| `cloud` | 8 | Chỉ mục zCloud cục bộ: tổng quan, kế hoạch dọn dẹp, dọn dẹp (`apply --yes`), tải một mục về; khóa zCloud lấy từ điện thoại (`key status\|devices\|setup\|forget`) | [Tham chiếu lệnh](skill/references/command-reference.md) |
+| `cloud` | 8 | Chỉ mục zCloud cục bộ: tổng quan, kế hoạch dọn dẹp, dọn dẹp (`apply --yes`), tải một mục về; khóa zCloud lấy từ điện thoại (`key status\|devices\|setup\|forget`) | [Tham chiếu lệnh](skills/zalo-cli/references/cloud.md) |
 | `db` | 6 | Cơ sở dữ liệu tin nhắn đã mã hóa: truy vấn SQL chỉ-đọc (`query`), sao lưu mã hóa (`backup`), xuất bản sao (`export`: mã hóa bằng mật khẩu, hoặc `--plaintext` cần `--yes`), kiểm tra toàn vẹn (`verify`), dung lượng và hạn mức (`usage`), dọn theo hạn mức/thời hạn lưu (`purge`); chat ẩn chỉ hiện khi có mã PIN | [Bộ nhớ đệm & Đồng bộ](https://github.com/ardennguyen/zalo-agent-cli/wiki/B%E1%BB%99-Nh%E1%BB%9B-%C4%90%E1%BB%87m-&-%C4%90%E1%BB%93ng-B%E1%BB%99) |
 | `listen` | 1 | Lắng nghe real-time, webhook, JSONL, ghi vào cache cục bộ | [Lắng nghe](https://github.com/ardennguyen/zalo-agent-cli/wiki/L%E1%BA%AFng-Nghe) |
-| `fleet` | 8 | Chạy nhiều tài khoản trên một máy: bảng cổng, một bảng trạng thái, khởi động/dừng/khởi động lại theo lô (qua systemd khi có unit), dọn dữ liệu theo lịch (`purge`), sinh file systemd/Caddy cho VPS (`generate`), API vòng đời tài khoản kèm thêm tài khoản bằng QR (`serve`) | [Tham chiếu lệnh](skill/references/command-reference.md) |
+| `fleet` | 8 | Chạy nhiều tài khoản trên một máy: bảng cổng, một bảng trạng thái, khởi động/dừng/khởi động lại theo lô (qua systemd khi có unit), dọn dữ liệu theo lịch (`purge`), sinh file systemd/Caddy cho VPS (`generate`), API vòng đời tài khoản kèm thêm tài khoản bằng QR (`serve`) | [Tham chiếu lệnh](skills/zalo-cli/references/fleet.md) |
 | `policy` | 4 | Chính sách runtime đổi được khi server đang chạy (`get`, `set`, `unset`) và token của admin API (`token --rotate`) | [Cấu hình](docs/configuration.vi.md) |
-| `presence` | 4 | Socket của daemon theo hiện diện on-demand: trạng thái, thức ngay, tạm nghỉ ngay, lấy lại tài khoản sau khi nhường (`resume --yes`) | [Tham chiếu lệnh](skill/references/command-reference.md) |
+| `presence` | 4 | Socket của daemon theo hiện diện on-demand: trạng thái, thức ngay, tạm nghỉ ngay, lấy lại tài khoản sau khi nhường (`resume --yes`) | [Tham chiếu lệnh](skills/zalo-cli/references/presence.md) |
 | `mcp` | 9 | MCP server (`start`, `wait`, `mark-read`, bốn lệnh `webhook`, `approver` đặt mật khẩu xác nhận và `agents` liệt kê các agent) — 39 tools cho AI agent + zero-polling CLI | [MCP Server](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server-(VN)) |
 | **`oa`** | **70** | **Zalo Official Account API — OAuth, tin tư vấn, người dùng, tag, bài viết, nhóm chat GMF, gọi thoại, webhook** | **[Official Account](https://github.com/ardennguyen/zalo-agent-cli/wiki/Official-Account-(VN))** |
 | **`zbs`** | **18** | **ZBS Template Message — template, gửi tin qua SĐT (hash, RSA, journey) hoặc UID, trạng thái, quota, chất lượng** | **[Official Account](https://github.com/ardennguyen/zalo-agent-cli/wiki/Official-Account-(VN))** |
@@ -207,12 +208,13 @@ Xem thêm: [Đa tài khoản & Proxy](https://github.com/ardennguyen/zalo-agent-
 | [docs/configuration.vi.md](docs/configuration.vi.md) ([EN](docs/configuration.md)) | Mọi biến môi trường, khóa `mcp-config.json` / `storage.json`, chính sách runtime, hạn mức, hiện diện on-demand, `groups.onLeave` và các cách cấu hình khuyến nghị |
 | [docs/config-samples/use-cases/](docs/config-samples/use-cases/) | Bộ file cấu hình đầy đủ cho từng trường hợp: máy cá nhân (stdio), LAN qua HTTP, VPS vài tài khoản, backend CRM, SaaS với KMS (README song ngữ) |
 | [docs/security.vi.md](docs/security.vi.md) ([EN](docs/security.md)) | Mã hóa dữ liệu trên đĩa: những gì được niêm phong, bộ cung cấp khóa (DPAPI, systemd-creds, KMS, passphrase), lớp dkey, nâng cấp từ 2.x, row MAC, file xuất mã hóa bằng mật khẩu, sao lưu và xử lý sự cố |
-| [skill/SKILL.md](skill/SKILL.md) | Skill cho AI agent |
-| [skill/references/command-reference.md](skill/references/command-reference.md) | Tham chiếu lệnh đầy đủ (nguồn chuẩn) |
-| [skill/references/mcp-guide.md](skill/references/mcp-guide.md) | Hướng dẫn MCP server (tiếng Việt) |
-| [skill/references/oa-command-reference.md](skill/references/oa-command-reference.md) | Tham chiếu lệnh OA và ZBS cho agent |
-| [skill/references/login-flow.md](skill/references/login-flow.md) | Các cách đăng nhập (QR, proxy, credentials) |
-| [skill/references/listen-mode-guide.md](skill/references/listen-mode-guide.md) | Vận hành listener và webhook |
+| [docs/skills.vi.md](docs/skills.vi.md) ([EN](docs/skills.md)) | Agent Skill cho AI client (`skills/`): danh sách, cách cài cho Claude Code, Codex, Antigravity |
+| [docs/cli-guide.md](docs/cli-guide.md) | Hướng dẫn CLI (tài liệu, không phải skill) |
+| [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md) | Tham chiếu lệnh đầy đủ (nguồn chuẩn) |
+| [MCP Server (wiki)](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server-(VN)) | Hướng dẫn MCP server: tools, tham số, cấu hình, kiến trúc (tiếng Việt) |
+| [skills/zalo-cli/references/oa-command-reference.md](skills/zalo-cli/references/oa-command-reference.md) | Tham chiếu lệnh OA và ZBS cho agent |
+| [skills/zalo-cli/references/login-flow.md](skills/zalo-cli/references/login-flow.md) | Các cách đăng nhập (QR, proxy, credentials) |
+| [skills/zalo-cli/references/listen-mode-guide.md](skills/zalo-cli/references/listen-mode-guide.md) | Vận hành listener và webhook |
 | [tests/README.md](tests/README.md) | Cách chạy và viết test: bộ offline, E2E phân tầng + checklist thủ công |
 | [DISCLAIMER.md](DISCLAIMER.md) | Điều khoản đầy đủ và cảnh báo rủi ro |
 | [AGENTS.md](AGENTS.md) | Quy tắc dự án cho AI coding agent |
@@ -246,13 +248,14 @@ Its engine is this project's own implementation of Zalo's protocol (since 3.0, n
 > The `oa`, `zbs`, `social` and `bot` commands are the exception — they use Zalo's **official APIs** (OA, ZBS, Social API, Zalo Bot API) and carry no ban risk.
 
 > [!TIP]
-> **AI Agent Skill** — Use with OpenClaw, Claude Code, or any SKILL.md-compatible agent:
+> **Agent Skills** — small skills for Claude Code, Codex, Antigravity and any SKILL.md-compatible agent, one per task, written for the MCP tools ([`skills/`](skills/)):
 > ```bash
-> clawhub install zalo-agent                    # OpenClaw (from ClawHub registry)
-> cp -r skill/ ~/.claude/skills/zalo-agent/     # Claude Code
+> zalo-mcp init --skills claude                  # the project's .claude/skills (Claude Code)
+> zalo-mcp init --skills agents --scope user     # ~/.agents/skills (Codex, Antigravity)
+> clawhub install zalo-agent                     # OpenClaw: the CLI skill
 > ```
 > 27 command groups · 349 commands · listen mode + webhook · 60+ VN banks · multi-account + proxy
-> See [skill/SKILL.md](skill/SKILL.md) · [Full command reference](skill/references/command-reference.md) · [Eval scenarios](skill/evals/)
+> See [docs/skills.md](docs/skills.md) · [CLI guide](docs/cli-guide.md) · [Full command reference](skills/zalo-cli/references/commands.md) · [Eval scenarios](tests/evals/eval-scenarios.md)
 
 > [!NOTE]
 > **Zalo Official Account (OA) and ZBS** — Zalo's official OA API and ZBS Template Message:
@@ -280,7 +283,7 @@ Its engine is this project's own implementation of Zalo's protocol (since 3.0, n
 
 > [MCP sync](docs/mcp-sync.md) · [Multi-account pinning](docs/account-pinning.md) · [Production deployment](docs/deployment.md) · [Configuration](docs/configuration.md).
 > On-demand presence (an HTTP server holds the socket only while there is work; `presence.mode: "always-on"` for real time) · thread filter · noise reduction · media auto-download · Zalo-group notifications · concurrent multi-account (`--account <ID>`)
-> See [MCP Guide](skill/references/mcp-guide.md) · [INSTALLATION.md](INSTALLATION.md)
+> See [MCP Server (wiki)](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) · [INSTALLATION.md](INSTALLATION.md)
 
 ### Quick Start
 
@@ -320,7 +323,7 @@ Details: [CHANGELOG.md](CHANGELOG.md).
 
 ### Commands
 
-Full docs: **[Wiki](https://github.com/ardennguyen/zalo-agent-cli/wiki)** · [Full command reference](skill/references/command-reference.md)
+Full docs: **[Wiki](https://github.com/ardennguyen/zalo-agent-cli/wiki)** · [Full command reference](skills/zalo-cli/references/commands.md)
 
 | Group | Commands | Description | Docs |
 |-------|:---:|-------------|------|
@@ -335,17 +338,17 @@ Full docs: **[Wiki](https://github.com/ardennguyen/zalo-agent-cli/wiki)** · [Fu
 | `reminder` | 6 | Create, edit, remove reminders | [Reminders](https://github.com/ardennguyen/zalo-agent-cli/wiki/Reminders) |
 | `auto-reply` | 4 | Auto-reply rules | [Auto-Reply](https://github.com/ardennguyen/zalo-agent-cli/wiki/Auto-Reply) |
 | `quick-msg` | 6 | Saved quick messages, the feature's on/off switch | [Quick Messages](https://github.com/ardennguyen/zalo-agent-cli/wiki/Quick-Messages) |
-| `read` | 2 | Zalo's read-only endpoints with no command of their own: stickers, GIFs, profile rank, block list, nicknames… (reads only, changes nothing) | [Command reference](skill/references/command-reference.md) |
-| `write` | 2 | Zalo's state-changing endpoints with no command of their own: pins, reminder RSVP, multi-recall… (`--dry-run` shows the request, `--yes` sends it) | [Command reference](skill/references/command-reference.md) |
+| `read` | 2 | Zalo's read-only endpoints with no command of their own: stickers, GIFs, profile rank, block list, nicknames… (reads only, changes nothing) | [Command reference](skills/zalo-cli/references/read.md) |
+| `write` | 2 | Zalo's state-changing endpoints with no command of their own: pins, reminder RSVP, multi-recall… (`--dry-run` shows the request, `--yes` sends it) | [Command reference](skills/zalo-cli/references/write.md) |
 | `label` | 5 | Conversation labels: list, create, rename, delete, update | [Labels](https://github.com/ardennguyen/zalo-agent-cli/wiki/Labels) |
 | `catalog` | 11 | zBusiness catalogs & products | [Catalog](https://github.com/ardennguyen/zalo-agent-cli/wiki/Catalog) |
 | `bank` | 5 | Saved bank accounts, supported banks | [Bank](https://github.com/ardennguyen/zalo-agent-cli/wiki/Bank) |
-| `cloud` | 8 | The local zCloud index: summary, cleanup plan, the cleanup (`apply --yes`), download one item; the zCloud key from the phone (`key status\|devices\|setup\|forget`) | [Command reference](skill/references/command-reference.md) |
+| `cloud` | 8 | The local zCloud index: summary, cleanup plan, the cleanup (`apply --yes`), download one item; the zCloud key from the phone (`key status\|devices\|setup\|forget`) | [Command reference](skills/zalo-cli/references/cloud.md) |
 | `db` | 6 | The encrypted message database: read-only SQL (`query`), encrypted backup (`backup`), copies (`export`: password-encrypted, or `--plaintext` with `--yes`), integrity check (`verify`), storage and quota (`usage`), quota/retention purge (`purge`); hidden chats only with the PIN | [Local Cache & Sync](https://github.com/ardennguyen/zalo-agent-cli/wiki/Local-Cache-&-Sync) |
 | `listen` | 1 | Real-time listener, webhook, JSONL, local cache writes | [Listener](https://github.com/ardennguyen/zalo-agent-cli/wiki/Listener) |
-| `fleet` | 8 | Run many accounts on one machine: port table, one status table, batched start/stop/restart (through systemd when a unit runs the account), a purge for a timer (`purge`), the VPS's systemd/Caddy files (`generate`), the account-lifecycle API with QR add (`serve`) | [Command reference](skill/references/command-reference.md) |
+| `fleet` | 8 | Run many accounts on one machine: port table, one status table, batched start/stop/restart (through systemd when a unit runs the account), a purge for a timer (`purge`), the VPS's systemd/Caddy files (`generate`), the account-lifecycle API with QR add (`serve`) | [Command reference](skills/zalo-cli/references/fleet.md) |
 | `policy` | 4 | The runtime policy a running server takes without a restart (`get`, `set`, `unset`) and the admin API's token (`token --rotate`) | [Configuration](docs/configuration.md) |
-| `presence` | 4 | The daemon's socket under on-demand presence: status, wake now, park now, take the account back after a yield (`resume --yes`) | [Command reference](skill/references/command-reference.md) |
+| `presence` | 4 | The daemon's socket under on-demand presence: status, wake now, park now, take the account back after a yield (`resume --yes`) | [Command reference](skills/zalo-cli/references/presence.md) |
 | `mcp` | 9 | MCP server (`start`, `wait`, `mark-read`, the four `webhook` commands, `approver` for the confirmation password and `agents` for the account's agents) — 39 tools for AI agents + zero-polling CLI | [MCP Server](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) |
 | **`oa`** | **70** | **Zalo Official Account API — OAuth, consultation messages, users, tags, articles, GMF group chats, voice calls, webhook** | **[Official Account](https://github.com/ardennguyen/zalo-agent-cli/wiki/Official-Account)** |
 | **`zbs`** | **18** | **ZBS Template Message — templates, sends by phone number (hashed, RSA, journey) or UID, status, quota, quality** | **[Official Account](https://github.com/ardennguyen/zalo-agent-cli/wiki/Official-Account)** |
@@ -392,12 +395,13 @@ See also: [Multi-Account & Proxy](https://github.com/ardennguyen/zalo-agent-cli/
 | [docs/configuration.md](docs/configuration.md) ([VI](docs/configuration.vi.md)) | Every environment variable, `mcp-config.json` / `storage.json` key, the runtime policy, quotas, on-demand presence, `groups.onLeave`, and the recommended setups |
 | [docs/config-samples/use-cases/](docs/config-samples/use-cases/) | A complete config set per use case: desktop (stdio), LAN over HTTP, a VPS with a few accounts, a CRM backend, SaaS with KMS (bilingual READMEs) |
 | [docs/security.md](docs/security.md) ([VI](docs/security.vi.md)) | Encryption at rest: what is sealed, key providers (DPAPI, systemd-creds, KMS, passphrase), the dkey layer, upgrading from 2.x, row MACs, the password-encrypted export file, backups and incident steps |
-| [skill/SKILL.md](skill/SKILL.md) | AI agent skill |
-| [skill/references/command-reference.md](skill/references/command-reference.md) | Exhaustive command reference (source of truth) |
-| [skill/references/mcp-guide.md](skill/references/mcp-guide.md) | MCP server guide (Vietnamese) |
-| [skill/references/oa-command-reference.md](skill/references/oa-command-reference.md) | OA and ZBS reference for agents |
-| [skill/references/login-flow.md](skill/references/login-flow.md) | Login methods (QR, proxy, credentials file) |
-| [skill/references/listen-mode-guide.md](skill/references/listen-mode-guide.md) | Listener and webhook operation |
+| [docs/skills.md](docs/skills.md) ([VI](docs/skills.vi.md)) | Agent Skills for AI clients (`skills/`): the list, installing them for Claude Code, Codex, Antigravity |
+| [docs/cli-guide.md](docs/cli-guide.md) | The CLI guide (documentation, not a skill) |
+| [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md) | Exhaustive command reference (source of truth) |
+| [MCP Server (wiki)](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) | MCP server guide: tools, parameters, config, architecture ([Tiếng Việt](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server-(VN))) |
+| [skills/zalo-cli/references/oa-command-reference.md](skills/zalo-cli/references/oa-command-reference.md) | OA and ZBS reference for agents |
+| [skills/zalo-cli/references/login-flow.md](skills/zalo-cli/references/login-flow.md) | Login methods (QR, proxy, credentials file) |
+| [skills/zalo-cli/references/listen-mode-guide.md](skills/zalo-cli/references/listen-mode-guide.md) | Listener and webhook operation |
 | [tests/README.md](tests/README.md) | How to run and write the tests: offline suite, tiered live E2E, manual checklist |
 | [DISCLAIMER.md](DISCLAIMER.md) | Full terms and risk warning |
 | [AGENTS.md](AGENTS.md) | Project rules for AI coding agents |

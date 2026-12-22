@@ -20,7 +20,7 @@
 | d. Các tài khoản làm backend cho một CRM (webhook, phê duyệt, admin API, bộ điều khiển fleet) | [d-crm-backend](config-samples/use-cases/d-crm-backend/README.vi.md) |
 | e. Một host SaaS với mỗi tenant một khóa KMS (một thiết kế để bắt đầu) | [e-saas-kms](config-samples/use-cases/e-saas-kms/README.vi.md) |
 
-Mọi khẳng định kiến trúc bên dưới đều được đối chiếu tới một file trong `src/`, hoặc (đối với bề mặt lệnh) tới [`skill/references/command-reference.md`](../skill/references/command-reference.md), tài liệu thắng thế bất cứ khi nào hai tài liệu mâu thuẫn nhau. Các con số lấy từ `package.json`, lockfile, mã nguồn, npm registry, hoặc một thư mục tài khoản mẫu (có ghi chú ở chỗ dùng). Phần [Phụ lục](#phụ-lục--tự-đo-đạc-lại-mọi-thông-số) liệt kê các lệnh để bạn tự đo. Câu nào là đánh giá chứ không phải điều mã nguồn cho thấy (các bảng định cỡ, và toàn bộ §6) đều nói rõ như vậy.
+Mọi khẳng định kiến trúc bên dưới đều được đối chiếu tới một file trong `src/`, hoặc (đối với bề mặt lệnh) tới [`skills/zalo-cli/references/`](../skills/zalo-cli/references/commands.md), tài liệu thắng thế bất cứ khi nào hai tài liệu mâu thuẫn nhau. Các con số lấy từ `package.json`, lockfile, mã nguồn, npm registry, hoặc một thư mục tài khoản mẫu (có ghi chú ở chỗ dùng). Phần [Phụ lục](#phụ-lục--tự-đo-đạc-lại-mọi-thông-số) liệt kê các lệnh để bạn tự đo. Câu nào là đánh giá chứ không phải điều mã nguồn cho thấy (các bảng định cỡ, và toàn bộ §6) đều nói rõ như vậy.
 
 Hai quy ước dùng xuyên suốt tài liệu:
 
@@ -834,7 +834,7 @@ Giả định tác vụ: hội thoại công việc bằng tiếng Việt, xen l
 | Phân loại, định tuyến, tóm tắt khối lượng lớn | Gemini (Vertex, ghim khu vực) hoặc một gói **batch** | Rẻ hơn mỗi token khi khối lượng lớn, chất lượng đủ cho văn bản không gửi khách hàng, và khu vực được ghim là câu chuyện chủ quyền dữ liệu dễ trình bày |
 | Mọi thứ đụng tới dữ liệu không được rời máy | **Ollama, trên một máy riêng** | Lựa chọn duy nhất không có dữ liệu đi ra ngoài. Dùng nó để che và phân loại, rồi gửi văn bản đã che đi tiếp |
 | Tự động hóa dev/ops nội bộ trên repo này | **Claude Code** | Công cụ đúng cho công việc agent trên repo, nhưng hãy đăng nhập nó vào tài khoản **của công ty**, và đừng biến nó thành bộ xử lý request cho một chat bot |
-| Điều phối giữa nhiều lựa chọn ở trên | **OpenClaw**, nếu bạn đã chạy nó | `skill/SKILL.md` mang `metadata: {"openclaw": {"requires": {"bins": ["zalo-agent"]}, "os": ["darwin", "linux"]}}`, nên CLI này là một đích OpenClaw đã khai báo. Nó thêm định tuyến và kiểm soát cục bộ; nó không thêm chất lượng mô hình nào của riêng nó. Lưu ý danh sách hệ điều hành khai báo là darwin/linux |
+| Điều phối giữa nhiều lựa chọn ở trên | **OpenClaw**, nếu bạn đã chạy nó | `skills/zalo-cli/SKILL.md` mang `metadata: {"openclaw": {"requires": {"bins": ["zalo-agent"]}, "os": ["darwin", "linux"]}}`, nên CLI này là một đích OpenClaw đã khai báo. Nó thêm định tuyến và kiểm soát cục bộ; nó không thêm chất lượng mô hình nào của riêng nó. Lưu ý danh sách hệ điều hành khai báo là darwin/linux |
 
 **Mô hình lai đáng xây dựng:** một mô hình nhỏ cục bộ trên một máy riêng che và phân loại, mô hình được host trả lời những câu cần tiếng Việt thật sự, và mọi thứ được ghi log cục bộ. Nó giới hạn cả chi phí lẫn dữ liệu đi ra, và suy giảm êm: nếu không với tới được API, bộ phân loại vẫn chuyển được cho người thật.
 
@@ -875,7 +875,7 @@ Hôm nay, theo thứ tự giảm dần mức kiểm soát bạn thực sự có:
 | **`notify.*`** | `ZaloNotifier`: nhắn vào một nhóm khi không có agent nào kết nối | **Nửa sống nửa chết.** `setAgentConnected()` không bao giờ được gọi, nên `_agentConnected` luôn là `false`: với `notify.enabled` và `notify.thread` được đặt, mọi tin khớp đều được gộp lô gửi tới nhóm đó dù có bot đang poll hay không. Nó cũng gửi qua phiên lúc khởi động (§1.1) |
 | **Các lệnh `auto-reply`** | Các quy tắc tự trả lời phía máy chủ của chính Zalo | **Hoạt động, nhưng không phải LLM.** Văn bản tĩnh, `--scope` 0 = tất cả, 1 = bạn bè, 2 = người lạ, hoặc một danh sách `--uids`. Tốt làm phương án dự phòng ("chúng tôi đã nhận được tin nhắn của bạn"), không phải làm bot |
 
-Thư mục `skill/` (`SKILL.md` + `references/`) là một **Agent Skill cho coding agent**: nó dạy Claude Code hoặc OpenClaw cách điều khiển CLI. Nó không phải prompt lúc chạy cho chat bot của bạn. Đừng nhầm lẫn hai thứ; chúng có đối tượng ngược nhau.
+Thư mục `skills/` chứa các **Agent Skill cho AI agent gọi tool** ([skills.vi.md](skills.vi.md)): chúng dạy Claude Code, Codex, Antigravity hoặc OpenClaw cách dùng các MCP tool (còn `zalo-cli`, nơi chứa tham chiếu lệnh, dạy CLI). Chúng không phải là prompt lúc chạy cho chat bot của bạn. Đừng nhầm lẫn chúng; chúng có đối tượng ngược nhau.
 
 ### 7.3 Giữ bot trong phạm vi nhiệm vụ
 
@@ -962,4 +962,4 @@ grep -rn "isTrigger\|setAgentConnected\|autoDigestThreshold\|config\.mode" src/ 
 ```
 
 **Các file nguồn đáng đọc trước khi thay đổi bất kỳ điều gì ở đây:**
-`AGENTS.md` §1, §2, §9, §13 · `src/core/daemon-channel.js` (chú thích đầu file là tài liệu thiết kế) · `src/core/daemon-sync.js` · `src/core/self-heal.js` và `src/zalo/queues/offline-queue.js` · `src/core/listener-lifecycle.js` · `src/core/lock.js` · `src/commands/listen.js` (ghi chú "How the daemon self-heals" ở `reportGap`) · `src/commands/mcp.js` · `src/mcp/mcp-http-transport.js` · `src/mcp/message-buffer.js` · `src/mcp/mcp-tools.js` · `src/mcp/mcp-config.js` · `src/core/db.js` (JSDoc của `runInTransaction`) · `src/core/logout.js` · `skill/references/command-reference.md` · `INSTALLATION.md`
+`AGENTS.md` §1, §2, §9, §13 · `src/core/daemon-channel.js` (chú thích đầu file là tài liệu thiết kế) · `src/core/daemon-sync.js` · `src/core/self-heal.js` và `src/zalo/queues/offline-queue.js` · `src/core/listener-lifecycle.js` · `src/core/lock.js` · `src/commands/listen.js` (ghi chú "How the daemon self-heals" ở `reportGap`) · `src/commands/mcp.js` · `src/mcp/mcp-http-transport.js` · `src/mcp/message-buffer.js` · `src/mcp/mcp-tools.js` · `src/mcp/mcp-config.js` · `src/core/db.js` (JSDoc của `runInTransaction`) · `src/core/logout.js` · `skills/zalo-cli/references/` · `INSTALLATION.md`

@@ -385,6 +385,20 @@ describe("zalo_wait_for_message", () => {
         assert.deepEqual([rest.count, rest.hasMore], [1, false]);
     });
 
+    it("a Zalo Bot conversation named without `since`: a message already waiting unread comes back at once", async () => {
+        const buf = new MessageBuffer();
+        fill(buf, 1, "zb:shop:c1");
+        const { call } = tool(buf);
+        const r = await call({ threadId: "zb:shop:c1", timeoutSec: 1 });
+        assert.deepEqual([r.status, r.count, r.message?.msgId], ["message", 1, "m1"], "it was there before the wait");
+        buf.markRead(r.cursor);
+        const again = await call({ threadId: "zb:shop:c1", timeoutSec: 1 });
+        assert.equal(again.status, "timeout", "once marked read it is not returned again");
+        // A personal conversation keeps its rule: without `since` the wait is for the next message.
+        fill(buf, 1, "t1");
+        assert.equal((await call({ threadId: "t1", timeoutSec: 1 })).status, "timeout");
+    });
+
     it("with no limit it returns every message already waiting", async () => {
         const buf = new MessageBuffer();
         fill(buf, 2);

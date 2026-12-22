@@ -3,7 +3,8 @@
  * word calls as `@word` when it is a tag at the start or among the first few words (after a trail of tags), and as
  * `#word` anywhere in the message (in the route's `#` form). The AI-to-AI guards come first and stay as they were: an
  * AI's message through one of the owner's other accounts, or an AI answering an AI again, calls nobody, whatever it
- * names; a quoted `#word` is never a call.
+ * names; a quoted `#word` is never a call. In a group a typed call counts from the account itself, or after a real
+ * mention of the account from anyone else, the owner's other accounts included (owner, 2026-12-22).
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
@@ -21,6 +22,8 @@ import { checkAgents } from "../../src/core/routing-policy.js";
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
 
 const OWNER = "9001";
+/** The account itself: `OWNER` writing from it (`isSelf`). */
+const ACCOUNT = "1001";
 const OTHER_OWN_ACCOUNT = "9002";
 const CUSTOMER = "5001";
 const GROUP = "g1";
@@ -50,15 +53,14 @@ const routing = (patch = {}) => {
     return r.value;
 };
 
-const fromOwner = (text, o = {}) => ({
-    threadId: GROUP,
-    threadType: "group",
-    senderId: OWNER,
-    text,
-    type: "text",
-    ...o,
-});
-const route = (m, ctx = {}) => decide(m, { cfg: routing(), agents, ...ctx });
+/** A group message typed on the account itself, unless `o` names another sender. */
+const fromOwner = (text, o = {}) => {
+    const m = { threadId: GROUP, threadType: "group", senderId: OWNER, text, type: "text", ...o };
+    return { ...m, isSelf: o.isSelf ?? m.senderId === OWNER };
+};
+/** A real mention of the account at the start of a text ("@Shop "), and the text without it. */
+const tagged = (text) => ({ mentions: [{ uid: ACCOUNT, pos: 0, len: 5 }], bareText: text });
+const route = (m, ctx = {}) => decide(m, { cfg: routing(), agents, ownId: ACCOUNT, ...ctx });
 const who = (text, o, ctx) => {
     const d = route(fromOwner(text, o), ctx);
     return [d.to, d.by];
@@ -89,7 +91,12 @@ describe("a route's trigger is a list of words", () => {
         const c = routing({
             routes: [{ id: "x", target: "coder", match: { trigger: { word: "#ticket", who: "anyone" } } }],
         });
-        const d = decide(fromOwner("hello #ticket", { senderId: CUSTOMER }), { cfg: c, agents });
+        const d = decide(fromOwner("@Shop hello #ticket", { senderId: CUSTOMER }), {
+            cfg: c,
+            agents,
+            ownId: ACCOUNT,
+            ...tagged("hello #ticket"),
+        });
         assert.deepEqual([d.to, d.by], ["coder", "trigger"]);
     });
 });
@@ -162,8 +169,16 @@ describe("@word: a tag at the start or among the first few words; #word: anywher
                 },
             ],
         });
-        const d = decide(fromOwner("my order is late #code", customer), { cfg: open, agents });
+        const d = decide(fromOwner("@Shop my order is late #code", customer), {
+            cfg: open,
+            agents,
+            ownId: ACCOUNT,
+            ...tagged("my order is late #code"),
+        });
         assert.deepEqual([d.to, d.by], ["coder", "trigger"]);
+        // Without the mention of the account, a customer's #code in a group is his own words (owner, 2026-12-22).
+        const bare = decide(fromOwner("my order is late #code", customer), { cfg: open, agents, ownId: ACCOUNT });
+        assert.deepEqual([bare.to, bare.by], ["assistant", "default"]);
     });
 });
 
@@ -192,7 +207,13 @@ describe("the no-AI-to-AI guards come first, whatever the message names", () => 
         assert.notEqual(d.to, "coder");
     });
 
-    it("what the owner types himself on his other account stays his call", () => {
-        assert.deepEqual(who("please check this #dev", { senderId: OTHER_OWN_ACCOUNT }), ["coder", "trigger"]);
+    it("what the owner types himself on his other account is his call after a mention of this account", () => {
+        const other = { senderId: OTHER_OWN_ACCOUNT };
+        assert.deepEqual(who("@Shop please check this #dev", other, tagged("please check this #dev")), [
+            "coder",
+            "trigger",
+        ]);
+        // Without it, his #dev from another of his accounts is him talking to people (owner, 2026-12-22).
+        assert.deepEqual(who("please check this #dev", other), ["nobody", "own"]);
     });
 });

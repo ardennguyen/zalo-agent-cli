@@ -1,6 +1,7 @@
 import { runPacedBatches, userInfoLog } from "../zalo/custom/user-info.js";
 import { readAllAliases } from "../zalo/api/people.js";
 import { noteAliasSnapshot, noteProfiles, pickName } from "./contact-names.js";
+import { isBotId } from "./zbot/ingest.js";
 
 /** Aliases asked per page. */
 const ALIAS_PAGE_SIZE = 100;
@@ -142,9 +143,26 @@ export async function resolveCurrentUserNames(api, uids, { aliases, profiles = n
  * @returns {Promise<object[]>} detached display rows
  */
 export async function withCurrentSenderNames(api, messages, dmThreadIds = []) {
-    const peers = new Set(dmThreadIds.map(String));
-    const names = await resolveCurrentUserNames(api, [...messages.map((m) => m.senderId), ...peers]);
+    // A Zalo Bot conversation's people (`zb:` ids) have bot-scoped ids the personal account cannot look up: each is
+    // named as the bot's update named him, and no lookup is made for them.
+    const bot = (m) => isBotId(m?.threadId) || isBotId(m?.msgId);
+    const peers = new Set(dmThreadIds.map(String).filter((id) => !isBotId(id)));
+    const names = await resolveCurrentUserNames(api, [
+        ...messages.filter((m) => !bot(m)).map((m) => m.senderId),
+        ...peers,
+    ]);
     return messages.map((m) => {
+        if (bot(m)) {
+            const raw = "senderZaloName" in m ? m.senderZaloName || null : m.senderName || null;
+            return {
+                ...m,
+                senderName: m.senderName || raw,
+                senderAlias: null,
+                senderZaloName: raw,
+                senderDisplayName: m.senderName || raw || (m.senderId ? String(m.senderId) : null),
+                senderDisplayNameSource: m.senderName || raw ? "display" : "uid",
+            };
+        }
         const sender = names.get(String(m.senderId)) || { name: null, source: "uid" };
         const peer = peers.has(String(m.threadId)) && names.get(String(m.threadId));
         const raw = "senderZaloName" in m ? m.senderZaloName || null : m.senderName || null;

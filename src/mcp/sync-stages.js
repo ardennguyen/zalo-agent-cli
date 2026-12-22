@@ -25,8 +25,9 @@ export function createMcpStageRunners({ getApi, accountDir, mediaRoot, log }) {
         /**
          * @param {{threadId?: string, kinds?: string[], days?: number, limit?: number}} params
          * @param {(e: object) => void} onEvent
+         * @param {AbortSignal} [signal] - the job's cancel: no new file is started, the ones in flight are cut short
          */
-        async media(params = {}, onEvent = () => {}) {
+        async media(params = {}, onEvent = () => {}, signal) {
             // The window the last restore covered, unless days says otherwise: media outside it has the oldest
             // links, the likeliest to be dead (as `sync-media` without --all-history).
             let since = params.days ? Date.now() - params.days * DAY_MS : undefined;
@@ -45,6 +46,7 @@ export function createMcpStageRunners({ getApi, accountDir, mediaRoot, log }) {
                 timeoutMs: 60_000,
                 threadNames: getThreadNames(),
                 mediaRoot,
+                signal,
                 onProgress: (p) => {
                     if (p.phase === "saved" && (p.done === p.total || p.done % 25 === 0)) {
                         onEvent({ phase: "media", detail: `${p.done}/${p.total} downloaded` });

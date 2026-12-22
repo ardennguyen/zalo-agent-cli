@@ -43,7 +43,7 @@ zalo-agent listen --auto-accept                            # Auto-accept friend 
 
 ## Side Effects (always on)
 
-Account selection: [English](../../docs/account-pinning.md) / [Tiếng Việt](../../docs/account-pinning.vi.md). Run one process per account; there is no automatic listen-all mode.
+Account selection: [English](https://github.com/ardennguyen/zalo-agent-cli/blob/main/docs/account-pinning.md) / [Tiếng Việt](https://github.com/ardennguyen/zalo-agent-cli/blob/main/docs/account-pinning.vi.md). Run one process per account; there is no automatic listen-all mode.
 
 `listen` is not read-only. On every run it also:
 
@@ -72,7 +72,7 @@ Account selection: [English](../../docs/account-pinning.md) / [Tiếng Việt](.
 - **Re-measures the account's storage** — once its figure is older than 10 minutes (3.17.0), in the background, so `db usage`, the admin API and the fleet controller see files written beside the daemon.
 - **Applies the group-exit rule** — leaving a group, being removed or blocked from it, or the group being disbanded deletes the group's local history at once, its whole media folder with the thumbnails included (`groups.onLeave: "purge"`, the default since 3.0; the thumbnails since 3.17.0; `"keep"` keeps it, listed with `gone: true`), and emits `group_gone` (below) whatever `--events` says.
 - **Records coverage gaps, then heals them itself** — it records connect/disconnect timestamps, and on startup (for the time since the last known-connected moment, anything of a second or more) or after a reconnect, it files the window in `sync_gaps`. Then, on every connect, it asks Zalo's offline message queues on its own socket for everything after the newest message it stored, and writes what comes back insert-if-absent (shown as `[catch-up]`). No phone tap, and live capture continues throughout. A gap is resolved only for the window that catch-up actually covered; whatever it cannot reach stays pending and is printed with the exact command that restores it, e.g. `zalo-agent sync --from 2026-09-25` (dated from the gap's own start; if older gaps are still pending it also names the single wider run that clears them all). That command is the phone-backed restore, which the daemon never starts on its own — no daemon restart should buzz the owner's phone unprompted. Run it by hand and **leave the listener running**: `sync` performs the restore on the daemon's own socket over its loopback channel. Just confirm the prompt on the phone; a completed run resolves the gap automatically. `--no-self-heal` turns the catch-up off (gaps are then only recorded and reported).
-  - **Zalo keeps the offline queue per device id.** Coverage never starts before the time this device id came into use (`deviceSince` in the saved credentials, or Zalo's `first_time_login_device`, the later of the two): after a login on a new device id the window before it stays a pending **`new-device`** gap with its `sync --from` command (skill/references/login-flow.md, "Device id across re-logins"). A QR re-login of an account whose saved login is still here keeps its device id, so its queue survives.
+  - **Zalo keeps the offline queue per device id.** Coverage never starts before the time this device id came into use (`deviceSince` in the saved credentials, or Zalo's `first_time_login_device`, the later of the two): after a login on a new device id the window before it stays a pending **`new-device`** gap with its `sync --from` command ([login-flow.md](login-flow.md), "Device id across re-logins"). A QR re-login of an account whose saved login is still here keeps its device id, so its queue survives.
   - **Queue overflow.** When Zalo says it dropped part of a queue (`evict`, or a queue reset), the daemon repairs **groups** from Zalo's group message store (the most recently active first, at most 50 groups and 200 messages each; insert-if-absent) and closes the group gap when every group was read back far enough; a 1-1 overflow has no such path and stays pending. Either way it emits `queue_overflow` (below). An empty drain with no `evict` is a quiet queue, never an overflow.
 
 ## Delivery and read state (`msgStatus`)
@@ -87,7 +87,7 @@ Sources: the mobile sync (per message) and the live `delivered_messages` / `seen
 ## Webhook Integration
 Forward events to n8n, Make, Zapier, or custom endpoint:
 ```bash
-zalo-agent listen --webhook http://n8n.local/webhook/zalo --no-self
+zalo-agent listen --webhook https://n8n.example.com/webhook/zalo --no-self
 ```
 
 Each event is queued on disk (`accounts/<ownId>/webhook-outbox.db`) and delivered from there, in order and at least once: a receiver that is down or slow costs a backlog, not events. Retries wait 1 s, doubling to 30 s, and survive a restart; a payload the receiver refuses (400, 413, 422) or an event older than `ZALO_WEBHOOK_MAX_AGE` (24h) is dead-lettered, never dropped. Watch it with `zalo-agent mcp webhook status`, look with `mcp webhook list --dead`, put events back with `mcp webhook retry`. `ZALO_WEBHOOK_BATCH_SIZE=10` sends up to ten events per POST as `{"event":"batch","accountId":…,"count":N,"events":[…]}` (signed over the whole body); a lone event is always the plain payload. Every POST has `X-Zalo-Delivery` and `X-Zalo-Attempt` headers, and the receiver answers 2xx at once and de-duplicates on the message id.
@@ -147,7 +147,7 @@ done
 npm install -g pm2
 
 # Start
-pm2 start "zalo-agent listen --webhook http://n8n.local/webhook/zalo --no-self" \
+pm2 start "zalo-agent listen --webhook https://n8n.example.com/webhook/zalo --no-self" \
   --name zalo-listener
 
 # Monitor

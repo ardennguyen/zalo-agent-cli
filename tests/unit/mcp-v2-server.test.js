@@ -17,7 +17,7 @@ import { assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as tick } from "node:timers/promises";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -35,7 +35,13 @@ import { createSyncJobs, SYNC_JOBS_FILE } from "../../src/mcp/sync-jobs.js";
 import { FileTaskStore, TASKS_FILE } from "../../src/mcp/task-store.js";
 import { createToolLayer, objectSchemas } from "../../src/mcp/tool-layer.js";
 import { ALWAYS_LOAD, TOOL_HINTS } from "../../src/mcp/tool-meta.js";
-import { loadServerSkills, requestStateCodec, resetServerSkills } from "../../src/mcp/server-extensions.js";
+import {
+    loadServerSkills,
+    mcpSkillFiles,
+    requestStateCodec,
+    resetServerSkills,
+    servedOverMcp,
+} from "../../src/mcp/server-extensions.js";
 
 assertSandboxed(CONFIG_DIR);
 mkdirSync(CONFIG_DIR, { recursive: true });
@@ -515,6 +521,41 @@ describe("skills over MCP", () => {
             await c.close();
             resetServerSkills();
         }
+    });
+
+    it("the package's skills: the eight MCP skills are listed, zalo-cli (for shell use) is not, nor readable", async () => {
+        const root = join(import.meta.dirname, "..", "..", "skills");
+        assert.ok(existsSync(join(root, "zalo-cli", "SKILL.md")), "the CLI skill is in the folder");
+        resetServerSkills();
+        const catalog = await loadServerSkills({ root });
+        assert.equal(catalog.entries.length, 8);
+        const c = await connect();
+        try {
+            const listed = await c.client.request(
+                { method: "skills/list", params: {} },
+                z.looseObject({ skills: z.array(z.looseObject({})) }),
+            );
+            const names = listed.skills.map((s) => s.frontmatter.name);
+            assert.equal(names.length, 8, names.join(", "));
+            assert.ok(names.includes("zalo-messaging") && names.includes("zalo-official"));
+            assert.ok(!names.includes("zalo-cli"), "zalo-cli is not served over MCP");
+        } finally {
+            await c.close();
+            resetServerSkills();
+        }
+        const files = mcpSkillFiles(root);
+        assert.ok(!(await files.list("")).some((e) => e.name === "zalo-cli"));
+        await assert.rejects(files.read("zalo-cli/SKILL.md"), /not served over MCP/);
+        assert.ok((await files.read("zalo-messaging/SKILL.md")).length > 0);
+    });
+
+    it('servedOverMcp: only metadata "mcp": "false" keeps a skill off MCP', () => {
+        const md = (meta) => `---\nname: zalo-x\ndescription: d\n${meta}---\n\n# X\n`;
+        assert.equal(servedOverMcp(md("")), true);
+        assert.equal(servedOverMcp(md('metadata: {"openclaw": {"os": ["linux"]}}\n')), true);
+        assert.equal(servedOverMcp(md('metadata: {"mcp": "false", "openclaw": {}}\n')), false);
+        assert.equal(servedOverMcp(md('metadata: {"mcp": "true"}\n')), true);
+        assert.equal(servedOverMcp(md("metadata: {not json}\n")), true);
     });
 });
 

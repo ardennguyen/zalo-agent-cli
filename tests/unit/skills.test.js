@@ -1,18 +1,21 @@
 /**
- * skills/ -- the Agent Skills this package ships for the AI clients that use its MCP tools.
+ * skills/ -- the Agent Skills this package ships: the MCP skills, for the AI clients that use its MCP tools, and
+ * `zalo-cli`, for an agent in a shell (and ClawHub), which is never served over MCP.
  *
  * Each `skills/<name>/SKILL.md` is loaded by Claude Code (`.claude/skills`), Codex and Antigravity
- * (`.agents/skills`), and later served over MCP (SEP-2640). A client only lists a skill whose frontmatter it can
- * parse and whose `name` is its folder's name, reads every skill's description up front, and shares a small context
- * budget among them (Antigravity: 20k tokens for skills and MCP tools together). A skill that names a tool the server
- * no longer has teaches the agent a call that fails. These checks hold every skill to that, and keep the public
- * package free of ids, phone numbers, tokens and internal hosts.
+ * (`.agents/skills`), and the MCP skills are served over MCP (SEP-2640). The layout is the Agent Skills one: a small
+ * SKILL.md, and `references/*.md` it links directly, read only when needed. A client only lists a skill whose
+ * frontmatter it can parse and whose `name` is its folder's name, reads every skill's description up front, and
+ * shares a small context budget among them (Antigravity: 20k tokens for skills and MCP tools together). A skill that
+ * names a tool the server no longer has teaches the agent a call that fails. These checks hold every skill to that,
+ * and keep the public package free of ids, phone numbers, tokens and internal hosts.
  */
 import "../helpers/sandbox.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { servedOverMcp } from "../../src/mcp/server-extensions.js";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const SKILLS = join(ROOT, "skills");
@@ -20,14 +23,21 @@ const SKILLS = join(ROOT, "skills");
 /** The limits a skill keeps (bytes / characters). */
 const LIMITS = {
     skillMd: 10 * 1024, // aim at 8 KB; one file a client loads whole when the skill applies
-    skillFolder: 32 * 1024, // SKILL.md plus its references
-    allSkills: 96 * 1024,
+    reference: 64 * 1024, // one references/*.md, read whole when a task needs it
+    mcpSkillFolder: 32 * 1024, // an MCP skill: SKILL.md plus its references
+    mcpSkills: 96 * 1024, // every skill served over MCP together
+    skillFolder: 1024 * 1024, // any skill, far below the MCP SDK's publication limit (512 files, 16 MiB)
     description: 1024, // Agent Skills spec maximum
     allDescriptions: 6000, // every description is in every client's context up front
 };
 
 const names = readdirSync(SKILLS, { withFileTypes: true });
 const skills = names.filter((e) => e.isDirectory()).map((e) => e.name);
+/** The skills served over MCP: all but those whose metadata says `"mcp": "false"` (src/mcp/server-extensions.js). */
+const mcpSkills = skills.filter((s) => servedOverMcp(readFileSync(join(SKILLS, s, "SKILL.md"), "utf8")));
+
+/** The `[text](target)` link targets of a Markdown file, without code spans (examples of the syntax, not links). */
+const linksOf = (text) => [...text.replace(/`[^`\n]*`/g, "").matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)].map((m) => m[1]);
 
 /** Every file under a directory, as absolute paths. */
 function filesUnder(dir) {
@@ -60,6 +70,13 @@ function assertPlainScalar(value, what) {
     assert.equal(value, value.trim(), `${what} has surrounding blanks`);
 }
 
+/** The Prometheus metric names the daemon's /metrics serves (`zalo_up`, …): zalo_* words that are not tools. */
+const METRICS = new Set(
+    [
+        ...readFileSync(join(ROOT, "src", "core", "daemon-health.js"), "utf8").matchAll(/metric\(\s*"(zalo_[a-z_]+)"/g),
+    ].map((m) => m[1]),
+);
+
 /** The MCP tool names the server registers (the source of truth, AGENTS.md §2). */
 const TOOLS = new Set(
     [
@@ -86,9 +103,19 @@ describe("skills/ folder", () => {
             "zalo-guarded-actions",
             "zalo-routing-agents",
             "zalo-official",
+            "zalo-account-settings",
+            "zalo-cli",
         ]) {
             assert.ok(skills.includes(core), `skills/${core} is missing`);
         }
+    });
+
+    it("serves every skill over MCP but zalo-cli, which teaches the CLI the zalo_* tools already are", () => {
+        assert.deepEqual(
+            skills.filter((s) => !mcpSkills.includes(s)),
+            ["zalo-cli"],
+        );
+        assert.equal(mcpSkills.length, 8);
     });
 
     it("ships in the npm package", () => {
@@ -131,6 +158,12 @@ for (const skill of skills) {
             if (fm.metadata !== undefined) {
                 const meta = JSON.parse(fm.metadata);
                 assert.equal(typeof meta, "object", "metadata is a JSON object");
+                if (mcpSkills.includes(skill)) {
+                    // The MCP SDK refuses a skill whose metadata is not a map of strings.
+                    for (const [k, v] of Object.entries(meta)) {
+                        assert.equal(typeof v, "string", `metadata.${k} is a string`);
+                    }
+                }
             }
         });
 
@@ -140,17 +173,32 @@ for (const skill of skills) {
             assert.match(body, /^\s*# \S/, "the body starts with a heading");
             const size = statSync(skillMd).size;
             assert.ok(size <= LIMITS.skillMd, `SKILL.md is ${size} bytes, over ${LIMITS.skillMd}`);
+            for (const f of filesUnder(dir).filter((f) => f !== skillMd)) {
+                const n = statSync(f).size;
+                assert.ok(n <= LIMITS.reference, `${relative(dir, f)} is ${n} bytes, over ${LIMITS.reference}`);
+            }
             const total = filesUnder(dir).reduce((n, f) => n + statSync(f).size, 0);
-            assert.ok(total <= LIMITS.skillFolder, `the folder is ${total} bytes, over ${LIMITS.skillFolder}`);
+            const max = mcpSkills.includes(skill) ? LIMITS.mcpSkillFolder : LIMITS.skillFolder;
+            assert.ok(total <= max, `the folder is ${total} bytes, over ${max}`);
+        });
+
+        it("links every reference from SKILL.md, one level deep", () => {
+            const linked = new Set(linksOf(read(skillMd)).map((t) => t.replace(/^\.\//, "")));
+            const refs = filesUnder(dir)
+                .filter((f) => f !== skillMd)
+                .map((f) => relative(dir, f).split(sep).join("/"));
+            assert.deepEqual(
+                refs.filter((r) => !linked.has(r)),
+                [],
+                "references SKILL.md does not link (an agent never finds them)",
+            );
         });
 
         it("holds only SKILL.md and markdown references, and every link resolves inside the skill", () => {
             for (const f of filesUnder(dir)) {
                 const rel = relative(dir, f).split(sep).join("/");
                 assert.ok(rel === "SKILL.md" || /^references\/[a-z0-9-]+\.md$/.test(rel), `unexpected file ${rel}`);
-                // A `[text](url)` inside a code span is an example of Markdown syntax, not a link.
-                const prose = read(f).replace(/`[^`\n]*`/g, "");
-                for (const [, target] of prose.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)) {
+                for (const target of linksOf(read(f))) {
                     if (/^https:\/\//.test(target)) continue;
                     assert.doesNotMatch(target, /^(\/|\.\.|[a-z]+:)/, `${rel}: link ${target} leaves the skill`);
                     assert.ok(existsSync(join(dirname(f), target)), `${rel}: link ${target} does not resolve`);
@@ -162,6 +210,7 @@ for (const skill of skills) {
             for (const f of filesUnder(dir)) {
                 const text = read(f);
                 for (const [tool] of text.matchAll(/\bzalo_[a-z_]+[a-z]\b/g)) {
+                    if (METRICS.has(tool)) continue;
                     assert.ok(TOOLS.has(tool), `${relative(ROOT, f)} names ${tool}, which the server lacks`);
                 }
                 for (const [, other] of text.matchAll(/\bthe (zalo-[a-z-]+) skill\b/g)) {
@@ -174,9 +223,13 @@ for (const skill of skills) {
             for (const f of filesUnder(dir)) {
                 const rel = relative(ROOT, f);
                 const text = read(f);
-                assert.doesNotMatch(text, /\d{12,}/, `${rel}: a digit run of 12 or more (an id?)`);
+                // SKILL.md, loaded whole, has no long digit run at all. A reference may document a fake id (an id past
+                // Number.MAX_SAFE_INTEGER, say): tests/unit/no-real-ids.test.js holds every run of 15 or more digits to
+                // the fake-id convention, so here only the 12-14 digit runs it does not see are refused.
+                const digits = f === skillMd ? /\d{12,}/ : /(?<!\d)\d{12,14}(?!\d)/;
+                assert.doesNotMatch(text, digits, `${rel}: a long digit run (an id?)`);
                 for (const [phone] of text.matchAll(/(?<!\d)(?:\+?84|0)[35789]\d{8}(?!\d)/g)) {
-                    assert.ok(["0123456789", "0901234567"].includes(phone), `${rel}: a phone number`);
+                    assert.ok(["0123456789", "0901234567", "84901234567"].includes(phone), `${rel}: a phone number`);
                 }
                 assert.doesNotMatch(text, /[\w.+-]+@[a-z0-9-]+\.[a-z]{2,}/i, `${rel}: an email address`);
                 assert.doesNotMatch(
@@ -196,9 +249,9 @@ for (const skill of skills) {
 }
 
 describe("skills together", () => {
-    it("cover every MCP tool the server registers", () => {
+    it("cover every MCP tool the server registers (the skills served over MCP)", () => {
         const named = new Set(
-            skills.flatMap((s) =>
+            mcpSkills.flatMap((s) =>
                 filesUnder(join(SKILLS, s)).flatMap((f) => read(f).match(/\bzalo_[a-z_]+[a-z]\b/g) ?? []),
             ),
         );
@@ -210,12 +263,34 @@ describe("skills together", () => {
     });
 
     it("stay within the budget clients share", () => {
-        const all = skills.flatMap((s) => filesUnder(join(SKILLS, s))).reduce((n, f) => n + statSync(f).size, 0);
-        assert.ok(all <= LIMITS.allSkills, `the skills are ${all} bytes, over ${LIMITS.allSkills}`);
+        const all = mcpSkills.flatMap((s) => filesUnder(join(SKILLS, s))).reduce((n, f) => n + statSync(f).size, 0);
+        assert.ok(all <= LIMITS.mcpSkills, `the MCP skills are ${all} bytes, over ${LIMITS.mcpSkills}`);
         const descriptions = skills.reduce(
             (n, s) => n + frontmatter(read(join(SKILLS, s, "SKILL.md"))).description.length,
             0,
         );
         assert.ok(descriptions <= LIMITS.allDescriptions, `descriptions total ${descriptions} characters`);
+    });
+});
+
+describe("skills/zalo-cli: the command reference", () => {
+    const DIR = join(SKILLS, "zalo-cli", "references");
+    const index = read(join(DIR, "commands.md"));
+    const guides = ["commands.md", "login-flow.md", "listen-mode-guide.md", "oa-command-reference.md"];
+    const groupFiles = readdirSync(DIR).filter((f) => f.endsWith(".md") && !guides.includes(f));
+
+    it("is split by command group, each file in the index and linking back to it", () => {
+        assert.ok(groupFiles.length >= 25, `only ${groupFiles.length} command files`);
+        const listed = new Set(linksOf(index));
+        assert.deepEqual(
+            groupFiles.filter((f) => !listed.has(f)),
+            [],
+            "command files commands.md does not list",
+        );
+        for (const f of groupFiles) {
+            const text = read(join(DIR, f));
+            assert.match(text, /^# \S/, `${f} starts with its own heading`);
+            assert.ok(linksOf(text).includes("commands.md"), `${f} links the index`);
+        }
     });
 });

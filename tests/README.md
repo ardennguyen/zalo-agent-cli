@@ -383,10 +383,14 @@ Grouped by area; each file's header comment says what would turn it red.
 | History                      | `unit/history-*`, `unit/group-history*`, `unit/msg-send-writes-nothing`                                                                                                                                       | insert-if-absent fetches, the daemon as the only writer beside a daemon, history by period, `msg send` storing nothing                                                                                                                             |
 | Docs and repo rules          | `unit/docs-contract`, `unit/no-real-ids`, `unit/rule-files`                                                                                                                                                   | the counts the docs quote, no real ids in a tracked file, the four rule files identical and under 24,000 bytes                                                                                                                                     |
 
-`cli/surface.test.js` is the machine-checkable twin of
-`skill/references/command-reference.md`. When a subcommand is added, renamed
-or removed, it fails until the manifest is updated — which is the cue to
-update the docs in [AGENTS.md](../AGENTS.md) §10 too.
+`cli/surface.test.js` is the machine-checkable twin of the command reference,
+`skills/zalo-cli/references/` (one file per command group). When a subcommand is
+added, renamed or removed, it fails until the manifest is updated, and until the
+group's reference file has a row for it — the cue to update the docs in
+[AGENTS.md](../AGENTS.md) §10 too.
+
+`evals/eval-scenarios.md` holds the behavior and security scenarios for an agent
+using the `zalo-cli` skill, run by hand by maintainers (no test file reads it).
 
 ---
 

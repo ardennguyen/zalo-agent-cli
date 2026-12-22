@@ -45,7 +45,7 @@ zalo-agent oa login --app-id <APP_ID> --secret <SECRET> --callback-host https://
 
 ## Commands
 
-There are **94 commands**: 70 in the `oa` group, 18 in the `zbs` group and 6 in the `social` group ([Social API](#social-api-social)). Zalo Bot (`bot …`, 15 commands) has its own page: [zalo-bot.md](zalo-bot.md). Every command accepts `--oa-id <id>` (default `default`) for managing multiple OAs, and `--json` for machine-readable output. Every option and default is in [`skill/references/oa-command-reference.md`](../skill/references/oa-command-reference.md); this page shows the shape of each area.
+There are **94 commands**: 70 in the `oa` group, 18 in the `zbs` group and 6 in the `social` group ([Social API](#social-api-social)). Zalo Bot (`bot …`, 15 commands) has its own page: [zalo-bot.md](zalo-bot.md). Every command accepts `--oa-id <id>` (default `default`) for managing multiple OAs, and `--json` for machine-readable output. Every option and default is in [`skills/zalo-cli/references/oa-command-reference.md`](../skills/zalo-cli/references/oa-command-reference.md); this page shows the shape of each area.
 
 ### Setup & Auth
 
@@ -259,7 +259,7 @@ done
 
 **Signature:** as Zalo's OA webhook docs give it, each event carries `X-ZEvent-Signature: mac=sha256(app_id + body + timestamp + OA secret key)` — a plain SHA-256 (hex) over the body's `app_id`, the raw body exactly as sent, the body's `timestamp` and the OA secret key, **not** an HMAC. The listener recomputes it, compares in constant time, and answers a bad or missing signature with 401.
 
-**Events:** `--events` accepts every event name in Zalo's OA and ZBS docs: follow/unfollow, inbound messages (`user_send_*`, `user_click_chatnow`), message lifecycle (`user_seen_message`, `user_received_message`, `user_reacted_message`, `oa_reacted_message`), `oa_send_*` echoes, anonymous users, user management, widget, GMF group management and group messages, voice calls, `extension_purchased`, and ZBS events — see [`skill/references/oa-command-reference.md`](../skill/references/oa-command-reference.md) for the exhaustive list. Filtering on an undocumented name prints a warning at startup because that filter can never match. `follow`/`unfollow` events name the user by `follower.id`.
+**Events:** `--events` accepts every event name in Zalo's OA and ZBS docs: follow/unfollow, inbound messages (`user_send_*`, `user_click_chatnow`), message lifecycle (`user_seen_message`, `user_received_message`, `user_reacted_message`, `oa_reacted_message`), `oa_send_*` echoes, anonymous users, user management, widget, GMF group management and group messages, voice calls, `extension_purchased`, and ZBS events — see [`skills/zalo-cli/references/oa-command-reference.md`](../skills/zalo-cli/references/oa-command-reference.md) for the exhaustive list. Filtering on an undocumented name prints a warning at startup because that filter can never match. `follow`/`unfollow` events name the user by `follower.id`.
 
 The listener caps request bodies at 1 MB. It **responds with `200 OK` immediately upon accepting an event** before printing it, because Zalo requires a 200 response within 2 seconds. When Zalo retries an event (`num_retry` header), the JSON output includes `_num_retry` and the printed line marks it as a redelivery so consumers do not process it as a brand-new event. A GET with `?hub.challenge=<x>` is echoed back: that is this listener's own convenience for tools that probe webhooks that way, not part of Zalo's webhook.
 
@@ -277,7 +277,7 @@ The listener caps request bodies at 1 MB. It **responds with `200 OK` immediatel
 
 ## Common Error Codes
 
-A Zalo error prints as `OA API error <code>: <Zalo's message> (<what the code means>). <What to do>` (`ZBS API error <code>: …` for a ZBS endpoint) and the command exits 1. The meanings come from the error tables in Zalo's OA and ZBS docs; the full list the CLI knows is in the [reference](../skill/references/oa-command-reference.md#errors).
+A Zalo error prints as `OA API error <code>: <Zalo's message> (<what the code means>). <What to do>` (`ZBS API error <code>: …` for a ZBS endpoint) and the command exits 1. The meanings come from the error tables in Zalo's OA and ZBS docs; the full list the CLI knows is in the [reference](../skills/zalo-cli/references/oa-command-reference.md#errors).
 
 | Code | Meaning | Resolution |
 |------|---------|-----|
@@ -439,7 +439,7 @@ zalo-agent social status
 | Pre-command auto-login | Yes | No — `oa` manages its own OAuth token |
 | Command count | 228 (of 322 total CLI commands) | 94 (70 `oa` + 18 `zbs` + 6 `social`) |
 | Real-time events | WebSocket (`listen`) | HTTP Webhook (`oa listen`) |
-| Over MCP | 36 tools (see [mcp-guide](../skill/references/mcp-guide.md)) | The `zalo_official` tool (all but the logins and `oa listen`) |
+| Over MCP | 36 tools (see the wiki's [MCP Server](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) page) | The `zalo_official` tool (all but the logins and `oa listen`) |
 
 > [!NOTE]
 > Over MCP, the `zalo_official` tool runs these commands by their CLI name, e.g. `{"command": "oa msg text", "args": ["<uid>", "..."]}`, on the official logins. `oa login`, `oa setup`, `oa init`, `oa listen`, `social setup` and `social login` stay on the CLI: they take a secret or open a browser, or run a server.
@@ -449,7 +449,7 @@ zalo-agent social status
 ## Related Documentation
 
 - [docs/official-account.vi.md](official-account.vi.md) — Vietnamese version of this guide
-- [skill/references/oa-command-reference.md](../skill/references/oa-command-reference.md) — every `oa` and `zbs` option, the webhook events, the error codes
-- [skill/references/command-reference.md](../skill/references/command-reference.md) — exhaustive CLI reference (source of truth)
+- [skills/zalo-cli/references/oa-command-reference.md](../skills/zalo-cli/references/oa-command-reference.md) — every `oa` and `zbs` option, the webhook events, the error codes
+- [skills/zalo-cli/references/commands.md](../skills/zalo-cli/references/commands.md) — exhaustive CLI reference (source of truth)
 - [INSTALLATION.md](../INSTALLATION.md) / [INSTALLATION.vi.md](../INSTALLATION.vi.md) — installation, MCP client setup, and OA configuration
 - [Wiki: Official Account](https://github.com/ardennguyen/zalo-agent-cli/wiki/Official-Account)

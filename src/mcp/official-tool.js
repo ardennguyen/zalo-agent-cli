@@ -22,7 +22,10 @@ import { registerBotCommands } from "../commands/bot.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { fileSourceSchema } from "./file-input.js";
 
-/** Official commands with no MCP counterpart, and why. Mirrored in skill/references/mcp-guide.md. */
+/**
+ * Official commands with no MCP counterpart, and why. Mirrored in skills/zalo-cli/references/mcp-tools.md and
+ * INSTALLATION.{md,vi.md}.
+ */
 export const OFFICIAL_CLI_ONLY = Object.freeze({
     "oa login": "an OAuth login in the owner's browser on a local callback port: an operator's step",
     "oa setup": "takes the OA access token as an argument: credentials never pass through an agent",

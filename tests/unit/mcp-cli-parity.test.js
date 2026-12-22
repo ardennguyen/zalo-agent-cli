@@ -153,7 +153,10 @@ const BY_NAME = {
     bank: "zalo_bank",
 };
 
-/** Personal commands that stay CLI-only, and why. Mirrored in skill/references/mcp-guide.md. */
+/**
+ * Personal commands that stay CLI-only, and why. Mirrored in skills/zalo-cli/references/mcp-tools.md and
+ * INSTALLATION.{md,vi.md}.
+ */
 const CLI_ONLY = {
     ...OFFICIAL_CLI_ONLY,
     login: "logging in is a QR scan by the owner; the MCP server serves an account already logged in",

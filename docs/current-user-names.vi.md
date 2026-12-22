@@ -2,7 +2,7 @@
 
 [English](current-user-names.md)
 
-Trang này nói cách client gọi tên một người trong mọi đầu ra. Khi trang này và [command reference](../skill/references/command-reference.md) khác nhau, command reference là bản đúng.
+Trang này nói cách client gọi tên một người trong mọi đầu ra. Khi trang này và [command reference](../skills/zalo-cli/references/commands.md) khác nhau, command reference là bản đúng.
 
 ## Cách gọi tên trong 3.0: alias trước tiên, ở mọi nơi
 

@@ -2,10 +2,11 @@
  * CLI surface contract — every command group, every subcommand, and the
  * flags that change behavior rather than just formatting.
  *
- * COMMAND_SURFACE below is the machine-checkable twin of
- * skill/references/command-reference.md. When a subcommand is added,
- * renamed or removed, this suite fails until the manifest is updated —
- * which is the cue to update the docs listed in AGENTS.md §10 too.
+ * COMMAND_SURFACE below is the machine-checkable twin of the command
+ * reference, skills/zalo-cli/references/ (one file per command group). When a
+ * subcommand is added, renamed or removed, this suite fails until the manifest
+ * is updated, and the last block fails until the group's reference file has a
+ * row for it — the cue to update the docs listed in AGENTS.md §10 too.
  *
  * Runs entirely offline against a throwaway HOME, so no Zalo session is
  * needed and the real ~/.zalo-agent-cli/ is never read.
@@ -17,6 +18,8 @@
 import { SANDBOX_HOME } from "../helpers/sandbox.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { runCli } from "../helpers/cli.js";
 import { checkCli, runCliFast } from "../helpers/cli-fast.js";
 
@@ -659,5 +662,48 @@ describe("clean-state behavior (no credentials present)", () => {
             // read "no profile" as success (seen live 2026-09-30 after a logout).
             assert.equal(code, 1, "no profile is a failure");
         });
+    });
+});
+
+describe("the command reference documents the surface", () => {
+    // skills/zalo-cli/references/ holds one file per command group; its first line names the group(s) it covers in
+    // backticks ("# Messages — `msg` (27 commands)"), and each command is a table row whose first cell starts with it,
+    // by its full path or the end of it (`| \`send <threadId> …` in msg.md, `| \`status` under `cloud key`), or names
+    // it as an alternative in a shared row (`| \`group pending <id>\` / \`accept\` | …`).
+    const DIR = resolve(import.meta.dirname, "..", "..", "skills", "zalo-cli", "references");
+    const files = readdirSync(DIR)
+        .filter((f) => f.endsWith(".md"))
+        .map((f) => ({ f, text: readFileSync(join(DIR, f), "utf8") }));
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
+    const firstCells = (text) =>
+        text
+            .split("\n")
+            .filter((l) => l.startsWith("| `"))
+            .map((l) => l.slice(2, l.indexOf(" | ", 2)));
+    const NESTED = { ...OA_SUBGROUPS, ...MCP_SUBGROUPS, ...ACCOUNT_SUBGROUPS, ...CLOUD_SUBGROUPS };
+    const paths = [
+        ...TOP_LEVEL.filter((t) => !(t in COMMAND_SURFACE)).map((t) => [t]),
+        ...Object.entries(COMMAND_SURFACE).flatMap(([g, subs]) =>
+            subs.filter((sub) => !(`${g} ${sub}` in NESTED)).map((sub) => [g, sub]),
+        ),
+        ...Object.entries(NESTED).flatMap(([p, subs]) => subs.map((sub) => [...p.split(" "), sub])),
+    ];
+
+    it("reads a plausible reference (so an empty folder cannot pass)", () => {
+        assert.ok(files.length >= 25, `only ${files.length} reference files`);
+        assert.ok(paths.length >= 300, `only ${paths.length} commands`);
+    });
+
+    it("every command has a row in its group's reference file (all misses listed)", () => {
+        const missing = [];
+        for (const path of paths) {
+            const own = files.filter(({ text }) => text.split("\n")[0].includes(`\`${path[0]}\``));
+            const ends = path.map((_, i) => path.slice(i).map(esc).join(" "));
+            const re = new RegExp(`\`(?:${ends.join("|")})(?=[\\s\`])`);
+            if (!own.some(({ text }) => firstCells(text).some((c) => re.test(c)))) {
+                missing.push(`${path.join(" ")} (${own.map((o) => o.f).join(", ") || "no file names the group"})`);
+            }
+        }
+        assert.deepEqual(missing, [], "commands the reference does not document");
     });
 });

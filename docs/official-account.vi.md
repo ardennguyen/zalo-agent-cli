@@ -45,7 +45,7 @@ zalo-agent oa login --app-id <APP_ID> --secret <SECRET> --callback-host https://
 
 ## Lệnh
 
-Tổng cộng **94 lệnh**: 70 lệnh trong nhóm `oa`, 18 lệnh trong nhóm `zbs` và 6 lệnh trong nhóm `social` ([Social API](#social-api-social)). Zalo Bot (`bot …`, 15 lệnh) có trang riêng: [zalo-bot.vi.md](zalo-bot.vi.md). Mọi lệnh đều nhận `--oa-id <id>` (mặc định `default`) để quản lý nhiều OA, và `--json` để xuất kết quả dạng máy đọc. Mọi tùy chọn và giá trị mặc định có trong [`skill/references/oa-command-reference.md`](../skill/references/oa-command-reference.md); trang này cho thấy dáng của từng nhóm.
+Tổng cộng **94 lệnh**: 70 lệnh trong nhóm `oa`, 18 lệnh trong nhóm `zbs` và 6 lệnh trong nhóm `social` ([Social API](#social-api-social)). Zalo Bot (`bot …`, 15 lệnh) có trang riêng: [zalo-bot.vi.md](zalo-bot.vi.md). Mọi lệnh đều nhận `--oa-id <id>` (mặc định `default`) để quản lý nhiều OA, và `--json` để xuất kết quả dạng máy đọc. Mọi tùy chọn và giá trị mặc định có trong [`skills/zalo-cli/references/oa-command-reference.md`](../skills/zalo-cli/references/oa-command-reference.md); trang này cho thấy dáng của từng nhóm.
 
 ### Setup & Auth
 
@@ -259,7 +259,7 @@ done
 
 **Chữ ký:** theo tài liệu webhook OA của Zalo, mỗi event có header `X-ZEvent-Signature: mac=sha256(app_id + body + timestamp + OA secret key)` — một SHA-256 thường (hex) trên chuỗi nối `app_id` của body, body thô đúng như được gửi, `timestamp` của body và OA secret key, **không phải** HMAC. Listener tính lại, so sánh thời gian hằng định, và trả 401 cho chữ ký sai hoặc thiếu.
 
-**Events:** `--events` nhận mọi tên event trong tài liệu OA và ZBS của Zalo: follow/unfollow, tin nhắn đến (`user_send_*`, `user_click_chatnow`), vòng đời tin nhắn (`user_seen_message`, `user_received_message`, `user_reacted_message`, `oa_reacted_message`), các event `oa_send_*`, người dùng ẩn danh, quản lý người dùng, widget, quản lý nhóm GMF và tin nhắn nhóm, gọi thoại, `extension_purchased` và các event ZBS — danh sách đầy đủ ở [`skill/references/oa-command-reference.md`](../skill/references/oa-command-reference.md). Lọc theo một tên Zalo không công bố thì listener cảnh báo ngay khi khởi động, vì bộ lọc đó không bao giờ khớp. Event `follow`/`unfollow` xác định người dùng qua `follower.id`.
+**Events:** `--events` nhận mọi tên event trong tài liệu OA và ZBS của Zalo: follow/unfollow, tin nhắn đến (`user_send_*`, `user_click_chatnow`), vòng đời tin nhắn (`user_seen_message`, `user_received_message`, `user_reacted_message`, `oa_reacted_message`), các event `oa_send_*`, người dùng ẩn danh, quản lý người dùng, widget, quản lý nhóm GMF và tin nhắn nhóm, gọi thoại, `extension_purchased` và các event ZBS — danh sách đầy đủ ở [`skills/zalo-cli/references/oa-command-reference.md`](../skills/zalo-cli/references/oa-command-reference.md). Lọc theo một tên Zalo không công bố thì listener cảnh báo ngay khi khởi động, vì bộ lọc đó không bao giờ khớp. Event `follow`/`unfollow` xác định người dùng qua `follower.id`.
 
 Listener giới hạn body tối đa 1 MB. Listener **trả 200 ngay khi nhận** event rồi mới in ra, vì Zalo đòi 200 trong vòng 2 giây. Khi Zalo gửi lại một event (header `num_retry`), kết quả JSON có `_num_retry` và dòng in ra ghi rõ đó là lần gửi lại, để không xử lý nhầm thành event mới. Một GET kèm `?hub.challenge=<x>` được trả lại nguyên giá trị: đây là tiện ích riêng của listener cho các công cụ kiểm tra webhook theo cách đó, không thuộc cơ chế webhook của Zalo.
 
@@ -277,7 +277,7 @@ Listener giới hạn body tối đa 1 MB. Listener **trả 200 ngay khi nhận*
 
 ## Mã lỗi thường gặp
 
-Lỗi từ Zalo được in dạng `OA API error <mã>: <thông báo của Zalo> (<ý nghĩa của mã>). <Cách xử lý>` (`ZBS API error <mã>: …` với endpoint ZBS) và lệnh thoát với mã 1. Ý nghĩa lấy từ bảng mã lỗi trong tài liệu OA và ZBS của Zalo; danh sách đầy đủ CLI biết có trong [bản tham chiếu](../skill/references/oa-command-reference.md#errors).
+Lỗi từ Zalo được in dạng `OA API error <mã>: <thông báo của Zalo> (<ý nghĩa của mã>). <Cách xử lý>` (`ZBS API error <mã>: …` với endpoint ZBS) và lệnh thoát với mã 1. Ý nghĩa lấy từ bảng mã lỗi trong tài liệu OA và ZBS của Zalo; danh sách đầy đủ CLI biết có trong [bản tham chiếu](../skills/zalo-cli/references/oa-command-reference.md#errors).
 
 | Mã | Ý nghĩa | Cách xử lý |
 |------|---------|-----|
@@ -439,7 +439,7 @@ zalo-agent social status
 | Auto-login trước lệnh | Có | Không — `oa` tự quản lý token riêng |
 | Số lệnh | 228 (trong tổng 322 lệnh CLI) | 94 (70 `oa` + 18 `zbs` + 6 `social`) |
 | Realtime | WebSocket (`listen`) | Webhook HTTP (`oa listen`) |
-| Qua MCP | 36 tool (xem [mcp-guide](../skill/references/mcp-guide.md)) | Tool `zalo_official` (mọi lệnh trừ đăng nhập và `oa listen`) |
+| Qua MCP | 36 tool (xem trang [MCP Server](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server-(VN)) trên wiki) | Tool `zalo_official` (mọi lệnh trừ đăng nhập và `oa listen`) |
 
 > [!NOTE]
 > Qua MCP, tool `zalo_official` chạy các lệnh này theo tên lệnh CLI, ví dụ `{"command": "oa msg text", "args": ["<uid>", "..."]}`, trên các lần đăng nhập chính thức. `oa login`, `oa setup`, `oa init`, `oa listen`, `social setup` và `social login` vẫn chỉ chạy trên CLI: chúng nhận secret, mở trình duyệt, hoặc chạy một máy chủ.
@@ -449,7 +449,7 @@ zalo-agent social status
 ## Tài liệu liên quan
 
 - [docs/official-account.md](official-account.md) — bản tiếng Anh của tài liệu này
-- [skill/references/oa-command-reference.md](../skill/references/oa-command-reference.md) — mọi tùy chọn của `oa` và `zbs`, các event webhook, mã lỗi (tiếng Anh)
-- [skill/references/command-reference.md](../skill/references/command-reference.md) — tham chiếu đầy đủ mọi lệnh (nguồn chuẩn)
+- [skills/zalo-cli/references/oa-command-reference.md](../skills/zalo-cli/references/oa-command-reference.md) — mọi tùy chọn của `oa` và `zbs`, các event webhook, mã lỗi (tiếng Anh)
+- [skills/zalo-cli/references/commands.md](../skills/zalo-cli/references/commands.md) — tham chiếu đầy đủ mọi lệnh (nguồn chuẩn)
 - [INSTALLATION.vi.md](../INSTALLATION.vi.md) / [INSTALLATION.md](../INSTALLATION.md) — cài đặt, cấu hình MCP client, thiết lập OA
 - [Wiki: Official Account (VN)](https://github.com/ardennguyen/zalo-agent-cli/wiki/Official-Account-(VN))

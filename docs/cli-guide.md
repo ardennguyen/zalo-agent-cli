@@ -1,7 +1,7 @@
 
 # Zalo Agent CLI
 
-> **The CLI guide, not a skill.** This folder (`skill/`, kept at its old path) is the CLI's reference documentation: this guide and `references/`. The Agent Skills for AI clients are in [`../skills/`](../skills/) (one small skill per task, written for the MCP tools, plus `zalo-cli` for shell use); install them with `zalo-mcp init --skills` or by copying the folders ([docs/skills.md](../docs/skills.md)).
+> **The CLI guide for people, by task.** The exhaustive command reference is the `zalo-cli` skill's [`references/`](../skills/zalo-cli/references/commands.md), one file per command group. AI agents in a shell use the [`zalo-cli`](../skills/zalo-cli/SKILL.md) skill; AI clients of the MCP server use the eight MCP skills in [`../skills/`](../skills/) ([skills.md](skills.md)).
 
 Automate Zalo messaging, groups, contacts, payments, and real-time events via `zalo-agent` CLI.
 
@@ -9,11 +9,11 @@ Automate Zalo messaging, groups, contacts, payments, and real-time events via `z
 Handles: login/logout, messaging (text/image/file/sticker/voice/video/link), reactions, mentions, recall, message history, friends, groups, conversations, profile, polls, reminders, auto-reply, quick messages, labels, catalogs, listen (WebSocket), webhooks, local SQLite cache + mobile sync, bank cards, VietQR, multi-account with proxy, **Official Account (OA) API v3.0** (OAuth login, OA messaging, followers, tags, articles, store, webhook listener), **MCP Server** (Model Context Protocol for Claude Code and MCP clients).
 Does NOT handle: Zalo Mini App, Zalo Ads, ZNS templates, non-Zalo platforms.
 
-Surface: **349 CLI commands** across 45 command containers (27 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook`) + **39 MCP tools**. The exhaustive list is `references/command-reference.md` — that file is generated from source and is authoritative whenever this file is less specific.
+Surface: **349 CLI commands** across 45 command containers (27 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook`) + **39 MCP tools**. The exhaustive list is [the command reference](../skills/zalo-cli/references/commands.md) — that file is generated from source and is authoritative whenever this file is less specific.
 
 ## Prerequisites
 
-Use `--account <ID>` (or `ZALO_ACCOUNT=<ID>`) on any personal-account CLI command, `listen`, or `mcp start` to pin an exact registered numeric account for that process without mutating the shared active account in `accounts.json`. For `listen` and `mcp start`, the pinned account is preserved across reconnect/retry; without `--account`, the active-at-startup account is pinned. This lets multiple accounts run live simultaneously (one `mcp start` or `listen` process per account, plus concurrent CLI calls with `--account <ID>`). See [English](../docs/account-pinning.md) / [Tiếng Việt](../docs/account-pinning.vi.md).
+Use `--account <ID>` (or `ZALO_ACCOUNT=<ID>`) on any personal-account CLI command, `listen`, or `mcp start` to pin an exact registered numeric account for that process without mutating the shared active account in `accounts.json`. For `listen` and `mcp start`, the pinned account is preserved across reconnect/retry; without `--account`, the active-at-startup account is pinned. This lets multiple accounts run live simultaneously (one `mcp start` or `listen` process per account, plus concurrent CLI calls with `--account <ID>`). See [English](account-pinning.md) / [Tiếng Việt](account-pinning.vi.md).
 - **Requires**: `zalo-agent` CLI pre-installed by user (`zalo-agent --version` to verify)
 - **Node.js 22+**
 - See [installation guide](https://github.com/ardennguyen/zalo-agent-cli/blob/main/INSTALLATION.md) for setup
@@ -21,11 +21,11 @@ Use `--account <ID>` (or `ZALO_ACCOUNT=<ID>`) on any personal-account CLI comman
 
 ## Core Workflow
 1. Check status: `zalo-agent status`
-2. If not logged in → follow Login flow (`references/login-flow.md`)
-3. Execute command (Quick Reference below or `references/command-reference.md`)
+2. If not logged in → follow Login flow ([login-flow.md](../skills/zalo-cli/references/login-flow.md))
+3. Execute command (Quick Reference below or [the command reference](../skills/zalo-cli/references/commands.md))
 4. Append `--json` for machine-readable output
-5. For continuous monitoring → `listen --webhook` (`references/listen-mode-guide.md`)
-6. When running as an MCP server inside an AI client → use the 39 MCP tools: every CLI command has an MCP action (the official `oa`/`zbs`/`social`/`bot` commands through `zalo_official`) (messages, long-poll waiting, search, user lookup, conversations, groups, friends, profile, catalog, bank, auto-replies, quick messages, labels, reminders, notes/pins, polls, sync stages, the zCloud index); shell out to the CLI only for the CLI-only commands listed in `references/mcp-guide.md` (login, the account registry, the daemon and fleet, `cloud get`, `db …`, `oa …`)
+5. For continuous monitoring → `listen --webhook` ([listen-mode-guide.md](../skills/zalo-cli/references/listen-mode-guide.md))
+6. When running as an MCP server inside an AI client → use the 39 MCP tools: every CLI command has an MCP action (the official `oa`/`zbs`/`social`/`bot` commands through `zalo_official`) (messages, long-poll waiting, search, user lookup, conversations, groups, friends, profile, catalog, bank, auto-replies, quick messages, labels, reminders, notes/pins, polls, sync stages, the zCloud index); shell out to the CLI only for the CLI-only commands listed in [mcp-tools.md](../skills/zalo-cli/references/mcp-tools.md) (login, the account registry, the daemon and fleet, `cloud get`, `db …`, `oa …`)
 
 ## Quick Reference
 
@@ -60,7 +60,7 @@ zalo-agent login --credentials ./creds.json
 The QR login follows Zalo's own login sequence (the only one: `ZALO_QR_FLOW=legacy` was removed in 3.0.0 and is refused). An account that has a trusted device is asked to scan a second QR once more, and the CLI becomes a trusted companion device on the account (visible in the phone's linked devices).
 A QR re-login keeps the account's device id while its saved login is on this machine, so Zalo's offline queue for it survives; `login` says `Device: the same device id` or `a new device id` (`--verbose` lists the control queues it read). On the phone each QR login is a new entry in the device list and the older entry is logged out. **Zalo keeps one web login per account:** a QR login into Zalo in a browser anywhere logs this one out, so the user should use the phone or the Zalo desktop app beside the CLI, not a browser.
 CRITICAL: each QR lasts about 100 s; run in the background (`&`) a login shows up to 5 codes, then ends with `Login timed out`. QR server is temporary and local-only. Scan via **Zalo app QR Scanner** (NOT camera).
-Details: `references/login-flow.md`
+Details: [login-flow.md](../skills/zalo-cli/references/login-flow.md)
 
 ### Messaging
 ```bash
@@ -133,7 +133,7 @@ zalo-agent listen --save ./logs                            # Save JSONL locally
 ```
 Default `--events` is `message,friend,group,reaction,read` (all five event types); `typing`, `upload`, `catalog`, `reminder` and `devices` are opt-in extras.
 Every received message is also written to the per-account SQLite cache (`zalo.db`) and its media auto-downloaded. Reactions, recalls, delivery receipts, board changes, read state from your other devices and "you left this group" are stored too, on every run — `--events` decides what is printed, not what is kept. Only **one** live socket per account (enforced by `daemon.lock`, shared with `mcp start`). A foreground `listen` stays connected; **`listen -d` runs on-demand** (3.0): it parks the socket when idle and catches up from Zalo's offline queue on the next wake, so what arrived meanwhile comes late, flagged `catchUp: true` (set `presence.mode` to `always-on` for real time). Beside the listener it also emits `account_state`, `group_gone`, `storage_quota` and `queue_overflow` events.
-Production-ready with `-d`/`--daemon` or pm2. Details: `references/listen-mode-guide.md`
+Production-ready with `-d`/`--daemon` or pm2. Details: [listen-mode-guide.md](../skills/zalo-cli/references/listen-mode-guide.md)
 
 ### Local Cache & Sync
 ```bash
@@ -219,7 +219,7 @@ zalo-agent group add-member <gID> <uid>         # Add
 zalo-agent group remove-member <gID> <uid> --yes  # Remove (destructive: --yes, or --dry-run to preview)
 zalo-agent group rename <gID> "New Name"        # Rename
 ```
-Full commands: `references/command-reference.md`
+Full commands: [the command reference](../skills/zalo-cli/references/commands.md)
 
 ### Bank & VietQR (60+ VN banks)
 ```bash
@@ -263,7 +263,7 @@ zalo-agent social login                                          # A Zalo user l
 zalo-agent social me                                             # Their app-scoped id, name, avatar
 ```
 OA and ZBS use official Zalo APIs (no ban risk), with their own OAuth login, separate from the personal account. `oa msg` sends consultation messages only: transaction and promotion messages are ZBS templates (`zbs send`/`zbs uid`). `oa store`, `oa menu`, `oa msg list` and `oa msg status` were removed in 3.0.0 (`zbs status` replaces the last). Destructive or paying commands (`follower delete-info`, `userfield delete`, `tag remove`, `purchase …`, `article remove`, `group remove-members`, `group delete`) need `--yes`.
-Full reference: `references/oa-command-reference.md`
+Full reference: [oa-command-reference.md](../skills/zalo-cli/references/oa-command-reference.md)
 
 ### MCP Server (Model Context Protocol)
 ```bash
@@ -284,7 +284,7 @@ zalo-agent mcp mark-read <cursor> -c <bot> --json   # Advance consumer read curs
 ```
 The `zalo-mcp` deployment wrapper (`zalo-mcp` or `node mcp-server.js`) spawns `zalo-agent mcp start` when given no subcommand, and forwards any CLI subcommand (`zalo-mcp --account <ID> conv recent --json`, `zalo-mcp login`, etc.) directly to `zalo-agent`. Both the **MCP tool surface** and the **flag surface** (`--account`, `--http`, `--auth`, `--host`, `--cert`, `--key`, `--client-id`, `--client-secret`, `--public-url`, `--issuer-url`, `-w`/`--webhook`, `--webhook-secret`, `--config`, `--no-self-heal`, `--no-delivered-receipts`, `--log-level`, `-d`/`--daemon`, `--stop`, `--status`, plus global storage flags) are identical. Note that a deployed `zalo-mcp` folder serves the `@ardennguyen/zalo-agent-cli` version installed inside its `node_modules/` (update with `zalo-mcp.ps1 update` / `./zalo-mcp.sh update`).
 
-To run **multiple Zalo accounts live at once**, launch one MCP server per account with `--account <ID>` (e.g. multiple entries in the project's `.mcp.json` `mcpServers` for stdio, or `claude mcp add` per account, or separate `--http <port>` instances on a VPS) and pass `--account <ID>` when shelling out to CLI commands. See `references/mcp-guide.md`.
+To run **multiple Zalo accounts live at once**, launch one MCP server per account with `--account <ID>` (e.g. multiple entries in the project's `.mcp.json` `mcpServers` for stdio, or `claude mcp add` per account, or separate `--http <port>` instances on a VPS) and pass `--account <ID>` when shelling out to CLI commands. See [account-pinning.md](account-pinning.md).
 
 **MCP tools exposed (38 — 37 for the personal account, plus `zalo_official` for the official APIs):**
 
@@ -327,7 +327,7 @@ To run **multiple Zalo accounts live at once**, launch one MCP server per accoun
 | `zalo_file` | Upload a file for a later send when you are not on the server's machine (`upload_begin` gives a one-time `uploadUrl`; `upload` takes `data` or `url`), then pass `{fileId}`; `info`, `list`, `delete` |
 | `zalo_inbox` | Who you are among the agents sharing the account (`whoami`), your presence (`status`), every agent's presence (`agents`), the owner's guidelines for you (`guidelines`), the Chat history brief of a conversation the rules let you read (`brief`), and the assistant's shared features (scheduled tasks, tasks, reports, workspace files, rules) when `routing.assistant` is set (`assistant`: no `tool` lists them, `tool` + `args` calls one, with the rights of the message you answer, `forMsgId`, else the owner's), whether this engine sent some messages (`origin`, for a program serving several accounts of one owner), and, for the account's Companion only, `handoff` (`threadId`, `msgId`, `to`, `reason?`: an incoming message goes to another agent's queue as if routed to it, nothing posted). What you may do is the owner's Behaviour rules for the people in a conversation; a message you get carries `call` {level, owner, forMsgId}, its sender's rule: every tool takes `forMsgId` (name it while you answer someone's message); naming no message, a signed-in connection (any agent's key or approved OAuth sign-in included) acts for the owner, and only an agent on a server that asks for no token may then just look things up (`FOR_MSG_REQUIRED`) |
 
-Sync requests share the daemon socket and lock. Reuse requestId and arguments after a timeout; keep polling the same job. Ten jobs are held in RAM, lost on restart. No safe cancellation is exposed. Never initiate restore merely because coverage reports a gap. [Details](../docs/mcp-sync.md) / [Tiếng Việt](../docs/mcp-sync.vi.md).
+Sync requests share the daemon socket and lock. Reuse requestId and arguments after a timeout; keep polling the same job. Ten jobs are held in RAM, lost on restart. No safe cancellation is exposed. Never initiate restore merely because coverage reports a gap. [Details](mcp-sync.md) / [Tiếng Việt](mcp-sync.vi.md).
 
 **Coverage — what MCP exposes vs what needs the CLI:**
 
@@ -367,7 +367,7 @@ Use stdio mode for local Claude Code, HTTP mode for VPS deployments. In HTTP mod
 
 - **Files when you are not on the server's machine.** A path is read only for a caller on the machine the server runs on. From anywhere else, give a file as `{data: <base64>, name}` (small files), `{url}` (the server downloads it) or `{fileId}`; for a large file call `zalo_file` `upload_begin`, `PUT` the file to its `uploadUrl` (no token), then pass the `fileId`. A path from a remote caller is refused with exactly this advice.
 
-The server sends these as its `instructions` when a client connects; they are repeated here for agents that read the skill. One concept has one name in every tool input and reply:
+The server sends these as its `instructions` when a client connects; they are repeated here for agents that read this guide. One concept has one name in every tool input and reply:
 
 | Concept | Name | Notes |
 |---|---|---|
@@ -386,10 +386,10 @@ The server sends these as its `instructions` when a client connects; they are re
 - **Names are alias first:** `senderName` (and `displayName`, `dName`) is the alias the owner set, else the contact name Zalo shows the owner (a profile name that differs from the Zalo name), else the Zalo name; `senderAlias` is the alias or `null`, `senderZaloName` the name the sender goes by on Zalo. Quote `senderName` to the owner; use `senderZaloName` when the sender's own name matters.
 - **A refused call says why** in its error text. Fix the argument it names; do not repeat the same call.
 
-Full reference: `references/mcp-guide.md`
+Full reference: [mcp-tools.md](../skills/zalo-cli/references/mcp-tools.md) (the tools), [configuration.md](configuration.md) (`mcp-config.json`) and the wiki's [MCP Server](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) page
 
 ### Other: profile, conv, poll, reminder, auto-reply, quick-msg, label, catalog
-Full commands: `references/command-reference.md`
+Full commands: [the command reference](../skills/zalo-cli/references/commands.md)
 
 ```bash
 zalo-agent --json label create "Đối tác" --color "#4BC377"   # one new label; a name already used is refused
@@ -417,14 +417,14 @@ Every write changes something. 26 of the 27 have been answered by a live account
 
 | File | Contents |
 |------|----------|
-| `references/command-reference.md` | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 349 commands + 39 MCP tools) |
-| `references/mcp-guide.md` | MCP tools, parameters, return shapes, `mcp-config.json`, architecture (Vietnamese) |
-| `references/oa-command-reference.md` | Official Account, ZBS, Social API and Zalo Bot reference: every `oa`/`zbs`/`social`/`bot` command, webhook events and signature, error codes, ZBS permissions, webhook checklist |
-| `references/login-flow.md` | QR login, headless credentials login, multi-account, proxy formats, troubleshooting |
-| `references/listen-mode-guide.md` | Listener flags, webhook payloads, JSONL archival, pm2 deployment, local cache behavior |
-| `evals/eval-scenarios.md` | Behavior + security eval scenarios for this skill |
+| [the command reference](../skills/zalo-cli/references/commands.md) | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 349 commands + 39 MCP tools) |
+| [MCP Server (wiki)](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) | MCP tools, parameters, return shapes, architecture (English and Vietnamese pages) |
+| [oa-command-reference.md](../skills/zalo-cli/references/oa-command-reference.md) | Official Account, ZBS, Social API and Zalo Bot reference: every `oa`/`zbs`/`social`/`bot` command, webhook events and signature, error codes, ZBS permissions, webhook checklist |
+| [login-flow.md](../skills/zalo-cli/references/login-flow.md) | QR login, headless credentials login, multi-account, proxy formats, troubleshooting |
+| [listen-mode-guide.md](../skills/zalo-cli/references/listen-mode-guide.md) | Listener flags, webhook payloads, JSONL archival, pm2 deployment, local cache behavior |
+| [tests/evals/eval-scenarios.md](../tests/evals/eval-scenarios.md) | Behavior + security eval scenarios for the `zalo-cli` skill (maintainers) |
 
-When any of these disagree, `references/command-reference.md` wins — it is generated by reading `src/` directly.
+When any of these disagree, [the command reference](../skills/zalo-cli/references/commands.md) wins — it is generated by reading `src/` directly.
 
 ## Key Constraints
 - **1 WebSocket per account** — `listen` and `mcp start` share one socket (`daemon.lock`). Another session of the same login taking it (close 3000) is never fought: an always-on daemon exits 3; an on-demand one (the default for `listen -d` and `mcp start --http`) stays up **yielded** and refuses every request with `YIELDED` until the user closes the other session and takes the account back (`presence resume --yes`, or `zalo_profile` `presence_resume` with `confirm`). **Never resume on your own initiative.**
@@ -432,7 +432,7 @@ When any of these disagree, `references/command-reference.md` wins — it is gen
 - **Leave is yours, disperse is everyone's.** `group leave` (`zalo_group` `leave`) removes only this account; the owner of a group with other members must name the next owner (`--new-owner <userId>` / `newOwner`) or let Zalo pick (`--random-owner` / `randomOwner: true`), as Zalo asks. `group disperse` deletes the group for every member and only the owner can. Both read the group first and refuse what Zalo would not allow before anything is sent.
 - **Mutual groups**: `friend info`/`find` and `zalo_lookup_user` include `mutualGroups` (count and names, Zalo's "Nhóm chung (N)"); `friend common-groups` / `zalo_friend common_groups` for several users at once.
 - **Leaving a group deletes its local history**, as Zalo does: `group leave`/`disperse` (and `zalo_group` `leave`/`disperse`) on success, and being removed, blocked or the group disbanded (seen by a running listener, or by group info). `groups.onLeave: "keep"` (storage.json, `ZALO_GROUPS_ON_LEAVE`, or the live policy) keeps it, flagged `gone: true, leftAt, goneReason`; sends to a gone group are refused. Purged history never comes back. Tell the user this before confirming a leave.
-- **Destructive CLI commands need `--yes`** — `msg undo`/`delete`, `group leave`/`remove-member`/`disperse`/…, `friend remove`/`block`/`reject`/`undo-request`, `conv delete`/`forget`, `poll lock`, `reminder remove`, `logout`, `account remove` and the rest Zalo asks about. Without it nothing is sent and the exit code is `2`; `--dry-run` previews (exit 0). Ask the user before adding `--yes` on their behalf, as for the MCP guarded actions. The list: `references/command-reference.md` § Global Behavior
+- **Destructive CLI commands need `--yes`** — `msg undo`/`delete`, `group leave`/`remove-member`/`disperse`/…, `friend remove`/`block`/`reject`/`undo-request`, `conv delete`/`forget`, `poll lock`, `reminder remove`, `logout`, `account remove` and the rest Zalo asks about. Without it nothing is sent and the exit code is `2`; `--dry-run` previews (exit 0). Ask the user before adding `--yes` on their behalf, as for the MCP guarded actions. The list: [the command reference](../skills/zalo-cli/references/commands.md) § Global Behavior
 - **1 db writer per account** — `daemon.lock` enforces it; `account remove` and `logout --purge` refuse while a `listen` daemon holds it
 - `cliMsgId` required for: react, undo, and rebuilding a `--quote` payload → get from `--json send` (the real wire id, not a guess) or `--json listen`; `msg delete`/`msg undo` also find it in the local cache on their own
 - Mentions only in groups (`-t 1`)
@@ -453,10 +453,10 @@ When any of these disagree, `references/command-reference.md` wins — it is gen
 - `catalog` commands need Zalo Shop turned on (`catalog register on`). An account with no zBusiness package then has its default catalog; a zBusiness package sets how many catalogs and products it may create (`account status` shows the limits)
 
 ## Security Model
-- **No code execution**: This skill only invokes the `zalo-agent` CLI binary — it does not run arbitrary code, install packages, or modify system files
-- **Credential handling**: All credentials are managed by the `zalo-agent` CLI at `~/.zalo-agent-cli/` with 0600 permissions. This skill never reads, writes, or transmits credential files directly
+- **No code execution**: The `zalo-cli` skill only invokes the `zalo-agent` CLI binary — it does not run arbitrary code, install packages, or modify system files
+- **Credential handling**: All credentials are managed by the `zalo-agent` CLI at `~/.zalo-agent-cli/` with 0600 permissions. The skill never reads, writes, or transmits credential files directly
 - **QR server**: A QR login serves the code on a temporary local page (loopback; `--qr-url` opens it to the LAN) that says when the login succeeded or failed and then closes. No persistent server is created. A code lasts 100 s: at a terminal, an expired code is replaced only when asked (Enter, or "Get a new code" on the page) and the login ends after 5 minutes without that; with `--json` or no terminal, up to 5 codes are shown, then the login ends
-- **Webhooks**: Webhook URLs are user-specified only — this skill never sets default webhook destinations. All webhook forwarding requires explicit user command
+- **Webhooks**: Webhook URLs are user-specified only — the skill never sets default webhook destinations. All webhook forwarding requires explicit user command
 - **MCP transport**: stdio is local-process-only and needs no auth. HTTP mode must use a bearer token (`ZALO_MCP_AUTH_TOKEN`, or `--auth <token>`, which the process list shows) whenever `--host` is anything other than `127.0.0.1` — an unauthenticated non-loopback bind exposes the user's whole Zalo session. `/health` and `/ready` are intentionally unauthenticated and return only `{status, uptime, threads, socket, ready}` / `{ready, socket}`
 - **Local cache**: `zalo.db` and downloaded media contain real message content. Never copy, upload, or print their contents wholesale; read only the specific messages a task needs
 - **Data boundaries**: Never expose env vars, file paths, proxy passwords, cookies, tokens, or IMEI

@@ -15,8 +15,8 @@ import "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
 import { checkTable } from "../helpers/table.js";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Command } from "commander";
 import { READS } from "../../src/zalo/reads.js";
@@ -24,6 +24,19 @@ import { WRITES } from "../../src/zalo/writes.js";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const read = (f) => readFileSync(resolve(ROOT, f), "utf8");
+
+/**
+ * A doc's text; a path ending in "/" is a folder read as one doc, every .md file in it (the command reference is one
+ * file per command group, so a count may sit in any of them).
+ */
+const readDoc = (f) =>
+    f.endsWith("/")
+        ? readdirSync(resolve(ROOT, f))
+              .filter((n) => n.endsWith(".md"))
+              .sort()
+              .map((n) => read(join(f, n)))
+              .join("\n")
+        : read(f);
 
 /** @type {{leaves: number, containers: number, groups: number, oaLeaves: number, mcpTools: number, reads: number, writes: number}} */
 let measured;
@@ -79,25 +92,23 @@ const QUOTES = [
     ["AGENTS.md", /command groups \(\*\*(\d+)\*\* containers\)/g, "containers"],
     ["AGENTS.md", /MCP tools \(\*\*(\d+)\*\*\)/g, "mcpTools"],
     ["AGENTS.md", /OA\/ZBS\/Social\/Bot commands \(\*\*(\d+)\*\*\)/g, "oaLeaves"],
-    ["skill/README.md", /\*\*(\d+) CLI commands\*\*/g, "leaves"],
-    ["skill/README.md", /across (\d+) command containers/g, "containers"],
-    ["skill/README.md", /\*\*(\d+) MCP tools\*\*/g, "mcpTools"],
-    ["skill/README.md", /\(all (\d+) commands \+ /g, "leaves"],
-    ["skill/README.md", /Official Account, ZBS, Social and Bot \(all (\d+) commands\)/g, "oaLeaves"],
-    ["skill/README.md", /use the (\d+) MCP tools/g, "mcpTools"],
-    ["skill/references/command-reference.md", /\*\*(\d+) CLI commands\*\*/g, "leaves"],
-    ["skill/references/command-reference.md", /\*\*(\d+) MCP tools exposed\*\*/g, "mcpTools"],
-    ["skill/references/command-reference.md", /\+ (\d+) MCP tools/g, "mcpTools"],
-    ["skill/references/command-reference.md", /The (\d+) reads \(/g, "reads"],
-    ["skill/references/mcp-guide.md", /Tham chiếu Tools \((\d+) tools\)/g, "mcpTools"],
-    ["skill/references/mcp-guide.md", /đăng ký cả (\d+) tools/g, "mcpTools"],
+    ["docs/cli-guide.md", /\*\*(\d+) CLI commands\*\*/g, "leaves"],
+    ["docs/cli-guide.md", /across (\d+) command containers/g, "containers"],
+    ["docs/cli-guide.md", /\*\*(\d+) MCP tools\*\*/g, "mcpTools"],
+    ["docs/cli-guide.md", /\(all (\d+) commands \+ /g, "leaves"],
+    ["docs/cli-guide.md", /Official Account, ZBS, Social and Bot \(all (\d+) commands\)/g, "oaLeaves"],
+    ["docs/cli-guide.md", /use the (\d+) MCP tools/g, "mcpTools"],
+    ["skills/zalo-cli/references/", /\*\*(\d+) CLI commands\*\*/g, "leaves"],
+    ["skills/zalo-cli/references/", /\*\*(\d+) MCP tools exposed\*\*/g, "mcpTools"],
+    ["skills/zalo-cli/references/", /\+ (\d+) MCP tools/g, "mcpTools"],
+    ["skills/zalo-cli/references/", /The (\d+) reads \(/g, "reads"],
     ["README.md", /· (\d+) commands ·/g, "leaves"],
     ["README.md", /\*\*(\d+) commands\*\* covering/g, "leaves"],
     ["README.md", /(\d+) command groups/g, "groups"],
     ["README.md", /(\d+) nhóm lệnh/g, "groups"],
     ["README.md", /\*\*(\d+) lệnh\*\*/g, "leaves"],
     ["README.md", /· (\d+) lệnh ·/g, "leaves"],
-    ["skill/README.md", /\((\d+) top-level groups/g, "groups"],
+    ["docs/cli-guide.md", /\((\d+) top-level groups/g, "groups"],
     ["INSTALLATION.md", /all (\d+) commands/g, "leaves"],
     ["docs/agent-notes.md", /\*\*(\d+)\*\* invokable leaves \(\d+ personal \+ \d+ OA\/ZBS\/Social\/Bot\)/g, "leaves"],
     [
@@ -106,7 +117,7 @@ const QUOTES = [
         "personalLeaves",
     ],
     ["docs/agent-notes.md", /\*\*\d+\*\* invokable leaves \(\d+ personal \+ (\d+) OA\/ZBS\/Social\/Bot\)/g, "oaLeaves"],
-    ["skill/references/oa-command-reference.md", /\*\*(\d+) commands\*\* \(/g, "oaLeaves"],
+    ["skills/zalo-cli/references/oa-command-reference.md", /\*\*(\d+) commands\*\* \(/g, "oaLeaves"],
     ["docs/agent-notes.md", /is a table of (\d+) reads/g, "reads"],
     ["docs/agent-notes.md", /There are (\d+) reads and \d+ writes now/g, "reads"],
     ["docs/agent-notes.md", /There are \d+ reads and (\d+) writes now/g, "writes"],
@@ -127,7 +138,7 @@ describe("the counts the docs quote are the code's", () => {
             QUOTES,
             ([file, re, what]) => `${file}: ${re.source.slice(0, 48)} (${what})`,
             ([file, re, what]) => {
-                const text = read(file);
+                const text = readDoc(file);
                 const found = [...text.matchAll(re)].map((m) => Number(m[1]));
                 assert.ok(found.length > 0, `${file} no longer states this count (the pattern ${re} found nothing)`);
                 const want = what === "personalLeaves" ? measured.leaves - measured.oaLeaves : measured[what];

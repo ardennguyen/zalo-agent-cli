@@ -26,7 +26,7 @@ If you read nothing else, read these.
 6. **Never commit a real person's or account's identifiers** — Zalo ids (plain or noised), names, phone numbers, credentials — in code, comments, tests, fixtures or docs. `npm test` fails on a real-looking id. → §12
 7. **In MCP mode stdout is the JSON-RPC transport.** Every diagnostic uses `console.error()`. → §4
 8. **Re-read a file after writing it.** Concurrent agents work in this tree. → §5, §7
-9. **`skill/references/command-reference.md` wins** when docs disagree. → §10
+9. **The command reference `skills/zalo-cli/references/` wins** when docs disagree. → §10
 10. **Bilingual docs come in pairs.** Update both sides in the same change. → §3, §10
 11. **Three writers to `zalo.db`: the listener (the daemon's bot channel is part of it), sync, and `msg history`'s fetch, plus delete-only purges (quota, group exit).** Nothing else writes rows. → §13
 
@@ -132,7 +132,7 @@ Annotated `src/` tree and runtime storage layout: [`docs/agent-notes.md`](docs/a
 
 Enforced by Prettier + ESLint — do not hand-format.
 
-**`npm run format` covers `src/` and `tests/` only.** Never run prettier by hand on `skill/`, `skills/`, `docs/` or the wiki: those have never been prettier-formatted, so it reformats the whole file instead of your hunk and lands on whatever someone else has uncommitted. Edit them by hand.
+**`npm run format` covers `src/` and `tests/` only.** Never run prettier by hand on `skills/`, `docs/` or the wiki: those have never been prettier-formatted, so it reformats the whole file instead of your hunk and lands on whatever someone else has uncommitted. Edit them by hand.
 
 | Setting | Value |
 |---|---|
@@ -226,15 +226,15 @@ Full checklist, including the wrapper and wiki steps after an engine release: **
 
 ## 10. Documentation map — keep in sync with code changes
 
-`skill/references/command-reference.md` is the **authoritative, exhaustive** CLI reference. When any other doc disagrees with it, that doc is wrong.
+The command reference, `skills/zalo-cli/references/` (one file per command group, index `commands.md`), is the **authoritative, exhaustive** CLI reference. When any other doc disagrees with it, that doc is wrong.
 
 | File | Update when |
 |---|---|
-| `skill/references/command-reference.md` | Any command, subcommand, flag or default (**source of truth**) |
-| `skill/README.md` (the CLI guide; documentation, not a skill) | Any user-visible command surface change |
-| `skills/<name>/SKILL.md` (Agent Skills for AI clients, shipped in npm) | An MCP tool, action or behavior an agent relies on changes (`tests/unit/skills.test.js` checks frontmatter, sizes and tool names) |
-| `skill/references/mcp-guide.md` (VN), `login-flow.md`, `listen-mode-guide.md`, `skill/evals/eval-scenarios.md` | The matching MCP / login / listener / skill behavior changes |
-| `skill/references/oa-command-reference.md` (EN), `docs/official-account.{md,vi.md}`, `docs/zalo-bot.{md,vi.md}` | Any `oa`/`zbs`/`social`/`bot` change |
+| `skills/zalo-cli/references/<group>.md` | Any command, subcommand, flag or default (**source of truth**; `surface.test.js` wants a row per command) |
+| `skills/zalo-cli/SKILL.md`, `docs/cli-guide.md` (the CLI guide for people) | Any user-visible command surface change |
+| `skills/<name>/SKILL.md` (the eight MCP skills, shipped in npm and served over MCP; `zalo-cli` is not) | An MCP tool, action or behavior an agent relies on changes (`tests/unit/skills.test.js` checks frontmatter, sizes and tool names) |
+| `skills/zalo-cli/references/login-flow.md`, `listen-mode-guide.md`, `tests/evals/eval-scenarios.md` | The matching login / listener / skill behavior changes |
+| `skills/zalo-cli/references/oa-command-reference.md` (EN), `docs/official-account.{md,vi.md}`, `docs/zalo-bot.{md,vi.md}` | Any `oa`/`zbs`/`social`/`bot` change |
 | `README.md` (VN/EN) | A command group is added/removed, or a headline feature ships |
 | `INSTALLATION.{md,vi.md}`, `docs/deployment.{md,vi.md}` | Install/update flow, MCP transport/daemon flags, or config keys |
 | `docs/configuration.{md,vi.md}`, `docs/config-samples/**`, wiki `Configuration` ⇄ `Cấu-Hình` | An env var, `mcp-config.json` key, or MCP HTTP/webhook behavior changes (`config-samples.test.js` enforces the samples) |
@@ -250,7 +250,7 @@ CLI commands (**349**), command groups (**45** containers), MCP tools (**39**), 
 
 **Every MCP tool list must match `src/mcp/mcp-tools.js`**: `zalo_get_messages`, `zalo_send_message`, `zalo_list_threads`, `zalo_search_threads`, `zalo_mark_read`, `zalo_get_history`, `zalo_view_media`, `zalo_react`, `zalo_undo`, `zalo_get_group_members`, `zalo_list_conversations`, `zalo_coverage`, `zalo_sync`, `zalo_sync_status`, `zalo_search_messages`, `zalo_lookup_user`, `zalo_forward_message`, `zalo_delete_message`, `zalo_reminder`, `zalo_note`, `zalo_poll`, `zalo_wait_for_message`, `zalo_label`, `zalo_friend`, `zalo_group`, `zalo_read`, `zalo_write`, `zalo_conversation`, `zalo_profile`, `zalo_auto_reply`, `zalo_quick_message`, `zalo_catalog`, `zalo_bank`, `zalo_cloud`, `zalo_sticker`, `zalo_link`, `zalo_official`, `zalo_file`, `zalo_inbox`.
 
-`tests/cli/surface.test.js` is the **machine-checkable twin** of `command-reference.md`. For the wiki, the authoritative EN⇄VN pairing is `_Sidebar.md` in that checkout.
+`tests/cli/surface.test.js` is the **machine-checkable twin** of the command reference. For the wiki, the authoritative EN⇄VN pairing is `_Sidebar.md` in that checkout.
 
 ### Leak check before every wiki push (MANDATORY)
 
@@ -262,7 +262,7 @@ bash ../zalo-agent-cli/.agents/check-wiki-leaks.sh
 
 It fails the push on any of:
 
-1. **Zalo ids** — any digit run of 12 or more. A real thread id once reached `command-reference.md` (`b0f267c`).
+1. **Zalo ids** — any digit run of 12 or more. A real thread id once reached the command reference (`b0f267c`).
 2. **Phone shapes** that are not the known dummies (`0123456789`, `0901234567`).
 3. **Confidential terms** — company/product names and the personal names scrubbed in `b0f267c`.
 

@@ -53,8 +53,7 @@ src/
 │   ├── mcp-config.js     # ~/.zalo-agent-cli/mcp-config.json defaults & merge
 │   └── message-buffer.js  thread-filter.js  thread-name-cache.js  notifier.js
 └── utils/                # Pure helpers (bank BINs, proxy masking, QR, output, quote, …)
-skill/                    # The CLI guide (README.md) + references/ + evals/: documentation, not a skill
-skills/                   # Agent Skills for AI clients: skills/<name>/SKILL.md, shipped in npm
+skills/                   # Agent Skills: skills/<name>/SKILL.md + references/, shipped in npm; zalo-cli/references/ is the command reference
 docs/official-account.md  # Full OA reference (Vietnamese)
 docs/agent-notes.md       # This file
 tests/                    # Test suite — see tests/README.md
@@ -1092,7 +1091,7 @@ Rules for whoever adds or changes an MCP tool:
 `tests/unit/mcp-naming.test.js` enforces the table (banned synonyms, the allowed id names, `msgId` and `userId` in the
 replies, no old names, `threadType` as the same two words everywhere); `tests/unit/mcp-descriptions.test.js` enforces the
 descriptions and the server `instructions` (`src/mcp/instructions.js`, sent to every client on connect). The rules an
-agent that *uses* the tools needs are in those instructions, in the Agent Skills under `skills/` (above all `zalo-messaging` and `zalo-guarded-actions`), and in the "Using the MCP tools" section of `skill/README.md`.
+agent that *uses* the tools needs are in those instructions, in the Agent Skills under `skills/` (above all `zalo-messaging` and `zalo-guarded-actions`), and in the "Using the MCP tools" section of `docs/cli-guide.md`.
 
 ## Defaults follow what Zalo does, and no hidden limit (2026-11-09)
 
@@ -2682,7 +2681,7 @@ The QR image: qr.sepay.vn draws the banks in `BIN_TO_SEPAY` (with logo and frame
 that is not an image, gets the VietQR payload built locally (`src/utils/vietqr.js`, EMVCo/NAPAS 247, CRC-16/CCITT-FALSE)
 and drawn by `qrPng`.
 
-## Agent Skills: `skills/` for AI clients, `skill/` stays the CLI reference (2026-12-22)
+## Agent Skills: `skills/` for AI clients, the command reference inside `zalo-cli` (2026-12-22)
 
 Until 3.17 the one "skill" was `skill/SKILL.md`: 60 KB written for the CLI, plus about 550 KB of references, never in
 the npm package and never served over MCP. Copied into `~/.claude/skills` it loaded the whole CLI guide for an agent
@@ -2692,16 +2691,27 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   for the `zalo_*` MCP tools, frontmatter `name` = the folder name, a `description` that says when to use it, short
   `references/*.md` only where a list is long. They ship in npm (`files`), `zalo-mcp init --skills` installs them into
   `.claude/skills` (Claude Code) and `.agents/skills` (Codex, Antigravity), and a later engine serves them over MCP
-  with the skills extension (`loadSkills('./skills')`). `zalo-cli` is the small skill for shell use; it carries the
-  OpenClaw `metadata`, so ClawHub publishes that folder now.
+  with the skills extension. `zalo-cli` is the skill for shell use; it carries the OpenClaw `metadata`, so ClawHub
+  publishes that folder (slug `zalo-agent`).
+- **`zalo-cli` is never served over MCP** (owner, 2026-12-22: keep the task skills, but the CLI skill over MCP would
+  repeat the `zalo_*` tools as shell commands). Its frontmatter metadata says `"mcp": "false"`;
+  `src/mcp/server-extensions.js` (`servedOverMcp`, `mcpSkillFiles`) leaves such a skill out of `skills/list` and
+  refuses its files, and `zalo-mcp init --skills` installs it only when asked (`--cli`). One marker in the skill, read
+  by both, rather than a name list in two repos.
 - **`tests/unit/skills.test.js`** holds them to it: frontmatter the clients parse, name = folder, sizes (SKILL.md at most
-  10 KB, a folder 32 KB, all of them 96 KB, the descriptions together 6,000 characters, since every client reads every
-  description up front), links that stay inside the skill, only tool names `src/mcp/mcp-tools.js` registers, every tool
-  taught by some skill, and no ids, phones, emails, tokens or internal hosts.
-- **`skill/` keeps its path** and is documentation: `skill/README.md` (the former SKILL.md, frontmatter dropped) and
-  `skill/references/`. The path stays because `skill/references/command-reference.md` is the source of truth quoted by
-  AGENTS.md, tests, `src/` comments and every branch in flight; moving 650 KB under all of them buys nothing. Moving it
-  to `docs/cli-reference/` is a one-commit job for a time when no branch is open on it.
+  10 KB, one reference 64 KB, an MCP skill's folder 32 KB and all MCP skills 96 KB, the descriptions together 6,000
+  characters, since every client reads every description up front), every reference linked from SKILL.md (one level
+  deep, as the Agent Skills layout wants), links that stay inside the skill, only tool names `src/mcp/mcp-tools.js`
+  registers (and the daemon's `zalo_*` metric names), every tool taught by some MCP skill, and no ids, phones, emails,
+  tokens or internal hosts.
+- **The old `skill/` folder is gone** (2026-12-22; owner: "Is skill\README.md standard for CLI use?"). A README.md in a
+  folder named `skill` is no Agent Skill. The 308 KB `command-reference.md` became
+  `skills/zalo-cli/references/`, one self-contained file per command group plus the index `commands.md` (the source of
+  truth; `tests/cli/surface.test.js` checks every command has a row in its group's file, `docs-contract.test.js` reads
+  the counts from the whole folder); `login-flow.md`, `listen-mode-guide.md` and `oa-command-reference.md` moved
+  beside them. What is for people went to `docs/`: the CLI guide (`skill/README.md`) is `docs/cli-guide.md`, the
+  Vietnamese MCP guide is under `docs/` (owner: "Why is there VN MCP docs inside cli skills?"), and the maintainers'
+  eval scenarios are `tests/evals/eval-scenarios.md`. Skills hold only AI instructions.
 - **Tool descriptions keep the contract, skills keep the guidance.** A description says what the tool does and what it
   returns; how to use it well (workflows, when to ask the owner, which tool when) belongs in a skill, so it costs context
   only when the task needs it.

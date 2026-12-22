@@ -2,7 +2,7 @@
 
 [Tiếng Việt](current-user-names.vi.md)
 
-How this client names a person in every output. Where this page and [the command reference](../skill/references/command-reference.md) differ, the command reference is current.
+How this client names a person in every output. Where this page and [the command reference](../skills/zalo-cli/references/commands.md) differ, the command reference is current.
 
 ## How names work in 3.0: alias first, everywhere
 

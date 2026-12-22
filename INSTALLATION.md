@@ -339,9 +339,9 @@ This engine source registers **39 MCP tools** in `src/mcp/mcp-tools.js`: 38 for 
 
 See [Sync usage and details](docs/mcp-sync.md) / [Tiếng Việt](docs/mcp-sync.vi.md).
 
-Every CLI command has an MCP action. **CLI-only** are the official-API logins and listener (`oa login|setup|init|listen`, `social setup|login`: they take a secret, open a browser or run a server), logging in and out (`login`, `logout`, `status`), the local account registry (`account list|login|switch|remove|info|export`), the operator's steps on this machine's keys and data (`account security …`, `db query|backup|export|verify|purge`), the runtime policy (`policy …`: an agent never sees or changes its own limits), the daemon and fleet commands (`listen`, `mcp start`, `mcp webhook …`, `mcp approver`, `presence status|wake|park`, `fleet …`), `update`, `profile lost-focus`, and `cloud get` (it takes the account's cloud key); agents reach them by shelling out to `zalo-agent <command> --json` (or `zalo-mcp <command> --json`).
+Every CLI command has an MCP action. **CLI-only** are the official-API logins and listener (`oa login|setup|init|listen`, `social setup|login`, `bot login`, `bot webhook set`: they take a secret or a token, open a browser or run a server), logging in and out (`login`, `logout`, `status`), the local account registry (`account list|login|switch|remove|info|export`), the operator's steps on this machine's keys and data (`account security …`, `db query|backup|export|verify|purge`), the runtime policy (`policy …`: an agent never sees or changes its own limits), the daemon and fleet commands (`listen`, `mcp start`, `mcp webhook …`, `mcp approver`, `presence status|wake|park`, `fleet …`), `session renew` (a new login, scanned with the account's phone), `update`, `profile lost-focus`, `cloud get` (it takes the account's cloud key) and `cloud key …` (the operator's steps over the account's keys and devices); agents reach them by shelling out to `zalo-agent <command> --json` (or `zalo-mcp <command> --json`).
 
-Full tool reference (parameters, return shapes, config): [skill/references/mcp-guide.md](skill/references/mcp-guide.md).
+Full tool reference: [skills/zalo-cli/references/mcp-tools.md](skills/zalo-cli/references/mcp-tools.md) (each tool also carries its parameters, as its input schema, and the reading tools their reply shape, as an output schema); config: [docs/configuration.md](docs/configuration.md); a guide by task: the wiki's [MCP Server](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) page.
 
 ### MCP config
 
@@ -360,7 +360,7 @@ Optional file at `~/.zalo-agent-cli/mcp-config.json` — shallow-merged per top-
 }
 ```
 
-`publicUrl` is the one address people and clients reach a server at behind a proxy or TLS: the MCP endpoint, the OAuth issuer, the one-time approve, PIN and QR pages, and media links. `confirmMode`, `hiddenChats`, `approval.*`, `media.*` (but `downloadDir`), `webhook*` and `presence.*` can also be changed while the server runs, through the runtime policy (`zalo-agent policy set <key> <value>` or the admin API), which beats this file. Full table of fields and defaults: [docs/configuration.md](docs/configuration.md) and [skill/references/mcp-guide.md](skill/references/mcp-guide.md).
+`publicUrl` is the one address people and clients reach a server at behind a proxy or TLS: the MCP endpoint, the OAuth issuer, the one-time approve, PIN and QR pages, and media links. `confirmMode`, `hiddenChats`, `approval.*`, `media.*` (but `downloadDir`), `webhook*` and `presence.*` can also be changed while the server runs, through the runtime policy (`zalo-agent policy set <key> <value>` or the admin API), which beats this file. Full table of fields and defaults: [docs/configuration.md](docs/configuration.md).
 
 ---
 
@@ -417,7 +417,7 @@ Official Account credentials are stored separately at `~/.zalo-agent/oa-credenti
 
 ## CLI Command Reference (via `npx zalo-agent <command>`)
 
-Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 349 commands is [skill/references/command-reference.md](skill/references/command-reference.md).
+Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 349 commands is [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
 
 ### Session & maintenance
 | Command | Description |
@@ -467,7 +467,7 @@ Append `--json` to any command for machine-readable output. This is a shortlist 
 | `npx zalo-agent zbs send <phone> <templateId> <data-json>` | Send a ZBS template message by phone number (transaction/promotion messages) |
 | `npx zalo-agent zbs status <messageId>` | Delivery status of a ZBS message |
 
-Full reference: [skill/references/command-reference.md](skill/references/command-reference.md) and [docs/official-account.md](docs/official-account.md).
+Full reference: [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md) and [docs/official-account.md](docs/official-account.md).
 
 ---
 

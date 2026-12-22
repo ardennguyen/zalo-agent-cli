@@ -10,14 +10,17 @@
  * - **Tasks** (io.modelcontextprotocol/tasks): a request that declares the extension gets a long job (zalo_sync) as a
  *   task, kept in the account folder (./task-store.js); otherwise the job and zalo_sync_status, as before.
  * - **Skills** (io.modelcontextprotocol/skills): the `skills/` folder of the package, served when it holds a skill.
+ *   A skill whose frontmatter metadata says `"mcp": "false"` is for shell use and is not served: `zalo-cli`
+ *   teaches the `zalo-agent` commands, which an MCP client already has as the zalo_* tools (owner, 2026-12-22).
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLIENT_CAPABILITIES_META_KEY, createRequestStateCodec } from "@modelcontextprotocol/server";
 import { TasksExtension, declaresTasksExtension } from "@modelcontextprotocol/server/ext/tasks";
-import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
+import { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
+import { nodeSkillFiles } from "@modelcontextprotocol/server/ext/skills/node";
 import { FileTaskStore, TASKS_FILE } from "./task-store.js";
 
 /** How long an approval form's state is valid (a person answers within this). */
@@ -129,12 +132,60 @@ export function skillsRoot(env = process.env) {
     return null;
 }
 
+/**
+ * Whether a SKILL.md is served over MCP: not when its frontmatter's `metadata` (one line of JSON) has
+ * `"mcp": "false"`. A skill for shell use (`zalo-cli`) says so; it would repeat the zalo_* tools as CLI commands.
+ *
+ * @param {string} text - the SKILL.md
+ * @returns {boolean}
+ */
+export function servedOverMcp(text) {
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+    const line = fm && /^metadata:[ \t]*(\{.*\})[ \t]*$/m.exec(fm[1]);
+    if (!line) return true;
+    try {
+        return JSON.parse(line[1])?.mcp !== "false";
+    } catch {
+        return true;
+    }
+}
+
+/**
+ * The skills folder as the SDK reads it, without the skills that are not served over MCP: they are left out of the
+ * root listing and their files cannot be read.
+ *
+ * @param {string} root
+ * @returns {{list: (dir: string) => Promise<object[]>, read: (path: string) => Promise<Uint8Array>}}
+ */
+export function mcpSkillFiles(root) {
+    const files = nodeSkillFiles(root);
+    const hidden = new Set(
+        readdirSync(root, { withFileTypes: true })
+            .filter((d) => d.isDirectory())
+            .filter((d) => {
+                const md = join(root, d.name, "SKILL.md");
+                return existsSync(md) && !servedOverMcp(readFileSync(md, "utf8"));
+            })
+            .map((d) => d.name),
+    );
+    return {
+        async list(dir) {
+            const entries = await files.list(dir);
+            return dir === "" ? entries.filter((e) => !hidden.has(e.name)) : entries;
+        },
+        async read(path) {
+            if (hidden.has(path.split("/")[0])) throw new Error(`${path} is not served over MCP`);
+            return files.read(path);
+        },
+    };
+}
+
 let skillsLoad = null;
 let skillsCatalog = null;
 
 /**
- * Load the skills once (later calls return the same promise). A missing or empty folder, or one that fails to load,
- * serves no skills and is no error.
+ * Load the skills once (later calls return the same promise), leaving out those for shell use (`servedOverMcp`). A
+ * missing or empty folder, or one that fails to load, serves no skills and is no error.
  *
  * @param {{root?: string|null}} [o]
  * @returns {Promise<object|null>} the SDK's SkillCatalog, or null
@@ -146,7 +197,7 @@ export function loadServerSkills({ root = skillsRoot() } = {}) {
         try {
             const folders = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory());
             if (!folders.length) return null;
-            const catalog = await loadSkills(root, {
+            const catalog = await SkillsExtension.load(mcpSkillFiles(root), {
                 cacheHint: { ttlMs: 3600_000, cacheScope: "private" },
                 onWarning: (w) => console.error(`[mcp-skills] ${w?.message ?? String(w)}`),
             });

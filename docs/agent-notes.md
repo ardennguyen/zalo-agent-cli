@@ -2704,3 +2704,39 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
 - **Tool descriptions keep the contract, skills keep the guidance.** A description says what the tool does and what it
   returns; how to use it well (workflows, when to ask the owner, which tool when) belongs in a skill, so it costs context
   only when the task needs it.
+
+## MCP server on SDK 2.x: eras, the tool layer, per-call capabilities (2026-12-22)
+
+- **Library.** `@modelcontextprotocol/server` 2.x (+ `@modelcontextprotocol/node` for Express) replaced
+  `@modelcontextprotocol/sdk` 1.x, whose newest protocol was 2025-11-25. Stdio is served by `serveStdio(factory)`
+  (src/mcp/mcp-server.js) and HTTP by one `createMcpHandler(factory)` wrapped with `toNodeHandler`
+  (src/mcp/mcp-http-transport.js). Both serve 2026-07-28 (`server/discover`, a `_meta` envelope on every request) and
+  the 2025 family (`initialize`) from the same factory; HTTP is stateless either way. The HTTP caller (credential,
+  loopback) reaches the factory as `authInfo.extra.zaloCall`, which the SDK passes through untouched.
+- **One tool layer** (src/mcp/tool-layer.js) replaced five stacked `server.registerTool` monkey-patches. The order is
+  written once in `registerTools`: structured results, tool metadata, Zalo Bot conversations, fleet lease, daemon
+  presence, call access (agent presence, Behaviour rules, `forMsgId`), known ids, the tool. The patches ran the lease
+  inside presence although its comment said the reverse; the layer runs the lease first, as intended. Tests build a
+  layer with the one middleware they test (`createToolLayer(stub, [presenceMiddleware(door)])`).
+- **Tool metadata in one table** (src/mcp/tool-meta.js): the five hints per tool, the output shapes of the reading
+  tools, `anthropic/alwaysLoad` on zalo_send_message and zalo_get_messages. Mixed action tools are marked not
+  read-only, destructive when any action removes or overwrites; their descriptions name the read-only actions.
+  Structured results keep the JSON as the first text block (clients that read only text, and every helper here that
+  parses `content[0]`), then add one summary line. A stand-in server in tests gets no outputSchema (it validates none).
+- **Per-call capabilities** (src/mcp/server-extensions.js): what a request's client declared is read per call, from
+  its envelope on 2026-07-28, else from `initialize`. A guarded action asks a 2026-07-28 form client in the call
+  (`input_required`, src/core/confirm-guard.js `askInCall`): the `requestState` is the SDK's HMAC codec, a random key
+  per process (a restart invalidates open questions, which then ask again), bound to the caller and the method, and its
+  payload names the tool, a digest of its arguments and the approvals given so far in this call, so a call with two
+  guarded steps asks twice and an answer never carries to other arguments. A 2025-era stdio client keeps the push
+  elicitation; stateless 2025 HTTP keeps the approve page. Secrets are never asked in a form.
+- **Long work.** zalo_sync is a task (io.modelcontextprotocol/tasks) for a client that declares the extension; the
+  task store (src/mcp/task-store.js, `mcp-tasks.json`) and the sync jobs (`mcp-sync-jobs.json`) live in the account
+  folder. Only `messages` and `media` runners take a stop signal; the others finish and report `cancelRequested`.
+- **Tool list size.** 152,175 characters before (about 42k tokens), about 77.8k after. Without any description at all
+  it would still be about 42k characters: the remaining weight is the number of parameters (send has dozens), the
+  action enums and the hints. Going under 15k tokens needs fewer parameters per tool, which is a surface change.
+- **Not built: the files extension** (io.modelcontextprotocol/files, experimental). Claude transfers files only for
+  connectors in the Connectors Directory, so a self-hosted engine gains nothing yet, and SDK 2.6 has no module for it.
+  Follow-up: new tools with `x-mcp-file` arguments whose upload targets are today's one-time `uploadUrl`
+  (zalo_file `upload_begin`), downloads announced in `_meta`; the existing `{data|url|fileId}` inputs stay.

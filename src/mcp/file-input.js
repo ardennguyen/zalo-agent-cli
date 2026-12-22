@@ -24,27 +24,36 @@ export const fileIdSchema = () =>
         .describe("Uploaded file id (zalo_file)");
 
 /**
- * A file given as itself rather than a path: `{fileId}`, `{url, name?}` or `{data, name, mimeType?}`.
+ * A file given as itself rather than a path: `{fileId}`, `{url, name?}` or `{data, name, mimeType?}`. One flat object
+ * (no `anyOf` in the tools' schemas, which every tool with a file would repeat), checked to be exactly one of the
+ * three forms, strictly.
  *
  * @returns {import("zod").ZodType}
  */
 export function fileSourceSchema() {
-    return z.union([
-        z.object({ fileId: fileIdSchema() }).strict(),
-        z
-            .object({
-                url: z.string().url().describe("http(s) link to download"),
-                name: z.string().min(1).max(200).optional().describe("File name (optional)"),
-            })
-            .strict(),
-        z
-            .object({
-                data: z.string().min(1).describe("File bytes, base64"),
-                name: z.string().min(1).max(200).describe("File name with extension"),
-                mimeType: z.string().min(3).max(100).optional().describe("Media type (optional)"),
-            })
-            .strict(),
-    ]);
+    return z
+        .object({
+            fileId: fileIdSchema().optional(),
+            url: z.string().url().optional().describe("http(s) link to download"),
+            data: z.string().min(1).optional().describe("File bytes, base64 (with name)"),
+            name: z.string().min(1).max(200).optional().describe("File name"),
+            mimeType: z.string().min(3).max(100).optional().describe("Media type (data only)"),
+        })
+        .strict()
+        .superRefine((v, ctx) => {
+            const forms = ["fileId", "url", "data"].filter((k) => v[k] !== undefined);
+            const problem =
+                forms.length !== 1
+                    ? "give exactly one of fileId, url or data"
+                    : v.fileId !== undefined && (v.name !== undefined || v.mimeType !== undefined)
+                      ? "a fileId takes nothing else"
+                      : v.url !== undefined && v.mimeType !== undefined
+                        ? "a url takes only name"
+                        : v.data !== undefined && v.name === undefined
+                          ? "data needs name"
+                          : null;
+            if (problem) ctx.addIssue({ code: "custom", message: problem });
+        });
 }
 
 /**

@@ -633,14 +633,12 @@ function mapResultBody(result, fn) {
     return { ...result, content };
 }
 
-/** `callId` of 3.9 to 3.11, accepted one release: mapped to its message when this server still knows it, else ignored. */
-const CALL_ID_INPUT = z.string().max(64).optional().describe("Deprecated; use forMsgId");
-
 /** The inputs every tool takes besides its own, which the tool's handler never sees. */
 export const ACCESS_INPUTS = Object.freeze(["forMsgId", "callId"]);
 
 /**
- * A tool's metadata with `forMsgId` (and the deprecated `callId`) among its inputs (every tool but zalo_inbox, which
+ * A tool's metadata with `forMsgId` among its inputs (the `callId` of 3.9 to 3.11 is no longer one; the access
+ * checks still map one a client sends to zalo_inbox) (every tool but zalo_inbox, which
  * takes them itself).
  *
  * @param {string} name
@@ -650,7 +648,7 @@ export const ACCESS_INPUTS = Object.freeze(["forMsgId", "callId"]);
 export function withCallInput(name, meta) {
     const s = meta?.inputSchema;
     if (name === "zalo_inbox" || !s) return meta;
-    const extra = { forMsgId: FOR_MSG_ID_INPUT, callId: CALL_ID_INPUT };
+    const extra = { forMsgId: FOR_MSG_ID_INPUT };
     if (typeof s.extend === "function") {
         if (s.shape?.forMsgId) return meta;
         return { ...meta, inputSchema: s.extend(extra) };

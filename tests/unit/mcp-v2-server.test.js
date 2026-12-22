@@ -177,6 +177,17 @@ describe("tools/list as a client sees it", () => {
                 for (const k of ["anyOf", "oneOf", "allOf", "not"])
                     assert.equal(t.inputSchema[k], undefined, `${t.name}: no root ${k}`);
             }
+            // The size a client puts in its model's context: 152,175 characters before the 4.0 rewrite.
+            const listed = JSON.stringify(tools);
+            assert.ok(listed.length < 80_000, `tools/list is ${listed.length} characters`);
+            assert.equal(listed.includes('"$schema"'), false, "no $schema per schema");
+            const withCallId = tools.filter((t) => t.inputSchema.properties?.callId).map((t) => t.name);
+            assert.deepEqual(
+                withCallId,
+                ["zalo_inbox"],
+                "callId is no input any more but of zalo_inbox, which reads it",
+            );
+            assert.ok(c.client.getInstructions().length < 4096, "instructions fit Claude Code's 4,096");
             const always = tools.filter((t) => t._meta?.["anthropic/alwaysLoad"] === true).map((t) => t.name);
             assert.deepEqual(always.sort(), [...ALWAYS_LOAD].sort());
             // The guarded tools say so honestly.

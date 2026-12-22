@@ -22,6 +22,37 @@ export const CACHE_HINTS = Object.freeze({
 });
 
 /**
+ * A tools/list result made shorter for the model reading it, saying the same: no `$schema` key on each tool's schemas
+ * (the dialect is the protocol's own), and no `minLength: 1` on a string (the server still refuses an empty one, with
+ * a reply that says so). 39 tools would repeat both a few hundred times.
+ *
+ * @param {object} result
+ * @returns {object}
+ */
+export function compactToolList(result) {
+    if (!Array.isArray(result?.tools)) return result;
+    const compact = (node) => {
+        if (Array.isArray(node)) return node.map(compact);
+        if (!node || typeof node !== "object") return node;
+        const out = {};
+        for (const [k, v] of Object.entries(node)) {
+            if (k === "$schema") continue;
+            if (k === "minLength" && v === 1 && node.type === "string") continue;
+            out[k] = compact(v);
+        }
+        return out;
+    };
+    return {
+        ...result,
+        tools: result.tools.map((t) => ({
+            ...t,
+            ...(t.inputSchema && { inputSchema: compact(t.inputSchema) }),
+            ...(t.outputSchema && { outputSchema: compact(t.outputSchema) }),
+        })),
+    };
+}
+
+/**
  * @param {string} version - the package version, reported as the server's version
  * @param {string} [callerInstructions] - lines about this caller, after the server's own ("" for none)
  * @param {{accountDir?: string|null, tasks?: boolean, skills?: boolean}} [o] - the account folder (where tasks are
@@ -50,6 +81,8 @@ export function newMcpServer(
             extensions,
         },
     );
+    // The tool list a client reads, without the keys that only repeat (compactToolList).
+    server.server.use("tools/list", async (request, ctx, next) => compactToolList(await next(request, ctx)));
     server.tasks = tasks ? extensions[0] : null;
     return server;
 }

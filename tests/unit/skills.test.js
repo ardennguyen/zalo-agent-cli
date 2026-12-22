@@ -148,7 +148,9 @@ for (const skill of skills) {
             for (const f of filesUnder(dir)) {
                 const rel = relative(dir, f).split(sep).join("/");
                 assert.ok(rel === "SKILL.md" || /^references\/[a-z0-9-]+\.md$/.test(rel), `unexpected file ${rel}`);
-                for (const [, target] of read(f).matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)) {
+                // A `[text](url)` inside a code span is an example of Markdown syntax, not a link.
+                const prose = read(f).replace(/`[^`\n]*`/g, "");
+                for (const [, target] of prose.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)) {
                     if (/^https:\/\//.test(target)) continue;
                     assert.doesNotMatch(target, /^(\/|\.\.|[a-z]+:)/, `${rel}: link ${target} leaves the skill`);
                     assert.ok(existsSync(join(dirname(f), target)), `${rel}: link ${target} does not resolve`);

@@ -448,6 +448,7 @@ describe("kept across a restart", () => {
         const file = join(mkdtempSync(join(ROOT, "jobs-")), SYNC_JOBS_FILE);
         const f = syncFixture(file);
         const done = f.jobs.start({ requestId: "a", stage: "media" });
+        await tick();
         f.finish({ downloaded: 2 });
         await tick();
         await tick();
@@ -457,6 +458,7 @@ describe("kept across a restart", () => {
             file,
         });
         const left = running.start({ requestId: "b", stage: "boards" });
+        await tick();
         const after = createSyncJobs({ runners: {}, lock: createStageLock(), file });
         assert.equal(after.status(done.jobId).state, "completed");
         assert.deepEqual(after.status(done.jobId).result, { downloaded: 2 });

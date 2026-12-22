@@ -112,11 +112,18 @@ function attachmentOf(type, m) {
     return null;
 }
 
-/** The text of a bot message: its text, a caption, a link's URL and title, a file's name. */
+/**
+ * The text of a bot message: its text, a caption, a link's caption (the words typed with it: in a group the "@Bot …"
+ * mention and any call are there) then its URL and title, a file's name.
+ */
 function textOf(type, m) {
     if (type === "text") return str(m.text) ?? "";
     if (type === "photo") return str(m.caption) ?? "";
-    if (type === "link") return [str(m.link_url), str(m.title)].filter(Boolean).join("\n");
+    if (type === "link")
+        return [str(m.caption)?.trim(), str(m.link_url), str(m.title)]
+            .filter(Boolean)
+            .filter((v, i, all) => all.indexOf(v) === i)
+            .join("\n");
     if (type === "file") return str(m.caption) ?? str(m.file_name) ?? "";
     return "";
 }
@@ -239,6 +246,60 @@ export function botSentRow({ bot, botId, chatId, messageId, type, text = "", tim
         has_attachment: 0,
         msgStatus: null,
     };
+}
+
+/** The most words a bot's name is taken to have after "@Bot" when its name is not known. */
+export const BOT_NAME_WORDS = 4;
+
+const wordKey = (w) =>
+    String(w ?? "")
+        .normalize("NFC")
+        .toLowerCase();
+
+/**
+ * A group message's text without its leading mention of the bot, or null when it starts with none. Zalo puts the
+ * mention in the text as the bot's name ("@Bot Shop #dev …"; a bot's name starts with "Bot"), so a call after it is
+ * read without it. With the bot's name known (`name`, as its owner set it; with or without its "Bot " start), exactly
+ * that name is left out; otherwise, or when the text names it differently, "@Bot" and the words of the name after it:
+ * at most {@link BOT_NAME_WORDS}, ending before a word that starts with `@` or `#` or ends with `:` (a call), or with a
+ * word that ends with `,`.
+ *
+ * @param {unknown} text
+ * @param {string|null} [name] - the bot's name ("Bot Shop")
+ * @returns {string|null}
+ */
+export function withoutBotMention(text, name = null) {
+    const s = String(text ?? "");
+    const tokens = [...s.matchAll(/\S+/g)];
+    if (!tokens.length || !tokens[0][0].startsWith("@")) return null;
+    const rest = (n) => {
+        const t = tokens[n - 1];
+        return s
+            .slice(t.index + t[0].length)
+            .replace(/^[\s,:]+/, "")
+            .trimEnd();
+    };
+    const bare = (w) => wordKey(w).replace(/[,:]+$/, "");
+    const words = String(name ?? "")
+        .normalize("NFC")
+        .trim()
+        .replace(/^@/, "")
+        .split(/\s+/)
+        .filter(Boolean);
+    for (const nameWords of words.length ? [words, ...(wordKey(words[0]) === "bot" ? [] : [["Bot", ...words]])] : []) {
+        if (tokens.length < nameWords.length) continue;
+        const hit = nameWords.every((w, i) => bare(i === 0 ? tokens[0][0].slice(1) : tokens[i][0]) === wordKey(w));
+        if (hit) return rest(nameWords.length);
+    }
+    if (wordKey(tokens[0][0]) !== "@bot") return null;
+    let n = 1;
+    while (n < tokens.length && n <= BOT_NAME_WORDS) {
+        const w = tokens[n][0];
+        if (/^[@#]/.test(w) || w.endsWith(":")) break;
+        n++;
+        if (w.endsWith(",")) break;
+    }
+    return rest(n);
 }
 
 /**

@@ -17,8 +17,9 @@ import { createRouterRuntime } from "../../src/mcp/router-runtime.js";
 import { resolveRouting, inboxInstructions } from "../../src/mcp/agents.js";
 import { BOT_READ_TOOLS, botSendRefusal, botThreadsMiddleware, namesBotId } from "../../src/mcp/bot-threads.js";
 import { createToolLayer } from "../../src/mcp/tool-layer.js";
+import { inboxHandler } from "../../src/mcp/inbox-tool.js";
 import { createAccessApi } from "../../src/core/access-api.js";
-import { accountBots } from "../../src/core/zbot/account-bots.js";
+import { accountBotMe, accountBots, linkAccountBot } from "../../src/core/zbot/account-bots.js";
 import { BotApiError } from "../../src/core/zbot/api.js";
 import { checkBotSlug, suggestBotSlug } from "../../src/core/zbot/credentials.js";
 import { createFleetController } from "../../src/core/fleet-controller.js";
@@ -49,9 +50,29 @@ describe("the bots block", () => {
                 perBot: 10,
                 monthly: 3000,
                 warnAt: 0.8,
+                name: null,
+                followUpMinutes: 15,
             },
         ]);
         assert.equal(BOT_DEFAULTS.monthly, 3000, "Zalo Basic's monthly sends");
+        assert.equal(BOT_DEFAULTS.followUpMinutes, 15, "the owner's default follow-up window (RTE-41)");
+    });
+
+    it("name: the bot's display name, trimmed and spaced once; empty or over 100 characters refused", () => {
+        assert.equal(checkBots({ shop: { name: "  Bot   Shop " } }).value[0].name, "Bot Shop");
+        assert.equal(checkBots({ shop: { name: null } }).value[0].name, null);
+        assert.match(checkBots({ shop: { name: "  " } }).error, /name is not a text of 1 to 100/);
+        assert.match(checkBots({ shop: { name: "B".repeat(101) } }).error, /name/);
+        assert.match(checkBots({ shop: { name: 7 } }).error, /name/);
+    });
+
+    it("followUpMinutes: 0 (off) to 120 whole minutes; anything else refused", () => {
+        assert.equal(checkBots({ shop: { followUpMinutes: 0 } }).value[0].followUpMinutes, 0);
+        assert.equal(checkBots({ shop: { followUpMinutes: 120 } }).value[0].followUpMinutes, 120);
+        assert.equal(checkBots({ shop: { followUpMinutes: 30 } }).value[0].followUpMinutes, 30);
+        for (const v of [-1, 121, 2.5, "x"])
+            assert.match(checkBots({ shop: { followUpMinutes: v } }).error ?? "", /followUpMinutes is 0/, String(v));
+        assert.deepEqual(validatePolicy({ bots: { shop: { name: "Bot Shop", followUpMinutes: 5 } } }).errors, []);
     });
 
     it("pollTimeout: a value over 50 s is held at 50 (Zalo's gateway ends a longer wait); 0 or a fraction refused", () => {
@@ -191,6 +212,98 @@ describe("routing: the channel condition and the bot's handler", () => {
         assert.equal(decide(personal, { cfg, agents: AGENTS, botTarget: "ai" }).to, "dev");
     });
 
+    it("follow-up (RTE-41): a message calling nobody goes back to the agent that answered, before table and handler", () => {
+        const d = (m, o = {}) => decide(m, { cfg, agents: AGENTS, botTarget: "ai", ...o });
+        const f = d(botMsg("shop", "and the second one?"), { botFollowUp: "dev" });
+        assert.deepEqual([f.to, f.by], ["dev", "followUp"], "before the table's bot:* rule and the handler");
+        const call = d(botMsg("shop", "#order 3 more"), { botFollowUp: "dev" });
+        assert.deepEqual([call.to, call.by], ["sales", "trigger"], "an explicit call still wins");
+        assert.deepEqual([d(botMsg("shop")).to, d(botMsg("shop")).by], ["ai", "rule"], "no follow-up: as before");
+        // The agent turned off: handed on as any message for it (the Companion first), the follow-up kept as the call.
+        const off = AGENTS.map((a) => (a.slug === "dev" ? { ...a, enabled: false } : a));
+        const fell = d(botMsg("shop", "still there?"), { agents: off, botFollowUp: "dev" });
+        assert.deepEqual(
+            [fell.to, fell.by, fell.before, fell.calledBy],
+            ["ai", "fallback", "dev", "followUp"],
+            "the Companion takes it, knowing whose it was",
+        );
+        assert.equal(d(botMsg("shop"), { botFollowUp: "gone" }).by, "rule", "an agent no longer there: no follow-up");
+        const personal = { threadId: "5001", threadType: "dm", senderId: "5001", text: "hi", type: "text" };
+        assert.equal(d(personal, { botFollowUp: "sales" }).to, "dev", "only a bot's message has follow-ups");
+        const group = { ...botMsg("shop", "ok"), threadType: "group" };
+        assert.deepEqual([d(group, { botFollowUp: "dev", mentionsMe: true }).to], ["dev"], "in a bot group too");
+    });
+
+    it("a bot group's call after the @Bot mention: read on the text without it (bareText)", () => {
+        const triggers = checkRouting({
+            enabled: true,
+            routes: [
+                { id: "t-dev", target: "dev", match: { trigger: { word: "dev", forms: ["@", "#"], who: "anyone" } } },
+            ],
+            default: { target: "human" },
+        }).value;
+        const group = (text) => ({ ...botMsg("shop", text), threadType: "group" });
+        const d = (text, bareText) =>
+            decide(group(text), { cfg: triggers, agents: AGENTS, mentionsMe: true, bareText, botTarget: "ai" });
+        assert.deepEqual([d("@Bot Shop @dev fix", null).to], ["ai"], "read with the mention in front: no call");
+        assert.deepEqual(
+            [d("@Bot Shop @dev fix", "@dev fix").to, d("@Bot Shop @dev fix", "@dev fix").by],
+            ["dev", "trigger"],
+        );
+        assert.equal(d("@Bot Shop #dev ping", "#dev ping").to, "dev");
+    });
+
+    it("a bot group's call is never checked against the owner's other accounts through the personal API", async () => {
+        const looked = [];
+        const runtime = createRouterRuntime({
+            routingNow: () =>
+                resolveRouting({
+                    policy: {
+                        routing: {
+                            enabled: true,
+                            ownerPhones: ["0901234567"],
+                            default: { target: "ai" },
+                            callNames: { ai: ["@AI"] },
+                            peers: { rank: 1, accounts: [{ phone: "0901234567", rank: 0, names: ["@AI"] }] },
+                            agents: [{ slug: "ai", name: "AI", kind: "companion", credential: "apikey:0123456789ab" }],
+                        },
+                    },
+                }),
+            getApi: () => ({
+                findUser: async () => ({ uid: "7000333" }),
+                getGroupInfo: async (ids) => {
+                    looked.push(...[ids].flat().map(String));
+                    return { gridInfoMap: {} };
+                },
+                getLabels: async () => ({ labelData: [] }),
+            }),
+            ids: () => ({ ownId: "1001", send2meId: null }),
+            presenceOf: () => ({ state: "listening" }),
+        });
+        const g = { ...botMsg("shop", "@AI hello"), threadType: "group", msgId: "zb:shop:g1" };
+        const routed = await runtime.onIncoming(g, { mentionsMe: true, botTarget: "ai" });
+        assert.equal(routed.route.to, "ai", "the bot's own call: answered here, no other account asked about");
+        assert.deepEqual(
+            looked.filter((id) => id.startsWith("zb:")),
+            [],
+            "no zb: id reaches the personal group lookup",
+        );
+        // The same call in a personal group (after a mention of the account) does look the group up: the check the
+        // bot path skips.
+        await runtime.onIncoming(
+            {
+                threadId: "7000999",
+                threadType: "group",
+                senderId: "u9",
+                text: "@Me @AI hello",
+                type: "text",
+                msgId: "p1",
+            },
+            { mentionsMe: true, mentions: [{ uid: "1001", pos: 0, len: 3 }], bareText: "@AI hello" },
+        );
+        assert.deepEqual(looked, ["7000999"]);
+    });
+
     it("the daemon's router stamps the route and an event names the channel (no text)", async () => {
         const runtime = createRouterRuntime({
             routingNow: () =>
@@ -229,6 +342,65 @@ describe("routing: the channel condition and the bot's handler", () => {
             ],
         );
         assert.equal(JSON.stringify(ev).includes("secret words"), false);
+    });
+});
+
+describe("zalo_inbox route_test on a Zalo Bot conversation", () => {
+    const reply = (r) => (r.isError ? { error: r.content[0].text } : JSON.parse(r.content[0].text));
+    const handler = (botRoute) => {
+        const tested = [];
+        const h = inboxHandler({
+            callerOf: () => ({ agent: null, credential: "owner", sub: null }),
+            routingNow: () => ({ cfg: { enabled: true }, agents: [] }),
+            presence: null,
+            router: {
+                ready: async () => {},
+                test: (m, o = {}) => {
+                    tested.push([m, o]);
+                    return {
+                        to: o.botFollowUp ?? (m.channel ? "ai" : "human"),
+                        by: o.botFollowUp ? "followUp" : "x",
+                        ruleId: null,
+                        trace: [],
+                    };
+                },
+            },
+            botRoute,
+        });
+        return { h, tested };
+    };
+
+    it("decides it as the bot channel hands it on (its kind, bare text, owner, handler, follow-up), not as a DM", async () => {
+        const asked = [];
+        const { h, tested } = handler((p) => {
+            asked.push(p);
+            return {
+                message: {
+                    threadId: p.threadId,
+                    threadType: "group",
+                    channel: { kind: "bot", bot: "shop" },
+                    text: p.text,
+                },
+                opts: { mentionsMe: true, bareText: "dev: go", botOwner: true, botTarget: "ai", botFollowUp: "dev" },
+            };
+        });
+        const r = reply(await h({ action: "route_test", threadId: "zb:shop:zgr-x1", text: "@Bot Shop dev: go" }));
+        assert.deepEqual([r.to, r.by], ["dev", "followUp"]);
+        assert.deepEqual(asked, [
+            { threadId: "zb:shop:zgr-x1", threadType: null, senderId: undefined, text: "@Bot Shop dev: go" },
+        ]);
+        assert.equal(tested[0][0].channel.kind, "bot");
+        assert.equal(tested[0][1].bareText, "dev: go");
+        // A personal conversation is tested as before.
+        const p = reply(await h({ action: "route_test", threadId: "5001", text: "hi", senderId: "5001" }));
+        assert.equal(p.to, "human");
+        assert.equal(tested[1][0].channel, undefined);
+    });
+
+    it("a bot that does not run here: refused, nothing decided", async () => {
+        const { h, tested } = handler(() => null);
+        assert.match(reply(await h({ action: "route_test", threadId: "zb:gone:c1", text: "x" })).error, /BOT_UNKNOWN/);
+        assert.equal(tested.length, 0);
     });
 });
 
@@ -579,5 +751,36 @@ describe("the fleet controller: bot events and bots/wake", () => {
             relay: async () => ({ ok: false, error: "this daemon does not take bots requests" }),
         });
         assert.equal((await noBots.wake()).body.code, "BOTS_NOT_RUNNING");
+    });
+});
+
+describe("accountBotMe: getMe for a bot linked to the account", () => {
+    it("asks Zalo with the account's token, keeps what it says (no claim), and returns no secret", async () => {
+        const dir = getAccountDir("3091");
+        mkdirSync(dir, { recursive: true });
+        linkAccountBot(dir, "shop", { token: FAKE_BOT_TOKEN, botId: "fakebot0001" });
+        const before = accountBots(dir).shop;
+        const used = [];
+        const r = await accountBotMe(dir, "shop", (token) => {
+            used.push(token === FAKE_BOT_TOKEN);
+            return {
+                getMe: async () => ({
+                    id: "fakebot0001",
+                    account_name: "bot.FAKEHANDLE",
+                    account_type: "BASIC",
+                    can_join_groups: true,
+                }),
+            };
+        });
+        assert.deepEqual(used, [true], "the account's own token");
+        assert.deepEqual(
+            [r.bot.bot, r.bot.name, r.bot.accountType, r.bot.canJoinGroups],
+            ["shop", "bot.FAKEHANDLE", "BASIC", true],
+        );
+        const after = accountBots(dir).shop;
+        assert.equal(after.canJoinGroups, true, "kept in the bot's record");
+        assert.equal(after.pendingClaim, before.pendingClaim, "no new claim: the token did not change");
+        noToken("the reply", r);
+        assert.equal(await accountBotMe(dir, "desk", () => assert.fail("no client for a bot not linked")), null);
     });
 });

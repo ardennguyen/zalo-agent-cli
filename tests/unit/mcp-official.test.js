@@ -21,7 +21,7 @@ import * as commander from "commander";
 const commanderOf = () => commander;
 
 /** The real tool on the real server wiring, with a fake runner that records each argv. */
-function harness(reply = { code: 0, stdout: '{"ok": true}', stderr: "" }) {
+function harness(reply = { code: 0, stdout: '{"ok": true}', stderr: "" }, accountBots = null) {
     const runs = [];
     const { tools } = tool();
     const registered = tools.get("zalo_official");
@@ -43,6 +43,7 @@ function harness(reply = { code: 0, stdout: '{"ok": true}', stderr: "" }) {
                 runs.push(argv);
                 return reply;
             },
+            accountBots,
         },
     );
     const call = async (args) => {
@@ -198,5 +199,39 @@ describe("zalo_official", () => {
         const whoami = await handler({ command: "oa whoami" });
         assert.equal(whoami.isError, true);
         assert.match(whoami.text, /OA not configured/);
+    });
+});
+
+describe("zalo_official bot me on a bot linked to the account", () => {
+    const linked = (slugs, seen = []) => ({
+        slugs: () => slugs,
+        me: async (slug) => (
+            seen.push(slug),
+            { bot: { bot: slug, canJoinGroups: true }, result: { id: "fakebot0001" } }
+        ),
+    });
+
+    it("reads it through the account's bot store (the CLI's own store has none of the account's bots)", async () => {
+        const seen = [];
+        const { call, runs } = harness(undefined, linked(["shop", "desk"], seen));
+        const r = await call({ command: "bot me", options: { bot: "shop" } });
+        assert.equal(r.isError, false);
+        assert.deepEqual(r.body.result.bot, { bot: "shop", canJoinGroups: true });
+        assert.equal(r.body.result.linkedToAccount, true);
+        assert.deepEqual(seen, ["shop"]);
+        assert.deepEqual(runs, [], "the CLI was not run");
+    });
+
+    it("the only linked bot when none is named; else (or a bot of the CLI's store) the CLI command as before", async () => {
+        const seen = [];
+        const one = harness(undefined, linked(["shop"], seen));
+        assert.equal((await one.call({ command: "bot me" })).body.result.bot.bot, "shop");
+        const two = harness(undefined, linked(["shop", "desk"], seen));
+        await two.call({ command: "bot me" });
+        assert.equal(two.runs.length, 1, "two linked, none named: the CLI decides (it asks for --bot)");
+        const cli = harness(undefined, linked(["shop"], seen));
+        await cli.call({ command: "bot me", options: { bot: "mine" } });
+        assert.equal(cli.runs.length, 1, "a bot that is not the account's");
+        assert.deepEqual(seen, ["shop"]);
     });
 });

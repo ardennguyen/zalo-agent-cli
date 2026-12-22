@@ -458,7 +458,9 @@ export function createRouterRuntime({
      */
     async function peerTakes(n, { text, mentionIds, own }) {
         const p = cfgNow()?.peers;
-        if (!p?.accounts?.length || n.threadType !== "group") return null;
+        // A Zalo Bot's group is the bot's (`zb:` ids): the owner's other accounts are not in it as such, and its id is
+        // never one the personal account's group lookup may be asked about.
+        if (!p?.accounts?.length || n.threadType !== "group" || n.channel?.kind === "bot") return null;
         const byPhone = new Map([...ownerPhoneIds].filter(([, k]) => k.id).map(([ph, k]) => [ph, k.id]));
         const known = p.accounts.map((a) => ({ ...a, id: byPhone.get(a.phone) ?? null })).filter((a) => a.id);
         if (!known.length) return null;
@@ -784,6 +786,7 @@ export function createRouterRuntime({
             bareText = null,
             botTarget = null,
             botOwner = false,
+            botFollowUp = null,
             ownCallsOnly = false,
             ai = null,
             mentions = [],
@@ -799,6 +802,7 @@ export function createRouterRuntime({
             bareText,
             botTarget,
             botOwner,
+            botFollowUp,
             ownCallsOnly,
             ai,
             mentions,
@@ -993,7 +997,8 @@ export function createRouterRuntime({
      *
      * @param {object} n - a normalized message
      * @param {{mentionsMe?: boolean, bareText?: string|null, botTarget?: string|null, botOwner?: boolean,
-     *   own?: boolean, mentionIds?: string[], mentions?: Array<{uid: string, pos: number, len: number}>}} [o] - `own`:
+     *   botFollowUp?: string|null, own?: boolean, mentionIds?: string[],
+     *   mentions?: Array<{uid: string, pos: number, len: number}>}} [o] - `own`:
      *   the account's own message typed on a device, outside My Documents; `mentionIds`: the ids the message @mentions;
      *   `mentions`: its mention spans (a group mention of the account calls its Companion, a leading one of another
      *   user addresses the message elsewhere)
@@ -1006,6 +1011,7 @@ export function createRouterRuntime({
             bareText = null,
             botTarget = null,
             botOwner = false,
+            botFollowUp = null,
             own = false,
             mentionIds = [],
             mentions = [],
@@ -1146,7 +1152,17 @@ export function createRouterRuntime({
         const ownCall = own && !isMyDocuments(n.threadId);
         const ai = own ? null : await aiOrigin(n, cfg);
         notePeerAssistant(n, ai);
-        let d = test(n, { cfg, mentionsMe, bareText, botTarget, botOwner, ownCallsOnly: ownCall, ai, mentions: spans });
+        let d = test(n, {
+            cfg,
+            mentionsMe,
+            bareText,
+            botTarget,
+            botOwner,
+            botFollowUp,
+            ownCallsOnly: ownCall,
+            ai,
+            mentions: spans,
+        });
         // A call several of the owner's accounts in a group would take: one of them answers, the others observe.
         if (d.by === "trigger" && agentOf(d.to) && n.threadType === "group") {
             const other = await peerTakes(n, { text: bareText ?? n.text ?? "", mentionIds: mentioned, own });

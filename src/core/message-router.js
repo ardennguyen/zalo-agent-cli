@@ -972,6 +972,8 @@ export function aiFromOwnerAccount(msg, { cfg, ownerIds = null, agentMarks = [] 
  * @param {string|null} [ctx.botTarget] - a Zalo Bot message whose bot's handler names an agent: that agent, the
  *   bot's route when no call and no rule of the table takes the message
  * @param {boolean} [ctx.botOwner] - a Zalo Bot message from the sender its bot's settings name as the owner
+ * @param {string|null} [ctx.botFollowUp] - a Zalo Bot message whose sender an agent answered in that chat within the
+ *   bot's follow-up window (src/core/zbot/channel.js): that agent, when nothing calls anyone (`by: "followUp"`, RTE-41)
  * @param {boolean} [ctx.ownCallsOnly] - the account's own message typed on a device, outside My Documents
  * @param {string|null} [ctx.ownId] - this account's own user id (a group mention of it calls its Companion)
  * @param {Array<{uid?: string, pos?: number, len?: number}>} [ctx.mentions] - the message's Zalo mention spans, with
@@ -1364,6 +1366,15 @@ export function decide(msg, ctx) {
             trace.push("the owner's message in a group, no call");
             return result("nobody", "own");
         }
+    }
+
+    // 2c. A Zalo Bot chat keeps a follow-up with the agent that last answered this person there, within the bot's window
+    // (owner, 2026-12-22, RTE-41): Zalo gives a bot no reply or quote data, so a message that calls nobody goes back to
+    // that agent, before the table and the bot's handler. An explicit call (above) still wins; an agent turned off hands
+    // it on as any message for it (the Companion first, `by: "fallback"`, `calledBy: "followUp"`).
+    if (msg.channel?.kind === "bot" && ctx.botFollowUp && agentOf(ctx.botFollowUp)) {
+        trace.push(`bot ${msg.channel.bot}: a follow-up of ${ctx.botFollowUp} (it answered this person here lately)`);
+        return result(ctx.botFollowUp, "followUp");
     }
 
     /** Why a group message is addressed to someone else than this account's responders, or null. */

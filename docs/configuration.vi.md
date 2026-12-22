@@ -416,7 +416,9 @@ giờ `by: "trigger"`). Tin trả lời trích tin của một người xử lý
 và ai cũng gọi được: Trợ lý bằng tên gọi của nó (nó được làm gì cho người gửi là theo mức Hành vi của người đó trên
 `call`), một agent khi `who` của từ kích hoạt cho người gửi dùng. Tin của chính tài khoản trích tin của một người xử lý
 trong tin nhắn riêng (ngoài My Documents) là chủ trả lời người ở đó, không phải lệnh gọi: chỉ lệnh gọi rõ ràng trong tin
-mới tính (3.17.1). Sau đó là bảng **luồng** (khớp
+mới tính (3.17.1). Tin của Zalo Bot không gọi ai tiếp theo đi tới agent vừa trả lời người đó trong cuộc trò chuyện
+ấy trong `followUpMinutes` của bot (`route.by: "followUp"`; Bot API không cho dữ liệu trả lời;
+[zalo-bot.vi.md](zalo-bot.vi.md)). Sau đó là bảng **luồng** (khớp
 đầu tiên: `threads`, `threadType`, `myDocuments`, `senders`, nhãn Zalo `labels`, `kinds`, khung giờ `window`,
 `mentionsAccount` cho tin nhóm nhắc tới tài khoản hoặc @All; xem **Luồng nhận ai** bên dưới), rồi người xử lý riêng của một Zalo Bot (bot có `handler`
 là một agent: `route.by: "bot"`), rồi, với tin của Zalo Bot, **Trợ lý (Companion)** của tài khoản khi nó đang bật (không bị
@@ -1046,7 +1048,7 @@ Các API chính thức không có khóa `mcp-config.json` nào; biến môi trư
 | `ownMyDocuments` | chưa đặt (= `false`) | `true` chuyển tin của chủ tài khoản trong My Documents của mình tới agent, có `isSelf: true` (xem biến ở trên) |
 | `readMarks` | chưa đặt (= `"off"`) | `"on"` cho phép tự đánh dấu đã đọc các cuộc trò chuyện của tài khoản trên Zalo (tài khoản tự động hoàn toàn); `"off"` để chúng chưa đọc cho chủ tài khoản (xem biến ở trên) |
 | `routing` | chưa đặt (không có agent, hiện dấu, `90s`) | `{agents, marks, presenceWindow}`: các agent dùng chung tài khoản, gắn với thông tin xác thực, và dấu của chúng (§1 "Nhiều agent dùng chung một tài khoản") |
-| `bots` | chưa đặt (không bot nào chạy, không gì thay đổi) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota}, kickedNotice?: {chat, owner, ownerSignedOut, timeZone}}`: các Zalo Bot của tài khoản mà daemon chạy, và các thông báo chúng gửi khi tài khoản đang mở ở nơi khác (`kickedNotice`, mặc định tiếng Anh trung tính) (mặc định: `webhook` khi bot có `webhookUrl`, nếu không thì `poll` (chỉ để phát triển và thử nghiệm: Zalo không giữ hàng đợi), `companion`, `30` (tối đa 50), `1s` mỗi cuộc trò chuyện, `10` lần mỗi giây mỗi bot, `3000` mỗi tháng); token đến qua admin API, không bao giờ ở đây ([zalo-bot.vi.md](zalo-bot.vi.md#trong-daemon-của-tài-khoản-kênh-bot)) |
+| `bots` | chưa đặt (không bot nào chạy, không gì thay đổi) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota, name, followUpMinutes}, kickedNotice?: {chat, owner, ownerSignedOut, timeZone}}`: các Zalo Bot của tài khoản mà daemon chạy, và các thông báo chúng gửi khi tài khoản đang mở ở nơi khác (`kickedNotice`, mặc định tiếng Anh trung tính) (mặc định: `webhook` khi bot có `webhookUrl`, nếu không thì `poll` (chỉ để phát triển và thử nghiệm: Zalo không giữ hàng đợi), `companion`, `30` (tối đa 50), `1s` mỗi cuộc trò chuyện, `10` lần mỗi giây mỗi bot, `3000` mỗi tháng, không `name`, `15` phút tiếp nối); token đến qua admin API, không bao giờ ở đây ([zalo-bot.vi.md](zalo-bot.vi.md#trong-daemon-của-tài-khoản-kênh-bot)) |
 | `botEvents` | chưa đặt | `{url}`: luồng sự kiện của edge mà các bot chế độ webhook được kéo từ đó ([zalo-bot.vi.md](zalo-bot.vi.md#4-chế-độ-webhook-luồng-sự-kiện-của-edge)) |
 | `allowPinArgument` | chưa đặt (= `false`) | `true` cho các tool trò chuyện ẩn nhận PIN qua input; khi đó PIN nằm trong log của client |
 | `approval.secret` | không đặt (= `auto`) | `auto`, `pin`, `password` hoặc `none`: trang duyệt hỏi thêm gì ngoài một cú bấm (xem biến ở trên) |

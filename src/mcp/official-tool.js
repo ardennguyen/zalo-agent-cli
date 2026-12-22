@@ -287,15 +287,21 @@ export function officialMeta() {
  * zalo_official's handler.
  *
  * @param {{ok: Function, err: Function, gate: Function}} ctx - the reply wrappers and the guard (mcp-tools.js)
- * @param {{run?: typeof runOfficialCli}} [deps] - the runner (tests pass a fake)
+ * @param {{run?: typeof runOfficialCli, accountBots?: {slugs: () => string[], me: (slug: string) =>
+ *   Promise<object|null>}|null}} [deps] - the runner (tests pass a fake); the account's own linked Zalo Bots (`bot me`
+ *   on one of them reads it through the account's bot store, not the CLI's)
  * @returns {(args: object, extra?: object) => Promise<object>}
  */
-export function officialTool(ctx, { run = runOfficialCli } = {}) {
+export function officialTool(ctx, { run = runOfficialCli, accountBots = null } = {}) {
     return async ({ command, args = [], options = {}, fileArgs, confirm, dryRun, ticket } = {}, extra) => {
         const commands = officialCommands();
         if (!command) return ctx.ok({ commands: [...commands].map(([p, c]) => describeOfficial(p, c)) });
         const cmd = commands.get(command);
         if (!cmd) return ctx.err(`Unknown official command '${command}'. Omit command to list them.`);
+        if (command === "bot me" && accountBots) {
+            const linked = await accountBotMe(options?.bot ?? options?.["--bot"] ?? null);
+            if (linked) return linked;
+        }
 
         // The files: `fileArgs` items, and any path given as a file argument or option (which a caller on another
         // machine may not name), resolved to paths here for the one run (src/core/file-inputs.js).
@@ -355,6 +361,34 @@ export function officialTool(ctx, { run = runOfficialCli } = {}) {
         });
         return out.fileError ? ctx.err(out.fileError) : out;
     };
+
+    /**
+     * `bot me` on a Zalo Bot linked to this account (the server's own, from the admin API, not `bot login`): getMe
+     * through the account's bot store. Null to run the CLI command instead (a bot of the CLI's own store).
+     */
+    async function accountBotMe(given) {
+        let slugs = [];
+        try {
+            slugs = accountBots.slugs();
+        } catch {
+            return null;
+        }
+        const slug =
+            given === null || given === undefined || given === ""
+                ? slugs.length === 1
+                    ? slugs[0]
+                    : null
+                : String(given);
+        if (!slug || !slugs.includes(slug)) return null;
+        try {
+            const r = await accountBots.me(slug);
+            if (!r) return null;
+            return ctx.ok({ command: "bot me", result: { ok: true, linkedToAccount: true, ...r } });
+        } catch (e) {
+            console.error("[mcp-tools] zalo_official bot me error:", e.message);
+            return ctx.err(String(e.message));
+        }
+    }
 
     async function runCommand(command, cmd, argList, opts, { confirm, dryRun, ticket }, extra) {
         const built = officialArgv(command, cmd, argList, opts);

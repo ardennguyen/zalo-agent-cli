@@ -122,7 +122,7 @@ export function checkAgents(value) {
         const markDisplay = a.markDisplay ?? "inherit";
         if (!MARK_DISPLAYS.includes(markDisplay))
             return { error: `${at}.markDisplay is not one of ${MARK_DISPLAYS.join(", ")}` };
-        // Unset: the older mark settings decide ({@link agentVoice}), so an agent set up before 3.17.1 speaks as it did.
+        // Unset: the older mark settings decide ({@link agentVoice}), so an agent set up before 4.0.0 speaks as it did.
         const voice = a.voice === undefined || a.voice === null ? null : a.voice;
         if (voice !== null && !VOICES.includes(voice))
             return { error: `${at}.voice is not one of ${VOICES.join(", ")}` };

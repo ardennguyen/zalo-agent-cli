@@ -376,7 +376,7 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
   opens that address and `/mcp`, never another agent's address; it is the agent bound by `connector:<slug>`, or no
   agent at all when none is (it fails closed). Other credentials (API keys, the deploy token) work on the address as on
   `/mcp`.
-- **`voice`** (3.17.1): how the agent speaks to everyone but the owner, `assistant` (as the owner's assistant: its
+- **`voice`** (4.0.0): how the agent speaks to everyone but the owner, `assistant` (as the owner's assistant: its
   **`mark`**, default `🤖 <name>:`, goes in front of every text and caption it sends with `zalo_send_message`, unless
   the text already starts with it) or `me` (as the owner: no mark). The owner always gets `assistant`, My Documents
   included. A Behaviour group's own `voice` (`routing.access.groups[j].voice`, below) wins for its senders. Each
@@ -407,8 +407,8 @@ call position or, when nothing there names a responder, anywhere outside quotes;
 the route allows it; the trigger is removed from `text` and kept in `rawText`), the Companion's call names
 (`routing.callNames`), and **a reply** quoting a message an agent sent or one that called it (the owner's own reply
 calls an agent only by quoting a message that agent sent, 3.17.0: see **A reply is a call** below). **A routed agent
-is called by its routes' triggers only** (3.17.1): its short name (`@dev`, `#dev`) is its MCP address and calls
-nobody. **In a group, a typed call needs a real mention of the account first** (3.17.1): from anyone but the account
+is called by its routes' triggers only** (4.0.0): its short name (`@dev`, `#dev`) is its MCP address and calls
+nobody. **In a group, a typed call needs a real mention of the account first** (4.0.0): from anyone but the account
 itself (the owner's other accounts included), a trigger, a call name or a `#word` counts only when the message
 carries a Zalo mention span of this account (`@Account #dev …`), whose tag is left out before the call is read; typed
 on the account itself, the trigger alone calls; a typed call that does not count leaves the message an uncalled one
@@ -416,7 +416,7 @@ on the account itself, the trigger alone calls; a typed call that does not count
 DM** no mention is needed and anyone may call: the Companion by its call names (what it may then do for the sender is
 his Behaviour level on `call`), an agent when its route trigger's `who` lets the sender use it. The account's own
 quote of a responder's message in a DM (outside My Documents) is the owner answering the person there, never a call:
-only an explicit call in it counts (3.17.1). A Zalo Bot's message that calls nobody goes next to the agent that last
+only an explicit call in it counts (4.0.0). A Zalo Bot's message that calls nobody goes next to the agent that last
 answered that person in that chat within the bot's `followUpMinutes` (`route.by: "followUp"`; the Bot API gives no
 reply data; [zalo-bot.md](zalo-bot.md)). Then the **routes** table (first
 match: `threads`, `threadType`, `myDocuments`, `senders`, Zalo `labels`, `kinds`, a time `window`, `mentionsAccount` for
@@ -437,9 +437,9 @@ queued; it gets the message with its sender's rule as it is, like any responder.
 own for it; **`routing.awayNotice`** (account, up to 500 characters) is the owner's guidance for that notice. Only an
 agent turned off (`enabled: false`, or past the plan's allowance) hands its message on: down its route's own
 `fallback` list as the owner wrote it (another agent, `human`, or `{autoReply: text}`), then to the account's
-**Companion** when it is on (3.17.1), then to the default route's target, down the default route's `fallback` list, and
+**Companion** when it is on (4.0.0), then to the default route's target, down the default route's `fallback` list, and
 only then to the owner (`human`); each such fallback is logged, kept as a `fallback` event with its `before` and
-`reason`, and told to the owner in My Documents. The message keeps the call it was (3.17.1): `route.by` is `fallback`
+`reason`, and told to the owner in My Documents. The message keeps the call it was (4.0.0): `route.by` is `fallback`
 and `route.before` the agent turned off, while the next responder's `call.by` stays as it reached that agent
 (`trigger`, `mention`, `reply`, `rule`, …) with `call.before: <agent>`. Reply affinity and
 fallback always apply. **Since 3.9.0** `routing.claims`, `routing.isolation`, `routing.settings` (`claimTtl`,
@@ -475,9 +475,9 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
 names: the Companion's handle and call words, as the console shows them. Each calls it: `@Name` or `#Name` among the
 first three words, `#Name` at the end, or the plain name as the whole message or followed by "," or ":" ("AI, …",
 "Shop AI: …"), a name of several words too ("@Shop AI hello"); never in quotes. A plain name that only starts a
-sentence ("AI là gì…") is the sender's own words. From anyone (3.17.1), by the call rules above (in a group, after a
+sentence ("AI là gì…") is the sender's own words. From anyone (4.0.0), by the call rules above (in a group, after a
 mention of the account unless the account sent it). A name at the start is taken out of the text like a trigger's
-`strip`. **Since 3.17.1 names listed for any other agent call nobody**: a routed agent is called by its routes'
+`strip`. **Since 4.0.0 names listed for any other agent call nobody**: a routed agent is called by its routes'
 triggers only (they stay valid in My Documents with an `agent:<slug>` handler).
 
 **`routing.peers`** (account, 3.9.2) `{rank, accounts: [{phone, rank, names}]}`, at most 20 accounts of 60 names: the
@@ -495,8 +495,8 @@ calls. A sign the responder does not take, in call position, names nobody here, 
 
 **`routing.mentionCalls`** (account, 3.13.0) `{self, all}`, each `true` or `false`: whether a real Zalo mention of the
 account in a group by someone else (a mention span with its own user id, not a typed "@Name") calls its Companion as
-its name would (`self`, default `false` since 3.17.1: "Leave it to me"; `true`: "Let my assistant answer"), and
-whether another person's @All does (`all`, default `true` since 3.17.1: the Companion reads the chat and may say
+its name would (`self`, default `false` since 4.0.0: "Leave it to me"; `true`: "Let my assistant answer"), and
+whether another person's @All does (`all`, default `true` since 4.0.0: the Companion reads the chat and may say
 nothing); `route.by` and `call.by` say `mention`. The owner's own @All, from this account or another of his, never
 calls. A mention of the account still opens a typed call after it (`@Account #dev`) whatever `self` says. A
 reply quoting a message one of the account's agents sent goes to that agent (`by: "reply"`) even when it also mentions
@@ -517,7 +517,7 @@ user's assistant is known in a group once it has written there and its message i
 through the service, or one of the owner's accounts): by the name its mark gives (`🤖 <name>:`) and the Zalo name of the
 account it wrote from. They are kept in memory for 30 days from its last message there, per group; after a restart the
 daemon learns them again the next time that assistant writes. A name of this account's own responders that no other
-owner's assistant there goes by wins over theirs. **A name both go by** (3.17.1; both Companions are "AI"): a typed
+owner's assistant there goes by wins over theirs. **A name both go by** (4.0.0; both Companions are "AI"): a typed
 `@AI …`, `#AI` or `AI, …` calls none of this account's responders, the owner's own typed call included: the message
 goes on as one that names no one (the table and the default, `route.by` and `call.by` as for an uncalled message) and
 carries `route.ambiguous: {name}` (routing on) and `ambiguous: {name}` on each responder's `call` (routing on or off);
@@ -543,7 +543,7 @@ a call ambiguous (`routing.peers` picks the one that answers).
 - **Who a route takes (3.9.0).** A trigger's **`who`**: `owner` (default), `anyone`, `people` (with `users` and/or
   `phones`, looked up through the account like `ownerPhones`) or `labels` (with `labels`: the Zalo label on the sender's
   own DM, wherever he writes); the owner may always use a trigger (an agent's own `@slug`/`#slug` calls nobody since
-  3.17.1). **`match.senders`**: a list (`owner`, `anyone`, user ids) or `{users, phones}`.
+  4.0.0). **`match.senders`**: a list (`owner`, `anyone`, user ids) or `{users, phones}`.
   **`match.labels`** (the conversation's Zalo labels, at most 50): each `{id, text}` or the text alone. A label is
   matched **by id first**, so renaming it in Zalo keeps the route; by its text (any case) when the route names no id,
   or its id is no longer one of the account's labels; a label whose id the account still has never matches another
@@ -564,7 +564,7 @@ a call ambiguous (`routing.peers` picks the one that answers).
   spans) to skip the leading ones the same way.
 - **`#word` anywhere (3.10.1).** When nothing in call position names a responder, a `#word` anywhere in the message
   (outside quotes and backticks) calls: a route's word in its `#` form, the Companion's call name (`#AI`, `#Shop AI`,
-  `#ShopAI`); in a group only after a mention of the account, as any typed call (3.17.1). Two or more different responders named that way call none of them (trace `#words
+  `#ShopAI`); in a group only after a mention of the account, as any typed call (4.0.0). Two or more different responders named that way call none of them (trace `#words
   anywhere name several responders: not a call`). `@word` still calls only in call position. A route's trigger takes
   a list of words (`words`, at most 10, besides `word`), each in the route's forms.
 - **A message routed elsewhere** (I8): every routed message carries `route.to` (the responder chosen) and `route.by`
@@ -574,7 +574,7 @@ a call ambiguous (`routing.peers` picks the one that answers).
 - Each agent reads its own messages: `zalo_get_messages` and `zalo_wait_for_message` take `view: "mine"` (default with
   routing on: the messages routed to it, observed ones marked `role: "observe"`) or `"all"` (adds every other message
   the rules let it read, each marked `forMe`). A connection bound to no agent (the owner's own key, the account's CLI
-  or stdio) sees every message, routed or not (3.17.1).
+  or stdio) sees every message, routed or not (4.0.0).
 - **Staff** targets: `staff:<id>` with `channels` `console` (answered in a console) and/or `zalo` (the message is
   forwarded to the staff member's own Zalo; his reply to it is relayed to the customer from this account with his mark).
 - **`@agents`** typed by the owner in any chat is answered in his My Documents with the agents, how each is called
@@ -647,7 +647,7 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   `threads` (`threads`: the conversations listed, DMs or groups alike) or `labels` (`labels`: conversations carrying one
   of them). **`who: "groups"`** with `groups` (conversation ids) is still read as `who: "everyone"` with
   `where: {"kind": "threads"}`; it is **deprecated** and takes no `where`. **`level`**: `none`, `read`, `reply` or `full`. **`default`**: the level of a caller no group
-  matches (`read` when unset). **`voice`** (optional, 3.17.1): `assistant` or `me`, how every responder speaks to this
+  matches (`read` when unset). **`voice`** (optional, 4.0.0): `assistant` or `me`, how every responder speaks to this
   group's senders (marked or not), over each agent's own `voice`; the owner's group takes none (the owner always gets
   `assistant`). At most 100 groups; `id` is 1 to 64 letters, digits, `_` or `-`. **Without the block
   the owner is `full` and every other caller `reply`** (answered in his own conversation, nothing beyond it). A block that does not check fails closed (no

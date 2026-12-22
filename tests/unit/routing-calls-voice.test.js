@@ -1,5 +1,5 @@
 /**
- * Who answers and how it speaks (owner, 2026-12-22; engine 3.17.1): the scenario table of the routing rules RTE-37/38/39.
+ * Who answers and how it speaks (owner, 2026-12-22; engine 4.0.0): the scenario table of the routing rules RTE-37/38/39.
  *
  * - Calls: in a group a typed call (a route trigger, the Companion's call name, a `#word`) from anyone but the account
  *   itself counts only with a real mention of the account (`@Account #dev`); typed on the account itself the trigger

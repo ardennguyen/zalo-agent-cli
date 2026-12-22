@@ -614,7 +614,7 @@ export function createAccessApi({
                         // `mentions` with the user each names: a group mention of the account calls its Companion, a
                         // leading one of another user addresses the message elsewhere (3.13).
                         // A console that says only `mentionsMe` (no spans) tags the account: in a group a typed call
-                        // from anyone but the account counts only after a real mention of it (3.17.1).
+                        // from anyone but the account counts only after a real mention of it (4.0.0).
                         ownId,
                         mentions:
                             Array.isArray(m.mentions) && m.mentions.length

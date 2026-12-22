@@ -53,7 +53,8 @@ src/
 │   ├── mcp-config.js     # ~/.zalo-agent-cli/mcp-config.json defaults & merge
 │   └── message-buffer.js  thread-filter.js  thread-name-cache.js  notifier.js
 └── utils/                # Pure helpers (bank BINs, proxy masking, QR, output, quote, …)
-skill/                    # Agent-facing skill (SKILL.md + references/ + evals/)
+skill/                    # The CLI guide (README.md) + references/ + evals/: documentation, not a skill
+skills/                   # Agent Skills for AI clients: skills/<name>/SKILL.md, shipped in npm
 docs/official-account.md  # Full OA reference (Vietnamese)
 docs/agent-notes.md       # This file
 tests/                    # Test suite — see tests/README.md
@@ -1090,7 +1091,7 @@ Rules for whoever adds or changes an MCP tool:
 `tests/unit/mcp-naming.test.js` enforces the table (banned synonyms, the allowed id names, `msgId` and `userId` in the
 replies, no old names, `threadType` as the same two words everywhere); `tests/unit/mcp-descriptions.test.js` enforces the
 descriptions and the server `instructions` (`src/mcp/instructions.js`, sent to every client on connect). The rules an
-agent that *uses* the tools needs are in those instructions and in the "Using the MCP tools" section of `skill/SKILL.md`.
+agent that *uses* the tools needs are in those instructions, in the Agent Skills under `skills/` (above all `zalo-messaging` and `zalo-guarded-actions`), and in the "Using the MCP tools" section of `skill/README.md`.
 
 ## Defaults follow what Zalo does, and no hidden limit (2026-11-09)
 
@@ -2679,3 +2680,27 @@ missing refreshes it at once. The script checks the answer the same way and writ
 The QR image: qr.sepay.vn draws the banks in `BIN_TO_SEPAY` (with logo and frame); any other bank, or a SePay answer
 that is not an image, gets the VietQR payload built locally (`src/utils/vietqr.js`, EMVCo/NAPAS 247, CRC-16/CCITT-FALSE)
 and drawn by `qrPng`.
+
+## Agent Skills: `skills/` for AI clients, `skill/` stays the CLI reference (2026-12-22)
+
+Until 3.17 the one "skill" was `skill/SKILL.md`: 60 KB written for the CLI, plus about 550 KB of references, never in
+the npm package and never served over MCP. Copied into `~/.claude/skills` it loaded the whole CLI guide for an agent
+that only had the MCP tools, and Antigravity's shared 20k-token budget for skills and tools cannot hold it at all.
+
+- **`skills/<name>/SKILL.md`** are the Agent Skills (Agent Skills / SEP-2640 format): one small skill per task, written
+  for the `zalo_*` MCP tools, frontmatter `name` = the folder name, a `description` that says when to use it, short
+  `references/*.md` only where a list is long. They ship in npm (`files`), `zalo-mcp init --skills` installs them into
+  `.claude/skills` (Claude Code) and `.agents/skills` (Codex, Antigravity), and a later engine serves them over MCP
+  with the skills extension (`loadSkills('./skills')`). `zalo-cli` is the small skill for shell use; it carries the
+  OpenClaw `metadata`, so ClawHub publishes that folder now.
+- **`tests/unit/skills.test.js`** holds them to it: frontmatter the clients parse, name = folder, sizes (SKILL.md at most
+  10 KB, a folder 32 KB, all of them 96 KB, the descriptions together 6,000 characters, since every client reads every
+  description up front), links that stay inside the skill, only tool names `src/mcp/mcp-tools.js` registers, every tool
+  taught by some skill, and no ids, phones, emails, tokens or internal hosts.
+- **`skill/` keeps its path** and is documentation: `skill/README.md` (the former SKILL.md, frontmatter dropped) and
+  `skill/references/`. The path stays because `skill/references/command-reference.md` is the source of truth quoted by
+  AGENTS.md, tests, `src/` comments and every branch in flight; moving 650 KB under all of them buys nothing. Moving it
+  to `docs/cli-reference/` is a one-commit job for a time when no branch is open on it.
+- **Tool descriptions keep the contract, skills keep the guidance.** A description says what the tool does and what it
+  returns; how to use it well (workflows, when to ask the owner, which tool when) belongs in a skill, so it costs context
+  only when the task needs it.

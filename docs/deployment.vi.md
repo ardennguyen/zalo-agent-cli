@@ -834,7 +834,7 @@ Giả định tác vụ: hội thoại công việc bằng tiếng Việt, xen l
 | Phân loại, định tuyến, tóm tắt khối lượng lớn | Gemini (Vertex, ghim khu vực) hoặc một gói **batch** | Rẻ hơn mỗi token khi khối lượng lớn, chất lượng đủ cho văn bản không gửi khách hàng, và khu vực được ghim là câu chuyện chủ quyền dữ liệu dễ trình bày |
 | Mọi thứ đụng tới dữ liệu không được rời máy | **Ollama, trên một máy riêng** | Lựa chọn duy nhất không có dữ liệu đi ra ngoài. Dùng nó để che và phân loại, rồi gửi văn bản đã che đi tiếp |
 | Tự động hóa dev/ops nội bộ trên repo này | **Claude Code** | Công cụ đúng cho công việc agent trên repo, nhưng hãy đăng nhập nó vào tài khoản **của công ty**, và đừng biến nó thành bộ xử lý request cho một chat bot |
-| Điều phối giữa nhiều lựa chọn ở trên | **OpenClaw**, nếu bạn đã chạy nó | `skill/SKILL.md` mang `metadata: {"openclaw": {"requires": {"bins": ["zalo-agent"]}, "os": ["darwin", "linux"]}}`, nên CLI này là một đích OpenClaw đã khai báo. Nó thêm định tuyến và kiểm soát cục bộ; nó không thêm chất lượng mô hình nào của riêng nó. Lưu ý danh sách hệ điều hành khai báo là darwin/linux |
+| Điều phối giữa nhiều lựa chọn ở trên | **OpenClaw**, nếu bạn đã chạy nó | `skills/zalo-cli/SKILL.md` mang `metadata: {"openclaw": {"requires": {"bins": ["zalo-agent"]}, "os": ["darwin", "linux"]}}`, nên CLI này là một đích OpenClaw đã khai báo. Nó thêm định tuyến và kiểm soát cục bộ; nó không thêm chất lượng mô hình nào của riêng nó. Lưu ý danh sách hệ điều hành khai báo là darwin/linux |
 
 **Mô hình lai đáng xây dựng:** một mô hình nhỏ cục bộ trên một máy riêng che và phân loại, mô hình được host trả lời những câu cần tiếng Việt thật sự, và mọi thứ được ghi log cục bộ. Nó giới hạn cả chi phí lẫn dữ liệu đi ra, và suy giảm êm: nếu không với tới được API, bộ phân loại vẫn chuyển được cho người thật.
 
@@ -875,7 +875,7 @@ Hôm nay, theo thứ tự giảm dần mức kiểm soát bạn thực sự có:
 | **`notify.*`** | `ZaloNotifier`: nhắn vào một nhóm khi không có agent nào kết nối | **Nửa sống nửa chết.** `setAgentConnected()` không bao giờ được gọi, nên `_agentConnected` luôn là `false`: với `notify.enabled` và `notify.thread` được đặt, mọi tin khớp đều được gộp lô gửi tới nhóm đó dù có bot đang poll hay không. Nó cũng gửi qua phiên lúc khởi động (§1.1) |
 | **Các lệnh `auto-reply`** | Các quy tắc tự trả lời phía máy chủ của chính Zalo | **Hoạt động, nhưng không phải LLM.** Văn bản tĩnh, `--scope` 0 = tất cả, 1 = bạn bè, 2 = người lạ, hoặc một danh sách `--uids`. Tốt làm phương án dự phòng ("chúng tôi đã nhận được tin nhắn của bạn"), không phải làm bot |
 
-Thư mục `skill/` (`SKILL.md` + `references/`) là một **Agent Skill cho coding agent**: nó dạy Claude Code hoặc OpenClaw cách điều khiển CLI. Nó không phải prompt lúc chạy cho chat bot của bạn. Đừng nhầm lẫn hai thứ; chúng có đối tượng ngược nhau.
+Thư mục `skills/` chứa các **Agent Skill cho AI agent gọi tool** ([skills.vi.md](skills.vi.md)): chúng dạy Claude Code, Codex, Antigravity hoặc OpenClaw cách dùng các MCP tool (còn `zalo-cli` dạy CLI). `skill/` là tài liệu tham chiếu của CLI. Không thứ nào là prompt lúc chạy cho chat bot của bạn. Đừng nhầm lẫn chúng; chúng có đối tượng ngược nhau.
 
 ### 7.3 Giữ bot trong phạm vi nhiệm vụ
 

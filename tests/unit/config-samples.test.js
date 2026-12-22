@@ -339,11 +339,141 @@ describe("systemd unit and proxy samples", () => {
     });
 });
 
+/** The MCP tool names the server registers (src/mcp/mcp-tools.js is the source of truth). */
+const MCP_TOOLS = new Set(
+    [
+        ...readFileSync(join(ROOT, "src", "mcp", "mcp-tools.js"), "utf8").matchAll(
+            /registerTool\(\s*"(zalo_[a-z_]+)"/g,
+        ),
+    ].map((m) => m[1]),
+);
+/** The longest a tool call can rightly take: zalo_wait_for_message's `timeoutSec` maximum. */
+const LONGEST_CALL_SEC = 300;
+/** Tools a client must never run without asking: they recall, delete, run raw writes or tap the owner's phone. */
+const NEVER_AUTO = [
+    "zalo_undo",
+    "zalo_delete_message",
+    "zalo_write",
+    "zalo_sync",
+    "zalo_official",
+    "zalo_conversation",
+];
+
+/**
+ * The Codex config.toml subset the samples use: `[a.b.c]` tables and `key = value` lines whose values are JSON
+ * (strings, integers, arrays of strings; an array may span lines). Returns {"a.b.c": {key: value}}.
+ * @param {string} text
+ */
+function parseCodexToml(text) {
+    const tables = {};
+    let current = null;
+    let pending = null;
+    for (const raw of text.split("\n")) {
+        const line = raw.replace(/\s+#.*$|^#.*$/, "").trim();
+        if (pending) {
+            pending.text += line;
+            if (!line.endsWith("]")) continue;
+            current[pending.key] = JSON.parse(pending.text.replace(/,\s*]$/, "]"));
+            pending = null;
+            continue;
+        }
+        if (!line) continue;
+        const table = /^\[([\w.-]+)\]$/.exec(line);
+        if (table) {
+            assert.ok(!(table[1] in tables), `table [${table[1]}] given twice`);
+            current = tables[table[1]] = {};
+            continue;
+        }
+        const kv = /^([a-z_]+) = (.+)$/.exec(line);
+        assert.ok(kv && current, `not a key = value line inside a table: ${line}`);
+        if (kv[2] === "[") pending = { key: kv[1], text: "[" };
+        else current[kv[1]] = JSON.parse(kv[2]);
+    }
+    assert.equal(pending, null, "an array is never closed");
+    return tables;
+}
+
 describe("client samples", () => {
-    it("the Claude Code configs are valid JSON naming an MCP server", () => {
-        for (const f of ["claude-code-stdio.json", "claude-code-http.json"]) {
+    it("the Claude Code configs are .mcp.json files naming an MCP server, the token from the environment", () => {
+        for (const f of ["claude-code-stdio.json", "claude-code-http.json", "claude-code-http-lan.json"]) {
             const cfg = JSON.parse(read("clients", f));
             assert.ok(Object.keys(cfg.mcpServers).length >= 1, f);
+            for (const [name, server] of Object.entries(cfg.mcpServers)) {
+                if (server.url) {
+                    assert.equal(server.type, "http", `${f} ${name}: an HTTP server says type http`);
+                    assert.match(server.headers.Authorization, /^Bearer \$\{[A-Z_]+\}$/, `${f} ${name}: inline token`);
+                } else assert.ok(server.command, `${f} ${name}: neither url nor command`);
+            }
+        }
+    });
+
+    it("the Codex configs: one server table each, waits allowed to finish, only real tools, guarded tools asked", () => {
+        for (const f of list("clients", ".toml").filter((n) => n.startsWith("codex-"))) {
+            const tables = parseCodexToml(read("clients", f));
+            const servers = Object.keys(tables).filter((t) => /^mcp_servers\.[\w-]+$/.test(t));
+            assert.ok(servers.length >= 1, `${f}: no [mcp_servers.<name>] table`);
+            for (const t of Object.keys(tables)) {
+                assert.match(t, /^mcp_servers\.[\w-]+(\.tools\.zalo_[a-z_]+)?$/, `${f}: unexpected table [${t}]`);
+            }
+            for (const s of servers) {
+                const server = tables[s];
+                assert.ok(Boolean(server.command) !== Boolean(server.url), `${f} [${s}]: command or url, not both`);
+                if (server.url) {
+                    assert.match(
+                        server.bearer_token_env_var,
+                        /^[A-Z_]+$/,
+                        `${f} [${s}]: the token from the environment`,
+                    );
+                    assert.equal(server.http_headers, undefined, `${f} [${s}]: no header can hold an inline token`);
+                }
+                assert.ok(
+                    server.tool_timeout_sec > LONGEST_CALL_SEC,
+                    `${f} [${s}]: tool_timeout_sec cuts a wait short`,
+                );
+                assert.ok(server.startup_timeout_sec >= 10, `${f} [${s}]: startup_timeout_sec`);
+                assert.ok(
+                    ["prompt", "writes"].includes(server.default_tools_approval_mode),
+                    `${f} [${s}]: default mode`,
+                );
+                for (const tool of server.enabled_tools ?? []) assert.ok(MCP_TOOLS.has(tool), `${f}: no tool ${tool}`);
+            }
+            for (const [t, cfg] of Object.entries(tables).filter(([t]) => t.includes(".tools."))) {
+                const tool = t.split(".tools.")[1];
+                assert.ok(MCP_TOOLS.has(tool), `${f}: [${t}] names a tool the server lacks`);
+                assert.ok(["auto", "prompt", "writes", "approve"].includes(cfg.approval_mode), `${f}: [${t}] mode`);
+                if (cfg.approval_mode === "approve")
+                    assert.ok(!NEVER_AUTO.includes(tool), `${f}: ${tool} auto-approved`);
+            }
+        }
+    });
+
+    it("the Antigravity configs: serverUrl or command, waits allowed to finish, a placeholder token", () => {
+        for (const f of ["antigravity-stdio.json", "antigravity-http.json"]) {
+            const cfg = JSON.parse(read("clients", f));
+            for (const [name, server] of Object.entries(cfg.mcpServers)) {
+                assert.match(name, /^[a-z0-9-]+$/, `${f}: server names without _ (Gemini-family clients)`);
+                for (const legacy of ["url", "httpUrl", "sseUrl", "type"]) {
+                    assert.equal(server[legacy], undefined, `${f} ${name}: Antigravity reads serverUrl, not ${legacy}`);
+                }
+                assert.ok(Boolean(server.command) !== Boolean(server.serverUrl), `${f} ${name}: command or serverUrl`);
+                if (server.serverUrl) {
+                    assert.match(server.headers.Authorization, /^Bearer CHANGE_ME/, `${f} ${name}: a real token`);
+                }
+                assert.ok(server.timeoutSeconds > LONGEST_CALL_SEC, `${f} ${name}: timeoutSeconds cuts a wait short`);
+            }
+        }
+    });
+
+    it("the Antigravity permissions allow only real read tools of a configured server", () => {
+        const servers = new Set(Object.keys(JSON.parse(read("clients", "antigravity-stdio.json")).mcpServers));
+        const { allow } = JSON.parse(read("clients", "antigravity-permissions.json")).permissions;
+        assert.ok(allow.length >= 1);
+        for (const rule of allow) {
+            const m = /^mcp\(([\w-]+)\/(zalo_[a-z_]+)\)$/.exec(rule);
+            assert.ok(m, `not an mcp(server/tool) rule: ${rule}`);
+            assert.ok(servers.has(m[1]), `${rule}: no such server in the sample`);
+            assert.ok(MCP_TOOLS.has(m[2]), `${rule}: no such tool`);
+            assert.ok(!NEVER_AUTO.includes(m[2]) && m[2] !== "zalo_send_message", `${rule}: allowed without asking`);
         }
     });
 

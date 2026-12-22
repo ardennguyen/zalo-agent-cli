@@ -1,0 +1,11 @@
+{
+    "mcpServers": {
+        "zalo": {
+            "serverUrl": "https://zalo.example.com/mcp",
+            "headers": {
+                "Authorization": "Bearer CHANGE_ME_64_HEX_CHARACTERS"
+            },
+            "timeoutSeconds": 330
+        }
+    }
+}

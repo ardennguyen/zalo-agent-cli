@@ -1,0 +1,19 @@
+{
+    "permissions": {
+        "allow": [
+            "mcp(zalo/zalo_get_messages)",
+            "mcp(zalo/zalo_wait_for_message)",
+            "mcp(zalo/zalo_mark_read)",
+            "mcp(zalo/zalo_list_threads)",
+            "mcp(zalo/zalo_list_conversations)",
+            "mcp(zalo/zalo_search_threads)",
+            "mcp(zalo/zalo_get_history)",
+            "mcp(zalo/zalo_search_messages)",
+            "mcp(zalo/zalo_get_group_members)",
+            "mcp(zalo/zalo_lookup_user)",
+            "mcp(zalo/zalo_view_media)",
+            "mcp(zalo/zalo_coverage)",
+            "mcp(zalo/zalo_sync_status)"
+        ]
+    }
+}

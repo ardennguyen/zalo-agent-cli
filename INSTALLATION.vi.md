@@ -155,7 +155,9 @@ Hướng dẫn chi tiết về OA, cách mở webhook và bảng mã lỗi: [doc
 
 Trỏ AI client của bạn vào lệnh toàn cục `zalo-mcp` (hoặc `zalo-agent mcp start`):
 
-**Claude Code (`~/.claude/settings.json`):**
+**Claude Code:** server của một dự án nằm trong `.mcp.json` ở thư mục gốc dự án (bên dưới), server của riêng bạn nằm ở phạm vi người dùng của Claude Code: `claude mcp add --scope user zalo -- zalo-mcp --account <ID>`. Không đặt trong `~/.claude/settings.json`: Claude Code không đọc MCP server ở đó. `zalo-mcp init --client claude` ghi mục `.mcp.json` giúp bạn.
+
+`.mcp.json`:
 ```json
 {
   "mcpServers": {
@@ -178,6 +180,12 @@ Nếu bạn cài CLI toàn cục mà không dùng wrapper, trỏ trực tiếp v
 ```
 
 **Cursor / các stdio client khác:** `zalo-mcp` (hoặc `node /duong/dan/tuyet/doi/den/zalo-mcp/mcp-server.js`)
+
+**Codex** (`~/.codex/config.toml`, hoặc `.codex/config.toml` của một dự án đã tin cậy): bảng `[mcp_servers.zalo]` với `command = "zalo-mcp"`, `args = ["--account", "<ID>"]` và `tool_timeout_sec = 330`: `zalo_wait_for_message` chờ tới 300 giây, còn Codex mặc định dừng một lời gọi sau 60 giây. Mẫu: [stdio](docs/config-samples/clients/codex-stdio.toml), [HTTP](docs/config-samples/clients/codex-http.toml); `zalo-mcp init --client codex --scope user` ghi giúp bạn.
+
+**Antigravity** (`~/.gemini/config/mcp_config.json`, hoặc `.agents/mcp_config.json` của một workspace): `{"mcpServers": {"zalo": {"command": "zalo-mcp", "args": ["--account", "<ID>"], "timeoutSeconds": 330}}}` (mặc định của nó là 180 giây một lời gọi). Mẫu: [stdio](docs/config-samples/clients/antigravity-stdio.json), [HTTP](docs/config-samples/clients/antigravity-http.json), [quyền](docs/config-samples/clients/antigravity-permissions.json); `zalo-mcp init --client antigravity` ghi giúp bạn.
+
+**Agent Skill:** `zalo-mcp init --skills claude|agents|both` cài các skill của engine (`skills/`) vào nơi Claude Code, Codex và Antigravity đọc: [docs/skills.vi.md](docs/skills.vi.md). Chi tiết từng client: [docs/configuration.vi.md §3.1](docs/configuration.vi.md#31-trên-máy--ai-agent--stdio).
 
 ### Giao thức HTTP / HTTPS (remote / VPS / cloud agents)
 
@@ -257,7 +265,7 @@ Mỗi tài khoản cá nhân đã đăng ký có cơ sở dữ liệu SQLite (`<
    zalo-agent account login -p "http://user:pass@proxy2:8080" -n "Shop B"
    zalo-agent account list
    ```
-2. **Chạy nhiều stdio MCP server trong Claude Code / Cursor (`~/.claude/settings.json`, dùng ID minh họa `101` và `202`):**
+2. **Chạy nhiều stdio MCP server trong Claude Code / Cursor (`.mcp.json` của dự án / `mcp.json` của Cursor, dùng ID minh họa `101` và `202`):**
    ```json
    {
      "mcpServers": {

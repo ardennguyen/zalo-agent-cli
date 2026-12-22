@@ -155,7 +155,9 @@ Full OA setup, webhook exposure options, and error codes: [docs/official-account
 
 Point your AI client at the global `zalo-mcp` command (or `zalo-agent mcp start`):
 
-**Claude Code (`~/.claude/settings.json`):**
+**Claude Code:** a project's servers live in `.mcp.json` at the project root (below), your own in Claude Code's user scope: `claude mcp add --scope user zalo -- zalo-mcp --account <ID>`. Not in `~/.claude/settings.json`: Claude Code reads no MCP servers there. `zalo-mcp init --client claude` writes the `.mcp.json` entry for you.
+
+`.mcp.json`:
 ```json
 {
   "mcpServers": {
@@ -178,6 +180,12 @@ If you installed the CLI globally without the wrapper, point at the CLI directly
 ```
 
 **Cursor / other stdio clients:** `zalo-mcp` (or `node /absolute/path/to/zalo-mcp/mcp-server.js`)
+
+**Codex** (`~/.codex/config.toml`, or a trusted project's `.codex/config.toml`): a `[mcp_servers.zalo]` table with `command = "zalo-mcp"`, `args = ["--account", "<ID>"]`, and `tool_timeout_sec = 330`: `zalo_wait_for_message` waits up to 300 s and Codex stops a call after 60 s by default. Samples: [stdio](docs/config-samples/clients/codex-stdio.toml), [HTTP](docs/config-samples/clients/codex-http.toml); `zalo-mcp init --client codex --scope user` writes it.
+
+**Antigravity** (`~/.gemini/config/mcp_config.json`, or a workspace's `.agents/mcp_config.json`): `{"mcpServers": {"zalo": {"command": "zalo-mcp", "args": ["--account", "<ID>"], "timeoutSeconds": 330}}}` (its default is 180 s a call). Samples: [stdio](docs/config-samples/clients/antigravity-stdio.json), [HTTP](docs/config-samples/clients/antigravity-http.json), [permissions](docs/config-samples/clients/antigravity-permissions.json); `zalo-mcp init --client antigravity` writes it.
+
+**Agent Skills:** `zalo-mcp init --skills claude|agents|both` installs the engine's skills (`skills/`) where Claude Code, Codex and Antigravity read them: [docs/skills.md](docs/skills.md). Per-client details: [docs/configuration.md §3.1](docs/configuration.md#31-local--ai-agent--stdio).
 
 ### HTTP / HTTPS transport (remote / VPS / cloud agents)
 
@@ -257,7 +265,7 @@ Each registered personal account has its own isolated SQLite database (`<DATA_DI
    zalo-agent account login -p "http://user:pass@proxy2:8080" -n "Shop B"
    zalo-agent account list
    ```
-2. **Multiple stdio MCP servers in Claude Code / Cursor (`~/.claude/settings.json`, using synthetic IDs `101` and `202`):**
+2. **Multiple stdio MCP servers in Claude Code / Cursor (the project's `.mcp.json` / Cursor's `mcp.json`, using synthetic IDs `101` and `202`):**
    ```json
    {
      "mcpServers": {

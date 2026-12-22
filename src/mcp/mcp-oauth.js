@@ -17,6 +17,9 @@
  * - **Clients.** Configured clients come from the config (a client with a secret is confidential, one without is
  *   public and must use PKCE). Dynamically registered clients (RFC 7591, opt-in) are public clients unless they ask
  *   for a secret, which is random per client and kept only as a hash; they are persisted, rate limited and capped.
+ *   In `automatic` mode a client may instead name itself with an https client_id (a client ID metadata document,
+ *   ./oauth-cimd.js): its name and redirect URIs are read from that URL, fenced against internal addresses, and it is
+ *   kept like a registered public client.
  *   A client secret is checked only for its own client, and is never a bearer for `/mcp` (unless
  *   `oauth.secretsAsBearer` keeps the 3.0.0 behavior).
  * - **Tokens.** Access tokens are HMAC-signed with a key derived by HKDF from the server secret, the account id and a
@@ -40,6 +43,7 @@ import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 import { clientIpOf, isLoopbackIp, normalizeIp } from "../core/media-route.js";
 import { SECURE_PATH_PREFIX } from "../core/secure-page.js";
 import { accountSigningSecret, createOAuthSettingsReader, defaultOAuthMode } from "./oauth-settings.js";
+import { fetchClientMetadata, isClientIdUrl } from "./oauth-cimd.js";
 
 /** Default access token lifetime: one hour. */
 export const DEFAULT_ACCESS_TOKEN_TTL_SEC = 3600;
@@ -836,6 +840,8 @@ function grantScope(requested) {
  * @param {() => object} [ctx.approver] - approverFor's answer for the approve page (src/core/approval.js)
  * @param {() => number} [ctx.now]
  * @param {(removed: object[]) => void} [ctx.onRemoved] - told of grants a new sign-in replaced (src/core/access-removals.js)
+ * @param {(url: string, o: {now: () => number}) => Promise<{client: object}|{error: string}>} [ctx.cimdFetch] - reads a
+ *   client ID metadata document (default ./oauth-cimd.js fetchClientMetadata; tests stand in)
  *
  * The routes are mounted when the configuration turns OAuth on or the server has a publicUrl (a fixed issuer), and
  * then follow the account's mode (./oauth-settings.js) on every request, so the console switches it live: `off` answers
@@ -1004,7 +1010,11 @@ export function mountOAuth(app, ctx) {
             issuer: origin,
             authorization_endpoint: `${origin}/authorize`,
             token_endpoint: `${origin}/token`,
-            ...(modeOf() === "automatic" ? { registration_endpoint: `${origin}/register` } : {}),
+            // `automatic` admits new clients two ways: registration (RFC 7591) and client ID metadata documents (an
+            // https client_id whose document this server reads, ./oauth-cimd.js).
+            ...(modeOf() === "automatic"
+                ? { registration_endpoint: `${origin}/register`, client_id_metadata_document_supported: true }
+                : {}),
             revocation_endpoint: `${origin}/revoke`,
             response_types_supported: ["code"],
             response_modes_supported: ["query"],
@@ -1090,10 +1100,33 @@ export function mountOAuth(app, ctx) {
     });
 
     // ── Authorization endpoint: validate, then the operator approves on the one-time page ──
-    const handleAuthorize = (req, res) => {
+    /**
+     * A client whose client_id is its metadata document's URL (CIMD), in `automatic` mode: read (again, once the
+     * document's cache time is over) and kept with the registered clients, so /token and refresh find it. Null when it
+     * is not such a client; `{error}` when its document is refused.
+     */
+    const resolveMetadataClient = async (id) => {
+        if (modeOf() !== "automatic" || !isClientIdUrl(id)) return null;
+        const known = store.client(id);
+        if (known && Number(known.metadataExpiresAt) > now()) return null;
+        const got = await (ctx.cimdFetch ?? fetchClientMetadata)(id, { now });
+        if (got.error) return { error: got.error };
+        if (!known && store.clientCount() >= MAX_DYNAMIC_CLIENTS) store.pruneUnusedClients();
+        if (!known && store.clientCount() >= MAX_DYNAMIC_CLIENTS) return { error: "too many clients on this server" };
+        store.addClient({
+            ...got.client,
+            createdAt: known?.createdAt ?? new Date(now()).toISOString(),
+            lastUsedAt: known?.lastUsedAt ?? null,
+        });
+        return null;
+    };
+
+    const handleAuthorize = async (req, res) => {
         res.set("Cache-Control", "no-store");
         const params = req.method === "POST" ? { ...req.query, ...(req.body ?? {}) } : req.query;
         const str = (v) => (typeof v === "string" ? v.trim() : "");
+        const metadata = await resolveMetadataClient(str(params.client_id));
+        if (metadata?.error) return oauthError(res, 400, "invalid_client", `client_id metadata: ${metadata.error}`);
         const client = clientOf(str(params.client_id));
         if (!client) return oauthError(res, 400, "invalid_client", "Unknown client_id");
         const redirectUri = str(params.redirect_uri);

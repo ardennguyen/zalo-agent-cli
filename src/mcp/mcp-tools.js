@@ -121,7 +121,7 @@ import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler } from "./inbox-tool.js";
 import { ownMessageOrigin } from "./self-messages.js";
-import { botSendRefusal, gateBotThreads } from "./bot-threads.js";
+import { botSendRefusal, botThreadsMiddleware } from "./bot-threads.js";
 import { BotSendError } from "../core/zbot/channel.js";
 import {
     annotateSentBy,
@@ -150,10 +150,13 @@ import {
     senderNameFields,
 } from "../core/contact-names.js";
 import { actionTool, confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
-import { gateToolsByPresence } from "./tool-presence.js";
-import { allowUnknownInput, guardKnownIds } from "./known-id-guard.js";
+import { leaseMiddleware, presenceMiddleware } from "./tool-presence.js";
+import { createToolLayer } from "./tool-layer.js";
+import { structuredResultMiddleware, toolMetaMiddleware } from "./tool-meta.js";
+import { wantsTask } from "./server-extensions.js";
+import { allowUnknownInput, knownIdsMiddleware } from "./known-id-guard.js";
 import { CONVERSATION_LISTS, LIST_TOOLS, accessRefusal, routedConversationList } from "./routed-threads.js";
-import { REMOTE_FILE_HINT, fileItemSchema, fileResolver, fileSourceSchema } from "./file-input.js";
+import { fileItemSchema, fileResolver, fileSourceSchema } from "./file-input.js";
 import { FILE_META, fileTool } from "./file-tool.js";
 import { generateQrTransferImage, qrTransferCaption } from "../utils/bank-helpers.js";
 import { bankName, resolveBank } from "../core/bank-directory.js";
@@ -589,7 +592,8 @@ function idsOfResult(result) {
  * @returns {object}
  */
 function mapResultLists(result, fn) {
-    if (!result || result.isError) return result;
+    // An input_required or task result (2026-07-28) carries no content: nothing to filter.
+    if (!result || result.isError || result.resultType || !Array.isArray(result.content)) return result;
     const content = (result.content ?? []).map((c) => {
         if (c?.type !== "text" || typeof c.text !== "string" || !c.text.startsWith("{")) return c;
         let body;
@@ -617,7 +621,7 @@ function mapResultLists(result, fn) {
  * @returns {object}
  */
 function mapResultBody(result, fn) {
-    if (!result || result.isError) return result;
+    if (!result || result.isError || result.resultType || !Array.isArray(result.content)) return result;
     const content = (result.content ?? []).map((c) => {
         if (c?.type !== "text" || typeof c.text !== "string" || !c.text.startsWith("{")) return c;
         try {
@@ -630,7 +634,7 @@ function mapResultBody(result, fn) {
 }
 
 /** `callId` of 3.9 to 3.11, accepted one release: mapped to its message when this server still knows it, else ignored. */
-const CALL_ID_INPUT = z.string().max(64).optional().describe("Deprecated, ignored: use forMsgId.");
+const CALL_ID_INPUT = z.string().max(64).optional().describe("Deprecated; use forMsgId");
 
 /** The inputs every tool takes besides its own, which the tool's handler never sees. */
 export const ACCESS_INPUTS = Object.freeze(["forMsgId", "callId"]);
@@ -820,14 +824,80 @@ function cacheHistory(threadId, limit, before, nameCache) {
 
 /** What zalo_get_messages and zalo_wait_for_message say about the system events in their list. */
 const SYSTEM_EVENTS_NOTE =
-    "A system event arrives in the same list with `system: true` and `msgId` null, only to a read or wait that names no `threadId`; each has a `type` and a `text` to show a person. " +
-    "`account_state`: the account's connection state changed (`state` idle, connecting, connected, kicked, yielded, login_needed, signed_out, locked or maintenance, `previous`, `detail`); yielded, signed_out and locked (Zalo locked or restricted the account itself) refuse every call until a person acts, as `text` says; a park and the wake that ends it are not in the buffer. " +
-    "`conversation_gone`: a conversation is no longer the account's (`threadId`, `threadType`, `reason` deleted, disbanded, left or removed, `at`); ids only, the same event as the webhook's. " +
-    "`group_gone`: the account left, was removed or blocked from, or saw the disbanding of the group in `threadId` (`reason`, `leftAt`, `mode` purge or keep, `purged` counts). " +
-    "`queue_overflow`: Zalo's offline queue overflowed and messages from `fromTs` to `toTs` were dropped (`queues`, `groups` repair counts, `pending`; when pending, `command` is the sync the owner runs, which taps the phone). " +
-    "`session_expiring`: the account's saved login ends by itself on `expiresAt` (`daysLeft`, `threshold` 14, 7, 3, 1 or 0 once `expired`); the owner renews it with a QR login (`command`), or, while `renewUrl` is set (until `renewExpiresAt`), by scanning that one-time link with the account's phone; once it ends every call is refused until then. " +
-    "`session_renewed`: the saved login was renewed by QR and the server switched to it (`expiresAt`, `daysLeft`, `deviceKept`). " +
-    "`storage_quota`: this account's storage on the server is near or over its quota, or was purged, or is back within it (`level` warn, over, grace_ending, purged or ok; `usedBytes`, `limitBytes`, `purgeAt`); zalo_profile 'usage' reads the current usage. ";
+    "System events (`system: true`, `msgId` null; only when no `threadId` is given) carry `type` and a `text` to show: " +
+    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`. ";
+
+/**
+ * The progress reporter of a call whose client gave a progress token, else null: `(progress, total, message)` sends
+ * `notifications/progress` on the call (a running count when `progress` is null).
+ *
+ * @param {object} [ctx] - the SDK's request context
+ * @returns {((progress: number|null, total: number|null, message?: string) => void)|null}
+ */
+function progressOf(ctx) {
+    const token = ctx?.mcpReq?._meta?.progressToken;
+    if (token === undefined || token === null || typeof ctx?.mcpReq?.notify !== "function") return null;
+    let n = 0;
+    return (progress, total, message) => {
+        n = Number.isFinite(progress) ? progress : n + 1;
+        ctx.mcpReq
+            .notify({
+                method: "notifications/progress",
+                params: {
+                    progressToken: token,
+                    progress: n,
+                    ...(Number.isFinite(total) && { total }),
+                    ...(message && { message: String(message).slice(0, 200) }),
+                },
+            })
+            .catch(() => null);
+    };
+}
+
+/**
+ * A sync job as an MCP task (io.modelcontextprotocol/tasks): the task follows the job (its `statusMessage` is the job's
+ * latest progress line, its result the job as zalo_sync_status returns it), and `tasks/cancel` cancels the job.
+ *
+ * @param {object} tasks - the server's TasksExtension (src/mcp/server-extensions.js)
+ * @param {object} ctx - the call's context
+ * @param {object} syncJobs - src/mcp/sync-jobs.js
+ * @param {object} job - the job syncJobs.start returned
+ * @returns {Promise<object>} the task handle, the tool's result
+ */
+async function syncTask(tasks, ctx, syncJobs, job) {
+    const task = await tasks.create(ctx, { context: { jobId: job.jobId, stage: job.stage } });
+    const handle = tasks.store.handle(task.taskId);
+    const line = (j) => {
+        const last = j.events?.at(-1);
+        const what = last ? `${last.phase}${last.detail ? `: ${last.detail}` : ""}` : "started";
+        return `${j.stage} sync ${j.cancelRequested ? "stopping" : "running"} (${what})${
+            j.phoneConfirmationRequired ? "; the owner's phone asks for a confirmation" : ""
+        }`;
+    };
+    handle.signal.addEventListener(
+        "abort",
+        () => {
+            try {
+                syncJobs.cancel(job.jobId);
+            } catch {
+                /* the job is gone already */
+            }
+        },
+        { once: true },
+    );
+    await handle.status(line(job));
+    syncJobs.watch(job.jobId, (j) => {
+        if (j.state === "running") {
+            handle.status(line(j)).catch(() => null);
+            return;
+        }
+        const failed = j.state === "failed" || j.state === "interrupted";
+        handle
+            .complete({ content: [{ type: "text", text: JSON.stringify(j) }], ...(failed && { isError: true }) })
+            .catch(() => null);
+    });
+    return task;
+}
 
 /**
  * Register all Zalo MCP tools on the server.
@@ -1011,7 +1081,7 @@ export function registerTools(
             return err(e.message);
         }
     });
-    gateBotThreads(server, {
+    const botThreads = botThreadsMiddleware({
         send: botSend,
         // A bot conversation's history and typing follow the same access decision as any conversation's.
         check: (name, args) => toolRefusal(name, args ?? {}, callerOf(args?.consumer ?? null)),
@@ -1064,12 +1134,10 @@ export function registerTools(
         err,
     });
 
-    // On-demand presence: refused while yielded or signed out, a hold per call, warming by the tool's class.
-    gateToolsByPresence(server, extras?.presence ?? null);
     // Agent presence (src/mcp/agents.js): every call is the caller seen; an open wait is the caller listening. The
     // access checks (src/core/access.js) run here too, so a router alone installs it.
-    if ((buffer?.agentPresence || router) && typeof server?.registerTool === "function") {
-        const raw = server.registerTool.bind(server);
+    let callAccess = null;
+    if (buffer?.agentPresence || router) {
         // Forwards are sends too (sentBy); the replies that list messages name the agent on the account's own.
         const SENT_BY_READS = [
             "zalo_get_history",
@@ -1077,64 +1145,68 @@ export function registerTools(
             "zalo_get_messages",
             "zalo_wait_for_message",
         ];
-        server.registerTool = (name, meta, handler) => {
-            const inner = name === "zalo_forward_message" ? trackAgentSend(handler) : handler;
-            return raw(name, withCallInput(name, meta), async (...args) => {
-                const end =
-                    buffer.agentPresence?.begin(callerOf(args[0]?.consumer ?? null), {
-                        waiting: name === "zalo_wait_for_message",
-                    }) ?? (() => {});
-                try {
-                    const who = callerOf(args[0]?.consumer ?? null);
-                    const named = { forMsgId: args[0]?.forMsgId ?? null, callId: args[0]?.callId ?? null };
-                    // The Behaviour rules (src/core/access.js): every conversation the call names, or the account when
-                    // it names none, checked with the router's one access decision before the handler runs.
-                    const refusal = toolRefusal(name, args[0] ?? {}, who);
-                    if (refusal) {
-                        router?.noteRefused?.(who, null, refusal.split(":")[0]);
-                        return err(refusal);
+        callAccess = {
+            id: "call-access",
+            meta: (name, meta) => withCallInput(name, meta),
+            wrap: (name, handler) => {
+                const inner = name === "zalo_forward_message" ? trackAgentSend(handler) : handler;
+                return async (...args) => {
+                    const end =
+                        buffer.agentPresence?.begin(callerOf(args[0]?.consumer ?? null), {
+                            waiting: name === "zalo_wait_for_message",
+                        }) ?? (() => {});
+                    try {
+                        const who = callerOf(args[0]?.consumer ?? null);
+                        const named = { forMsgId: args[0]?.forMsgId ?? null, callId: args[0]?.callId ?? null };
+                        // The Behaviour rules (src/core/access.js): every conversation the call names, or the
+                        // account when it names none, checked with the router's one access decision first.
+                        const refusal = toolRefusal(name, args[0] ?? {}, who);
+                        if (refusal) {
+                            router?.noteRefused?.(who, null, refusal.split(":")[0]);
+                            return err(refusal);
+                        }
+                        // The tools do not know `forMsgId` and `callId`; the send tools read them before
+                        // (trackAgentSend), and zalo_inbox takes them itself (`brief`, `assistant`).
+                        const plain =
+                            name === "zalo_send_message" || name === "zalo_forward_message" || name === "zalo_inbox";
+                        const hasAccessInput =
+                            args[0] && typeof args[0] === "object" && ACCESS_INPUTS.some((k) => k in args[0]);
+                        const callArgs =
+                            hasAccessInput && !plain
+                                ? [
+                                      Object.fromEntries(
+                                          Object.entries(args[0]).filter(([k]) => !ACCESS_INPUTS.includes(k)),
+                                      ),
+                                      ...args.slice(1),
+                                  ]
+                                : args;
+                        let result = await inner(...callArgs);
+                        if (SENT_BY_READS.includes(name)) result = annotateSentBy(result, buffer.sentBy);
+                        if (router) {
+                            const mayRead = (t) => router.access(who, t, "read", named).ok;
+                            // The lists of conversations show names only: filtered by the rules, also without a message.
+                            const mayList = (t) => router.access(who, t, "read", { ...named, listing: true }).ok;
+                            if (name === "zalo_get_messages" || name === "zalo_wait_for_message")
+                                result = mapResultLists(result, (list) =>
+                                    router.viewFilter(list, who, args[0]?.view ?? "mine"),
+                                );
+                            else if (LIST_TOOLS.has(name))
+                                result = mapResultLists(result, (list) =>
+                                    list.filter(
+                                        (m) =>
+                                            !m?.threadId ||
+                                            (name === "zalo_search_messages" ? mayRead : mayList)(m.threadId),
+                                    ),
+                                );
+                            else if (name === "zalo_conversation" && CONVERSATION_LISTS.has(args[0]?.action))
+                                result = mapResultBody(result, (body) => routedConversationList(body, mayList));
+                        }
+                        return result;
+                    } finally {
+                        end();
                     }
-                    // The tools do not know `forMsgId` and `callId`; the send tools read them before (trackAgentSend),
-                    // and zalo_inbox takes them itself (`brief`, `assistant`).
-                    const plain =
-                        name === "zalo_send_message" || name === "zalo_forward_message" || name === "zalo_inbox";
-                    const hasAccessInput =
-                        args[0] && typeof args[0] === "object" && ACCESS_INPUTS.some((k) => k in args[0]);
-                    const callArgs =
-                        hasAccessInput && !plain
-                            ? [
-                                  Object.fromEntries(
-                                      Object.entries(args[0]).filter(([k]) => !ACCESS_INPUTS.includes(k)),
-                                  ),
-                                  ...args.slice(1),
-                              ]
-                            : args;
-                    let result = await inner(...callArgs);
-                    if (SENT_BY_READS.includes(name)) result = annotateSentBy(result, buffer.sentBy);
-                    if (router) {
-                        const mayRead = (t) => router.access(who, t, "read", named).ok;
-                        // The lists of conversations show names only: filtered by the rules, also without a message.
-                        const mayList = (t) => router.access(who, t, "read", { ...named, listing: true }).ok;
-                        if (name === "zalo_get_messages" || name === "zalo_wait_for_message")
-                            result = mapResultLists(result, (list) =>
-                                router.viewFilter(list, who, args[0]?.view ?? "mine"),
-                            );
-                        else if (LIST_TOOLS.has(name))
-                            result = mapResultLists(result, (list) =>
-                                list.filter(
-                                    (m) =>
-                                        !m?.threadId ||
-                                        (name === "zalo_search_messages" ? mayRead : mayList)(m.threadId),
-                                ),
-                            );
-                        else if (name === "zalo_conversation" && CONVERSATION_LISTS.has(args[0]?.action))
-                            result = mapResultBody(result, (body) => routedConversationList(body, mayList));
-                    }
-                    return result;
-                } finally {
-                    end();
-                }
-            });
+                };
+            },
         };
     }
 
@@ -1142,12 +1214,7 @@ export function registerTools(
     const viewSchema = z
         .enum(["mine", "all"])
         .optional()
-        .describe(
-            "With the account's Companion Router on: `mine` (the default) returns the messages routed to your agent or " +
-                "that it observes; `all` adds every other message you may read, each marked `forMe` (a signed-in " +
-                "connection: every one; one on a server that asks for no token: none). Without routing every caller " +
-                "sees all.",
-        );
+        .describe("mine (default with routing) or all you may read, each marked `forMe`");
 
     // Several bots can share one listener, each with its own read cursor
     // (triage M7). A bot that names none reads as "default", as before.
@@ -1157,10 +1224,7 @@ export function registerTools(
         .max(64)
         .regex(/^[A-Za-z0-9._:@-]+$/)
         .optional()
-        .describe(
-            "Your bot's name, when several bots share this server: each name has its own read cursor, " +
-                "so one bot's zalo_mark_read does not hide messages from another. Omit it for a single bot.",
-        );
+        .describe("Your bot's name when several bots share this server (own read cursor)");
 
     // Every tool with an action Zalo asks about first takes `confirm` and `dryRun` (confirmInput, dryRunInput
     // in action-tool.js), and settles it through gate() (src/core/confirm-guard.js) after its arguments are checked
@@ -1237,7 +1301,7 @@ export function registerTools(
 
     // Ids per account (src/core/known-ids.js): the tools that take a person or a conversation refuse an id this
     // account has never seen (UNKNOWN_TO_ACCOUNT), and the lookups that hand out its ids record them.
-    guardKnownIds(server, {
+    const knownIds = knownIdsMiddleware({
         api,
         ownId: () => ownIdOf(api) || null,
         selfIds: () => {
@@ -1255,39 +1319,42 @@ export function registerTools(
         },
     });
 
+    // The one tool layer (./tool-layer.js), outermost first: the Zalo Bot conversations, the fleet lease (before
+    // presence, so a tool whose lease ended wakes nothing), the daemon's presence, the caller's access and agent
+    // presence, and the per-account id check closest to the tool.
+    // The hints and result shapes (./tool-meta.js) come first; a stand-in server (tests) gets no result shape, as it
+    // validates nothing.
+    const realServer = typeof server?.server?.setRequestHandler === "function";
+    const tools = createToolLayer(server, [
+        realServer ? structuredResultMiddleware() : null,
+        toolMetaMiddleware({ outputSchemas: realServer }),
+        botThreads,
+        leaseMiddleware(),
+        presenceMiddleware(extras?.presence ?? null),
+        callAccess,
+        knownIds,
+    ]);
+
     // --- zalo_get_messages ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_get_messages",
         {
             title: "Get Zalo Messages",
             description:
-                "Read the new incoming Zalo messages (DMs and groups) from the live buffer, in order. It returns the messages this consumer has not yet marked read; when you have handled them, call zalo_mark_read with the reply's `cursor`. " +
-                "To continue exactly after the last reply, pass its `cursor` as `since`. To wait for the next message instead of polling, use zalo_wait_for_message. " +
-                "Each message has `msgId` (pass it as `msgId` or `quoteMsgId` to other tools), `threadId`, `threadType` (dm or group), `senderId`, `senderName` (the name to show: your alias for the sender when you set one, else the name your contacts give them when it differs from their Zalo name, else the name the message carried), `senderAlias` (your alias, or null), `senderZaloName` (the name the message carried), `senderDisplayName` (the current name: your alias, else the phonebook name, else the contact name (the profile name when it differs from the Zalo name), else the Zalo name, else the display name, else the uid; `senderDisplayNameSource` says which: alias, phonebook, contact, zalo, display or uid), `text`, `timestamp` (epoch ms), `type`, `threadName` and `readOnZalo`. " +
-                "`readOnZalo` is true or false when the account owner has or has not read the message on Zalo (on the phone or another Zalo app), and null when that is unknown; zalo_mark_read does not change it. " +
-                'A recall arrives in the same list with `type` "undo": its `msgId` is the recalled message (null when only its `cliMsgId` is known), its `text` is empty, and the earlier message is gone from the cache. An entry with `type` "unsupported" and `unsupported: true` (a Zalo Bot conversation) means the content is not available: Zalo withholds what a sender in a protected group wrote; its `text` is empty, it is never a call, and there is nothing to answer. An entry with `isSelf: true` is the owner writing in their own My Documents (only when the deployment passes those on); nothing else the account sends itself arrives. ' +
+                "Read new incoming messages (DMs and groups) from the live buffer, oldest first, that this consumer has not marked read; call zalo_mark_read with the reply's `cursor` once handled (or pass it as `since`). To block until one arrives use zalo_wait_for_message. " +
+                'Each message: `msgId` (pass it as `msgId` or `quoteMsgId` to other tools), `threadId`, `threadType`, `senderId`, `senderName`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp` (ms), `type`, `readOnZalo`. A recall is `type` "undo" naming the recalled `msgId`. ' +
                 SYSTEM_EVENTS_NOTE +
                 "Returns `{ messages, cursor, hasMore }`.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
-                threadId: z
-                    .string()
-                    .optional()
-                    .describe("Only this conversation (its threadId). Omit for all conversations the server watches."),
+                threadId: z.string().optional().describe("Only this conversation (omit for all)"),
                 since: z
                     .number()
                     .int()
                     .min(0)
                     .default(0)
-                    .describe(
-                        "The `cursor` of your last reply, to continue after it. 0 (default) continues after what you marked read with zalo_mark_read.",
-                    ),
-                limit: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .optional()
-                    .describe("Most messages to return in one call. Omit it for every unread message buffered."),
+                    .describe("Previous reply's `cursor` (default: after your mark_read)"),
+                limit: z.number().int().min(1).optional().describe("Max messages per call (omit for all)"),
                 consumer: consumerSchema,
                 view: viewSchema,
             }),
@@ -1346,41 +1413,29 @@ export function registerTools(
     );
 
     // --- zalo_send_message ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_send_message",
         {
             title: "Send Zalo Message",
             description:
-                "Send a message to a Zalo conversation: text, files or images, a link preview card, a contact card, a sticker, a voice message (from a URL, or an .aac or .m4a file), a video from a URL, a bank account card, or a VietQR transfer image. Give `threadId` and one kind of content: `text`, `filePath` or `files`, `link`, `cardUserId`, `sticker`, `voiceUrl`, `voice`, `video`, `bankCard` or `qrTransfer`. With files, a link, a video or a QR transfer, `text` is an optional caption. " +
-                "Files from a caller on another machine (an HTTP connection): put them in `files` as {data: <base64>, name} (small files, up to 10 MB a call by default), {url} (this server downloads it) or {fileId} (uploaded first through zalo_file 'upload_begin'); a path is read only for a caller on the machine this server runs on. " +
-                'Text: use real line breaks, never the two characters backslash and n (Zalo shows those as typed). Markdown is converted to Zalo formatting by default; `format: "plain"` sends the text exactly as written. A text over 3000 bytes (a Chinese, Japanese, Korean, Thai or Hindi character is 3, a Cyrillic or Arabic one 2) is split into several messages at paragraph or sentence ends, as Zalo does, and the reply then lists every part (`splitInto`, `parts`). ' +
-                "Mention in a group: put `@[userId]` in the text where the tag belongs (`@[-1]` is @All). Take the user id from a message's `senderId` (zalo_get_messages, zalo_get_history) or from zalo_get_group_members. It is sent as `@Their Name` and notifies that person; a user id the cache cannot name is tagged as the bare id and listed in `unresolvedMentions`. Mentions only work in groups. " +
-                "Reply to a message: pass its msgId as `quoteMsgId` (text messages only, and the message must be in the local cache). " +
-                '`urgency` marks the message Important or Urgent, as the apps do. `threadId: "me"` sends to the owner\'s My Documents. ' +
-                "Returns `{ success, msgId, cliMsgId, threadType }` and, when they apply, `parts` and `warnings`. Keep `msgId` and `cliMsgId` if you may need to react to or recall this message (zalo_react, zalo_undo).",
+                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). Reply: `quoteMsgId` (cached text messages only). `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
-                    threadId: z
-                        .string()
-                        .describe(
-                            "The conversation: the other person's user id for a DM, the group id for a group (find one with zalo_search_threads, zalo_list_conversations or zalo_lookup_user). `me` (or your own uid) is My Documents.",
-                        ),
+                    threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
                     text: z
                         .string()
                         .min(1)
                         .optional()
                         .describe(
-                            "The message. Real line breaks only: never the two characters backslash and n. Markdown is converted unless `format` is 'plain'. Required unless another kind of content is given; with files, a link, a video or a QR transfer it is the caption. `@[userId]` tokens become @-mentions (`@[-1]` is @All).",
+                            "Message text. Real line breaks only (never backslash-n). Caption when other content is given; `@[userId]` mentions",
                         ),
                     filePath: z
                         .string()
                         .min(1)
                         .optional()
                         .describe(
-                            "Path of ONE file or image on the machine this server runs on (a caller on that machine only). `text` becomes its caption. " +
-                                REMOTE_FILE_HINT +
-                                ", in `files`.",
+                            "One file path on this server's machine (local callers only; remote callers use `files`)",
                         ),
                     files: z
                         .array(fileItemSchema())
@@ -1388,120 +1443,68 @@ export function registerTools(
                         .max(50)
                         .optional()
                         .describe(
-                            "Files or images to send in one call, `text` as the caption. Each is {fileId} (an upload, zalo_file), {url, name?} (this server downloads it), {data, name, mimeType?} (base64, small files), or a path on the machine this server runs on (a caller on that machine only). " +
-                                REMOTE_FILE_HINT +
-                                ".",
+                            "Files/images: {fileId} (zalo_file upload), {url, name?}, {data, name, mimeType?} (base64, small) or a local path",
                         ),
-                    link: z
-                        .string()
-                        .url()
-                        .optional()
-                        .describe("A URL to send as a link preview card. `text` is the caption."),
-                    cardUserId: z
-                        .string()
-                        .min(1)
-                        .optional()
-                        .describe("The user id whose contact card to share in this conversation."),
+                    link: z.string().url().optional().describe("URL sent as a link preview card"),
+                    cardUserId: z.string().min(1).optional().describe("User id whose contact card to send"),
                     sticker: z
                         .string()
                         .min(1)
                         .max(100)
                         .optional()
-                        .describe(
-                            "A keyword: sends the first sticker Zalo finds for it (zalo_sticker 'search' lists them).",
-                        ),
-                    voiceUrl: z
-                        .string()
-                        .url()
-                        .optional()
-                        .describe("The URL of an audio file to send as a voice message (Zalo fetches it from there)."),
+                        .describe("Keyword; sends the first matching sticker"),
+                    voiceUrl: z.string().url().optional().describe("Audio URL sent as a voice message"),
                     voice: fileItemSchema()
                         .optional()
-                        .describe(
-                            "An AAC or M4A audio file to send as a voice message: a path on the machine this server runs on, " +
-                                "or {fileId} / {url} / {data, name} (the way for a caller on another machine). This server " +
-                                "uploads it to Zalo, then sends it as a voice message",
-                        ),
+                        .describe("AAC/M4A file sent as a voice message: local path, {fileId}, {url} or {data, name}"),
                     video: z
                         .object({
                             source: z
                                 .union([z.string().min(1), fileSourceSchema()])
-                                .describe(
-                                    "The video: an http(s) URL string Zalo fetches itself, a path on the machine this server runs on, or {fileId} / {url} / {data, name} (an mp4 this server uploads; the way for a caller on another machine)",
-                                ),
+                                .describe("Video: URL, local path, {fileId}, {url} or {data, name} (mp4)"),
                             thumbnail: z
                                 .union([z.string().min(1), fileSourceSchema()])
-                                .describe(
-                                    "Its thumbnail: an image URL string, a path on the machine this server runs on, or {fileId} / {url} / {data, name} (a jpg/png/webp this server uploads)",
-                                ),
-                            durationMs: z.number().int().min(0).optional().describe("Its length in milliseconds"),
-                            width: z.number().int().min(1).optional().describe("Its width in pixels (default 1280)"),
-                            height: z.number().int().min(1).optional().describe("Its height in pixels (default 720)"),
+                                .describe("Thumbnail image: URL, local path, {fileId}, {url} or {data, name}"),
+                            durationMs: z.number().int().min(0).optional().describe("Length in ms"),
+                            width: z.number().int().min(1).optional().describe("Width in px (default 1280)"),
+                            height: z.number().int().min(1).optional().describe("Height in px (default 720)"),
                         })
                         .strict()
                         .optional()
-                        .describe("A video to send, from a URL or a file, with its thumbnail. `text` is the caption."),
+                        .describe("Video with its thumbnail; `text` is the caption"),
                     bankCard: z
                         .object({
-                            bank: z
-                                .string()
-                                .min(1)
-                                .describe("The bank: a short name such as vcb, ocb or bidv, or its BIN"),
-                            accountNumber: z.string().min(1).max(40).describe("The account number"),
-                            holderName: z.string().min(1).max(100).optional().describe("The account holder's name"),
+                            bank: z.string().min(1).describe("Bank short name (vcb, ocb, bidv) or BIN"),
+                            accountNumber: z.string().min(1).max(40).describe("Account number"),
+                            holderName: z.string().min(1).max(100).optional().describe("Account holder's name"),
                         })
                         .strict()
                         .optional()
-                        .describe("A bank account card (số tài khoản) to send; zalo_bank 'banks' lists the banks."),
+                        .describe("Bank account card; zalo_bank 'banks' lists banks"),
                     qrTransfer: z
                         .object({
-                            bank: z
-                                .string()
-                                .min(1)
-                                .describe("The bank: a short name such as vcb, ocb or bidv, or its BIN"),
-                            accountNumber: z.string().min(1).max(40).describe("The account number to pay into"),
-                            amount: z.number().int().min(1).optional().describe("The amount in VND"),
-                            content: z.string().max(50).optional().describe("The transfer note, at most 50 characters"),
+                            bank: z.string().min(1).describe("Bank short name (vcb, ocb, bidv) or BIN"),
+                            accountNumber: z.string().min(1).max(40).describe("Account number to pay into"),
+                            amount: z.number().int().min(1).optional().describe("Amount in VND"),
+                            content: z.string().max(50).optional().describe("Transfer note, max 50 chars"),
                             template: z
                                 .enum(["compact", "print", "qronly"])
                                 .optional()
-                                .describe("The QR image's style (default compact)"),
+                                .describe("QR image style (default compact)"),
                         })
                         .strict()
                         .optional()
-                        .describe(
-                            "A VietQR transfer image to generate and send. `text` replaces its default caption " +
-                                "(bank, account, amount and note).",
-                        ),
-                    threadType: z
-                        .enum(["dm", "group"])
-                        .optional()
-                        .describe(
-                            'The conversation type: "dm" or "group". Leave it out: the type stored for this thread is used. Pass it only to override that.',
-                        ),
-                    quoteMsgId: z
-                        .string()
-                        .optional()
-                        .describe(
-                            "msgId of a TEXT message in this conversation to quote in your reply (from zalo_get_messages or zalo_get_history; it must be in the local cache). Photos, stickers and other non-text messages cannot be quoted.",
-                        ),
+                        .describe("VietQR transfer image; `text` replaces its caption"),
+                    threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
+                    quoteMsgId: z.string().optional().describe("msgId of a cached text message to quote"),
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()
-                        .describe(
-                            "How `text` is sent. `markdown` (the default) turns Markdown into Zalo's own formatting, because Zalo " +
-                                "shows `**bold**` and `- item` as typed: **bold**, *italic*, ~~strike~~, # headings (bold), " +
-                                "- bullets (real bullets), 1. lists (numbers kept), > quotes, `code`, [text](url) (the URL stays in " +
-                                "the text), and {red:text}/{green:text}/{big:text} colors. `plain` sends the text exactly as written. " +
-                                "Text that is not Markdown (snake_case, 2 * 3 * 4) is left alone either way.",
-                        ),
+                        .describe("markdown (default: converted to Zalo formatting) or plain (sent as written)"),
                     urgency: z
                         .enum(["normal", "important", "urgent"])
                         .optional()
-                        .describe(
-                            "Mark the message the way the apps' Important/Urgent option does. Omit it, or 'normal', " +
-                                "for an ordinary message",
-                        ),
+                        .describe("Important or urgent; omit for normal"),
                 })
                 .strict()
                 .refine(
@@ -2011,18 +2014,14 @@ export function registerTools(
     );
 
     // --- zalo_list_threads ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_list_threads",
         {
             title: "List Zalo Threads",
             description:
-                "List the conversations that have received a message since this server started (the live buffer), each with this consumer's unread count. Use it to see what is active right now; use zalo_list_conversations for recent conversations whenever they last had a message, and zalo_search_threads to find one by name. " +
-                "Returns `{ threads, total }`; each thread has `threadId`, `name`, `threadType`, `unread` (this consumer's own count), `total`, `lastActivity` and `readState` (how far the account owner has read it on Zalo, on any device; null when unknown).",
+                "List conversations with messages since this server started (the live buffer), each with this consumer's `unread` count and `readState`. Older ones: zalo_list_conversations; by name: zalo_search_threads.",
             inputSchema: z.object({
-                type: z
-                    .enum(["group", "dm", "all"])
-                    .default("all")
-                    .describe("Filter by thread type: 'dm', 'group', or 'all'"),
+                type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 consumer: consumerSchema,
             }),
         },
@@ -2063,20 +2062,16 @@ export function registerTools(
     );
 
     // --- zalo_search_threads ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_search_threads",
         {
             title: "Search Zalo Threads",
             description:
-                "Find a conversation by name, to get its `threadId`. It is a fuzzy search that ignores case and Vietnamese accents, over the names this server knows (cached contacts and groups); every match is returned unless you pass `limit`. To find a person by phone number or username instead, use zalo_lookup_user. " +
-                "Returns `{ results, total }`; use a result's `threadId` in zalo_send_message, zalo_get_history and the other tools.",
+                "Find conversations by name (fuzzy; ignores case and accents) among cached contacts and groups, to get a `threadId`. By phone or username use zalo_lookup_user.",
             inputSchema: z.object({
-                query: z.string().min(1).describe("Search keyword (fuzzy match, case-insensitive, accent-insensitive)"),
-                type: z
-                    .enum(["group", "dm", "all"])
-                    .default("all")
-                    .describe("Filter by thread type: 'dm', 'group', or 'all'"),
-                limit: z.number().int().min(1).optional().describe("Max results to return (omit for every match)"),
+                query: z.string().min(1).describe("Name to search (fuzzy)"),
+                type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
+                limit: z.number().int().min(1).optional().describe("Max results (omit for all)"),
             }),
         },
         async ({ query, type, limit }) => {
@@ -2101,20 +2096,14 @@ export function registerTools(
     );
 
     // --- zalo_mark_read ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_mark_read",
         {
             title: "Mark Zalo Messages Read",
             description:
-                "Mark messages as read for this consumer, up to and including `cursor` (the `cursor` of the last zalo_get_messages or zalo_wait_for_message reply). Call it once a batch is handled, or the same messages come back. " +
-                "It only moves this consumer's read cursor: other bots keep their own, nothing is deleted (messages leave the buffer by age or size), and nothing is marked read on Zalo, so the owner's own unread state is unchanged. " +
-                "Returns `{ success, marked, readCursor }`.",
+                "Mark this consumer's messages read up to `cursor` (from zalo_get_messages or zalo_wait_for_message) so they are not returned again. Only moves this consumer's cursor: nothing is marked read on Zalo.",
             inputSchema: z.object({
-                cursor: z
-                    .number()
-                    .int()
-                    .min(0)
-                    .describe("Cursor value returned from a previous zalo_get_messages call"),
+                cursor: z.number().int().min(0).describe("`cursor` of the last read or wait"),
                 consumer: consumerSchema,
             }),
         },
@@ -2130,87 +2119,58 @@ export function registerTools(
     );
 
     // --- zalo_get_history ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_get_history",
         {
             title: "Get Zalo Message History",
             description:
-                "Get the stored messages of one conversation (DM or group), for context older than the live buffer. It reads the local cache first (everything the listener and `zalo-agent sync` have saved, which can be the full history) and asks the Zalo server only when the cache has nothing for the thread: a group's message store, paged back until it has nothing older. A DM has no server history (Zalo shows 1-1 history from the device's own store), so for a DM only `scan` asks Zalo, by scanning the socket's old-message stream. " +
-                "Without `limit` the reply holds every message (all cached ones, or everything the group's store serves); pass `limit` to page, then page back with `before` (epoch ms: the `cursor` of the previous reply) or, on the server path, `lastMsgId` (the previous reply's `cursor`). Zalo's server serves only messages since this login: `filtered: true` in the reply means older ones exist that only `zalo-agent sync` can restore, and that needs the owner's phone. " +
-                "Each message has `msgId`, `senderId`, `senderName` (your alias for the sender when you set one, else the name your contacts give them, else the name the message carried), `senderAlias`, `senderZaloName` (the name the message carried), `senderDisplayName` (the current name: your alias, else the phonebook name, else the contact name, else the Zalo name, else the display name, else the uid; `senderDisplayNameSource` says which), `text`, `timestamp` and `type`. Reply: `{ threadId, threadType, count, messages, cursor, hasMore }`. " +
-                "For one period, pass `since` and/or `until` (epoch ms) or `last` (7d, 2w, 3m, 1y): the cached messages in it come oldest first, all of them, or `limit` per page with `hasMore` and `nextSince` (pass it back as `since`, same `until`) for the rest. Reply: `{ threadId, since, until, count, messages, hasMore, nextSince }`. It reads only the cache. " +
-                "A long conversation is a large reply; pass `limit` to page through it. To find messages by their text, use zalo_search_messages.",
+                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`. Text search: zalo_search_messages.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
-                threadId: z
-                    .string()
-                    .describe(
-                        "The conversation: the other person's user id for a DM, the group id for a group; `me` (or the account's own uid) for the owner's My Documents.",
-                    ),
-                threadType: z
-                    .enum(["dm", "group"])
-                    .optional()
-                    .describe(
-                        'The conversation type: "dm" or "group". Leave it out: the type stored for this thread is used. Pass it only to override that.',
-                    ),
-                limit: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .optional()
-                    .describe("Page size: the most messages to return. Leave it out for every message."),
+                threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
+                threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
+                limit: z.number().int().min(1).optional().describe("Page size (omit for all)"),
                 scan: z
                     .number()
                     .int()
                     .min(1)
                     .optional()
-                    .describe(
-                        "Server path only, when the cache has nothing: also scan the socket's old-message stream, at most this many raw messages (a DM, or a group whose store failed). Off unless given.",
-                    ),
+                    .describe("Server path, empty cache: scan the socket's old messages (max raw count)"),
                 lastMsgId: z
                     .string()
                     .optional()
                     .nullable()
-                    .describe("Server path only: the `cursor` of the previous reply, to page further back."),
+                    .describe("Server path: previous reply's `cursor`, to page back"),
                 before: z
                     .number()
                     .int()
                     .positive()
                     .optional()
-                    .describe(
-                        "Cache path: only messages older than this epoch-ms timestamp (the `cursor` of the previous reply), to page back.",
-                    ),
+                    .describe("Cache path: older than this epoch ms (previous `cursor`)"),
                 since: z
                     .number()
                     .int()
                     .nonnegative()
                     .optional()
-                    .describe(
-                        "Only messages at or after this time (epoch ms), oldest first; or the `nextSince` of the previous reply.",
-                    ),
-                until: z
-                    .number()
-                    .int()
-                    .positive()
-                    .optional()
-                    .describe("Only messages at or before this time (epoch ms)."),
-                last: z
-                    .string()
-                    .optional()
-                    .describe("Only the last period, ending now: 7d, 2w, 3m, 1y or 12h (replaces `since`)."),
+                    .describe("At or after this epoch ms (or previous `nextSince`)"),
+                until: z.number().int().positive().optional().describe("At or before this epoch ms"),
+                last: z.string().optional().describe("Period ending now: 12h, 7d, 2w, 3m, 1y"),
             }),
         },
-        async ({
-            threadId: threadIdIn,
-            threadType: threadTypeInRaw,
-            limit: limitIn,
-            scan,
-            lastMsgId,
-            before,
-            since,
-            until,
-            last,
-        }) => {
+        async (
+            {
+                threadId: threadIdIn,
+                threadType: threadTypeInRaw,
+                limit: limitIn,
+                scan,
+                lastMsgId,
+                before,
+                since,
+                until,
+                last,
+            },
+            ctx,
+        ) => {
             // `me`, or the account's own uid, is My Documents (its threadId is loginInfo.send2me_id), as for a send.
             const self = selfThread(api, threadIdIn, threadTypeInRaw);
             if (self?.error) return err(self.error);
@@ -2278,8 +2238,11 @@ export function registerTools(
                 }
                 let fetched;
                 try {
+                    const progress = progressOf(ctx);
                     fetched = await fetchAndCacheHistory(api, threadId, threadType, {
                         limit: Number.isFinite(limit) ? limit : null,
+                        signal: ctx?.mcpReq?.signal,
+                        ...(progress && { onProgress: (p) => progress(null, null, p?.detail ?? p?.phase ?? "") }),
                         // The socket scan is opt-in, as `msg history --scan`.
                         ...(scan && { scanLimit: scan }),
                         fromMsgId: lastMsgId || null,
@@ -2359,36 +2322,21 @@ export function registerTools(
     const mediaConfig = config.media || {};
     /** The account the cached media is sealed for (its folder holds the keyring). */
     const mediaScope = () => scopeOfDir(accountDir || getAccountDir(String(ownIdOf(api) ?? "")));
-    server.registerTool(
+    tools.registerTool(
         "zalo_view_media",
         {
             title: "View Zalo Media",
             description:
-                "Get a received photo, sticker, voice message, video or file. The cached file is encrypted; it reaches you one of three ways (`deliver`): " +
-                '"inline" (the picture or voice itself, as image or audio content, up to about 5 MB), "link" (`url`, a link to this server that works for 10 minutes; ' +
-                'it may need the same Authorization as this server), or "tempfile" (`path`, a private decrypted copy on the machine this server runs on, deleted at `expiresAt`; only for a client on that machine). ' +
-                "By default pictures and voice come inline and videos and files as a link, as the server is configured. Media not downloaded yet is downloaded first. " +
-                "Returns `{ success, msgId, mediaType, delivery, mimeType, size }` plus `url`/`path` and `expiresAt`, and `notes` when the delivery differs from the one asked for.",
+                "Get a received photo, sticker, voice message, video or file by `msgId` (downloaded first if needed). `deliver`: inline (image/audio content, about 5 MB max), link (`url`, 10 minutes, may need this server's Authorization) or tempfile (`path`, only for a client on this server's machine); default per server config.",
             inputSchema: z.object({
-                msgId: z
-                    .string()
-                    .describe(
-                        "msgId of a message that has a photo, sticker, voice message, video or file (from zalo_get_messages, zalo_wait_for_message or zalo_get_history).",
-                    ),
-                threadId: z.string().optional().describe("Only look in this conversation. Omit to search all of them."),
+                msgId: z.string().describe("msgId of a media message (from zalo_get_messages or zalo_get_history)"),
+                threadId: z.string().optional().describe("Only this conversation (omit for all)"),
                 allowUnknown: allowUnknownInput(),
                 deliver: z
                     .enum(["inline", "link", "tempfile"])
                     .optional()
-                    .describe(
-                        'How to get it: "inline", "link" or "tempfile". Omit for the server\'s default for this kind of media. The server may forbid a mode (media.allowDeliver).',
-                    ),
-                open: z
-                    .boolean()
-                    .optional()
-                    .describe(
-                        "Also open it with the viewer of the machine this server runs on (a local stdio server only; it delivers a tempfile). Omit for the server's default (media.autoOpen).",
-                    ),
+                    .describe("inline, link or tempfile (omit for the server default)"),
+                open: z.boolean().optional().describe("Also open it in this machine's viewer (local stdio only)"),
             }),
         },
         async ({ msgId, threadId, deliver, open }) => {
@@ -2596,50 +2544,28 @@ export function registerTools(
     );
 
     // The threadType parameter of the message actions, worded as the send's is.
-    const threadTypeSchema = z
-        .enum(["dm", "group"])
-        .optional()
-        .describe(
-            'The conversation type: "dm" or "group". Leave it out: the type stored for this thread is used. Pass it only to override that.',
-        );
+    const threadTypeSchema = z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type");
     const cliMsgIdSchema = z
         .string()
         .min(1)
         .optional()
-        .describe(
-            "The message's cliMsgId. zalo_send_message returns it for a message you sent; omit it and it is " +
-                "read from the local cache",
-        );
+        .describe("The message's cliMsgId (from zalo_send_message); omit to read it from the cache");
 
     // --- zalo_react ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_react",
         {
             title: "React to a Zalo Message",
             description:
-                "React to a message with a Zalo reaction. `reaction` is a reaction code, not an emoji character: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. " +
-                "Give the message's `msgId` (the `msgId` of a message from zalo_get_messages, zalo_wait_for_message, zalo_get_history or zalo_search_messages, or of a zalo_send_message reply). Zalo also keys a reaction on the message's `cliMsgId`, which is read from the local cache unless you pass it (zalo_send_message returns it for your own messages); when neither has it the call is refused and nothing is sent, because Zalo accepts a reaction without it and never shows it. " +
-                "`threadId` may be `me` for My Documents. Returns `{ success, reaction, msgId, cliMsgId, threadId, threadType }`.",
+                "React to a message (`msgId`) with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. Needs the message's `cliMsgId` (from the cache or the send reply), else nothing is sent.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 msgId: z
                     .string()
                     .min(1)
-                    .describe(
-                        "msgId of the message to react to: the `msgId` of a message from zalo_get_messages, zalo_wait_for_message, zalo_get_history or zalo_search_messages, or of a zalo_send_message reply.",
-                    ),
-                threadId: z
-                    .string()
-                    .min(1)
-                    .describe(
-                        "The conversation the message is in: the user id for a DM, the group id for a group. `me` is My Documents.",
-                    ),
-                reaction: z
-                    .string()
-                    .min(1)
-                    .describe(
-                        "A Zalo reaction code, not an emoji character: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike.",
-                    ),
+                    .describe("msgId of the message (from zalo_get_messages, zalo_get_history or zalo_send_message)"),
+                threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
+                reaction: z.string().min(1).describe("Reaction code (see the tool description), not an emoji"),
                 threadType: threadTypeSchema,
                 cliMsgId: cliMsgIdSchema,
             }),
@@ -2679,26 +2605,15 @@ export function registerTools(
     );
 
     // --- zalo_undo ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_undo",
         {
             title: "Recall a Zalo Message",
             description:
-                'Recall (unsend) one of your own messages for everyone in the conversation, as the apps\' "Thu hồi" does. Zalo accepts a recall only for a while after the message was sent. It cannot be undone, so it is asked about first (`confirm`, `dryRun`). ' +
-                "Give the message's `msgId` (from the zalo_send_message reply, or from zalo_get_history) and its `cliMsgId` (also in the send reply; read from the local cache when you leave it out); with neither, nothing is sent. To remove a message from your own view only, or someone else's message in a group as an admin, use zalo_delete_message. `threadId` may be `me` for My Documents.",
+                "Recall one of your own messages for everyone (Zalo allows it only for a while after sending). Guarded: `dryRun`, `confirm`. Needs `msgId` and `cliMsgId` (from the send reply or the cache). To delete from your own view, or as a group admin, use zalo_delete_message.",
             inputSchema: z.object({
-                msgId: z
-                    .string()
-                    .min(1)
-                    .describe(
-                        "msgId of your own message to recall (from the zalo_send_message reply, or from zalo_get_history).",
-                    ),
-                threadId: z
-                    .string()
-                    .min(1)
-                    .describe(
-                        "The conversation the message is in: the user id for a DM, the group id for a group. `me` is My Documents.",
-                    ),
+                msgId: z.string().min(1).describe("msgId of your message (from zalo_send_message or zalo_get_history)"),
+                threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
                 threadType: threadTypeSchema,
                 cliMsgId: cliMsgIdSchema,
                 confirm: confirmInput("the recall"),
@@ -2754,18 +2669,15 @@ export function registerTools(
     );
 
     // --- zalo_get_group_members ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_get_group_members",
         {
             title: "List Zalo Group Members",
             description:
-                "List the members of a group: each member's `userId`, `displayName` (your alias for them when you set one, else their name from the cache, or from Zalo for members the cache cannot name), `alias` and `zaloName`, and `totalMember`, Zalo's own count (it can be larger than the members listed). Use a `userId` as `@[userId]` in zalo_send_message to mention that member.",
+                "List a group's members: `userId`, `displayName` (alias first), `alias`, `zaloName`, and Zalo's `totalMember`. Mention one with `@[userId]` in zalo_send_message.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
-                groupId: z
-                    .string()
-                    .min(1)
-                    .describe("The group's thread id (from zalo_search_threads or zalo_list_conversations)"),
+                groupId: z.string().min(1).describe("The group's threadId"),
             }),
         },
         async ({ groupId }) => {
@@ -2824,19 +2736,15 @@ export function registerTools(
     );
 
     // --- zalo_list_conversations ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_list_conversations",
         {
             title: "List Recent Zalo Conversations",
             description:
-                "List the conversations this account was most recently active in, newest first, from the local cache, to get a `threadId` or to see what is current. Unlike zalo_list_threads it is not limited to messages that arrived since this server started. " +
-                "Each has its `threadId`, `threadType`, `name` (the name this account shows; for a person whose profile can no longer be read, such as a deleted account, the last name stored for them, else null) and last activity, plus `readState`: how far the account owner has read it on Zalo (on any device), meaning the newest message read, how many cached messages from others came after it, and whether it is marked unread (null when unknown). A group this account left or lost carries `gone`, `leftAt` and `goneReason`. Every cached conversation is returned unless you pass `limit`, which is per type: with `type` 'all' that is up to `limit` DMs and `limit` groups.",
+                "Recent conversations of this account, newest first, from the cache (not limited to this server's uptime): `threadId`, `threadType`, `name`, last activity, `readState`; a left group carries `gone`. `limit` is per type.",
             inputSchema: z.object({
-                type: z
-                    .enum(["group", "dm", "all"])
-                    .default("all")
-                    .describe("Filter by thread type: 'dm', 'group', or 'all'"),
-                limit: z.number().int().min(1).optional().describe("Max conversations of each type (omit for all)"),
+                type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
+                limit: z.number().int().min(1).optional().describe("Max per type (omit for all)"),
             }),
         },
         async ({ type, limit }) => {
@@ -2896,12 +2804,12 @@ export function registerTools(
     );
 
     // --- zalo_coverage ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_coverage",
         {
             title: "Zalo Cache Coverage",
             description:
-                "Check how complete the local message cache is. Lists the coverage gaps still pending (windows in which this account's connection to Zalo was down, so messages from them may be missing), each with its from/to and reason, counts the gaps already resolved, and names the `zalo-agent sync --from <date>` run that restores the pending ones from the owner's phone. That run needs a tap on the phone, so the owner must approve it; call zalo_sync only when the owner asks. Read-only: nothing is sent to Zalo.",
+                "How complete the local message cache is: pending gaps (windows the connection was down), resolved count, and the `zalo-agent sync --from <date>` that restores them (it taps the owner's phone: call zalo_sync only when the owner asks). Read-only.",
             inputSchema: z.object({}),
         },
         async () => {
@@ -2915,13 +2823,12 @@ export function registerTools(
     );
 
     // An explicit start returns immediately; phone-backed restores can take minutes.
-    server.registerTool(
+    tools.registerTool(
         "zalo_sync",
         {
             title: "Request Zalo Sync",
             description:
-                "OWNER ONLY: call it only when the owner explicitly asks. Start a restore of messages, or another sync stage (the reaction backlog, the zCloud index, attachment downloads, group boards), on this server's existing Zalo connection. The `messages` stage makes the owner's phone ask for a confirmation, which the owner must tap; the other stages do not. " +
-                "It returns a job at once: poll zalo_sync_status every few seconds. Reuse the same `requestId` and arguments when retrying, so a retry does not start a second sync. It updates the local cache, not Zalo itself. `messages` restores every conversation in the window; it is not per conversation, and it downloads no media, boards, cloud index or conversation state.",
+                "OWNER ONLY, when the owner asks. Start a sync stage on this server's connection: `messages` (restore history from the owner's phone, which asks for a tap), `reactions`, `cloud` (zCloud index), `media` (attachment downloads) or `boards`. Returns a job at once (a task for clients with MCP tasks): poll zalo_sync_status. Retry with the same `requestId`; `cancelJobId` stops a job.",
             inputSchema: z
                 .object({
                     requestId: z
@@ -2929,49 +2836,40 @@ export function registerTools(
                         .min(1)
                         .max(64)
                         .regex(/^[A-Za-z0-9._:-]+$/)
+                        .optional()
+                        .describe("Unique key (required to start); reuse it on retry"),
+                    cancelJobId: z
+                        .string()
+                        .uuid()
+                        .optional()
                         .describe(
-                            "Unique request key; reuse the same key and arguments after a timeout to avoid duplicate sync.",
+                            "Cancel this running job (messages, media stop at once; others report cancelRequested)",
                         ),
                     stage: z
                         .enum(SYNC_STAGES)
                         .default("messages")
-                        .describe(
-                            "`messages` restores chat history from the owner's phone (the phone asks for a confirmation); `reactions` drains Zalo's backlog of reactions; `cloud` walks the zCloud index (zalo_cloud reads it); `media` downloads the attachments a restore recorded; `boards` stores notes, pinned messages, polls and reminders. Only `messages` taps the phone.",
-                        ),
+                        .describe("messages (phone tap), reactions, cloud, media or boards"),
                     days: z
                         .number()
                         .int()
                         .min(1)
                         .max(36500)
                         .optional()
-                        .describe(
-                            "Messages: restore the last N days (omit both days and from for full phone history). Media: only attachments from the last N days (default: the window the last restore covered).",
-                        ),
-                    threadId: z
-                        .string()
-                        .min(1)
-                        .optional()
-                        .describe("Media and boards only: just this conversation (default: all cached ones)."),
+                        .describe("messages/media: last N days (omit with `from` for all)"),
+                    threadId: z.string().min(1).optional().describe("media/boards: only this conversation"),
                     kinds: z
                         .array(z.enum([...DOWNLOADABLE_KINDS]))
                         .min(1)
                         .optional()
-                        .describe("Media only: just these kinds of attachment (default: all)."),
+                        .describe("media: only these kinds"),
                     limit: z
                         .number()
                         .int()
                         .min(1)
                         .max(10000)
                         .optional()
-                        .describe(
-                            "Media: download at most this many files (the rest wait for the next run). Boards: visit at most this many threads, most recent first (default: every thread).",
-                        ),
-                    full: z
-                        .boolean()
-                        .optional()
-                        .describe(
-                            "Cloud only: walk from the top and drop every indexed item no page lists (corrects a stale index).",
-                        ),
+                        .describe("media: max files; boards: max threads"),
+                    full: z.boolean().optional().describe("cloud: rewalk and drop stale items"),
                     from: z
                         .string()
                         .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -2980,40 +2878,26 @@ export function registerTools(
                             return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
                         }, "Use a valid YYYY-MM-DD date")
                         .optional()
-                        .describe("Restore since this UTC date, e.g. the date from zalo_coverage."),
-                    waitMs: z
-                        .number()
-                        .int()
-                        .min(30000)
-                        .max(600000)
-                        .optional()
-                        .describe("Per-phase wait budget in milliseconds."),
-                    applyRemovals: z
-                        .boolean()
-                        .optional()
-                        .describe("Reactions only: apply observed removals; defaults to true."),
-                    fullResync: z
-                        .boolean()
-                        .optional()
-                        .describe(
-                            "Messages only: ask the phone for every conversation in full, ignoring what earlier runs " +
-                                "settled. A long run; use it when the cache looks incomplete, not by default.",
-                        ),
+                        .describe("messages: since this UTC date (YYYY-MM-DD)"),
+                    waitMs: z.number().int().min(30000).max(600000).optional().describe("Per-phase wait budget (ms)"),
+                    applyRemovals: z.boolean().optional().describe("reactions: apply removals (default true)"),
+                    fullResync: z.boolean().optional().describe("messages: ask for every conversation in full (long)"),
                     shardSize: z
                         .number()
                         .int()
                         .min(1)
                         .max(30)
                         .optional()
-                        .describe(
-                            "Messages only: conversations per batch (1 to 30, default 30). Fewer means more, smaller " +
-                                "batches: the first comes back sooner and less is lost if the connection drops.",
-                        ),
+                        .describe("messages: conversations per batch (1-30, default 30)"),
                 })
                 .strict()
                 .refine(
                     (value) => !(value.days !== undefined && value.from !== undefined),
                     "Choose days or from, not both",
+                )
+                .refine(
+                    (value) => value.cancelJobId !== undefined || value.requestId !== undefined,
+                    "requestId is required to start a sync",
                 )
                 .refine((value) => {
                     // Each option belongs to the stages named in its description; any other stage refuses it.
@@ -3036,29 +2920,30 @@ export function registerTools(
                 }, "An option was given for a stage it does not apply to: each option's description names its stages"),
             annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
         },
-        async (args) => {
+        async ({ cancelJobId, ...args }, ctx) => {
             try {
                 if (!syncJobs) throw new Error("Sync is unavailable in this server; restart with a compatible engine.");
-                return ok(syncJobs.start(args));
+                if (cancelJobId) return ok(syncJobs.cancel(cancelJobId));
+                const job = syncJobs.start(args);
+                // A client that declared the tasks extension gets the job as a task (polled with tasks/get, stopped
+                // with tasks/cancel); every other client polls zalo_sync_status.
+                if (server?.tasks && wantsTask(ctx)) return await syncTask(server.tasks, ctx, syncJobs, job);
+                return ok(job);
             } catch (e) {
                 return err(e.message);
             }
         },
     );
 
-    server.registerTool(
+    tools.registerTool(
         "zalo_sync_status",
         {
             title: "Zalo Sync Status",
             description:
-                "Read the progress and final result of a zalo_sync job without starting or repeating anything. Omit `jobId` for the latest job (or idle). `completed` only means the runner returned: read `result.reason` for partial, timeout or socket loss; it is not proof that all history was restored. A `messages` job carries `eventLoop` (`maxMs`, `p99Ms`): the longest this server's event loop waited while it ran (it stays low: the restore decodes and stores in a worker thread). The last ten jobs are kept in memory until the server restarts.",
+                "Progress and result of a zalo_sync job (`jobId`, or the latest). `completed` means the runner returned: read `result.reason` (partial, timeout, socket loss). States: running, completed, failed, cancelled, interrupted; the last ten jobs are kept across restarts.",
             inputSchema: z
                 .object({
-                    jobId: z
-                        .string()
-                        .uuid()
-                        .optional()
-                        .describe("The job to read: the `jobId` that zalo_sync returned. Omit for the latest job."),
+                    jobId: z.string().uuid().optional().describe("jobId from zalo_sync (omit for the latest)"),
                 })
                 .strict(),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -3074,74 +2959,33 @@ export function registerTools(
     );
 
     // --- zalo_search_messages ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_search_messages",
         {
             title: "Search Zalo Messages",
             description:
-                "Search the text of messages in the local cache, across all conversations or one. No network call. Accents and case are ignored, as in Zalo's search ('duoc' finds 'được'; set `accents` to 'exact' to require them). " +
-                "Narrow it with `threadId`, `senderId`, `since` / `until` (epoch ms) or `last` (7d, 2w, 3m, 1y), and `types` (text, photo, video, file, link, sticker...; files and links match on their titles). Results are newest first, every hit unless you pass `limit`; with a `limit`, pass the reply's `nextCursor` back as `cursor` for the next page. " +
-                "Each message carries a `snippet` (70 characters before the match, 30 after, with its position); `context` adds that many messages around each hit. `counts` gives the matches by type, and `coverage` says how far back the cache reaches and which `sync` command extends it.",
+                "Search cached message text in all conversations or one (no network). Ignores accents and case ('duoc' finds 'được'). Filter by `threadId`, `senderId`, `since`/`until`/`last`, `types`. Newest first; with `limit`, page with `nextCursor`. Hits carry a `snippet`; `context` adds surrounding messages; `coverage` says how far back the cache reaches.",
             inputSchema: z.object({
-                query: z
-                    .string()
-                    .min(1)
-                    .describe(
-                        "Text to search for in cached messages (cut to 100 characters; accents and case ignored)",
-                    ),
-                threadId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("Only this conversation (its threadId). Omit to search all of them."),
-                senderId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("Only messages from this user (the `senderId` of a message)"),
+                query: z.string().min(1).describe("Text to find (max 100 chars)"),
+                threadId: z.string().min(1).optional().describe("Only this conversation"),
+                senderId: z.string().min(1).optional().describe("Only from this user (`senderId`)"),
                 allowUnknown: allowUnknownInput(),
-                since: z
-                    .number()
-                    .int()
-                    .positive()
-                    .optional()
-                    .describe("Only messages with timestamp >= this epoch-ms value"),
-                until: z
-                    .number()
-                    .int()
-                    .positive()
-                    .optional()
-                    .describe("Only messages with timestamp <= this epoch-ms value"),
+                since: z.number().int().positive().optional().describe("From this epoch ms"),
+                until: z.number().int().positive().optional().describe("Until this epoch ms"),
                 last: z
                     .string()
                     .regex(/^\d{1,4}\s*[hdwmyHDWMY]$/)
                     .optional()
-                    .describe("Only the last period: 7d, 2w, 3m, 1y (replaces `since`)"),
+                    .describe("Period ending now: 7d, 2w, 3m, 1y"),
                 types: z
                     .array(z.string().min(1))
                     .max(12)
                     .optional()
-                    .describe("Only these message types, e.g. ['file','link']; 'media' means photo and video"),
-                accents: z
-                    .enum(["fold", "exact"])
-                    .default("fold")
-                    .describe(
-                        "fold (default): accents and case ignored; exact: accents must match, case still does not",
-                    ),
-                limit: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .optional()
-                    .describe("Max matching messages per page (omit for every hit, in one page)"),
-                cursor: z.string().min(1).optional().describe("The nextCursor of the previous page, unchanged"),
-                context: z
-                    .number()
-                    .int()
-                    .min(0)
-                    .max(10)
-                    .default(0)
-                    .describe("Messages to show before and after each hit (default 0, max 10)"),
+                    .describe("Only these types, e.g. ['file','link']; 'media' = photo and video"),
+                accents: z.enum(["fold", "exact"]).default("fold").describe("fold (default) or exact"),
+                limit: z.number().int().min(1).optional().describe("Hits per page (omit for all)"),
+                cursor: z.string().min(1).optional().describe("Previous page's nextCursor"),
+                context: z.number().int().min(0).max(10).default(0).describe("Messages around each hit (0-10)"),
             }),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         },
@@ -3217,27 +3061,19 @@ export function registerTools(
     );
 
     // --- zalo_lookup_user ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_lookup_user",
         {
             title: "Lookup Zalo User",
             description:
-                "Look up a Zalo user by phone number (`phone`), username (`username`) or user id (`userId`), or read this logged-in account's own profile (`self: true`; its reply also has `myDocumentsId`, the threadId of the owner's My Documents, which `me` stands for). Use it to find someone's `userId`, which is also the `threadId` of your 1-1 conversation with them, before sending a message or a contact card. " +
-                "A found user's reply also has `mutualGroups`: `{count, groups: [{groupId, name}]}`, the groups you share with them as Zalo shows on a profile (friends and strangers alike; groups in hidden chats are left out unless hidden chats are included), or `{error}` when that read failed.",
+                "Look up a Zalo user by `phone`, `username` or `userId`, or this account's own profile (`self: true`, with `myDocumentsId`). A user's `userId` is also the `threadId` of your DM with them. Replies include `mutualGroups`.",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
-                    self: z
-                        .boolean()
-                        .optional()
-                        .describe("Set true to fetch the currently logged-in account's own profile (`whoami`)"),
-                    phone: z
-                        .string()
-                        .min(3)
-                        .optional()
-                        .describe("Phone number to search for on Zalo (e.g. '0901234567' or '+84901234567')"),
-                    username: z.string().min(1).optional().describe("Zalo username to search for"),
-                    userId: z.string().min(1).optional().describe("A Zalo user id, to fetch that user's full profile."),
+                    self: z.boolean().optional().describe("Fetch this account's own profile"),
+                    phone: z.string().min(3).optional().describe("Phone number, e.g. '0901234567'"),
+                    username: z.string().min(1).optional().describe("Zalo username"),
+                    userId: z.string().min(1).optional().describe("User id, for the full profile"),
                 })
                 .refine(
                     (v) =>
@@ -3328,28 +3164,17 @@ export function registerTools(
     );
 
     // --- zalo_forward_message ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_forward_message",
         {
             title: "Forward Zalo Message",
             description:
-                "Forward a message from the local cache (`msgId`) to another conversation (`threadId`). Text goes through Zalo's forward API with the 'forwarded' badge; cards, stickers, links, videos, voice messages and downloaded media are re-sent as a message of their own kind, as `msg forward` does.",
+                "Forward a cached message (`msgId`) to another conversation (`threadId`). Text keeps Zalo's 'forwarded' badge; cards, stickers, links, videos, voice and downloaded media are re-sent as their own kind.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
-                msgId: z
-                    .string()
-                    .min(1)
-                    .describe("msgId of the cached message to forward (from zalo_get_messages or zalo_get_history)"),
-                threadId: z
-                    .string()
-                    .min(1)
-                    .describe("Destination thread ID (`me` or your own uid resolves to My Documents)"),
-                threadType: z
-                    .enum(["dm", "group"])
-                    .optional()
-                    .describe(
-                        'The destination conversation type: "dm" or "group". Inferred from the cache when omitted.',
-                    ),
+                msgId: z.string().min(1).describe("msgId of a cached message"),
+                threadId: z.string().min(1).describe("Destination threadId (`me` = My Documents)"),
+                threadType: z.enum(["dm", "group"]).optional().describe("Destination dm or group (omit to infer)"),
             }),
         },
         async ({ msgId, threadId: threadIdIn, threadType: threadTypeIn }) => {
@@ -3485,41 +3310,19 @@ export function registerTools(
     );
 
     // --- zalo_delete_message ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_delete_message",
         {
             title: "Delete Zalo Message",
             description:
-                "Delete a message from your own view only (`everyone: false`, the default), or, as a group admin, delete someone else's message for everyone in the group (`everyone: true`). To recall your own message for both sides, use zalo_undo. `cliMsgId` and `uidFrom` are read from the local cache when you leave them out. A delete cannot be undone, so it is asked about first (`confirm`, `dryRun`).",
+                "Delete a message from your own view (`everyone: false`, default), or as a group admin someone else's for everyone (`everyone: true`). Guarded: `dryRun`, `confirm`. Recall your own for both sides with zalo_undo.",
             inputSchema: z.object({
-                msgId: z
-                    .string()
-                    .min(1)
-                    .describe("msgId of the message to delete (from zalo_get_messages or zalo_get_history)."),
-                threadId: z
-                    .string()
-                    .min(1)
-                    .describe("The conversation the message is in: the user id for a DM, the group id for a group."),
-                threadType: z
-                    .enum(["dm", "group"])
-                    .optional()
-                    .describe('The conversation type: "dm" or "group". Inferred from the cache when omitted.'),
-                cliMsgId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("Client message ID (`cliMsgId`). Looked up in the local cache when omitted."),
-                senderId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe(
-                        "The `senderId` of the message: its author's user id. Looked up in the local cache, or your own user id when omitted.",
-                    ),
-                everyone: z
-                    .boolean()
-                    .default(false)
-                    .describe("Set true to delete someone else's message for everyone in a group (admin/owner)"),
+                msgId: z.string().min(1).describe("msgId of the message (from zalo_get_history)"),
+                threadId: z.string().min(1).describe("The message's conversation"),
+                threadType: z.enum(["dm", "group"]).optional().describe("dm or group (omit to infer)"),
+                cliMsgId: z.string().min(1).optional().describe("The message's cliMsgId (omit: from the cache)"),
+                senderId: z.string().min(1).optional().describe("Author's user id (omit: from the cache, else yours)"),
+                everyone: z.boolean().default(false).describe("Delete for everyone in a group (admin)"),
                 confirm: confirmInput("the delete"),
                 ticket: ticketInput(),
                 dryRun: dryRunInput("the delete"),
@@ -3591,59 +3394,31 @@ export function registerTools(
     );
 
     // --- zalo_reminder ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_reminder",
         {
             title: "Manage Zalo Reminders",
             description:
-                "Create, list, inspect, view responses, edit, or remove reminders in a Zalo DM or group thread. " +
-                "Actions: 'create' (requires threadId, title), 'list' (requires threadId), 'info' (requires reminderId, group only), " +
-                "'responses' (requires reminderId, group only), 'edit' (requires reminderId, threadId, title), " +
-                "'remove' (requires reminderId, threadId; it cannot be undone, so it is asked about first: `confirm`, `dryRun`). " +
-                "Reminders work in DMs and groups alike; 'info' and 'responses' exist for group reminders only. " +
-                "Levels (Behaviour rules): 'list', 'info', 'responses' read; 'create' is answering (`reply`); " +
-                "'edit' and 'remove' change what is there (`full`).",
+                "Reminders in a DM or group. Actions: create (threadId, title), list (threadId), info and responses (reminderId; groups only), edit (reminderId, threadId, title), remove (reminderId, threadId; guarded). Read-only: list, info, responses.",
             inputSchema: z.object({
                 action: z
                     .enum(["create", "list", "info", "responses", "edit", "remove"])
-                    .describe("Reminder operation to perform"),
-                threadId: z.string().min(1).optional().describe("Thread ID (required for create, list, edit, remove)"),
-                threadType: z
-                    .enum(["dm", "group"])
-                    .optional()
-                    .describe('The conversation type: "dm" or "group". Inferred from the cache when omitted.'),
-                reminderId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("Reminder ID (required for info, responses, edit, remove)"),
-                title: z.string().min(1).optional().describe("Reminder title (required for create and edit)"),
+                    .describe("Reminder operation"),
+                threadId: z.string().min(1).optional().describe("For create, list, edit, remove"),
+                threadType: z.enum(["dm", "group"]).optional().describe("dm or group (omit to infer)"),
+                reminderId: z.string().min(1).optional().describe("For info, responses, edit, remove"),
+                title: z.string().min(1).optional().describe("For create and edit"),
                 time: z
                     .union([z.number().int().positive(), z.string().min(1)])
                     .optional()
-                    .describe(
-                        'Reminder start time as epoch-ms, "YYYY-MM-DD HH:mm", or ISO-8601 string (defaults to now on create)',
-                    ),
-                emoji: z.string().min(1).optional().describe("Emoji icon for the reminder (default '⏰' on create)"),
+                    .describe("Start: epoch ms, 'YYYY-MM-DD HH:mm' or ISO (default now)"),
+                emoji: z.string().min(1).optional().describe("Icon emoji (default ⏰)"),
                 repeat: z
                     .enum(["none", "daily", "weekly", "monthly"])
                     .optional()
-                    .describe("Repeat schedule: 'none', 'daily', 'weekly', or 'monthly'"),
-                page: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .optional()
-                    .describe("Only this page for 'list' (omit both page and count for every reminder)"),
-                count: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .max(100)
-                    .optional()
-                    .describe(
-                        "Reminders per page for 'list' (one page is read when page or count is given; 20 a page)",
-                    ),
+                    .describe("none, daily, weekly or monthly"),
+                page: z.number().int().min(1).optional().describe("list: this page only"),
+                count: z.number().int().min(1).max(100).optional().describe("list: per page (20)"),
                 confirm: confirmInput("'remove'"),
                 ticket: ticketInput(),
                 dryRun: dryRunInput("'remove'"),
@@ -3801,71 +3576,25 @@ export function registerTools(
     );
 
     // --- zalo_note ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_note",
         {
             title: "Manage Zalo Group Notes & Pins",
             description:
-                "Create or edit group notes, list group board items (notes, pinned messages, polls), or pin/unpin " +
-                "a cached text message at the top of a conversation. " +
-                "Actions: 'create' (requires groupId, title), 'edit' (requires groupId, noteId, title), " +
-                "'list' (requires groupId; every board item unless page or count is given), 'pin_message' (requires msgId; threadId optional if cached), " +
-                "'unpin_message' (requires msgId; threadId optional if cached). " +
-                "Notes are a group's only (Zalo keeps them on a group's board). " +
-                "Levels (Behaviour rules): 'list' reads; 'create' is answering (`reply`); 'edit', 'pin_message' and " +
-                "'unpin_message' change what is there (`full`).",
+                "Group notes and pins. Actions: create (groupId, title), edit (groupId, noteId, title), list (groupId; notes, pins, polls), pin_message and unpin_message (msgId of a cached text message, any conversation). Read-only: list.",
             inputSchema: z.object({
                 action: z
                     .enum(["create", "edit", "list", "pin_message", "unpin_message"])
-                    .describe("Note or pin operation to perform"),
-                groupId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("Group ID (required for 'create', 'edit', 'list'; alias for threadId on pin/unpin)"),
-                threadId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe(
-                        "Thread ID for 'pin_message' / 'unpin_message' (defaults to the message's cached threadId)",
-                    ),
-                threadType: z
-                    .enum(["dm", "group"])
-                    .optional()
-                    .describe(
-                        "The conversation type for 'pin_message' / 'unpin_message': \"dm\" or \"group\". Inferred from the cache when omitted.",
-                    ),
-                noteId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("The note's `topicId`, as listed by action 'list' (required for 'edit')."),
-                title: z.string().min(1).optional().describe("Note text/title (required for 'create' and 'edit')"),
-                pin: z
-                    .boolean()
-                    .default(false)
-                    .describe("Whether to pin the note to the group board on 'create' or 'edit'"),
-                msgId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe(
-                        "msgId of a cached text message to pin or unpin (required for 'pin_message' and 'unpin_message').",
-                    ),
-                page: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .optional()
-                    .describe("Only this page for 'list' (omit both page and count for every board item)"),
-                count: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .max(100)
-                    .optional()
-                    .describe("Items per page for 'list' (one page is read when page or count is given; 20 a page)"),
+                    .describe("Note or pin operation"),
+                groupId: z.string().min(1).optional().describe("Group id (create, edit, list)"),
+                threadId: z.string().min(1).optional().describe("pin/unpin: conversation (default: the message's)"),
+                threadType: z.enum(["dm", "group"]).optional().describe("pin/unpin: dm or group (omit to infer)"),
+                noteId: z.string().min(1).optional().describe("The note's topicId from list (edit)"),
+                title: z.string().min(1).optional().describe("Note text (create, edit)"),
+                pin: z.boolean().default(false).describe("Pin the note to the board"),
+                msgId: z.string().min(1).optional().describe("Cached text message to pin or unpin"),
+                page: z.number().int().min(1).optional().describe("list: this page only"),
+                count: z.number().int().min(1).max(100).optional().describe("list: per page (20)"),
             }),
         },
         async ({
@@ -4002,60 +3731,30 @@ export function registerTools(
     );
 
     // --- zalo_poll ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_poll",
         {
             title: "Manage Zalo Group Polls",
             description:
-                "Create, inspect, vote, unvote, add options, lock, or share a poll in a Zalo group. " +
-                "Actions: 'create' (requires groupId, question, options with >=2 items), 'info' (requires pollId), " +
-                "'vote' (requires pollId, optionIds), 'unvote' (requires pollId), " +
-                "'add_options' (requires pollId, options), 'lock' (requires pollId; closing a poll cannot be undone, so it is " +
-                "asked about first: `confirm`, `dryRun`), 'share' (requires pollId). " +
-                "Polls are a group's only (Zalo has no poll in a DM). " +
-                "Levels (Behaviour rules): 'info' reads; 'create', 'vote', 'unvote', 'add_options' and 'share' are " +
-                "answering (`reply`); 'lock' closes the poll for everyone (`full`).",
+                "Polls in a group. Actions: create (groupId, question, 2+ options), info, vote (optionIds), unvote, add_options (options), lock (guarded: closes it for good), share; all but create take pollId. Read-only: info.",
             inputSchema: z.object({
                 action: z
                     .enum(["create", "info", "vote", "unvote", "add_options", "lock", "share"])
-                    .describe("Poll operation to perform"),
-                groupId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("The group's id, which is its threadId (required for 'create')."),
+                    .describe("Poll operation"),
+                groupId: z.string().min(1).optional().describe("Group id (create)"),
                 pollId: z
                     .union([z.number().int().positive(), z.string().regex(/^\d+$/)])
                     .optional()
-                    .describe(
-                        "Numeric poll ID (required for 'info', 'vote', 'unvote', 'add_options', 'lock', 'share')",
-                    ),
-                question: z.string().min(1).optional().describe("Poll question text (required for 'create')"),
-                options: z
-                    .array(z.string().min(1))
-                    .optional()
-                    .describe("Poll option strings (at least 2 required for 'create'; at least 1 for 'add_options')"),
-                optionIds: z
-                    .array(z.number().int())
-                    .optional()
-                    .describe("Option IDs to vote for on 'vote' (get option_id values from action='info')"),
-                multi: z.boolean().default(false).describe("Allow voters to pick multiple options ('create' only)"),
-                allowAddOptions: z
-                    .boolean()
-                    .default(false)
-                    .describe("Allow group members to add new options ('create' only)"),
-                anonymous: z.boolean().default(false).describe("Hide voter identities ('create' only)"),
-                hidePreview: z.boolean().default(false).describe("Hide vote counts until voted ('create' only)"),
-                expireMinutes: z
-                    .number()
-                    .int()
-                    .positive()
-                    .optional()
-                    .describe("Auto-close the poll after N minutes ('create' only; omit for no expiration)"),
-                voteNewOptions: z
-                    .boolean()
-                    .default(false)
-                    .describe("Also cast your vote for the newly added options ('add_options' only)"),
+                    .describe("Poll id (all but create)"),
+                question: z.string().min(1).optional().describe("Question (create)"),
+                options: z.array(z.string().min(1)).optional().describe("Option texts (2+ for create)"),
+                optionIds: z.array(z.number().int()).optional().describe("Option ids to vote for (from info)"),
+                multi: z.boolean().default(false).describe("create: allow several picks"),
+                allowAddOptions: z.boolean().default(false).describe("create: members may add options"),
+                anonymous: z.boolean().default(false).describe("create: hide who voted"),
+                hidePreview: z.boolean().default(false).describe("create: hide counts until voted"),
+                expireMinutes: z.number().int().positive().optional().describe("create: close after N minutes"),
+                voteNewOptions: z.boolean().default(false).describe("add_options: also vote for them"),
                 confirm: confirmInput("'lock'"),
                 ticket: ticketInput(),
                 dryRun: dryRunInput("'lock'"),
@@ -4168,58 +3867,44 @@ export function registerTools(
     );
 
     // --- zalo_wait_for_message ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_wait_for_message",
         {
             title: "Wait for Incoming Zalo Message",
             description:
-                'Wait for the next incoming message, without polling. It returns at once when a buffered message newer than `since` is already waiting; otherwise it waits up to `timeoutSec` seconds (default 55, max 300) and then returns `status: "timeout"` with no message. Call it in a loop to listen, and call zalo_mark_read with the `cursor` when a message is handled. ' +
-                "It returns every message already waiting, in order, in `messages` (`message` is the first, `cursor` is the last, so `since: cursor` continues where the batch ended); `limit` caps how many (then `hasMore` says more are already waiting); `settleMs` waits that long after the first message for the rest of a burst. A message's `id` is its msgId. " +
-                SYSTEM_EVENTS_NOTE +
-                "An entry with `isSelf: true` is the owner writing in their own My Documents (only when the deployment passes those on). " +
-                "Mirrors GET /events/wait for remote HTTPS/OAuth2 MCP clients.",
+                'Wait for the next incoming message instead of polling: returns at once if one newer than `since` is buffered, else waits up to `timeoutSec` (default 55, max 300) and returns `status: "timeout"`. Returns every waiting message in `messages` (`message` is the first, `cursor` the last); `limit` caps them, `settleMs` waits for a burst. Call zalo_mark_read with `cursor` once handled. ' +
+                SYSTEM_EVENTS_NOTE,
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
-                threadId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("Optional thread ID to wait on (omit to wait for a message in any watched thread)"),
+                threadId: z.string().min(1).optional().describe("Only this conversation (omit for all)"),
                 since: z
                     .number()
                     .int()
                     .min(0)
                     .optional()
-                    .describe(
-                        "Optional buffer cursor (`_cursor` from a prior message or `cursor` from a prior wait). " +
-                            "If a buffered message with `_cursor > since` already exists, returns immediately.",
-                    ),
+                    .describe("Buffer cursor; returns at once if newer messages wait"),
                 timeoutSec: z
                     .number()
                     .int()
                     .min(1)
                     .max(300)
                     .default(55)
-                    .describe("Maximum seconds to wait before returning `status: 'timeout'` (default 55, max 300)"),
-                limit: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .optional()
-                    .describe("Most messages to return in one call (omit for every message already waiting)"),
+                    .describe("Max wait in seconds (default 55, max 300)"),
+                limit: z.number().int().min(1).optional().describe("Max messages per call (omit for all waiting)"),
                 settleMs: z
                     .number()
                     .int()
                     .min(0)
                     .max(MAX_SETTLE_MS)
                     .default(0)
-                    .describe(
-                        `After the first message arrives, wait this many ms for the rest of a burst (default 0, max ${MAX_SETTLE_MS})`,
-                    ),
+                    .describe(`Wait this long after the first message for a burst (ms, max ${MAX_SETTLE_MS})`),
                 view: viewSchema,
             }),
         },
-        async ({ threadId, since, timeoutSec = 55, limit, settleMs = 0 }) => {
+        async ({ threadId, since, timeoutSec = 55, limit, settleMs = 0 }, ctx) => {
+            // A client that gave a progress token hears from the wait every 20 s, so its own timeout can reset.
+            const progress = progressOf(ctx);
+            const beat = progress ? setInterval(() => progress(null, null, "waiting for a message"), 20_000) : null;
             try {
                 if (typeof buffer?.waitForMessages !== "function") {
                     return err("Live message buffer does not support waitForMessages in this context.");
@@ -4232,6 +3917,8 @@ export function registerTools(
                     threadId: cleanThreadId,
                     since: typeof since === "number" && Number.isFinite(since) ? since : undefined,
                     timeoutMs: clampedSec * 1000,
+                    // The client's cancel (notifications/cancelled, or its HTTP request closing) ends the wait.
+                    signal: ctx?.mcpReq?.signal,
                     ...batch,
                 });
                 const messages = eventsView(waited.messages);
@@ -4264,85 +3951,43 @@ export function registerTools(
             } catch (e) {
                 console.error("[mcp-tools] zalo_wait_for_message error:", e.message);
                 return err(e.message);
+            } finally {
+                if (beat) clearInterval(beat);
             }
         },
     );
 
     // --- zalo_label ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_label",
         {
             title: "Manage Zalo Conversation Labels",
             description:
-                "List, create, rename, delete, assign, unassign, or update Zalo conversation/contact labels (tags such as 'Nội bộ', 'Khách hàng', 'Đối tác'). " +
-                "Actions: 'list' (returns all labels with their IDs, text, colors, conversations array, and version), " +
-                "'create' (a new label named labelText, optional color (a hex such as #0068FF; default: the first " +
-                "palette color no label uses) and emoji; a name another label has, ignoring case and diacritics, is " +
-                "refused), 'rename' (the label given by labelId or labelText gets the name newText), 'delete' (the " +
-                "label given by labelId or labelText is deleted, its conversations stay untagged; asked about first: " +
-                "`confirm`, `dryRun`). create/rename/delete change only that one label and reply with " +
-                "{labelId, text, color, emoji} and the new version; when the list changed meanwhile they read it " +
-                "again and retry once. " +
-                "'assign' (adds threadId or threadIds to a label identified by labelId or labelText), " +
-                "'unassign' (removes threadId or threadIds from a label identified by labelId or labelText), " +
-                "'update' (raw update with full labelData array and version, matching 'label update'; the list " +
-                "replaces the current one, so a label left out of it is deleted: that is asked about first, " +
-                "`confirm`, `dryRun`).",
+                "Conversation labels (tags). Actions: list (labels, ids, version), create (labelText, color, emoji), rename (labelId or labelText, newText), delete (guarded), assign and unassign (threadId or threadIds), update (raw labelData and version; a label left out is deleted, guarded). Read-only: list.",
             inputSchema: z.object({
                 action: z
                     .enum(["list", "create", "rename", "delete", "assign", "unassign", "update"])
-                    .describe(
-                        "Label operation to perform: 'list', 'create', 'rename', 'delete', 'assign', 'unassign', or 'update'",
-                    ),
-                labelId: z
-                    .number()
-                    .int()
-                    .optional()
-                    .describe(
-                        "Numeric label ID (for 'rename', 'delete', 'assign' or 'unassign'; optional if labelText is provided)",
-                    ),
+                    .describe("Label operation"),
+                labelId: z.number().int().optional().describe("Label id (or give labelText)"),
                 labelText: z
                     .string()
                     .min(1)
                     .optional()
-                    .describe(
-                        "Label name/text, e.g. 'Nội bộ', 'Khách hàng', 'Đối tác': the new label's name for 'create' (1 to 30 characters); the label to act on for 'rename', 'delete', 'assign' or 'unassign' (matched ignoring case, and diacritics for 'rename'/'delete')",
-                    ),
-                newText: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("The label's new name for 'rename' (1 to 30 characters)"),
-                color: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("The new label's color for 'create', a hex such as #0068FF"),
-                emoji: z.string().min(1).optional().describe("An emoji for the new label ('create')"),
-                threadId: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("One conversation (its threadId) to assign to or remove from the label."),
+                    .describe("Label name: the new one for create, or the one to act on"),
+                newText: z.string().min(1).optional().describe("rename: new name (1-30 chars)"),
+                color: z.string().min(1).optional().describe("create: hex color, e.g. #0068FF"),
+                emoji: z.string().min(1).optional().describe("create: an emoji"),
+                threadId: z.string().min(1).optional().describe("A conversation to assign or unassign"),
                 threadIds: z
                     .array(z.string().min(1))
                     .optional()
-                    .describe("Multiple thread IDs to assign or unassign in one call"),
+                    .describe("Several conversations to assign or unassign"),
                 threadType: z
                     .enum(["dm", "group"])
                     .optional()
-                    .describe(
-                        'The type of every threadId/threadIds given: "dm" or "group". Leave it out: the type stored for each thread is used. A label stores a group as "g<groupId>".',
-                    ),
-                labelData: z
-                    .array(z.any())
-                    .optional()
-                    .describe("Full labelData array from action='list' (required for raw action='update')"),
-                version: z
-                    .number()
-                    .int()
-                    .optional()
-                    .describe("Label version integer from action='list' (required for raw action='update')"),
+                    .describe("dm or group for every thread given (omit to infer)"),
+                labelData: z.array(z.any()).optional().describe("update: full labelData from list"),
+                version: z.number().int().optional().describe("update: version from list"),
                 confirm: confirmInput("'delete', or an 'update' that removes labels"),
                 ticket: ticketInput(),
                 dryRun: dryRunInput("'delete' and 'update'"),
@@ -4521,34 +4166,12 @@ export function registerTools(
     );
 
     // --- zalo_friend ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_friend",
         {
             title: "Manage Zalo Friends and Friend Requests",
             description:
-                "Friends and friend requests: check, list and answer requests, list, remove and block friends. Actions: " +
-                "'status' (the relationship with userId: is_friend, and is_requested / is_requesting, Zalo's two flags " +
-                "for a request pending between you and them; to tell which direction a request goes, use the two lists), " +
-                "'sent_requests' (requests you sent that are still pending), " +
-                "'received_requests' (requests others sent you, newest first, with their message), " +
-                "'send' (friend request to userId, with an optional message), " +
-                "'accept' / 'reject' (the request from userId; 'reject' is asked about first), " +
-                "'undo' (cancel the request you sent to userId; asked about first: `confirm`, `dryRun`), " +
-                "'list' (your friends, most recently active first: all of them unless limit is given), " +
-                "'alias' (set the nickname this account shows for userId to `alias`; an empty alias removes it; " +
-                "the nickname is what `senderDisplayName` and `@[userId]` mentions then use), " +
-                "'alias_list' (the nicknames set on this account: all of them unless limit is given), " +
-                "'online' (friends online now: dead in practice, Zalo answers 404 and discards it too), " +
-                "'close' (close friends), 'last_online' (when userId was last seen, with hiddenBy \"you\" or \"them\" " +
-                "when hidden; nothing is asked when this account hides its own status, unless `askAnyway`; " +
-                "`cached` reads the listener's presence cache instead), " +
-                "'remove' (unfriend userId), 'block' / 'unblock' (userId), 'block_feed' (hide userId's posts from the " +
-                "feed; `unblock: true` shows them again), 'find_phones' (users by `phones`), 'qr' (the QR code URL of " +
-                "each of userIds), 'common_groups' (the groups you share with each of userIds), 'biz' (userId's " +
-                "business account details). 'reject', 'undo', 'remove' and 'block' are asked about first: " +
-                "`confirm`, `dryRun`. " +
-                "userId is the numeric Zalo id (zalo_lookup_user finds one from a phone number). " +
-                "Zalo restricts accounts that send many friend requests, so send sparingly.",
+                "Friends and friend requests. Read-only: status, sent_requests, received_requests, list, alias_list, online, close, last_online, find_phones, qr, common_groups, biz. Changing: send, accept, alias, unblock, block_feed. Guarded (`dryRun`, `confirm`): reject, undo, remove, block. userId is the numeric id (zalo_lookup_user finds it). Send requests sparingly: Zalo restricts heavy senders.",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -4566,34 +4189,11 @@ export function registerTools(
                             "alias_list",
                             ...Object.keys(FRIEND_EXTRA_ACTIONS),
                         ])
-                        .describe("Friend operation to perform"),
-                    userId: z
-                        .string()
-                        .min(1)
-                        .optional()
-                        .describe(
-                            "Numeric Zalo user id (required for status, send, accept, reject, undo, alias, remove, block, " +
-                                "unblock, last_online, biz and block_feed)",
-                        ),
-                    message: z
-                        .string()
-                        .optional()
-                        .describe("Message sent with the friend request (only for 'send'; default: none)"),
-                    alias: z
-                        .string()
-                        .max(200)
-                        .optional()
-                        .describe(
-                            "Only for 'alias': the nickname to show for userId; an empty string removes the nickname",
-                        ),
-                    limit: z
-                        .number()
-                        .int()
-                        .min(1)
-                        .optional()
-                        .describe(
-                            "Most entries to return for 'list' and 'alias_list' (omit for all); 'list' says how many there are in all",
-                        ),
+                        .describe("Friend operation"),
+                    userId: z.string().min(1).optional().describe("Numeric user id (most actions)"),
+                    message: z.string().optional().describe("send: request message"),
+                    alias: z.string().max(200).optional().describe("alias: nickname ('' removes it)"),
+                    limit: z.number().int().min(1).optional().describe("list, alias_list: max entries"),
                     ...FRIEND_EXTRA_INPUTS,
                     confirm: confirmInput("'reject', 'undo', 'remove' and 'block'"),
                     ticket: ticketInput(),
@@ -4715,38 +4315,12 @@ export function registerTools(
     );
 
     // --- zalo_group ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_group",
         {
             title: "Manage Zalo Groups",
             description:
-                "Leave, inspect, create and change the membership of a group (zalo_get_group_members lists who is " +
-                "in one). Actions: " +
-                "'info' (the group's name, description, creator, admins, member count and limit, creation time and " +
-                "settings), " +
-                "'create' (a new group named `name` with the members in userIds), " +
-                "'add_members' (add userIds to the group), " +
-                "'remove_member' (remove the one member userId from the group), " +
-                "'leave' (only this account leaves; `silent` hides the usual notice from ordinary members, the owner " +
-                "still sees it; the owner of a group with other members must give `newOwner` (a member's userId: " +
-                "ownership is handed over first, as Zalo does) or `randomOwner: true` (Zalo picks a member)), " +
-                "'rename' (set the group's name to `name`; every member sees the change), " +
-                "'avatar' (set the group's avatar from a local image, `filePath`), " +
-                "'add_admin' / 'remove_admin' (userIds), 'transfer_owner' (to userId), " +
-                "'block_member' / 'unblock_member' (userIds; a blocked member cannot rejoin), 'blocked' (the blocked " +
-                "members), 'settings' (change `settings`; the rest keep their values), 'upgrade_community', " +
-                "'disperse' (owner only: disband the group, deleting it for every member), 'pending' / 'approve' / " +
-                "'reject_member' (join requests, " +
-                "admins only), 'enable_link' / 'disable_link' / 'link_info' (the invite link), 'link_preview' / " +
-                "'join' (a group by its invite `link`), 'invite_boxes' (invitations you received), 'invite_info' / " +
-                "'join_invite' (one of them, by groupId), 'delete_invite' (groupIds), 'invite_to' (invite userId to " +
-                "groupIds), 'members_info' (profiles of userIds). " +
-                "groupId is the group's thread id (zalo_search_threads or zalo_list_conversations finds it); " +
-                "user ids are numeric Zalo ids (zalo_lookup_user finds one from a phone number). " +
-                "'leave', 'remove_member', 'remove_admin', 'transfer_owner', 'block_member', 'disperse', " +
-                "'disable_link', and 'settings' when it turns join approval off, are asked about first: " +
-                "`confirm` and `dryRun`, as the deployment's confirmMode decides. Zalo can refuse some members " +
-                "of a create or add_members: the reply lists the members it did and did not take.",
+                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. Changing: create, add_members, rename, avatar, add_admin, unblock_member, upgrade_community, approve, reject_member, enable_link, join, join_invite, delete_invite, invite_to. Guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaving a group with members gives `newOwner` or `randomOwner`.",
             inputSchema: z
                 .object({
                     action: z
@@ -4759,55 +4333,19 @@ export function registerTools(
                             "rename",
                             ...Object.keys(GROUP_EXTRA_ACTIONS),
                         ])
-                        .describe("Group operation to perform"),
-                    groupId: z
-                        .string()
-                        .min(1)
-                        .optional()
-                        .describe(
-                            "The group's id (required for every action except create, link_preview, join, invite_boxes, " +
-                                "delete_invite, invite_to and members_info)",
-                        ),
-                    name: z
-                        .string()
-                        .optional()
-                        .describe("The group's name: the new group's for 'create', the name to set for 'rename'"),
+                        .describe("Group operation"),
+                    groupId: z.string().min(1).optional().describe("Group id (most actions)"),
+                    name: z.string().optional().describe("create: name; rename: new name"),
                     userIds: z
                         .array(z.string().min(1))
                         .min(1)
                         .max(100)
                         .optional()
-                        .describe(
-                            "Numeric Zalo user ids (required for 'create', 'add_members', 'add_admin', 'remove_admin', " +
-                                "'block_member', 'unblock_member', 'approve', 'reject_member' and 'members_info')",
-                        ),
-                    userId: z
-                        .string()
-                        .min(1)
-                        .optional()
-                        .describe(
-                            "Numeric Zalo user id (required for 'remove_member', 'transfer_owner' and 'invite_to')",
-                        ),
-                    silent: z
-                        .boolean()
-                        .optional()
-                        .describe(
-                            "Only for 'leave': hide the usual notice from ordinary members; the owner still sees it (default false)",
-                        ),
-                    newOwner: z
-                        .string()
-                        .min(1)
-                        .optional()
-                        .describe(
-                            "Only for 'leave' by the group's owner: the member (numeric user id) who owns the group next; " +
-                                "ownership is handed over, then the account leaves",
-                        ),
-                    randomOwner: z
-                        .boolean()
-                        .optional()
-                        .describe(
-                            "Only for 'leave' by the group's owner: leave and let Zalo give ownership to a random member",
-                        ),
+                        .describe("User ids (create, add_members, admins, block, approve, members_info)"),
+                    userId: z.string().min(1).optional().describe("User id (remove_member, transfer_owner, invite_to)"),
+                    silent: z.boolean().optional().describe("leave: hide the notice from members"),
+                    newOwner: z.string().min(1).optional().describe("leave as owner: next owner's user id"),
+                    randomOwner: z.boolean().optional().describe("leave as owner: Zalo picks the next owner"),
                     ...GROUP_EXTRA_INPUTS,
                     allowUnknown: allowUnknownInput(),
                     confirm: confirmInput("the actions asked about first (listed above)"),
@@ -4994,49 +4532,37 @@ export function registerTools(
     );
 
     // --- The action tools: one per area, each action the call its CLI command makes (src/mcp/actions-*.js) ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_conversation",
         CONVERSATION_META,
         actionTool("zalo_conversation", CONVERSATION_ACTIONS, toolCtx),
     );
-    server.registerTool("zalo_profile", PROFILE_META, actionTool("zalo_profile", PROFILE_ACTIONS, toolCtx));
-    server.registerTool("zalo_auto_reply", AUTO_REPLY_META, actionTool("zalo_auto_reply", AUTO_REPLY_ACTIONS, toolCtx));
-    server.registerTool(
+    tools.registerTool("zalo_profile", PROFILE_META, actionTool("zalo_profile", PROFILE_ACTIONS, toolCtx));
+    tools.registerTool("zalo_auto_reply", AUTO_REPLY_META, actionTool("zalo_auto_reply", AUTO_REPLY_ACTIONS, toolCtx));
+    tools.registerTool(
         "zalo_quick_message",
         QUICK_MESSAGE_META,
         actionTool("zalo_quick_message", QUICK_MESSAGE_ACTIONS, toolCtx),
     );
-    server.registerTool("zalo_catalog", CATALOG_META, actionTool("zalo_catalog", CATALOG_ACTIONS, toolCtx));
-    server.registerTool("zalo_bank", BANK_META, actionTool("zalo_bank", BANK_ACTIONS, toolCtx));
-    server.registerTool("zalo_cloud", CLOUD_META, actionTool("zalo_cloud", CLOUD_ACTIONS, toolCtx));
-    server.registerTool("zalo_sticker", STICKER_META, actionTool("zalo_sticker", STICKER_ACTIONS, toolCtx));
-    server.registerTool("zalo_link", LINK_META, actionTool("zalo_link", LINK_ACTIONS, toolCtx));
+    tools.registerTool("zalo_catalog", CATALOG_META, actionTool("zalo_catalog", CATALOG_ACTIONS, toolCtx));
+    tools.registerTool("zalo_bank", BANK_META, actionTool("zalo_bank", BANK_ACTIONS, toolCtx));
+    tools.registerTool("zalo_cloud", CLOUD_META, actionTool("zalo_cloud", CLOUD_ACTIONS, toolCtx));
+    tools.registerTool("zalo_sticker", STICKER_META, actionTool("zalo_sticker", STICKER_ACTIONS, toolCtx));
+    tools.registerTool("zalo_link", LINK_META, actionTool("zalo_link", LINK_ACTIONS, toolCtx));
 
     // --- zalo_official: the oa / zbs / social commands, run as the CLI runs them (./official-tool.js) ---
-    server.registerTool("zalo_official", officialMeta(), officialTool(toolCtx));
+    tools.registerTool("zalo_official", officialMeta(), officialTool(toolCtx));
 
     // --- zalo_read ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_read",
         {
             title: "Read From Zalo's API",
             description:
-                "Ask Zalo one of the read-only endpoints Zalo calls that no other tool covers: the sticker and GIF " +
-                "catalogs and GIF search, a profile's rank and extra fields, the block list, the nickname list, the " +
-                "search history Zalo keeps, delivery and seen status, the group quota and the account's role in a " +
-                "group, friend profile checks, the emoji statuses of friends, the server's client settings, and " +
-                "more. Omit `name` to list every read with what it takes and whether a live account has answered it; " +
-                "give `name` and `args` to run one. It only reads: nothing here sends, marks, changes or removes " +
-                "anything. `args` is an object named by the read's own argument list (ids are strings).",
+                "Run one of Zalo's read-only endpoints no other tool covers (sticker and GIF catalogs, profile rank, block list, nickname list, search history, delivery and seen status, group quota and role, and more). Omit `name` to list them with their arguments. Nothing is changed.",
             inputSchema: z.object({
-                name: z
-                    .enum(READ_NAMES)
-                    .optional()
-                    .describe("The read to run (omit to list them all, with their arguments)"),
-                args: z
-                    .record(z.string(), z.any())
-                    .optional()
-                    .describe('The read\'s arguments by name, e.g. {"id": "123"} for profile-rank'),
+                name: z.enum(READ_NAMES).optional().describe("The read (omit to list all)"),
+                args: z.record(z.string(), z.any()).optional().describe("Its arguments by name, ids as strings"),
             }),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
         },
@@ -5056,35 +4582,16 @@ export function registerTools(
     );
 
     // --- zalo_write ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_write",
         {
             title: "Change Something Through Zalo's API",
             description:
-                "Make one of the state-changing calls Zalo makes that no other tool covers: reminder RSVP, creating " +
-                "or changing a group note or reminder with a repeat rule, pinning and unpinning board items, removing a " +
-                "topic, recalling several messages at once, suggested-friend cleanup, blocking an " +
-                "Official Account, removing one account from several groups, the search history. Omit `name` to list " +
-                "every write with what it touches (`risk`: private, visible to others, or destructive), what it takes, " +
-                "whether a live success was seen (`verified`) and, if not, why (`note`). EVERY write changes " +
-                'something, so a real call is asked about first, even where the deployment\'s confirmMode is "off" ' +
-                '(`confirm: true`; in "human" mode the server asks the user), and `dryRun: true` ' +
-                "returns the request that would be sent without sending anything: use it first, and try an unverified " +
-                "write on something disposable. Enum-like arguments take Zalo's own names or numbers (`list` " +
-                "shows them). `args` is an object named by the write's own argument list (ids are strings).",
+                "Make one of Zalo's state-changing calls no other tool covers (reminder RSVP, notes and reminders with a repeat rule, board pins, topic removal, bulk recall, suggested-friend cleanup, OA block, and more). Omit `name` to list them with `risk` and `verified`. Always guarded, even with confirmMode off: `dryRun: true` first (it shows the request), then `confirm: true` where allowed.",
             inputSchema: z.object({
-                name: z
-                    .enum(WRITE_NAMES)
-                    .optional()
-                    .describe("The write to make (omit to list them all, with their arguments and risk)"),
-                args: z
-                    .record(z.string(), z.any())
-                    .optional()
-                    .describe('The write\'s arguments by name, e.g. {"groupId": "123", "topicId": "45"}'),
-                dryRun: z
-                    .boolean()
-                    .optional()
-                    .describe("Return the request that would be sent, with its body decrypted, and send nothing"),
+                name: z.enum(WRITE_NAMES).optional().describe("The write (omit to list all)"),
+                args: z.record(z.string(), z.any()).optional().describe("Its arguments by name, ids as strings"),
+                dryRun: z.boolean().optional().describe("Return the request that would be sent; send nothing"),
                 confirm: confirmInput("a real call (not needed with dryRun)"),
                 ticket: ticketInput(),
             }),
@@ -5124,10 +4631,10 @@ export function registerTools(
     );
 
     // --- zalo_file: the account's upload store, for callers on another machine (src/mcp/file-tool.js) ---
-    server.registerTool("zalo_file", FILE_META, fileTool(toolCtx));
+    tools.registerTool("zalo_file", FILE_META, fileTool(toolCtx));
 
     // --- zalo_inbox: who the caller is among the account's agents (src/mcp/inbox-tool.js) ---
-    server.registerTool(
+    tools.registerTool(
         "zalo_inbox",
         INBOX_META,
         inboxHandler({

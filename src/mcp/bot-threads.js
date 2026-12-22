@@ -1,6 +1,6 @@
 /**
  * The MCP tools and the account's Zalo Bot conversations (`zb:<bot>:<chat>` thread ids, `zb:<bot>:<message>` message
- * ids; src/core/zbot/ingest.js). Applied by wrapping `server.registerTool` once, outermost, so no tool's own handler
+ * ids; src/core/zbot/ingest.js). Applied as the first tool-layer middleware (./tool-layer.js), so no tool's own handler
  * ever sees a bot id it would send to the personal account:
  *
  * - `zalo_send_message` to a bot conversation goes to the bot (src/core/zbot/channel.js `send`): text (split at 2000
@@ -76,25 +76,24 @@ export function botSendRefusal(args) {
 }
 
 /**
- * Wrap `server.registerTool` so every tool registered from now on treats bot ids as above. Install it before every
- * other wrapper (the first installed runs first).
+ * The tool-layer middleware (./tool-layer.js) that treats bot ids as above. It is the first in the list (it runs
+ * first), so a bot conversation never reaches the presence gate or the known-id check.
  *
- * @param {{registerTool: Function}} server
  * @param {object} deps
- * @param {(args: object, extra: object) => Promise<object>} deps.send - zalo_send_message to a bot conversation
+ * @param {(args: object, ctx: object) => Promise<object>} deps.send - zalo_send_message to a bot conversation
  * @param {(args: object) => Promise<object>} deps.history - zalo_get_history of a bot conversation (the store)
  * @param {((args: object) => Promise<object>)|null} [deps.typing] - zalo_conversation `typing` in a bot conversation
  * @param {(message: string) => object} deps.err - the tool error reply
  * @param {((tool: string, args: object) => string|null)|null} [deps.check] - the call model's refusal of a call
+ * @returns {import("./tool-layer.js").ToolMiddleware}
  */
-export function gateBotThreads(server, { send, history, typing = null, err, check = null }) {
-    if (typeof server?.registerTool !== "function") return;
-    const raw = server.registerTool.bind(server);
-    server.registerTool = (name, meta, handler) =>
-        raw(name, meta, async (args, extra) => {
-            if (!namesBotId(args)) return handler(args, extra);
-            if (name === "zalo_send_message") return send(args, extra);
-            // History and typing are answered here, ahead of the other wrappers: the call model's check runs first.
+export function botThreadsMiddleware({ send, history, typing = null, err, check = null }) {
+    return {
+        id: "bot-threads",
+        wrap: (name, handler) => async (args, ctx) => {
+            if (!namesBotId(args)) return handler(args, ctx);
+            if (name === "zalo_send_message") return send(args, ctx);
+            // History and typing are answered here, ahead of the other middleware: the call model's check runs first.
             if (name === "zalo_get_history" || (name === "zalo_conversation" && args?.action === "typing")) {
                 const refusal = typeof check === "function" ? check(name, args) : null;
                 if (refusal) return err(refusal);
@@ -102,10 +101,11 @@ export function gateBotThreads(server, { send, history, typing = null, err, chec
             if (name === "zalo_get_history") return history(args);
             if (name === "zalo_conversation" && args?.action === "typing" && typing) return typing(args);
             // A bot's ids are its own: the check that an id is known to the personal account does not apply.
-            if (BOT_READ_TOOLS.has(name)) return handler({ ...args, allowUnknown: true }, extra);
+            if (BOT_READ_TOOLS.has(name)) return handler({ ...args, allowUnknown: true }, ctx);
             return err(
                 `BOT_UNSUPPORTED: ${name} does not work in a Zalo Bot conversation (zb:…): a bot can send ` +
                     "(zalo_send_message) and its messages can be read, nothing else.",
             );
-        });
+        },
+    };
 }

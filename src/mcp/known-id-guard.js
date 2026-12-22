@@ -4,8 +4,8 @@
  * (a phone or username lookup, a group's members, the friend requests listed) record them, so the call that follows
  * with one is not refused.
  *
- * One table per direction ({@link ID_GUARDS}, {@link ID_RECORDS}), applied by wrapping `server.registerTool` once
- * ({@link guardKnownIds}), so a tool's own handler is unchanged. Every guarded tool takes `allowUnknown`
+ * One table per direction ({@link ID_GUARDS}, {@link ID_RECORDS}), applied as one tool-layer middleware
+ * ({@link knownIdsMiddleware}, ./tool-layer.js), so a tool's own handler is unchanged. Every guarded tool takes `allowUnknown`
  * ({@link allowUnknownInput}) in its schema.
  */
 import { z } from "zod";
@@ -20,12 +20,7 @@ export function allowUnknownInput() {
     return z
         .boolean()
         .optional()
-        .describe(
-            "Skip the check that every user, conversation or group id here is known to this account (a friend, a " +
-                "conversation, a contact, a member of one of its groups, a sender it has seen, or found with " +
-                "zalo_lookup_user). User ids differ per account: an id read on another account is refused with " +
-                "UNKNOWN_TO_ACCOUNT. Set it only when you are sure the id is this account's.",
-        );
+        .describe("Skip the check that the ids are this account's (UNKNOWN_TO_ACCOUNT); only when sure");
 }
 
 /** A conversation id: a person when the type says dm, a group when it says group, either when it says nothing. */
@@ -195,45 +190,46 @@ export function unknownIdReply(unknown) {
 }
 
 /**
- * Wrap `server.registerTool` so every tool registered after this call is checked against ID_GUARDS before its handler
- * runs and recorded through ID_RECORDS after it succeeds.
+ * The tool-layer middleware (./tool-layer.js) that checks every tool against ID_GUARDS before its handler runs and
+ * records through ID_RECORDS after it succeeds. It is the innermost: the access checks run before it.
  *
- * @param {object} server - the McpServer (or a stand-in with registerTool)
  * @param {object} ctx
  * @param {object} ctx.api - the session
  * @param {() => string|null} ctx.ownId
  * @param {() => string[]} [ctx.selfIds] - more ids of the account's own (My Documents)
  * @param {() => string|null} ctx.accountDir
  * @param {(id: string, as: string) => boolean} [ctx.extraKnown] - the server's own index (friends and groups)
+ * @returns {import("./tool-layer.js").ToolMiddleware}
  */
-export function guardKnownIds(server, ctx) {
-    if (typeof server?.registerTool !== "function") return;
-    const raw = server.registerTool.bind(server);
-    server.registerTool = (name, meta, handler) => {
-        const guard = ID_GUARDS[name];
-        const record = ID_RECORDS[name];
-        if (!guard && !record) return raw(name, meta, handler);
-        return raw(name, meta, async (...args) => {
-            const a = args[0] ?? {};
-            if (guard && a.allowUnknown !== true) {
-                const unknown = await findUnknownIds(guard(a), {
-                    api: ctx.api,
-                    ownId: ctx.ownId?.() ?? null,
-                    selfIds: ctx.selfIds?.() ?? [],
-                    accountDir: ctx.accountDir?.() ?? null,
-                    extraKnown: ctx.extraKnown,
-                });
-                if (unknown.length) {
-                    console.error(`[known-ids] ${name} refused: ${unknown.length} id(s) unknown to this account`);
-                    return unknownIdReply(unknown);
+export function knownIdsMiddleware(ctx) {
+    return {
+        id: "known-ids",
+        wrap: (name, handler) => {
+            const guard = ID_GUARDS[name];
+            const record = ID_RECORDS[name];
+            if (!guard && !record) return handler;
+            return async (...args) => {
+                const a = args[0] ?? {};
+                if (guard && a.allowUnknown !== true) {
+                    const unknown = await findUnknownIds(guard(a), {
+                        api: ctx.api,
+                        ownId: ctx.ownId?.() ?? null,
+                        selfIds: ctx.selfIds?.() ?? [],
+                        accountDir: ctx.accountDir?.() ?? null,
+                        extraKnown: ctx.extraKnown,
+                    });
+                    if (unknown.length) {
+                        console.error(`[known-ids] ${name} refused: ${unknown.length} id(s) unknown to this account`);
+                        return unknownIdReply(unknown);
+                    }
                 }
-            }
-            const result = await handler(...args);
-            if (record) {
-                const reply = replyOf(result);
-                if (reply) recordKnownIds(ctx.accountDir?.() ?? null, ctx.ownId?.() ?? null, record(a, reply));
-            }
-            return result;
-        });
+                const result = await handler(...args);
+                if (record) {
+                    const reply = replyOf(result);
+                    if (reply) recordKnownIds(ctx.accountDir?.() ?? null, ctx.ownId?.() ?? null, record(a, reply));
+                }
+                return result;
+            };
+        },
     };
 }

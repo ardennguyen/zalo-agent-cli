@@ -45,7 +45,7 @@ import { createAssistantClient } from "../mcp/assistant-tools.js";
 import { createSyncRunners } from "../core/daemon-sync.js";
 import { createSocketContext, startEventLoopMonitor } from "../core/daemon-log.js";
 import { setUserInfoLogger } from "../zalo/custom/user-info.js";
-import { createSyncJobs } from "../mcp/sync-jobs.js";
+import { SYNC_JOBS_FILE, createSyncJobs } from "../mcp/sync-jobs.js";
 import { createMcpStageRunners } from "../mcp/sync-stages.js";
 import { createSocketTap } from "../zalo/listener/socket-tap.js";
 import { createSelfHeal } from "../core/self-heal.js";
@@ -1130,7 +1130,12 @@ export function registerMCPCommands(program) {
                 mediaRoot: MEDIA_DIR || config.media?.downloadDir || undefined,
                 log: daemonLog,
             });
-            const syncJobs = createSyncJobs({ runners: { ...syncRunners, ...stageRunners }, lock: stageLock });
+            // The jobs are kept in the account folder, so a result outlives a restart (src/mcp/sync-jobs.js).
+            const syncJobs = createSyncJobs({
+                runners: { ...syncRunners, ...stageRunners },
+                lock: stageLock,
+                file: join(accountDir, SYNC_JOBS_FILE),
+            });
             syncJobs.onSelfName = onSelfName;
 
             // What the tools and the notifier call. Not getApi()'s object:

@@ -35,19 +35,12 @@ export const STICKER_ACTIONS = {
 export const STICKER_META = {
     title: "Find Zalo Stickers",
     description:
-        "Find Zalo stickers. Actions: 'search' (the sticker ids matching `keyword`) and 'detail' (the details of " +
-        "`stickerIds`). To send a sticker, give zalo_send_message a `sticker` keyword; zalo_read 'sticker-category' " +
-        "reads a sticker category. Read-only: nothing is sent.",
+        "Find stickers (read-only): search (keyword to sticker ids) and detail (stickerIds). Send one with zalo_send_message `sticker`.",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(STICKER_ACTIONS)).describe("Sticker operation to perform"),
-            keyword: z.string().min(1).max(100).optional().describe("Only for 'search': a word to find stickers by"),
-            stickerIds: z
-                .array(z.string().min(1))
-                .min(1)
-                .max(50)
-                .optional()
-                .describe("Only for 'detail': sticker ids, from 'search'"),
+            action: z.enum(Object.keys(STICKER_ACTIONS)).describe("Sticker operation"),
+            keyword: z.string().min(1).max(100).optional().describe("search: keyword"),
+            stickerIds: z.array(z.string().min(1)).min(1).max(50).optional().describe("detail: ids from search"),
         })
         .strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -83,13 +76,11 @@ export const LINK_ACTIONS = {
 export const LINK_META = {
     title: "Check a Link with Zalo",
     description:
-        "Ask Zalo about a link without sending it anywhere. Actions: 'preview' (the title, description and " +
-        "thumbnail Zalo would show for `url`) and 'scan' (whether Zalo considers `url` safe to open). To send " +
-        "a link card to a conversation, use zalo_send_message `link`.",
+        "Ask Zalo about a link without sending it (read-only): preview (title, description, thumbnail) or scan (whether Zalo deems it safe). To send a link card use zalo_send_message `link`.",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(LINK_ACTIONS)).describe("Link operation to perform"),
-            url: z.string().url().optional().describe("The link to ask about (required)"),
+            action: z.enum(Object.keys(LINK_ACTIONS)).describe("Link operation"),
+            url: z.string().url().optional().describe("The link to check"),
         })
         .strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -209,63 +200,34 @@ export const CLOUD_ACTIONS = {
 export const CLOUD_META = {
     title: "Zalo zCloud Index",
     description:
-        "What the account's zCloud index holds, what a cleanup would cover, and the cleanup itself (the `cloud` " +
-        "commands), from the local index (zalo_sync stage 'cloud' fills it). Actions: 'summary' (items and bytes by " +
-        "kind and by conversation) and 'plan' (the items a cleanup of this shape would cover, and the space it would " +
-        "free; groups and My Cloud are left out unless asked for) only read; 'apply' deletes the chat message behind " +
-        "each planned item, for this account on every device, as Zalo does: it cannot be undone, " +
-        "has not been validated live yet, and is asked about first (`confirm`, `dryRun` shows the plan).",
+        "The account's zCloud index (filled by zalo_sync stage cloud). Read-only: summary, plan (what a cleanup would cover). apply deletes the planned chat messages on every device: irreversible and guarded (`dryRun` shows the plan).",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(CLOUD_ACTIONS)).describe("zCloud report to make"),
-            top: z
-                .number()
-                .int()
-                .min(1)
-                .optional()
-                .describe("Only for 'summary': conversations to list (omit for all)"),
+            action: z.enum(Object.keys(CLOUD_ACTIONS)).describe("zCloud operation"),
+            top: z.number().int().min(1).optional().describe("summary: conversations to list"),
             threadIds: z
                 .array(z.string().min(1))
                 .min(1)
                 .max(100)
                 .optional()
-                .describe("For 'plan' and 'apply': only these conversations"),
+                .describe("plan/apply: only these conversations"),
             kinds: z
                 .array(z.enum(["photo", "video", "file", "voice", "gif", "other"]))
                 .min(1)
                 .optional()
-                .describe("For 'plan' and 'apply': only these kinds"),
+                .describe("plan/apply: only these kinds"),
             msgIds: z
                 .array(z.string().regex(/^d+$/))
                 .min(1)
                 .max(100)
                 .optional()
-                .describe("For 'plan' and 'apply': only the items of these messages (msgId or cliMsgId)"),
-            olderThanDays: z
-                .number()
-                .min(0)
-                .optional()
-                .describe("For 'plan' and 'apply': only items older than this many days"),
-            largerThanMb: z
-                .number()
-                .min(0)
-                .optional()
-                .describe("For 'plan' and 'apply': only items of at least this many MB"),
-            limit: z
-                .number()
-                .int()
-                .min(1)
-                .optional()
-                .describe("For 'plan' and 'apply': items to list and act on (default: every match)"),
-            onlySavedLocally: z
-                .boolean()
-                .optional()
-                .describe("For 'plan' and 'apply': only items whose file this machine already holds"),
-            includeGroups: z.boolean().optional().describe("For 'plan' and 'apply': include group conversations"),
-            includeMyCloud: z
-                .boolean()
-                .optional()
-                .describe("For 'plan' and 'apply': include My Cloud, the chat with yourself"),
+                .describe("plan/apply: only these messages"),
+            olderThanDays: z.number().min(0).optional().describe("plan/apply: older than N days"),
+            largerThanMb: z.number().min(0).optional().describe("plan/apply: at least N MB"),
+            limit: z.number().int().min(1).optional().describe("plan/apply: max items"),
+            onlySavedLocally: z.boolean().optional().describe("plan/apply: only files saved here"),
+            includeGroups: z.boolean().optional().describe("plan/apply: include groups"),
+            includeMyCloud: z.boolean().optional().describe("plan/apply: include My Cloud"),
             confirm: confirmInput("'apply'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'apply'"),

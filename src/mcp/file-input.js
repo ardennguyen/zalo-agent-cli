@@ -14,17 +14,14 @@ import { sentMessageRecorded } from "../core/upload-consume.js";
 
 /** What every file input's description ends with: how a caller on another machine sends a file. */
 export const REMOTE_FILE_HINT =
-    "A caller on another machine (an HTTP connection) cannot pass a path: send {data: <base64>, name} for a small " +
-    "file, {url} for one on the web, or {fileId} after uploading it through zalo_file 'upload_begin'";
+    "A caller on another machine sends {data, name}, {url} or {fileId} (zalo_file upload_begin), not a path";
 
 /** `fileId`: an upload kept in the account's upload store. */
 export const fileIdSchema = () =>
     z
         .string()
         .regex(/^f_[A-Za-z0-9_-]{24}$/, "a fileId from zalo_file (f_ and 24 letters, digits, _ or -)")
-        .describe(
-            "A file uploaded earlier (zalo_file 'upload_begin' or 'upload'): kept until a send uses it, or a day",
-        );
+        .describe("Uploaded file id (zalo_file)");
 
 /**
  * A file given as itself rather than a path: `{fileId}`, `{url, name?}` or `{data, name, mimeType?}`.
@@ -36,24 +33,15 @@ export function fileSourceSchema() {
         z.object({ fileId: fileIdSchema() }).strict(),
         z
             .object({
-                url: z.string().url().describe("An http(s) link this server downloads (public addresses only)"),
-                name: z
-                    .string()
-                    .min(1)
-                    .max(200)
-                    .optional()
-                    .describe("The file name to send it under (default: the link's own)"),
+                url: z.string().url().describe("http(s) link to download"),
+                name: z.string().min(1).max(200).optional().describe("File name (optional)"),
             })
             .strict(),
         z
             .object({
-                data: z.string().min(1).describe("The file's bytes, base64 (a data: URL works too)"),
-                name: z
-                    .string()
-                    .min(1)
-                    .max(200)
-                    .describe("The file name, with its extension (photo.jpg): Zalo decides by it how to show it"),
-                mimeType: z.string().min(3).max(100).optional().describe("Its media type, e.g. image/png"),
+                data: z.string().min(1).describe("File bytes, base64"),
+                name: z.string().min(1).max(200).describe("File name with extension"),
+                mimeType: z.string().min(3).max(100).optional().describe("Media type (optional)"),
             })
             .strict(),
     ]);
@@ -75,13 +63,7 @@ export function fileItemSchema() {
  * @returns {import("zod").ZodOptional<import("zod").ZodType>}
  */
 export const fileInput = (which) =>
-    fileSourceSchema()
-        .optional()
-        .describe(
-            `Only for ${which}: the image as {fileId} (an upload, zalo_file), {url, name?} (this server downloads ` +
-                "it) or {data, name, mimeType?} (base64): the way for a caller on another machine. `filePath` is a " +
-                "path on the machine this server runs on instead",
-        );
+    fileSourceSchema().optional().describe(`${which}: the image as {fileId}, {url} or {data, name}`);
 
 /**
  * The refusal when an action that takes one file got none or both of `filePath` and `file`.

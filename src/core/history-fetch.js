@@ -144,6 +144,7 @@ function wanted(v) {
  *   whose listener is already running and must not be opened or closed here.
  * @param {(e: {phase: string, detail: string, level?: "warn"}) => void} [opts.onProgress] -
  *   one line per step, in the words `msg history` prints
+ * @param {AbortSignal} [opts.signal] - the caller's cancel: once aborted, the socket scan is not started
  * @returns {Promise<{frames: Array<{threadId: string, type: number, data: object}>,
  *   source: "store"|"socket"|"none", rawScanned: number, cached: boolean, added: number, untouched: number,
  *   filtered: boolean, more: 0|1, pages: number, stalled: boolean, scanned: boolean}>}
@@ -210,6 +211,8 @@ export async function fetchAndCacheHistory(api, threadId, threadType, opts = {})
 
     let rawScanned = 0;
     const scanned = source === "none" && scanLimit > 0;
+    // The caller's cancel (an MCP client's): the socket scan is not started once it was asked to stop.
+    if (scanned && opts.signal?.aborted) throw new Error("The history fetch was cancelled.");
     if (scanned) {
         const scan = await scanOldMessages(api, thread, type, {
             limit,

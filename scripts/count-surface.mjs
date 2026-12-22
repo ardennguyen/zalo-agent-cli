@@ -11,7 +11,7 @@
  * parse the `import { registerX } from "./commands/y.js"` lines of src/index.js, load each into a
  * fresh Commander tree, walk it, count nodes with no subcommands as invokable leaves and nodes with
  * subcommands as containers, then add the commands src/index.js registers inline with
- * `.command("...")`. MCP tools are the `server.registerTool("name", …)` calls in src/mcp/mcp-tools.js.
+ * `.command("...")`. MCP tools are the `tools.registerTool("name", …)` calls in src/mcp/mcp-tools.js.
  * The official-API commands (`oa …`, `zbs …`, `social …` and `bot …`, Zalo's sanctioned APIs) count together as
  * "OA/ZBS/Social/Bot";
  * everything else is the personal-account surface.

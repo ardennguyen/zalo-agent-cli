@@ -10,10 +10,9 @@ import { SyncV2 } from "../../src/core/sync-v2/index.js";
 import { createSyncJobs } from "../../src/mcp/sync-jobs.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { createHTTPServer } from "../../src/mcp/mcp-http-transport.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { fileURLToPath } from "node:url";
 
 assertSandboxed(CONFIG_DIR);

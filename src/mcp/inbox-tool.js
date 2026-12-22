@@ -30,15 +30,7 @@ import { assistantReply } from "./assistant-tools.js";
  * (src/core/access.js). The call is then decided by that message's sender's rule, in his conversation and, outside it,
  * by what his rule allows there.
  */
-export const FOR_MSG_ID_INPUT = z
-    .string()
-    .min(1)
-    .max(64)
-    .optional()
-    .describe(
-        "The message you are answering (`call.forMsgId`, its msgId): this call then has that sender's rights. Give " +
-            "it in every call you make for a message you answer.",
-    );
+export const FOR_MSG_ID_INPUT = z.string().min(1).max(64).optional().describe("msgId you answer (its sender's rights)");
 
 export const INBOX_ACTIONS = Object.freeze([
     "whoami",
@@ -158,116 +150,44 @@ const routingSummary = (routing) =>
 export const INBOX_META = {
     title: "Agents on this Zalo account",
     description:
-        "Who you are among the agents that share this Zalo account, and your presence. " +
-        "`whoami`: your agent (name, mark, delivery), your sub-name (`consumer`), whether routing is on, and the " +
-        "other agents with their presence. `status`: tell the others you are `listening` or `away` " +
-        "(with a short `note`). `agents`: every agent of the account with its presence (listening, away, onDemand, " +
-        "idle, disabled). The owner sets agents, routes and marks in the console; no tool changes them. Every text you " +
-        "send with zalo_send_message starts with your mark when the account shows marks, so do not add it yourself. " +
-        "What you may read and do in a conversation is set by the owner's Behaviour rules for the people there, the " +
-        "same for every agent; who gets a message (your name or tag, a reply to your message, the owner's routes) " +
-        "never changes that. A message you get carries `call` {level, owner, forMsgId}: its sender's level (`read`: " +
-        "read only, do not answer; `reply`: answer; `full`: anything; `none`: nothing). Pass `forMsgId` in every tool " +
-        "call you make for that message: you then act with that sender's rights, and outside his conversation only " +
-        "with what his rule allows there. Naming no message, a signed-in connection acts for the owner, anywhere, My " +
-        "Documents included; only an agent on a server that asks for no token may then just look things up " +
-        "(FOR_MSG_REQUIRED). With the account's Companion Router on, `route_test` says who would get a message " +
-        "(`threadId`, `threadType`, `text`, `senderId`) and why, changing nothing. `guidelines`: the account owner's " +
-        "guidelines for you, narrowest first (the account's and yours; with `threadId`, `threadType`, and `senderId` " +
-        "in a group, also the conversation's, its sender's and its senders' group's), with their `rev`; when two " +
-        "conflict, follow the one listed first; a routed message's `route.guidelines` lists the " +
-        "ids in force there and `route.guidelinesRev` changes when they do, so read them again then. `brief` " +
-        "(`threadId`): the assistant's Chat history brief of a conversation the rules let you read; `status: pending` " +
-        "means ask again after `retryAfterSec`. `assistant`: the " +
-        "account's assistant features you share (scheduled tasks, tasks, reports, workspace files, its rules): " +
-        "without `tool` the tools you may use, each with its description and arguments; with `tool` and `args` one " +
-        "of them is called, with the rights of the message you answer (`forMsgId`), else the owner's. `origin` (`msgIds`): whether this engine sent those messages (an " +
-        "agent, a notice, a staff relay), so that a program serving several accounts of one owner can tell an AI's " +
-        "message seen on another account from one he typed; it waits for the sends still in flight. `handoff` (the " +
-        "account's assistant only; `threadId`, `msgId`, `to`, optional `reason`): hand one incoming message to " +
-        "another agent of the account instead of answering it: the message goes into that agent's queue as if " +
-        "routed to it (`route.by: handoff`), so that agent answers as itself; nothing is posted in the chat. Once " +
-        "per message; refused with NOT_COMPANION, ROUTING_OFF, SELF, UNKNOWN_AGENT, AGENT_OFF, UNKNOWN_MESSAGE or " +
-        "ALREADY_HANDED_OFF.",
+        "Agents sharing this Zalo account. whoami (your agent, mark, consumer, routing), status (listening or away, with a note), agents (all, with presence), route_test (who would get a message; changes nothing), guidelines (the owner's guidelines for you, narrowest first), brief (a conversation's chat brief), assistant (the account assistant's tools), origin (whether this engine sent msgIds), handoff (Companion only: pass a message to another agent). A routed message carries `call` {level, forMsgId}: pass `forMsgId` in every call for it; level `read` means do not answer. Your sends get your mark automatically.",
     inputSchema: z
         .object({
-            action: z
-                .enum(INBOX_ACTIONS)
-                .describe("whoami, status, agents, route_test, guidelines, brief, assistant, origin or handoff"),
-            status: z
-                .enum(["listening", "away"])
-                .optional()
-                .describe("For `status`: listening (taking messages) or away"),
-            note: z
-                .string()
-                .max(200)
-                .optional()
-                .describe("For `status`: a short note the others see (e.g. back at 14:00)"),
+            action: z.enum(INBOX_ACTIONS).describe("Inbox operation"),
+            status: z.enum(["listening", "away"]).optional().describe("status: listening or away"),
+            note: z.string().max(200).optional().describe("status: short note for others"),
             threadId: z
                 .string()
                 .min(1)
                 .optional()
-                .describe("For route_test, guidelines, brief, assistant and handoff: the conversation"),
-            threadType: z
-                .enum(["dm", "group"])
-                .optional()
-                .describe("For route_test: try the message as a direct message (dm, the default) or in a group"),
-            text: z
-                .string()
-                .max(4000)
-                .optional()
-                .describe("For route_test: the message text to try (a trigger, a hashtag, anything)"),
+                .describe("Conversation (route_test, guidelines, brief, assistant, handoff)"),
+            threadType: z.enum(["dm", "group"]).optional().describe("route_test: dm (default) or group"),
+            text: z.string().max(4000).optional().describe("route_test: message text to try"),
             senderId: z
                 .string()
                 .min(1)
                 .optional()
-                .describe(
-                    "For route_test: the sender's user id (omit it to try a message from the owner); for guidelines: " +
-                        "the sender in a group, whose group of senders decides its guidelines",
-                ),
-            tool: z
-                .string()
-                .min(1)
-                .max(64)
-                .optional()
-                .describe("For assistant: the tool to call (omit it to list the tools you may use)"),
-            args: z
-                .record(z.string(), z.any())
-                .optional()
-                .describe('For assistant: the arguments of the tool, by name, e.g. {"action": "list"}'),
+                .describe("route_test: sender (omit = owner); guidelines: group sender"),
+            tool: z.string().min(1).max(64).optional().describe("assistant: tool to call (omit to list)"),
+            args: z.record(z.string(), z.any()).optional().describe("assistant: its arguments by name"),
             forMsgId: FOR_MSG_ID_INPUT,
-            callId: z.string().max(64).optional().describe("Deprecated, ignored: use forMsgId."),
-            msgId: z
-                .string()
-                .max(64)
-                .optional()
-                .describe("For handoff: the message to hand over (its msgId); ignored by the other actions"),
-            to: z
-                .string()
-                .min(1)
-                .max(24)
-                .optional()
-                .describe("For handoff: the short name (slug) of the agent that takes the message"),
-            reason: z
-                .string()
-                .max(200)
-                .optional()
-                .describe("For handoff: why, in a few words (the agent sees it with the message)"),
+            callId: z.string().max(64).optional().describe("Deprecated; use forMsgId"),
+            msgId: z.string().max(64).optional().describe("handoff: the message to hand over"),
+            to: z.string().min(1).max(24).optional().describe("handoff: the receiving agent's slug"),
+            reason: z.string().max(200).optional().describe("handoff: why, briefly"),
             msgIds: z
                 .array(z.string().min(1).max(64))
                 .min(1)
                 .max(ORIGIN_MAX_IDS)
                 .optional()
-                .describe(
-                    "For origin: message ids (`msgId`, and `cliMsgId` too when you have it) as another account saw them",
-                ),
+                .describe("origin: message ids seen on another account"),
             consumer: z
                 .string()
                 .min(1)
                 .max(64)
                 .regex(/^[A-Za-z0-9._:@-]+$/)
                 .optional()
-                .describe("Your sub-name, when several sessions share one connection (a label, not a boundary)"),
+                .describe("Your sub-name when sessions share a connection"),
         })
         .strict(),
 };

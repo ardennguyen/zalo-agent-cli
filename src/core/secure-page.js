@@ -698,7 +698,10 @@ export async function askOnSecurePage({
         };
     };
 
-    const asker = stateless ? null : server?.server;
+    // A push question (URL elicitation) only on a 2025-era connection: a 2026-07-28 request has no server-to-client
+    // request, so its client gets the link in the reply.
+    const asker = stateless || extra?.mcpReq?.envelope ? null : server?.server;
+    const requestId = extra?.mcpReq?.id ?? extra?.requestId;
     if (asker?.getClientCapabilities?.()?.elicitation?.url) {
         const built = specFor(false);
         if (built.error) return { error: built.error };
@@ -710,7 +713,7 @@ export async function askOnSecurePage({
                 { mode: "url", message: `Zalo: ${spec.description}`, url: opened.url, elicitationId },
                 {
                     timeout: PAGE_WAIT_MS,
-                    ...(extra?.requestId !== undefined && { relatedRequestId: extra.requestId }),
+                    ...(requestId !== undefined && { relatedRequestId: requestId }),
                 },
             );
         } catch (e) {
@@ -725,11 +728,11 @@ export async function askOnSecurePage({
             const status = await page.store.waitForDecision(
                 opened.token,
                 Math.max(0, opened.expiresAt - page.store.now()),
-                extra?.signal,
+                extra?.mcpReq?.signal ?? extra?.signal,
             );
             try {
                 await asker.createElicitationCompletionNotifier?.(elicitationId, {
-                    ...(extra?.requestId !== undefined && { relatedRequestId: extra.requestId }),
+                    ...(requestId !== undefined && { relatedRequestId: requestId }),
                 })?.();
             } catch {
                 /* the completion notice is a courtesy */

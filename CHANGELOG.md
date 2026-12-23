@@ -23,9 +23,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   (`NOT_COMPANION`) and without a webhook (`NO_WEBHOOK`). `mcp webhook retry` is unchanged.
 - **`routing.unmarkedCredentials`** (default empty): the credentials through which people or the service itself write;
   their texts stay as they are. See `docs/configuration.md`, "Agents sharing one account".
+- **`zalo_list_conversations` and `conv recent --json` show what a chat list shows**, from the cache with no extra
+  request, each field only where it is known: `lastMessage` (`msgId`, `senderId`, `senderName`, `fromMe`, `type`, one line
+  of `text`, `at`), `unreadCount`, `mentioned` (an unread @ of the account or @All, groups) and `pinned`; the tool also
+  `avatarUrl` and `memberCount`. A caller who may only see a conversation's name gets no `lastMessage`.
 
 #### Changed
 
+- **Pinned conversations come first** in `zalo_list_conversations` and `conv recent`, the last pinned on top, then the
+  others by their last message, as Zalo lists them; a `limit` counts them too. A sync no longer resets when a
+  conversation was pinned.
 - **The Companion's call names match without accents and with their words run together** in groups and DMs, as in My
   Documents: `@BeNa`, `@Bé Na` and `#bena` all call "Bé Na". Two assistants in a group whose names differ only that way
   now count as sharing a name, and the names of `routing.peers` compare the same way. Route trigger words are unchanged.

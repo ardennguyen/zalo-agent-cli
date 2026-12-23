@@ -5,10 +5,10 @@
  * without accents and with their words run together, while a route's trigger words are compared as written.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
-import { describe, it, before } from "node:test";
+import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
-import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { CONFIG_DIR, getAccountDir } from "../../src/core/credentials.js";
 import {
     ambiguousCall,
     aiFromOwnerAccount,
@@ -30,6 +30,13 @@ import {
 } from "../../src/mcp/agents.js";
 import { markToolArgs } from "../../src/mcp/ai-mark.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { splitMessage } from "../../src/zalo/format/split-message.js";
+import { markdownToZalo } from "../../src/zalo/format/markdown.js";
+import { createBotClient } from "../../src/core/zbot/api.js";
+import { linkAccountBot } from "../../src/core/zbot/account-bots.js";
+import { createBotChannel } from "../../src/core/zbot/channel.js";
+import { checkBots } from "../../src/core/zbot/settings.js";
+import { FAKE_BOT_TOKEN, startFakeBotApi } from "../helpers/fake-bot-api.js";
 import { createAiSends } from "../../src/mcp/ai-sends.js";
 import { createRouterRuntime } from "../../src/mcp/router-runtime.js";
 
@@ -58,7 +65,7 @@ const GROUP = "7700";
 const PERSON = "5001";
 
 /** The real tools for one caller, against a session that records what each call hands to Zalo. */
-function rig(credential, routing = ON) {
+function rig(credential, routing = ON, bots = null) {
     const calls = [];
     const tools = new Map();
     let n = 0;
@@ -94,6 +101,7 @@ function rig(credential, routing = ON) {
             getThreadType: () => "group",
             markRead: () => 0,
             readCursor: () => 0,
+            ...(bots ? { bots } : {}),
         },
         { isWatched: () => true },
         { routing },
@@ -181,15 +189,215 @@ describe("zalo_send_message", () => {
         await me.run("zalo_send_message", { ...say, sticker: "hi" });
         assert.equal(me.calls.at(-1)[0], "sendSticker");
     });
+});
 
-    it("a long text carries the mark on its first message only", async () => {
-        const me = rig(OWNER_VOICE);
-        const reply = await me.run("zalo_send_message", { ...say, text: "word ".repeat(1500).trim() });
-        assert.ok(reply.splitInto > 1);
-        const texts = me.calls.map(([, c]) => (typeof c === "string" ? c : c.msg));
+describe("a text split into several messages", () => {
+    const bytes = (s) => Buffer.byteLength(s, "utf8");
+    const LIMIT = 3000;
+    /** Each message a call sent, as {msg, styles, mentions}. */
+    const sentBy = (r) =>
+        r.calls.map(([, c]) => ({ styles: [], mentions: [], ...(typeof c === "string" ? { msg: c } : c) }));
+    const costOf = (p) => bytes(p.msg) + (p.styles.length ? bytes(JSON.stringify(p.styles)) : 0);
+
+    it("the first carries the mark, each later one a bare 🤖, none past the limit, no word lost", async () => {
+        const words = Array.from({ length: 1200 }, (_, i) => `word${i}`);
+        const r = rig(HELPER);
+        const reply = await r.run("zalo_send_message", { ...say, text: words.join(" ") });
+        const parts = sentBy(r);
+        assert.ok(parts.length >= 3);
+        assert.equal(reply.splitInto, parts.length);
+        assert.ok(parts[0].msg.startsWith("🤖 Helper: word0 "));
+        for (const p of parts.slice(1)) assert.match(p.msg, /^🤖 word\d/u);
+        for (const p of parts) assert.ok(bytes(p.msg) <= LIMIT, `${bytes(p.msg)} bytes`);
+        const read = parts.flatMap((p, i) => p.msg.slice(i ? 3 : "🤖 Helper: ".length).split(" "));
+        assert.deepEqual(read, words);
+    });
+
+    it("styles and mentions at the split stay on their words, and count toward the limit", async () => {
+        // Many short styles and mentions, so that some sit right at every cut wherever it falls.
+        const items = Array.from({ length: 220 }, (_, i) => `**bold${i}** @[${7000 + i}] tail${i}`);
+        const r = rig(OWNER_VOICE);
+        await r.run("zalo_send_message", { ...say, text: items.join(" ") });
+        const parts = sentBy(r);
+        assert.ok(parts.length >= 3);
+        const bold = [];
+        const tagged = [];
+        for (const p of parts) {
+            assert.ok(p.msg.startsWith("🤖 "));
+            assert.ok(costOf(p) <= LIMIT, `costs ${costOf(p)}`);
+            for (const s of p.styles) bold.push(p.msg.slice(s.start, s.start + s.len));
+            for (const m of p.mentions) tagged.push([m.uid, p.msg.slice(m.pos, m.pos + m.len)]);
+        }
         assert.deepEqual(
-            texts.map((t) => t.startsWith("🤖")),
-            texts.map((_, i) => i === 0),
+            bold,
+            items.map((_, i) => `bold${i}`),
+        );
+        assert.deepEqual(
+            tagged,
+            items.map((_, i) => [String(7000 + i), `@${7000 + i}`]),
+        );
+    });
+
+    it("a long bold run is clipped into every part, after its 🤖", async () => {
+        const r = rig(OWNER_VOICE);
+        await r.run("zalo_send_message", { ...say, text: `**${"word ".repeat(1300).trim()}**` });
+        const parts = sentBy(r);
+        assert.ok(parts.length >= 3);
+        for (const p of parts) {
+            assert.deepEqual([p.styles[0].start, p.styles[0].start + p.styles[0].len], [3, p.msg.length]);
+            assert.ok(costOf(p) <= LIMIT);
+        }
+    });
+
+    it("the limit counts the mark: at it one message, one byte over two", async () => {
+        const room = LIMIT - bytes("🤖 ");
+        const fits = rig(OWNER_VOICE);
+        await fits.run("zalo_send_message", { ...say, text: "a".repeat(room) });
+        assert.deepEqual(
+            sentBy(fits).map((p) => bytes(p.msg)),
+            [LIMIT],
+        );
+        const over = rig(OWNER_VOICE);
+        await over.run("zalo_send_message", { ...say, text: "a".repeat(room + 1) });
+        assert.deepEqual(
+            sentBy(over).map((p) => p.msg),
+            [`🤖 ${"a".repeat(room)}`, "🤖 a"],
+        );
+        // The later parts' own 🤖 is inside the limit too: two full parts, then one byte more.
+        const full = rig(OWNER_VOICE);
+        await full.run("zalo_send_message", { ...say, text: "a".repeat(2 * room) });
+        assert.deepEqual(
+            sentBy(full).map((p) => bytes(p.msg)),
+            [LIMIT, LIMIT],
+        );
+        const third = rig(OWNER_VOICE);
+        await third.run("zalo_send_message", { ...say, text: "a".repeat(2 * room + 1) });
+        assert.deepEqual(
+            sentBy(third).map((p) => bytes(p.msg)),
+            [LIMIT, LIMIT, bytes("🤖 a")],
+        );
+    });
+
+    it("a later part that would read as a name starts on the next line", async () => {
+        const r = rig(HELPER);
+        await r.run("zalo_send_message", { ...say, text: `${"a".repeat(2900)}\nDạ giá như sau: ${"b".repeat(200)}` });
+        const parts = sentBy(r);
+        assert.equal(parts.length, 2);
+        assert.ok(parts[1].msg.startsWith("🤖\nDạ giá như sau: b"));
+        assert.equal(markName(parts[1].msg), null);
+    });
+
+    it("with the setting off, or from people's credential, the split is as without it", async () => {
+        const text = Array.from({ length: 700 }, (_, i) => `**w${i}** x`).join(" ");
+        const plain = splitMessage(markdownToZalo(text)).map((p) => p.text);
+        for (const [credential, routing] of [
+            [PEOPLE, ON],
+            [OWNER_VOICE, PLAIN],
+        ]) {
+            const r = rig(credential, routing);
+            await r.run("zalo_send_message", { ...say, text });
+            assert.deepEqual(
+                sentBy(r).map((p) => p.msg),
+                plain,
+            );
+        }
+        const marked = rig(HELPER, PLAIN);
+        await marked.run("zalo_send_message", { ...say, text });
+        assert.deepEqual(
+            sentBy(marked).map((p) => p.msg.startsWith("🤖")),
+            sentBy(marked).map((_, i) => i === 0),
+        );
+    });
+});
+
+describe("a Zalo Bot chat", () => {
+    const CHAT = "fakechat0077";
+    const chat = { threadId: `zb:shop:${CHAT}` };
+    let fake;
+    before(async () => {
+        fake = await startFakeBotApi();
+    });
+    after(() => fake?.close());
+    let next = 3100;
+    /** The real tools and the real bot channel, against the fake Bot API: what Zalo gets for each send. */
+    async function bot(credential, routing = ON) {
+        const accountId = String(next++);
+        const accountDir = getAccountDir(accountId);
+        mkdirSync(accountDir, { recursive: true });
+        linkAccountBot(accountDir, "shop", { token: FAKE_BOT_TOKEN, botId: "fakebot0001", name: "Bot Fake Shop" });
+        const clock = { t: Date.parse("2026-11-15T03:00:00Z") };
+        const ch = createBotChannel({
+            accountId,
+            accountDir,
+            deliver: () => {},
+            routing: () => ({ agents: [] }),
+            store: { insert: () => ({ changes: 1 }), upsertThread: () => {} },
+            fetchMedia: () => {},
+            leaseCurrent: () => true,
+            onEvent: () => {},
+            log: () => {},
+            now: () => clock.t,
+            sleep: async (ms) => {
+                clock.t += ms;
+            },
+            createClient: (token) => createBotClient({ token, base: fake.base }),
+            spawnWorker: () => ({ send: () => {}, on: () => {}, kill: () => {} }),
+            settings: () => ({
+                present: true,
+                bots: checkBots({ shop: {} }).value,
+                events: null,
+                source: "test",
+                error: null,
+            }),
+            accountName: () => "Shop",
+            setTimer: () => ({}),
+            clearTimer: () => {},
+        });
+        ch.noteAccountState("connected");
+        const message = {
+            message_id: "in1",
+            date: clock.t,
+            text: "hello",
+            from: { id: "u1", display_name: "Guest" },
+            chat: { id: CHAT, chat_type: "PRIVATE" },
+        };
+        await ch.handleUpdate({ slug: "shop", update: { event_name: "message.text.received", message } });
+        fake.reset();
+        const r = rig(credential, routing, ch);
+        return async (text) => {
+            fake.reset();
+            await r.run("zalo_send_message", { ...chat, text });
+            return fake.requests.map((q) => q.fields.text);
+        };
+    }
+
+    it("each text starts with the mark, or a bare 🤖; nothing changes by default or for people's credential", async () => {
+        assert.deepEqual(await (await bot(HELPER))("hi"), ["🤖 Helper: hi"]);
+        assert.deepEqual(await (await bot(OWNER_VOICE))("hi"), ["🤖 hi"]);
+        assert.deepEqual(await (await bot(NOBODY))("hi"), ["🤖 hi"]);
+        assert.deepEqual(await (await bot(PEOPLE))("hi"), ["hi"]);
+        assert.deepEqual(await (await bot(OWNER_VOICE, PLAIN))("hi"), ["hi"]);
+    });
+
+    it("a text over 2000 characters: every message starts with 🤖 and fits", async () => {
+        const send = await bot(OWNER_VOICE);
+        const room = 2000 - "🤖 ".length;
+        assert.deepEqual(
+            (await send("a".repeat(room))).map((t) => t.length),
+            [2000],
+        );
+        assert.deepEqual(await send("a".repeat(room + 1)), [`🤖 ${"a".repeat(room)}`, "🤖 a"]);
+        assert.deepEqual(
+            (await send("a".repeat(2 * room + 1))).map((t) => t.length),
+            [2000, 2000, 4],
+        );
+        const named = await send(`${"a".repeat(1950)}\nDạ giá như sau: ${"b".repeat(100)}`);
+        assert.equal(named.length, 2);
+        assert.ok(named[1].startsWith("🤖\nDạ giá như sau: b"));
+        const off = await (await bot(OWNER_VOICE, PLAIN))("a".repeat(4001));
+        assert.deepEqual(
+            off.map((t) => t.length),
+            [2000, 2000, 1],
         );
     });
 });

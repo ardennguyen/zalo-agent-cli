@@ -15,6 +15,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   `🤖`. The voice `assistant` puts the agent's mark, with `🤖 ` in front of a custom one that lacks it; the voice `me`, a
   connection bound to no agent and one bound to an agent turned off put a bare `🤖`. Also on notes, reminder titles, poll
   questions and added options, friend request messages, auto-replies, and OA and Zalo Bot texts through `zalo_official`.
+  Each later message of a text split into several starts with a bare `🤖`.
   The agents are told on connect that it is always there and never to deny being an AI when sincerely asked.
 - **`routing.unmarkedCredentials`** (default empty): the credentials through which people or the service itself write;
   their texts stay as they are. See `docs/configuration.md`, "Agents sharing one account".

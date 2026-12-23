@@ -396,8 +396,9 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   bạn, tin trả lời tự động, và văn bản, chú thích của `oa msg`, `oa group send`, `bot send…` qua `zalo_official`
   (`request-info`: tiêu đề). Không gắn được vào nội dung không có chữ riêng (sticker, tin thoại, danh thiếp, thẻ ngân
   hàng, GIF, tệp không có chú thích trên Zalo Bot), tin chuyển tiếp, mẫu ZBS, bài viết OA, nội dung chuyển khoản, tên hay
-  mục hồ sơ, và tin nhắn nhanh đã lưu. Văn bản bị tách thành nhiều tin chỉ có dấu ở tin đầu. Agent được báo điều này khi
-  kết nối, và không bao giờ được chối mình là AI khi có người thật lòng hỏi.
+  mục hồ sơ, và tin nhắn nhanh đã lưu. Khi văn bản bị tách thành nhiều tin, tin đầu có dấu và mỗi
+  tin sau có `🤖` trơn, vẫn trong giới hạn của Zalo. Agent được báo điều này khi kết nối, và không bao giờ được
+  chối mình là AI khi có người thật lòng hỏi.
 - **`unmarkedCredentials`** (chưa phát hành; danh sách tối đa 50, mặc định rỗng): khi bật `aiMarkRequired`, các thông tin
   xác thực mà con người hoặc chính dịch vụ dùng để viết, theo dạng `credential` của agent; văn bản của chúng giữ như khi
   không có `aiMarkRequired`. Một client OAuth bao gồm các lần cấp quyền của nó, trừ lần đăng nhập cho địa chỉ riêng của

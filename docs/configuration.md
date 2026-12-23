@@ -396,9 +396,9 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
   question and the options added to one, a friend request's message, an auto-reply, and the texts and captions of
   `oa msg`, `oa group send` and `bot send…` through `zalo_official` (`request-info`: its title). It cannot go on a send
   with no text of its own (a sticker, a voice message, a contact or bank card, a GIF, a file without a caption on a Zalo
-  Bot), a forward, a ZBS template, an OA article, a transfer note, a name or profile field, or a saved quick message. A
-  text split into several messages carries it on the first. The agents are told of it on connect, and never to deny
-  being an AI when sincerely asked.
+  Bot), a forward, a ZBS template, an OA article, a transfer note, a name or profile field, or a saved quick message. Of a
+  text split into several messages, the first carries the mark and each later one a bare `🤖`, inside Zalo's limit. The
+  agents are told of it on connect, and never to deny being an AI when sincerely asked.
 - **`unmarkedCredentials`** (unreleased; a list of at most 50, default empty): with `aiMarkRequired`, the credentials
   through which people or the service itself write, in the forms of an agent's `credential`; their texts stay as they
   are without `aiMarkRequired`. An OAuth client covers its grants, but not a sign-in made for an agent's own address

@@ -140,6 +140,7 @@ import {
     resolveRouting,
 } from "./agents.js";
 import { MARKED_TOOLS, markToolArgs } from "./ai-mark.js";
+import { AI_MARK } from "../core/routing-policy.js";
 
 /** The conversation ids a raw read names (moved to src/core/hidden-chats.js; `read run` uses it too). */
 export { readThreadIds } from "../core/hidden-chats.js";
@@ -964,6 +965,13 @@ export function registerTools(
     /** A text with its mark in front (./agents.js prefixMark), as the account's settings want it set apart. */
     const putMark = (msg, mark) => prefixMark(msg, mark, { separate: routingNow().aiMarkRequired });
 
+    /**
+     * What each message after the first of a split text becomes: a bare 🤖 in front where every AI text must carry one
+     * (a reader sees each as a message of its own), or null, the split as it is.
+     */
+    const laterMark = (who) =>
+        who && mustMark(who, routingNow()) ? (part) => prefixMark(part, AI_MARK, { separate: true }) : null;
+
     // A send tool's handler, run through the daemon's record of the agents' own sends (src/mcp/self-messages.js), the
     // record of which agent sent it (sentBy), and the access decision for its conversation (src/core/access.js): a send
     // answering a message (`forMsgId`) goes where that sender's rule lets it; one answering none, where the
@@ -1060,6 +1068,7 @@ export function registerTools(
             ? markOf(who, args.threadId, { forMsgId: args.forMsgId ?? null, callId: args.callId ?? null })
             : "";
         const text = args.text ? (mark ? putMark({ text: args.text }, mark).text : args.text) : undefined;
+        const later = laterMark(who);
         // A voice file goes as a file: the Bot API sends an AAC file as a voice message.
         const items = Array.isArray(args.files)
             ? args.files
@@ -1072,6 +1081,7 @@ export function registerTools(
             const r = await bots.send({
                 threadId: args.threadId,
                 text,
+                laterPart: later && ((t) => later({ text: t }).text),
                 format: args.format ?? "markdown",
                 files: files.map((f) => ({ path: f.path, name: f.name })),
                 voiceUrl: args.voiceUrl,
@@ -1981,7 +1991,9 @@ export function registerTools(
                     // Zalo refuses one oversized message (114 plain, 112 styled), so a long text goes out as Zalo sends
                     // it: split at 3000 bytes of text plus styles, in order, 300 ms apart. The quote and the urgency
                     // belong to the first part only.
-                    const parts = splitMessage({ text: markedText.text, styles, mentions });
+                    const parts = splitMessage({ text: markedText.text, styles, mentions }, undefined, {
+                        later: laterMark(who),
+                    });
                     const contentOf = (part, index) => {
                         const first = index === 0;
                         const extras =

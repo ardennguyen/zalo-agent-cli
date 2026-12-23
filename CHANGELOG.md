@@ -32,6 +32,18 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - `zalo_inbox` `whoami` gives `mark: null` for an agent that is turned off, as its texts carry none (with
   `aiMarkRequired`: `🤖`).
 
+#### Fixed
+
+- **A message missed in a drop is no longer skipped when a new one arrives before the catch-up** (reported by
+  [@kenshei](https://github.com/kenshei), #86). From the moment the socket is back until a queue's missed messages are
+  all in, the saved position stays where it was before the gap, as Zalo keeps it: a live message no longer moves it.
+  It survives a catch-up that failed, several reconnects and a restart, so the next connect asks from the same place.
+  Live messages are still stored, announced and acknowledged at once.
+- A gap closes when one queue was read in one catch-up and the other in the next, or one queue in parts; before, it
+  stayed pending until a phone sync although every message was back.
+- A message the catch-up brought is not announced a second time if Zalo also pushes it live, and what one queue brought
+  is handed on as soon as it is stored, not after the other queue answered.
+
 ## [4.0.0] — 2026-12-22
 
 **4.0 moves the MCP server to the 2.x MCP library and changes how a message calls an agent.** The server speaks

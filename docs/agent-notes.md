@@ -1462,6 +1462,28 @@ now drains the message queues in `qCmds` order and then the control queues, one 
 deadline (`src/core/self-heal.js`, `src/core/control-replay.js`); the rest of 5c99017 stays (no `532` for offline rows,
 the verifier held until the run ends).
 
+**The cursor waits for the drain, the messages do not (2026-12-23, #86).** Every stored live message used to move its
+queue's cursor at once, and the catch-up read the cursor only once it held the stage lock. So a live message that came
+between the handshake and the catch-up (milliseconds normally, minutes behind a long sync stage, the whole connection
+after a queue timed out) put the cursor past the gap, and the missed messages were never asked for again. Zalo holds a
+queue's live pushes back until that queue's offline pages are in, and after a timeout reconnects and asks from the old
+position; its position cannot pass a gap. We keep the position rule, not the holding: a queue is *held* from the
+handshake until it is drained, and while held a live message is noted in memory as the queue's head and the saved cursor
+stays. Reasons not to hold the messages themselves: the cache is keyed by message id, so a page that brings one again
+changes nothing; a drain may wait minutes for the stage lock; and an agent should not wait for a backlog.
+
+- The cursor is saved at the handshake (the newest stored message when there is none), so a restart asks from there.
+- `{id, ts, from, cause}`: `from` is since when the queue is unbroken up to the cursor. Without it a queue drained in one
+  run and the other in the next would never close the gap, because coverage starts at the latest cursor.
+- An answer that says nothing is left ends the hold even when it holds rows from before the cursor (else the queue would
+  be asked from the same place forever); it is still not taken as coverage. A reset ends it too.
+- A new handshake takes the hold over: a drain that finishes on the old socket does not free the cursor.
+- **The control queue (603) is not held.** Its controls act in memory and in order: replaying a missed "left the group"
+  after a live "joined" was already handled would run the group exit on a group the account is in. Zalo holds live
+  controls back for this; we cannot, because a running sync stage waits for its own controls. Open.
+- A row whose write fails in a drain is still passed, as before: a row that can never be written would otherwise stop
+  its queue for good.
+
 **Disband, removal and own leave are told apart by `extraData`'s keys (2026-11-12, corrected 2026-11-13).** All
 three reach the member as one `leave` control naming it in `updateMembers`, with no `leaveType`. No event named disband or disperse exists (disperse is only the outgoing `/api/group/disperse`). Six live
 samples on the test account, live and recovered from the offline queue after a park:

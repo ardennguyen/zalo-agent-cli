@@ -355,6 +355,8 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
 "routing": {
   "marks": "shown",
   "presenceWindow": "90s",
+  "aiMarkRequired": false,
+  "unmarkedCredentials": [],
   "agents": [
     {"slug": "dev", "name": "Dev", "credential": "apikey:0123456789ab"},
     {"slug": "ai", "name": "AI", "kind": "companion", "credential": "apikey:ba9876543210", "mark": "🤖 AI:"},
@@ -385,6 +387,21 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   (`shown`, mặc định, hoặc `hidden`) và **`markDisplay`** của agent (`inherit`, mặc định, `everywhere`, `owner`,
   `none`): `everywhere`, hoặc `inherit` khi dấu hiện, là `assistant`; `none`, `owner`, hoặc `inherit` khi dấu ẩn, là
   `me`.
+- **`aiMarkRequired`** (chưa phát hành; `true` hoặc `false`, mặc định `false`: không gì thay đổi): với `true`, mọi văn bản
+  một bên gọi MCP gửi đều bắt đầu bằng `🤖`, để không ai nhầm lời của AI là lời của người. Giọng `assistant` dùng dấu của
+  agent, thêm `🤖 ` vào trước dấu riêng chưa bắt đầu bằng nó; giọng `me`, bên gọi không gắn với agent nào và bên gọi gắn
+  với agent đang tắt chỉ có `🤖`, không có tên. Máy chủ tự thêm và không bên gọi nào tắt được; văn bản đã bắt đầu bằng
+  đúng dấu đó không bị thêm lần nữa, và phần chữ sau `🤖` trơn mà đọc như một cái tên (`Lưu ý: …`) được xuống dòng. Ngoài
+  `zalo_send_message`, dấu có ở ghi chú, tiêu đề nhắc hẹn, câu hỏi bình chọn và các lựa chọn thêm vào sau, lời nhắn kết
+  bạn, tin trả lời tự động, và văn bản, chú thích của `oa msg`, `oa group send`, `bot send…` qua `zalo_official`
+  (`request-info`: tiêu đề). Không gắn được vào nội dung không có chữ riêng (sticker, tin thoại, danh thiếp, thẻ ngân
+  hàng, GIF, tệp không có chú thích trên Zalo Bot), tin chuyển tiếp, mẫu ZBS, bài viết OA, nội dung chuyển khoản, tên hay
+  mục hồ sơ, và tin nhắn nhanh đã lưu. Văn bản bị tách thành nhiều tin chỉ có dấu ở tin đầu. Agent được báo điều này khi
+  kết nối, và không bao giờ được chối mình là AI khi có người thật lòng hỏi.
+- **`unmarkedCredentials`** (chưa phát hành; danh sách tối đa 50, mặc định rỗng): khi bật `aiMarkRequired`, các thông tin
+  xác thực mà con người hoặc chính dịch vụ dùng để viết, theo dạng `credential` của agent; văn bản của chúng giữ như khi
+  không có `aiMarkRequired`. Một client OAuth bao gồm các lần cấp quyền của nó, trừ lần đăng nhập cho địa chỉ riêng của
+  một agent (ghi `connector:<slug>` của nó). Trong policy đang chạy, chỉ đặt được ở policy riêng của tài khoản.
 - **`type`**: `service` (mặc định cho loại `companion`) hoặc `client` (mặc định cho mọi loại khác). Dịch vụ được đánh
   thức khi có tin: luôn `ready` (sẵn sàng), không bao giờ vắng, và chỉ khi tắt (`enabled: false`) thì tin của nó mới
   không tới. Client (ứng dụng tương tác, như một phiên MCP có thể đóng) có thể ngoại tuyến (bên dưới). Đặt trên bản ghi, không bao giờ đoán
@@ -476,7 +493,8 @@ là của chủ với `senders: owner`.
 **`routing.callNames`** (tài khoản, 3.9.2) `{"<slug của Trợ lý>": ["@AI", "Shop AI", ...]}`, tối đa 50 mục, mỗi mục 20
 tên: tên gọi (handle) và các từ gọi của Trợ lý, như console hiển thị. Mỗi tên gọi nó: `@Tên` hoặc `#Tên` trong ba từ
 đầu, `#Tên` ở cuối, hoặc tên trơn là cả tin nhắn hoặc theo sau là "," hay ":" ("AI, …", "Shop AI: …"), kể cả tên nhiều
-từ ("@Shop AI chào"); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ mở đầu một câu ("AI là gì…") là lời của chính
+từ ("@Shop AI chào"); không phân biệt hoa thường và dấu tiếng Việt, và các từ có thể viết liền (chưa phát hành: `@BeNa`,
+`@Bé Na` và `#bena` đều gọi "Bé Na"; từ kích hoạt của luồng vẫn so đúng như đã viết); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ mở đầu một câu ("AI là gì…") là lời của chính
 người gửi. Từ bất kỳ ai (4.0.0), theo các quy tắc gọi ở trên (trong nhóm, sau khi nhắc tới tài khoản, trừ khi chính tài
 khoản gửi). Tên ở đầu tin được bỏ khỏi văn bản như `strip` của từ kích hoạt. **Từ 4.0.0 tên ghi cho agent khác không gọi
 ai**: agent được phân công chỉ được gọi bằng từ kích hoạt của các luồng tới nó (chúng vẫn dùng được trong My Documents
@@ -1047,7 +1065,7 @@ Các API chính thức không có khóa `mcp-config.json` nào; biến môi trư
 | `hiddenChats` | chưa đặt (= `exclude`) | `exclude`, `contentless` hoặc `include`: agent thấy gì về trò chuyện ẩn (xem biến ở trên) |
 | `ownMyDocuments` | chưa đặt (= `false`) | `true` chuyển tin của chủ tài khoản trong My Documents của mình tới agent, có `isSelf: true` (xem biến ở trên) |
 | `readMarks` | chưa đặt (= `"off"`) | `"on"` cho phép tự đánh dấu đã đọc các cuộc trò chuyện của tài khoản trên Zalo (tài khoản tự động hoàn toàn); `"off"` để chúng chưa đọc cho chủ tài khoản (xem biến ở trên) |
-| `routing` | chưa đặt (không có agent, hiện dấu, `90s`) | `{agents, marks, presenceWindow}`: các agent dùng chung tài khoản, gắn với thông tin xác thực, và dấu của chúng (§1 "Nhiều agent dùng chung một tài khoản") |
+| `routing` | chưa đặt (không có agent, hiện dấu, `90s`) | `{agents, marks, presenceWindow, aiMarkRequired, unmarkedCredentials}`: các agent dùng chung tài khoản, gắn với thông tin xác thực, và dấu của chúng (§1 "Nhiều agent dùng chung một tài khoản") |
 | `bots` | chưa đặt (không bot nào chạy, không gì thay đổi) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota, name, followUpMinutes}, kickedNotice?: {chat, owner, ownerSignedOut, timeZone}}`: các Zalo Bot của tài khoản mà daemon chạy, và các thông báo chúng gửi khi tài khoản đang mở ở nơi khác (`kickedNotice`, mặc định tiếng Anh trung tính) (mặc định: `webhook` khi bot có `webhookUrl`, nếu không thì `poll` (chỉ để phát triển và thử nghiệm: Zalo không giữ hàng đợi), `companion`, `30` (tối đa 50), `1s` mỗi cuộc trò chuyện, `10` lần mỗi giây mỗi bot, `3000` mỗi tháng, không `name`, `15` phút tiếp nối); token đến qua admin API, không bao giờ ở đây ([zalo-bot.vi.md](zalo-bot.vi.md#trong-daemon-của-tài-khoản-kênh-bot)) |
 | `botEvents` | chưa đặt | `{url}`: luồng sự kiện của edge mà các bot chế độ webhook được kéo từ đó ([zalo-bot.vi.md](zalo-bot.vi.md#4-chế-độ-webhook-luồng-sự-kiện-của-edge)) |
 | `allowPinArgument` | chưa đặt (= `false`) | `true` cho các tool trò chuyện ẩn nhận PIN qua input; khi đó PIN nằm trong log của client |

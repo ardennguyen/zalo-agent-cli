@@ -356,6 +356,8 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
 "routing": {
   "marks": "shown",
   "presenceWindow": "90s",
+  "aiMarkRequired": false,
+  "unmarkedCredentials": [],
   "agents": [
     {"slug": "dev", "name": "Dev", "credential": "apikey:0123456789ab"},
     {"slug": "ai", "name": "AI", "kind": "companion", "credential": "apikey:ba9876543210", "mark": "🤖 AI:"},
@@ -385,6 +387,22 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
   no `voice` keeps what the older settings said, read once: the account's **`marks`** (`shown`, the default, or
   `hidden`) and the agent's **`markDisplay`** (`inherit`, the default, `everywhere`, `owner`, `none`): `everywhere`,
   or `inherit` with marks shown, is `assistant`; `none`, `owner`, or `inherit` with marks hidden, is `me`.
+- **`aiMarkRequired`** (unreleased; `true` or `false`, default `false`: nothing changes): with `true` every text an MCP
+  caller sends starts with `🤖`, so nobody takes an AI's words for a person's. The voice `assistant` puts the agent's
+  mark, with `🤖 ` in front of a custom one that does not start with it; the voice `me`, a caller bound to no agent and
+  one bound to an agent turned off put a bare `🤖`, no name. The server adds it and no caller can turn it off; a text
+  that already starts with the very mark is not marked twice, and text after a bare `🤖` that would read as a name
+  (`Note: …`) starts on the next line. Besides `zalo_send_message` it goes on a note, a reminder's title, a poll's
+  question and the options added to one, a friend request's message, an auto-reply, and the texts and captions of
+  `oa msg`, `oa group send` and `bot send…` through `zalo_official` (`request-info`: its title). It cannot go on a send
+  with no text of its own (a sticker, a voice message, a contact or bank card, a GIF, a file without a caption on a Zalo
+  Bot), a forward, a ZBS template, an OA article, a transfer note, a name or profile field, or a saved quick message. A
+  text split into several messages carries it on the first. The agents are told of it on connect, and never to deny
+  being an AI when sincerely asked.
+- **`unmarkedCredentials`** (unreleased; a list of at most 50, default empty): with `aiMarkRequired`, the credentials
+  through which people or the service itself write, in the forms of an agent's `credential`; their texts stay as they
+  are without `aiMarkRequired`. An OAuth client covers its grants, but not a sign-in made for an agent's own address
+  (list its `connector:<slug>`). In a live policy it is set in an account's own policy only.
 - **`type`**: `service` (default for the `companion` kind) or `client` (default for every other kind). A service is
   woken when a message comes: it is always `ready`, never away, and only turning it off (`enabled: false`) stops its
   messages. A client (an interactive client, such as an MCP session that can be closed) may be offline (below). Set on the record,
@@ -474,7 +492,9 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
 **`routing.callNames`** (account, 3.9.2) `{"<companion slug>": ["@AI", "Shop AI", ...]}`, at most 50 entries of 20
 names: the Companion's handle and call words, as the console shows them. Each calls it: `@Name` or `#Name` among the
 first three words, `#Name` at the end, or the plain name as the whole message or followed by "," or ":" ("AI, …",
-"Shop AI: …"), a name of several words too ("@Shop AI hello"); never in quotes. A plain name that only starts a
+"Shop AI: …"), a name of several words too ("@Shop AI hello"); case and Vietnamese accents are ignored and its words
+may be run together (unreleased: `@BeNa`, `@Bé Na` and `#bena` all call "Bé Na"; a route's trigger words are still
+compared as written); never in quotes. A plain name that only starts a
 sentence ("AI là gì…") is the sender's own words. From anyone (4.0.0), by the call rules above (in a group, after a
 mention of the account unless the account sent it). A name at the start is taken out of the text like a trigger's
 `strip`. **Since 4.0.0 names listed for any other agent call nobody**: a routed agent is called by its routes'
@@ -1057,7 +1077,7 @@ The official APIs take no `mcp-config.json` key; their only environment variable
 | `hiddenChats` | unset (= `exclude`) | `exclude`, `contentless` or `include`: what agents see of hidden chats (see the variable above) |
 | `ownMyDocuments` | unset (= `false`) | `true` passes the owner's own My Documents messages to the agents, marked `isSelf: true` (see the variable above) |
 | `readMarks` | unset (= `"off"`) | `"on"` lets the account's chats be marked read on Zalo on their own (a fully automatic account); `"off"` leaves them unread for the owner (see the variable above) |
-| `routing` | unset (no agents, marks shown, `90s`) | `{agents, marks, presenceWindow}`: the agents sharing the account, bound to credentials, and their marks (§1 "Agents sharing one account") |
+| `routing` | unset (no agents, marks shown, `90s`) | `{agents, marks, presenceWindow, aiMarkRequired, unmarkedCredentials}`: the agents sharing the account, bound to credentials, and their marks (§1 "Agents sharing one account") |
 | `bots` | unset (no bot runs, nothing changes) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota, name, followUpMinutes}, kickedNotice?: {chat, owner, ownerSignedOut, timeZone}}`: the account's Zalo Bots its daemon runs, and the notices they send while the account is open elsewhere (`kickedNotice`, neutral English defaults) (defaults: `webhook` when the bot has a `webhookUrl`, else `poll` (development and tests only: Zalo keeps no queue), `companion`, `30` (at most 50), `1s` per chat, `10` a second per bot, `3000` a month, no `name`, `15` follow-up minutes); tokens come through the admin API, never here ([zalo-bot.md](zalo-bot.md#in-an-accounts-daemon-the-bot-channel)) |
 | `botEvents` | unset | `{url}`: the edge's event stream webhook-mode bots are pulled from ([zalo-bot.md](zalo-bot.md#4-webhook-mode-the-edges-event-stream)) |
 | `allowPinArgument` | unset (= `false`) | `true` lets the hidden-chat tools take the PIN as an input; it then sits in the client's logs |

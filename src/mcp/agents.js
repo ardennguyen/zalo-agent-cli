@@ -20,16 +20,20 @@ import { join } from "node:path";
 import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/index.js";
 import {
     ACCOUNT_MARKS,
+    AI_MARK,
     DEFAULT_PRESENCE_WINDOW_MS,
     agentForCredential,
     agentVoice,
     checkAgents,
+    checkUnmarkedCredentials,
     defaultMark,
+    isUnmarkedCredential,
     markFor,
+    withAiMark,
 } from "../core/routing-policy.js";
 import { durationMs } from "../core/deploy-policy.js";
 import { policyFor } from "../core/policy-layer.js";
-import { checkRouting } from "../core/message-router.js";
+import { checkRouting, markName } from "../core/message-router.js";
 import { NO_GUIDELINES, checkGuidelines, guidelinesInstructions } from "../core/agent-guidelines.js";
 import { checkAssistant } from "../core/assistant-policy.js";
 import { checkAccess } from "../core/access.js";
@@ -76,7 +80,8 @@ export const DEFAULT_LOG_DAYS = 7;
  * @param {{config?: object|null, accountId?: string|null, policy?: object|null, log?: (l: string) => void}} [opts]
  * @returns {{agents: Array<object>, marks: "shown"|"hidden", presenceWindowMs: number, source: string, cfg: object,
  *   guidelines: {items: object[], groups: object[], instructionsMax: number},
- *   assistant: {url: string}|null, access: {groups: object[], default: string}|null}}
+ *   assistant: {url: string}|null, access: {groups: object[], default: string}|null, aiMarkRequired: boolean,
+ *   unmarkedCredentials: string[]}}
  */
 export function resolveRouting({ config = null, accountId = null, policy, log = (l) => console.error(l) } = {}) {
     const live = policy === undefined ? policyFor(accountId) : policy;
@@ -126,6 +131,19 @@ export function resolveRouting({ config = null, accountId = null, policy, log = 
     }
     const [marksRaw] = pick("marks");
     const marks = ACCOUNT_MARKS.includes(marksRaw) ? marksRaw : "shown";
+    // Every caller's text starts with 🤖 (src/core/routing-policy.js markFor). A value that is not true or false counts
+    // as true, and a list of exceptions that does not check exempts nobody (each said once).
+    const [requiredRaw, requiredSource] = pick("aiMarkRequired");
+    if (requiredRaw !== undefined && typeof requiredRaw !== "boolean")
+        warnOnce(`${requiredSource}: is not true or false; every AI text is marked`, log);
+    const aiMarkRequired = requiredRaw !== undefined && requiredRaw !== false;
+    let unmarkedCredentials = [];
+    const [rawUnmarked, unmarkedSource] = pick("unmarkedCredentials");
+    if (rawUnmarked !== undefined) {
+        const checked = checkUnmarkedCredentials(rawUnmarked);
+        if (checked.error) warnOnce(`${unmarkedSource}: ${checked.error}; no credential is left unmarked`, log);
+        else unmarkedCredentials = checked.value;
+    }
     const [logDaysRaw] = pick("logDays");
     const logDays =
         Number.isInteger(logDaysRaw) && logDaysRaw >= 0 && logDaysRaw <= 365 ? logDaysRaw : DEFAULT_LOG_DAYS;
@@ -151,6 +169,8 @@ export function resolveRouting({ config = null, accountId = null, policy, log = 
         guidelines,
         assistant,
         access,
+        aiMarkRequired,
+        unmarkedCredentials,
     };
 }
 
@@ -205,8 +225,8 @@ export function withCallHeader(caller, headers = {}) {
  * nothing by itself: every signed-in connection acts for the owner naming no message ({@link isOwnerPrincipal}).
  *
  * @returns {{credential: string, label: string|null, agent: object|null, sub: string|null, key: string,
- *   noCall?: true, ownerConfirmed?: true}} `key` names the caller in presence: the agent's slug (with `/sub`), else
- *   the credential
+ *   noCall?: true, ownerConfirmed?: true, unmarked?: true}} `key` names the caller in presence: the agent's slug (with
+ *   `/sub`), else the credential; `unmarked`: its credential is one of `routing.unmarkedCredentials`
  */
 export function resolveCaller(caller, routing, consumer = null) {
     const credential = caller?.credential || "open";
@@ -217,6 +237,7 @@ export function resolveCaller(caller, routing, consumer = null) {
     const ownKey =
         credential === agentCred || (agentCred.startsWith("oauth:") && credential.startsWith(`${agentCred}/`));
     const noCall = caller?.noCall === true && agent?.kind === "companion" && ownKey;
+    const unmarked = isUnmarkedCredential(routing.unmarkedCredentials, credential, caller?.agent ?? null);
     const ownerConfirmed = Boolean(agent) && Boolean(caller?.agent) && credential.startsWith("oauth:");
     return {
         credential,
@@ -226,7 +247,25 @@ export function resolveCaller(caller, routing, consumer = null) {
         key: sub ? `${base}/${sub}` : base,
         ...(noCall && { noCall: true }),
         ...(ownerConfirmed && { ownerConfirmed: true }),
+        ...(unmarked && { unmarked: true }),
     };
+}
+
+/** Whether every text of this caller must start with `🤖` (`routing.aiMarkRequired`, not an unmarked credential). */
+export const mustMark = (who, routing) => routing.aiMarkRequired === true && who?.unmarked !== true;
+
+/**
+ * The mark the server puts in front of a caller's text, "" for none: the one place a send and what a caller is told
+ * about itself read it from.
+ *
+ * @param {ReturnType<typeof resolveCaller>} who
+ * @param {ReturnType<typeof resolveRouting>} routing
+ * @param {{ownerChat?: boolean, owner?: boolean, group?: {voice?: string}|null}} [audience]
+ * @returns {string}
+ */
+export function callerMark(who, routing, audience = {}) {
+    if (who.agent?.enabled === false && !mustMark(who, routing)) return "";
+    return markFor(who.agent, { ...audience, marks: routing.marks, required: mustMark(who, routing) });
 }
 
 /**
@@ -263,6 +302,11 @@ export function isOwnerPrincipal(who) {
  * @returns {object}
  */
 export function agentView(agent, routing) {
+    const required = mustMark(
+        { unmarked: isUnmarkedCredential(routing.unmarkedCredentials, agent.credential) },
+        routing,
+    );
+    const mark = agent.mark || defaultMark(agent);
     return {
         slug: agent.slug,
         name: agent.name,
@@ -270,12 +314,14 @@ export function agentView(agent, routing) {
         type: agent.type,
         credential: agent.credential,
         mark: agent.mark ?? null,
-        effectiveMark: agent.mark || defaultMark(agent),
+        effectiveMark: required ? withAiMark(mark) : mark,
         markDisplay: agent.markDisplay,
         // How it speaks to everyone but the owner (the owner always gets `assistant`): set, or read from the older mark
         // settings.
         voice: agentVoice(agent, routing.marks),
-        marksShown: markFor(agent, { marks: routing.marks, ownerChat: false }) !== "",
+        // Whether anyone but the owner sees a mark, and which (`othersMark`, only with `routing.aiMarkRequired`).
+        marksShown: markFor(agent, { marks: routing.marks, required }) !== "",
+        ...(required && { othersMark: markFor(agent, { marks: routing.marks, required }) }),
         delivery: agent.delivery,
         enabled: agent.enabled,
     };
@@ -285,14 +331,27 @@ export function agentView(agent, routing) {
  * Put a mark in front of a text with its styles and mentions moved along, or return it as it was when the mark is
  * empty or the text already starts with it.
  *
+ * With `separate` (`routing.aiMarkRequired`), text after a mark that names no one (a bare `🤖`) starts on the next line
+ * when it would read as a name ("🤖 Note: …"): other accounts learn an assistant's name from `🤖 <name>:`
+ * (src/core/message-router.js markName), and only the sending engine knows which of the two it is.
+ *
  * @param {{text: string, styles?: Array<{start: number}>, mentions?: Array<{pos: number}>}} msg
  * @param {string} mark
+ * @param {{separate?: boolean}} [o]
  * @returns {{text: string, styles: Array<object>, mentions: Array<object>}}
  */
-export function prefixMark({ text, styles = [], mentions = [] }, mark) {
-    if (!mark || text.startsWith(mark)) return { text, styles, mentions };
+export function prefixMark({ text, styles = [], mentions = [] }, mark, { separate = false } = {}) {
+    if (!mark) return { text, styles, mentions };
+    const nameless = separate && !markName(`${mark} `);
+    if (text.startsWith(mark)) {
+        // The caller wrote the mark itself: only its space becomes the line break, so nothing moves.
+        return nameless && text[mark.length] === " " && markName(text)
+            ? { text: `${mark}\n${text.slice(mark.length + 1)}`, styles, mentions }
+            : { text, styles, mentions };
+    }
     if (!text) return { text: mark, styles: [], mentions: [] };
-    const head = `${mark} `;
+    const readsAsName = nameless && markName(`${mark} ${text}`);
+    const head = `${mark}${readsAsName ? "\n" : " "}`;
     const n = head.length;
     return {
         text: head + text,
@@ -621,6 +680,13 @@ export function annotateSentBy(result, store) {
     return changed ? { ...result, content } : result;
 }
 
+/** What a caller whose texts carry a bare `🤖` is told (`routing.aiMarkRequired`). */
+const BARE_MARK_LINE = `- The server starts each text you send with "${AI_MARK}". Never add it yourself.`;
+/** What every AI is told where the mark is required, whatever its voice. */
+const HONEST_LINE =
+    `- "${AI_MARK}" is always there, in either voice, so people know an AI wrote the message. Never claim to be human, ` +
+    "and never deny being an AI when someone sincerely asks.";
+
 /**
  * The few lines every caller is told about itself on connect (the MCP `instructions`), after the server's own.
  *
@@ -631,25 +697,33 @@ export function annotateSentBy(result, store) {
  */
 export function inboxInstructions(who, routing, bots = []) {
     const sharesAssistant = Boolean(routing.assistant) && who.agent?.kind !== "companion";
-    if (!routing.agents.length && !bots.length && !sharesAssistant) return "";
+    const required = mustMark(who, routing);
+    if (!routing.agents.length && !bots.length && !sharesAssistant && !required) return "";
     const lines = ["", "INBOX"];
     if (bots.length) lines.push(...botInstructionLines(bots));
     if (!routing.agents.length) {
+        if (required) lines.push(BARE_MARK_LINE, HONEST_LINE);
         if (sharesAssistant) lines.push(...assistantInstructionLines());
         return lines.join("\n");
     }
     const others = routing.agents.filter((a) => a.slug !== who.agent?.slug && a.enabled).map((a) => a.name);
     if (who.agent) {
-        const mark = markFor(who.agent, { marks: routing.marks, owner: true });
-        lines.push(
-            `- You are ${who.agent.name} (agent \`${who.agent.slug}\`) on this account.` +
-                ` The server starts each text you send with your mark "${mark}" when you speak as the owner's ` +
-                "assistant (always to the owner; to others when the message's `call.voice` is `assistant`); with " +
-                "`call.voice` `me` you speak as the owner himself, with no mark. Never add the mark yourself.",
-        );
+        const mark = callerMark(who, routing, { owner: true });
+        const iAm = `- You are ${who.agent.name} (agent \`${who.agent.slug}\`) on this account.`;
+        if (required && who.agent.enabled === false) lines.push(iAm, BARE_MARK_LINE);
+        else
+            lines.push(
+                `${iAm} The server starts each text you send with your mark "${mark}" when you speak as the owner's ` +
+                    "assistant (always to the owner; to others when the message's `call.voice` is `assistant`); with " +
+                    "`call.voice` `me` you speak as the owner himself, with " +
+                    (required ? `a bare "${AI_MARK}" and no name` : "no mark") +
+                    ". Never add the mark yourself.",
+            );
     } else {
         lines.push("- Your connection is not bound to an agent of this account; it acts for the owner.");
+        if (required) lines.push(BARE_MARK_LINE);
     }
+    if (required) lines.push(HONEST_LINE);
     if (others.length) lines.push(`- Other agents on this account: ${others.join(", ")}, and the owner.`);
     lines.push(
         "- `zalo_inbox` `whoami` says who you are; `status` tells the others whether you are listening or away.",
@@ -749,6 +823,7 @@ export function agentsReport({ accountId, accountDir, config = null, credentials
         accountId,
         routing: { enabled: Boolean(routing.cfg?.enabled) },
         marks: routing.marks,
+        ...(routing.aiMarkRequired && { aiMarkRequired: true }),
         presenceWindowSec: Math.round(windowMs / 1000),
         source: routing.source,
         agents,

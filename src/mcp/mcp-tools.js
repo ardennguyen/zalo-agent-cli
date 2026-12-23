@@ -133,11 +133,13 @@ import {
     annotateSentBy,
     createAgentPresence,
     createSentByStore,
+    callerMark,
+    mustMark,
     prefixMark,
     resolveCaller,
     resolveRouting,
 } from "./agents.js";
-import { markFor } from "../core/routing-policy.js";
+import { MARKED_TOOLS, markToolArgs } from "./ai-mark.js";
 
 /** The conversation ids a raw read names (moved to src/core/hidden-chats.js; `read run` uses it too). */
 export { readThreadIds } from "../core/hidden-chats.js";
@@ -939,9 +941,11 @@ export function registerTools(
     const router = buffer?.router ?? null;
     const callerOf = (consumer = null) => resolveCaller(server?.caller ?? null, routingNow(), consumer);
     // The mark this caller's text starts with in this conversation ("" for none): the agent's mark when its voice for
-    // the people it answers is `assistant` (src/core/routing-policy.js markFor; the owner always gets `assistant`).
+    // the people it answers is `assistant` (src/core/routing-policy.js markFor; the owner always gets `assistant`), a
+    // bare 🤖 where there would be none when `routing.aiMarkRequired` asks for one (./agents.js callerMark).
     const markOf = (who, threadId, named = {}) => {
-        if (!who.agent || who.agent.enabled === false) return "";
+        const routing = routingNow();
+        if (!who.agent || who.agent.enabled === false) return callerMark(who, routing);
         let send2meId = null;
         try {
             send2meId = api.getContext?.()?.loginInfo?.send2me_id ?? null;
@@ -955,8 +959,10 @@ export function registerTools(
         } catch {
             /* no router decision: the agent's own voice */
         }
-        return markFor(who.agent, { marks: routingNow().marks, ownerChat, ...audience });
+        return callerMark(who, routing, { ownerChat, ...audience });
     };
+    /** A text with its mark in front (./agents.js prefixMark), as the account's settings want it set apart. */
+    const putMark = (msg, mark) => prefixMark(msg, mark, { separate: routingNow().aiMarkRequired });
 
     // A send tool's handler, run through the daemon's record of the agents' own sends (src/mcp/self-messages.js), the
     // record of which agent sent it (sentBy), and the access decision for its conversation (src/core/access.js): a send
@@ -1053,7 +1059,7 @@ export function registerTools(
         const mark = who
             ? markOf(who, args.threadId, { forMsgId: args.forMsgId ?? null, callId: args.callId ?? null })
             : "";
-        const text = args.text ? (mark ? prefixMark({ text: args.text }, mark).text : args.text) : undefined;
+        const text = args.text ? (mark ? putMark({ text: args.text }, mark).text : args.text) : undefined;
         // A voice file goes as a file: the Bot API sends an AAC file as a voice message.
         const items = Array.isArray(args.files)
             ? args.files
@@ -1195,6 +1201,12 @@ export function registerTools(
                                       ...args.slice(1),
                                   ]
                                 : args;
+                        // The other tools that write text people read: marked only where the settings require it.
+                        if (MARKED_TOOLS.has(name) && mustMark(who, routingNow()))
+                            callArgs[0] = markToolArgs(name, callArgs[0], (text, { threadId = null, others } = {}) => {
+                                const mark = markOf(who, threadId, others ? {} : named);
+                                return prefixMark({ text }, mark).text;
+                            });
                         let result = await inner(...callArgs);
                         if (SENT_BY_READS.includes(name)) result = annotateSentBy(result, buffer.sentBy);
                         if (router) {
@@ -1575,14 +1587,14 @@ export function registerTools(
                 const { threadId, threadType } = thread;
                 // The caller's agent mark (src/mcp/agents.js), in front of every text and caption it sends here.
                 const mark = who ? markOf(who, threadId, { forMsgId, callId }) : "";
-                const marked = (t) => (mark ? prefixMark({ text: t || "" }, mark).text : t);
+                const marked = (t) => (mark ? putMark({ text: t || "" }, mark).text : t);
                 // A caption is read as a text is: its `@[userId]` tokens become the names, and the tags go with the
                 // media message (photo, link), or with the caption sent beside it, so every device, the phones
                 // included, shows them. Mentions exist in groups only.
                 const captionOf = (t, { markdown = false } = {}) => {
                     const converted = markdown && t ? markdownToZalo(t) : { text: t || "", styles: [] };
                     const expanded = expandMentions(converted.text, (uid) => cachedDisplayName(uid));
-                    return prefixMark(
+                    return putMark(
                         {
                             text: expanded.text,
                             styles: shiftStyles(converted.styles, expanded.edits),
@@ -1901,7 +1913,7 @@ export function registerTools(
                         if (!name && uid !== ALL_MENTION_UID) unresolved.push(uid);
                         return name;
                     });
-                    const markedText = prefixMark(
+                    const markedText = putMark(
                         {
                             text: expanded.text,
                             styles: shiftStyles(converted.styles, expanded.edits),

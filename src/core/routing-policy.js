@@ -24,9 +24,18 @@
  * mark settings said: `markDisplay` `everywhere` (or `inherit` under the account's `marks: "shown"`) is `assistant`,
  * `none` and `owner` (or `inherit` under `marks: "hidden"`) are `me` ({@link agentVoice}).
  *
+ * `routing.aiMarkRequired` (default false: nothing below applies): every text an MCP caller sends starts with `🤖`, so
+ * nobody takes an AI's words for a person's. `assistant` is the agent's mark, with `🤖 ` in front of one that lacks it;
+ * `me`, and a caller bound to no agent or to one turned off, is a bare `🤖`. Credentials in
+ * `routing.unmarkedCredentials` (people, or the service itself, writing through a key) stay as without it.
+ *
  * This module has no imports: the policy schema (./policy-schema.js) checks the same shape with it.
  */
 
+/** What every default agent mark (`🤖 <name>:`) and the Companion's own mark start with. */
+export const AI_MARK = "🤖";
+/** The most credentials `routing.unmarkedCredentials` names. */
+export const MAX_UNMARKED_CREDENTIALS = 50;
 /** The most agents one account names. */
 export const MAX_AGENTS = 50;
 export const AGENT_KINDS = Object.freeze(["companion", "mcp-key", "mcp-oauth", "legacy", "stdio", "open"]);
@@ -169,6 +178,55 @@ export function defaultMark(agent) {
 }
 
 /**
+ * A mark that says it is an AI's: with `🤖 ` in front when it does not start with `🤖`.
+ *
+ * @param {string} mark
+ * @returns {string}
+ */
+export function withAiMark(mark) {
+    return mark.startsWith(AI_MARK) ? mark : `${AI_MARK} ${mark}`;
+}
+
+/**
+ * Check `routing.unmarkedCredentials`: credentials as an agent's `credential` names them, each once.
+ *
+ * @param {unknown} value
+ * @returns {{value: string[]} | {error: string}}
+ */
+export function checkUnmarkedCredentials(value) {
+    if (!Array.isArray(value)) return { error: "is not a list of credentials" };
+    if (value.length > MAX_UNMARKED_CREDENTIALS)
+        return { error: `names more than ${MAX_UNMARKED_CREDENTIALS} credentials` };
+    const out = [];
+    for (const [i, c] of value.entries()) {
+        const credential = typeof c === "string" ? c.trim() : "";
+        if (!CREDENTIAL.test(credential))
+            return {
+                error: `[${i}] is not apikey:<id>, oauth:<clientId>[/<grantId>], connector:<slug>, legacy, open or stdio[:<name>]`,
+            };
+        if (!out.includes(credential)) out.push(credential);
+    }
+    return { value: out };
+}
+
+/**
+ * Whether a credential is one of `routing.unmarkedCredentials`. An OAuth client covers its grants, except a grant made
+ * for an agent (`agentHint`): that one is the agent's, listed only by its `connector:<slug>`.
+ *
+ * @param {string[]|null|undefined} list - a checked list
+ * @param {string|null} credential
+ * @param {string|null} [agentHint] - the agent the OAuth grant was made for
+ * @returns {boolean}
+ */
+export function isUnmarkedCredential(list, credential, agentHint = null) {
+    if (!list?.length || !credential) return false;
+    if (agentHint) return list.includes(`connector:${agentHint}`);
+    if (list.includes(credential)) return true;
+    const slash = credential.indexOf("/");
+    return credential.startsWith("oauth:") && slash > 0 && list.includes(credential.slice(0, slash));
+}
+
+/**
  * The agent a credential is bound to: a grant made for an agent's connector address (`/mcp/a/<slug>`) or bound to an
  * agent on the approve page (carried as `agentHint`) is the agent bound by `connector:<slug>`, else the agent with that
  * slug, and nobody's when there is none (it fails closed); else an
@@ -235,16 +293,22 @@ export function voiceFor(agent, { owner = false, group = null, marks = "shown" }
 /**
  * The mark text for one send, or "" when none goes on: the agent's mark when its voice for the audience is `assistant`
  * ({@link voiceFor}), none when it is `me`. In My Documents (`ownerChat`) the audience is the owner. With no audience
- * given, the agent's voice for everyone but the owner.
+ * given, the agent's voice for everyone but the owner. With `required` (`routing.aiMarkRequired`) there is always one:
+ * a bare `🤖` for `me`, for no agent and for one turned off, and `🤖` in front of a mark that lacks it.
  *
  * @param {object|null} agent
  * @param {{marks?: "shown"|"hidden", ownerChat?: boolean, owner?: boolean, group?: {voice?: string}|null,
- *   voice?: "assistant"|"me"|null}} [opts] - `ownerChat`: the send goes to My Documents; `owner`/`group`: who the send
- *   answers; `voice`: the voice already worked out
+ *   voice?: "assistant"|"me"|null, required?: boolean}} [opts] - `ownerChat`: the send goes to My Documents;
+ *   `owner`/`group`: who the send answers; `voice`: the voice already worked out
  * @returns {string}
  */
-export function markFor(agent, { marks = "shown", ownerChat = false, owner = false, group = null, voice = null } = {}) {
-    if (!agent) return "";
+export function markFor(
+    agent,
+    { marks = "shown", ownerChat = false, owner = false, group = null, voice = null, required = false } = {},
+) {
+    if (!agent || (required && agent.enabled === false)) return required ? AI_MARK : "";
     const v = VOICES.includes(voice) ? voice : voiceFor(agent, { owner: owner || ownerChat, group, marks });
-    return v === "me" ? "" : agent.mark || defaultMark(agent);
+    if (v === "me") return required ? AI_MARK : "";
+    const mark = agent.mark || defaultMark(agent);
+    return required ? withAiMark(mark) : mark;
 }

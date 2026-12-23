@@ -17,6 +17,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   questions and added options, friend request messages, auto-replies, and OA and Zalo Bot texts through `zalo_official`.
   Each later message of a text split into several starts with a bare `🤖`.
   The agents are told on connect that it is always there and never to deny being an AI when sincerely asked.
+- **`zalo_inbox` `resend`**: a Companion that was away longer than `webhookMaxAge` asks for the messages that were
+  dead-lettered meanwhile. The expired messages and recalls go to the webhook again, in order, behind the live events and
+  flagged `recovered: true`; what the receiver refused stays dead-lettered. Answers `{resent}`; refused to other agents
+  (`NOT_COMPANION`) and without a webhook (`NO_WEBHOOK`). `mcp webhook retry` is unchanged.
 - **`routing.unmarkedCredentials`** (default empty): the credentials through which people or the service itself write;
   their texts stay as they are. See `docs/configuration.md`, "Agents sharing one account".
 

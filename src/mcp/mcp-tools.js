@@ -4725,6 +4725,8 @@ export function registerTools(
             assistant: buffer?.assistant ?? null,
             // `route_test` on a Zalo Bot conversation: as the bot channel hands its messages to the router.
             botRoute: (p) => buffer?.bots?.routeContext?.(p) ?? null,
+            // `resend`: the messages that expired while the webhook's receiver was away.
+            resendExpired: () => buffer?.resendExpired?.() ?? null,
             // `origin`: whether this engine sent a message (an agent, a notice, a staff relay), as for its own echo.
             sentHere: buffer?.sentBy
                 ? async (id) =>

@@ -11,6 +11,7 @@
  * | `brief` | a conversation's Chat history brief (the assistant's memory of it), when the rules let the caller read the conversation |
  * | `assistant` | the account's assistant features the caller may use (no `tool`), or one of them called (`tool`, `args`) |
  * | `handoff` | the assistant (the account's Companion) hands one incoming message (`threadId`, `msgId`) to another agent (`to`, an optional `reason`): it goes into that agent's queue as if routed to it, nothing is posted in the chat |
+ * | `resend` | the assistant (the account's Companion), back after an absence longer than `webhookMaxAge`, asks for the messages set aside meanwhile: they go to the webhook again, behind the live ones, flagged `recovered: true` |
  * | `origin` | for message ids, whether this engine sent them (an agent, a notice, a staff relay): a program serving several accounts of one owner (the Companion) tells an AI's message on another account from his own |
  *
  * `calls` (an empty list) and `done` (nothing to do) are still accepted for one release: there are no calls any more
@@ -44,6 +45,7 @@ export const INBOX_ACTIONS = Object.freeze([
     "done",
     "origin",
     "handoff",
+    "resend",
 ]);
 
 /** The most message ids one `origin` asks about. */
@@ -150,7 +152,7 @@ const routingSummary = (routing) =>
 export const INBOX_META = {
     title: "Agents on this Zalo account",
     description:
-        "Agents sharing this Zalo account. whoami (your agent, mark, consumer, routing), status (listening or away, with a note), agents (all, with presence), route_test (who would get a message; changes nothing), guidelines (the owner's guidelines for you, narrowest first), brief (a conversation's chat brief), assistant (the account assistant's tools), origin (whether this engine sent msgIds), handoff (Companion only: pass a message to another agent). A routed message carries `call` {level, forMsgId}: pass `forMsgId` in every call for it; level `read` means do not answer. Your sends get your mark automatically.",
+        "Agents sharing this Zalo account. whoami (your agent, mark, consumer, routing), status (listening or away, with a note), agents (all, with presence), route_test (who would get a message; changes nothing), guidelines (the owner's guidelines for you, narrowest first), brief (a conversation's chat brief), assistant (the account assistant's tools), origin (whether this engine sent msgIds), handoff (Companion only: pass a message to another agent), resend (Companion only: get again the webhook messages that expired while it was away). A routed message carries `call` {level, forMsgId}: pass `forMsgId` in every call for it; level `read` means do not answer. Your sends get your mark automatically.",
     inputSchema: z
         .object({
             action: z.enum(INBOX_ACTIONS).describe("Inbox operation"),
@@ -206,6 +208,8 @@ export const INBOX_META = {
  *   `msgId` or `cliMsgId`), after the sends in flight (src/mcp/self-messages.js ownMessageOrigin)
  * @param {((p: object) => {message: object, opts: object}|null)|null} [ctx.botRoute] - how a message in a Zalo Bot
  *   conversation is routed (src/core/zbot/channel.js `routeContext`): `route_test` on a `zb:` thread takes it
+ * @param {(() => number|null)|null} [ctx.resendExpired] - puts the expired webhook messages back in the queue and
+ *   counts them (src/core/webhook-outbox.js `resendExpired`); null: no webhook runs
  * @returns {(args: object) => Promise<object>}
  */
 export function inboxHandler({
@@ -216,6 +220,7 @@ export function inboxHandler({
     assistant = null,
     sentHere = null,
     botRoute = null,
+    resendExpired = null,
 }) {
     return async ({
         action,
@@ -253,6 +258,15 @@ export function inboxHandler({
             const r = router.handOff(who, { threadId, msgId, to, reason });
             if (r.refused) return err(`${r.code}: ${r.message}`);
             return ok({ action, ...r });
+        }
+        if (action === "resend") {
+            // The webhook's receiver asks, never another agent: with routing on, only the Companion's own connection;
+            // on an account that names no agents, its connection is bound to none.
+            if (who.agent && who.agent.kind !== "companion")
+                return err("NOT_COMPANION: only the account's assistant (its Companion) asks for its messages again.");
+            const n = resendExpired ? resendExpired() : null;
+            if (n === null) return err("NO_WEBHOOK: this server sends no webhook.");
+            return ok({ action, resent: n });
         }
         if (action === "status") {
             if (!status) return err("`status` needs `status`: listening or away.");

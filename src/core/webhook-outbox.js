@@ -48,6 +48,10 @@ const BACKOFF_BASE_MS = 1000;
  * a 5 minute cap held a backlog for up to 5 more minutes after every restart of the receiver.
  */
 export const BACKOFF_CAP_MS = 30 * 1000;
+/** Why a row left the queue at the end of its retention window (`expireOlderThan`); `requeueExpired` finds it by this. */
+const EXPIRED_ERROR = "expired: not delivered within the retention window";
+/** The events `requeueExpired` brings back: messages and recalls. An old notice (a quota, a session) is of no use late. */
+const RESENT_EVENTS = new Set(["message", "undo"]);
 /** A receiver saying "this payload is malformed" will say it again; retrying only blocks the queue. */
 const PAYLOAD_REJECTED = new Set([400, 413, 422]);
 
@@ -260,10 +264,42 @@ export function openOutbox(accountDir, { now = Date.now, readonly = false, log }
         expireOlderThan(cutoff) {
             const r = db
                 .prepare(
-                    "UPDATE outbox SET status = 'dead', last_error = 'expired: not delivered within the retention window', dead_at = ? WHERE status = 'pending' AND created_at < ?",
+                    "UPDATE outbox SET status = 'dead', last_error = ?, dead_at = ? WHERE status = 'pending' AND created_at < ?",
                 )
-                .run(now(), cutoff);
+                .run(EXPIRED_ERROR, now(), cutoff);
             return r.changes;
+        },
+
+        /**
+         * Put back the messages and recalls that only the retention window took out of the queue (a receiver that was
+         * away longer than `webhookMaxAge`), in their original order, with a fresh clock, in the recovered lane and
+         * flagged `recovered: true`, so the receiver knows they are late and no live event waits behind them. Rows the
+         * receiver refused stay dead: it would refuse them again.
+         * @returns {number} Rows requeued
+         */
+        requeueExpired() {
+            assertLeaseCurrent();
+            const put = db.prepare(
+                "UPDATE outbox SET status = 'pending', attempts = 0, created_at = ?, dead_at = NULL, last_error = NULL, lane = 1, body = ? WHERE seq = ? AND status = 'dead'",
+            );
+            return db.transaction(() => {
+                let n = 0;
+                const seqs = db
+                    .prepare("SELECT seq FROM outbox WHERE status = 'dead' AND last_error = ? ORDER BY seq")
+                    .all(EXPIRED_ERROR);
+                const bodyOf = db.prepare("SELECT body FROM outbox WHERE seq = ?");
+                for (const { seq } of seqs) {
+                    let event;
+                    try {
+                        event = JSON.parse(bodyOf.get(seq).body);
+                    } catch {
+                        continue;
+                    }
+                    if (!RESENT_EVENTS.has(event?.event)) continue;
+                    n += put.run(now(), JSON.stringify({ ...event, recovered: true }), seq).changes;
+                }
+                return n;
+            })();
         },
 
         /**
@@ -687,6 +723,19 @@ export function startWebhookDelivery({
             }
         },
         status: () => dispatcher.status(),
+        /**
+         * Send again the messages set aside because the receiver was away longer than the retention window
+         * (`requeueExpired`); the receiver itself asks for them (`zalo_inbox` `resend`).
+         * @returns {number} Events back in the queue
+         */
+        resendExpired() {
+            const n = outbox.requeueExpired();
+            if (n) {
+                log(`Webhook: ${n} expired event(s) back in the queue, asked for by the receiver`);
+                dispatcher.notify();
+            }
+            return n;
+        },
         /** A live policy change: the receiver, batch size or max age (createWebhookDispatcher reconfigure). */
         reconfigure: (o) => dispatcher.reconfigure(o),
         /** Stop sending and release the file. Queued events stay for the next start. */

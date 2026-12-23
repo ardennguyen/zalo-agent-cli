@@ -1137,6 +1137,33 @@ describe("the tools with routing on", () => {
     });
 });
 
+describe("zalo_inbox resend: the Companion asks for the webhook messages that expired while it was away", () => {
+    const tool = (agent, resendExpired) =>
+        inboxHandler({
+            callerOf: () => ({ agent, credential: "apikey:x", sub: null }),
+            routingNow: () => resolveRouting({ policy: {} }),
+            presence: null,
+            resendExpired,
+        });
+
+    it("the Companion, or a connection bound to no agent, gets the count", async () => {
+        for (const agent of [{ slug: "ai", kind: "companion" }, null]) {
+            const r = await tool(agent, () => 3)({ action: "resend" });
+            assert.deepEqual(JSON.parse(r.content[0].text), { action: "resend", resent: 3 });
+        }
+    });
+
+    it("another agent is refused and nothing is put back; no webhook is said", async () => {
+        let asked = 0;
+        const other = await tool({ slug: "dev", kind: "client" }, () => ++asked)({ action: "resend" });
+        assert.equal(other.isError, true);
+        assert.match(other.content[0].text, /NOT_COMPANION/);
+        assert.equal(asked, 0);
+        const none = await tool(null, () => null)({ action: "resend" });
+        assert.match(none.content[0].text, /NO_WEBHOOK/);
+    });
+});
+
 describe("the group-mention condition", () => {
     it("matches only a group message that mentions the account", () => {
         const c = cfg({ routes: [{ id: "m", target: "ai", match: { threadType: "group", mentionsAccount: true } }] });

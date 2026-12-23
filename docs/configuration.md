@@ -604,7 +604,9 @@ a call ambiguous (`routing.peers` picks the one that answers).
   message (`threadId`, `msgId`) to another agent (`to`, optional `reason`), which gets it in its queue as if routed to
   it (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; a reply quoting it goes to that
   agent), nothing posted in the chat, once per message; an offline client keeps it queued with the absence notice (`calls`, answering `[]`, and `done`, answering `{closed: [], open: []}`,
-  are still accepted for one release); the admin API answers the same test at
+  are still accepted for one release). `resend` (the Companion's own connection, or one bound to no agent) puts back the
+  messages that were dead-lettered only because the webhook's receiver was away longer than `webhookMaxAge`: they are
+  delivered again behind the live ones, flagged `recovered: true`, and the answer counts them (`resent`). The admin API answers the same test at
   `POST /access/<ownId>/route-test` (with unsaved routes, for a console's test box; `message` takes `threadId`,
   `threadType`, `senderId`, `fromOwner`, `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`,
   `bareText`, `labels`).

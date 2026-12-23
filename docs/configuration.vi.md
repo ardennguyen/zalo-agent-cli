@@ -598,7 +598,9 @@ chủ không bao giờ làm lời gọi thành mơ hồ (`routing.peers` chọn 
   đến (`threadId`, `msgId`) cho agent khác (`to`, `reason` tùy chọn), agent đó nhận tin trong hàng đợi như được định
   tuyến cho nó (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; tin trả lời trích tin đó
   tới agent đó), không gì được gửi vào cuộc trò chuyện, mỗi tin một lần; agent ngoại tuyến thì tin chờ nó kèm thông báo vắng mặt (`calls`, trả về `[]`, và `done`, trả về `{closed: [], open: []}`, vẫn
-  được nhận thêm một phiên bản); API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
+  được nhận thêm một phiên bản). `resend` (kết nối của Trợ lý, hoặc kết nối không gắn agent nào) đưa lại vào hàng đợi
+  những tin đã vào dead-letter chỉ vì bên nhận webhook vắng mặt lâu hơn `webhookMaxAge`: chúng được giao lại sau các tin
+  mới, kèm `recovered: true`, và câu trả lời cho biết số tin (`resent`). API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
   (với luồng chưa lưu, cho ô thử của console; `message` nhận `threadId`, `threadType`, `senderId`, `fromOwner`,
   `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`, `bareText`, `labels`).
 - **Bảng điều khiển xem bộ phân công đang chạy** (`POST /access/<ownId>/routing`, `{action, ...}`, do daemon của tài

@@ -1458,6 +1458,8 @@ export function registerMCPCommands(program) {
             };
             if (webhookUrl) applyWebhook(webhookUrl);
             health.setSource("webhook", () => webhookDelivery?.status() ?? null);
+            // `zalo_inbox` `resend`: the receiver, back after a long absence, asks for what expired meanwhile.
+            buffer.resendExpired = () => webhookDelivery?.resendExpired() ?? null;
             // approval.deliver "webhook"/"both": a one-time page's link goes to the webhook as an `approval_requested`
             // event, signed and queued like the others, for a CRM's approval UI to show a person
             // (src/core/secure-page.js). No dedupe key: each request is its own event.

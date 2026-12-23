@@ -20,6 +20,7 @@ An account can be shared by its Companion (the owner's assistant) and routed age
 | `route_test` | `{threadId, threadType, text, senderId?}`: who would get this message and why; changes nothing. Use it to answer "how do I call X" |
 | `origin` | `{msgIds}`: whether this engine sent those messages (an agent, a notice, a staff relay) |
 | `handoff` | Companion only: `{threadId, msgId, to, reason?}` hands an incoming message to another agent instead of answering it |
+| `resend` | Companion only: get again the webhook messages that expired while it was away |
 
 ## Which messages are yours
 

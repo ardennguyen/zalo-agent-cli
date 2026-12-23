@@ -20,7 +20,7 @@ import {
     UPLOAD_INLINE_CEILING,
     durationMs,
 } from "./deploy-policy.js";
-import { ACCOUNT_MARKS, checkAgents } from "./routing-policy.js";
+import { ACCOUNT_MARKS, checkAgents, checkUnmarkedCredentials } from "./routing-policy.js";
 import { checkBriefAgents, checkGuidelines } from "./agent-guidelines.js";
 import { checkAssistant } from "./assistant-policy.js";
 import { checkRouting } from "./message-router.js";
@@ -301,6 +301,10 @@ export const POLICY_KEYS = Object.freeze({
     // credentials, whether their marks show, and how recently seen counts as listening. Read on every call.
     "routing.agents": { check: checkAgents, scopes: ["account"] },
     "routing.marks": { check: oneOf(ACCOUNT_MARKS) },
+    // Every text an MCP caller sends starts with 🤖 (default false), and the credentials of people or of the service
+    // itself that stay as they are (src/core/routing-policy.js markFor).
+    "routing.aiMarkRequired": { check: bool },
+    "routing.unmarkedCredentials": { check: checkUnmarkedCredentials, scopes: ["account"] },
     "routing.presenceWindow": { check: duration(10_000) },
     // How many days the daemon keeps its routing events (the console's Activity; the plan's retention, 0: a day, enough
     // to hand them to the console).

@@ -139,13 +139,17 @@ const isLowSurrogate = (c) => c >= 0xdc00 && c <= 0xdfff;
  * (an emoji stays whole).
  *
  * @param {string} text
- * @param {number} [max]
+ * @param {number} [limit]
+ * @param {((part: string) => string)|null} [later] - what each part after the first becomes before it is sent (text put
+ *   in front); it counts toward the limit
  * @returns {string[]}
  */
-export function splitBotText(text, max = MAX_TEXT) {
+export function splitBotText(text, limit = MAX_TEXT, later = null) {
     const parts = [];
+    const room = later ? limit - (later("x").length - 1) : limit;
     let rest = String(text ?? "");
-    while (rest.length > max) {
+    while (rest.length > (parts.length ? room : limit)) {
+        const max = parts.length ? room : limit;
         let end = max;
         // The last unit a high surrogate whose low half is next: the pair goes to the next part whole.
         if (end > 1 && isHighSurrogate(rest.charCodeAt(end - 1)) && isLowSurrogate(rest.charCodeAt(end))) end -= 1;
@@ -163,7 +167,7 @@ export function splitBotText(text, max = MAX_TEXT) {
         rest = rest.slice(cut).replace(/^\s+/, "");
     }
     if (rest.length) parts.push(rest);
-    return parts.filter((p) => p.length > 0);
+    return parts.filter((p) => p.length > 0).map((p, i) => (later && i > 0 ? later(p) : p));
 }
 
 /** The Bot API method a file goes out by, from its name: an image, AAC voice, or a file. */
@@ -844,6 +848,8 @@ export function createBotChannel({
      * @param {object} p
      * @param {string} p.threadId - `zb:<bot>:<chat>`
      * @param {string} [p.text]
+     * @param {((part: string) => string)|null} [p.laterPart] - what each message after the first of a split text becomes
+     *   (the AI mark put in front, src/mcp/mcp-tools.js)
      * @param {"markdown"|"plain"} [p.format]
      * @param {Array<{path: string, name: string}>} [p.files]
      * @param {string} [p.voiceUrl]
@@ -894,6 +900,7 @@ export function createBotChannel({
     async function send({
         threadId,
         text,
+        laterPart = null,
         format = "markdown",
         files = [],
         voiceUrl,
@@ -916,7 +923,9 @@ export function createBotChannel({
         // A text with files is the first photo's or file's caption when it fits; else it goes as its own messages.
         const captioned = items.find((i) => i.method !== "sendVoice");
         if (text && captioned && botTextLength(text) <= MAX_TEXT) captioned.caption = text;
-        else if (text) for (const part of splitBotText(text)) items.push({ method: "sendMessage", text: part });
+        else if (text)
+            for (const part of splitBotText(text, MAX_TEXT, laterPart))
+                items.push({ method: "sendMessage", text: part });
         if (voiceUrl) items.push({ method: "sendVoice", url: voiceUrl });
         if (sticker) items.push({ method: "sendSticker", sticker });
         if (!items.length) throw new BotSendError("BOT_BAD_INPUT", "nothing to send");

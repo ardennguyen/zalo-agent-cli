@@ -49,7 +49,7 @@ Refusals: `CALLER_LEVEL` (the sender's level does not allow it), `OUTSIDE_SENDER
 
 ## Marks and voice
 
-When your voice for the people you answer is `assistant`, the server puts your mark in front of everything you send (default `🤖 <Name>:`); with `me` you speak as the owner, unmarked. The owner always gets `assistant`. Never type the mark yourself. A send with `forMsgId` is marked by that sender's voice (`call.voice`).
+When your voice for the people you answer is `assistant`, the server puts your mark in front of everything you send (default `🤖 <Name>:`); with `me` you speak as the owner, unmarked. The owner always gets `assistant`. Never type the mark yourself. Where the account requires the AI mark, `me` still starts with a bare `🤖` (no name): never claim to be human, and never deny being an AI when someone sincerely asks. A send with `forMsgId` is marked by that sender's voice (`call.voice`).
 
 ## Handing off (Companion only)
 

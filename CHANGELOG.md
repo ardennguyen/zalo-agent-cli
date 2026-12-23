@@ -9,6 +9,25 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **`routing.aiMarkRequired`** (default `false`: no change): with `true`, every text an MCP caller sends starts with
+  `🤖`. The voice `assistant` puts the agent's mark, with `🤖 ` in front of a custom one that lacks it; the voice `me`, a
+  connection bound to no agent and one bound to an agent turned off put a bare `🤖`. Also on notes, reminder titles, poll
+  questions and added options, friend request messages, auto-replies, and OA and Zalo Bot texts through `zalo_official`.
+  Each later message of a text split into several starts with a bare `🤖`.
+  The agents are told on connect that it is always there and never to deny being an AI when sincerely asked.
+- **`routing.unmarkedCredentials`** (default empty): the credentials through which people or the service itself write;
+  their texts stay as they are. See `docs/configuration.md`, "Agents sharing one account".
+
+#### Changed
+
+- **The Companion's call names match without accents and with their words run together** in groups and DMs, as in My
+  Documents: `@BeNa`, `@Bé Na` and `#bena` all call "Bé Na". Two assistants in a group whose names differ only that way
+  now count as sharing a name, and the names of `routing.peers` compare the same way. Route trigger words are unchanged.
+- `zalo_inbox` `whoami` gives `mark: null` for an agent that is turned off, as its texts carry none (with
+  `aiMarkRequired`: `🤖`).
+
 ## [4.0.0] — 2026-12-22
 
 **4.0 moves the MCP server to the 2.x MCP library and changes how a message calls an agent.** The server speaks

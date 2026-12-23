@@ -20,8 +20,7 @@
  * tool, so an agent cannot raise its own rights.
  */
 import { z } from "zod";
-import { agentView } from "./agents.js";
-import { markFor } from "../core/routing-policy.js";
+import { agentView, callerMark } from "./agents.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 import { assistantReply } from "./assistant-tools.js";
 import { isBotId } from "../core/zbot/ingest.js";
@@ -321,7 +320,7 @@ export function inboxHandler({
             sub: who.sub,
             credential: { type: credentialType, ...(who.label && { label: who.label }) },
             bound: Boolean(who.agent),
-            mark: who.agent ? markFor(who.agent, { marks: routing.marks }) || null : null,
+            mark: callerMark(who, routing) || null,
             marks: routing.marks,
             routing: routingSummary(routing),
             // `calls` is always empty (kept one release). `actsFor`: with no message named, `owner` (every signed-in

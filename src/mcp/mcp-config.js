@@ -67,6 +67,8 @@ export function getDefaultConfig() {
         },
         // The Companion Router (src/core/routing-policy.js): {agents: [{slug, name, credential, mark?, markDisplay?,
         // type?: "service"|"client", delivery?, enabled?}], marks: "shown"|"hidden", presenceWindow: "90s"}. Unset: no agents, marks shown, 90 s.
+        // aiMarkRequired: true (default false) starts every text an MCP caller sends with 🤖, but for the credentials of
+        // unmarkedCredentials (people, or the service itself).
         // The account's live policy (`routing.*`) wins over this block, read on every call.
         routing: null,
         // The account's Zalo Bots (src/core/zbot/settings.js): {<bot>: {mode, handler, enabled, pollTimeout,

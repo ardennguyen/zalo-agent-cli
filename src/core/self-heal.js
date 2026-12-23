@@ -39,6 +39,17 @@
  *   ignores. With no saved cursor, a queue starts from its newest stored
  *   message, then from the other queue's cursor (one shared `lastActionId`
  *   serves queues that have no id of their own).
+ * - **The cursor never passes a gap (#86).** From the handshake until a queue's offline pages are all in ("held"),
+ *   a live message does not move its saved cursor: what was missed lies before that message, and the queue must still
+ *   be asked from before it. Zalo keeps to the same rule by holding the live pushes themselves back until the queue
+ *   is drained; here they are stored, announced and acknowledged at once, because the cache is keyed by message id
+ *   (a page that brings one again changes nothing) and an agent should not wait for a backlog. Only the cursor waits.
+ *   The place a queue is asked from is fixed and saved at the handshake, not when the stage lock is free, so a run
+ *   that waits behind a long stage still asks from before the gap. A queue that did not finish stays held, over any
+ *   number of reconnects and restarts, until a run drains it; then the cursor moves to its newest message.
+ * - **A window drained in parts is still covered.** The saved cursor also carries `from`: since when its queue has
+ *   brought everything up to the cursor. It is set at the handshake and cleared when a run claims coverage, so a
+ *   queue drained in one run and another in the next still close the gap between them.
  * - **Written insert-if-absent, removals applied.** New messages go through
  *   the history writer (`storeHistoryMessage`, `raw_data.src` "offline"), so a
  *   row the cache already holds is never modified. A recall or a
@@ -193,8 +204,8 @@ const uncoveredReason = (reason, cause = null) =>
  *   that `isRepeatedRepush` answers from
  * @param {(line: string) => void} [args.log] - one line per run; stderr only
  * @param {(items: Array<{msg: object, info: object}>) => void} [args.onRecovered] -
- *   the messages a run stored that the cache never had, oldest first, for the
- *   daemon's bot-facing output (the MCP buffer, `listen`'s events and webhook)
+ *   the messages a queue brought that the cache never had, oldest first, once per queue as soon as they are stored,
+ *   for the daemon's bot-facing output (the MCP buffer, `listen`'s events and webhook)
  * @param {() => number} [args.now]
  * @param {number} [args.timeoutMs] - the whole catch-up's deadline, every queue and page included
  *   (`offline_timeout`); there is no per-page wait
@@ -242,7 +253,15 @@ export function createSelfHeal({
                   log: (line) => say(line),
               })
             : null;
-    /** The message ids of `534` frames whose `message` events have not come yet, oldest first. */
+    /** Queues whose offline pages are not all in yet, each with the hold it is under: their cursor must not move. */
+    const held = new Map();
+    /** The newest live message of each held queue: where its cursor goes once the queue is drained. */
+    const heads = new Map();
+    let holds = 0;
+    /**
+     * Message ids that are handed on by this module, oldest first: a `534` frame's, until their `message` events come,
+     * and a catch-up's, in case Zalo pushes one live as well.
+     */
     const repushed = new Set();
     /** Live pushes whose rows are not all stored yet: {queueName, ids, msgIds: Set, at}. */
     const awaiting = [];
@@ -304,7 +323,11 @@ export function createSelfHeal({
         try {
             const v = getSyncState(cursorKey(queueName));
             const parsed = v ? JSON.parse(v) : null;
-            if (parsed && isId(parsed.id)) c = { id: String(parsed.id), ts: Number(parsed.ts) || 0 };
+            if (parsed && isId(parsed.id)) {
+                c = { id: String(parsed.id), ts: Number(parsed.ts) || 0 };
+                if (Number(parsed.from) > 0) c.from = Number(parsed.from);
+                if (c.from && parsed.cause) c.cause = String(parsed.cause);
+            }
         } catch {
             /* an unreadable cursor is no cursor */
         }
@@ -312,15 +335,60 @@ export function createSelfHeal({
         return c;
     }
 
-    function writeCursor(queueName, c) {
+    function writeCursor(queueName, { id, ts, from, cause }) {
+        const c = { id, ts, ...(from && { from }), ...(from && cause && { cause }) };
+        setSyncState(cursorKey(queueName), JSON.stringify(c));
         cursors.set(queueName, c);
-        setSyncState(cursorKey(queueName), JSON.stringify({ id: c.id, ts: c.ts }));
     }
 
     /** Move a queue's cursor forward -- never back. */
     function advance(queueName, c) {
         const cur = readCursor(queueName);
-        if (!cur || idGreater(c.id, cur.id)) writeCursor(queueName, c);
+        if (!cur || idGreater(c.id, cur.id)) writeCursor(queueName, { from: cur?.from, cause: cur?.cause, ...c });
+    }
+
+    /** A live message is stored: its queue's cursor moves there now, or once the queue is drained. */
+    function advanceLive(queueName, c) {
+        if (!held.has(queueName)) return advance(queueName, c);
+        const head = heads.get(queueName);
+        if (!head || idGreater(c.id, head.id)) heads.set(queueName, c);
+    }
+
+    /** Since when a queue has everything up to its cursor; `cause` says why it is not longer. */
+    function setFrom(queueName, from, cause) {
+        const cur = readCursor(queueName);
+        if (cur && (cur.from !== from || cur.cause !== cause)) writeCursor(queueName, { ...cur, from, cause });
+    }
+
+    /**
+     * Fix where each queue is asked from, before a live message can move it, and hold it there until the queue is
+     * drained: its saved cursor, else its newest stored message, else the other queue's. Saved, so a restart asks from
+     * the same place. A queue with no such place (nothing stored yet) is not held: there is nothing before it to miss.
+     */
+    function holdQueues(queues) {
+        const starts = queues.map((queue) => ({
+            queueName: queue.queueName,
+            cursor: readCursor(queue.queueName) || newestStored(queue.threadType),
+        }));
+        const shared = starts.reduce(
+            (best, p) => (p.cursor && (!best || idGreater(p.cursor.id, best.id)) ? p.cursor : best),
+            null,
+        );
+        const hold = ++holds;
+        for (const { queueName, cursor } of starts) {
+            const c = cursor || (shared && { id: shared.id, ts: shared.ts });
+            if (!c) continue;
+            held.set(queueName, hold);
+            if (!c.from) writeCursor(queueName, { ...c, from: c.ts });
+        }
+    }
+
+    /** The queue is drained (or the server told it to start over): its cursor may follow the live messages again. */
+    function releaseQueue(queueName) {
+        held.delete(queueName);
+        const head = heads.get(queueName);
+        heads.delete(queueName);
+        if (head) advance(queueName, head);
     }
 
     /** The newest message already stored for one thread type, as a starting cursor. */
@@ -340,7 +408,7 @@ export function createSelfHeal({
             // Only a committed row may move the cursor: see the file header.
             if (!getMessageById(String(id))) return;
             const queueName = msg.type === THREAD_GROUP ? "511_1" : "510_1";
-            advance(queueName, { id: String(id), ts: Number(msg.data.ts) || now() });
+            advanceLive(queueName, { id: String(id), ts: Number(msg.data.ts) || now() });
             settle(String(id));
         } catch (e) {
             say(`could not record the queue position: ${e?.message || e}`);
@@ -403,6 +471,10 @@ export function createSelfHeal({
                 ([q, st]) => q.startsWith(push.queueName.slice(0, 4)) && Number(st?.evict) === 1,
             );
             const lost = [];
+            // What was dropped may lie after the held cursor: the coming pages prove nothing before this push.
+            if (evicted && held.has(push.queueName)) {
+                setFrom(push.queueName, oldest, `queue-evicted:${push.queueName}`);
+            }
             if (evicted && cur && recordLoss(cur.ts, oldest, `queue-evicted:${push.queueName}`)) {
                 lost.push({ queueName: push.queueName, fromTs: cur.ts });
             }
@@ -411,7 +483,14 @@ export function createSelfHeal({
                 if (cur && recordLoss(cur.ts, now(), `queue-reset:${push.queueName}`)) {
                     lost.push({ queueName: push.queueName, fromTs: cur.ts });
                 }
-                writeCursor(push.queueName, { id: String(reset), ts: now() });
+                heads.delete(push.queueName);
+                const at = now();
+                // A held queue's running drain was asked from before the reset: it covers nothing earlier than this.
+                writeCursor(push.queueName, {
+                    id: String(reset),
+                    ts: at,
+                    ...(held.has(push.queueName) && { from: at }),
+                });
             }
             if (lost.length) scheduleOverflow(lost);
             trackPush(push.queueName, d, push.rows);
@@ -491,8 +570,11 @@ export function createSelfHeal({
                 return;
             }
             const r = storeHistoryMessage(msg, { src: "offline" });
-            if (r.stored) out.added.push({ msg, info: r.info });
-            else {
+            if (r.stored) {
+                out.added.push({ msg, info: r.info });
+                // Handed on from here: a live push of the same message must not announce it a second time.
+                noteOurs(row.msgId);
+            } else {
                 out.untouched++;
                 // A row deliberately not written is handled; one whose write failed is not.
                 if (r.failed) out.failed++;
@@ -538,6 +620,16 @@ export function createSelfHeal({
         return { resolved, remainders };
     }
 
+    /** Give recovered messages to the daemon's bot-facing output. */
+    function handOn(items) {
+        if (!items.length) return;
+        try {
+            onRecovered(items);
+        } catch (e) {
+            say(`handing recovered messages on failed: ${e?.message || e}`);
+        }
+    }
+
     async function healOnce(reason) {
         const api = getApi?.();
         const listener = api?.listener;
@@ -552,15 +644,10 @@ export function createSelfHeal({
             return { ran: false, skipped: "no-message-queues" };
         }
 
-        const plan = queues.map((queue) => ({
-            queue,
-            cursor: readCursor(queue.queueName) || newestStored(queue.threadType),
-        }));
-        const shared = plan.reduce(
-            (best, p) => (p.cursor && (!best || idGreater(p.cursor.id, best.id)) ? p.cursor : best),
-            null,
-        );
-        for (const p of plan) if (!p.cursor && shared) p.cursor = shared;
+        // Held since the handshake; a run nobody shook hands for holds them now.
+        const loose = queues.filter((queue) => !held.has(queue.queueName));
+        if (loose.length) holdQueues(loose);
+        const plan = queues.map((queue) => ({ queue, cursor: readCursor(queue.queueName) }));
 
         const asked = plan.map((p) => `${p.queue.queueName} after ${p.cursor ? p.cursor.id : "(nothing stored yet)"}`);
         say(
@@ -580,6 +667,8 @@ export function createSelfHeal({
                 results.push({ queue: p.queue, cursor: null, complete: false, reason: "no-cursor", added: [] });
                 continue;
             }
+            const { queueName } = p.queue;
+            const hold = held.get(queueName);
             const r = await drainOfflineQueue({
                 listener,
                 tap,
@@ -590,9 +679,17 @@ export function createSelfHeal({
                 log: say,
             });
             const s = await storeRowsSliced(p.queue, r.rows, ownId, p.cursor.id);
-            if (s.newest) advance(p.queue.queueName, s.newest);
+            if (s.newest) advance(queueName, s.newest);
             // Not acknowledged: an offline batch is never verified (`skip_offline_verify`, see the file header).
-            if (r.resetTo) writeCursor(p.queue.queueName, { id: r.resetTo, ts: now() });
+            if (r.evicted) setFrom(queueName, s.oldestTs ?? now(), `queue-evicted:${queueName}`);
+            if (r.resetTo) writeCursor(queueName, { id: r.resetTo, ts: now() });
+            // The server's word that nothing is left ends the hold -- unless the socket was replaced meanwhile: what the
+            // new one missed is for the run its own handshake asked for.
+            const current = held.get(queueName) === hold;
+            if (current && (r.complete || r.resetTo)) releaseQueue(queueName);
+            // Rows from before the cursor: this drain proves nothing, so a later one claims from here on only.
+            if (s.older) setFrom(queueName, readCursor(queueName).ts);
+            handOn(s.added);
             if (s.older) {
                 say(
                     `${p.queue.queueName} answered with ${s.older} message(s) from before the cursor; ` +
@@ -600,20 +697,13 @@ export function createSelfHeal({
                 );
             }
             // Not a full answer, whatever `more` said.
-            const complete = r.complete && !s.older;
-            const reason = r.complete && s.older ? "out-of-order" : r.reason;
+            const complete = r.complete && !s.older && current;
+            const reason = !r.complete ? r.reason : s.older ? "out-of-order" : current ? r.reason : "reconnected";
             results.push({ queue: p.queue, cursor: p.cursor, ...r, ...s, complete, reason });
         }
         const controlsDone = replayControls(listener, left());
 
         const added = results.flatMap((r) => r.added || []);
-        if (added.length) {
-            try {
-                onRecovered(added);
-            } catch (e) {
-                say(`handing recovered messages on failed: ${e?.message || e}`);
-            }
-        }
 
         // Coverage: every queue drained, each from a known point -- and never from before this device's login.
         let coverage = null;
@@ -621,14 +711,17 @@ export function createSelfHeal({
             let from = -Infinity;
             let cause = null;
             for (const r of results) {
-                const start = r.evicted ? r.oldestTs : r.cursor.ts;
+                // Where this queue's unbroken stretch begins: often its cursor, earlier when runs before this one
+                // drained part of it, later when the server dropped items.
+                const { from: since, cause: why } = readCursor(r.queue.queueName) ?? {};
+                const start = since ?? r.cursor.ts;
                 if (!Number.isFinite(start)) {
                     from = null;
                     break;
                 }
                 if (start > from) {
                     from = start;
-                    cause = r.evicted ? `queue-evicted:${r.queue.queueName}` : null;
+                    cause = why ?? null;
                 }
             }
             const floor = from !== null && Number.isFinite(from) ? coverageFloor() : null;
@@ -645,6 +738,8 @@ export function createSelfHeal({
         }
 
         const done = coverage ? resolveCovered(coverage) : { resolved: 0, remainders: [] };
+        // Claimed: the next run counts from its own cursor again.
+        if (coverage) for (const r of results) setFrom(r.queue.queueName);
 
         // What the server says it lost is a gap even with nothing pending over it.
         const losses = [];
@@ -748,13 +843,7 @@ export function createSelfHeal({
             }
             groups = { checked: repair.checked, active: repair.active, added: repair.added.length };
             groups.complete = repair.complete;
-            if (repair.added.length) {
-                try {
-                    onRecovered(repair.added);
-                } catch (e) {
-                    say(`handing recovered messages on failed: ${e?.message || e}`);
-                }
-            }
+            handOn(repair.added);
             if (repair.complete) {
                 // Every group was read back to the loss: the group queue's loss is covered.
                 const closing = getPendingSyncGaps().filter(
@@ -918,7 +1007,7 @@ export function createSelfHeal({
                 if (!rows.length) continue;
                 const s = storeRows(kind, rows, ownId, "0");
                 added.push(...s.added);
-                if (s.newest) advance(kind.queueName, s.newest);
+                if (s.newest) advanceLive(kind.queueName, s.newest);
                 const ids = idsOf(d.queueStatus, kind.queueName);
                 if (verifier && s.failed === 0 && ids.length) verifier.confirm(kind.queueName, ids);
             }
@@ -937,18 +1026,23 @@ export function createSelfHeal({
         if (!d) return;
         for (const key of ["msgs", "groupMsgs", "pageMsgs"]) {
             for (const row of Array.isArray(d[key]) ? d[key] : []) {
-                if (!isId(row?.msgId)) continue;
-                const id = String(row.msgId);
-                repushed.delete(id);
-                repushed.add(id);
-                if (repushed.size > REPUSH_MAX) repushed.delete(repushed.values().next().value);
+                if (isId(row?.msgId)) noteOurs(row.msgId);
             }
         }
     }
 
+    /** Remember a message id this module hands on itself ({@link isRepeatedRepush}). */
+    function noteOurs(msgId) {
+        const id = String(msgId);
+        repushed.delete(id);
+        repushed.add(id);
+        if (repushed.size > REPUSH_MAX) repushed.delete(repushed.values().next().value);
+    }
+
     /**
-     * True for the `message` event of a message the server re-sent (534) that zalo.db already holds: it was stored
-     * and announced already (live, or by the re-push handling above), so the daemon must not announce it again. A
+     * True for the `message` event of a message the server re-sent (534), or pushed after a catch-up brought it, that
+     * zalo.db already holds: it was stored and announced already (live, by the re-push handling above, or by the
+     * catch-up), so the daemon must not announce it again. A
      * re-sent message that is not stored yet is false: the daemon announces and stores it as a live one. Each id
      * answers true once.
      */
@@ -971,6 +1065,12 @@ export function createSelfHeal({
             verifier?.reset();
             verifier?.hold();
             awaiting.length = 0;
+            // Before any live push of this connection, and before the run waits for the stage lock.
+            try {
+                holdQueues(messageQueuesFrom(tap.auth()?.qCmds));
+            } catch (e) {
+                say(`could not save where the queues are to be asked from: ${e?.message || e}`);
+            }
             trigger("connect");
         });
         for (const cmd of PUSH_QUEUE.keys()) tap.on(cmd, noteEnvelope);

@@ -40,6 +40,10 @@ Also new:
   (`NOT_COMPANION`) and without a webhook (`NO_WEBHOOK`). `mcp webhook retry` is unchanged.
 - **`routing.unmarkedCredentials`** (default empty): the credentials through which people or the service itself write;
   their texts stay as they are. See `docs/configuration.md`, "Agents sharing one account".
+- **`zalo_list_conversations` and `conv recent --json` show what a chat list shows**, from the cache with no extra
+  request, each field only where it is known: `lastMessage` (`msgId`, `senderId`, `senderName`, `fromMe`, `type`, one line
+  of `text`, `at`), `unreadCount`, `mentioned` (an unread @ of the account or @All, groups) and `pinned`; the tool also
+  `avatarUrl` and `memberCount`. A caller who may only see a conversation's name gets no `lastMessage`.
 
 #### Changed
 
@@ -47,11 +51,26 @@ Also new:
   clears that person's. The stored reactions get a count (old rows: 1); a frame delivered twice still counts once.
 - A sticker is sent and forwarded with its own category and type, looked up where the message or the search does not say;
   before, a missing type was guessed. A sticker Zalo says too little about is refused.
+- **Pinned conversations come first** in `zalo_list_conversations` and `conv recent`, the last pinned on top, then the
+  others by their last message, as Zalo lists them; a `limit` counts them too. A sync no longer resets when a
+  conversation was pinned.
 - **The Companion's call names match without accents and with their words run together** in groups and DMs, as in My
   Documents: `@BeNa`, `@Bé Na` and `#bena` all call "Bé Na". Two assistants in a group whose names differ only that way
   now count as sharing a name, and the names of `routing.peers` compare the same way. Route trigger words are unchanged.
 - `zalo_inbox` `whoami` gives `mark: null` for an agent that is turned off, as its texts carry none (with
   `aiMarkRequired`: `🤖`).
+
+#### Fixed
+
+- **A message missed in a drop is no longer skipped when a new one arrives before the catch-up** (reported by
+  [@kenshei](https://github.com/kenshei), #86). From the moment the socket is back until a queue's missed messages are
+  all in, the saved position stays where it was before the gap, as Zalo keeps it: a live message no longer moves it.
+  It survives a catch-up that failed, several reconnects and a restart, so the next connect asks from the same place.
+  Live messages are still stored, announced and acknowledged at once.
+- A gap closes when one queue was read in one catch-up and the other in the next, or one queue in parts; before, it
+  stayed pending until a phone sync although every message was back.
+- A message the catch-up brought is not announced a second time if Zalo also pushes it live, and what one queue brought
+  is handed on as soon as it is stored, not after the other queue answered.
 
 ## [4.0.0] — 2026-12-22
 

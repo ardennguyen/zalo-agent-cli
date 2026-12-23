@@ -1279,6 +1279,25 @@ export function getMessages(threadId, limit = 50, fromTimestamp = null) {
 }
 
 /**
+ * A conversation's cached messages, newest first, read a few at a time: for a reader that stops early (a list preview).
+ *
+ * @param {string} threadId
+ * @param {number} [page=20]
+ * @returns {Generator<object>}
+ */
+export function* newestMessages(threadId, page = 20) {
+    if (!db) throw new Error("Database not initialized");
+    const read = db.prepare(
+        "SELECT * FROM messages WHERE threadId = ? ORDER BY timestamp DESC, msgId DESC LIMIT ? OFFSET ?",
+    );
+    for (let from = 0; ; from += page) {
+        const rows = read.all(String(threadId), page, from);
+        yield* rows;
+        if (rows.length < page) return;
+    }
+}
+
+/**
  * A thread's cached messages in a time window, oldest first, one page at a time (bug-reports #5: a date range instead
  * of paging back 200 at a time to reach one day).
  *

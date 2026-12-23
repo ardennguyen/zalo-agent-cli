@@ -54,7 +54,7 @@ before(() => {
 });
 
 /** One `conv recent --json` row, exactly as the command builds it. */
-function row(threadId, name, kind, readState = null) {
+function row(threadId, name, kind, readState = null, details = {}) {
     return {
         threadId,
         name,
@@ -62,8 +62,20 @@ function row(threadId, name, kind, readState = null) {
         typeFlag: kind === "group" ? 1 : 0,
         lastActive: new Date(SEEN[threadId]).toLocaleString(),
         readState,
+        ...details,
     };
 }
+
+/** The `lastMessage` of a seeded text (all of them are "t", at 1 ms). */
+const last = (msgId, senderId) => ({
+    msgId,
+    senderId,
+    senderName: "S",
+    fromMe: senderId === OWN_UID,
+    type: "text",
+    text: "t",
+    at: new Date(1).toISOString(),
+});
 
 /** Parse a `--json` run's stdout, failing with the whole output when it is not JSON. */
 function jsonOf(r) {
@@ -161,18 +173,30 @@ describe("conv recent shows how far the account has read each conversation on Za
             // Red if own messages count as unread (3), the watermark is dropped, or
             // a conversation with no state gets an invented one.
             assert.deepEqual(jsonOf(r), [
-                row(DM_NEW, "Anh Minh", "dm", {
-                    lastReadMsgId: "7000000000011",
-                    lastReadAt: new Date(1700000009500).toISOString(),
-                    unreadAfter: 0,
-                    markedUnread: true,
-                }),
-                row(GROUP_NEW, "Nhóm C", "group", {
-                    lastReadMsgId: "7000000000002",
-                    lastReadAt: new Date(1700000009000).toISOString(),
-                    unreadAfter: 2,
-                    markedUnread: false,
-                }),
+                row(
+                    DM_NEW,
+                    "Anh Minh",
+                    "dm",
+                    {
+                        lastReadMsgId: "7000000000011",
+                        lastReadAt: new Date(1700000009500).toISOString(),
+                        unreadAfter: 0,
+                        markedUnread: true,
+                    },
+                    { lastMessage: last("7000000000011", OTHER), unreadCount: 0 },
+                ),
+                row(
+                    GROUP_NEW,
+                    "Nhóm C",
+                    "group",
+                    {
+                        lastReadMsgId: "7000000000002",
+                        lastReadAt: new Date(1700000009000).toISOString(),
+                        unreadAfter: 2,
+                        markedUnread: false,
+                    },
+                    { lastMessage: last("7000000000005", OWN_UID), unreadCount: 2, mentioned: false },
+                ),
             ]);
         });
     });

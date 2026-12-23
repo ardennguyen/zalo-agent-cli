@@ -1235,3 +1235,253 @@ describe("queue overflow (evict): groups repaired from their cloud store, 1-1 le
         assert.equal(d.notices[0].groups.complete, true);
     });
 });
+
+describe("#86: the cursor never passes a gap while a queue is not drained", () => {
+    before(() => assertSandboxed(CONFIG_DIR));
+
+    const asked = (d, cmd) =>
+        queueRequests(d.listener)
+            .filter((p) => p.cmd === cmd)
+            .map((p) => p.data.lastId);
+    const saved = (queueName) => JSON.parse(getSyncState(`offlineCursor:${queueName}`) ?? "null");
+
+    /**
+     * A server that keeps its queues: every ask is answered with what lies after its `lastId`, unless the queue's cmd
+     * is in `silent` (no answer at all). `held` is `[id, group]`.
+     */
+    const server = (held, silent = new Set()) => {
+        const respond = (payload) => {
+            if ((payload.cmd !== 510 && payload.cmd !== 511) || silent.has(payload.cmd)) return null;
+            const group = payload.cmd === 511;
+            const after = held.filter(([id, g]) => g === group && Number(id) > Number(payload.data.lastId));
+            const rows = after.map(([id]) => row(id, { group }));
+            return page(payload.cmd, rows, {
+                lastActionId: rows.at(-1)?.msgId ?? payload.data.lastId,
+                reqId: payload.data.reqId,
+            });
+        };
+        return { respond, silent, held };
+    };
+
+    /** One DM and one group message stored, then a drop in which a group message is missed. */
+    async function dropped(over = {}) {
+        const [dm, before, missed, after] = [nextId(), nextId(), nextId(), nextId()];
+        const srv = server([
+            [dm, false],
+            [before, true],
+        ]);
+        const d = daemon({ respond: srv.respond, timeoutMs: 40, ...over });
+        await connectAndSettle(d);
+        live(d.listener, row(dm, { group: false }), false);
+        live(d.listener, row(before));
+        d.listener.sent.length = 0;
+        srv.held.push([missed, true], [after, true]);
+        recordSyncGap(tsOf(before) + 1_000, tsOf(after) - 1_000, "reconnect-gap");
+        return { d, srv, dm, before, missed, after };
+    }
+
+    it("a run waiting behind a long stage asks from before the gap, whatever came live meanwhile", async () => {
+        const t = await dropped();
+        const free = await t.d.lock.acquire("a long stage");
+        t.d.listener.reconnect();
+        t.d.listener.auth({ qCmds: QCMDS });
+        live(t.d.listener, row(t.after));
+        assert.ok(getMessageById(t.after), "the live message is stored at once, not held back");
+        assert.equal(saved("511_1").id, t.before, "and the saved cursor still names the message before the gap");
+        free();
+        await t.d.heal.settled();
+        assert.deepEqual(asked(t.d, 511), [t.before]);
+        assert.ok(getMessageById(t.missed), "the message lost in the drop is back");
+        assert.deepEqual(
+            t.d.recovered.map((r) => r.msg.data.msgId),
+            [t.missed],
+            "only the missed one is handed on: the live one was announced when it came",
+        );
+        assert.deepEqual(pending(), []);
+        assert.equal(saved("511_1").id, t.after, "drained: the cursor moves to the newest message");
+    });
+
+    it("a queue that failed is asked from the same place over several reconnects and a restart", async () => {
+        const t = await dropped();
+        t.srv.silent.add(511);
+        const ids = [t.after];
+        for (let i = 0; i < 2; i++) {
+            t.d.listener.reconnect();
+            await connectAndSettle(t.d);
+            const id = nextId();
+            ids.push(id);
+            t.srv.held.push([id, true]);
+            live(t.d.listener, row(id));
+        }
+        assert.deepEqual(asked(t.d, 511), [t.before, t.before]);
+        assert.ok(pending().length > 0);
+
+        // A restart: a new self-heal over the same database, and a server that answers again.
+        t.srv.silent.clear();
+        const again = daemon({ respond: t.srv.respond, timeoutMs: 40 });
+        await connectAndSettle(again);
+        assert.deepEqual(asked(again, 511), [t.before]);
+        assert.ok(getMessageById(t.missed));
+        assert.deepEqual(
+            again.recovered.map((r) => r.msg.data.msgId),
+            [t.missed, t.after],
+            "what the first daemon stored live is not handed on again",
+        );
+        assert.deepEqual(pending(), []);
+        assert.equal(saved("511_1").id, ids.at(-1));
+    });
+
+    it("a queue drained in one run and the other in the next close the gap between them", async () => {
+        const t = await dropped();
+        t.srv.silent.add(511);
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+        // 510 was drained: live 1-1 messages move its cursor, past the gap.
+        const dm2 = nextId();
+        live(t.d.listener, row(dm2, { group: false }), false);
+        assert.equal(saved("510_1").id, dm2);
+        assert.equal(saved("511_1").id, t.before);
+
+        t.srv.silent.clear();
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+        assert.deepEqual(asked(t.d, 510).at(-1), dm2);
+        assert.deepEqual(pending(), [], "both queues brought all of the window, though not in the same run");
+        assert.equal(saved("510_1").from, undefined, "claimed: the next run counts from its own cursor");
+    });
+
+    it("pages stored before a queue failed keep their progress, and the gap still closes from its start", async () => {
+        const t = await dropped();
+        const answers = [
+            page(511, [row(t.missed)], { more: 1, lastActionId: t.missed }),
+            null, // the second page never comes
+        ];
+        t.d.listener.respond = (p) => {
+            if (p.cmd !== 511) return t.srv.respond(p);
+            const body = answers.shift();
+            if (body) body.data.reqId = p.data.reqId;
+            return body ?? null;
+        };
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+        assert.equal(saved("511_1").id, t.missed, "the cursor stands at the last page that was stored");
+        assert.ok(pending().length > 0);
+
+        t.d.listener.respond = t.srv.respond;
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+        assert.equal(asked(t.d, 511).at(-1), t.missed);
+        assert.deepEqual(pending(), []);
+    });
+
+    it("with no saved cursor, the newest message at the handshake is the place, not one that came after it", async () => {
+        const [before, missed, after] = [nextId(), nextId(), nextId()];
+        storeLiveMessage(new GroupMessage(OWN, row(before)));
+        const srv = server([
+            [missed, true],
+            [after, true],
+        ]);
+        const d = daemon({ respond: srv.respond });
+        const free = await d.lock.acquire("a long stage");
+        d.listener.auth({ qCmds: QCMDS });
+        live(d.listener, row(after));
+        free();
+        await d.heal.settled();
+        assert.deepEqual(asked(d, 511), [before]);
+        assert.ok(getMessageById(missed));
+    });
+
+    it("first start, nothing stored: nothing is asked or held, and the first live message sets the cursor", async () => {
+        const d = daemon();
+        await connectAndSettle(d);
+        assert.deepEqual(d.listener.sent, []);
+        const first = nextId();
+        live(d.listener, row(first));
+        assert.equal(saved("511_1").id, first);
+    });
+
+    it("a queue the server resets starts over from there, and follows live messages again", async () => {
+        const t = await dropped();
+        const resetTo = nextId();
+        let once = true;
+        t.d.listener.respond = (p) => {
+            if (p.cmd !== 511 || !once) return t.srv.respond(p);
+            once = false;
+            return page(511, [], { reqId: p.data.reqId, extra: { resetLastActionId: resetTo } });
+        };
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+        assert.equal(saved("511_1").id, resetTo);
+        const next = nextId();
+        live(t.d.listener, row(next));
+        assert.equal(saved("511_1").id, next);
+        assert.ok(pending().length > 0, "the reset vouches for nothing before it");
+    });
+
+    it("an evict in a run that did not finish is not forgotten by the run that does", async () => {
+        const t = await dropped({ groupRepair: false });
+        const survivor = t.after;
+        t.srv.held.length = 0;
+        t.srv.silent.add(510);
+        t.d.listener.respond = (p) =>
+            p.cmd === 511 ? page(511, [row(survivor)], { evict: 1, reqId: p.data.reqId }) : t.srv.respond(p);
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+
+        t.srv.silent.clear();
+        t.d.listener.respond = t.srv.respond;
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+        assert.equal(getMessageById(t.missed), null);
+        assert.ok(
+            pending().some((g) => g.fromTs <= tsOf(t.missed) && g.toTs >= tsOf(t.missed)),
+            "the message the server dropped lies in a window still named as missing",
+        );
+    });
+
+    it("a drain that ends on a socket already replaced does not free the cursor for the new connection", async () => {
+        const t = await dropped();
+        let stage = null;
+        const orig = t.srv.respond;
+        t.d.listener.respond = (p, listener) => {
+            const body = orig(p);
+            if (p.cmd === 511 && !stage) {
+                const off = t.d.tap.on(511, () => {
+                    off?.();
+                    if (stage) return;
+                    // The answer is in; the socket drops and comes back before its rows are written, and another
+                    // stage is next in line, so the new connection's own run has to wait.
+                    stage = t.d.lock.acquire("a long stage");
+                    queueMicrotask(() => {
+                        listener.reconnect();
+                        listener.auth({ qCmds: QCMDS });
+                    });
+                });
+            }
+            return body;
+        };
+        t.d.listener.reconnect();
+        t.d.listener.auth({ qCmds: QCMDS });
+        while (!stage) await sleep(1);
+        const free = await stage;
+        const cursor = saved("511_1").id;
+        assert.equal(cursor, t.after, "the first run stored what it was given");
+        const late = nextId();
+        live(t.d.listener, row(late));
+        assert.equal(saved("511_1").id, cursor, "the new connection's queue is not asked yet: still held");
+        free();
+        await t.d.heal.settled();
+        assert.deepEqual(asked(t.d, 511), [t.before, t.after]);
+        assert.equal(saved("511_1").id, late, "drained on the new connection: it moves on");
+    });
+
+    it("a message a catch-up brought is not announced again when Zalo also pushes it live", async () => {
+        const t = await dropped();
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+        assert.ok(t.d.recovered.some((r) => r.msg.data.msgId === t.missed));
+        const push = new GroupMessage(OWN, row(t.missed));
+        assert.equal(t.d.heal.isRepeatedRepush(push), true);
+        assert.equal(t.d.heal.isRepeatedRepush(new GroupMessage(OWN, row(nextId()))), false);
+    });
+});

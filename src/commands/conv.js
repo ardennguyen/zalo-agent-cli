@@ -20,6 +20,7 @@ import {
     getThreadNames,
 } from "../core/db.js";
 import { recentConversations } from "../core/recent-conversations.js";
+import { conversationDetails } from "../core/conversation-list.js";
 import { describeReadState, readStateLabel } from "../core/read-state.js";
 import { pinnedConversations } from "../core/sync-v2/conv-state.js";
 import { leftUnreadReply, markConversationRead, unreadMarkAnchor } from "../core/receipts.js";
@@ -169,6 +170,7 @@ export function registerConvCommands(program, deps = {}) {
                         typeFlag: t.type === "group" ? 1 : 0,
                         lastActive: t.lastUpdate ? new Date(t.lastUpdate).toLocaleString() : "?",
                         readState: describeReadState(reads.get(String(t.threadId))),
+                        ...conversationDetails(t, { ownId: activeAcc.ownId, read: reads.get(String(t.threadId)) }),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                     }));

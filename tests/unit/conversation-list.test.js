@@ -1,0 +1,226 @@
+/**
+ * The fields a conversation list row carries (src/core/conversation-list.js), the order of the list
+ * (src/core/recent-conversations.js), and what zalo_list_conversations gives of them to whom.
+ */
+import { assertSandboxed } from "../helpers/sandbox.js";
+import { describe, it, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { CONFIG_DIR } from "../../src/core/credentials.js";
+import {
+    getConvState,
+    getReadStates,
+    initDb,
+    insertMessage,
+    recordReadWatermark,
+    upsertConvState,
+    upsertThread,
+} from "../../src/core/db.js";
+import { PREVIEW_CHARS, conversationDetails, previewOf } from "../../src/core/conversation-list.js";
+import { recentConversations } from "../../src/core/recent-conversations.js";
+import { syncConvState } from "../../src/core/sync-v2/conv-state.js";
+import { ThreadNameCache } from "../../src/mcp/thread-name-cache.js";
+import { registerTools } from "../../src/mcp/mcp-tools.js";
+
+assertSandboxed(CONFIG_DIR);
+const ROOT = mkdtempSync(join(tmpdir(), "zalo-conv-list-"));
+const opened = [];
+let n = 0;
+beforeEach(() => opened.push(initDb(join(ROOT, `db${n++}.sqlite`))));
+after(() => {
+    for (const h of opened) h.close();
+    rmSync(ROOT, { recursive: true, force: true });
+});
+
+const OWN = "100";
+const msg = (msgId, over = {}) =>
+    insertMessage({
+        msgId,
+        threadId: "7",
+        senderId: "200",
+        senderName: "Lan",
+        text: `text ${msgId}`,
+        timestamp: 1000 + Number(msgId.replace(/\D/g, "")),
+        type: "text",
+        raw_data: {},
+        ...over,
+    });
+const details = (type = "group", over = {}) =>
+    conversationDetails({ threadId: "7", type, ...over }, { ownId: OWN, read: getReadStates(["7"], OWN).get("7") });
+
+describe("the message a row previews", () => {
+    const row = (over) => ({
+        msgId: "1",
+        senderId: "200",
+        senderName: "Lan",
+        text: "hi",
+        timestamp: 5,
+        type: "text",
+        ...over,
+    });
+
+    it("the newest one: who, whether it is ours, one line, when", () => {
+        assert.deepEqual(previewOf([row({ text: "one\n  two " }), row({ msgId: "0" })], OWN), {
+            msgId: "1",
+            senderId: "200",
+            senderName: "Lan",
+            fromMe: false,
+            type: "text",
+            text: "one two",
+            at: new Date(5).toISOString(),
+        });
+        assert.equal(previewOf([row({ senderId: OWN })], OWN).fromMe, true);
+        assert.equal(previewOf([], OWN), null);
+    });
+
+    it("media without words is its type's name, a caption is kept, and a long text is cut", () => {
+        assert.equal(previewOf([row({ type: "photo", text: "[Hình ảnh]" })], OWN).text, "photo");
+        assert.equal(previewOf([row({ type: "voice", text: "" })], OWN).text, "voice");
+        assert.equal(previewOf([row({ type: "photo", text: "at the beach" })], OWN).text, "at the beach");
+        assert.equal(previewOf([row({ text: "[ok]" })], OWN).text, "[ok]", "somebody typed it");
+        const long = previewOf([row({ text: "🙂".repeat(300) })], OWN).text;
+        assert.equal([...long].length, PREVIEW_CHARS);
+        assert.ok(long.endsWith("🙂…"));
+    });
+
+    it("a recalled message is shown as recalled; one deleted for this account and a live group line are passed over", () => {
+        const gone = (removedAs) =>
+            row({ msgId: "9", type: "deleted", text: "[deleted]", raw_data: JSON.stringify({ removedAs }) });
+        assert.deepEqual(previewOf([gone("recall")], OWN).text, "recalled");
+        assert.equal(previewOf([gone("delete-for-me"), row()], OWN).msgId, "1");
+        assert.equal(previewOf([row({ msgId: "ge:7:5:leave", type: "group_event" }), row()], OWN).msgId, "1");
+    });
+
+    it("finds it past a whole page of messages that show nothing", () => {
+        msg("1");
+        for (let i = 2; i < 50; i++) msg(String(i), { type: "deleted", raw_data: { removedAs: "delete-for-me" } });
+        assert.equal(details().lastMessage.msgId, "1");
+    });
+});
+
+describe("unread, mentioned, pinned", () => {
+    const at = (uid) => ({ raw_data: { mentions: [{ uid, pos: 0, len: 3 }] } });
+
+    it("nothing known, nothing said", () => {
+        assert.deepEqual(details(), {});
+        msg("1");
+        assert.deepEqual(Object.keys(details()), ["lastMessage"]);
+    });
+
+    it("an unread mention of the account or of everyone counts; a read, an own or another person's one does not", () => {
+        msg("1", at(OWN));
+        msg("2");
+        recordReadWatermark({ threadId: "7", msgId: "1", ts: 1 });
+        const seen = () => [details().unreadCount, details().mentioned];
+        assert.deepEqual(seen(), [1, false], "the mention was read");
+        msg("3", at("300"));
+        msg("4", { ...at("-1"), senderId: OWN });
+        assert.deepEqual(seen(), [2, false]);
+        msg("5", at("-1"));
+        assert.deepEqual(seen(), [3, true]);
+        recordReadWatermark({ threadId: "7", msgId: "5", ts: 1 });
+        msg("6", at(OWN));
+        assert.deepEqual(seen(), [1, true]);
+        assert.equal("mentioned" in details("dm"), false);
+    });
+
+    it("pinned is said only where it is known", () => {
+        assert.equal(details("dm", { pinned: true }).pinned, true);
+        assert.equal(details("dm", { pinned: false }).pinned, false);
+        assert.equal("pinned" in details("dm"), false);
+    });
+});
+
+describe("the order of the list", () => {
+    const seed = () => {
+        for (const [id, type, lastUpdate] of [
+            ["1", "dm", 10],
+            ["2", "group", 20],
+            ["3", "dm", 30],
+            ["4", "group", 40],
+        ])
+            upsertThread({ threadId: id, type, name: id, lastUpdate });
+    };
+    const ids = (...a) => recentConversations(...a).map((t) => t.threadId);
+
+    it("pinned first, the last pinned on top, then the newest; a limit keeps the pinned ones", () => {
+        seed();
+        assert.deepEqual(ids(), ["4", "3", "2", "1"]);
+        upsertConvState({ threadId: "2", pinned: true, pinnedAt: 500 });
+        upsertConvState({ threadId: "1", pinned: true, pinnedAt: 400 });
+        upsertConvState({ threadId: "4", pinned: false, pinnedAt: 900 });
+        assert.deepEqual(ids(), ["2", "1", "4", "3"]);
+        assert.deepEqual(ids(1), ["2", "1"]);
+        assert.deepEqual(
+            recentConversations().map((t) => t.pinned),
+            [true, true, false, undefined],
+        );
+    });
+
+    it("a sync keeps the time of a pin it already knew, and orders new ones as Zalo's list gives them", async () => {
+        seed();
+        upsertConvState({ threadId: "1", pinned: true, pinnedAt: 400 });
+        const api = {
+            getPinConversations: async () => ({ conversations: ["u1", "g2", "u3"] }),
+            getUnreadMark: async () => ({ data: {} }),
+        };
+        await syncConvState({ api, now: 1000 });
+        const at = Object.fromEntries(getConvState().map((s) => [s.threadId, s.pinnedAt]));
+        assert.deepEqual(at, { 1: 400, 2: 1000, 3: 1001 });
+        assert.deepEqual(ids(), ["3", "2", "1", "4"]);
+    });
+});
+
+describe("zalo_list_conversations", () => {
+    const list = async ({ nameCache, router } = {}) => {
+        const map = new Map();
+        registerTools(
+            { registerTool: (name, meta, handler) => map.set(name, { meta, handler }) },
+            { getOwnId: () => OWN, getContext: () => ({}) },
+            { getStats: () => [], getThreadType: () => "dm", readCursor: () => 0, ...(router && { router }) },
+            { isWatched: () => true },
+            {},
+            nameCache ?? { ready: true, get: () => null, search: () => [] },
+        );
+        const { meta, handler } = map.get("zalo_list_conversations");
+        const res = await handler(meta.inputSchema.parse({}), {});
+        assert.notEqual(res.isError, true, res.content[0].text);
+        return JSON.parse(res.content[0].text).conversations;
+    };
+
+    it("adds the picture and the member count the server already holds", async () => {
+        upsertThread({ threadId: "7", type: "group", name: "G", lastUpdate: 10 });
+        upsertThread({ threadId: "8", type: "group", name: "H", lastUpdate: 5 });
+        msg("1");
+        const nameCache = new ThreadNameCache();
+        await nameCache.init({
+            getAllGroups: async () => ({ gridVerMap: { 7: "1", 8: "1" } }),
+            getGroupInfo: async () => ({
+                gridInfoMap: {
+                    7: { name: "G", totalMember: 12, avt: "https://cdn.example/g.jpg" },
+                    8: { name: "H", avt: "" },
+                },
+            }),
+            getAllFriends: async () => [],
+        });
+        const [g, h] = await list({ nameCache });
+        assert.deepEqual([g.avatarUrl, g.memberCount, g.lastMessage.msgId], ["https://cdn.example/g.jpg", 12, "1"]);
+        for (const k of ["avatarUrl", "memberCount", "lastMessage", "unreadCount", "mentioned", "pinned"])
+            assert.equal(k in h, false, k);
+    });
+
+    it("a caller who may only see the name gets no message", async () => {
+        upsertThread({ threadId: "7", type: "group", name: "G", lastUpdate: 10 });
+        msg("1");
+        const router = {
+            access: (_who, _t, _need, o) => ({ ok: o?.listing === true }),
+            isOwnerConnection: () => false,
+            needsMessage: () => false,
+        };
+        const [row] = await list({ router });
+        assert.equal(row.threadId, "7");
+        assert.equal("lastMessage" in row, false);
+    });
+});

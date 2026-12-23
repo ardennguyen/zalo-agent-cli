@@ -88,6 +88,7 @@ import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefus
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
 import { mutualGroupsOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
+import { conversationDetails } from "../core/conversation-list.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
 import "../core/local-reads.js";
 import { buildWrite, callWrite, describeWrites, WRITE_NAMES, WRITES } from "../zalo/writes.js";
@@ -1239,11 +1240,19 @@ export function registerTools(
                                 );
                             else if (LIST_TOOLS.has(name))
                                 result = mapResultLists(result, (list) =>
-                                    list.filter(
-                                        (m) =>
-                                            !m?.threadId ||
-                                            (name === "zalo_search_messages" ? mayRead : mayList)(m.threadId),
-                                    ),
+                                    list
+                                        .filter(
+                                            (m) =>
+                                                !m?.threadId ||
+                                                (name === "zalo_search_messages" ? mayRead : mayList)(m.threadId),
+                                        )
+                                        // A list shows names; a message's words only to a caller who may read them.
+                                        .map((m) => {
+                                            if (!m?.lastMessage || !m.threadId || mayRead(m.threadId)) return m;
+                                            const named = { ...m };
+                                            delete named.lastMessage;
+                                            return named;
+                                        }),
                                 );
                             else if (name === "zalo_conversation" && CONVERSATION_LISTS.has(args[0]?.action))
                                 result = mapResultBody(result, (body) => routedConversationList(body, mayList));
@@ -2818,7 +2827,7 @@ export function registerTools(
         {
             title: "List Recent Zalo Conversations",
             description:
-                "Recent conversations of this account, newest first, from the cache (not limited to this server's uptime): `threadId`, `threadType`, `name`, last activity, `readState`; a left group carries `gone`. `limit` is per type.",
+                "Conversations of this account as Zalo lists them, pinned first, then newest, from the cache (not limited to this server's uptime): `threadId`, `threadType`, `name`, last activity, `readState`, and where known `lastMessage`, `unreadCount`, `mentioned`, `pinned`, `avatarUrl`, `memberCount`; a left group carries `gone`. `limit` is per type.",
             inputSchema: z.object({
                 type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 limit: z.number().int().min(1).optional().describe("Max per type (omit for all)"),
@@ -2843,6 +2852,8 @@ export function registerTools(
                     // A profile that could not be read (a deleted account) names the person by their id: that is no
                     // name, so the stored one (the title, `contacts`, the last name their messages carried) comes next.
                     const current = dmNames.get(id);
+                    const avatarUrl = nameCache?.avatarOf?.(id);
+                    const members = isGroup ? Number(nameCache?.get(id)?.memberCount) : 0;
                     return {
                         threadId: id,
                         threadType: isGroup ? "group" : "dm",
@@ -2854,7 +2865,10 @@ export function registerTools(
                             null,
                         lastActivity: ts,
                         lastActivityAt: ts ? new Date(ts).toISOString() : null,
-                        readState: describeReadState(reads.get(String(t.threadId))),
+                        readState: describeReadState(reads.get(id)),
+                        ...conversationDetails(t, { ownId: ownIdOf(api), read: reads.get(id) }),
+                        ...(avatarUrl && { avatarUrl }),
+                        ...(members > 0 && { memberCount: members }),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                         // A group Zalo's own group list no longer has (left, removed or disbanded while no listener

@@ -1066,7 +1066,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | a Zalo user | `userId` | a message's author is `senderId` (a userId); `@[userId]` mentions. Dropped in 3.0: `uid` (group members) |
 | a message's author, as an input | `senderId` | `zalo_search_messages` and `zalo_delete_message`; never `uidFrom` |
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
-| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerIds` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
+| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
 | an open call (3.9 to 3.10, gone in 3.11) | `callId` | accepted and ignored one release (mapped to its message when a daemon still holds a 3.10 state's call); `call.id` is null; no longer an input of the tools in 4.0 (`zalo_inbox` still reads it) |
 | a sync job (4.0) | `jobId`, `cancelJobId` | `jobId` from zalo_sync, read with zalo_sync_status; `cancelJobId` is a jobId given to zalo_sync to cancel that job |
@@ -2751,3 +2751,24 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   connectors in the Connectors Directory, so a self-hosted engine gains nothing yet, and SDK 2.6 has no module for it.
   Follow-up: new tools with `x-mcp-file` arguments whose upload targets are today's one-time `uploadUrl`
   (zalo_file `upload_begin`), downloads announced in `_meta`; the existing `{data|url|fileId}` inputs stay.
+
+## A chat client on this server (2026-12-23, #82 to #89)
+
+- **Reaction counts.** Zalo adds one per tap to `person → icon`, and a removal (type below 0) clears that person's. Our
+  sources repeat themselves: a live frame can come twice, and the backlog (610/611) is an ordered log read from its start
+  on every connect. So a row keeps its taps (`reactions.seen`: reaction id, client id, time) beside `count`: a known tap
+  adds nothing, a replayed removal clears only the taps older than itself. A row from before holds one tap of unknown id,
+  taken over by the first frame no newer than it. Without either id the count stays.
+- **`clientEvents` lives in the buffer, not in the router.** Entries marked `forClient` are given only to a reader that
+  asks (`read`/`waitForMessages` `clientEvents: true`): filtering after the read would still have woken a waiting agent,
+  used up its `limit` and pushed messages out of the ring. `deliverOwn` runs the responders' path first and adds the entry
+  only when that path did not buffer the message, so `ownMyDocuments` and an owner's call are never doubled. The noise
+  filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent. The account's own
+  recalls are not in it.
+- **`media.onOpen`** is checked in the one downloader. A run that names messages (`msgIds`) is somebody opening them and
+  fetches; every other run skips the rows and reads whole pages, or a small `limit` would find only waiting rows. The
+  upload reaper counts such a message as recorded, or a sent video's upload would stay until `uploads.recordWait`.
+- **Stickers** differ in type, and a send names it. The category and type come from the message, else from Zalo's detail
+  record of the sticker; the old fallbacks (7 on a send, 3 on a forward) are gone, and an unknown one is refused.
+- **Text styles** are counted on the title Zalo sent. `stylesOf` moves them to where our text starts and cuts what lies
+  outside, so a reader can apply them to `text` without checking.

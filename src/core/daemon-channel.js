@@ -1125,13 +1125,21 @@ export function stopViaDaemon(accountDir, { timeoutMs = 3000 } = {}) {
  * mirroring the `zalo_wait_for_message` MCP tool over the loopback channel.
  *
  * @param {string} accountDir
- * @param {{threadId?: string|null, since?: number, timeoutSec?: number, consumer?: string}} [opts]
+ * @param {{threadId?: string|null, since?: number, timeoutSec?: number, consumer?: string, clientEvents?: boolean}} [opts]
  * @returns {Promise<{ok: boolean, status?: "message"|"timeout"|number, message?: object|null, cursor?: number, error?: string}|null>}
  *   null when no daemon channel is published
  */
 export function waitViaDaemon(
     accountDir,
-    { threadId = null, since = undefined, timeoutSec = 55, consumer, limit = 1, settleMs = 0 } = {},
+    {
+        threadId = null,
+        since = undefined,
+        timeoutSec = 55,
+        consumer,
+        limit = 1,
+        settleMs = 0,
+        clientEvents = false,
+    } = {},
 ) {
     const chan = getDaemonChannel(accountDir);
     if (!chan) return Promise.resolve(null);
@@ -1145,6 +1153,7 @@ export function waitViaDaemon(
         ...(limit > 1 ? { limit } : {}),
         ...(settleMs > 0 ? { settleMs } : {}),
         ...(consumer ? { consumer: String(consumer) } : {}),
+        ...(clientEvents ? { clientEvents: true } : {}),
     });
 
     return new Promise((resolve) => {

@@ -112,6 +112,12 @@ export function getDefaultConfig() {
         // Whether the account's own messages in its own My Documents reach the agents (the buffer, the notifier, the
         // webhook), marked `isSelf: true`. Unset (null) means ZALO_MCP_OWN_MY_DOCUMENTS, else false.
         ownMyDocuments: null,
+        // Whether the live buffer also carries the account's own messages, live reactions and reads on another device,
+        // for a chat client. Unset (null) means ZALO_MCP_CLIENT_EVENTS, else false.
+        clientEvents: null,
+        // Whether zalo_write `voice-to-text` (no other write) runs on the call's own `confirm: true`. Unset (null)
+        // means ZALO_MCP_PREAPPROVE_VOICE_TO_TEXT, else false.
+        preapproveVoiceToText: null,
         // Whether the account's chats may be marked read on Zalo on their own: "off" (leave them unread for the owner) or
         // "on" (a fully automatic account). Unset (null) means ZALO_MCP_READ_MARKS, else "off".
         readMarks: null,

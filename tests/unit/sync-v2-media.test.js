@@ -486,6 +486,35 @@ describe("downloadSyncedMedia — media.store (text-only storage)", () => {
     });
 });
 
+describe("downloadSyncedMedia — media.onOpen (videos and large files wait until opened)", () => {
+    const onOpen = { threads: new Set(["t1"]), maxBytes: 1000 };
+
+    it("leaves them pending, never lets them use up a small limit, and fetches one by its message id", async () => {
+        const video = row({ type: "video", timestamp: T0 + 9 }, [{ kind: "video", url: `${base}/ok.jpg` }]);
+        row({ type: "file", timestamp: T0 + 8 }, [{ kind: "file", url: `${base}/ok.jpg`, size: 5000 }]);
+        const small = row({}, [photo("/ok.jpg")]);
+        const run = await downloadSyncedMedia({ accountDir: dir, limit: 1, onOpen, cloud: null });
+        assert.deepEqual([run.downloaded, run.waiting], [1, 2]);
+        const saved = (id) => getMessages("t1").find((m) => m.msgId === id).localPath;
+        assert.ok(saved(small));
+        assert.equal(saved(video) ?? null, null);
+        assert.equal(countPendingAttachments(), 2, "still pending, not marked gone");
+        const opened = await downloadSyncedMedia({ accountDir: dir, msgIds: [video], limit: 1, onOpen, cloud: null });
+        assert.equal(opened.downloaded, 1);
+        assert.ok(saved(video));
+    });
+
+    it("another conversation is fetched as before", async () => {
+        row({ type: "video" }, [{ kind: "video", url: `${base}/ok.jpg` }]);
+        const run = await downloadSyncedMedia({
+            accountDir: dir,
+            onOpen: { ...onOpen, threads: new Set(["t2"]) },
+            cloud: null,
+        });
+        assert.deepEqual([run.downloaded, run.waiting], [1, 0]);
+    });
+});
+
 describe("downloadSyncedMedia — maxFiles", () => {
     it("downloads at most that many and counts the rest as deferred, still pending for the next run", async () => {
         for (let i = 0; i < 5; i++) row({}, [photo("/ok.jpg")]);

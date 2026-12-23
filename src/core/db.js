@@ -245,7 +245,10 @@ export function initDb(dbPath) {
       icon TEXT,
       rType INTEGER,
       source TEXT,
-      timestamp INTEGER
+      timestamp INTEGER,
+      -- How many times this person tapped this icon, and which taps those were (JSON, upsertReaction).
+      count INTEGER NOT NULL DEFAULT 1,
+      seen TEXT
     );
 
     -- Conversation-level state: pinned, unread-marked. Like reactions, none of
@@ -477,6 +480,13 @@ export function initDb(dbPath) {
     } catch {}
     try {
         db.exec("ALTER TABLE conv_state ADD COLUMN reactSeenId TEXT");
+    } catch {}
+    // Repeated taps of one icon by one person count, as in Zalo; a row from before counts as one tap (upsertReaction).
+    try {
+        db.exec("ALTER TABLE reactions ADD COLUMN count INTEGER NOT NULL DEFAULT 1");
+    } catch {}
+    try {
+        db.exec("ALTER TABLE reactions ADD COLUMN seen TEXT");
     } catch {}
     // Messages deleted for this account ("delete for me"), by id only (owner, 2026-11-30): Zalo removes such a message
     // outright, so the row goes too; this guard keeps a sync or a history fetch from writing it back. No content, sender
@@ -2954,13 +2964,6 @@ export const MESSAGE_STATUS = {
 };
 
 /**
- * Record a reaction.
- *
- * One person holds at most one reaction per message, so the key is
- * (msgId, userId): reacting again replaces it, and Zalo signals removal by
- * sending an empty icon, which deletes the row rather than storing a blank.
- */
-/**
  * A reaction type as a number, or null when Zalo did not send one.
  *
  * `Number.isFinite(Number(v))` is not enough on its own: `Number(null)` is 0,
@@ -2976,11 +2979,44 @@ function reactionType(v) {
     return Number.isFinite(n) ? n : null;
 }
 
+/** The taps remembered per row, so that one delivered twice counts once; past this the oldest are forgotten. */
+const MAX_SEEN_TAPS = 1000;
+
+/** An id as text, or null for none (0 and "" are none). */
+const tapId = (v) => (v === undefined || v === null || v === "" || String(v) === "0" ? null : String(v));
+
+/** Whether reaction id `a` is newer than `b` (they grow); false when either is not a number. */
+const newerTap = (a, b) => /^\d+$/.test(a ?? "") && /^\d+$/.test(b ?? "") && BigInt(a) > BigInt(b);
+
+/** The taps a row holds, as `[reactionId, cliMsgId, ts]`; a row from before they were kept holds one of unknown id. */
+function tapsOf(row) {
+    try {
+        const taps = JSON.parse(row.seen ?? "null");
+        if (Array.isArray(taps)) return taps;
+    } catch {
+        /* unreadable: as a row from before */
+    }
+    return [[null, null, Number(row.timestamp) || 0]];
+}
+
+/**
+ * Record one reaction, counted as Zalo counts them: every tap of an icon by a person adds one, several icons of one
+ * person stand side by side, and a removal (an empty icon) clears all of that person's on the message.
+ *
+ * The same tap can arrive twice: live, and again from the reaction backlog, which is an ordered log replayed from its
+ * start on every read. A tap is therefore known by its client id (else its own id) and counts once; a replayed removal
+ * clears only the taps made before it.
+ *
+ * @param {{msgId: string, threadId?: string|null, userId: string, icon?: string, rType?: number|null, source?: string,
+ *   timestamp?: number, reactId?: string|null, cliMsgId?: string|null}} r - `reactId` and `cliMsgId`: the reaction's
+ *   own ids; without either a repeat cannot be told from a second tap, and the count stays
+ * @returns {{changes: number}} 0 for a tap already counted
+ */
 export function upsertReaction(r) {
     if (!db) throw new Error("Database not initialized");
-    // The icon is part of the identity: the same person holding both a heart
-    // and a haha on one message is two rows, which is what Zalo displays.
-    const id = `${r.msgId}:${r.userId}:${r.icon}`;
+    const reactId = tapId(r.reactId);
+    const cliMsgId = tapId(r.cliMsgId);
+    const known = reactId !== null || cliMsgId !== null;
     if (!r.icon) {
         // Removal is ALL-OR-NOTHING, measured against a real frame: un-reacting
         // sends rIcon "" with rType -1 -- a sentinel, not one of the types to
@@ -2988,20 +3024,61 @@ export function upsertReaction(r) {
         // earlier build read that -1 as a type and deleted WHERE rType = -1,
         // which matched nothing, so a removal silently left the reactions in
         // place.
-        return db
-            .prepare("DELETE FROM reactions WHERE msgId = ? AND userId = ?")
-            .run(String(r.msgId), String(r.userId));
+        const rows = db
+            .prepare("SELECT id, seen, count, timestamp FROM reactions WHERE msgId = ? AND userId = ?")
+            .all(String(r.msgId), String(r.userId));
+        let changes = 0;
+        for (const row of rows) {
+            const kept = tapsOf(row).filter(([id]) => newerTap(id, reactId));
+            if (!kept.length) changes += db.prepare("DELETE FROM reactions WHERE id = ?").run(row.id).changes;
+            else if (kept.length < row.count) {
+                changes += db
+                    .prepare("UPDATE reactions SET count = ?, seen = ? WHERE id = ?")
+                    .run(kept.length, JSON.stringify(kept), row.id).changes;
+            }
+        }
+        return { changes };
+    }
+    const timestamp = Number(r.timestamp) || Date.now();
+    // The icon is part of the identity: the same person holding both a heart and a haha on one message is two rows.
+    const row = db
+        .prepare("SELECT id, seen, count, timestamp FROM reactions WHERE msgId = ? AND userId = ? AND icon = ?")
+        .get(String(r.msgId), String(r.userId), r.icon);
+    if (row) {
+        const taps = tapsOf(row);
+        let count = row.count;
+        if (known) {
+            const tap = [reactId, cliMsgId, timestamp];
+            const same = ([id, cli]) => (cli && cliMsgId ? cli === cliMsgId : id !== null && id === reactId);
+            if (taps.some(same)) return { changes: 0 };
+            // A tap from no later than one of unknown id is that one, now with its ids.
+            const unnamed = taps.findIndex(([id, cli, ts]) => id === null && cli === null && timestamp <= ts);
+            if (unnamed >= 0) taps[unnamed] = tap;
+            else {
+                taps.push(tap);
+                count++;
+            }
+            if (taps.length > MAX_SEEN_TAPS) taps.splice(0, taps.length - MAX_SEEN_TAPS);
+        }
+        const done = db
+            .prepare("UPDATE reactions SET rType = ?, source = ?, timestamp = ?, count = ?, seen = ? WHERE id = ?")
+            .run(
+                reactionType(r.rType),
+                r.source || "listen",
+                Math.max(timestamp, Number(row.timestamp) || 0),
+                count,
+                known ? JSON.stringify(taps) : row.seen,
+                row.id,
+            );
+        return { changes: known && count === row.count ? 0 : done.changes };
     }
     return db
         .prepare(
-            `INSERT INTO reactions (id, msgId, threadId, userId, icon, rType, source, timestamp)
-       VALUES (@id, @msgId, @threadId, @userId, @icon, @rType, @source, @timestamp)
-     ON CONFLICT(id) DO UPDATE SET
-       icon = excluded.icon, rType = excluded.rType,
-       source = excluded.source, timestamp = excluded.timestamp`,
+            `INSERT INTO reactions (id, msgId, threadId, userId, icon, rType, source, timestamp, count, seen)
+       VALUES (@id, @msgId, @threadId, @userId, @icon, @rType, @source, @timestamp, 1, @seen)`,
         )
         .run({
-            id,
+            id: `${r.msgId}:${r.userId}:${r.icon}`,
             msgId: String(r.msgId),
             threadId: r.threadId === null || r.threadId === undefined ? null : String(r.threadId),
             userId: String(r.userId),
@@ -3009,8 +3086,42 @@ export function upsertReaction(r) {
             // 0 is a real reaction type (HAHA), and a missing one is not 0.
             rType: reactionType(r.rType),
             source: r.source || "listen",
-            timestamp: Number(r.timestamp) || Date.now(),
+            timestamp,
+            seen: known ? JSON.stringify([[reactId, cliMsgId, timestamp]]) : null,
         });
+}
+
+/**
+ * The reactions on these messages, summed as Zalo shows them: `num` taps in all, `icons` with the taps per icon (most
+ * first) and `users`, who reacted. A message without any is not in the map.
+ *
+ * @param {string[]} msgIds
+ * @returns {Map<string, {num: number, icons: Record<string, number>, users: string[]}>}
+ */
+export function getReactionTotals(msgIds) {
+    if (!db) throw new Error("Database not initialized");
+    const rows = [];
+    for (let i = 0; i < msgIds.length; i += 500) {
+        const ids = msgIds.slice(i, i + 500).map(String);
+        rows.push(
+            ...db
+                .prepare(
+                    `SELECT msgId, userId, icon, count FROM reactions WHERE msgId IN (${ids.map(() => "?").join(", ")})
+                     ORDER BY timestamp`,
+                )
+                .all(...ids),
+        );
+    }
+    const by = new Map();
+    for (const r of rows) {
+        const t = by.get(r.msgId) ?? { num: 0, icons: {}, users: [] };
+        t.num += r.count;
+        t.icons[r.icon] = (t.icons[r.icon] ?? 0) + r.count;
+        if (!t.users.includes(r.userId)) t.users.push(r.userId);
+        by.set(r.msgId, t);
+    }
+    for (const t of by.values()) t.icons = Object.fromEntries(Object.entries(t.icons).sort((a, b) => b[1] - a[1]));
+    return by;
 }
 
 /** Reactions on one message, or across a thread. */

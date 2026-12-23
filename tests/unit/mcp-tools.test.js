@@ -800,7 +800,7 @@ describe("MCP tools read the local cache", () => {
             headers: new Headers({ "content-type": "image/jpg" }),
             arrayBuffer: async () => webp,
         });
-        const row = { raw_data: JSON.stringify({ content: { id: 4321, catId: 7, type: 7 } }) };
+        const row = { type: "sticker", raw_data: JSON.stringify({ content: { id: 4321, catId: 7, type: 7 } }) };
         const got = await stickerPicture(api, row, null, fetchImpl);
         assert.deepEqual(asked, [4321]);
         assert.deepEqual(got, { bytes: webp, mime: "image/webp", declared: "image/jpg" }, "typed by its bytes");

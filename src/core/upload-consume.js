@@ -4,11 +4,11 @@
  * (src/core/sync-v2/media.js, the one downloader). Nothing here writes a row or a media file.
  *
  * Recorded means: the message's row exists and either holds its downloaded file (`localPath`), carries no attachment,
- * or is of a kind this account does not keep (`media.store`).
+ * is of a kind this account does not keep (`media.store`), or waits until somebody opens it (`media.onOpen`).
  */
 
 import { getMessageById } from "./db.js";
-import { MEDIA_KINDS, resolveMediaStore } from "./deploy-policy.js";
+import { MEDIA_KINDS, mediaWaitsForOpen, resolveMediaOnOpen, resolveMediaStore } from "./deploy-policy.js";
 
 /**
  * A check of one sent message, for the upload store's reaper (src/core/upload-store.js `reapSent`).
@@ -28,7 +28,17 @@ export function sentMessageRecorded(ownId, { getRow = getMessageById } = {}) {
         if (!row) return false;
         if (row.localPath) return true;
         if (!row.has_attachment) return true;
+        if (mediaWaitsForOpen(resolveMediaOnOpen(ownId), row.threadId, firstAttachment(row))) return true;
         const kind = MEDIA_KINDS.includes(String(row.type)) ? String(row.type) : "file";
         return !resolveMediaStore(ownId).kinds.has(kind);
     };
+}
+
+/** A cached row's first attachment (its kind and size), or null. */
+function firstAttachment(row) {
+    try {
+        return JSON.parse(row.raw_data || "{}")?.attachments?.[0] ?? null;
+    } catch {
+        return null;
+    }
 }

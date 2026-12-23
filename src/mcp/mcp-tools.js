@@ -70,6 +70,9 @@ import {
     cachedReplyTo,
     resolveReplyTo,
 } from "../core/cached-message.js";
+import { messageExtras, stickerOfRow, withReactions } from "../core/message-extras.js";
+import { findSticker, fullSticker } from "../core/stickers.js";
+import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import {
     buildForwardReference,
     sendForward,
@@ -145,7 +148,12 @@ import { AI_MARK } from "../core/routing-policy.js";
 
 /** The conversation ids a raw read names (moved to src/core/hidden-chats.js; `read run` uses it too). */
 export { readThreadIds } from "../core/hidden-chats.js";
-import { resolveHiddenChats, resolveMediaDelivery, resolveReadMarks } from "../core/deploy-policy.js";
+import {
+    resolveHiddenChats,
+    resolveMediaDelivery,
+    resolvePreapproveVoiceToText,
+    resolveReadMarks,
+} from "../core/deploy-policy.js";
 import { resolveCurrentUserNames, withCurrentSenderNames } from "../core/current-user-names.js";
 import {
     aliasFor,
@@ -333,6 +341,7 @@ const SEND_MODES = [
     "link",
     "cardUserId",
     "sticker",
+    "stickerId",
     "voiceUrl",
     "voice",
     "video",
@@ -367,6 +376,7 @@ function sendModes(val) {
         val.link && "link",
         val.cardUserId && "cardUserId",
         val.sticker && "sticker",
+        val.stickerId && "stickerId",
         val.voiceUrl && "voiceUrl",
         val.voice && "voice",
         val.video && "video",
@@ -689,6 +699,7 @@ function cachedHistoryRow(m) {
         // A removed message: `recall` (withdrawn, as Zalo shows "message recalled") or `delete-for-me` (gone from this
         // account's view, as Zalo hides it). A reader shows or hides it by this, never the stored "[deleted]".
         ...(m.type === "deleted" && { removed: removedAsOf(m) }),
+        ...messageExtras(m),
     };
 }
 
@@ -724,13 +735,7 @@ const STICKER_MAX_BYTES = 2 * 1024 * 1024;
 export async function stickerPicture(api, row, buffered, fetchImpl = (...a) => fetch(...a)) {
     let url = buffered?.attachment?.url || null;
     if (!url) {
-        let content = null;
-        try {
-            content = JSON.parse(row?.raw_data || "{}")?.content ?? null;
-        } catch {
-            /* no stored content */
-        }
-        const id = Number(content?.id);
+        const id = Number(stickerOfRow(row)?.stickerId);
         if (!Number.isFinite(id) || id <= 0) return { error: "This sticker message does not say which sticker it is." };
         try {
             const [detail] = (await api.getStickersDetail([id])) ?? [];
@@ -772,7 +777,7 @@ function cacheHistoryRange(threadId, { since, until, limit }, nameCache) {
     let nextSince = null;
     if (Number.isFinite(limit)) ({ rows, nextSince } = getMessagesInRange(String(threadId), { since, until, limit }));
     else rows = getAllMessagesInRange(String(threadId), { since, until }).rows;
-    const messages = rows.map(cachedHistoryRow);
+    const messages = withReactions(rows.map(cachedHistoryRow));
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
     return {
@@ -814,7 +819,7 @@ function cacheHistory(threadId, limit, before, nameCache) {
     }
     if (!rows || rows.length === 0) return null;
 
-    const messages = rows.map(cachedHistoryRow).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    const messages = withReactions(rows.map(cachedHistoryRow)).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
@@ -833,7 +838,7 @@ function cacheHistory(threadId, limit, before, nameCache) {
 /** What zalo_get_messages and zalo_wait_for_message say about the system events in their list. */
 const SYSTEM_EVENTS_NOTE =
     "System events (`system: true`, `msgId` null; only when no `threadId` is given) carry `type` and a `text` to show: " +
-    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`. ";
+    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction` and `read_state`. ";
 
 /**
  * The progress reporter of a call whose client gave a progress token, else null: `(progress, total, message)` sends
@@ -942,6 +947,11 @@ export function registerTools(
     // The daemon's Companion Router (src/mcp/router-runtime.js); absent in a bare test server.
     const router = buffer?.router ?? null;
     const callerOf = (consumer = null) => resolveCaller(server?.caller ?? null, routingNow(), consumer);
+    // Whether this reader gets what is kept for a chat client (./client-events.js): the owner's connection, no agent's.
+    const readsClientEvents = (consumer) => {
+        const who = callerOf(consumer ?? null);
+        return !who?.agent && (buffer?.router?.isOwnerConnection?.(who) ?? true);
+    };
     // The mark this caller's text starts with in this conversation ("" for none): the agent's mark when its voice for
     // the people it answers is `assistant` (src/core/routing-policy.js markFor; the owner always gets `assistant`), a
     // bare 🤖 where there would be none when `routing.aiMarkRequired` asks for one (./agents.js callerMark).
@@ -1410,7 +1420,7 @@ export function registerTools(
                 if (isHiddenThread(threadId)) return err(HIDDEN_THREAD);
                 // An explicit cursor is honored as given; 0 starts after what this consumer marked read.
                 const from = since > 0 ? since : buffer.readCursor(consumer);
-                const result = buffer.read(threadId, from, limit);
+                const result = buffer.read(threadId, from, limit, { clientEvents: readsClientEvents(consumer) });
                 // A system event (account_state, conversation_gone, group_gone, queue_overflow, session_expiring, session_renewed, storage_quota) is passed on as it is.
                 const order = result.messages;
                 const system = new Map(order.filter((m) => m?.system).map((m) => [m._cursor, m]));
@@ -1468,7 +1478,7 @@ export function registerTools(
         {
             title: "Send Zalo Message",
             description:
-                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). Reply: `quoteMsgId` (cached text messages only). `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
+                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). Reply: `quoteMsgId` (cached text messages only). `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -1503,6 +1513,11 @@ export function registerTools(
                         .max(100)
                         .optional()
                         .describe("Keyword; sends the first matching sticker"),
+                    stickerId: z
+                        .string()
+                        .regex(/^[1-9]\d{0,14}$/)
+                        .optional()
+                        .describe("One exact sticker, e.g. `sticker.stickerId` of a received one"),
                     voiceUrl: z.string().url().optional().describe("Audio URL sent as a voice message"),
                     voice: fileItemSchema()
                         .optional()
@@ -1566,7 +1581,11 @@ export function registerTools(
                     `Send one kind of content per call: ${SEND_MODES.join(", ")} cannot be combined`,
                 )
                 .refine(
-                    (val) => !(val.text && ["sticker", "voiceUrl", "voice", "bankCard"].includes(sendModes(val)[0])),
+                    (val) =>
+                        !(
+                            val.text &&
+                            ["sticker", "stickerId", "voiceUrl", "voice", "bankCard"].includes(sendModes(val)[0])
+                        ),
                     "A sticker, a voice message or a bank card carries no text: send the text as its own message",
                 ),
         },
@@ -1581,6 +1600,7 @@ export function registerTools(
                     link,
                     cardUserId,
                     sticker,
+                    stickerId,
                     voiceUrl,
                     voice,
                     video,
@@ -1642,14 +1662,11 @@ export function registerTools(
                 try {
                     // The kinds `msg sticker`, `send-voice`, `send-video`, `send-bank` and `send-qr-transfer` send,
                     // through the same session calls.
-                    if (sticker) {
-                        const found = (await api.searchSticker(sticker))?.[0];
-                        if (!found) return err(`No sticker found for "${sticker}".`);
-                        const stickerObj = {
-                            id: found.sticker_id || found.stickerId || found.id,
-                            cateId: found.cate_id || found.cateId,
-                            type: found.type || 7,
-                        };
+                    if (sticker || stickerId) {
+                        const stickerObj = stickerId
+                            ? await fullSticker(api, { id: stickerId })
+                            : await findSticker(api, sticker);
+                        if (!stickerObj) return err(`No sticker found for "${sticker}".`);
                         return sentReply("sticker", await api.sendSticker(stickerObj, threadId, Number(threadType)), {
                             stickerId: String(stickerObj.id),
                         });
@@ -2189,7 +2206,7 @@ export function registerTools(
         {
             title: "Get Zalo Message History",
             description:
-                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`. Text search: zalo_search_messages.",
+                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles`. Text search: zalo_search_messages.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
@@ -2320,18 +2337,22 @@ export function registerTools(
                     const d = f.data || {};
                     const rawContent = d.content;
                     const isText = typeof rawContent === "string";
+                    const text = isText ? rawContent : extractMessageText(rawContent, d.msgType);
+                    const info = classifyLiveMessage(d);
                     return {
                         msgId: d.msgId,
                         cliMsgId: d.cliMsgId ? String(d.cliMsgId) : undefined,
                         threadId: f.threadId,
                         senderId: d.uidFrom || null,
                         ...senderNameFields(d.uidFrom, d.dName),
-                        text: isText ? rawContent : extractMessageText(rawContent, d.msgType),
+                        text,
                         timestamp: d.ts ? Number(d.ts) : null,
                         type: isText ? "text" : d.msgType || "attachment",
                         replyTo: resolveReplyTo(quotedReply(d.quote), f.threadId),
+                        ...messageExtras({ type: info.type, text, raw_data: info.raw }),
                     };
                 });
+                withReactions(allMessages);
 
                 // Sort oldest first; the oldest message is where the next page starts.
                 allMessages.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
@@ -3301,12 +3322,12 @@ export function registerTools(
                 const forwarders = {
                     card: async () =>
                         api.sendCard({ userId: String(c?.params ?? "").trim() }, threadId, Number(threadType)),
-                    sticker: async () =>
-                        api.sendSticker(
-                            { id: c?.id, cateId: c?.catId, type: c?.type ?? 3 },
-                            threadId,
-                            Number(threadType),
-                        ),
+                    // The sticker's own category and type; what the message does not say, Zalo's record of it does.
+                    sticker: async () => {
+                        const s = stickerOfRow(row);
+                        const sticker = await fullSticker(api, { id: s?.stickerId, cateId: s?.catId, type: s?.type });
+                        return api.sendSticker(sticker, threadId, Number(threadType));
+                    },
                     link: async () => api.sendLink({ link: c?.href }, threadId, Number(threadType)),
                     // As `msg forward`: a size the cache knows spares the HEAD, and one still needed is bounded.
                     video: async () =>
@@ -4001,6 +4022,7 @@ export function registerTools(
                     timeoutMs: clampedSec * 1000,
                     // The client's cancel (notifications/cancelled, or its HTTP request closing) ends the wait.
                     signal: ctx?.mcpReq?.signal,
+                    clientEvents: readsClientEvents(consumer),
                     ...batch,
                 });
                 const messages = eventsView(waited.messages);
@@ -4702,8 +4724,13 @@ export function registerTools(
                 if (e instanceof ReadUsageError) return err(e.message);
             }
             // dryRun is the write's own: it returns the request itself, so only a real call is gated. A raw
-            // endpoint runner stays gated even in confirmMode "off".
-            if (!dryRun) {
+            // endpoint runner stays gated even in confirmMode "off". One write the owner can approve ahead of time:
+            // voice-to-text (preapproveVoiceToText), which nobody else sees; the call still says `confirm: true`.
+            const preapproved =
+                name === "voice-to-text" &&
+                confirm === true &&
+                resolvePreapproveVoiceToText({ config, accountId: ownIdOf(api) || undefined }).enabled;
+            if (!dryRun && !preapproved) {
                 const def = WRITES[name];
                 const held = await gate(
                     "write.run",

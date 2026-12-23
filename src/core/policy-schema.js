@@ -186,6 +186,16 @@ const accountIds = (value) => {
     return { value: [...new Set(ids)] };
 };
 
+/** Conversation ids. A number past 2^53 already lost digits when it was parsed, so it is refused and not kept wrong. */
+const threadIds = (value) => {
+    const list = Array.isArray(value) ? value : String(value ?? "").split(",");
+    if (typeof value === "number" || list.some((v) => typeof v === "number" && !Number.isSafeInteger(v)))
+        return { error: 'is not a list of conversation ids as text (["<id>", "<id>"] or <id>,<id>)' };
+    const ids = list.map((s) => String(s).trim()).filter(Boolean);
+    if (ids.some((id) => !/^[1-9][0-9]{0,30}$/.test(id))) return { error: "is not a list of conversation ids" };
+    return { value: [...new Set(ids)] };
+};
+
 /**
  * `media.store`: which media kinds are kept on disk. `all` (the default), `none` (text-only storage: messages are
  * stored, no attachment is downloaded) or a list of kinds (`["photo", "voice"]`, or `"photo,voice"`).
@@ -221,6 +231,10 @@ export const POLICY_KEYS = Object.freeze({
     allowPinArgument: { check: bool },
     // The account's own messages in its own My Documents reach the agents (src/mcp/self-messages.js).
     ownMyDocuments: { check: bool },
+    // The account's own messages, live reactions and reads elsewhere, for a chat client (src/mcp/client-events.js).
+    clientEvents: { check: bool },
+    // `voice-to-text` alone runs on the call's own `confirm: true` (src/core/deploy-policy.js).
+    preapproveVoiceToText: { check: bool },
     // Whether the account's chats may be marked read on Zalo on their own (src/core/deploy-policy.js resolveReadMarks).
     readMarks: { check: oneOf(READ_MARK_MODES) },
     "approval.secret": { check: oneOf(APPROVAL_SECRETS) },
@@ -237,6 +251,10 @@ export const POLICY_KEYS = Object.freeze({
     "media.autoOpen": { check: bool },
     // Which media kinds are kept at all (text-only storage): the one downloader (src/core/sync-v2/media.js) skips the rest.
     "media.store": { check: mediaStore },
+    // Conversations whose videos and files over `maxBytes` (default 30MB) are fetched only when the message is opened.
+    // Zalo's links expire: a file first opened much later may be gone.
+    "media.onOpen.threads": { check: threadIds, scopes: ["account"] },
+    "media.onOpen.maxBytes": { check: sizeUpTo(Number.MAX_SAFE_INTEGER) },
     // Files a caller hands the server (src/core/file-inputs.js, src/core/upload-store.js): read on every call. Which
     // paths the server reads from its own disk (uploads.localPaths, localPathRoots, allowPrivateUrls) is not a policy.
     "uploads.inlineMaxBytes": { check: sizeUpTo(UPLOAD_INLINE_CEILING) },
@@ -484,6 +502,7 @@ export function validatePolicy(policy, { scope = "account", allowNull = false } 
  */
 export function parseCliValue(text) {
     const t = String(text ?? "").trim();
+    if (/^\d{16,}$/.test(t)) return t; // an id: as a number it would lose digits
     try {
         return JSON.parse(t);
     } catch {

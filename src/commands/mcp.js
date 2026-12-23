@@ -60,6 +60,7 @@ import { attachHiddenChatControls, hiddenChatsFor, hiddenEventView } from "../co
 import {
     resolveApproval,
     resolveHiddenChats,
+    resolveClientEvents,
     resolveOwnMyDocuments,
     resolveMediaDelivery,
     resolveMediaLinkAuth,
@@ -133,6 +134,7 @@ import {
     ownMyDocumentsView,
     selfMessageRoute,
 } from "../mcp/self-messages.js";
+import { createClientEvents } from "../mcp/client-events.js";
 import {
     PRESENCE_FILE,
     createAgentPresence,
@@ -1741,6 +1743,7 @@ export function registerMCPCommands(program) {
                     })),
                 };
             });
+            // Resolves to whether the message is now in the live buffer.
             const deliverToAgents = (
                 n,
                 {
@@ -1756,10 +1759,10 @@ export function registerMCPCommands(program) {
                 } = {},
             ) => {
                 const isHidden = hiddenPolicy.mode !== "include" && hidden.isHidden(n.threadId);
-                if (isHidden && hiddenPolicy.mode === "exclude") return;
+                if (isHidden && hiddenPolicy.mode === "exclude") return Promise.resolve(false);
                 // Hidden chats are never routed, logged or forwarded (routing runs after the hidden-chat policy); the
                 // owner's own messages there call nobody.
-                if (isHidden && own) return;
+                if (isHidden && own) return Promise.resolve(false);
                 const routed = isHidden
                     ? Promise.resolve(n)
                     : buffer.router.onIncoming(n, {
@@ -1772,15 +1775,31 @@ export function registerMCPCommands(program) {
                           mentionIds,
                           mentions,
                       });
-                routed
+                return routed
                     .then((m) => {
-                        if (!m) return;
+                        if (!m) return false;
                         buffer.push(m.threadId, m);
                         if (notify && !isHidden) notifier.onMessage(m);
                         queueWebhook(m);
+                        return true;
                     })
-                    .catch((e) => console.error(`[mcp] message not routed: ${e.message}`));
+                    .catch((e) => {
+                        console.error(`[mcp] message not routed: ${e.message}`);
+                        return false;
+                    });
             };
+
+            // For a chat client on this server (`clientEvents`, off by default): the account's own messages, live
+            // reactions and reads on another device, in the live buffer only (src/mcp/client-events.js).
+            const clientEventsOn = () => resolveClientEvents({ config, accountId: activeAcc.ownId }).enabled;
+            const clientEvents = createClientEvents({
+                buffer,
+                enabled: clientEventsOn,
+                ownId: activeAcc.ownId,
+                watches: (threadId, threadType) => filter.shouldWatch(threadId, threadType),
+                hiddenMode: () => hiddenPolicy.mode,
+                isHidden: (threadId) => hidden.isHidden(threadId),
+            });
 
             // Delivered receipts: the same shared implementation `listen` uses
             // (AGENTS.md §13 -- the two listeners must not differ). Diagnostics
@@ -1917,6 +1936,7 @@ export function registerMCPCommands(program) {
                 tap: socketTap,
                 ownId: activeAcc.ownId,
                 log: (line) => console.error(`[mcp] ${line}`),
+                onChange: (change) => clientEvents.readState(change),
             });
             // A user's last-online time as Zalo pushes it (602 online_status), kept for zalo_friend `last_online`
             // with `cached`, as in `listen` (src/core/last-online.js).
@@ -1980,8 +2000,8 @@ export function registerMCPCommands(program) {
                     for (const { msg, info } of items) {
                         if (info?.hasAttachment) fetchMedia(String(msg.threadId));
                         const self = routeSelf(msg);
-                        if (self === "drop") continue;
-                        if (self === "agents") {
+                        if (self !== "pass") {
+                            if (self === "drop" && !clientEventsOn()) continue;
                             // Classified like a live one: the engine's own message (an agent's reply, a notice) that a
                             // catch-up brings back is never handed to the agents as the owner's (open work 3.11).
                             const own = normalizeMessage(msg, info);
@@ -1990,9 +2010,12 @@ export function registerMCPCommands(program) {
                                 engineIds: buffer.engineIds,
                                 sentBy: buffer.sentBy,
                             })
-                                .then((sentFrom) => {
-                                    if (sentFrom === "device")
-                                        deliverOwnMyDocuments(msg, info, { catchUp: true, sentFrom });
+                                .then(async (sentFrom) => {
+                                    const inBuffer =
+                                        self === "agents" &&
+                                        sentFrom === "device" &&
+                                        (await deliverOwnMyDocuments(msg, info, { catchUp: true, sentFrom }));
+                                    if (!inBuffer) clientEvents.own(own, { sentFrom, catchUp: true, recovered: true });
                                 })
                                 .catch((e) => console.error(`[mcp] own message not classified: ${e.message}`));
                             continue;
@@ -2036,23 +2059,28 @@ export function registerMCPCommands(program) {
              * @param {object} msg
              * @param {object|null} info
              * @param {{catchUp?: boolean}} [opts]
+             * @returns {Promise<boolean>} whether it is now in the live buffer
              */
             function deliverOwnMyDocuments(msg, info, { catchUp = false, sentFrom = "device" } = {}) {
-                ownMyDocumentsView(msg, info, { normalize: normalizeMessage, agentSends: buffer.agentSends })
-                    .then((view) => {
-                        if (!view) return;
+                return ownMyDocumentsView(msg, info, { normalize: normalizeMessage, agentSends: buffer.agentSends })
+                    .then(async (view) => {
+                        if (!view) return false;
                         const normalized = catchUp
                             ? { ...view, sentFrom, catchUp: true, recovered: true }
                             : { ...view, sentFrom };
-                        if (!filter.shouldWatch(normalized.threadId, normalized.threadType)) return;
-                        if (!filter.shouldKeep(normalized)) return;
-                        deliverToAgents(normalized);
+                        if (!filter.shouldWatch(normalized.threadId, normalized.threadType)) return false;
+                        if (!filter.shouldKeep(normalized)) return false;
+                        const inBuffer = await deliverToAgents(normalized);
                         console.error(
                             `${messageLineMark(activeAcc.ownId)}[mcp] Buffered own My Documents msg in ` +
                                 `${normalized.threadId}${messageLineContent(normalized)}`,
                         );
+                        return inBuffer;
                     })
-                    .catch((e) => console.error(`[mcp] own My Documents message not delivered: ${e.message}`));
+                    .catch((e) => {
+                        console.error(`[mcp] own My Documents message not delivered: ${e.message}`);
+                        return false;
+                    });
             }
 
             /**
@@ -2060,7 +2088,8 @@ export function registerMCPCommands(program) {
              * ownMessageOrigin): `@agents` is answered in My Documents; the owner's own My Documents reach the
              * responders as before; elsewhere a message he typed on a device reaches a responder only when it calls one
              * (`@dev …`, `#sagent`, a reply to its message), as anyone's call would, in a group without tagging the
-             * account. A message the engine sent reaches nobody.
+             * account. A message the engine sent reaches nobody. With `clientEvents` on, one the responders' path did not put in
+             * the live buffer is added there for a chat client (src/mcp/client-events.js), whatever became of it.
              * @param {object} msg - the listener message
              * @param {object|null} info - its classification
              */
@@ -2072,33 +2101,36 @@ export function registerMCPCommands(program) {
                     sentBy: buffer.sentBy,
                 })
                     .then(async (sentFrom) => {
-                        const byEngine = sentFrom === "engine";
-                        if ((await buffer.router?.onOwn(own, { byAgent: byEngine })) === "answered") return;
-                        if (byEngine) return;
-                        const self = routeSelf(msg);
-                        if (self === "agents") {
-                            deliverOwnMyDocuments(msg, info, { sentFrom });
-                            return;
-                        }
-                        const view = { ...own, isSelf: true, sentFrom, senderId: String(activeAcc.ownId) };
-                        if (!filter.shouldWatch(view.threadId, view.threadType)) return;
-                        if (!filter.shouldKeep(view)) return;
-                        // The account's own tag in a group, and the mentions the text starts with (a quote-reply's
-                        // @Name), are left out before the call is read.
-                        const all = Array.isArray(msg.data?.mentions) ? msg.data.mentions : [];
-                        const mine = all.filter(
-                            (x) => String(x?.uid) === String(activeAcc.ownId) || String(x?.uid) === "-1",
-                        );
-                        const skip = [...new Set([...mine, ...leadingMentions(view.text, all)])];
-                        deliverToAgents(view, {
-                            own: true,
-                            mentionIds: all.map((x) => String(x?.uid)),
-                            mentions: mentionSpans(all),
-                            mentionsMe: mine.length > 0,
-                            bareText: skip.length ? withoutMentions(view.text, skip) : null,
+                        const inBuffer = await ownToResponders(msg, info, own, sentFrom).catch((e) => {
+                            console.error(`[mcp] own message not seen by the router: ${e.message}`);
+                            return false;
                         });
+                        if (!inBuffer) clientEvents.own(own, { sentFrom });
                     })
-                    .catch((e) => console.error(`[mcp] own message not seen by the router: ${e.message}`));
+                    .catch((e) => console.error(`[mcp] own message not classified: ${e.message}`));
+            }
+
+            /** The responders' part of deliverOwn; resolves to whether the message is now in the live buffer. */
+            async function ownToResponders(msg, info, own, sentFrom) {
+                const byEngine = sentFrom === "engine";
+                if ((await buffer.router?.onOwn(own, { byAgent: byEngine })) === "answered") return false;
+                if (byEngine) return false;
+                if (routeSelf(msg) === "agents") return deliverOwnMyDocuments(msg, info, { sentFrom });
+                const view = { ...own, isSelf: true, sentFrom, senderId: String(activeAcc.ownId) };
+                if (!filter.shouldWatch(view.threadId, view.threadType)) return false;
+                if (!filter.shouldKeep(view)) return false;
+                // The account's own tag in a group, and the mentions the text starts with (a quote-reply's
+                // @Name), are left out before the call is read.
+                const all = Array.isArray(msg.data?.mentions) ? msg.data.mentions : [];
+                const mine = all.filter((x) => String(x?.uid) === String(activeAcc.ownId) || String(x?.uid) === "-1");
+                const skip = [...new Set([...mine, ...leadingMentions(view.text, all)])];
+                return deliverToAgents(view, {
+                    own: true,
+                    mentionIds: all.map((x) => String(x?.uid)),
+                    mentions: mentionSpans(all),
+                    mentionsMe: mine.length > 0,
+                    bareText: skip.length ? withoutMentions(view.text, skip) : null,
+                });
             }
 
             /**
@@ -2228,6 +2260,7 @@ export function registerMCPCommands(program) {
                 api.listener.on("reaction", (reaction) => {
                     const r = storeLiveReaction(reaction);
                     if (!r.stored && r.reason) console.error(`[mcp] reaction not stored: ${r.reason}`);
+                    clientEvents.reaction(reaction, r);
                 });
 
                 api.listener.on("undo", (u) => {
@@ -2609,6 +2642,7 @@ export function registerMCPCommands(program) {
                                 since: effectiveSince,
                                 timeoutMs: clampedSec * 1000,
                                 signal,
+                                clientEvents: params?.clientEvents === true,
                                 ...batchParams({ limit: params?.limit, settleMs: params?.settleMs }),
                             });
                             return waitResult({
@@ -2685,6 +2719,7 @@ export function registerMCPCommands(program) {
             "-c, --consumer <name>",
             "Consumer name whose read cursor is used when --since is omitted (matches zalo_mark_read)",
         )
+        .option("--client-events", "Also your own messages, reactions and reads elsewhere (needs `clientEvents` on)")
         .action(async (sinceArg, opts) => {
             const jsonMode = program.opts().json;
             const rawSince = opts.since !== undefined ? opts.since : sinceArg;
@@ -2735,6 +2770,7 @@ export function registerMCPCommands(program) {
                 since: parsedSince,
                 timeoutSec: rawTimeout,
                 consumer,
+                clientEvents: Boolean(opts.clientEvents),
             });
             if (!res) {
                 error(

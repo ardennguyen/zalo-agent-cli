@@ -72,6 +72,7 @@ zalo-agent msg send-voice <ID> <url|file.aac>           # Voice
 zalo-agent msg send-video <ID> <url|file> --thumb <url|file>   # Video (URL or local file)
 zalo-agent msg send-link <ID> <url>                     # Link preview
 zalo-agent msg sticker <ID> "keyword"                   # Sticker
+zalo-agent msg sticker <ID> --id <stickerId>            # ...one exact sticker (from sticker-list, or a received one's in msg history --json)
 zalo-agent msg react <msgId> <ID> ":>"                  # React (cliMsgId from cache; refused if absent)
 zalo-agent msg undo <msgId> <ID>                        # Recall both sides (cliMsgId from cache)
 zalo-agent msg delete <msgId> <ID>                      # Delete self only (--everyone for a group member's)
@@ -150,6 +151,7 @@ zalo-agent sync-mobile --force               # Ask the phone even when nothing i
 zalo-agent sync-mobile --messages-only       # ...history only, skip the media fetch
 zalo-agent sync-media                        # Re-run/resume the media fetch on its own — no phone needed
 zalo-agent sync-media --kind photo,video --dry-run   # ...plan the fetch without touching the network
+zalo-agent sync-media --msg <msgId>          # ...one message, also one `media.onOpen` leaves until opened
 zalo-agent sync-boards                       # Notes, pinned messages, polls, reminders of every conversation — NOT in the message stream
 zalo-agent sync-cloud                        # Walk the zCloud media index (records where backups live; follows removals and deleted conversations; --full sweeps; --dry-run reports only)
 zalo-agent cloud ls | cloud plan [--type video --older-than 365 --larger-than 50 --only-saved-locally]   # Reports on the local index: what a cleanup would cover. Deletes nothing
@@ -295,7 +297,7 @@ To run **multiple Zalo accounts live at once**, launch one MCP server per accoun
 | `zalo_list_threads` | Buffered threads with unread counts, names and the account's own read state on Zalo (`readState`) | `type` (`dm`/`group`/`all`) |
 | `zalo_search_threads` | Fuzzy, Vietnamese-accent-insensitive thread lookup by name | `query`, `type`, `limit?` (omit for every match) |
 | `zalo_mark_read` | Mark buffered messages up to a cursor read for one consumer — **global, not per-thread**; deletes nothing, so bots sharing a server keep their own cursors | `cursor`, `consumer` |
-| `zalo_get_history` | Older messages from local cache (`zalo.db`) first, falling back to Zalo server; or one period from the cache, oldest first | `threadId`, `threadType?`, `limit?` (a page; omitted = every message), `scan?` (DM socket scan, off unless given), `before?`, `lastMsgId?`, `since?`/`until?` (epoch ms) or `last?` (7d…), paged by `nextSince` |
+| `zalo_get_history` | Older messages from local cache (`zalo.db`) first, falling back to Zalo server; or one period from the cache, oldest first. With reactions, voice, file size, sticker and text styles where a message has them | `threadId`, `threadType?`, `limit?` (a page; omitted = every message), `scan?` (DM socket scan, off unless given), `before?`, `lastMsgId?`, `since?`/`until?` (epoch ms) or `last?` (7d…), paged by `nextSince` |
 | `zalo_view_media` | Get a received photo, sticker, voice message, video or file: inline (image/audio content), a 10-minute link, or a private tempfile on the server (downloads first if needed) | `msgId`, `threadId?`, `deliver?`, `open?` |
 | `zalo_react` | React to a message, as `msg react` — refused, nothing sent, when the cliMsgId is neither passed nor cached | `msgId`, `threadId`, `reaction`, `threadType?`, `cliMsgId?` |
 | `zalo_undo` | Recall one of your own messages for everyone, as `msg undo`; same cliMsgId rule | `msgId`, `threadId`, `threadType?`, `cliMsgId?` |

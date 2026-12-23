@@ -11,6 +11,23 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Added
 
+Asked for by [@kenshei](https://github.com/kenshei), who builds a chat client on this server and sent patches for each:
+
+- **`zalo_get_history` and `msg history --json` say more about a message**, each only where it has it: `reactions`
+  (`num`, `icons`, `users`; #82), `voice` (`url`, `duration`, `wave`) and `fileSize` (#83), `sticker` (#85) and
+  `styles`, the text's formatting ranges (#88).
+- **`clientEvents`** (`ZALO_MCP_CLIENT_EVENTS`, default off; #83, #87): the live buffer also carries the messages the
+  account sends itself and the events `reaction` and `read_state`, for the owner's connection bound to no agent and
+  `mcp wait --client-events`. Agents, the Companion and the webhook get what they got before.
+- **`preapproveVoiceToText`** (`ZALO_MCP_PREAPPROVE_VOICE_TO_TEXT`, default off; #83): the owner approves `voice-to-text`,
+  and no other write, ahead of time; the call still says `confirm: true`.
+- **`media.onOpen.threads` and `media.onOpen.maxBytes`** (runtime policy, default off; #84): in the listed conversations,
+  videos and files over 30 MB wait until the message is opened. Zalo's links expire, so one opened much later may be gone.
+  `sync-media --msg <msgId>` fetches one message's media.
+- **One exact sticker** (#89): `stickerId` in `zalo_send_message`, `msg sticker <threadId> --id <stickerId>`.
+
+Also new:
+
 - **`routing.aiMarkRequired`** (default `false`: no change): with `true`, every text an MCP caller sends starts with
   `🤖`. The voice `assistant` puts the agent's mark, with `🤖 ` in front of a custom one that lacks it; the voice `me`, a
   connection bound to no agent and one bound to an agent turned off put a bare `🤖`. Also on notes, reminder titles, poll
@@ -30,6 +47,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Changed
 
+- **Repeated reactions count** (#82): one person tapping an icon three times counts three, as Zalo shows it, and a removal
+  clears that person's. The stored reactions get a count (old rows: 1); a frame delivered twice still counts once.
+- A sticker is sent and forwarded with its own category and type, looked up where the message or the search does not say;
+  before, a missing type was guessed. A sticker Zalo says too little about is refused.
 - **Pinned conversations come first** in `zalo_list_conversations` and `conv recent`, the last pinned on top, then the
   others by their last message, as Zalo lists them; a `limit` counts them too. A sync no longer resets when a
   conversation was pinned.

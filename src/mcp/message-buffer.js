@@ -127,10 +127,11 @@ export class MessageBuffer {
         // Assign global cursor for incremental reads
         message._cursor = ++this._globalCursor;
         thread.messages.push(message);
-        thread.lastActivity = Date.now();
+        if (!message.forClient) thread.lastActivity = Date.now();
         this._evict(threadId);
 
         for (const waiter of [...this._waiters]) {
+            if (message.forClient && !waiter.clientEvents) continue;
             if (!waiter.threadId || waiter.threadId === String(threadId)) {
                 this._waiters.delete(waiter);
                 clearTimeout(waiter.timer);
@@ -178,6 +179,7 @@ export class MessageBuffer {
      * @param {AbortSignal} [opts.signal]
      * @param {number|null} [opts.limit] - Most messages to return; omitted = every one already waiting
      * @param {number} [opts.settleMs=0] - After the first message, wait this long for more (0-5000)
+     * @param {boolean} [opts.clientEvents=false] - Also the entries kept for a chat client (./client-events.js)
      * @returns {Promise<{ messages: object[], hasMore: boolean }>} `messages` is empty on timeout or abort
      */
     async waitForMessages({
@@ -187,10 +189,11 @@ export class MessageBuffer {
         signal = undefined,
         limit = null,
         settleMs = 0,
+        clientEvents = false,
     } = {}) {
         const { limit: asked, settleMs: settle } = batchParams({ limit, settleMs });
         const max = asked ?? Infinity;
-        const from = (cursor) => this.read(threadId || undefined, this._fresh(cursor), max);
+        const from = (cursor) => this.read(threadId || undefined, this._fresh(cursor), max, { clientEvents });
 
         if (since !== undefined && since !== null && Number.isFinite(Number(since))) {
             let r = from(Number(since));
@@ -203,7 +206,7 @@ export class MessageBuffer {
         }
         if (signal?.aborted) return { messages: [], hasMore: false };
 
-        const first = await this._waitNext({ threadId, timeoutMs, signal });
+        const first = await this._waitNext({ threadId, timeoutMs, signal, clientEvents });
         if (!first) return { messages: [], hasMore: false };
         // From the first message on: it, and whatever arrived with it or while settling.
         const r =
@@ -217,13 +220,14 @@ export class MessageBuffer {
      * Resolve with the next message pushed (any thread, or `threadId`), or null on timeout or abort.
      * @private
      */
-    _waitNext({ threadId = null, timeoutMs = 60000, signal = undefined } = {}) {
+    _waitNext({ threadId = null, timeoutMs = 60000, signal = undefined, clientEvents = false } = {}) {
         if (signal?.aborted) {
             return Promise.resolve(null);
         }
         return new Promise((resolve) => {
             const waiter = {
                 threadId: threadId ? String(threadId) : null,
+                clientEvents,
                 resolve: (msg) => {
                     signal?.removeEventListener("abort", onAbort);
                     resolve(msg);
@@ -255,9 +259,10 @@ export class MessageBuffer {
      * @param {string} [threadId] - If omitted, reads from all threads
      * @param {number} [since=0] - Cursor to read from (exclusive)
      * @param {number|null} [maxCount] - Max messages to return; omitted, null or <= 0 = every one buffered
+     * @param {{clientEvents?: boolean}} [opts] - `clientEvents`: also the entries kept for a chat client
      * @returns {{ messages: Array, cursor: number, hasMore: boolean }}
      */
-    read(threadId, since = 0, maxCount = null) {
+    read(threadId, since = 0, maxCount = null, { clientEvents = false } = {}) {
         since = this._fresh(since);
         if (!(Number(maxCount) > 0)) maxCount = Infinity;
         const sources = threadId ? [this._threads.get(threadId)].filter(Boolean) : Array.from(this._threads.values());
@@ -266,7 +271,7 @@ export class MessageBuffer {
         const all = [];
         for (const thread of sources) {
             for (const msg of thread.messages) {
-                if (msg._cursor > since) all.push(msg);
+                if (msg._cursor > since && (clientEvents || !msg.forClient)) all.push(msg);
             }
         }
         all.sort((a, b) => a._cursor - b._cursor);
@@ -291,7 +296,7 @@ export class MessageBuffer {
         const to = Math.max(from, this._fresh(Number(cursor) || 0));
         let marked = 0;
         for (const [, thread] of this._threads) {
-            for (const m of thread.messages) if (m._cursor > from && m._cursor <= to) marked++;
+            for (const m of thread.messages) if (m._cursor > from && m._cursor <= to && !m.forClient) marked++;
         }
         this._readCursors.delete(consumer); // re-insert: Map order is recency
         this._readCursors.set(consumer, { cursor: to, at: Date.now() });
@@ -309,12 +314,14 @@ export class MessageBuffer {
     getStats(readCursor = 0) {
         const stats = [];
         for (const [threadId, thread] of this._threads) {
-            if (thread.messages.length === 0 || threadId === SYSTEM_EVENTS) continue;
-            const unread = thread.messages.filter((m) => m._cursor > readCursor).length;
+            // Entries kept for a chat client (./client-events.js) are nobody's unread messages.
+            const messages = thread.messages.filter((m) => !m.forClient);
+            if (messages.length === 0 || threadId === SYSTEM_EVENTS) continue;
+            const unread = messages.filter((m) => m._cursor > readCursor).length;
             stats.push({
                 threadId,
                 unread,
-                total: thread.messages.length,
+                total: messages.length,
                 lastActivity: thread.lastActivity,
             });
         }
@@ -342,9 +349,12 @@ export class MessageBuffer {
         const now = Date.now();
         // Remove messages older than maxAge
         thread.messages = thread.messages.filter((m) => now - m.timestamp < this._maxAge);
-        // Trim to maxSize (keep newest)
-        if (thread.messages.length > this._maxSize) {
-            thread.messages = thread.messages.slice(thread.messages.length - this._maxSize);
+        // Trim to maxSize (keep newest). A chat client's entries are counted apart: they push no message out.
+        for (const forClient of [false, true]) {
+            const same = thread.messages.filter((m) => Boolean(m.forClient) === forClient);
+            if (same.length <= this._maxSize) continue;
+            const oldest = same.at(-this._maxSize)._cursor;
+            thread.messages = thread.messages.filter((m) => Boolean(m.forClient) !== forClient || m._cursor >= oldest);
         }
         // Clean up empty threads
         if (thread.messages.length === 0) {

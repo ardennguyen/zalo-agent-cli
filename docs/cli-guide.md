@@ -300,7 +300,7 @@ To run **multiple Zalo accounts live at once**, launch one MCP server per accoun
 | `zalo_react` | React to a message, as `msg react` — refused, nothing sent, when the cliMsgId is neither passed nor cached | `msgId`, `threadId`, `reaction`, `threadType?`, `cliMsgId?` |
 | `zalo_undo` | Recall one of your own messages for everyone, as `msg undo`; same cliMsgId rule | `msgId`, `threadId`, `threadType?`, `cliMsgId?` |
 | `zalo_get_group_members` | A group's members — uid and display name — as `group members` | `groupId` |
-| `zalo_list_conversations` | Recent conversations from the local cache, newest first, as `conv recent`, each with the account's own read state on Zalo (`readState`) | `type` (`dm`/`group`/`all`), `limit?` (per type; omit for all) |
+| `zalo_list_conversations` | Recent conversations from the local cache, pinned first, then newest, as `conv recent`, each with the account's own read state on Zalo (`readState`) and, where known, its last message, unread count, unread mention, pin, picture and member count | `type` (`dm`/`group`/`all`), `limit?` (per type; omit for all) |
 | `zalo_coverage` | Read-only: pending coverage gaps, resolved count, and the `sync --from <date>` run that restores them | — |
 | `zalo_sync` | Only after an explicit owner request: start a messages restore (phone confirmation), or a reactions, cloud, media or boards stage; returns immediately | `requestId`, `stage?`, `days?` or `from?`, `waitMs?`, `fullResync?` and `shardSize?` (messages only), `applyRemovals?` (reactions only), `threadId?`, `kinds?`, `limit?` (media, boards), `full?` (cloud) |
 | `zalo_sync_status` | Read progress/result, without another prompt; inspect result.reason before claiming a complete restore | `jobId?` |

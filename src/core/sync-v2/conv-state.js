@@ -142,8 +142,11 @@ export async function syncConvState({ api, now = Date.now(), threads } = {}) {
     // what is pinned or unread, so its reconciliation is skipped entirely --
     // otherwise one failed request would unpin every conversation.
     if (pinnedIds) {
+        // A pin already known keeps its time and a new one gets the next, as Zalo does: the list is ordered by it.
+        const pinnedAt = new Map(previous.filter((r) => r.pinned).map((r) => [String(r.threadId), r.pinnedAt]));
+        let next = now;
         for (const threadId of pinnedIds) {
-            upsertConvState({ threadId, pinned: true, pinnedAt: now });
+            upsertConvState({ threadId, pinned: true, pinnedAt: pinnedAt.get(threadId) || next++ });
             stats.pinned++;
         }
         for (const row of previous) {

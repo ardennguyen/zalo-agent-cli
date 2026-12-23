@@ -123,10 +123,11 @@ describe("zalo_list_conversations -- readState on each cached conversation", () 
         assert.deepEqual(
             out.conversations.map((c) => [c.threadId, c.readState?.unreadAfter ?? null]),
             [
-                [GROUP, 1],
                 [DM, null],
+                [GROUP, 1],
             ],
+            "the pinned one first, however old its last message",
         );
-        assert.equal(out.conversations[1].readState, null, "no report, no state");
+        assert.equal(out.conversations[0].readState, null, "no report, no state");
     });
 });

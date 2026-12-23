@@ -58,6 +58,8 @@ export class ThreadNameCache {
     constructor() {
         /** @type {Map<string, { name: string, type: "group"|"dm", memberCount?: number }>} */
         this._cache = new Map();
+        /** @type {Map<string, string>} the pictures the same reads gave */
+        this._avatars = new Map();
         this._ready = false;
         // The groups the account is in, as Zalo's group list said at the last read (null: never read), and when.
         this._memberOf = null;
@@ -122,6 +124,7 @@ export class ThreadNameCache {
                             // A group recall sends it, as Zalo's does (src/zalo/custom/group-visibility.js).
                             ...(g.visibility !== undefined && g.visibility !== null && { visibility: g.visibility }),
                         });
+                        this._noteAvatar(gid, g.fullAvt || g.avt);
                         groupCount++;
                     }
                 } catch (e) {
@@ -146,6 +149,7 @@ export class ThreadNameCache {
                         name: pickName(f.userId, f).name || "?",
                         type: "dm",
                     });
+                    this._noteAvatar(f.userId, f.avatar);
                     friendCount++;
                 }
             }
@@ -173,6 +177,21 @@ export class ThreadNameCache {
                 this.set(id, { gone: true, leftAt: g.leftAt, goneReason: g.goneReason });
             } else this._cache.delete(id);
         }
+    }
+
+    /** Keep a picture's address; anything that is not one is none. */
+    _noteAvatar(id, url) {
+        if (/^https?:\/\//.test(String(url ?? ""))) this._avatars.set(String(id), String(url));
+    }
+
+    /**
+     * The picture of a friend or a group, as the last read of the friend and group lists gave it.
+     *
+     * @param {string} threadId
+     * @returns {string|null} its address, null when not known
+     */
+    avatarOf(threadId) {
+        return this._avatars.get(String(threadId)) ?? null;
     }
 
     /**

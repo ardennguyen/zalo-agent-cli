@@ -62,6 +62,9 @@ Also new:
 
 #### Fixed
 
+- **A file fetched from zCloud is no longer damaged at its end.** In the block-by-block kind only full 4096-byte blocks are
+  encrypted; the shorter last one was decrypted all the same, which scrambled it. Files fetched before keep the damage
+  until they are fetched again.
 - **A message missed in a drop is no longer skipped when a new one arrives before the catch-up** (reported by
   [@kenshei](https://github.com/kenshei), #86). From the moment the socket is back until a queue's missed messages are
   all in, the saved position stays where it was before the gap, as Zalo keeps it: a live message no longer moves it.

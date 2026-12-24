@@ -389,7 +389,7 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
   no `voice` keeps what the older settings said, read once: the account's **`marks`** (`shown`, the default, or
   `hidden`) and the agent's **`markDisplay`** (`inherit`, the default, `everywhere`, `owner`, `none`): `everywhere`,
   or `inherit` with marks shown, is `assistant`; `none`, `owner`, or `inherit` with marks hidden, is `me`.
-- **`aiMarkRequired`** (unreleased; `true` or `false`, default `false`: nothing changes): with `true` every text an MCP
+- **`aiMarkRequired`** (4.1.0; `true` or `false`, default `false`: nothing changes): with `true` every text an MCP
   caller sends starts with `🤖`, so nobody takes an AI's words for a person's. The voice `assistant` puts the agent's
   mark, with `🤖 ` in front of a custom one that does not start with it; the voice `me`, a caller bound to no agent and
   one bound to an agent turned off put a bare `🤖`, no name. The server adds it and no caller can turn it off; a text
@@ -401,7 +401,7 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
   Bot), a forward, a ZBS template, an OA article, a transfer note, a name or profile field, or a saved quick message. Of a
   text split into several messages, the first carries the mark and each later one a bare `🤖`, inside Zalo's limit. The
   agents are told of it on connect, and never to deny being an AI when sincerely asked.
-- **`unmarkedCredentials`** (unreleased; a list of at most 50, default empty): with `aiMarkRequired`, the credentials
+- **`unmarkedCredentials`** (4.1.0; a list of at most 50, default empty): with `aiMarkRequired`, the credentials
   through which people or the service itself write, in the forms of an agent's `credential`; their texts stay as they
   are without `aiMarkRequired`. An OAuth client covers its grants, but not a sign-in made for an agent's own address
   (list its `connector:<slug>`). In a live policy it is set in an account's own policy only.
@@ -495,7 +495,7 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
 names: the Companion's handle and call words, as the console shows them. Each calls it: `@Name` or `#Name` among the
 first three words, `#Name` at the end, or the plain name as the whole message or followed by "," or ":" ("AI, …",
 "Shop AI: …"), a name of several words too ("@Shop AI hello"); case and Vietnamese accents are ignored and its words
-may be run together (unreleased: `@BeNa`, `@Bé Na` and `#bena` all call "Bé Na"; a route's trigger words are still
+may be run together (4.1.0: `@BeNa`, `@Bé Na` and `#bena` all call "Bé Na"; a route's trigger words are still
 compared as written); never in quotes. A plain name that only starts a
 sentence ("AI là gì…") is the sender's own words. From anyone (4.0.0), by the call rules above (in a group, after a
 mention of the account unless the account sent it). A name at the start is taken out of the text like a trigger's

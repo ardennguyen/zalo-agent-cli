@@ -389,7 +389,7 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   (`shown`, mặc định, hoặc `hidden`) và **`markDisplay`** của agent (`inherit`, mặc định, `everywhere`, `owner`,
   `none`): `everywhere`, hoặc `inherit` khi dấu hiện, là `assistant`; `none`, `owner`, hoặc `inherit` khi dấu ẩn, là
   `me`.
-- **`aiMarkRequired`** (chưa phát hành; `true` hoặc `false`, mặc định `false`: không gì thay đổi): với `true`, mọi văn bản
+- **`aiMarkRequired`** (4.1.0; `true` hoặc `false`, mặc định `false`: không gì thay đổi): với `true`, mọi văn bản
   một bên gọi MCP gửi đều bắt đầu bằng `🤖`, để không ai nhầm lời của AI là lời của người. Giọng `assistant` dùng dấu của
   agent, thêm `🤖 ` vào trước dấu riêng chưa bắt đầu bằng nó; giọng `me`, bên gọi không gắn với agent nào và bên gọi gắn
   với agent đang tắt chỉ có `🤖`, không có tên. Máy chủ tự thêm và không bên gọi nào tắt được; văn bản đã bắt đầu bằng
@@ -401,7 +401,7 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   mục hồ sơ, và tin nhắn nhanh đã lưu. Khi văn bản bị tách thành nhiều tin, tin đầu có dấu và mỗi
   tin sau có `🤖` trơn, vẫn trong giới hạn của Zalo. Agent được báo điều này khi kết nối, và không bao giờ được
   chối mình là AI khi có người thật lòng hỏi.
-- **`unmarkedCredentials`** (chưa phát hành; danh sách tối đa 50, mặc định rỗng): khi bật `aiMarkRequired`, các thông tin
+- **`unmarkedCredentials`** (4.1.0; danh sách tối đa 50, mặc định rỗng): khi bật `aiMarkRequired`, các thông tin
   xác thực mà con người hoặc chính dịch vụ dùng để viết, theo dạng `credential` của agent; văn bản của chúng giữ như khi
   không có `aiMarkRequired`. Một client OAuth bao gồm các lần cấp quyền của nó, trừ lần đăng nhập cho địa chỉ riêng của
   một agent (ghi `connector:<slug>` của nó). Trong policy đang chạy, chỉ đặt được ở policy riêng của tài khoản.
@@ -496,7 +496,7 @@ là của chủ với `senders: owner`.
 **`routing.callNames`** (tài khoản, 3.9.2) `{"<slug của Trợ lý>": ["@AI", "Shop AI", ...]}`, tối đa 50 mục, mỗi mục 20
 tên: tên gọi (handle) và các từ gọi của Trợ lý, như console hiển thị. Mỗi tên gọi nó: `@Tên` hoặc `#Tên` trong ba từ
 đầu, `#Tên` ở cuối, hoặc tên trơn là cả tin nhắn hoặc theo sau là "," hay ":" ("AI, …", "Shop AI: …"), kể cả tên nhiều
-từ ("@Shop AI chào"); không phân biệt hoa thường và dấu tiếng Việt, và các từ có thể viết liền (chưa phát hành: `@BeNa`,
+từ ("@Shop AI chào"); không phân biệt hoa thường và dấu tiếng Việt, và các từ có thể viết liền (4.1.0: `@BeNa`,
 `@Bé Na` và `#bena` đều gọi "Bé Na"; từ kích hoạt của luồng vẫn so đúng như đã viết); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ mở đầu một câu ("AI là gì…") là lời của chính
 người gửi. Từ bất kỳ ai (4.0.0), theo các quy tắc gọi ở trên (trong nhóm, sau khi nhắc tới tài khoản, trừ khi chính tài
 khoản gửi). Tên ở đầu tin được bỏ khỏi văn bản như `strip` của từ kích hoạt. **Từ 4.0.0 tên ghi cho agent khác không gọi

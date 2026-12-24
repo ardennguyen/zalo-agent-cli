@@ -76,7 +76,7 @@ function fakeDaemonSocket({ controls = [], answer = true } = {}) {
 function daemonRig({ controls, answer, restoreFails = 0, keyFails = 0, wanted = true, clock = { t: NOW } } = {}) {
     const acc = account();
     const sock = fakeDaemonSocket({ controls, answer });
-    const calls = { restore: [], obtain: 0 };
+    const calls = { restore: [], obtain: 0, keyHeld: false };
     let rf = restoreFails;
     let kf = keyFails;
     const handle = attachAfterLogin({
@@ -92,11 +92,13 @@ function daemonRig({ controls, answer, restoreFails = 0, keyFails = 0, wanted = 
         },
         cursorOf: () => null,
         keySteps: {
-            stored: async () => false,
+            // As the store answers: a key that was fetched is held from then on.
+            stored: async () => calls.keyHeld,
             wanted: async () => wanted,
             obtain: async () => {
                 calls.obtain++;
                 if (kf-- > 0) throw new Error("no answer from the phone");
+                calls.keyHeld = true;
                 return { keyVersion: 2 };
             },
         },
@@ -239,6 +241,8 @@ describe("the daemon finishes what the login left", () => {
         r.tap.emit(1, { cmd: 1, subCmd: 1, data: {} });
         const deadline = Date.now() + 3000;
         while (existsSync(afterLoginPath(r.dir)) && Date.now() < deadline) await new Promise((x) => setTimeout(x, 5));
+        // One more after the steps are done (a second handshake can also come that late): the key is held, nothing is asked.
+        r.tap.emit(1, { cmd: 1, subCmd: 1, data: {} });
         await new Promise((x) => setTimeout(x, 20));
         assert.equal(existsSync(afterLoginPath(r.dir)), false);
         assert.equal(r.calls.restore.length, 1);

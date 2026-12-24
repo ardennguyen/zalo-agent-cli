@@ -67,6 +67,9 @@ Also new:
   all in, the saved position stays where it was before the gap, as Zalo keeps it: a live message no longer moves it.
   It survives a catch-up that failed, several reconnects and a restart, so the next connect asks from the same place.
   Live messages are still stored, announced and acknowledged at once.
+- **Media of a restored message whose sender is still unknown is found in zCloud.** Such a row keeps an opaque sender id,
+  which no zCloud key spells; it now takes the only backup of its client message id in its conversation, and none when
+  there are two.
 - A gap closes when one queue was read in one catch-up and the other in the next, or one queue in parts; before, it
   stayed pending until a phone sync although every message was back.
 - A message the catch-up brought is not announced a second time if Zalo also pushes it live, and what one queue brought

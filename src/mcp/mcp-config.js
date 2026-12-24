@@ -67,6 +67,8 @@ export function getDefaultConfig() {
         },
         // The Companion Router (src/core/routing-policy.js): {agents: [{slug, name, credential, mark?, markDisplay?,
         // type?: "service"|"client", delivery?, enabled?}], marks: "shown"|"hidden", presenceWindow: "90s"}. Unset: no agents, marks shown, 90 s.
+        // aiMarkRequired: true (default false) starts every text an MCP caller sends with 🤖, but for the credentials of
+        // unmarkedCredentials (people, or the service itself).
         // The account's live policy (`routing.*`) wins over this block, read on every call.
         routing: null,
         // The account's Zalo Bots (src/core/zbot/settings.js): {<bot>: {mode, handler, enabled, pollTimeout,
@@ -110,6 +112,12 @@ export function getDefaultConfig() {
         // Whether the account's own messages in its own My Documents reach the agents (the buffer, the notifier, the
         // webhook), marked `isSelf: true`. Unset (null) means ZALO_MCP_OWN_MY_DOCUMENTS, else false.
         ownMyDocuments: null,
+        // Whether the live buffer also carries the account's own messages, live reactions and reads on another device,
+        // for a chat client. Unset (null) means ZALO_MCP_CLIENT_EVENTS, else false.
+        clientEvents: null,
+        // Whether zalo_write `voice-to-text` (no other write) runs on the call's own `confirm: true`. Unset (null)
+        // means ZALO_MCP_PREAPPROVE_VOICE_TO_TEXT, else false.
+        preapproveVoiceToText: null,
         // Whether the account's chats may be marked read on Zalo on their own: "off" (leave them unread for the owner) or
         // "on" (a fully automatic account). Unset (null) means ZALO_MCP_READ_MARKS, else "off".
         readMarks: null,

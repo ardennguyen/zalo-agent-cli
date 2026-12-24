@@ -226,6 +226,7 @@ export function registerSyncCommands(program) {
                 "confirmation. A link that is gone is reported, not retried; Ctrl+C stops cleanly and a re-run resumes",
         )
         .option("-T, --thread <threadId>", "Only this conversation")
+        .option("--msg <msgId>", "Only this message, also one whose media waits until opened (`media.onOpen`)")
         .option(
             "-k, --kind <kinds>",
             `Comma-separated kinds to fetch (${[...DOWNLOADABLE_KINDS].join(", ")}). Default: all of them`,
@@ -439,7 +440,7 @@ async function runMediaDownload(activeAcc, opts) {
     // so their links are the oldest and likeliest to be dead. --all-history
     // opts out, and an explicit --days still wins.
     let since = opts.days ? Date.now() - opts.days * 86400000 : undefined;
-    if (since === undefined && !opts.allHistory) {
+    if (since === undefined && !opts.allHistory && !opts.msg) {
         const covered = Number(getSyncState("lastSyncOkFrom"));
         if (Number.isFinite(covered) && covered > 0) {
             since = covered;
@@ -497,6 +498,7 @@ async function runMediaDownload(activeAcc, opts) {
                 api,
                 accountDir,
                 threadId: opts.thread,
+                msgIds: opts.msg ? [String(opts.msg)] : undefined,
                 kinds,
                 limit: opts.limit,
                 since,
@@ -1763,6 +1765,12 @@ export function mediaProgressPrinter({
  * @param {string} ownId - the account, for the command it names
  */
 function reportAgeAndCloud(stats, ownId) {
+    if (stats.waiting) {
+        info(
+            `${stats.waiting} video(s) or large file(s) wait until opened (\`media.onOpen\`): ` +
+                "`zalo-agent sync-media --msg <msgId>` fetches one. Zalo's links expire, so an old one may be gone.",
+        );
+    }
     if (stats.oldGone) {
         info(
             `${stats.oldGone} old file(s) are no longer on Zalo's servers (they answered 404) and not in zCloud. ` +

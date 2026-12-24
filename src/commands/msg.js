@@ -42,6 +42,8 @@ import {
     reactionCliMsgId,
     recallCliMsgId,
 } from "../core/cached-message.js";
+import { messageExtras, stickerOfRow, withReactions } from "../core/message-extras.js";
+import { findSticker, fullSticker } from "../core/stickers.js";
 import {
     buildForwardReference,
     sendForward,
@@ -285,6 +287,26 @@ function historyRow(data, threadId) {
         type: info.type,
         has_attachment: info.hasAttachment ? 1 : 0,
         raw_data: info.raw,
+    };
+}
+
+/**
+ * A cached row as `msg history` shows it, with the fields zalo_get_history adds (src/core/message-extras.js).
+ *
+ * @param {object} m - a `messages` row
+ * @returns {object}
+ */
+function cachedHistoryRow(m) {
+    return {
+        msgId: m.msgId,
+        threadId: m.threadId,
+        senderId: m.senderId,
+        senderName: m.senderName,
+        text: m.text,
+        timestamp: m.timestamp,
+        type: m.type,
+        mediaCached: Boolean(m.localPath),
+        ...messageExtras(m),
     };
 }
 
@@ -620,16 +642,7 @@ async function showHistoryRange({ api, activeAcc, threadId, threadType, opts, cm
 
     const messages = await withCurrentSenderNames(
         api,
-        kept.map((m) => ({
-            msgId: m.msgId,
-            threadId: m.threadId,
-            senderId: m.senderId,
-            senderName: m.senderName,
-            text: m.text,
-            timestamp: m.timestamp,
-            type: m.type,
-            mediaCached: Boolean(m.localPath),
-        })),
+        withReactions(kept.map(cachedHistoryRow)),
         threadType === 0 ? [threadId] : [],
     );
     const when = (t) => (t === null ? "…" : new Date(t).toLocaleString());
@@ -1147,24 +1160,26 @@ export function registerMsgCommands(program) {
             }
         });
 
-    msg.command("sticker <threadId> <keyword>")
-        .description("Search and send a sticker")
+    msg.command("sticker <threadId> [keyword]")
+        .description("Send a sticker: the first one found for a keyword, or one exact sticker with --id")
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
+        .option("--id <stickerId>", "Send this sticker (an id from sticker-list, or a received one's in msg history)")
         .action(async (threadId, keyword, opts) => {
+            if (Boolean(keyword) === Boolean(opts.id)) {
+                error("Give a keyword, or --id <stickerId>.");
+                process.exit(1);
+            }
+            if (opts.id && !/^[1-9]\d{0,14}$/.test(opts.id)) {
+                error("--id needs a sticker id (digits).");
+                process.exit(1);
+            }
             try {
                 const api = getApi();
-                const search = await api.searchSticker(keyword);
-                const first = search?.[0];
-                if (!first) {
+                const stickerObj = opts.id ? await fullSticker(api, { id: opts.id }) : await findSticker(api, keyword);
+                if (!stickerObj) {
                     error("No sticker found");
                     return;
                 }
-                // sendSticker expects {id, cateId, type} object
-                const stickerObj = {
-                    id: first.sticker_id || first.stickerId || first.id,
-                    cateId: first.cate_id || first.cateId,
-                    type: first.type || 7,
-                };
                 const result = await api.sendSticker(stickerObj, threadId, Number(opts.type));
                 output(result, program.opts().json, () => success("Sticker sent"));
             } catch (e) {
@@ -1602,8 +1617,12 @@ export function registerMsgCommands(program) {
                 // action "recommened.user" carries the shared person's uid in
                 // `params`; sendCard reproduces the card exactly as the app does.
                 card: async () => api.sendCard({ userId: String(c?.params ?? "").trim() }, threadId, threadType),
-                sticker: async () =>
-                    api.sendSticker({ id: c?.id, cateId: c?.catId, type: c?.type ?? 3 }, threadId, threadType),
+                // The sticker's own category and type; what the message does not say, Zalo's record of it does.
+                sticker: async () => {
+                    const s = stickerOfRow(row);
+                    const sticker = await fullSticker(api, { id: s?.stickerId, cateId: s?.catId, type: s?.type });
+                    return api.sendSticker(sticker, threadId, threadType);
+                },
                 link: async () => api.sendLink({ link: c?.href }, threadId, threadType),
                 // sendVideo wants the geometry too; Zalo rejects the call with
                 // code 114 when duration/width/height are missing. They live in
@@ -1919,16 +1938,7 @@ export function registerMsgCommands(program) {
                         }
                         const messages = await withCurrentSenderNames(
                             api,
-                            localMsgs.map((m) => ({
-                                msgId: m.msgId,
-                                threadId: m.threadId,
-                                senderId: m.senderId,
-                                senderName: m.senderName,
-                                text: m.text,
-                                timestamp: m.timestamp,
-                                type: m.type,
-                                mediaCached: Boolean(m.localPath),
-                            })),
+                            withReactions(localMsgs.map(cachedHistoryRow)),
                             threadType === 0 ? [threadId] : [],
                         );
 
@@ -2090,11 +2100,13 @@ export function registerMsgCommands(program) {
                 // Format final output
                 const cleanResult = await withCurrentSenderNames(
                     api,
-                    result.map((m) => {
-                        const r = { ...m };
-                        delete r.raw_data;
-                        return r;
-                    }),
+                    withReactions(
+                        result.map((m) => {
+                            const r = { ...m, ...messageExtras(m) };
+                            delete r.raw_data;
+                            return r;
+                        }),
+                    ),
                     threadType === 0 ? [threadId] : [],
                 );
 

@@ -30,7 +30,8 @@
  *                        Documents is routed like any chat.
  *     callNames          {<companion slug>: [names]}: the Companion's handle and call words, as the console shows them
  *                        ("@AI", "Shop AI"): each calls it like a trigger, `@Name` or `#Name` in call position, or the
- *                        plain name as the whole message or followed by "," or ":", a name of several words too
+ *                        plain name as the whole message or followed by "," or ":", a name of several words too, with
+ *                        or without accents and with its words run together ("@BeNa" calls "Bé Na")
  *                        ({@link nameCalled}; owner, 2026-12-07). Names listed for any other agent call nobody: a routed
  *                        agent is called by its routes' triggers only, and its short name is its MCP address only
  *                        (owner, 2026-12-22)
@@ -52,6 +53,7 @@
  * `who` (`owner`, `anyone`, `people` with `users`/`phones`, `labels`: the label on the sender's DM).
  */
 import { anyLabel, checkLabels } from "./audience.js";
+import { AI_MARK } from "./routing-policy.js";
 
 /** The defaults in effect when a setting is unset (shown as such in the console). */
 export const ROUTING_DEFAULTS = Object.freeze({
@@ -80,19 +82,19 @@ export const MENTION_CALLS_DEFAULTS = Object.freeze({ self: false, all: true });
  * `forms`: `@` (in call position), `#` (anywhere outside quotes), or both, the default. The plain name ("AI, …") always calls.
  */
 export const CALL_FORMS = Object.freeze(["@", "#"]);
-/** What every default agent mark (`🤖 <name>:`) and the Companion's own mark start with. */
-export const AI_MARK = "🤖";
+export { AI_MARK };
 
 /**
  * The name an assistant's message names itself by, from the mark it starts with (`🤖 <name>: …`, the default mark of
  * every agent and Companion): its words ({@link nameWords}), or null when the text does not start with such a mark.
- * At most four words and 40 characters: a longer run before the colon is a sentence, not a name.
+ * At most four words and 40 characters: a longer run before the colon is a sentence, not a name. A bare `🤖` names no
+ * one: text that would read as a name after it starts on the next line (src/mcp/agents.js prefixMark).
  *
  * @param {unknown} text
  * @returns {string[]|null}
  */
 export function markName(text) {
-    const m = /^\s*\u{1F916}\s*([^:\n]{1,40}):/u.exec(String(text ?? ""));
+    const m = /^\s*\u{1F916}[^\S\n]*([^:\n]{1,40}):/u.exec(String(text ?? ""));
     if (!m) return null;
     const words = nameWords(m[1]);
     return words.length && words.length <= 4 ? words : null;
@@ -534,8 +536,8 @@ export function nameWords(name) {
 }
 
 /**
- * A text without case or Vietnamese accents ("Trợ Lý" is "tro ly", "Đức" is "duc"): how My Documents compares a call
- * with the agent's names.
+ * A text without case or Vietnamese accents ("Trợ Lý" is "tro ly", "Đức" is "duc"): how a call is compared with a
+ * responder's names. A route's trigger words are compared as written.
  *
  * @param {string} s
  * @returns {string}
@@ -549,6 +551,9 @@ export function foldText(s) {
         .toLowerCase()
         .normalize("NFC");
 }
+
+/** A name's words ({@link nameWords}) as calls are compared ({@link foldText}); none for anything else. */
+const foldWords = (name) => (Array.isArray(name) ? name.map(foldText).filter(Boolean) : []);
 
 /**
  * Whether a message in the owner's My Documents calls an agent: the call forms that work elsewhere for it (owner,
@@ -690,15 +695,17 @@ export function hashtagsOutsideQuotes(text) {
 
 /**
  * Whether a text tags a name (its words, {@link nameWords}) as `#Name` anywhere outside quotes: `#AI`, `#Shop AI`
- * (the tag, then the name's other words) or `#ShopAI` (its words run together).
+ * (the tag, then the name's other words) or `#ShopAI` (its words run together), accents ignored unless `exact`.
  *
  * @param {string} text
- * @param {string[]} name
+ * @param {string[]} words
+ * @param {{exact?: boolean}} [o]
  * @returns {boolean}
  */
-export function tagCalledAnywhere(text, name) {
+export function tagCalledAnywhere(text, words, { exact = false } = {}) {
+    const name = exact ? words : foldWords(words);
     if (!Array.isArray(name) || name.length === 0) return false;
-    let t = String(text ?? "");
+    let t = exact ? String(text ?? "") : foldText(text);
     for (const q of QUOTED) t = t.replace(q, " ");
     const tokens = t
         .split(/\s+/u)
@@ -771,8 +778,10 @@ export function callWords(text, { tail: withTail = true } = {}) {
  * Whether a text calls a name (its words, {@link nameWords}): `@Name` or `#Name` among the first
  * {@link CALL_WINDOW_WORDS} words or `#Name` at the very end, or the plain name as the whole message or as its first
  * words followed by "," or ":" ("AI, …", "Shop AI: …"); a plain name that only starts a sentence ("AI là gì…") is the
- * sender's own words (owner, 2026-12-07). Never in quotes. A name of several words is matched word by word ("@Shop AI hello"). Returns null, or whether the
- * call is the text's start and the text after it (`rest`), for taking it out like a trigger's `strip`.
+ * sender's own words (owner, 2026-12-07). Never in quotes. A name of several words is matched word by word ("@Shop AI
+ * hello") or with its words run together ("@ShopAI hello"); case and accents are ignored ({@link foldText}). Returns
+ * null, or whether the call is the text's start and the text after it (`rest`), for taking it out like a trigger's
+ * `strip`.
  *
  * @param {string} text
  * @param {string[]} name
@@ -780,14 +789,17 @@ export function callWords(text, { tail: withTail = true } = {}) {
  * @returns {{first: boolean, rest: string}|null}
  */
 export function nameCalled(text, name, forms = CALL_FORMS) {
-    if (!Array.isArray(name) || name.length === 0) return null;
+    const words = foldWords(name);
+    if (!words.length) return null;
+    return nameCalledAs(text, words, forms) ?? (words.length > 1 ? nameCalledAs(text, [words.join("")], forms) : null);
+}
+
+/** {@link nameCalled} for one way to write the name, its words already folded. */
+function nameCalledAs(text, name, forms) {
     const original = String(text ?? "");
     let t = original;
     for (const q of QUOTED) t = t.replace(q, " ");
-    const tokens = t
-        .split(/\s+/u)
-        .filter(Boolean)
-        .map((w) => w.toLowerCase());
+    const tokens = foldText(t).split(/\s+/u).filter(Boolean);
     const k = name.length;
     const fits = (i, sign, colon) => {
         if (i + k > tokens.length) return false;
@@ -812,9 +824,11 @@ export function nameCalled(text, name, forms = CALL_FORMS) {
         return true;
     };
     const restAfter = () => {
+        // The original's first words, compared folded: an accent may take one character or two there.
+        const m = new RegExp(`^\\s*(\\S+(?:\\s+\\S+){${k - 1}})\\s*`, "u").exec(original);
         const esc = name.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
-        const m = new RegExp(`^\\s*[([{]*[@#]?${esc}[:,.!?]*(?=\\s|$)\\s*`, "iu").exec(original);
-        return m ? original.slice(m[0].length) : original;
+        const called = m && new RegExp(`^[([{]*[@#]?${esc}[:,.!?]*$`, "u").test(foldText(m[1]));
+        return called ? original.slice(m[0].length) : original;
     };
     if (fits(0, "", true)) return { first: true, rest: restAfter() };
     for (let i = 0; i < Math.min(CALL_WINDOW_WORDS, tokens.length); i++)
@@ -829,7 +843,8 @@ export function nameCalled(text, name, forms = CALL_FORMS) {
  * The name of this account's responders a group message calls in a typed form (`@Name`/`#Name` in call position,
  * `#Name` anywhere outside quotes, the plain name as the whole message or followed by "," or ":"; a responder's own
  * forms, {@link nameCalled}) when another owner's assistant in that group goes by the same name (`others`, their
- * words, {@link nameWords}; "Shop AI" and "#ShopAI" are one name): `{name}`, its words joined by a space, or null.
+ * words, {@link nameWords}; "Shop AI" and "#ShopAI" are one name, and so are "Bé Na" and "Be Na"):
+ * `{name}`, its words joined by a space, or null.
  * Both accounts' assistants answer to such a call, so it calls neither (owner, 2026-12-22).
  *
  * @param {string} text - the call text
@@ -841,15 +856,15 @@ export function ambiguousCall(text, { others = [], mine = [], calls = callWords(
     const valid = (n) => Array.isArray(n) && n.length > 0 && n.every((w) => typeof w === "string" && w);
     const theirs = (Array.isArray(others) ? others : []).filter(valid);
     if (!theirs.length) return null;
-    const spaced = new Set(theirs.map((n) => n.join(" ")));
-    const joined = new Set(theirs.map((n) => n.join("")));
+    const oneWord = (n) => foldWords(n).join("");
+    const joined = new Set(theirs.map(oneWord).filter(Boolean));
     for (const [slug, n] of mine) {
-        if (!valid(n) || !(spaced.has(n.join(" ")) || joined.has(n.join("")))) continue;
+        if (!valid(n) || !joined.has(oneWord(n))) continue;
         const forms = formsOf(slug);
         const typed =
             Boolean(nameCalled(text, n, forms)) ||
             (forms.includes("#") && tagCalledAnywhere(text, n)) ||
-            calls.some((w) => forms.includes(w[0]) && bareWord(w) === n.join(""));
+            calls.some((w) => forms.includes(w[0]) && foldText(bareWord(w)) === oneWord(n));
         if (typed) return { name: n.join(" ") };
     }
     return null;
@@ -1274,9 +1289,11 @@ export function decide(msg, ctx) {
             if (!mayCall(r.match.trigger) || !otherConditions(r, { skipTrigger: true })) continue;
             if (!hits.has(r.target)) hits.set(r.target, r);
         }
+        // A route's own word stays that route's: beside one, the Companion is named only by its name as written.
+        const exact = hits.size > 0;
         for (const [slug, names] of anywhere.length && !ambiguous ? companionNames : []) {
             if (!agentOf(slug) || !formsOf(slug).includes("#") || hits.has(slug)) continue;
-            if (names.some((n) => tagCalledAnywhere(callText ?? "", n))) hits.set(slug, null);
+            if (names.some((n) => tagCalledAnywhere(callText ?? "", n, { exact }))) hits.set(slug, null);
         }
         if (hits.size > 1) trace.push("#words anywhere name several responders: not a call");
         else if (hits.size === 1) {

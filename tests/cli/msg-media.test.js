@@ -86,7 +86,7 @@ describe("msg media", () => {
     it("refuses media that is not downloaded, a hidden chat, and two outputs at once", async () => {
         await checkCli(["msg", "media", "p2"], options, async (missing) => {
             assert.equal(missing.code, 1);
-            assert.match(missing.all, /sync-media -T t1/);
+            assert.match(missing.all, /sync-media --msg p2/);
             await checkCli(["msg", "media", "p1", "--out", "x", "--stdout"], options, async (both) => {
                 assert.equal(both.code, 1);
                 // The sealed id mirror the daemon keeps, written the way it writes it.

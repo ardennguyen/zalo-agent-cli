@@ -55,7 +55,7 @@ import { mediaPlainSize, writeSealedMedia } from "../keystore/media-seal.js";
 import { sniffMedia, sniffMediaType } from "../media-type.js";
 import { openDeadLinksCached } from "./dead-links.js";
 import { checkDiskRoom, noteUsageBytes } from "../storage-quota.js";
-import { resolveMediaStore } from "../deploy-policy.js";
+import { mediaWaitsForOpen, resolveMediaOnOpen, resolveMediaStore } from "../deploy-policy.js";
 import { loadCloudKey } from "../cloud-key-store.js";
 
 /**
@@ -763,6 +763,8 @@ function fileStamp(file) {
  *   instead of hoping it is among the newest `limit` rows of its thread
  * @param {Set<string>|string[]} [opts.kinds] - restrict to these attachment kinds
  * @param {Set<string>|string[]} [opts.store] - the kinds the account keeps (tests); default: its `media.store` policy
+ * @param {{threads: Set<string>, maxBytes: number}|null} [opts.onOpen] - the conversations whose videos and large files
+ *   wait until opened (tests); default: the account's `media.onOpen` policy. A run with `msgIds` fetches them
  * @param {number} [opts.limit=-1] - opt-in bound on the messages considered; -1 (default): every one still missing its file
  * @param {number} [opts.since] / @param {number} [opts.until] - epoch ms bounds
  * @param {number} [opts.concurrency=2] - parallel downloads. Two, not more: the CDN answers a burst with 403 and 429
@@ -851,6 +853,10 @@ export async function downloadSyncedMedia(opts = {}) {
     const storeOwner = opts.ownId ?? (accountDir ? scopeOfDir(resolve(accountDir)).id : null);
     const stored = opts.store ? new Set(opts.store) : resolveMediaStore(storeOwner).kinds;
     let notStored = 0;
+    // `media.onOpen`: a listed conversation's videos and large files wait until somebody opens the message, which names
+    // it (`msgIds`: a media view). Every other run leaves them pending, a sync's media stage included.
+    const onOpen = msgIds ? null : opts.onOpen !== undefined ? opts.onOpen : resolveMediaOnOpen(storeOwner);
+    let waiting = 0;
 
     // One definition of a conversation's folder. A caller holding a fresher map
     // passes it; everyone else gets the cache's, so the listener, `msg history`
@@ -866,8 +872,10 @@ export async function downloadSyncedMedia(opts = {}) {
     const rows = [];
     let after = null;
     for (;;) {
-        const take = Math.min(QUEUE_PAGE, wanted - rows.length);
-        if (take <= 0) break;
+        const left = wanted - rows.length;
+        if (left <= 0) break;
+        // With `media.onOpen` whole pages are read: rows that wait must not use up a small limit.
+        const take = onOpen ? QUEUE_PAGE : Math.min(QUEUE_PAGE, left);
         const page = getAttachmentMessages({
             threadId,
             msgIds,
@@ -882,7 +890,12 @@ export async function downloadSyncedMedia(opts = {}) {
             // list without a request, and a row once sorted gone by the clock alone gets its one request.
             includeGone: true,
         });
-        for (const r of page) rows.push(r);
+        for (const r of page) {
+            if (rows.length >= wanted) break;
+            const atts = onOpen?.threads.has(String(r.threadId)) ? attachmentsOf(r) : [];
+            if (atts.length && atts.every((att) => mediaWaitsForOpen(onOpen, r.threadId, att))) waiting += atts.length;
+            else rows.push(r);
+        }
         if (page.length < take) break;
         const last = page[page.length - 1];
         after = { timestamp: last.timestamp, msgId: last.msgId };
@@ -907,6 +920,10 @@ export async function downloadSyncedMedia(opts = {}) {
                 continue;
             }
             if (maxBytes && att.size && att.size > maxBytes) continue;
+            if (mediaWaitsForOpen(onOpen, row.threadId, att)) {
+                waiting++;
+                continue;
+            }
             jobs.push({ row, att, url, index: index++ });
             if (thumbs && att.thumbUrl && att.url) {
                 jobs.push({ row, att: { ...att, kind: att.kind, isThumb: true }, url: att.thumbUrl, index: index++ });
@@ -926,6 +943,8 @@ export async function downloadSyncedMedia(opts = {}) {
         deferred,
         // Attachments of a kind the account does not keep (`media.store`): skipped, never fetched.
         notStored,
+        // Attachments left until their message is opened (`media.onOpen`): still pending.
+        waiting,
         downloaded: 0,
         skipped: 0,
         failed: 0,

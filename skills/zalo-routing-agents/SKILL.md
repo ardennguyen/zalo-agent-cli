@@ -20,6 +20,7 @@ An account can be shared by its Companion (the owner's assistant) and routed age
 | `route_test` | `{threadId, threadType, text, senderId?}`: who would get this message and why; changes nothing. Use it to answer "how do I call X" |
 | `origin` | `{msgIds}`: whether this engine sent those messages (an agent, a notice, a staff relay) |
 | `handoff` | Companion only: `{threadId, msgId, to, reason?}` hands an incoming message to another agent instead of answering it |
+| `resend` | Companion only: get again the webhook messages that expired while it was away |
 
 ## Which messages are yours
 
@@ -49,7 +50,7 @@ Refusals: `CALLER_LEVEL` (the sender's level does not allow it), `OUTSIDE_SENDER
 
 ## Marks and voice
 
-When your voice for the people you answer is `assistant`, the server puts your mark in front of everything you send (default `🤖 <Name>:`); with `me` you speak as the owner, unmarked. The owner always gets `assistant`. Never type the mark yourself. A send with `forMsgId` is marked by that sender's voice (`call.voice`).
+When your voice for the people you answer is `assistant`, the server puts your mark in front of everything you send (default `🤖 <Name>:`); with `me` you speak as the owner, unmarked. The owner always gets `assistant`. Never type the mark yourself. Where the account requires the AI mark, `me` still starts with a bare `🤖` (no name): never claim to be human, and never deny being an AI when someone sincerely asks. A send with `forMsgId` is marked by that sender's voice (`call.voice`).
 
 ## Handing off (Companion only)
 

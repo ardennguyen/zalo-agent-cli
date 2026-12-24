@@ -443,6 +443,7 @@ export function storeLiveReaction(reaction, opts = {}) {
     // both looked identical to a working one in the logs.
     let stored = 0;
     let changed = 0;
+    const msgIds = [];
     const removing = !icon;
     for (const t of targets) {
         let msgId = t?.gMsgID === undefined || t?.gMsgID === null ? null : String(t.gMsgID);
@@ -463,15 +464,19 @@ export function storeLiveReaction(reaction, opts = {}) {
                 rType,
                 timestamp: ts,
                 source: opts.source,
+                // The reaction's own ids: a repeated tap counts, the same one delivered twice does not.
+                reactId: d.msgId,
+                cliMsgId: d.cliMsgId,
             });
             stored++;
+            msgIds.push(msgId);
             changed += res?.changes ?? 0;
         } catch (e) {
             return { stored: false, reason: e.message };
         }
     }
     if (!stored) return { stored: false, reason: "reaction target not resolvable" };
-    return { stored: true, count: stored, changed, removing, icon, msgIds: targets.map((t) => t?.gMsgID) };
+    return { stored: true, count: stored, changed, removing, icon, msgIds };
 }
 
 /**

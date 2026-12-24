@@ -54,7 +54,7 @@ Files and the environment are read once at start; the policy is read again on ev
 | environment | `.env`, `--env-file`, a systemd `EnvironmentFile` (bootstrap only: port, bind address, `publicUrl`, the key provider, the admin credential's *reference*) |
 | **policy** | per tenant `<CONFIG_DIR>/tenants/<tenantId>.json` (for its users' accounts and the accounts it lists in `quota.tenant.accounts`), then per user `<CONFIG_DIR>/users/<userId>.json` (for the accounts it owns), then per account `<accountDir>/policy.json` |
 
-The policy takes `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `readMarks`, `routing.*`, `approval.*`, `media.deliver`, `media.inlineMaxBytes`,
+The policy takes `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `clientEvents`, `preapproveVoiceToText`, `readMarks`, `routing.*`, `approval.*`, `media.store`, `media.onOpen.*`, `media.deliver`, `media.inlineMaxBytes`,
 `media.allowDeliver`, `media.linkTtl`, `media.tempfileTtl`, `media.linkAuth`, `media.linkRateLimit`,
 `media.capability.*`, `media.autoOpen`, `webhook`, `webhookBatchSize`, `webhookMaxAge`, `quota.*`, `retention.*`,
 `groups.onLeave`, `presence.*`, `session.renew.*`, `pages.brand`, `bots`, `botEvents` and `logging.supportContent` (an account's own policy only) and the `uploads.*` caps (not `uploads.localPaths`, `localPathRoots` or `allowPrivateUrls`) (`presence.alwaysOn.*` only in a tenant's or a user's policy; `quota.tenant.*` only
@@ -239,6 +239,8 @@ Generic limits a console (a control plane, a CRM) sets per tenant or user; the e
 | `limits.accountsPerUser` | tenant (default per user) or user | the most accounts a user may own: a write that adds one more is refused (`409 ACCOUNTS_PER_USER_LIMIT`), and so is a QR add before its login starts. A lowered limit removes nothing |
 | `limits.usersPerTenant` | tenant | the most users a tenant may have: a new user or one moved in over it is refused (`409 USERS_PER_TENANT_LIMIT`) |
 | `media.store` | any | `all` (default), `none` (text-only storage) or a list of kinds (`["photo", "voice"]`): the one media downloader fetches no other kind, whether for the listener, `sync-media`, a restore or `zalo_view_media` (which answers `MEDIA_NOT_STORED`); the message rows are stored as always |
+| `media.onOpen.threads` | none (off) | the conversations (ids as text, `["<threadId>"]`) whose videos, files over `media.onOpen.maxBytes` and files of unknown size are left on Zalo until somebody opens the message: `zalo_view_media`, or `zalo-agent sync-media --msg <msgId>`. Every other fetch leaves them pending, a sync's media stage included; photos and voice messages under the limit are fetched as always. **Zalo's links expire: a file first opened much later may be gone.** Zalo has no such rule per conversation. In an account's own policy only: `zalo-agent policy set media.onOpen.threads <id>,<id>` |
+| `media.onOpen.maxBytes` | `"30MB"` | the largest file fetched without being opened in those conversations (30 MB is what Zalo itself fetches ahead) |
 
 Admin API routes (the same admin credential; every refusal carries a stable `code` beside `error`):
 
@@ -356,6 +358,8 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
 "routing": {
   "marks": "shown",
   "presenceWindow": "90s",
+  "aiMarkRequired": false,
+  "unmarkedCredentials": [],
   "agents": [
     {"slug": "dev", "name": "Dev", "credential": "apikey:0123456789ab"},
     {"slug": "ai", "name": "AI", "kind": "companion", "credential": "apikey:ba9876543210", "mark": "🤖 AI:"},
@@ -385,6 +389,22 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
   no `voice` keeps what the older settings said, read once: the account's **`marks`** (`shown`, the default, or
   `hidden`) and the agent's **`markDisplay`** (`inherit`, the default, `everywhere`, `owner`, `none`): `everywhere`,
   or `inherit` with marks shown, is `assistant`; `none`, `owner`, or `inherit` with marks hidden, is `me`.
+- **`aiMarkRequired`** (4.1.0; `true` or `false`, default `false`: nothing changes): with `true` every text an MCP
+  caller sends starts with `🤖`, so nobody takes an AI's words for a person's. The voice `assistant` puts the agent's
+  mark, with `🤖 ` in front of a custom one that does not start with it; the voice `me`, a caller bound to no agent and
+  one bound to an agent turned off put a bare `🤖`, no name. The server adds it and no caller can turn it off; a text
+  that already starts with the very mark is not marked twice, and text after a bare `🤖` that would read as a name
+  (`Note: …`) starts on the next line. Besides `zalo_send_message` it goes on a note, a reminder's title, a poll's
+  question and the options added to one, a friend request's message, an auto-reply, and the texts and captions of
+  `oa msg`, `oa group send` and `bot send…` through `zalo_official` (`request-info`: its title). It cannot go on a send
+  with no text of its own (a sticker, a voice message, a contact or bank card, a GIF, a file without a caption on a Zalo
+  Bot), a forward, a ZBS template, an OA article, a transfer note, a name or profile field, or a saved quick message. Of a
+  text split into several messages, the first carries the mark and each later one a bare `🤖`, inside Zalo's limit. The
+  agents are told of it on connect, and never to deny being an AI when sincerely asked.
+- **`unmarkedCredentials`** (4.1.0; a list of at most 50, default empty): with `aiMarkRequired`, the credentials
+  through which people or the service itself write, in the forms of an agent's `credential`; their texts stay as they
+  are without `aiMarkRequired`. An OAuth client covers its grants, but not a sign-in made for an agent's own address
+  (list its `connector:<slug>`). In a live policy it is set in an account's own policy only.
 - **`type`**: `service` (default for the `companion` kind) or `client` (default for every other kind). A service is
   woken when a message comes: it is always `ready`, never away, and only turning it off (`enabled: false`) stops its
   messages. A client (an interactive client, such as an MCP session that can be closed) may be offline (below). Set on the record,
@@ -474,7 +494,9 @@ like any chat. A Zalo Bot's `owners` (`bots.<name>.owners`) make its owner's mes
 **`routing.callNames`** (account, 3.9.2) `{"<companion slug>": ["@AI", "Shop AI", ...]}`, at most 50 entries of 20
 names: the Companion's handle and call words, as the console shows them. Each calls it: `@Name` or `#Name` among the
 first three words, `#Name` at the end, or the plain name as the whole message or followed by "," or ":" ("AI, …",
-"Shop AI: …"), a name of several words too ("@Shop AI hello"); never in quotes. A plain name that only starts a
+"Shop AI: …"), a name of several words too ("@Shop AI hello"); case and Vietnamese accents are ignored and its words
+may be run together (4.1.0: `@BeNa`, `@Bé Na` and `#bena` all call "Bé Na"; a route's trigger words are still
+compared as written); never in quotes. A plain name that only starts a
 sentence ("AI là gì…") is the sender's own words. From anyone (4.0.0), by the call rules above (in a group, after a
 mention of the account unless the account sent it). A name at the start is taken out of the text like a trigger's
 `strip`. **Since 4.0.0 names listed for any other agent call nobody**: a routed agent is called by its routes'
@@ -584,7 +606,9 @@ a call ambiguous (`routing.peers` picks the one that answers).
   message (`threadId`, `msgId`) to another agent (`to`, optional `reason`), which gets it in its queue as if routed to
   it (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; a reply quoting it goes to that
   agent), nothing posted in the chat, once per message; an offline client keeps it queued with the absence notice (`calls`, answering `[]`, and `done`, answering `{closed: [], open: []}`,
-  are still accepted for one release); the admin API answers the same test at
+  are still accepted for one release). `resend` (the Companion's own connection, or one bound to no agent) puts back the
+  messages that were dead-lettered only because the webhook's receiver was away longer than `webhookMaxAge`: they are
+  delivered again behind the live ones, flagged `recovered: true`, and the answer counts them (`resent`). The admin API answers the same test at
   `POST /access/<ownId>/route-test` (with unsaved routes, for a console's test box; `message` takes `threadId`,
   `threadType`, `senderId`, `fromOwner`, `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`,
   `bareText`, `labels`).
@@ -949,6 +973,8 @@ restart; a `signed_out` or `yielded` daemon comes back, a parked one keeps it fo
 | `ZALO_MCP_CONFIRM_MODE` | yes | who confirms a destructive tool action (recall, delete, leave a group, …): `agent` (default; the caller sends `confirm: true`), `human` (the server asks the user: in the call itself for a 2026-07-28 client that supports forms, over stdio or HTTP; by MCP form elicitation under stdio for an older one; otherwise on a one-time approve page whose link is in the reply, which works over HTTP too) or `off` (no question; `zalo_write` still needs `confirm`) | | `confirmMode` |
 | `ZALO_MCP_HIDDEN_CHATS` | yes | what the MCP server shows of the account's hidden chats: `exclude` (default: left out of every list, search, history and event), `contentless` (left out of lists; an event in one arrives as `{event, hidden: true}` with no thread id or content) or `include` (shown like any other: hands them to the agent) | | `hiddenChats` |
 | `ZALO_MCP_OWN_MY_DOCUMENTS` | yes | `true` passes the account's own messages in its own My Documents (the self-chat, `me`) to the agents: `zalo_get_messages`, `zalo_wait_for_message`, the notifier and the webhook, each marked `isSelf: true`, so the owner can talk to an assistant there. Every other message the account sends itself stays out, and the agent's own `zalo_send_message` replies are not handed back to it. Default `false`: no self-sent message reaches the agents | | `ownMyDocuments` |
+| `ZALO_MCP_CLIENT_EVENTS` | yes | `true` adds what a chat client needs to the live buffer: every message the account sends itself (`isSelf: true`, `sentFrom` `device` or `engine`), and the system events `reaction` (`threadId`, `threadType`, `msgIds`, `userId`, `isSelf`, `removed`) and `read_state` (`threadId`, `threadType`, `lastReadMsgId`, `marked`), ids only. Each is marked `forClient: true` and goes to the owner's own connection bound to no agent (`zalo_get_messages`, `zalo_wait_for_message`) and to `mcp wait --client-events`; agents, the Companion, `/events/wait` and the webhook get exactly what they got before. A hidden chat's messages follow `hiddenChats`, its events come only with `include`. Default `false` | | `clientEvents` |
+| `ZALO_MCP_PREAPPROVE_VOICE_TO_TEXT` | yes | `true` lets `zalo_write` `voice-to-text` run on the call's own `confirm: true`, without asking a person even with `confirmMode: "human"`. Every other write stays guarded. No MCP tool can change it. Default `false` | | `preapproveVoiceToText` |
 | `ZALO_MCP_READ_MARKS` | yes | Whether the agents and add-ons working on the account may mark its chats read on Zalo on their own: `off` (default) leaves every chat unread for the account owner on the phone and computers, `on` is for a fully automatic account. Nothing in the engine marks a chat read by itself either way: `zalo_conversation` `read` and `seen` mark only when called, and their reply says the setting (`readMarks`, `readMarksSource`). Not the local cursor: `zalo_mark_read` never marks anything on Zalo. The CLI does not read it (`conv read` and `msg seen` need `--read`) | | `readMarks` |
 | `ZALO_MCP_AGENT` | no | The name of a local stdio server's caller: it is `stdio:<name>` for the `routing` block (lowercase letters, digits, `-`). Unset: `stdio` | | |
 | `ZALO_MCP_SKILLS_DIR` | no | The folder of skills (each a folder with its `SKILL.md`) the MCP server serves to clients that support skills over MCP (the skills extension). Unset: the package's own `skills/` (its eight MCP skills; `zalo-cli`, for shell use, is not served). A skill whose frontmatter `metadata` says `"mcp": "false"` is left out. A missing or empty folder serves none | | |
@@ -1056,8 +1082,10 @@ The official APIs take no `mcp-config.json` key; their only environment variable
 | `groupConfirm` | | deprecated: `false` means `confirmMode: "off"` when no confirm mode is set |
 | `hiddenChats` | unset (= `exclude`) | `exclude`, `contentless` or `include`: what agents see of hidden chats (see the variable above) |
 | `ownMyDocuments` | unset (= `false`) | `true` passes the owner's own My Documents messages to the agents, marked `isSelf: true` (see the variable above) |
+| `clientEvents` | unset (= `false`) | `true` adds the account's own messages, live reactions and reads on another device to the live buffer, for a chat client (see the variable above) |
+| `preapproveVoiceToText` | unset (= `false`) | `true` approves `zalo_write` `voice-to-text`, and no other write, ahead of time (see the variable above) |
 | `readMarks` | unset (= `"off"`) | `"on"` lets the account's chats be marked read on Zalo on their own (a fully automatic account); `"off"` leaves them unread for the owner (see the variable above) |
-| `routing` | unset (no agents, marks shown, `90s`) | `{agents, marks, presenceWindow}`: the agents sharing the account, bound to credentials, and their marks (§1 "Agents sharing one account") |
+| `routing` | unset (no agents, marks shown, `90s`) | `{agents, marks, presenceWindow, aiMarkRequired, unmarkedCredentials}`: the agents sharing the account, bound to credentials, and their marks (§1 "Agents sharing one account") |
 | `bots` | unset (no bot runs, nothing changes) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota, name, followUpMinutes}, kickedNotice?: {chat, owner, ownerSignedOut, timeZone}}`: the account's Zalo Bots its daemon runs, and the notices they send while the account is open elsewhere (`kickedNotice`, neutral English defaults) (defaults: `webhook` when the bot has a `webhookUrl`, else `poll` (development and tests only: Zalo keeps no queue), `companion`, `30` (at most 50), `1s` per chat, `10` a second per bot, `3000` a month, no `name`, `15` follow-up minutes); tokens come through the admin API, never here ([zalo-bot.md](zalo-bot.md#in-an-accounts-daemon-the-bot-channel)) |
 | `botEvents` | unset | `{url}`: the edge's event stream webhook-mode bots are pulled from ([zalo-bot.md](zalo-bot.md#4-webhook-mode-the-edges-event-stream)) |
 | `allowPinArgument` | unset (= `false`) | `true` lets the hidden-chat tools take the PIN as an input; it then sits in the client's logs |

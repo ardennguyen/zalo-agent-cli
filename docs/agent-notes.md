@@ -120,7 +120,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
-| Offline tests | **7016** as of 2026-12-22 (7008 pass, 8 skipped, 0 todo; Linux, Node 26, the 4.0.0 release gate on the test server) | `npm test` | the run's own summary line |
+| Offline tests | **7120** as of 2026-12-25 (7111 pass, 9 skipped, 0 todo; Linux, Node 26, CI of the 4.1.0 release) | `npm test` | the run's own summary line |
 
 The test count is a snapshot, not a contract — re-measure rather than trusting it. It has been
 reported wrong before: a count of 1153 came from globbing only `tests/`, omitting the suites that
@@ -1066,7 +1066,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | a Zalo user | `userId` | a message's author is `senderId` (a userId); `@[userId]` mentions. Dropped in 3.0: `uid` (group members) |
 | a message's author, as an input | `senderId` | `zalo_search_messages` and `zalo_delete_message`; never `uidFrom` |
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
-| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerIds` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
+| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
 | an open call (3.9 to 3.10, gone in 3.11) | `callId` | accepted and ignored one release (mapped to its message when a daemon still holds a 3.10 state's call); `call.id` is null; no longer an input of the tools in 4.0 (`zalo_inbox` still reads it) |
 | a sync job (4.0) | `jobId`, `cancelJobId` | `jobId` from zalo_sync, read with zalo_sync_status; `cancelJobId` is a jobId given to zalo_sync to cancel that job |
@@ -1461,6 +1461,28 @@ three in 0.1-0.3 s. Reproduced on the test daemon, restarting on the same cursor
 now drains the message queues in `qCmds` order and then the control queues, one at a time, sharing the one 480 s
 deadline (`src/core/self-heal.js`, `src/core/control-replay.js`); the rest of 5c99017 stays (no `532` for offline rows,
 the verifier held until the run ends).
+
+**The cursor waits for the drain, the messages do not (2026-12-23, #86).** Every stored live message used to move its
+queue's cursor at once, and the catch-up read the cursor only once it held the stage lock. So a live message that came
+between the handshake and the catch-up (milliseconds normally, minutes behind a long sync stage, the whole connection
+after a queue timed out) put the cursor past the gap, and the missed messages were never asked for again. Zalo holds a
+queue's live pushes back until that queue's offline pages are in, and after a timeout reconnects and asks from the old
+position; its position cannot pass a gap. We keep the position rule, not the holding: a queue is *held* from the
+handshake until it is drained, and while held a live message is noted in memory as the queue's head and the saved cursor
+stays. Reasons not to hold the messages themselves: the cache is keyed by message id, so a page that brings one again
+changes nothing; a drain may wait minutes for the stage lock; and an agent should not wait for a backlog.
+
+- The cursor is saved at the handshake (the newest stored message when there is none), so a restart asks from there.
+- `{id, ts, from, cause}`: `from` is since when the queue is unbroken up to the cursor. Without it a queue drained in one
+  run and the other in the next would never close the gap, because coverage starts at the latest cursor.
+- An answer that says nothing is left ends the hold even when it holds rows from before the cursor (else the queue would
+  be asked from the same place forever); it is still not taken as coverage. A reset ends it too.
+- A new handshake takes the hold over: a drain that finishes on the old socket does not free the cursor.
+- **The control queue (603) is not held.** Its controls act in memory and in order: replaying a missed "left the group"
+  after a live "joined" was already handled would run the group exit on a group the account is in. Zalo holds live
+  controls back for this; we cannot, because a running sync stage waits for its own controls. Open.
+- A row whose write fails in a drain is still passed, as before: a row that can never be written would otherwise stop
+  its queue for good.
 
 **Disband, removal and own leave are told apart by `extraData`'s keys (2026-11-12, corrected 2026-11-13).** All
 three reach the member as one `leave` control naming it in `updateMembers`, with no `leaveType`. No event named disband or disperse exists (disperse is only the outgoing `/api/group/disperse`). Six live
@@ -2751,3 +2773,24 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   connectors in the Connectors Directory, so a self-hosted engine gains nothing yet, and SDK 2.6 has no module for it.
   Follow-up: new tools with `x-mcp-file` arguments whose upload targets are today's one-time `uploadUrl`
   (zalo_file `upload_begin`), downloads announced in `_meta`; the existing `{data|url|fileId}` inputs stay.
+
+## A chat client on this server (2026-12-23, #82 to #89)
+
+- **Reaction counts.** Zalo adds one per tap to `person → icon`, and a removal (type below 0) clears that person's. Our
+  sources repeat themselves: a live frame can come twice, and the backlog (610/611) is an ordered log read from its start
+  on every connect. So a row keeps its taps (`reactions.seen`: reaction id, client id, time) beside `count`: a known tap
+  adds nothing, a replayed removal clears only the taps older than itself. A row from before holds one tap of unknown id,
+  taken over by the first frame no newer than it. Without either id the count stays.
+- **`clientEvents` lives in the buffer, not in the router.** Entries marked `forClient` are given only to a reader that
+  asks (`read`/`waitForMessages` `clientEvents: true`): filtering after the read would still have woken a waiting agent,
+  used up its `limit` and pushed messages out of the ring. `deliverOwn` runs the responders' path first and adds the entry
+  only when that path did not buffer the message, so `ownMyDocuments` and an owner's call are never doubled. The noise
+  filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent. The account's own
+  recalls are not in it.
+- **`media.onOpen`** is checked in the one downloader. A run that names messages (`msgIds`) is somebody opening them and
+  fetches; every other run skips the rows and reads whole pages, or a small `limit` would find only waiting rows. The
+  upload reaper counts such a message as recorded, or a sent video's upload would stay until `uploads.recordWait`.
+- **Stickers** differ in type, and a send names it. The category and type come from the message, else from Zalo's detail
+  record of the sticker; the old fallbacks (7 on a send, 3 on a forward) are gone, and an unknown one is refused.
+- **Text styles** are counted on the title Zalo sent. `stylesOf` moves them to where our text starts and cuts what lies
+  outside, so a reader can apply them to `text` without checking.

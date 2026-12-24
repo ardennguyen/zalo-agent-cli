@@ -119,9 +119,10 @@ export function fallbackNoticeText(d, threadId, lang = "vi") {
  * Behaviour rules give the sender, whether he is the owner, his group and id, how the message reached this responder
  * (`by`), and `forMsgId`, the id to name in the tool calls that answer it. `id` is null: kept one release for clients
  * written for the calls of 3.9 to 3.11 (nothing is opened any more). `voice` is how this responder speaks to the
- * sender (`assistant`, its mark in front, or `me`, none: src/core/routing-policy.js voiceFor; the owner always gets
- * `assistant`). A message for an agent that is turned off reaches the next responder with the call it was: `by`
- * unchanged (`trigger`, `mention`, `reply`, …) and `before`, the agent it was for (owner, 2026-12-22).
+ * sender (`assistant`, its mark in front, or `me`, none, or a bare `🤖` with `routing.aiMarkRequired`:
+ * src/core/routing-policy.js voiceFor and markFor; the owner always gets `assistant`). A message for an agent that is
+ * turned off reaches the next responder with the call it was: `by` unchanged (`trigger`, `mention`, `reply`, …) and
+ * `before`, the agent it was for (owner, 2026-12-22).
  *
  * @param {{msgId?: string|null, level: string, owner: boolean, group?: string|null, callerId?: string|null,
  *   by?: string|null}|null} c - a sender's rule result

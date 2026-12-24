@@ -79,7 +79,7 @@ export function registerMsgMedia(msg, program) {
             }
             if (!row.localPath || mediaFileState(row.localPath) === "absent") {
                 fail(
-                    `Message ${msgId} has no downloaded media. Fetch it first:  zalo-agent sync-media -T ${row.threadId}`,
+                    `Message ${msgId} has no downloaded media. Fetch it first:  zalo-agent sync-media --msg ${row.msgId}`,
                 );
             }
             const scope = scopeOfDir(accountDir);

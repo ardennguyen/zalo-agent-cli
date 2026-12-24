@@ -533,6 +533,39 @@ describe("retention", () => {
         assert.match(dead[0].last_error, /expired/);
         assert.ok(logs.some((l) => /dead-lettered/.test(l)));
     });
+
+    it("requeueExpired brings back expired messages and recalls, late and behind live events; refused ones stay dead", async () => {
+        outbox.enqueue("message:m1", ev(1, { timestamp: 5 }));
+        outbox.enqueue(null, JSON.stringify({ event: "undo", id: "u1" }));
+        outbox.enqueue(null, JSON.stringify({ event: "storage_quota", id: "q1" }));
+        clock += 25 * 3600_000;
+        outbox.expireOlderThan(clock - 24 * 3600_000);
+        outbox.enqueue("message:m2", ev(2));
+        outbox.markDead([outbox.list({ status: "pending" })[0].seq], "HTTP 400");
+        queue(3);
+        assert.equal(outbox.requeueExpired(), 2);
+        assert.equal(outbox.requeueExpired(), 0, "asked twice, sent once");
+        assert.deepEqual(
+            outbox.list({ status: "dead" }).map((r) => JSON.parse(r.body).id),
+            ["q1", "m2"],
+        );
+        const f = fakeFetch();
+        await dispatcher(f, { maxAgeMs: 24 * 3600_000 }).drain();
+        assert.deepEqual(ids(f.calls), ["m3", "m1", "u1"]);
+        const m1 = JSON.parse(f.calls[1].body);
+        assert.deepEqual([m1.recovered, m1.timestamp], [true, 5]);
+        assert.equal(JSON.parse(f.calls[0].body).recovered, undefined);
+    });
+
+    it("the requeued messages survive a restart", () => {
+        queue(1);
+        clock += 25 * 3600_000;
+        outbox.expireOlderThan(clock - 24 * 3600_000);
+        outbox.requeueExpired();
+        outbox.close();
+        outbox = openOutbox(dir, { now });
+        assert.deepEqual([outbox.stats().pendingRecovered, outbox.stats().dead], [1, 0]);
+    });
 });
 
 describe("status", () => {

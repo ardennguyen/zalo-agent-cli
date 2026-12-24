@@ -13,6 +13,11 @@
  * - `ownMyDocuments` (`ZALO_MCP_OWN_MY_DOCUMENTS`): the account's own messages in its own My Documents reach the agents
  *   (the MCP buffer, the notifier, the webhook), marked `isSelf: true`, so the owner can talk to an assistant there. Off
  *   by default: every message the account sends itself stays out, as before. See resolveOwnMyDocuments.
+ * - `clientEvents` (`ZALO_MCP_CLIENT_EVENTS`): what a chat client on this server needs beside the incoming messages: the
+ *   messages the account sends itself, live reactions and reads on another device, in the live buffer only
+ *   (src/mcp/client-events.js). Off by default. See resolveClientEvents.
+ * - `preapproveVoiceToText` (`ZALO_MCP_PREAPPROVE_VOICE_TO_TEXT`): `zalo_write` `voice-to-text`, and no other write, runs on
+ *   the call's own `confirm: true`. Off by default. See resolvePreapproveVoiceToText.
  * - `readMarks` (`ZALO_MCP_READ_MARKS`): whether the agents and the add-ons working on the account may mark its chats read
  *   on Zalo on their own (`on`), or leave them unread for the account owner (`off`, the default). Nothing in the engine marks
  *   a chat read by itself either way: a zalo_conversation `read` or `seen` asked for still marks, and says the setting.
@@ -138,15 +143,36 @@ export function resolveAllowPinArgument({ config, env = process.env, accountId, 
  * @param {string} [sources.accountId]
  * @returns {{enabled: boolean, source: string}}
  */
-export function resolveOwnMyDocuments({ config, env = process.env, accountId, policy } = {}) {
-    for (const [value, source] of layers(
-        "ZALO_MCP_OWN_MY_DOCUMENTS",
-        config?.ownMyDocuments,
-        "ownMyDocuments",
-        env,
-        accountId,
-        livePolicy(policy, accountId)?.ownMyDocuments,
-    )) {
+export function resolveOwnMyDocuments(sources = {}) {
+    return yesNo("ZALO_MCP_OWN_MY_DOCUMENTS", "ownMyDocuments", sources);
+}
+
+/**
+ * Whether the live buffer also carries what a chat client needs beside the incoming messages (`clientEvents`): the
+ * account's own messages, live reactions and reads on another device (src/mcp/client-events.js).
+ *
+ * @param {{config?: {clientEvents?: unknown}|null, env?: NodeJS.ProcessEnv, accountId?: string}} [sources]
+ * @returns {{enabled: boolean, source: string}}
+ */
+export function resolveClientEvents(sources = {}) {
+    return yesNo("ZALO_MCP_CLIENT_EVENTS", "clientEvents", sources);
+}
+
+/**
+ * Whether the owner approved `voice-to-text` ahead of time (`preapproveVoiceToText`): the call still says
+ * `confirm: true`, and every other write stays asked for, the other private ones included. No MCP tool sets it.
+ *
+ * @param {{config?: {preapproveVoiceToText?: unknown}|null, env?: NodeJS.ProcessEnv, accountId?: string}} [sources]
+ * @returns {{enabled: boolean, source: string}}
+ */
+export function resolvePreapproveVoiceToText(sources = {}) {
+    return yesNo("ZALO_MCP_PREAPPROVE_VOICE_TO_TEXT", "preapproveVoiceToText", sources);
+}
+
+/** A yes/no setting through the layers, false when none sets it. */
+function yesNo(envName, key, { config, env = process.env, accountId, policy } = {}) {
+    const live = livePolicy(policy, accountId)?.[key];
+    for (const [value, source] of layers(envName, config?.[key], key, env, accountId, live)) {
         if (value === undefined || value === null || value === "") continue;
         if (value === true || value === false) return { enabled: value, source };
         const v = String(value).trim().toLowerCase();
@@ -404,6 +430,39 @@ export function resolveMediaStore(accountId, { policy } = {}) {
     return { mode: "all", kinds: new Set(MEDIA_KINDS) };
 }
 
+/** The largest file fetched ahead of being opened in a conversation `media.onOpen` lists: Zalo's own limit for that. */
+export const ON_OPEN_MAX_BYTES = 30 * 1024 * 1024;
+
+/**
+ * The conversations whose videos and large files are fetched only when somebody opens the message (`media.onOpen` in
+ * the runtime policy: `threads`, `maxBytes`), or null for none, the default.
+ *
+ * @param {string|null|undefined} accountId
+ * @param {{policy?: object|null}} [opts] - `policy`: pin the live policy (tests)
+ * @returns {{threads: Set<string>, maxBytes: number}|null}
+ */
+export function resolveMediaOnOpen(accountId, { policy } = {}) {
+    const v = livePolicy(policy, accountId)?.media?.onOpen;
+    const threads = new Set((Array.isArray(v?.threads) ? v.threads : []).map(String));
+    return threads.size ? { threads, maxBytes: sizeInBytes(v.maxBytes) ?? ON_OPEN_MAX_BYTES } : null;
+}
+
+/**
+ * Whether an attachment waits until its message is opened: in a listed conversation, a video, anything over the limit,
+ * or a file whose size Zalo did not give.
+ *
+ * @param {ReturnType<typeof resolveMediaOnOpen>} rule
+ * @param {string} threadId
+ * @param {{kind?: string, size?: number}|null|undefined} att
+ * @returns {boolean}
+ */
+export function mediaWaitsForOpen(rule, threadId, att) {
+    if (!rule || !att || !rule.threads.has(String(threadId))) return false;
+    if (att.kind === "video") return true;
+    const size = Number(att.size);
+    return size > 0 ? size > rule.maxBytes : att.kind === "file";
+}
+
 /**
  * The cap on the decrypted tempfile copies (`retention.mediaTempCap`), in bytes, or null for none.
  *
@@ -412,7 +471,11 @@ export function resolveMediaStore(accountId, { policy } = {}) {
  * @returns {number|null}
  */
 export function resolveMediaTempCap(accountId, { policy } = {}) {
-    const v = livePolicy(policy, accountId)?.retention?.mediaTempCap;
+    return sizeInBytes(livePolicy(policy, accountId)?.retention?.mediaTempCap);
+}
+
+/** A checked policy size (`"30MB"`, or bytes) as a number of bytes; null for none ("unlimited" included). */
+function sizeInBytes(v) {
     if (typeof v === "number") return Number.isSafeInteger(v) && v > 0 ? v : null;
     const m = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb|tb)?$/i.exec(String(v ?? "").trim());
     if (!m) return null;

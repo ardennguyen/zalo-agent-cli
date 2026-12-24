@@ -44,7 +44,9 @@ import {
     resolveApproval,
     resolveHiddenChats,
     resolveMediaDelivery,
+    resolveClientEvents,
     resolveOwnMyDocuments,
+    resolvePreapproveVoiceToText,
     resolveReadMarks,
     resolveMediaLinkAuth,
     resolveUploads,
@@ -185,6 +187,8 @@ export function describeEffective(ownId, config = {}, { publicUrl = null, extra 
         confirmMode: resolveConfirmMode({ config, accountId: ownId }),
         hiddenChats: resolveHiddenChats({ config, accountId: ownId }),
         ownMyDocuments: resolveOwnMyDocuments({ config, accountId: ownId }),
+        clientEvents: resolveClientEvents({ config, accountId: ownId }),
+        preapproveVoiceToText: resolvePreapproveVoiceToText({ config, accountId: ownId }),
         readMarks: resolveReadMarks({ config, accountId: ownId }),
         approval: resolveApproval({ config, accountId: ownId }),
         media: {

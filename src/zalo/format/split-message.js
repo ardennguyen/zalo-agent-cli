@@ -140,12 +140,19 @@ function chooseCut(text, pos, end) {
  *
  * @param {{text: string, styles?: Array<{start: number, len: number, st: string}>, mentions?: Array<{pos: number, len: number, uid: string}>}} message
  * @param {number} [limit] - bytes per part
+ * @param {{later?: ((part: {text: string, styles: object[], mentions: object[]}) => object)|null}} [o] - `later`: what
+ *   each part after the first becomes before it is sent (text put in front, its ranges moved); counted against the limit
  * @returns {Array<{text: string, styles: object[], mentions: object[]}>} at least one part
  */
-export function splitMessage({ text, styles = [], mentions = [] }, limit = MESSAGE_BYTE_LIMIT) {
+export function splitMessage({ text, styles = [], mentions = [] }, limit = MESSAGE_BYTE_LIMIT, { later = null } = {}) {
     if (cost(text, styles) <= limit) return [{ text, styles, mentions }];
 
     const parts = [];
+    const finish = (part) => (later && parts.length > 0 ? later(part) : part);
+    const costOf = (from, to) => {
+        const part = finish({ text: text.slice(from, to), styles: clipStyles(styles, from, to), mentions: [] });
+        return cost(part.text, part.styles);
+    };
     let pos = 0;
     while (pos < text.length) {
         // The farthest end this part can reach inside the budget (always at least one character).
@@ -153,7 +160,7 @@ export function splitMessage({ text, styles = [], mentions = [] }, limit = MESSA
         let hi = text.length;
         while (lo < hi) {
             const mid = Math.ceil((lo + hi) / 2);
-            if (cost(text.slice(pos, mid), clipStyles(styles, pos, mid)) <= limit) lo = mid;
+            if (costOf(pos, mid) <= limit) lo = mid;
             else hi = mid - 1;
         }
         let cut = lo;
@@ -173,13 +180,15 @@ export function splitMessage({ text, styles = [], mentions = [] }, limit = MESSA
         const body = raw.trimEnd();
         if (body.length > 0) {
             const end = pos + body.length;
-            parts.push({
-                text: body,
-                styles: clipStyles(styles, pos, end),
-                mentions: mentions
-                    .filter((m) => m.pos >= pos && m.pos + m.len <= end)
-                    .map((m) => ({ ...m, pos: m.pos - pos })),
-            });
+            parts.push(
+                finish({
+                    text: body,
+                    styles: clipStyles(styles, pos, end),
+                    mentions: mentions
+                        .filter((m) => m.pos >= pos && m.pos + m.len <= end)
+                        .map((m) => ({ ...m, pos: m.pos - pos })),
+                }),
+            );
         }
         pos = cut;
         // Trim each remainder: the whitespace at a cut belongs to no part.

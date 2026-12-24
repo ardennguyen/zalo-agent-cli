@@ -54,7 +54,7 @@ máy chủ đang chạy. Tệp và biến môi trường chỉ được đọc m
 | môi trường | `.env`, `--env-file`, `EnvironmentFile` của systemd (chỉ để khởi động: port, địa chỉ bind, `publicUrl`, bộ cung cấp khóa, *tham chiếu* tới thông tin xác thực admin) |
 | **chính sách** | theo tenant `<CONFIG_DIR>/tenants/<tenantId>.json` (cho tài khoản của các người dùng thuộc tenant và các tài khoản liệt kê trong `quota.tenant.accounts`), rồi theo người dùng `<CONFIG_DIR>/users/<userId>.json` (cho các tài khoản người đó sở hữu), rồi theo tài khoản `<accountDir>/policy.json` |
 
-Chính sách nhận `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `readMarks`, `routing.*`, `approval.*`, `media.deliver`, `media.inlineMaxBytes`,
+Chính sách nhận `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocuments`, `clientEvents`, `preapproveVoiceToText`, `readMarks`, `routing.*`, `approval.*`, `media.store`, `media.onOpen.*`, `media.deliver`, `media.inlineMaxBytes`,
 `media.allowDeliver`, `media.linkTtl`, `media.tempfileTtl`, `media.linkAuth`, `media.linkRateLimit`,
 `media.capability.*`, `media.autoOpen`, `webhook`, `webhookBatchSize`, `webhookMaxAge`, `quota.*`, `retention.*`,
 `groups.onLeave`, `presence.*`, `session.renew.*`, `pages.brand`, `bots`, `botEvents` và `logging.supportContent` (chỉ trong chính sách riêng của tài khoản) và các giới hạn `uploads.*` (trừ `uploads.localPaths`, `localPathRoots` và `allowPrivateUrls`) (`presence.alwaysOn.*` chỉ có trong chính sách của tenant hoặc người dùng;
@@ -240,6 +240,8 @@ Các giới hạn chung mà một console (control plane, CRM) đặt cho từng
 | `limits.accountsPerUser` | tenant (mặc định cho mỗi người dùng) hoặc người dùng | số tài khoản tối đa một người dùng được sở hữu: lần ghi thêm một tài khoản nữa bị từ chối (`409 ACCOUNTS_PER_USER_LIMIT`), một lần thêm bằng QR cũng vậy, trước khi đăng nhập bắt đầu. Hạ giới hạn thì không xóa gì |
 | `limits.usersPerTenant` | tenant | số người dùng tối đa của một tenant: người dùng mới hoặc chuyển vào khi đã đủ bị từ chối (`409 USERS_PER_TENANT_LIMIT`) |
 | `media.store` | mọi nơi | `all` (mặc định), `none` (chỉ lưu chữ) hoặc danh sách loại (`["photo", "voice"]`): bộ tải media duy nhất không tải loại nào khác, dù cho listener, `sync-media`, một lần khôi phục hay `zalo_view_media` (trả `MEDIA_NOT_STORED`); các dòng tin nhắn vẫn được lưu như thường |
+| `media.onOpen.threads` | không có (tắt) | các cuộc trò chuyện (id dạng chữ, `["<threadId>"]`) mà video, tệp lớn hơn `media.onOpen.maxBytes` và tệp không rõ dung lượng được để lại trên Zalo cho tới khi có người mở tin nhắn: `zalo_view_media`, hoặc `zalo-agent sync-media --msg <msgId>`. Mọi lần tải khác đều để chúng ở trạng thái chờ, kể cả bước media của một lần sync; ảnh và tin thoại dưới giới hạn vẫn được tải như thường. **Link của Zalo có hạn: tệp để lâu mới mở lần đầu có thể đã mất.** Zalo không có quy tắc riêng cho từng cuộc trò chuyện như vậy. Chỉ đặt trong chính sách riêng của tài khoản: `zalo-agent policy set media.onOpen.threads <id>,<id>` |
+| `media.onOpen.maxBytes` | `"30MB"` | tệp lớn nhất được tải khi chưa ai mở trong các cuộc trò chuyện đó (30 MB là mức chính Zalo tải sẵn) |
 
 Các route của admin API (cùng thông tin xác thực admin; mọi lần từ chối có một `code` ổn định bên cạnh `error`):
 
@@ -355,6 +357,8 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
 "routing": {
   "marks": "shown",
   "presenceWindow": "90s",
+  "aiMarkRequired": false,
+  "unmarkedCredentials": [],
   "agents": [
     {"slug": "dev", "name": "Dev", "credential": "apikey:0123456789ab"},
     {"slug": "ai", "name": "AI", "kind": "companion", "credential": "apikey:ba9876543210", "mark": "🤖 AI:"},
@@ -385,6 +389,22 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   (`shown`, mặc định, hoặc `hidden`) và **`markDisplay`** của agent (`inherit`, mặc định, `everywhere`, `owner`,
   `none`): `everywhere`, hoặc `inherit` khi dấu hiện, là `assistant`; `none`, `owner`, hoặc `inherit` khi dấu ẩn, là
   `me`.
+- **`aiMarkRequired`** (4.1.0; `true` hoặc `false`, mặc định `false`: không gì thay đổi): với `true`, mọi văn bản
+  một bên gọi MCP gửi đều bắt đầu bằng `🤖`, để không ai nhầm lời của AI là lời của người. Giọng `assistant` dùng dấu của
+  agent, thêm `🤖 ` vào trước dấu riêng chưa bắt đầu bằng nó; giọng `me`, bên gọi không gắn với agent nào và bên gọi gắn
+  với agent đang tắt chỉ có `🤖`, không có tên. Máy chủ tự thêm và không bên gọi nào tắt được; văn bản đã bắt đầu bằng
+  đúng dấu đó không bị thêm lần nữa, và phần chữ sau `🤖` trơn mà đọc như một cái tên (`Lưu ý: …`) được xuống dòng. Ngoài
+  `zalo_send_message`, dấu có ở ghi chú, tiêu đề nhắc hẹn, câu hỏi bình chọn và các lựa chọn thêm vào sau, lời nhắn kết
+  bạn, tin trả lời tự động, và văn bản, chú thích của `oa msg`, `oa group send`, `bot send…` qua `zalo_official`
+  (`request-info`: tiêu đề). Không gắn được vào nội dung không có chữ riêng (sticker, tin thoại, danh thiếp, thẻ ngân
+  hàng, GIF, tệp không có chú thích trên Zalo Bot), tin chuyển tiếp, mẫu ZBS, bài viết OA, nội dung chuyển khoản, tên hay
+  mục hồ sơ, và tin nhắn nhanh đã lưu. Khi văn bản bị tách thành nhiều tin, tin đầu có dấu và mỗi
+  tin sau có `🤖` trơn, vẫn trong giới hạn của Zalo. Agent được báo điều này khi kết nối, và không bao giờ được
+  chối mình là AI khi có người thật lòng hỏi.
+- **`unmarkedCredentials`** (4.1.0; danh sách tối đa 50, mặc định rỗng): khi bật `aiMarkRequired`, các thông tin
+  xác thực mà con người hoặc chính dịch vụ dùng để viết, theo dạng `credential` của agent; văn bản của chúng giữ như khi
+  không có `aiMarkRequired`. Một client OAuth bao gồm các lần cấp quyền của nó, trừ lần đăng nhập cho địa chỉ riêng của
+  một agent (ghi `connector:<slug>` của nó). Trong policy đang chạy, chỉ đặt được ở policy riêng của tài khoản.
 - **`type`**: `service` (mặc định cho loại `companion`) hoặc `client` (mặc định cho mọi loại khác). Dịch vụ được đánh
   thức khi có tin: luôn `ready` (sẵn sàng), không bao giờ vắng, và chỉ khi tắt (`enabled: false`) thì tin của nó mới
   không tới. Client (ứng dụng tương tác, như một phiên MCP có thể đóng) có thể ngoại tuyến (bên dưới). Đặt trên bản ghi, không bao giờ đoán
@@ -476,7 +496,8 @@ là của chủ với `senders: owner`.
 **`routing.callNames`** (tài khoản, 3.9.2) `{"<slug của Trợ lý>": ["@AI", "Shop AI", ...]}`, tối đa 50 mục, mỗi mục 20
 tên: tên gọi (handle) và các từ gọi của Trợ lý, như console hiển thị. Mỗi tên gọi nó: `@Tên` hoặc `#Tên` trong ba từ
 đầu, `#Tên` ở cuối, hoặc tên trơn là cả tin nhắn hoặc theo sau là "," hay ":" ("AI, …", "Shop AI: …"), kể cả tên nhiều
-từ ("@Shop AI chào"); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ mở đầu một câu ("AI là gì…") là lời của chính
+từ ("@Shop AI chào"); không phân biệt hoa thường và dấu tiếng Việt, và các từ có thể viết liền (4.1.0: `@BeNa`,
+`@Bé Na` và `#bena` đều gọi "Bé Na"; từ kích hoạt của luồng vẫn so đúng như đã viết); không bao giờ trong dấu ngoặc kép. Tên trơn chỉ mở đầu một câu ("AI là gì…") là lời của chính
 người gửi. Từ bất kỳ ai (4.0.0), theo các quy tắc gọi ở trên (trong nhóm, sau khi nhắc tới tài khoản, trừ khi chính tài
 khoản gửi). Tên ở đầu tin được bỏ khỏi văn bản như `strip` của từ kích hoạt. **Từ 4.0.0 tên ghi cho agent khác không gọi
 ai**: agent được phân công chỉ được gọi bằng từ kích hoạt của các luồng tới nó (chúng vẫn dùng được trong My Documents
@@ -579,7 +600,9 @@ chủ không bao giờ làm lời gọi thành mơ hồ (`routing.peers` chọn 
   đến (`threadId`, `msgId`) cho agent khác (`to`, `reason` tùy chọn), agent đó nhận tin trong hàng đợi như được định
   tuyến cho nó (`route.by: "handoff"`, `route.handoff: {from, reason}`, `call.by: "handoff"`; tin trả lời trích tin đó
   tới agent đó), không gì được gửi vào cuộc trò chuyện, mỗi tin một lần; agent ngoại tuyến thì tin chờ nó kèm thông báo vắng mặt (`calls`, trả về `[]`, và `done`, trả về `{closed: [], open: []}`, vẫn
-  được nhận thêm một phiên bản); API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
+  được nhận thêm một phiên bản). `resend` (kết nối của Trợ lý, hoặc kết nối không gắn agent nào) đưa lại vào hàng đợi
+  những tin đã vào dead-letter chỉ vì bên nhận webhook vắng mặt lâu hơn `webhookMaxAge`: chúng được giao lại sau các tin
+  mới, kèm `recovered: true`, và câu trả lời cho biết số tin (`resent`). API admin trả lời cùng phép thử ở `POST /access/<ownId>/route-test`
   (với luồng chưa lưu, cho ô thử của console; `message` nhận `threadId`, `threadType`, `senderId`, `fromOwner`,
   `fromDevice`, `text`, `kind`, `channel`, `myDocuments`, `mentionsMe`, `bareText`, `labels`).
 - **Bảng điều khiển xem bộ phân công đang chạy** (`POST /access/<ownId>/routing`, `{action, ...}`, do daemon của tài
@@ -940,6 +963,8 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_MCP_CONFIRM_MODE` | có | ai xác nhận một thao tác không hoàn tác được của tool (thu hồi, xóa, rời nhóm, …): `agent` (mặc định; bên gọi gửi `confirm: true`), `human` (server tự hỏi người dùng: ngay trong lệnh gọi với client 2026-07-28 hỗ trợ form, qua stdio hay HTTP; qua MCP form elicitation khi chạy stdio với client cũ hơn; còn lại qua một trang duyệt dùng một lần có link trong kết quả, dùng được cả qua HTTP) hoặc `off` (không hỏi; `zalo_write` vẫn cần `confirm`) | | `confirmMode` |
 | `ZALO_MCP_HIDDEN_CHATS` | có | MCP server cho thấy gì về các cuộc trò chuyện ẩn: `exclude` (mặc định: bỏ khỏi mọi danh sách, tìm kiếm, lịch sử và sự kiện), `contentless` (bỏ khỏi danh sách; sự kiện trong đó chỉ đến dưới dạng `{event, hidden: true}`, không có thread id hay nội dung) hoặc `include` (hiện như mọi cuộc khác: giao chúng cho agent) | | `hiddenChats` |
 | `ZALO_MCP_OWN_MY_DOCUMENTS` | có | `true` chuyển tin nhắn chính tài khoản gửi trong My Documents của mình (Cloud của tôi, `me`) tới agent: `zalo_get_messages`, `zalo_wait_for_message`, notifier và webhook, mỗi tin có `isSelf: true`, để chủ tài khoản trò chuyện với trợ lý ở đó. Mọi tin tự gửi khác vẫn bị bỏ, và tin trả lời của chính agent qua `zalo_send_message` không quay lại agent. Mặc định `false`: không tin tự gửi nào tới agent | | `ownMyDocuments` |
+| `ZALO_MCP_CLIENT_EVENTS` | có | `true` thêm vào bộ đệm trực tiếp những gì một ứng dụng chat cần: mọi tin chính tài khoản gửi (`isSelf: true`, `sentFrom` là `device` hoặc `engine`), và các sự kiện hệ thống `reaction` (`threadId`, `threadType`, `msgIds`, `userId`, `isSelf`, `removed`) và `read_state` (`threadId`, `threadType`, `lastReadMsgId`, `marked`), chỉ có id. Mỗi mục có `forClient: true` và chỉ tới kết nối của chính chủ tài khoản không gắn với agent nào (`zalo_get_messages`, `zalo_wait_for_message`) và `mcp wait --client-events`; agent, Companion, `/events/wait` và webhook nhận đúng như trước. Tin của chat ẩn theo `hiddenChats`, sự kiện của chat ẩn chỉ có khi `include`. Mặc định `false` | | `clientEvents` |
+| `ZALO_MCP_PREAPPROVE_VOICE_TO_TEXT` | có | `true` cho `zalo_write` `voice-to-text` chạy với `confirm: true` của chính lệnh gọi, không hỏi người nào kể cả khi `confirmMode: "human"`. Mọi lệnh ghi khác vẫn phải xác nhận. Không công cụ MCP nào đổi được thiết lập này. Mặc định `false` | | `preapproveVoiceToText` |
 | `ZALO_MCP_READ_MARKS` | có | Agent và add-on làm việc trên tài khoản có được tự đánh dấu đã đọc trên Zalo hay không: `off` (mặc định) để mọi cuộc trò chuyện vẫn chưa đọc cho chủ tài khoản trên điện thoại và máy tính, `on` dành cho tài khoản tự động hoàn toàn. Engine không tự đánh dấu đã đọc trong cả hai trường hợp: `zalo_conversation` `read` và `seen` chỉ đánh dấu khi được gọi, và phản hồi ghi rõ cài đặt (`readMarks`, `readMarksSource`). Không phải con trỏ cục bộ: `zalo_mark_read` không đánh dấu gì trên Zalo. CLI không đọc biến này (`conv read` và `msg seen` cần `--read`) | | `readMarks` |
 | `ZALO_MCP_AGENT` | không | Tên người gọi của máy chủ stdio cục bộ: là `stdio:<tên>` cho khối `routing` (chữ thường, số, `-`). Chưa đặt: `stdio` | | |
 | `ZALO_MCP_SKILLS_DIR` | không | Thư mục skill (mỗi skill là một thư mục có `SKILL.md`) mà máy chủ MCP phục vụ cho client hỗ trợ skill qua MCP (skills extension). Chưa đặt: thư mục `skills/` của gói (tám skill MCP; `zalo-cli`, dành cho shell, không được phục vụ). Skill nào có `metadata` trong frontmatter ghi `"mcp": "false"` thì bị bỏ ra. Thư mục không có hoặc rỗng thì không phục vụ skill nào | | |
@@ -1046,8 +1071,10 @@ Các API chính thức không có khóa `mcp-config.json` nào; biến môi trư
 | `confirmMode` | chưa đặt (= `agent`) | `agent`, `human` hoặc `off`: ai xác nhận một thao tác không hoàn tác được của tool. Đặt `agent` cho AI agent; `human` để server tự hỏi người dùng |
 | `hiddenChats` | chưa đặt (= `exclude`) | `exclude`, `contentless` hoặc `include`: agent thấy gì về trò chuyện ẩn (xem biến ở trên) |
 | `ownMyDocuments` | chưa đặt (= `false`) | `true` chuyển tin của chủ tài khoản trong My Documents của mình tới agent, có `isSelf: true` (xem biến ở trên) |
+| `clientEvents` | chưa đặt (= `false`) | `true` thêm tin chính tài khoản gửi, cảm xúc trực tiếp và việc đọc trên thiết bị khác vào bộ đệm, cho một ứng dụng chat (xem biến ở trên) |
+| `preapproveVoiceToText` | chưa đặt (= `false`) | `true` duyệt trước `zalo_write` `voice-to-text`, và không lệnh ghi nào khác (xem biến ở trên) |
 | `readMarks` | chưa đặt (= `"off"`) | `"on"` cho phép tự đánh dấu đã đọc các cuộc trò chuyện của tài khoản trên Zalo (tài khoản tự động hoàn toàn); `"off"` để chúng chưa đọc cho chủ tài khoản (xem biến ở trên) |
-| `routing` | chưa đặt (không có agent, hiện dấu, `90s`) | `{agents, marks, presenceWindow}`: các agent dùng chung tài khoản, gắn với thông tin xác thực, và dấu của chúng (§1 "Nhiều agent dùng chung một tài khoản") |
+| `routing` | chưa đặt (không có agent, hiện dấu, `90s`) | `{agents, marks, presenceWindow, aiMarkRequired, unmarkedCredentials}`: các agent dùng chung tài khoản, gắn với thông tin xác thực, và dấu của chúng (§1 "Nhiều agent dùng chung một tài khoản") |
 | `bots` | chưa đặt (không bot nào chạy, không gì thay đổi) | `{<bot>: {mode, handler, owners, enabled, pollTimeout, webhookUrl, pacing, quota, name, followUpMinutes}, kickedNotice?: {chat, owner, ownerSignedOut, timeZone}}`: các Zalo Bot của tài khoản mà daemon chạy, và các thông báo chúng gửi khi tài khoản đang mở ở nơi khác (`kickedNotice`, mặc định tiếng Anh trung tính) (mặc định: `webhook` khi bot có `webhookUrl`, nếu không thì `poll` (chỉ để phát triển và thử nghiệm: Zalo không giữ hàng đợi), `companion`, `30` (tối đa 50), `1s` mỗi cuộc trò chuyện, `10` lần mỗi giây mỗi bot, `3000` mỗi tháng, không `name`, `15` phút tiếp nối); token đến qua admin API, không bao giờ ở đây ([zalo-bot.vi.md](zalo-bot.vi.md#trong-daemon-của-tài-khoản-kênh-bot)) |
 | `botEvents` | chưa đặt | `{url}`: luồng sự kiện của edge mà các bot chế độ webhook được kéo từ đó ([zalo-bot.vi.md](zalo-bot.vi.md#4-chế-độ-webhook-luồng-sự-kiện-của-edge)) |
 | `allowPinArgument` | chưa đặt (= `false`) | `true` cho các tool trò chuyện ẩn nhận PIN qua input; khi đó PIN nằm trong log của client |

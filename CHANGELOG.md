@@ -9,6 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.1.0] — 2026-12-25
+
+**4.1 gives a chat client what it needs to draw a conversation, and stops losing messages around a dropped
+connection.** History says who reacted, which sticker, how a text is formatted; the conversation list comes with last
+messages, unread counts and pins. Everything new is off or additive: an upgrade from 4.0.0 needs no change.
+
 #### Added
 
 Asked for by [@kenshei](https://github.com/kenshei), who builds a chat client on this server and sent patches for each:
@@ -1674,7 +1680,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.0.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.1.0...v3.0-dev
+[4.1.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.1.0
 [4.0.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.0.0
 [3.17.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.17.0
 [3.16.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.16.3

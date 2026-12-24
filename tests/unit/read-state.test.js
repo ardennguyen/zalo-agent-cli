@@ -317,6 +317,21 @@ describe("getReadStates -- what conv recent and the MCP show", () => {
         assert.deepEqual(st, { lastReadMsgId: "7000000000002", lastReadTs: 5, unreadMarked: false, unreadAfter: 2 });
     });
 
+    it("does not read what is older than the watermark, and counts the same", () => {
+        const DAY = 86_400_000;
+        const at = (n) => 1_700_000_000_000 + n * DAY;
+        for (let i = 0; i < 5; i++) msg(`700000000000${i}`, { timestamp: at(i) }); // read long ago
+        msg("7000000000010", { timestamp: at(30) });
+        msg("7000000000011", { timestamp: at(30) - 60_000 }); // later id, clock a minute behind
+        msg("7000000000012", { timestamp: at(31) });
+        recordReadWatermark({ threadId: GROUP, msgId: "7000000000010", ts: at(40) }); // read days after it came
+        assert.equal(getReadStates([GROUP], OWN).get(GROUP).unreadAfter, 2);
+        // The watermark's message is not cached: counted from the start, as before.
+        recordReadWatermark({ threadId: GROUP, msgId: "7000000000020", ts: at(41) });
+        msg("7000000000021", { timestamp: at(2) });
+        assert.equal(getReadStates([GROUP], OWN).get(GROUP).unreadAfter, 1);
+    });
+
     it("says nothing is known, not that all is read, before any report", () => {
         upsertConvState({ threadId: GROUP, unreadMarked: true, unreadMarkedAt: 1 });
         msg("7000000000001");

@@ -44,6 +44,9 @@ Also new:
   request, each field only where it is known: `lastMessage` (`msgId`, `senderId`, `senderName`, `fromMe`, `type`, one line
   of `text`, `at`), `unreadCount`, `mentioned` (an unread @ of the account or @All, groups) and `pinned`; the tool also
   `avatarUrl` and `memberCount`. A caller who may only see a conversation's name gets no `lastMessage`.
+- **`mediaInCloud` in `zalo_get_history`** (by [@kenshei](https://github.com/kenshei), #98): the message's file is not
+  downloaded, the local zCloud index lists it and the account's cloud key is stored, so `zalo_view_media` can still
+  fetch it. A client can tell an old picture it may open from one that is gone.
 
 #### Changed
 
@@ -62,15 +65,27 @@ Also new:
 
 #### Fixed
 
+- **A file fetched from zCloud is no longer damaged at its end** (by [@kenshei](https://github.com/kenshei), #96). In
+  the block-by-block kind only full 4096-byte blocks are encrypted; the shorter last one was decrypted all the same,
+  which scrambled it. Files fetched before keep the damage until they are fetched again.
 - **A message missed in a drop is no longer skipped when a new one arrives before the catch-up** (reported by
   [@kenshei](https://github.com/kenshei), #86). From the moment the socket is back until a queue's missed messages are
   all in, the saved position stays where it was before the gap, as Zalo keeps it: a live message no longer moves it.
   It survives a catch-up that failed, several reconnects and a restart, so the next connect asks from the same place.
   Live messages are still stored, announced and acknowledged at once.
+- **Media of a restored message whose sender is still unknown is found in zCloud** (by
+  [@kenshei](https://github.com/kenshei), #97). Such a row keeps an opaque sender id, which no zCloud key spells; it
+  now takes the only backup of its client message id in its conversation, and none when there are two.
 - A gap closes when one queue was read in one catch-up and the other in the next, or one queue in parts; before, it
   stayed pending until a phone sync although every message was back.
+- **A restore knows the account's own messages at once** (by [@kenshei](https://github.com/kenshei), #95). Its opaque
+  sender id is read from its profile, so its messages no longer wait for a sender lookup, nor stay under that id when
+  Zalo limits lookups. Rows restored before are not changed.
 - A message the catch-up brought is not announced a second time if Zalo also pushes it live, and what one queue brought
   is handed on as soon as it is stored, not after the other queue answered.
+- **Listing conversations no longer holds up the server on a large cache** (by [@kenshei](https://github.com/kenshei),
+  #94). The unread count read every cached message of every conversation with a read mark; it now starts at the
+  message the mark names, less a day. The counts are the same.
 
 ## [4.0.0] — 2026-12-22
 

@@ -218,7 +218,7 @@ describe("importCloudPrivateKey accepts the PKCS#1 key the phone hands over", ()
 });
 
 describe("decryptCloudBlob, block by block (algoversion 2)", () => {
-    it("opens every 4096-byte block, and a short last one, each from the same IV", async () => {
+    it("opens every full 4096-byte block from the same IV, and leaves a short last one, which is not encrypted", async () => {
         const {
             createCipheriv: cc,
             generateKeyPairSync: gk,
@@ -232,10 +232,12 @@ describe("decryptCloudBlob, block by block (algoversion 2)", () => {
         const key = rb(32);
         const iv = Buffer.concat([rb(12), Buffer.alloc(4)]);
         const parts = [];
-        for (let at = 0; at < plain.length; at += 4096) {
+        let at = 0;
+        for (; at + 4096 <= plain.length; at += 4096) {
             const c = cc("aes-256-ctr", key, iv);
             parts.push(c.update(plain.subarray(at, at + 4096)), c.final());
         }
+        parts.push(plain.subarray(at));
         const wrapped = pe(
             { key: publicKey, padding: k.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" },
             Buffer.concat([key, iv]),

@@ -736,6 +736,25 @@ export class SyncV2 {
         this._senders?.refresh?.();
     }
 
+    /**
+     * The account's own global id, user id and name, from its profile. It is in neither the friend nor the group list, so
+     * without it the account's own messages wait for a sender lookup, and keep the opaque id when Zalo limits those.
+     *
+     * @param {(m: string) => void} log
+     * @returns {Promise<{globalId: string, id: string, name: string}|null>}
+     */
+    async _selfIdentity(log) {
+        if (typeof this.api?.fetchAccountInfo !== "function") return null;
+        try {
+            const p = (await this.api.fetchAccountInfo())?.profile;
+            const id = String(p?.userId || this.accountName || "");
+            return p?.globalId ? { globalId: String(p.globalId), id, name: p.zaloName || p.displayName || "" } : null;
+        } catch (e) {
+            log(`own profile unavailable (${e?.message || e}); own messages wait for the sender lookup`);
+            return null;
+        }
+    }
+
     /** Refresh the active account's own display name via onSelfName if provided. */
     async _refreshSelfName(onSelfName) {
         if (typeof onSelfName !== "function") return;
@@ -998,6 +1017,7 @@ export class SyncV2 {
             (mapped ??= (async () => {
                 threadMap = await threadMapReady;
                 senders = createSenderResolver(this.api, threadMap, {
+                    self: await this._selfIdentity(log),
                     log,
                     signal: opts.signal,
                     resolveUsers: (...a) => lane.run(() => resolveNonFriendDms(...a)),

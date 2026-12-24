@@ -2960,6 +2960,22 @@ export function getCloudItemByZKey(zKey) {
 }
 
 /**
+ * The only zCloud backup filed under one client message id in one conversation, whoever sent it; null when there is
+ * none, or more than one.
+ *
+ * @param {string} prefix - `cliMsgId_conversation_`
+ */
+export function getOnlyCloudItemByZKeyPrefix(prefix) {
+    if (!db) throw new Error("Database not initialized");
+    const from = String(prefix);
+    // "`" is the character after "_": the range is every key that starts with the prefix, read from the zKey index.
+    const rows = db
+        .prepare("SELECT * FROM cloud_items WHERE zKey >= ? AND zKey < ? LIMIT 2")
+        .all(from, `${from.slice(0, -1)}\``);
+    return rows.length === 1 ? rows[0] : null;
+}
+
+/**
  * Advance a message's delivery state.
  *
  * Only ever forwards: a late-arriving "delivered" must not undo a "seen" that
@@ -3477,6 +3493,9 @@ export function recordReadWatermark({ threadId, msgId, ts }) {
     })();
 }
 
+/** How far before the read watermark the unread count starts (see getReadStates). */
+const READ_SLACK_MS = 86_400_000;
+
 /**
  * Where the account stands on reading each conversation: its read watermark,
  * its manual unread mark, and how many messages from others the cache holds
@@ -3498,9 +3517,10 @@ export function getReadStates(threadIds, ownId) {
     const state = db.prepare(
         "SELECT threadId, lastReadMsgId, lastReadTs, unreadMarked FROM conv_state WHERE threadId = ?",
     );
+    const readAt = db.prepare("SELECT timestamp FROM messages WHERE msgId = ? AND threadId = ?");
     const after = db.prepare(
         `SELECT COUNT(*) AS n FROM messages
-     WHERE threadId = ? AND msgId NOT GLOB '*[^0-9]*' AND msgId != ''
+     WHERE threadId = ? AND timestamp >= ? AND msgId NOT GLOB '*[^0-9]*' AND msgId != ''
        AND CAST(msgId AS INTEGER) > CAST(? AS INTEGER)
        AND COALESCE(senderId, '') != ? AND COALESCE(type, '') != 'deleted'`,
     );
@@ -3509,11 +3529,17 @@ export function getReadStates(threadIds, ownId) {
         const row = state.get(String(threadId));
         if (!row) continue;
         const known = /^\d+$/.test(row.lastReadMsgId ?? "");
+        // Ids grow with time, so nothing after the watermark is much older than it: start the count there (the
+        // index on threadId, timestamp) instead of reading the whole conversation. A day of slack covers clock
+        // differences; a watermark whose message is not cached counts from the start.
+        const from = known
+            ? (Number(readAt.get(row.lastReadMsgId, String(threadId))?.timestamp) || 0) - READ_SLACK_MS
+            : 0;
         out.set(String(threadId), {
             lastReadMsgId: known ? row.lastReadMsgId : null,
             lastReadTs: known ? row.lastReadTs : null,
             unreadMarked: Boolean(row.unreadMarked),
-            unreadAfter: known ? after.get(String(threadId), row.lastReadMsgId, String(ownId ?? "")).n : null,
+            unreadAfter: known ? after.get(String(threadId), from, row.lastReadMsgId, String(ownId ?? "")).n : null,
         });
     }
     return out;

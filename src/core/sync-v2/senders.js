@@ -28,6 +28,8 @@ export const SENDER_RETRY_DELAYS_MS = Object.freeze([500, 1500]);
  * @param {Map<string, {id: string, name: string, type: string}>} threadMap
  * @param {object} [options]
  * @param {Function} [options.resolveUsers] - batched global-ID resolver `(api, ids, log, {signal}) => Map`
+ * @param {{globalId: string, id: string, name?: string}|null} [options.self] - the account's own identity, known from
+ *   its profile: its messages never wait for a lookup (nor stay opaque when Zalo limits lookups)
  * @param {Function} [options.log] - diagnostic sink (never stdout in MCP mode)
  * @param {(ms: number) => Promise<void>} [options.sleep] - the pause between attempts (a test seam)
  * @param {AbortSignal} [options.signal] - the restore's cancel
@@ -44,6 +46,7 @@ export function createSenderResolver(
     threadMap,
     {
         resolveUsers = resolveNonFriendDms,
+        self = null,
         log = () => {},
         sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
         signal,
@@ -52,6 +55,8 @@ export function createSenderResolver(
     } = {},
 ) {
     const users = new Map();
+    if (self && NOISED_ID.test(String(self.globalId)) && /^[1-9][0-9]*$/.test(String(self.id)))
+        users.set(String(self.globalId), { id: String(self.id), name: self.name || "" });
     const attempted = new Set();
     const deferredOpaque = new Set();
     const deferredUids = new Set();

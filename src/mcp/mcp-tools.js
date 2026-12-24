@@ -41,6 +41,8 @@ import {
 import { searchPage } from "../core/search.js";
 import { awaitSearchIndex } from "../core/search-index.js";
 import { parsePeriod } from "../utils/date-range.js";
+import { hasCloudKey } from "../core/cloud-key-store.js";
+import { lookupCloudBackup, messageZKey } from "../core/sync-v2/zcloud.js";
 import { downloadSyncedMedia, DOWNLOADABLE_KINDS, fetchJpegTwin, messageAttachment } from "../core/sync-v2/media.js";
 import { mediaPlainSize } from "../core/keystore/media-seal.js";
 import { scopeOfDir } from "../core/keystore/keyring.js";
@@ -680,9 +682,10 @@ export function withCallInput(name, meta) {
 /**
  * One cached message as zalo_get_history returns it.
  * @param {object} m - a `messages` row
+ * @param {string|null} [cloudOwnId] - the account's own id when its files can come from zCloud ({@link cloudOwner})
  * @returns {object}
  */
-function cachedHistoryRow(m) {
+function cachedHistoryRow(m, cloudOwnId = null) {
     return {
         msgId: m.msgId,
         cliMsgId: cachedCliMsgId(m) ?? undefined,
@@ -694,6 +697,7 @@ function cachedHistoryRow(m) {
         type: m.type,
         mediaCached: m.localPath ? true : undefined,
         hasAttachment: m.has_attachment ? true : undefined,
+        mediaInCloud: cloudOwnId && inCloudIndex(m, cloudOwnId) ? true : undefined,
         msgStatus: m.msgStatus ?? undefined,
         replyTo: cachedReplyTo(m),
         // A removed message: `recall` (withdrawn, as Zalo shows "message recalled") or `delete-for-me` (gone from this
@@ -701,6 +705,37 @@ function cachedHistoryRow(m) {
         ...(m.type === "deleted" && { removed: removedAsOf(m) }),
         ...messageExtras(m),
     };
+}
+
+/**
+ * The account's own id when a file of its can come from zCloud, else null: without a stored cloud key nothing there can
+ * be opened, whatever the index lists.
+ *
+ * @param {string|null} ownId
+ * @returns {string|null}
+ */
+function cloudOwner(ownId) {
+    try {
+        return ownId && hasCloudKey(ownId) ? String(ownId) : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Whether a message's file is not downloaded but listed in the local zCloud index, so zalo_view_media can still fetch it.
+ *
+ * @param {object} m - a cached row
+ * @param {string} ownId
+ * @returns {boolean}
+ */
+function inCloudIndex(m, ownId) {
+    if (!m.has_attachment || m.localPath || m.type === "deleted") return false;
+    try {
+        return lookupCloudBackup(m.msgId, messageZKey(m, ownId)).found;
+    } catch {
+        return false; // no index to ask
+    }
 }
 
 /**
@@ -770,14 +805,16 @@ export async function stickerPicture(api, row, buffered, fetchImpl = (...a) => f
  * @param {string} threadId
  * @param {{since: number|null, until: number|null, limit: number}} range - `limit` Infinity: every message in the period
  * @param {object} [nameCache]
+ * @param {string|null} [ownId] - the account's own id
  * @returns {object} tool payload
  */
-function cacheHistoryRange(threadId, { since, until, limit }, nameCache) {
+function cacheHistoryRange(threadId, { since, until, limit }, nameCache, ownId = null) {
     let rows;
     let nextSince = null;
     if (Number.isFinite(limit)) ({ rows, nextSince } = getMessagesInRange(String(threadId), { since, until, limit }));
     else rows = getAllMessagesInRange(String(threadId), { since, until }).rows;
-    const messages = withReactions(rows.map(cachedHistoryRow));
+    const cloudOwnId = cloudOwner(ownId);
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId)));
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
     return {
@@ -808,9 +845,10 @@ function cacheHistoryRange(threadId, { since, until, limit }, nameCache) {
  * @param {number} limit - Infinity: every cached message
  * @param {number} [before] - epoch ms; return messages older than this
  * @param {object} [nameCache]
+ * @param {string|null} [ownId] - the account's own id
  * @returns {object|null} tool payload, or null when the cache is empty/unopened
  */
-function cacheHistory(threadId, limit, before, nameCache) {
+function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
     let rows;
     try {
         rows = getMessages(String(threadId), Number.isFinite(limit) ? limit : -1, before);
@@ -819,7 +857,10 @@ function cacheHistory(threadId, limit, before, nameCache) {
     }
     if (!rows || rows.length === 0) return null;
 
-    const messages = withReactions(rows.map(cachedHistoryRow)).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    const cloudOwnId = cloudOwner(ownId);
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId))).sort(
+        (a, b) => (a.timestamp || 0) - (b.timestamp || 0),
+    );
 
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
@@ -2275,7 +2316,12 @@ export function registerTools(
                 const to = until ?? null;
                 if (from !== null && to !== null && from > to) return err("`since` is after `until`.");
                 try {
-                    const page = cacheHistoryRange(threadId, { since: from, until: to, limit }, nameCache);
+                    const page = cacheHistoryRange(
+                        threadId,
+                        { since: from, until: to, limit },
+                        nameCache,
+                        ownIdOf(api),
+                    );
                     page.threadType = threadType === THREAD_USER ? "dm" : "group";
                     page.messages = await withCurrentSenderNames(
                         api,
@@ -2292,7 +2338,7 @@ export function registerTools(
                 // answers: Zalo returns an empty set for the socket history
                 // request on current accounts, while the cache holds whatever
                 // the listener saw and whatever a transfer sync restored.
-                const cached = cacheHistory(threadId, limit, before, nameCache);
+                const cached = cacheHistory(threadId, limit, before, nameCache, ownIdOf(api));
                 if (cached) {
                     cached.messages = await withCurrentSenderNames(
                         api,

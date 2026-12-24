@@ -44,6 +44,8 @@ Also new:
   request, each field only where it is known: `lastMessage` (`msgId`, `senderId`, `senderName`, `fromMe`, `type`, one line
   of `text`, `at`), `unreadCount`, `mentioned` (an unread @ of the account or @All, groups) and `pinned`; the tool also
   `avatarUrl` and `memberCount`. A caller who may only see a conversation's name gets no `lastMessage`.
+- **`mediaInCloud` in `zalo_get_history`**: the message's file is not downloaded, and the local zCloud index lists it, so
+  `zalo_view_media` can still fetch it. A client can tell an old picture it may open from one that is gone.
 
 #### Changed
 

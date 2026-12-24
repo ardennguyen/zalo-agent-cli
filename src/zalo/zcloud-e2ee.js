@@ -21,7 +21,8 @@
  * with SHA-256, 2048 bits, the private half kept as PKCS#8. Unwrapped, it is the AES key (32 bytes), the IV (12) and,
  * for a whole-file ("linear", `algoversion` 1) blob or the metadata, the GCM tag (16), packed in that order. The data is
  * AES-256-GCM. A block-by-block blob (`algoversion` 2) is AES-256-CTR in 4096-byte blocks: the packed key is the AES key
- * and a 16-byte IV (no tag), and every block starts the counter afresh from that IV.
+ * and a 16-byte IV (no tag), and every full block starts the counter afresh from that IV; a shorter last block is not
+ * encrypted.
  *
  * Where the private key comes from: a client asks `{zcloud}/personalcloud_key/req_cloud_key` (`{device_name,
  * session_id}`), and the phone answers on the chat socket (a `personal_cloud` control) with the key as a Signal message
@@ -184,8 +185,9 @@ export const BLOCK_SIZE = 4096;
 export const CTR_IV_LENGTH = 16;
 
 /**
- * AES-256-CTR, block by block: every 4096-byte block (and the shorter last one) is decrypted on its own, each starting
- * the counter afresh from the same IV. The packed key is the AES key and the 16-byte IV, with no tag.
+ * AES-256-CTR, block by block: every full 4096-byte block is decrypted on its own, each starting the counter afresh
+ * from the same IV. A shorter last block is stored as it is, not encrypted. The packed key is the AES key and the
+ * 16-byte IV, with no tag.
  *
  * @param {Buffer} packed
  * @param {Buffer|Uint8Array} data
@@ -197,9 +199,9 @@ export function openBlocks(packed, data) {
         throw new CloudKeyError("the item's key is not a block-by-block key (AES key and 16-byte IV)");
     }
     const input = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-    const out = Buffer.allocUnsafe(input.length);
-    for (let at = 0; at < input.length; at += BLOCK_SIZE) {
-        const block = input.subarray(at, Math.min(at + BLOCK_SIZE, input.length));
+    const out = Buffer.from(input);
+    for (let at = 0; at + BLOCK_SIZE <= input.length; at += BLOCK_SIZE) {
+        const block = input.subarray(at, at + BLOCK_SIZE);
         const d = createDecipheriv("aes-256-ctr", key, iv);
         Buffer.concat([d.update(block), d.final()]).copy(out, at);
     }

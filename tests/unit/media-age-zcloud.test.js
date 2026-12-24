@@ -71,15 +71,20 @@ function encryptBlob(plain, publicKey) {
     return { enc, wrapped: wrapped.toString("base64") };
 }
 
-/** The block-by-block version: AES-256-CTR per 4096-byte block, each from the same IV; the packed key has no tag. */
+/**
+ * The block-by-block version: AES-256-CTR per full 4096-byte block, each from the same IV, and a shorter last block left
+ * as it is; the packed key has no tag.
+ */
 function encryptBlocks(plain, publicKey) {
     const key = randomBytes(32);
     const iv = Buffer.concat([randomBytes(12), Buffer.alloc(4)]);
     const parts = [];
-    for (let at = 0; at < plain.length; at += 4096) {
+    let at = 0;
+    for (; at + 4096 <= plain.length; at += 4096) {
         const c = createCipheriv("aes-256-ctr", key, iv);
         parts.push(c.update(plain.subarray(at, at + 4096)), c.final());
     }
+    parts.push(plain.subarray(at));
     const wrapped = publicEncrypt(
         { key: publicKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" },
         Buffer.concat([key, iv]),

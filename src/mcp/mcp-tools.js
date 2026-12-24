@@ -41,6 +41,7 @@ import {
 import { searchPage } from "../core/search.js";
 import { awaitSearchIndex } from "../core/search-index.js";
 import { parsePeriod } from "../utils/date-range.js";
+import { hasCloudKey } from "../core/cloud-key-store.js";
 import { lookupCloudBackup, messageZKey } from "../core/sync-v2/zcloud.js";
 import { downloadSyncedMedia, DOWNLOADABLE_KINDS, fetchJpegTwin, messageAttachment } from "../core/sync-v2/media.js";
 import { mediaPlainSize } from "../core/keystore/media-seal.js";
@@ -681,10 +682,10 @@ export function withCallInput(name, meta) {
 /**
  * One cached message as zalo_get_history returns it.
  * @param {object} m - a `messages` row
- * @param {string|null} [ownId] - the account's own id (an own message's zCloud key needs it)
+ * @param {string|null} [cloudOwnId] - the account's own id when its files can come from zCloud ({@link cloudOwner})
  * @returns {object}
  */
-function cachedHistoryRow(m, ownId = null) {
+function cachedHistoryRow(m, cloudOwnId = null) {
     return {
         msgId: m.msgId,
         cliMsgId: cachedCliMsgId(m) ?? undefined,
@@ -696,7 +697,7 @@ function cachedHistoryRow(m, ownId = null) {
         type: m.type,
         mediaCached: m.localPath ? true : undefined,
         hasAttachment: m.has_attachment ? true : undefined,
-        mediaInCloud: m.has_attachment && !m.localPath && inCloudIndex(m, ownId) ? true : undefined,
+        mediaInCloud: cloudOwnId && inCloudIndex(m, cloudOwnId) ? true : undefined,
         msgStatus: m.msgStatus ?? undefined,
         replyTo: cachedReplyTo(m),
         // A removed message: `recall` (withdrawn, as Zalo shows "message recalled") or `delete-for-me` (gone from this
@@ -707,13 +708,29 @@ function cachedHistoryRow(m, ownId = null) {
 }
 
 /**
- * Whether the local zCloud index lists the file of a message, so zalo_view_media can still fetch it.
+ * The account's own id when a file of its can come from zCloud, else null: without a stored cloud key nothing there can
+ * be opened, whatever the index lists.
+ *
+ * @param {string|null} ownId
+ * @returns {string|null}
+ */
+function cloudOwner(ownId) {
+    try {
+        return ownId && hasCloudKey(ownId) ? String(ownId) : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Whether a message's file is not downloaded but listed in the local zCloud index, so zalo_view_media can still fetch it.
  *
  * @param {object} m - a cached row
- * @param {string|null} ownId
+ * @param {string} ownId
  * @returns {boolean}
  */
 function inCloudIndex(m, ownId) {
+    if (!m.has_attachment || m.localPath || m.type === "deleted") return false;
     try {
         return lookupCloudBackup(m.msgId, messageZKey(m, ownId)).found;
     } catch {
@@ -796,7 +813,8 @@ function cacheHistoryRange(threadId, { since, until, limit }, nameCache, ownId =
     let nextSince = null;
     if (Number.isFinite(limit)) ({ rows, nextSince } = getMessagesInRange(String(threadId), { since, until, limit }));
     else rows = getAllMessagesInRange(String(threadId), { since, until }).rows;
-    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, ownId)));
+    const cloudOwnId = cloudOwner(ownId);
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId)));
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
     return {
@@ -839,7 +857,8 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
     }
     if (!rows || rows.length === 0) return null;
 
-    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, ownId))).sort(
+    const cloudOwnId = cloudOwner(ownId);
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId))).sort(
         (a, b) => (a.timestamp || 0) - (b.timestamp || 0),
     );
 

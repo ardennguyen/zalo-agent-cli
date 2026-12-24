@@ -3477,6 +3477,9 @@ export function recordReadWatermark({ threadId, msgId, ts }) {
     })();
 }
 
+/** How far before the read watermark the unread count starts (see getReadStates). */
+const READ_SLACK_MS = 86_400_000;
+
 /**
  * Where the account stands on reading each conversation: its read watermark,
  * its manual unread mark, and how many messages from others the cache holds
@@ -3498,9 +3501,10 @@ export function getReadStates(threadIds, ownId) {
     const state = db.prepare(
         "SELECT threadId, lastReadMsgId, lastReadTs, unreadMarked FROM conv_state WHERE threadId = ?",
     );
+    const readAt = db.prepare("SELECT timestamp FROM messages WHERE msgId = ? AND threadId = ?");
     const after = db.prepare(
         `SELECT COUNT(*) AS n FROM messages
-     WHERE threadId = ? AND msgId NOT GLOB '*[^0-9]*' AND msgId != ''
+     WHERE threadId = ? AND timestamp >= ? AND msgId NOT GLOB '*[^0-9]*' AND msgId != ''
        AND CAST(msgId AS INTEGER) > CAST(? AS INTEGER)
        AND COALESCE(senderId, '') != ? AND COALESCE(type, '') != 'deleted'`,
     );
@@ -3509,11 +3513,17 @@ export function getReadStates(threadIds, ownId) {
         const row = state.get(String(threadId));
         if (!row) continue;
         const known = /^\d+$/.test(row.lastReadMsgId ?? "");
+        // Ids grow with time, so nothing after the watermark is much older than it: start the count there (the
+        // index on threadId, timestamp) instead of reading the whole conversation. A day of slack covers clock
+        // differences; a watermark whose message is not cached counts from the start.
+        const from = known
+            ? (Number(readAt.get(row.lastReadMsgId, String(threadId))?.timestamp) || 0) - READ_SLACK_MS
+            : 0;
         out.set(String(threadId), {
             lastReadMsgId: known ? row.lastReadMsgId : null,
             lastReadTs: known ? row.lastReadTs : null,
             unreadMarked: Boolean(row.unreadMarked),
-            unreadAfter: known ? after.get(String(threadId), row.lastReadMsgId, String(ownId ?? "")).n : null,
+            unreadAfter: known ? after.get(String(threadId), from, row.lastReadMsgId, String(ownId ?? "")).n : null,
         });
     }
     return out;

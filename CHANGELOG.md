@@ -71,6 +71,8 @@ Also new:
   stayed pending until a phone sync although every message was back.
 - A message the catch-up brought is not announced a second time if Zalo also pushes it live, and what one queue brought
   is handed on as soon as it is stored, not after the other queue answered.
+- **Listing conversations no longer holds up the server on a large cache.** The unread count read every cached message of
+  every conversation with a read mark; it now starts at the message the mark names, less a day. The counts are the same.
 
 ## [4.0.0] — 2026-12-22
 

@@ -2960,6 +2960,22 @@ export function getCloudItemByZKey(zKey) {
 }
 
 /**
+ * The only zCloud backup filed under one client message id in one conversation, whoever sent it; null when there is
+ * none, or more than one.
+ *
+ * @param {string} prefix - `cliMsgId_conversation_`
+ */
+export function getOnlyCloudItemByZKeyPrefix(prefix) {
+    if (!db) throw new Error("Database not initialized");
+    const from = String(prefix);
+    // "`" is the character after "_": the range is every key that starts with the prefix, read from the zKey index.
+    const rows = db
+        .prepare("SELECT * FROM cloud_items WHERE zKey >= ? AND zKey < ? LIMIT 2")
+        .all(from, `${from.slice(0, -1)}\``);
+    return rows.length === 1 ? rows[0] : null;
+}
+
+/**
  * Advance a message's delivery state.
  *
  * Only ever forwards: a late-arriving "delivered" must not undo a "seen" that

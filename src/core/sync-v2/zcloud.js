@@ -10,6 +10,7 @@ import {
     countThreadUpTo,
     getCloudItemByMsgId,
     getCloudItemByZKey,
+    getOnlyCloudItemByZKeyPrefix,
     removeCloudItemsBefore,
     removeCloudItemsByZKey,
     removeCloudItemsExcept,
@@ -349,7 +350,9 @@ export function messageZKey(row, ownId = null) {
  *
  * The queue's `glbMsgId` is the literal "0" for about three quarters of its entries, so the message id alone finds
  * few of them. Zalo joins on `cliMsgId_conversation_sender` ({@link messageZKey}); that key is tried first and
- * the message id second.
+ * the message id second. A restored row whose sender was never looked up (a rate limit, ./deferred-names.js) still has
+ * the opaque sender id, which no key in the queue spells: it takes the only backup of that client message id in that
+ * conversation.
  *
  * @param {string} msgId - the message's global id
  * @param {string|null} [zKey] - the message's queue key ({@link messageZKey})
@@ -360,6 +363,8 @@ export function lookupCloudBackup(msgId, zKey = null) {
     if (!item && msgId !== undefined && msgId !== null && msgId !== "" && String(msgId) !== "0") {
         item = getCloudItemByMsgId(String(msgId));
     }
+    const opaque = item ? null : /^(.+_)[0-9A-V]{32}$/.exec(String(zKey ?? ""));
+    if (opaque) item = getOnlyCloudItemByZKeyPrefix(opaque[1]);
     if (item) return { found: true, conclusive: true, item };
     return {
         found: false,

@@ -69,6 +69,9 @@ Also new:
   Live messages are still stored, announced and acknowledged at once.
 - A gap closes when one queue was read in one catch-up and the other in the next, or one queue in parts; before, it
   stayed pending until a phone sync although every message was back.
+- **A restore knows the account's own messages at once.** Its opaque sender id is read from its profile, so its messages
+  no longer wait for a sender lookup, nor stay under that id when Zalo limits lookups. Rows restored before are not
+  changed.
 - A message the catch-up brought is not announced a second time if Zalo also pushes it live, and what one queue brought
   is handed on as soon as it is stored, not after the other queue answered.
 - **Listing conversations no longer holds up the server on a large cache.** The unread count read every cached message of

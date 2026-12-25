@@ -805,6 +805,14 @@ describe("action tools: what the replies say", () => {
 });
 
 describe("zalo_cloud apply", () => {
+    it("takes the message ids zalo_get_history gives, and nothing that is not a number", () => {
+        const schema = tools({ api: fakeApi().api }).map.get("zalo_cloud").meta.inputSchema;
+        assert.equal(schema.safeParse({ action: "plan", msgIds: ["9100"] }).success, true);
+        for (const bad of ["d", "91a", ""]) {
+            assert.equal(schema.safeParse({ action: "plan", msgIds: [bad] }).success, false, bad);
+        }
+    });
+
     it("deletes the message behind each planned item for this account, as `cloud apply` does", async () => {
         upsertCloudItem({
             noiseId: "cloudA",

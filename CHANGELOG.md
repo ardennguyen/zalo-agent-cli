@@ -9,6 +9,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.2.0] — 2026-12-25
+
+**4.2 lets the owner say what each agent may do on its own, and goes back for messages an older engine missed.**
+Everything new is off or additive: an upgrade from 4.1.0 needs no change.
+
 #### Added
 
 - **`routing.agents[i].powers`** (optional): what one agent may do on its own. `work: false` lets it only answer: in the
@@ -32,6 +37,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   when the queue proves it still held all of it; else it stays pending and `zalo-agent sync` is still offered.
 - **A catch-up that did not finish is tried again on the same connection** (#86), after 1, 4, 15 and 60 minutes, instead
   of only at the next connect. It stops when the connection drops or Zalo answers with an error.
+- **`zalo_cloud` `plan` and `apply` accept `msgIds`.** The input check refused every real message id.
 
 ## [4.1.0] — 2026-12-25
 
@@ -1704,7 +1710,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.1.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.2.0...v3.0-dev
+[4.2.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.2.0
 [4.1.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.1.0
 [4.0.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.0.0
 [3.17.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.17.0

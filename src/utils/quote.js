@@ -9,45 +9,71 @@
  * live only in `messages.raw_data` in the local SQLite cache, which is why
  * `--quote` is a cache lookup rather than a pure argument transform.
  *
- * **Text** and **picture** messages can be quoted. A picture is quoted as Zalo's
- * own apps do it: an empty `qmsg`, the picture's client type (32, 37, 49), and in
- * a group the picture itself as `qmsgAttach`. The other kinds are refused.
+ * **Text** and **picture** messages can be quoted. A picture is quoted as Zalo does
+ * it: an empty `qmsg`, the picture's client type (32, 37, 49), and the picture itself
+ * as `qmsgAttach`, in a 1-1 conversation as in a group. The other kinds are refused.
  *
  * The sync path stores a *placeholder* string ("[Hình ảnh]", "[Sticker]",
  * "[File] …") as the content of an attachment, so the kind is read from the
  * row's classified `type`, never from the shape of its content.
  */
+import { jpegTwinUrl } from "../core/sync-v2/media.js";
 
 /** The picture kinds that can be quoted, by the row's `type`, with the `msgType` each goes out as. */
 const PICTURE_MSG_TYPE = { photo: "chat.photo", image: "chat.photo", gif: "chat.gif", doodle: "chat.doodle" };
 
+/** A picture's url as a quote carries it: the JPEG copy of a JPEG XL one, any other as it is. */
+const quotedUrl = (url) => jpegTwinUrl(url) ?? url;
+
+/** A photo's `params` with its urls as a quote carries them; the text Zalo sent when none changes. */
+function quotedParams(params) {
+    const text = typeof params === "string" ? params : JSON.stringify(params);
+    try {
+        const p = JSON.parse(text);
+        let changed = false;
+        for (const key of ["href", "hd", "rawUrl", "thumb"]) {
+            const url = quotedUrl(p?.[key]);
+            if (url === p?.[key]) continue;
+            p[key] = url;
+            changed = true;
+        }
+        return changed ? JSON.stringify(p) : text;
+    } catch {
+        return text;
+    }
+}
+
 /**
- * A picture message as a quote carries it: the message's own content plus the urls under the names Zalo's apps
- * read. A live row keeps that content; a sync-restored row keeps it as `attachments[0]`.
+ * A picture message as Zalo puts it in a quote: the message's own content with its urls under the names a reader
+ * looks for (`oriUrl` and `href` the best copy there is, `normalUrl` the ordinary one), and the bubble's properties. A
+ * live row keeps that content; a sync-restored row keeps it as `attachments[0]`.
  *
  * @param {object} data - the row's parsed `raw_data`
+ * @param {string} kind - the row's `type`
  * @returns {object|null} null when the row has no picture url
  */
-function pictureAttach(data) {
+function pictureAttach(data, kind) {
     const live = data.content && typeof data.content === "object" ? data.content : null;
     const kept = Array.isArray(data.attachments) ? data.attachments[0] : null;
-    const href = live?.href || kept?.url;
-    if (!href) return null;
-    const thumb = live?.thumb || kept?.thumbUrl || href;
-    const params = live?.params ?? kept?.params ?? "";
+    const normal = quotedUrl(live?.href || kept?.url);
+    if (!normal) return null;
+    const hd = quotedUrl(live?.hdUrl || kept?.hdUrl) || undefined;
+    const best = hd ?? normal;
+    const thumb = quotedUrl(live?.thumb || kept?.thumbUrl) || normal;
+    const properties = data.property && typeof data.property === "object" ? data.property : null;
     return {
         title: live?.title ?? kept?.title ?? "",
-        description: live?.description ?? "",
+        description: live?.description ?? kept?.description ?? "",
         childnumber: live?.childnumber ?? 0,
-        action: live?.action ?? "",
-        params: typeof params === "string" ? params : JSON.stringify(params),
+        action: live?.action ?? kept?.action ?? "",
+        params: quotedParams(live?.params ?? kept?.params ?? ""),
         type: live?.type ?? "",
-        href,
+        // A doodle has the one picture; a photo and a GIF name each copy.
+        ...(kind !== "doodle" && { thumbUrl: thumb, hdUrl: hd, normalUrl: normal }),
+        oriUrl: best,
+        href: best,
         thumb,
-        thumbUrl: thumb,
-        oriUrl: href,
-        normalUrl: href,
-        hdUrl: kept?.hdUrl || href,
+        ...(properties && { properties, msgBubbleLayoutType: properties.type }),
     };
 }
 
@@ -121,7 +147,7 @@ export function buildQuote(row, { msgId = row?.msgId, threadId = null } = {}) {
         };
     }
 
-    const attach = pictureType ? pictureAttach(data) : null;
+    const attach = pictureType ? pictureAttach(data, kind) : null;
     if (pictureType && !attach) return { error: `Cannot quote message ${id}: no picture was cached for it.` };
 
     const content = pictureType ? "" : typeof data.content === "string" ? data.content : row.text;

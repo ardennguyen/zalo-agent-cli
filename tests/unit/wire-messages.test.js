@@ -246,7 +246,7 @@ const CASES = [
             assert.equal(own.requests[0].path, "/api/message/quote");
             assert.equal(p.qmsg, "");
             assert.equal(p.qmsgType, 32, "a photo is client type 32");
-            assert.equal(p.qmsgAttach, undefined, "a 1-1 quote carries no qmsgAttach");
+            assert.deepEqual(JSON.parse(p.qmsgAttach), PICTURE_QUOTE.attach, "the picture goes in a 1-1 quote too");
         },
     },
     {

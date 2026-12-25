@@ -1,6 +1,6 @@
 /**
- * Quoting a picture. Zalo's own apps send an empty `qmsg`, the picture's client type and, in a group, the picture
- * as `qmsgAttach`; the shapes below are the ones a live event and a restore store.
+ * Quoting a picture, as Zalo does it: an empty `qmsg`, the picture's client type and the picture as `qmsgAttach`; the
+ * shapes below are the ones a live event and a restore store.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -13,13 +13,13 @@ const HD = "https://photo.example/hd.jpg";
 const PARAMS = { width: 1140, height: 2616, hd: HD };
 
 const row = (raw, over = {}) => ({
-    msgId: "8290878947922",
+    msgId: "7000000000001",
     threadId: "3000000000000000001",
     senderId: "6000000000000000001",
     type: "photo",
     text: "[Hình ảnh]",
-    timestamp: 1790048509340,
-    raw_data: JSON.stringify({ cliMsgId: 1790048509227, ...raw }),
+    timestamp: 1790000000500,
+    raw_data: JSON.stringify({ cliMsgId: 1790000000400, ...raw }),
     ...over,
 });
 const attachments = [{ kind: "photo", url: HREF, thumbUrl: THUMB, hdUrl: HD, title: "mẫu mới", params: PARAMS }];
@@ -36,7 +36,7 @@ const live = {
         type: "",
     },
     attachments,
-    property: { color: -1 },
+    property: { color: -1, type: 0 },
 };
 const restored = { msgType: 3, content: "[Hình ảnh] mẫu mới", attachments };
 
@@ -57,19 +57,42 @@ describe("buildQuote for a picture", () => {
                 action: "",
                 params: JSON.stringify(PARAMS),
                 type: "",
-                href: HREF,
+                href: HD,
                 thumb: THUMB,
                 thumbUrl: THUMB,
-                oriUrl: HREF,
+                oriUrl: HD,
                 normalUrl: HREF,
                 hdUrl: HD,
+                ...(name === "live" && { properties: { color: -1, type: 0 }, msgBubbleLayoutType: 0 }),
             });
         });
     }
 
+    it("names no HD copy when the photo has none", () => {
+        const content = { ...live.content, params: "" };
+        const { attach } = buildQuote(row({ ...live, content, attachments: [{ kind: "photo", url: HREF }] })).quote;
+        const sent = JSON.parse(JSON.stringify(attach));
+        assert.equal("hdUrl" in sent, false);
+        assert.equal(sent.href, HREF);
+        assert.equal(sent.oriUrl, HREF);
+    });
+
+    it("quotes a JPEG XL photo by its JPEG copy, in the params too", () => {
+        const jxl = (n) => `https://photo.example/jxl/a/${n}.jxl?jxlstatus=1`;
+        const jpg = (n) => `https://photo.example/jpg/a/${n}.jpg`;
+        const kept = { kind: "photo", url: jxl(1), thumbUrl: jxl(2), hdUrl: jxl(3), params: { width: 9, hd: jxl(3) } };
+        const { attach } = buildQuote(row({ msgType: 4, content: "[Hình ảnh]", attachments: [kept] })).quote;
+        assert.equal(attach.normalUrl, jpg(1));
+        assert.equal(attach.thumbUrl, jpg(2));
+        assert.equal(attach.href, jpg(3));
+        assert.deepEqual(JSON.parse(attach.params), { width: 9, hd: jpg(3) });
+    });
+
     it("sends a gif and a doodle as their own kinds", () => {
         assert.equal(QUOTE_TYPE[buildQuote(row(live, { type: "gif" })).quote.msgType], 49);
-        assert.equal(QUOTE_TYPE[buildQuote(row(live, { type: "doodle" })).quote.msgType], 37);
+        const doodle = buildQuote(row(live, { type: "doodle" })).quote;
+        assert.equal(QUOTE_TYPE[doodle.msgType], 37);
+        assert.equal("thumbUrl" in doodle.attach, false, "a doodle is one picture");
     });
 
     it("refuses a photo whose picture was never cached, and other kinds", () => {

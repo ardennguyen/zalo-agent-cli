@@ -2740,6 +2740,8 @@ export default {
                     qmsgTs: "1690000000500",
                     qmsg: "",
                     imei: "00000000-0000-4000-8000-00000000fake-0123456789abcdef0123456789abcdef",
+                    qmsgAttach:
+                        '{"title":"","href":"https://photo.example/full.jpg","thumb":"https://photo.example/thumb.jpg","params":""}',
                     qmsgTTL: 0,
                     ttl: 0,
                 },
@@ -2754,6 +2756,7 @@ export default {
                     "qmsgTs",
                     "qmsg",
                     "imei",
+                    "qmsgAttach",
                     "qmsgTTL",
                     "ttl",
                 ],

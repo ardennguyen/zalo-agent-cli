@@ -331,6 +331,8 @@ export function messageMethods(s) {
                     imei,
                 };
                 addTextExtras(params, m);
+                // A quoted text carries nothing more in a 1-1 conversation; a picture is its attach.
+                if (quote.attach !== undefined) params.qmsgAttach = JSON.stringify(quote.attach);
                 def = ENDPOINTS.quote;
             }
             params.qmsgTTL = quote.ttl ?? NO_TTL;

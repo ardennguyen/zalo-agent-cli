@@ -3218,7 +3218,12 @@ export function registerTools(
                 limit: z.number().int().min(1).optional().describe("Hits per page (omit for all)"),
                 cursor: z.string().min(1).optional().describe("Previous page's nextCursor"),
                 context: z.number().int().min(0).max(10).default(0).describe("Messages around each hit (0-10)"),
-                counts: z.boolean().optional().describe("Matches per type (default: first page only; false = faster)"),
+                counts: z
+                    .boolean()
+                    .optional()
+                    .describe(
+                        "Matches per type: default on the first page only; false skips them, faster for a common word",
+                    ),
             }),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         },

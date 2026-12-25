@@ -1539,6 +1539,8 @@ function foldTodoCount() {
 
 /** A keyword in more messages than this is "common": see {@link isCommonKeyword}. */
 const COMMON_KEYWORD_ROWS = 5000;
+/** The most messages a page of a common keyword reads newest first before it asks the index for the older ones. */
+const WALK_ROWS = 4000;
 
 /** The keyword as the trigram index takes it: one phrase. */
 const ftsPhrase = (text) => `"${text.replace(/"/g, '""')}"`;
@@ -1620,15 +1622,26 @@ function prepareSearch() {
 }
 
 /** The statement of one page of a search, and its parameters. */
-function searchStatement(spec) {
-    prepareSearch();
-    // A filter by sender or type can leave few hits however common the word is, and a walk would then read everything.
-    const paged = spec.paged ?? (Number.isFinite(spec.limit) && spec.limit > 0);
-    const walk = paged && !spec.senderId && !spec.types?.length && isCommonKeyword(String(spec.norm ?? ""));
+function searchStatement(spec, { walk = false, from = null, before = null } = {}) {
     const { where, params } = searchWhere({ ...spec, walk });
     if (spec.after) {
+        const ts = Number(spec.after.timestamp);
         where.push("(timestamp < ? OR (timestamp = ? AND msgId < ?))");
-        params.push(Number(spec.after.timestamp), Number(spec.after.timestamp), String(spec.after.msgId));
+        params.push(ts, ts, String(spec.after.msgId));
+        if (walk) {
+            // Says nothing new, but the walk can start at it: a pair cannot be looked up in the index.
+            where.push("timestamp <= ?");
+            params.push(ts);
+        }
+    }
+    if (from !== null) {
+        where.push("timestamp >= ?");
+        params.push(from);
+    }
+    if (before !== null) {
+        // The `+` keeps this a check on the matches found, not a reason to walk the older messages one by one.
+        where.push("(+timestamp < ? OR timestamp IS NULL)");
+        params.push(before);
     }
     params.push(Number.isFinite(spec.limit) ? spec.limit : -1);
     return {
@@ -1637,6 +1650,57 @@ function searchStatement(spec) {
         ),
         params,
     };
+}
+
+/**
+ * How far back a walk of {@link WALK_ROWS} messages reaches from where a page starts: the timestamp of the last one, or
+ * null when there are not that many. Answered by the index alone, without reading a message.
+ *
+ * @param {object} spec - as {@link searchMessageRows}
+ * @returns {number|null}
+ */
+function walkEnd({ threadId, until, after }) {
+    const where = ["timestamp <= ?"];
+    const params = [Math.min(...[until, after?.timestamp].filter(Number.isFinite), Number.MAX_SAFE_INTEGER)];
+    if (threadId) {
+        where.push("threadId = ?");
+        params.push(String(threadId));
+    }
+    const row = db
+        .prepare(
+            `SELECT timestamp AS ts FROM messages WHERE ${where.join(" AND ")} ORDER BY timestamp DESC LIMIT 1 OFFSET ?`,
+        )
+        .get(...params, WALK_ROWS - 1);
+    return row?.ts ?? null;
+}
+
+/**
+ * The rows of a search, newest first, one at a time. For a page of a common keyword the newest messages are read
+ * directly, which usually fills it at once; when they do not (the word was common long ago, or in other
+ * conversations), the index gives the older ones, so a page never costs more than that bounded walk on top of a plain
+ * search.
+ *
+ * @param {object} spec - as {@link iterateSearchRows}
+ */
+function* searchRows(spec) {
+    prepareSearch();
+    // A filter by sender or type can leave few hits however common the word is, so those go straight to the index.
+    const walk = spec.paged && !spec.senderId && !spec.types?.length && isCommonKeyword(String(spec.norm ?? ""));
+    if (!walk) {
+        const { stmt, params } = searchStatement(spec);
+        yield* stmt.iterate(...params);
+        return;
+    }
+    const from = walkEnd(spec);
+    const near = searchStatement(spec, { walk: true, from });
+    let left = Number.isFinite(spec.limit) ? spec.limit : Infinity;
+    for (const row of near.stmt.iterate(...near.params)) {
+        left -= 1;
+        yield row;
+    }
+    if (from === null || left <= 0) return;
+    const older = searchStatement({ ...spec, limit: Number.isFinite(left) ? left : undefined }, { before: from });
+    yield* older.stmt.iterate(...older.params);
 }
 
 /**
@@ -1659,8 +1723,8 @@ function searchStatement(spec) {
  */
 export function searchMessageRows(spec = {}) {
     if (!db) throw new Error("Database not initialized");
-    const { stmt, params } = searchStatement({ ...spec, limit: Number.isFinite(spec.limit) ? spec.limit : 50 });
-    return stmt.all(...params);
+    const limit = Number.isFinite(spec.limit) ? spec.limit : 50;
+    return [...searchRows({ ...spec, limit, paged: limit > 0 })];
 }
 
 /**
@@ -1673,8 +1737,7 @@ export function searchMessageRows(spec = {}) {
  */
 export function* iterateSearchRows(spec = {}) {
     if (!db) throw new Error("Database not initialized");
-    const { stmt, params } = searchStatement({ ...spec, limit: undefined });
-    yield* stmt.iterate(...params);
+    yield* searchRows({ ...spec, limit: undefined });
 }
 
 /**

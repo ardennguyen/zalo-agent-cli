@@ -1393,6 +1393,13 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         assert.equal(next.nextCursor, null);
         assert.equal(next.counts, undefined, "the tabs' numbers come with the first page only");
 
+        assert.ok(fold.counts, "the first page counts unless told not to");
+        const uncounted = payloadOf(
+            await server.call("zalo_search_messages", { query: "duoc", limit: 2, counts: false }),
+        );
+        assert.equal(uncounted.counts, null);
+        assert.equal(uncounted.count, 2);
+
         const exact = payloadOf(await server.call("zalo_search_messages", { query: "duoc", accents: "exact" }));
         assert.deepEqual(
             exact.messages.map((m) => m.msgId),

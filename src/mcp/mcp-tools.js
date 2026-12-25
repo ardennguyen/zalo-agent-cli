@@ -3218,10 +3218,11 @@ export function registerTools(
                 limit: z.number().int().min(1).optional().describe("Hits per page (omit for all)"),
                 cursor: z.string().min(1).optional().describe("Previous page's nextCursor"),
                 context: z.number().int().min(0).max(10).default(0).describe("Messages around each hit (0-10)"),
+                counts: z.boolean().optional().describe("Matches per type (default: first page only; false = faster)"),
             }),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         },
-        async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context }) => {
+        async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context, counts }) => {
             try {
                 // A daemon builds its search index beside it: a search that comes meanwhile waits for it, never
                 // building it inline (src/core/search-index.js).
@@ -3237,6 +3238,7 @@ export function registerTools(
                     limit,
                     cursor,
                     context,
+                    counts,
                     excludeThreadIds: hiddenIds(),
                 });
                 const threadNames = getThreadNames();

@@ -286,6 +286,40 @@ describe("search", () => {
             assert.deepEqual(search("duoc").sort(), ["new1", "old1"]);
         });
 
+        it("pages a word most messages hold the same way as a rare one: newest first, every filter kept", () => {
+            const d = rawDb();
+            const add = d.prepare(
+                "INSERT INTO messages (msgId, threadId, senderId, text, text_norm, timestamp, type) VALUES (?,?,?,?,?,?,?)",
+            );
+            d.transaction(() => {
+                for (let i = 0; i < 6000; i++) {
+                    const gone = i === 5998;
+                    const text = `Không ${i}`;
+                    add.run(`c${i}`, `t${i % 3}`, `${i % 7}`, text, `khong ${i}`, 1000 + i, gone ? "deleted" : "text");
+                }
+            })();
+            d.close();
+            assert.equal(ensureSearchIndex().ready, true);
+            assert.deepEqual(search("khong", { limit: 3 }), ["c5999", "c5997", "c5996"]);
+            assert.deepEqual(search("khong", { limit: 2, threadId: "t0" }), ["c5997", "c5994"]);
+            assert.deepEqual(search("khong", { limit: 2, senderId: "3" }), ["c5995", "c5988"]);
+            assert.deepEqual(search("khong", { limit: 2, until: 1010 }), ["c10", "c9"]);
+            const first = searchPage({ query: "không", limit: 2 });
+            const next = searchPage({ query: "không", limit: 2, cursor: first.nextCursor });
+            assert.deepEqual(
+                next.hits.map((x) => x.row.msgId),
+                ["c5996", "c5995"],
+            );
+            const hidden = searchPage({ query: "không", limit: 2, excludeThreadIds: ["t2"] });
+            assert.deepEqual(
+                hidden.hits.map((x) => x.row.msgId),
+                ["c5997", "c5995"],
+                "a left-out conversation's matches are skipped and the page is still filled",
+            );
+            assert.equal(first.counts.text, 5999);
+            assert.equal(searchPage({ query: "không", limit: 2, counts: false }).counts, null);
+        });
+
         it("keeps up with the writers: a new message, an edit, a recall and a delete", () => {
             insertMessage(msg("m1", "hẹn gặp lại"));
             ensureSearchIndex();

@@ -193,7 +193,9 @@ export function searchPage(opts = {}) {
         return emptyPage(kw, accents);
     }
     if (accents === "exact" || excluded.size || limit === Infinity) {
-        for (const row of iterateSearchRows({ ...filters, after })) {
+        // Exact accents can turn most candidates down, so only a folded page is known to fill up soon.
+        const paged = accents === "fold" && limit !== Infinity;
+        for (const row of iterateSearchRows({ ...filters, after, paged })) {
             if (excluded.has(String(row.threadId))) continue;
             if (accents === "exact" && !matchesExact(row.text, kw.keyword)) continue;
             hits.push(row);

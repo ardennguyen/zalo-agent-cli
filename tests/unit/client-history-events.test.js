@@ -367,6 +367,63 @@ describe("clientEvents: own messages, reactions and reads elsewhere (#83, #87)",
     });
 });
 
+describe("clientEvents: what came back and what may be missing (#86)", () => {
+    const at = Date.UTC(2026, 8, 1);
+    const gap = (over = {}) => ({ fromTs: at, toTs: at + 5_000, reason: "reconnect-gap", ...over });
+    const msg = (over = {}) => ({ threadId: "t1", isGroup: false, ts: at + 1_000, ...over });
+
+    it("counts and times, only when something came back or the pending gaps changed", () => {
+        const { events, all } = clientEvents();
+        assert.equal(events.coverage({ messages: [], pending: [] }), false);
+        assert.equal(events.coverage({ messages: [], pending: [gap({ reason: "idle" })] }), false, "a planned window");
+        assert.equal(events.coverage({ messages: [], pending: [gap(), gap({ toTs: at + 9_000 })] }), true);
+        assert.equal(events.coverage({ messages: [], pending: [gap(), gap({ toTs: at + 9_000 })] }), false, "told");
+        assert.equal(events.coverage({ messages: [msg(), msg({ ts: at + 3_000 })], pending: [] }), true);
+        const got = all().map(({ _cursor, timestamp: _at, text, ...e }) => {
+            assert.ok(text);
+            return e;
+        });
+        const common = { type: "coverage", threadId: null, msgId: null, system: true, forClient: true };
+        assert.deepEqual(got, [
+            {
+                ...common,
+                recovered: 0,
+                recoveredFromTs: null,
+                recoveredToTs: null,
+                pending: 2,
+                pendingFromTs: at,
+                pendingToTs: at + 9_000,
+            },
+            {
+                ...common,
+                recovered: 2,
+                recoveredFromTs: at + 1_000,
+                recoveredToTs: at + 3_000,
+                pending: 0,
+                pendingFromTs: null,
+                pendingToTs: null,
+            },
+        ]);
+    });
+
+    it("off, it says nothing; a hidden or unwatched chat's messages are not counted", () => {
+        assert.equal(clientEvents({ on: false }).events.coverage({ messages: [msg()], pending: [gap()] }), false);
+        for (const mode of ["exclude", "contentless"])
+            assert.equal(clientEvents({ mode, hidden: ["t1"] }).events.coverage({ messages: [msg()] }), false);
+        assert.equal(clientEvents({ watched: () => false }).events.coverage({ messages: [msg()] }), false);
+    });
+
+    it("wakes only a reader that asked for client events", async () => {
+        const { buffer, events } = clientEvents();
+        const agent = buffer.waitForMessages({ timeoutMs: 60 });
+        const client = buffer.waitForMessages({ timeoutMs: 2000, clientEvents: true });
+        events.coverage({ messages: [msg()] });
+        assert.equal((await client).messages[0].type, "coverage");
+        assert.deepEqual((await agent).messages, []);
+        assert.deepEqual(buffer.read(null).messages, []);
+    });
+});
+
 describe("the one write the owner can approve ahead of time (#83)", () => {
     const write = async (config, args) => {
         const sent = [];

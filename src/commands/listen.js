@@ -1037,7 +1037,9 @@ export function registerListenCommand(program) {
                 onRun: ({ ms }) => daemonPresence?.noteCatchUpDone({ ms }),
                 // A message recovered after a drop reaches stdout, the JSONL and
                 // the webhook as a live one would, marked so a consumer can tell.
-                onRecovered: (items) => {
+                // One from an old gap (`old`) is only stored: nobody is to answer it now (#86).
+                onRecovered: (items, { old = false } = {}) => {
+                    if (old) return;
                     for (const { msg } of items) {
                         if (isMuted(msg)) continue;
                         // `recovered` with its original time: the webhook sends it behind every live event.

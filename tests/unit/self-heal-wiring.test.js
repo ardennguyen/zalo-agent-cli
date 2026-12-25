@@ -110,6 +110,40 @@ for (const { file, attachFn } of LISTENERS) {
             assert.match(source, /catchUp:\s*true/, "a recovered message must be marked as catch-up");
         });
 
+        it("stores an old gap's messages and hands them to nobody: no agent, no Companion, no webhook", () => {
+            const { value } = prop(heals[0].init.arguments[0], "onRecovered");
+            // The daemon's own function, run with every name it uses replaced: a call to anything is noted.
+            const called = [];
+            const names = new Proxy(
+                {},
+                {
+                    has: (_t, name) => !(name in globalThis),
+                    get: (_t, name) => {
+                        if (typeof name === "symbol") return undefined;
+                        const fn = (...args) => {
+                            called.push(name);
+                            if (name === "routeSelf") return "pass";
+                            if (name === "messageEvent") return { data: {}, human: "" };
+                            return name === "isMuted" ? false : args[0];
+                        };
+                        return Object.assign(fn, { shouldWatch: () => true, shouldKeep: () => true });
+                    },
+                },
+            );
+            const onRecovered = new Function(
+                "names",
+                `with (names) { return ${source.slice(value.start, value.end)}; }`,
+            )(names);
+            const items = [{ msg: { threadId: "7301", data: { ts: "1" } }, info: { hasAttachment: true } }];
+            const delivers = file === "mcp.js" ? "deliverToAgents" : "emitEvent";
+            onRecovered(items, { old: false });
+            assert.ok(called.includes(delivers), "a catch-up's message is handed on: the check below can fail");
+            called.length = 0;
+            onRecovered(items, { old: true });
+            // Only the attachment's download: it runs before Zalo's link expires and tells nobody.
+            assert.deepEqual(called, file === "mcp.js" ? ["fetchMedia"] : []);
+        });
+
         it(`attaches the tap and the self-heal inside ${attachFn}, after the storing handler`, () => {
             const fn = all(ast, (n) => n.type === "FunctionDeclaration" && n.id?.name === attachFn)[0];
             assert.ok(fn, `${attachFn} not found -- this guard has drifted`);

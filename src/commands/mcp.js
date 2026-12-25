@@ -1830,6 +1830,8 @@ export function registerMCPCommands(program) {
                 // returns null under it, which is not a gap worth announcing.
                 const gapId = syncManager.recordGap(fromTs, Date.now(), reason);
                 if (!gapId) return false;
+                // No catch-up follows to say it: a chat client is told now that messages may be missing.
+                if (opts.selfHeal === false) clientEvents.coverage({ pending: getPendingSyncGaps() });
                 const since = new Date(fromTs).toISOString();
                 // A parked window (on-demand presence) is planned: one quiet line, the self-heal closes it.
                 if (reason === IDLE_GAP_REASON) {
@@ -1987,6 +1989,8 @@ export function registerMCPCommands(program) {
                 deviceSince: () => deviceSinceOf(activeAcc.ownId, getApi()),
                 // A catch-up finished: on-demand presence ends its start-up and pulse holds. Same in `listen`.
                 onRun: ({ ms }) => daemonPresence?.noteCatchUpDone({ ms }),
+                // What came back and what may still be missing, for a chat client that asked (`clientEvents`).
+                onCoverage: (told) => clientEvents.coverage(told),
                 // Zalo dropped part of a queue: the log, the webhook and the live buffer, like the other notices.
                 onNotice: (event) => {
                     console.error(`[mcp] ${describeQueueOverflow(event)}`);
@@ -1996,9 +2000,11 @@ export function registerMCPCommands(program) {
                 // A bot must see what arrived while the socket was down, as it
                 // would have seen it live -- same filters, flagged as catch-up and `recovered` (its original
                 // `timestamp` kept): the webhook sends it in the recovered lane, behind every live event.
-                onRecovered: (items) => {
+                // An old gap's messages (`old`) are only stored: nobody is to answer them now (#86).
+                onRecovered: (items, { old = false } = {}) => {
                     for (const { msg, info } of items) {
                         if (info?.hasAttachment) fetchMedia(String(msg.threadId));
+                        if (old) continue;
                         const self = routeSelf(msg);
                         if (self !== "pass") {
                             if (self === "drop" && !clientEventsOn()) continue;

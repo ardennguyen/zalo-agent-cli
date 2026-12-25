@@ -5,7 +5,9 @@
  * - every message the account sends itself, on a device or through the engine, as a message marked `isSelf: true` with
  *   its `sentFrom`;
  * - a live reaction, as a system event `reaction` (ids only: the counts are in zalo_get_history);
- * - a conversation read or marked unread on another device, as a system event `read_state` (ids only).
+ * - a conversation read or marked unread on another device, as a system event `read_state` (ids only);
+ * - after a catch-up, how many messages came back and whether some may still be missing, as a system event `coverage`
+ *   (counts and times only, #86). A client reads the messages themselves from the history.
  *
  * The router, the agents' calls and the webhook go on as without it: each entry is marked `forClient`, and the buffer
  * gives those only to a reader that asks for them (src/mcp/message-buffer.js): the account owner's own connection, bound
@@ -14,8 +16,11 @@
  *
  * The watch filter applies; the noise filter (stickers, a lone emoji) does not, as it spares agents. A hidden chat's
  * message is left out under `exclude`, and the tools show it without content under `contentless`; its events come only
- * under `include`.
+ * under `include`, and its messages count in `coverage` only then.
  */
+import { isAlarmingGap } from "../core/listener-lifecycle.js";
+
+const iso = (ts) => new Date(ts).toISOString();
 
 /**
  * @param {object} o
@@ -26,11 +31,15 @@
  * @param {() => "exclude"|"contentless"|"include"} o.hiddenMode
  * @param {(threadId: string) => boolean} o.isHidden
  * @returns {{own: (view: object, more?: object) => boolean, reaction: (reaction: object, stored: object) => boolean,
- *   readState: (change: object) => boolean}} each says whether it added something
+ *   readState: (change: object) => boolean,
+ *   coverage: (told: {messages?: Array<{threadId: string, isGroup: boolean, ts: number}>, pending?: object[]}) => boolean}}
+ *   each says whether it added something
  */
 export function createClientEvents({ buffer, enabled, ownId, watches, hiddenMode, isHidden }) {
     const shown = (threadId, threadType) =>
         watches(threadId, threadType) && (hiddenMode() === "include" || !isHidden(threadId));
+    /** The gaps the last `coverage` event named, so the same ones are not told after every catch-up. */
+    let toldPending = "";
 
     return {
         /** One of the account's own messages, as normalizeMessage gives it. */
@@ -87,6 +96,47 @@ export function createClientEvents({ buffer, enabled, ownId, watches, hiddenMode
                 text: read
                     ? `Read up to message ${change.lastReadMsgId} in ${threadId}`
                     : `${change.marked ? "Marked unread" : "Unread mark cleared"}: ${threadId}`,
+            });
+            return true;
+        },
+
+        /**
+         * A catch-up is over (src/core/self-heal.js `onCoverage`): an event when messages came back, or when the gaps
+         * still pending are not those of the last event. A planned idle window is no gap to tell of.
+         */
+        coverage({ messages = [], pending = [] } = {}) {
+            if (!enabled()) return false;
+            const times = messages
+                .filter((m) => shown(m.threadId, m.isGroup ? "group" : "dm"))
+                .map((m) => Number(m.ts) || 0);
+            const gaps = pending.filter(isAlarmingGap);
+            const key = gaps.map((g) => `${g.fromTs}-${g.toTs}`).join(",");
+            if (!times.length && key === toldPending) return false;
+            toldPending = key;
+            const known = times.filter((t) => t > 0);
+            const span = (list, pick) => (list.length ? list.reduce((a, b) => pick(a, b)) : null);
+            const pendingFromTs = span(
+                gaps.map((g) => Number(g.fromTs)),
+                Math.min,
+            );
+            const pendingToTs = span(
+                gaps.map((g) => Number(g.toTs)),
+                Math.max,
+            );
+            buffer.pushSystem({
+                type: "coverage",
+                recovered: times.length,
+                recoveredFromTs: span(known, Math.min),
+                recoveredToTs: span(known, Math.max),
+                pending: gaps.length,
+                pendingFromTs,
+                pendingToTs,
+                forClient: true,
+                text:
+                    `${times.length} missed message(s) came back; ` +
+                    (gaps.length
+                        ? `messages between ${iso(pendingFromTs)} and ${iso(pendingToTs)} may still be missing (${gaps.length} gap(s))`
+                        : "no gap is left"),
             });
             return true;
         },

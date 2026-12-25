@@ -1484,6 +1484,30 @@ changes nothing; a drain may wait minutes for the stage lock; and an agent shoul
 - A row whose write fails in a drain is still passed, as before: a row that can never be written would otherwise stop
   its queue for good.
 
+**Old gaps are asked for once, and only a witness closes them (2026-12-25, #86; `src/core/old-gaps.js`).** The hold
+above keeps new gaps from being passed; one passed before it needs its own ask, from before the gap. Three facts shape it:
+nobody knows how long Zalo keeps a queue, a queue that forgot a window answers "nothing more" exactly like a quiet one,
+and nothing we have seen says whether it gives an item again once this device's position moved on.
+
+- **Proof.** Two messages stored before the gap that came over this socket: the queue is asked from the earlier one, and
+  the later one, the witness, must come back. Queues drop their oldest items first, so one that holds the witness holds
+  what follows. That order is an assumption; `evict`, a reset, a row from before the ask, a failed write or an unfinished
+  answer all count against it. Every message queue must prove it. A share of messages back ("90 %") proves nothing: the
+  missing ones are what nobody can count.
+- **Phone-restored rows are no witness** (`src` other than `listen`/`offline`): they may never have been in this queue.
+- **Once per gap**, by window and not by row id, since closing a part records the rest under a new id. Noted before the
+  request. Three tries only when no answer came, each on another connection.
+- **The rows are old, and the catch-up has no age limit**: `onRecovered` hands everything on, the buffer wakes a waiter
+  even with a message it drops as too old, and the Companion answers `recovered: true` messages. So these come with
+  `old: true` and the daemon only stores them (and fetches attachments, whose links expire). Rows after the saved
+  position are left out: the live push or the catch-up owns them and announces them.
+- **Not asked for**: a loss the server named (`queue-evicted`, `queue-reset`) and anything before this device's login.
+
+**An unfinished catch-up is retried on the same socket after 1, 4, 15 and 60 minutes.** An answer takes 0.1 s and the
+page wait is 30 s, so a retry within a minute repeats what was just given up; queues that stayed silent did answer one
+asked minutes later. Not after an error answer: it may be a limit, and pressing on is how an account gets one.
+Retried messages are recent and are handed on like any catch-up's.
+
 **Disband, removal and own leave are told apart by `extraData`'s keys (2026-11-12, corrected 2026-11-13).** All
 three reach the member as one `leave` control naming it in `updateMembers`, with no `leaveType`. No event named disband or disperse exists (disperse is only the outgoing `/api/group/disperse`). Six live
 samples on the test account, live and recovered from the offline queue after a park:
@@ -2787,6 +2811,9 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   only when that path did not buffer the message, so `ownMyDocuments` and an owner's call are never doubled. The noise
   filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent. The account's own
   recalls are not in it.
+- **`coverage`** (`clientEvents`, #86) carries counts and times only: the client reads the messages from the history. It
+  comes when something came back or the set of pending gaps changed, not after every catch-up; `idle` windows are planned
+  and not counted, hidden and unwatched chats' messages neither.
 - **`media.onOpen`** is checked in the one downloader. A run that names messages (`msgIds`) is somebody opening them and
   fetches; every other run skips the rows and reads whole pages, or a small `limit` would find only waiting rows. The
   upload reaper counts such a message as recorded, or a sent video's upload would stay until `uploads.recordWait`.

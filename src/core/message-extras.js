@@ -86,19 +86,33 @@ function stylesOf(raw, text) {
     return out;
 }
 
-/** Whether a one-to-one call went unanswered, by the action of its bubble (Zalo's spelling). */
+/** The bubbles of a one-to-one call, by action (Zalo's spelling), and whether each is of a call nobody took. */
 const CALL_MISSED = new Map([
     ["recommened.misscall", true],
     ["recommened.calltime", false],
+    ["recommened.calling", false],
+    ["recommened.receivecall", false],
+]);
+
+/** Why a call was not taken, by the number in its params. 4 and 5: the caller hung up, after or before it rang. */
+const CALL_REASON = new Map([
+    [1, "busy"],
+    [2, "no_answer"],
+    [3, "rejected"],
+    [4, "canceled"],
+    [5, "canceled"],
 ]);
 
 /**
  * What a call bubble says about the call. Zalo sends a call as a link whose text is "Cuộc gọi" either way; the action
- * says whether it was answered, and the params how long it lasted (seconds) and whether it was a video call. A group
- * call's bubble is not one: it says a call is on or over, not who answered.
+ * says whether it was taken, and the params how long it lasted (seconds), whether it was a video call and, when it was
+ * not taken, why. Zalo writes "missed" to the person called only when they did not reject it themselves, so a reader
+ * that reminds about missed calls leaves out `reason` "rejected". A group call's bubble is not one: it says a call is
+ * on or over, not who answered.
  *
  * @param {object|null} att - the message's first attachment, live or restored
- * @returns {{missed: boolean, video: boolean, duration: number|null}|null} null when the message is not such a call
+ * @returns {{missed: boolean, reason: string|null, video: boolean, duration: number|null}|null} null when the message
+ *   is not such a call
  */
 export function callOf(att) {
     const missed = CALL_MISSED.get(att?.action);
@@ -106,6 +120,7 @@ export function callOf(att) {
     const params = objectOf(att.params);
     return {
         missed,
+        reason: missed ? (CALL_REASON.get(Number(params.reason)) ?? null) : null,
         video: Number(params.calltype) === 1,
         duration: missed ? null : Number(params.duration ?? att.duration) || null,
     };
@@ -113,10 +128,11 @@ export function callOf(att) {
 
 /**
  * A cached message's extra fields: `voice` (`url`, what `voice-to-text` takes, `duration` and `wave` as Zalo sent them),
- * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles` and `call`.
+ * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles` and
+ * `phoneCall`.
  *
  * @param {object} row - a `messages` row
- * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], call?: object}}
+ * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], phoneCall?: object}}
  */
 export function messageExtras(row) {
     if (!row || row.type === "deleted") return {};
@@ -138,8 +154,8 @@ export function messageExtras(row) {
     if (sticker) out.sticker = sticker;
     const styles = stylesOf(raw, row.text);
     if (styles.length) out.styles = styles;
-    const call = callOf(att);
-    if (call) out.call = call;
+    const phoneCall = callOf(att);
+    if (phoneCall) out.phoneCall = phoneCall;
     return out;
 }
 

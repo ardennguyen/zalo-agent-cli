@@ -9,6 +9,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **A picture can be quoted.** `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or doodle, sent
+  the way Zalo's apps do it, so the reply shows the picture. Stickers, files, videos and links are still refused.
+
 ## [4.2.0] — 2026-12-25
 
 **4.2 lets the owner say what each agent may do on its own, and goes back for messages an older engine missed.**

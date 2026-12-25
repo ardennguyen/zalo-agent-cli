@@ -1134,15 +1134,15 @@ describe("zalo_send_message composes mentions and quotes", () => {
         assert.equal(api.calls.length, 0, "a half-built quote must not go out as a plain message");
     });
 
-    it("refuses to quote a non-text message instead of raising a ZaloApiError", async () => {
-        // A sync-restored photo caches the placeholder "[Hình ảnh]" as its text,
+    it("refuses to quote a kind it cannot rebuild instead of raising a ZaloApiError", async () => {
+        // A sync-restored file caches the placeholder "[File] …" as its text,
         // so the guard has to be the row's type, not the shape of its content.
-        cacheMsg({ msgId: "m1", type: "photo", text: "[Hình ảnh]" });
+        cacheMsg({ msgId: "m1", type: "file", text: "[File] a.pdf" });
         const api = recordingApi();
         const r = await send({ threadId: "g1", text: "đẹp quá", quoteMsgId: "m1" }, api);
 
         assert.equal(r.isError, true);
-        assert.match(r.content[0].text, /only supports quote-replies to text messages/i);
+        assert.match(r.content[0].text, /only text and picture messages can be quoted/i);
         assert.equal(api.calls.length, 0);
     });
 

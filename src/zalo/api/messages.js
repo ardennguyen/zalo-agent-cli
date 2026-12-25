@@ -54,7 +54,7 @@ const GROUP_REPORT_TYPE = 14;
 
 /**
  * The client message type of a quoted message, by its `msgType` (the `qmsgType` param). Unknown kinds count as
- * text, which is the only kind the engine quotes.
+ * text. The engine quotes text and pictures (a picture has an empty `content` and its data in `attach`).
  */
 export const QUOTE_TYPE = Object.freeze({
     webchat: 1,
@@ -288,7 +288,7 @@ export function messageMethods(s) {
         const mentions = mentionsOf(group, text, m.mentions);
         const quote = m.quote;
         if (quote && typeof quote.content !== "string") {
-            throw new ZaloApiError("Only a text message can be quoted");
+            throw new ZaloApiError("A quote's content must be a string");
         }
         const ttl = m.ttl ?? NO_TTL;
         const clientId = s.nextClientId();
@@ -313,7 +313,8 @@ export function messageMethods(s) {
                     visibility: 0,
                 };
                 addTextExtras(params, m);
-                if (quote.propertyExt !== undefined) params.qmsgAttach = JSON.stringify(quote.propertyExt);
+                const attach = quote.attach ?? quote.propertyExt;
+                if (attach !== undefined) params.qmsgAttach = JSON.stringify(attach);
                 if (mentions.length) params.mentionInfo = JSON.stringify(mentions);
                 def = ENDPOINTS.groupQuote;
             } else {

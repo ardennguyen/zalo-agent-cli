@@ -678,9 +678,10 @@ export function peopleMethods(s) {
         getBizAccount: (friendId) => s.call(BIZ_ACCOUNT, { friendId }),
 
         /**
-         * Hide (or show again) a user's posts in this account's feed.
+         * Stop a user from seeing this account's posts, or let them again. It is Zalo's "Chặn người này xem nhật ký của
+         * tôi"; the user's own posts stay in this account's feed.
          *
-         * @param {boolean} isBlockFeed - true hides, false shows
+         * @param {boolean} isBlockFeed - true hides this account's posts from the user, false shows them
          * @param {string} userId
          * @returns {Promise<unknown>}
          */

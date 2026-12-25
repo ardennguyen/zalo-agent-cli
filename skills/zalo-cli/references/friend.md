@@ -29,4 +29,4 @@ Part of the [zalo-agent command reference](commands.md). Global flags, exit code
 | `qr <userIds...>` | Get the QR code image URL of one or more users. Zalo answers for your own id; for a friend the result can be empty. |
 | `common-groups <friendIds...>` | The groups you share with each user (`getRelatedFriendGroup`): a count and each group's name per user. Groups in hidden chats are left out, as Zalo leaves them out. `--json`: `{groupRelateds, shared: [{userId, count, groups: [{groupId, name}]}]}`. |
 | `biz <friendId>` | Show a user's business account details (category, address, website, email); a normal user has none. |
-| `block-feed <userId> [--unblock]` | Hide a user's posts from your feed; `--unblock` shows them again. |
+| `block-feed <userId> [--unblock]` | Stop a user from seeing your posts; `--unblock` lets them again. Their posts stay in your feed. |

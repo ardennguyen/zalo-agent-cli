@@ -19,6 +19,7 @@ import { registerConvCommands } from "../../src/commands/conv.js";
 import { registerProfileCommands } from "../../src/commands/profile.js";
 import { registerCatalogCommands } from "../../src/commands/catalog.js";
 import { registerBankCommands } from "../../src/commands/bank.js";
+import { Command } from "commander";
 import { FAKE, installFakeZalo, loginFake, runCommand, serviceHost } from "./fake-zalo-session.js";
 
 const U = "9100000000000000001";
@@ -206,6 +207,15 @@ describe("gap commands over the wire", () => {
             ok(await run(registerFriendCommands, ["friend", "block-feed", U, "--unblock"], route));
             // Red if the flag is parsed and then ignored: the wire would still say 1.
             assert.equal(one("/api/friend/feed/block").params.isBlockFeed, 0);
+        });
+
+        it("block-feed is described as hiding the account's own posts from the user, as Zalo means it", () => {
+            const program = new Command();
+            registerFriendCommands(program);
+            const cmd = program.commands
+                .find((c) => c.name() === "friend")
+                .commands.find((c) => c.name() === "block-feed");
+            assert.match(cmd.description(), /stop a user from seeing your posts/i);
         });
     });
 

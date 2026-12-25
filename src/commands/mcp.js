@@ -2305,7 +2305,7 @@ export function registerMCPCommands(program) {
                         }).catch((e) => console.error(`[mcp] group exit of ${gone.threadId} failed: ${e.message}`));
                         return;
                     }
-                    storeGroupEventRow(event);
+                    storeGroupEventRow(event, { ownId: activeAcc.ownId });
                     const groupName = typeof event?.data?.groupName === "string" ? event.data.groupName.trim() : "";
                     if (groupName && event?.threadId !== undefined && event?.threadId !== null) {
                         const tid = String(event.threadId);

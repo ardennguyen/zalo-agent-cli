@@ -1090,6 +1090,42 @@ describe("group events become the system line a sync would restore", () => {
         assert.equal(JSON.parse(row.raw_data).groupEvent.data.groupName, "Renamed");
     });
 
+    const membership = (type, over = {}) => ({
+        type,
+        threadId: G,
+        data: { sourceId: "71", updateMembers: [{ id: "72", dName: "New Person" }], time: "1790198411011", ...over },
+    });
+    const textOf = (event, opts) => {
+        const { msgId } = storeGroupEventRow(event, opts);
+        return groupRows().find((r) => r.msgId === msgId).text;
+    };
+
+    it("names who joined and who added them", () => {
+        insertMessage({ ...syncedRow("5", 1_000), senderId: "71", senderName: "Adder", type: "text", text: "hi" });
+        assert.equal(textOf(membership("join")), "New Person được Adder thêm vào nhóm");
+        assert.equal(
+            textOf(membership("join", { time: "1790198511011" }), { ownId: "71" }),
+            "New Person được bạn thêm vào nhóm",
+        );
+        assert.equal(
+            textOf(membership("join", { time: "1790198611011" }), { ownId: "72" }),
+            "Bạn được Adder thêm vào nhóm",
+        );
+    });
+
+    it("does not guess: an unknown actor is left out, and no names keeps the marker", () => {
+        assert.equal(textOf(membership("join")), "New Person vừa tham gia nhóm");
+        assert.equal(
+            textOf(membership("join", { sourceId: "72", time: "1790198511011" })),
+            "New Person vừa tham gia nhóm",
+        );
+        assert.equal(textOf(membership("leave", { sourceId: "72", time: "1790198611011" })), "New Person đã rời nhóm");
+        assert.equal(
+            textOf(membership("remove_member", { updateMembers: [], time: "1790198711011" })),
+            "[group_event remove_member]",
+        );
+    });
+
     it("lets the synced row replace the placeholder, one for one", () => {
         storeGroupEventRow(rename(1_790_198_411_011, "A"));
         storeGroupEventRow(rename(1_790_198_421_632, "B"));

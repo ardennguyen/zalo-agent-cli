@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import {
     insertMessage,
+    lastSenderNameIn,
     insertMessageIfAbsent,
     getThreadDeleteMarker,
     getThreadType,
@@ -42,7 +43,7 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { stepPause } from "./sync-v2/slices.js";
 import { emitConversationGone } from "./conversation-gone.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
-import { aliasSnapshot } from "./contact-names.js";
+import { aliasSnapshot, nameFor } from "./contact-names.js";
 import { exitReasonOf } from "./group-exit.js";
 import { recordGroupEventMembers } from "./known-ids.js";
 
@@ -897,6 +898,39 @@ const SYSTEM_LINE_EVENTS = new Set([
 ]);
 
 /**
+ * The sentence for a live membership event, in the words a sync stores ("A được B thêm vào nhóm"), or null when the
+ * event does not say who it is about. The people come from `updateMembers[]`; the event names its actor by uid only.
+ *
+ * @param {string} type - the event type, lower case
+ * @param {object} data - the event's data
+ * @param {{threadId: string, ownId?: string|null}} ctx
+ * @returns {string|null}
+ */
+export function groupEventSentence(type, data, { threadId, ownId = null }) {
+    const own = (id) => ownId !== null && String(id) === String(ownId);
+    const members = (Array.isArray(data?.updateMembers) ? data.updateMembers : []).filter((m) => m?.id);
+    const names = members.map((m) => (own(m.id) ? "bạn" : nameFor(m.id, m.dName))).filter(Boolean);
+    const by = data?.sourceId ? String(data.sourceId) : "";
+    const actor = !by ? null : own(by) ? "bạn" : (nameFor(by) ?? lastSenderNameIn(threadId, by));
+    const self = !by || members.some((m) => String(m.id) === by);
+    // Someone who left is the actor; the member list may be empty.
+    if (type === "leave" && !names.length && actor) names.push(actor);
+    if (!names.length) return null;
+    const who =
+        names.length > 4 ? `${names.slice(0, 3).join(", ")} và ${names.length - 3} người khác` : names.join(", ");
+    const other = self ? null : actor;
+    const line = {
+        join: other ? `${who} được ${other} thêm vào nhóm` : `${who} vừa tham gia nhóm`,
+        leave: `${who} đã rời nhóm`,
+        remove_member: other ? `${who} bị ${other} xóa khỏi nhóm` : `${who} bị xóa khỏi nhóm`,
+        block_member: other ? `${who} bị ${other} chặn khỏi nhóm` : `${who} bị chặn khỏi nhóm`,
+        add_admin: other ? `${other} đã bổ nhiệm ${who} làm phó nhóm` : `${who} được bổ nhiệm làm phó nhóm`,
+        remove_admin: other ? `${other} đã xóa vai trò phó nhóm của ${who}` : `${who} không còn là phó nhóm`,
+    }[type];
+    return line ? line[0].toUpperCase() + line.slice(1) : null;
+}
+
+/**
  * Store a live group event as the `group_event` row a sync would store.
  *
  * Written under a `ge:` id, because the event carries no message id (see
@@ -905,9 +939,10 @@ const SYSTEM_LINE_EVENTS = new Set([
  * socket delivered is thrown away.
  *
  * @param {object} event - the listener's group event
+ * @param {{ownId?: string|null}} [opts] - our uid, named "bạn" in the sentence as a sync does
  * @returns {{stored: boolean, msgId?: string, reason?: string}}
  */
-export function storeGroupEventRow(event) {
+export function storeGroupEventRow(event, { ownId = null } = {}) {
     const type = String(event?.type || "").toLowerCase();
     if (!SYSTEM_LINE_EVENTS.has(type)) return { stored: false, reason: "not a system-line event" };
     const threadId = event?.threadId;
@@ -933,8 +968,12 @@ export function storeGroupEventRow(event) {
             senderId: String(d.sourceId || d.actorId || d.creatorId || ""),
             senderName: "",
             // The sync's text is the phone's localized sentence, which the event
-            // does not carry. Say what happened rather than invent the wording.
-            text: type === "update" && d.groupName ? `[group_event update: ${d.groupName}]` : `[group_event ${type}]`,
+            // does not carry. A membership change names its people, so say who;
+            // for the rest say what happened rather than invent the wording.
+            text:
+                type === "update" && d.groupName
+                    ? `[group_event update: ${d.groupName}]`
+                    : (groupEventSentence(type, d, { threadId: String(threadId), ownId }) ?? `[group_event ${type}]`),
             timestamp: ts,
             type: "group_event",
             raw_data: {

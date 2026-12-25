@@ -1254,7 +1254,7 @@ export function registerListenCommand(program) {
                     }
                     // The system line itself, as the row a sync would restore (not for an exit: the delete
                     // marker covers it). Stored whatever --events says: output flags never gate storage.
-                    const row = gone.gone ? { stored: false } : storeGroupEventRow(event);
+                    const row = gone.gone ? { stored: false } : storeGroupEventRow(event, { ownId: activeAcc.ownId });
                     if (!row.stored && row.reason && row.reason !== "not a system-line event") {
                         console.error(`[listen] group event not stored: ${row.reason}`);
                     }

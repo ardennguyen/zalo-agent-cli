@@ -1537,8 +1537,32 @@ function foldTodoCount() {
     return db.prepare("SELECT COUNT(*) AS n FROM messages WHERE text_norm IS NULL AND text IS NOT NULL").get().n;
 }
 
-/** The WHERE of a search: what a message must be to be a hit, apart from where the page starts. */
-function searchWhere({ norm, threadId, senderId, since, until, types }) {
+/** A keyword in more messages than this is "common": see {@link isCommonKeyword}. */
+const COMMON_KEYWORD_ROWS = 5000;
+
+/** The keyword as the trigram index takes it: one phrase. */
+const ftsPhrase = (text) => `"${text.replace(/"/g, '""')}"`;
+
+/**
+ * Whether so many messages hold the keyword that a page is found sooner by walking the messages newest first than by
+ * collecting every match and sorting them. The index answers it, reading no more than the threshold.
+ *
+ * @param {string} text - the folded keyword
+ * @returns {boolean}
+ */
+function isCommonKeyword(text) {
+    if (!searchReady || [...text].length < 3) return false;
+    const { n } = db
+        .prepare("SELECT COUNT(*) AS n FROM (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)")
+        .get(ftsPhrase(text), COMMON_KEYWORD_ROWS + 1);
+    return n > COMMON_KEYWORD_ROWS;
+}
+
+/**
+ * The WHERE of a search: what a message must be to be a hit, apart from where the page starts. `walk` leaves the
+ * trigram index out, for a page read newest first until it is full.
+ */
+function searchWhere({ norm, threadId, senderId, since, until, types, walk = false }) {
     const text = String(norm ?? "");
     const like = `%${text.replace(/[\\%_]/g, "\\$&")}%`;
     const where = ["COALESCE(type, '') != 'deleted'"];
@@ -1546,9 +1570,9 @@ function searchWhere({ norm, threadId, senderId, since, until, types }) {
     if (searchReady) {
         // The trigram index narrows to the rows holding the keyword (it needs three characters); the LIKE then makes
         // the match exact, so the index can only ever make a search faster, never change what it finds.
-        if ([...text].length >= 3) {
+        if (!walk && [...text].length >= 3) {
             where.push("rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
-            params.push(`"${text.replace(/"/g, '""')}"`);
+            params.push(ftsPhrase(text));
         }
         where.push("text_norm LIKE ? ESCAPE '\\'");
         params.push(like);
@@ -1598,7 +1622,10 @@ function prepareSearch() {
 /** The statement of one page of a search, and its parameters. */
 function searchStatement(spec) {
     prepareSearch();
-    const { where, params } = searchWhere(spec);
+    // A filter by sender or type can leave few hits however common the word is, and a walk would then read everything.
+    const paged = spec.paged ?? (Number.isFinite(spec.limit) && spec.limit > 0);
+    const walk = paged && !spec.senderId && !spec.types?.length && isCommonKeyword(String(spec.norm ?? ""));
+    const { where, params } = searchWhere({ ...spec, walk });
     if (spec.after) {
         where.push("(timestamp < ? OR (timestamp = ? AND msgId < ?))");
         params.push(Number(spec.after.timestamp), Number(spec.after.timestamp), String(spec.after.msgId));
@@ -1641,6 +1668,7 @@ export function searchMessageRows(spec = {}) {
  * and stops when it has enough, which a fixed-size page cannot do without asking again from the start.
  *
  * @param {object} spec - as {@link searchMessageRows}, without `limit`
+ * @param {boolean} [spec.paged=false] - the caller stops at a page, so a common keyword is read newest first
  * @returns {IterableIterator<object>}
  */
 export function* iterateSearchRows(spec = {}) {

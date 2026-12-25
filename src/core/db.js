@@ -2226,6 +2226,25 @@ export function replaceLiveGroupEventPlaceholder(threadId, timestamp, windowMs =
 }
 
 /**
+ * The name a member last wrote under in this conversation, or null.
+ *
+ * @param {string} threadId
+ * @param {string} senderId
+ * @returns {string|null}
+ */
+export function lastSenderNameIn(threadId, senderId) {
+    if (!db) throw new Error("Database not initialized");
+    return (
+        db
+            .prepare(
+                "SELECT senderName FROM messages WHERE threadId = ? AND senderId = ? AND COALESCE(senderName, '') <> '' " +
+                    "ORDER BY timestamp DESC LIMIT 1",
+            )
+            .get(String(threadId), String(senderId))?.senderName ?? null
+    );
+}
+
+/**
  * Whether a sync has already stored the system line for an event at this time.
  *
  * @param {string} threadId

@@ -29,9 +29,12 @@
  * A group other than the owner's may also say how the responders speak to its senders (`voice`: `assistant` or `me`,
  * src/core/routing-policy.js voiceFor); the owner's group takes none (the owner always gets `assistant`).
  *
- * This module imports nothing of the engine but the pure ./audience.js: the policy schema (./policy-schema.js) checks
+ * An agent's own powers (./agent-powers.js) narrow the decision further ({@link decideAccess} `work`), never widen it.
+ *
+ * This module imports nothing of the engine but the pure ./audience.js and ./agent-powers.js: the policy schema (./policy-schema.js) checks
  * the same shape with it.
  */
+import { NO_WORK_MESSAGE, NO_WORK_POWER } from "./agent-powers.js";
 import { anyLabel, checkLabels, checkWhere, whereMatches } from "./audience.js";
 
 /** The Zalo levels, lowest first. */
@@ -246,9 +249,29 @@ export const ACCOUNT_WIDE_LEVEL = "read";
  *   a conversation (a connection that is not the owner's, naming no message: names in a list only)
  * @param {boolean} [o.ownChat] - `threadId` is the account's My Documents
  * @param {boolean} [o.listing] - a list of conversations is filtered (names only, no content)
+ * @param {boolean} [o.work] - false: the caller is an agent whose `work` power is off (./agent-powers.js). It gets what
+ *   the decision above gives and, of that, only what it would get as a connection that is not the owner's, with the
+ *   message it names counted as no owner's and at `reply` at most: its conversation only, and never the owner's rights
+ *   (`actingFor.owner` false). What only the power would allow is refused `NO_WORK_POWER`
+ * @param {boolean} [o.reached] - with `work` false: whether the message named is of a conversation routed to the agent
  * @returns {{ok: true, level: string, actingFor: object} | {ok: false, code: string, message: string}}
  */
-export function decideAccess({
+export function decideAccess({ work = true, reached = true, ...o }) {
+    const base = decide(o);
+    if (work || !base.ok) return base;
+    const refused = { ok: false, code: NO_WORK_POWER, message: NO_WORK_MESSAGE };
+    const s = o.sender ?? null;
+    if (s && !reached) return refused;
+    const capped = decide({
+        ...o,
+        ownerConnection: false,
+        sender: s && { ...s, owner: false, level: lowestLevel(s.owner ? o.ownerLevel : s.level, "reply") },
+    });
+    return capped.ok ? capped : refused;
+}
+
+/** {@link decideAccess} by the message, the connection and the rules alone. */
+function decide({
     sender = null,
     ownerConnection = true,
     threadId,

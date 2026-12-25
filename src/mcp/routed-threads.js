@@ -11,6 +11,7 @@
  * local cache knows for it; one the cache does not know is refused unless the caller has the owner's rights (it can
  * name the conversation).
  */
+import { NO_WORK_MESSAGE, NO_WORK_POWER } from "../core/agent-powers.js";
 import { readThreadIds } from "../core/hidden-chats.js";
 import { CONVERSATION_UNCHECKED, GROUP_NOT_OURS } from "./known-id-guard.js";
 
@@ -271,6 +272,51 @@ export function toolNeed(tool, args = {}) {
 }
 
 /**
+ * The calls an agent whose `work` power is off (src/core/agent-powers.js) never makes, answering a message or not: they
+ * reach across conversations, or act on the account, where no conversation can be checked. (What needs `full` is
+ * refused for it by the access decision already.)
+ */
+const WORK_ONLY = {
+    zalo_sync: () => true,
+    zalo_sync_status: () => true,
+    zalo_cloud: () => true,
+    zalo_official: () => true,
+    zalo_write: () => true,
+    // The raw reads name conversations and messages in many ways; only the public catalogs are nobody's.
+    zalo_read: (a) => Boolean(a.name) && !/^(sticker|gif)-/.test(a.name),
+    zalo_conversation: (a) => a.action === "auto_delete_status" || a.action === "hidden",
+    // Who the owner's contacts are and when they are there, the groups shared with them, the owner's own devices.
+    zalo_friend: (a) => ["list", "online", "last_online", "common_groups", "close"].includes(a.action),
+    zalo_group: (a) => a.action === "invite_boxes",
+    zalo_auto_reply: () => true,
+    zalo_profile: (a) => !/avatar/.test(String(a.action)),
+    // The files every caller uploaded, with the messages they went out in.
+    zalo_file: (a) => a.action === "list",
+};
+
+/**
+ * Whether a call is one only the `work` power allows, whatever conversation it names ({@link WORK_ONLY}).
+ *
+ * @param {string} tool
+ * @param {object} [args]
+ * @returns {boolean}
+ */
+export const isWorkOnly = (tool, args) => WORK_ONLY[tool]?.(args ?? {}) === true;
+
+/**
+ * The conversations the messages and reminders a call names are in, whatever conversation it says they are in: a tool
+ * may act on the id alone. For an agent whose `work` power is off, besides {@link ROUTED_THREADS}.
+ */
+function threadsOfIds(a, look) {
+    const out = [a.msgId, a.quoteMsgId, ...list(a.msgIds)].filter(id).map((m) => id(look.messageThread(m)));
+    if (id(a.reminderId)) {
+        const found = list(look.reminderThreads(a.reminderId));
+        out.push(...(found.length ? found : [{ unknown: `reminder ${a.reminderId}` }]));
+    }
+    return out;
+}
+
+/**
  * The refusal of a tool call the caller may not make, or null. Each conversation it names is checked; one it names
  * whose conversation the cache does not know is refused unless the caller has the owner's rights; a call naming none
  * is checked as account-wide when the tool acts account-wide.
@@ -283,10 +329,23 @@ export function toolNeed(tool, args = {}) {
  * @param {{messageThread: Function, pollThreads: Function, reminderThreads: Function}} ctx.look - the cache's lookups
  * @param {string|null} [ctx.limitedCode] - the code an unknown conversation is refused with (null: the caller has the
  *   owner's rights, nothing is refused for it)
+ * @param {boolean} [ctx.workOff] - the caller is an agent whose `work` power is off: what works across conversations is
+ *   refused ({@link WORK_ONLY}), and every id it names is checked, not only the conversation
  * @returns {string|null} the error text (`CODE: message`)
  */
-export function accessRefusal(tool, args, { check, look, limitedCode = null }) {
-    if (UNCHECKED_TOOLS.has(tool) || LIST_TOOLS.has(tool)) return null;
+export function accessRefusal(tool, args, { check, look, limitedCode = null, workOff = false }) {
+    if (workOff) {
+        if (isWorkOnly(tool, args)) return `${NO_WORK_POWER}: ${NO_WORK_MESSAGE}`;
+        // A send's conversation is the send guard's (trackAgentSend); a search's, when it names one, is checked here.
+        const named = UNCHECKED_TOOLS.has(tool) ? [] : threadsOfIds(args ?? {}, look);
+        if (tool === "zalo_search_messages") named.push(id(args?.threadId));
+        for (const t of named.filter(Boolean)) {
+            if (typeof t === "object") return `${NO_WORK_POWER}: ${NO_WORK_MESSAGE}`;
+            const d = check(t, "read");
+            if (!d.ok) return `${d.code}: ${d.message}`;
+        }
+    }
+    if (tool === "zalo_send_message" || UNCHECKED_TOOLS.has(tool) || LIST_TOOLS.has(tool)) return null;
     // A conversation list (pinned, archived, muted, hidden) is filtered to what the caller may read, like the lists.
     if (tool === "zalo_conversation" && CONVERSATION_LISTS.has(args?.action)) return null;
     const need = toolNeed(tool, args ?? {});
@@ -308,6 +367,25 @@ export function accessRefusal(tool, args, { check, look, limitedCode = null }) {
         if (!d.ok) return `${d.code}: ${d.message}`;
     }
     return null;
+}
+
+/**
+ * A `zalo_label` `list` reply whose labels name only the conversations the caller may list (a label names a group as
+ * `g<id>`), for an agent whose `work` power is off.
+ *
+ * @param {object} body
+ * @param {(threadId: string) => boolean} mayUse
+ * @returns {object}
+ */
+export function routedLabels(body, mayUse) {
+    if (!Array.isArray(body?.labelData)) return body;
+    const keep = (c) => mayUse(String(c).replace(/^g/, ""));
+    return {
+        ...body,
+        labelData: body.labelData.map((l) =>
+            Array.isArray(l?.conversations) ? { ...l, conversations: l.conversations.filter(keep) } : l,
+        ),
+    };
 }
 
 /**

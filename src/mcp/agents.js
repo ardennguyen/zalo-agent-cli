@@ -37,6 +37,7 @@ import { checkRouting, markName } from "../core/message-router.js";
 import { NO_GUIDELINES, checkGuidelines, guidelinesInstructions } from "../core/agent-guidelines.js";
 import { checkAssistant } from "../core/assistant-policy.js";
 import { checkAccess } from "../core/access.js";
+import { LEAST_POWERS, checkPowers, powersInEffect, powersLine } from "../core/agent-powers.js";
 
 /** The routing keys besides agents, marks and presenceWindow (src/core/message-router.js checkRouting). */
 export const ROUTING_KEYS = Object.freeze([
@@ -95,7 +96,10 @@ export function resolveRouting({ config = null, accountId = null, policy, log = 
     const [rawAgents, source] = pick("agents");
     let agents = [];
     if (rawAgents !== undefined) {
-        const checked = checkAgents(rawAgents);
+        // A `powers` that does not check leaves its agent the least: with the whole list refused, that agent's
+        // connection would be bound to none, and so act as the owner's own.
+        const list = Array.isArray(rawAgents) ? rawAgents.map((a) => leastPowersIfBad(a, source, log)) : rawAgents;
+        const checked = checkAgents(list);
         if (checked.error) warnOnce(`${source}: ${checked.error}; no agent is bound`, log);
         else agents = checked.value;
     }
@@ -172,6 +176,15 @@ export function resolveRouting({ config = null, accountId = null, policy, log = 
         aiMarkRequired,
         unmarkedCredentials,
     };
+}
+
+/** An agent as configured, or with the least powers when its own do not check (said once). */
+function leastPowersIfBad(a, source, log) {
+    if (!a || typeof a !== "object" || a.powers === undefined || a.powers === null) return a;
+    const { error } = checkPowers(a.powers);
+    if (!error) return a;
+    warnOnce(`${source}: ${a.slug}: ${error}; it may only answer, and every risky action asks`, log);
+    return { ...a, powers: LEAST_POWERS };
 }
 
 const warned = new Set();
@@ -285,14 +298,20 @@ export function callerMark(who, routing, audience = {}) {
  * changes nothing else now. A connection bound to no agent acts for the owner as before (the server's own caller,
  * `open` included).
  *
+ * An agent whose `work` power is off (src/core/agent-powers.js) is not the owner at work either, for as long as it is
+ * off ({@link isSignedIn} still holds for it).
+ *
  * @param {{agent?: object|null, credential?: string, noCall?: boolean}|null|undefined} who - {@link resolveCaller}'s
  *   answer
+ * @param {number} [now] - epoch ms, for a power that runs until a time
  * @returns {boolean}
  */
-export function isOwnerPrincipal(who) {
-    if (!who?.agent) return true;
-    return who.credential !== "open";
+export function isOwnerPrincipal(who, now = Date.now()) {
+    return isSignedIn(who) && powersInEffect(who, now)?.work !== false;
 }
+
+/** Whether the owner approved the connection: every one but an agent's on a server that asks for no token. */
+export const isSignedIn = (who) => !who?.agent || who.credential !== "open";
 
 /**
  * The agent's view as tools reply it (never the credential's secret; the credential's type and id only).
@@ -324,6 +343,8 @@ export function agentView(agent, routing) {
         ...(required && { othersMark: markFor(agent, { marks: routing.marks, required }) }),
         delivery: agent.delivery,
         enabled: agent.enabled,
+        // What it may do right now (src/core/agent-powers.js); absent: no powers set, so nothing limited.
+        ...(agent.powers && { powers: powersInEffect({ agent }) }),
     };
 }
 
@@ -738,10 +759,16 @@ export function inboxInstructions(who, routing, bots = []) {
             (isOwnerPrincipal(who)
                 ? " Naming no message, your connection acts for the owner, as the owner's own work (anywhere, My " +
                   "Documents included): never leave out `forMsgId` while you answer someone else's message."
-                : " This connection is not signed in: without `forMsgId` you may only look things up (names, lists " +
-                  "of conversations); reading or sending in a conversation, My Documents included, is refused " +
-                  "(FOR_MSG_REQUIRED)."),
+                : isSignedIn(who)
+                  ? " Work on the account is off for you: without `forMsgId` you may only look things up (names, " +
+                    "lists of conversations), and with it you act in that message's conversation only, the owner's " +
+                    "messages included (else NO_WORK_POWER)."
+                  : " This connection is not signed in: without `forMsgId` you may only look things up (names, lists " +
+                    "of conversations); reading or sending in a conversation, My Documents included, is refused " +
+                    "(FOR_MSG_REQUIRED)."),
     );
+    const powers = powersInEffect(who);
+    if (powers) lines.push(powersLine(powers));
     if (who.agent && who.agent.kind !== "companion")
         lines.push(
             "- The assistant's Chat history brief of a conversation you may read: `zalo_inbox` `brief` with its " +

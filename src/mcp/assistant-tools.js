@@ -116,6 +116,7 @@ const callerFields = (who) =>
  * @param {object|undefined} o.args
  * @param {string|null} [o.forMsgId] - the message the caller answers
  * @param {string|null} [o.callId] - an older client's call id (one release; mapped to its message when known)
+ * @param {Function|null} [o.noteWork] - notes the use of an agent's `work` power (./inbox-tool.js noteWork)
  * @returns {Promise<object>} an MCP tool result
  */
 export async function assistantReply({
@@ -128,6 +129,7 @@ export async function assistantReply({
     args,
     forMsgId = null,
     callId = null,
+    noteWork = null,
 }) {
     if (who.agent?.kind === "companion")
         return err("NOT_FOR_ASSISTANT: the assistant has these tools itself, not through this action.");
@@ -157,6 +159,9 @@ export async function assistantReply({
         // Naming the message only, the decision is made in its own conversation.
         const where = threadId ?? (forMsgId ? (router.messageThread?.(forMsgId) ?? null) : null);
         const d = router.access(who, where, "read", { forMsgId, callId });
+        // With the owner's rights, which an agent has by its `work` power only.
+        const used = d.byWork === true || d.actingFor?.owner === true;
+        noteWork?.(router, who, d, { action: "zalo_inbox assistant", threadId: where, read: op === "list", used });
         if (!d.ok) return err(`${d.code}: ${d.message}`);
         actingFor = d.actingFor;
     }

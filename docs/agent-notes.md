@@ -120,7 +120,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
-| Offline tests | **7120** as of 2026-12-25 (7111 pass, 9 skipped, 0 todo; Linux, Node 26, CI of the 4.1.0 release) | `npm test` | the run's own summary line |
+| Offline tests | **7172** as of 2026-12-25 (7163 pass, 9 skipped, 0 todo; Linux, Node 26, CI) | `npm test` | the run's own summary line |
 
 The test count is a snapshot, not a contract — re-measure rather than trusting it. It has been
 reported wrong before: a count of 1153 came from globbing only `tests/`, omitting the suites that
@@ -1484,6 +1484,30 @@ changes nothing; a drain may wait minutes for the stage lock; and an agent shoul
 - A row whose write fails in a drain is still passed, as before: a row that can never be written would otherwise stop
   its queue for good.
 
+**Old gaps are asked for once, and only a witness closes them (2026-12-25, #86; `src/core/old-gaps.js`).** The hold
+above keeps new gaps from being passed; one passed before it needs its own ask, from before the gap. Three facts shape it:
+nobody knows how long Zalo keeps a queue, a queue that forgot a window answers "nothing more" exactly like a quiet one,
+and nothing we have seen says whether it gives an item again once this device's position moved on.
+
+- **Proof.** Two messages stored before the gap that came over this socket: the queue is asked from the earlier one, and
+  the later one, the witness, must come back. Queues drop their oldest items first, so one that holds the witness holds
+  what follows. That order is an assumption; `evict`, a reset, a row from before the ask, a failed write or an unfinished
+  answer all count against it. Every message queue must prove it. A share of messages back ("90 %") proves nothing: the
+  missing ones are what nobody can count.
+- **Phone-restored rows are no witness** (`src` other than `listen`/`offline`): they may never have been in this queue.
+- **Once per gap**, by window and not by row id, since closing a part records the rest under a new id. Noted before the
+  request. Three tries only when no answer came, each on another connection.
+- **The rows are old, and the catch-up has no age limit**: `onRecovered` hands everything on, the buffer wakes a waiter
+  even with a message it drops as too old, and the Companion answers `recovered: true` messages. So these come with
+  `old: true` and the daemon only stores them (and fetches attachments, whose links expire). Rows after the saved
+  position are left out: the live push or the catch-up owns them and announces them.
+- **Not asked for**: a loss the server named (`queue-evicted`, `queue-reset`) and anything before this device's login.
+
+**An unfinished catch-up is retried on the same socket after 1, 4, 15 and 60 minutes.** An answer takes 0.1 s and the
+page wait is 30 s, so a retry within a minute repeats what was just given up; queues that stayed silent did answer one
+asked minutes later. Not after an error answer: it may be a limit, and pressing on is how an account gets one.
+Retried messages are recent and are handed on like any catch-up's.
+
 **Disband, removal and own leave are told apart by `extraData`'s keys (2026-11-12, corrected 2026-11-13).** All
 three reach the member as one `leave` control naming it in `updateMembers`, with no `leaveType`. No event named disband or disperse exists (disperse is only the outgoing `/api/group/disperse`). Six live
 samples on the test account, live and recovered from the offline queue after a park:
@@ -2787,6 +2811,9 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   only when that path did not buffer the message, so `ownMyDocuments` and an owner's call are never doubled. The noise
   filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent. The account's own
   recalls are not in it.
+- **`coverage`** (`clientEvents`, #86) carries counts and times only: the client reads the messages from the history. It
+  comes when something came back or the set of pending gaps changed, not after every catch-up; `idle` windows are planned
+  and not counted, hidden and unwatched chats' messages neither.
 - **`media.onOpen`** is checked in the one downloader. A run that names messages (`msgIds`) is somebody opening them and
   fetches; every other run skips the rows and reads whole pages, or a small `limit` would find only waiting rows. The
   upload reaper counts such a message as recorded, or a sent video's upload would stay until `uploads.recordWait`.
@@ -2794,3 +2821,25 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   record of the sticker; the old fallbacks (7 on a send, 3 on a forward) are gone, and an unknown one is refused.
 - **Text styles** are counted on the title Zalo sent. `stylesOf` moves them to where our text starts and cuts what lies
   outside, so a reader can apply them to `text` without checking.
+
+## An agent's own powers (4.2.0, 2026-12-25)
+
+- **One function says what is in force**: `powersInEffect(who, now)` (src/core/agent-powers.js), null when nothing limits
+  the caller. The access decision, the MCP guard, `whoami` and the connect text all read it at the call. Do not test
+  `agent.powers` elsewhere.
+- **`work` off is computed as two decisions**: today's, and the one a connection that is not the owner's would get with
+  the message named counted as nobody's special (`decideAccess` `work: false`). Refused by the first: its own code.
+  Refused by the second only: `NO_WORK_POWER`. Work on runs both too, and "allowed by the first only" is what a `power`
+  event calls used. So the power can only narrow, never widen.
+- **The conversation a call names is not enough.** Several tools act on an id alone: `zalo_view_media` with another
+  conversation's `msgId` and the right `threadId` read that message. Without `work`, every `msgId`, `quoteMsgId` and
+  `reminderId` is looked up and its conversation checked too (`threadsOfIds`), and the calls that no conversation can
+  place are listed in `WORK_ONLY` (both src/mcp/routed-threads.js). A new tool or action that reads across conversations
+  goes in that list; the walk in tests/unit/agent-powers.test.js fails for a tool it does not know.
+- **`forMsgId` is whatever the caller types**, so without `work` its conversation must be one routed to the agent
+  (`reached` in `routing-state.json`, 30 days, kept for every agent so that turning the power off does not cut the
+  conversations it is in).
+- **A bad `powers` in a config file must not refuse the whole agents list**: an agent bound to nothing acts as the
+  owner's own connection. `resolveRouting` gives that one agent the least powers and says so. The live policy refuses it
+  on write.
+- **The CLI's guard takes no powers**: `gateMcp` alone does.

@@ -27,6 +27,7 @@ import {
     getPendingSyncGaps,
     getSyncState,
     recordSyncGap,
+    resolveSyncGap,
     setSyncState,
     setMessageLocalPath,
     setMessageStatus,
@@ -34,7 +35,9 @@ import {
 import { storeLiveMessage, storeLiveUndo } from "../../src/core/live-store.js";
 import { createStageLock, startDaemonChannel, syncViaDaemon } from "../../src/core/daemon-channel.js";
 import { createSocketTap } from "../../src/zalo/listener/socket-tap.js";
-import { createSelfHeal } from "../../src/core/self-heal.js";
+import { createSelfHeal, OLD_GAP_DELAY_MS, OLD_GAP_PAUSE_MS, RETRY_WAITS_MS } from "../../src/core/self-heal.js";
+import { coverageReport } from "../../src/core/coverage.js";
+import { OLD_GAP_TRIES } from "../../src/core/old-gaps.js";
 import { fakeListener } from "./support/fake-socket.js";
 import { assertWellUnder, watchLoop } from "../helpers/loop-watch.js";
 
@@ -138,6 +141,20 @@ function daemon({
     timeoutMs = 150,
 } = {}) {
     const listener = fakeListener({ respond });
+    // The waits before a retry and an old gap: kept here, and over only when a test says so (`fire`).
+    const waits = [];
+    const timers = {
+        setTimeout: (fn, ms) => {
+            const t = { fn, ms };
+            waits.push(t);
+            return t;
+        },
+        clearTimeout: (t) => {
+            if (waits.includes(t)) waits.splice(waits.indexOf(t), 1);
+        },
+    };
+    const old = [];
+    const told = [];
     const notices = [];
     const tap = createSocketTap();
     const logs = [];
@@ -149,7 +166,9 @@ function daemon({
         lock,
         enabled,
         log: (line) => logs.push(line),
-        onRecovered: (items) => recovered.push(...items),
+        onRecovered: (items, how) => (how?.old ? old : recovered).push(...items),
+        onCoverage: (c) => told.push(c),
+        timers,
         timeoutMs,
         maxPages: 4,
         now,
@@ -163,7 +182,16 @@ function daemon({
     tap.attach(listener);
     heal.attach(listener);
     listener.emit("connected");
-    return { listener, tap, heal, logs, recovered, lock, api, notices };
+    /** The one wait under way is over: how long it was, once what it started is done. */
+    const fire = async () => {
+        assert.equal(waits.length, 1, "one wait at a time");
+        const [t] = waits.splice(0);
+        t.fn();
+        await sleep(0);
+        await heal.settled();
+        return t.ms;
+    };
+    return { listener, tap, heal, logs, recovered, lock, api, notices, waits, fire, old, told };
 }
 
 /** A `storeUndo` that notes each recall's `[type, isGroup, threadId]`, then stores it as the daemon does. */
@@ -1483,5 +1511,312 @@ describe("#86: the cursor never passes a gap while a queue is not drained", () =
         const push = new GroupMessage(OWN, row(t.missed));
         assert.equal(t.d.heal.isRepeatedRepush(push), true);
         assert.equal(t.d.heal.isRepeatedRepush(new GroupMessage(OWN, row(nextId()))), false);
+    });
+});
+
+/**
+ * A server that keeps its queues and answers with what lies after `lastId`, `size` rows a page. `held` is
+ * `[id, group]`, oldest first; a cmd in `silent` is not answered, one in `refused` is answered with an error.
+ */
+function keeping(held, { size = Infinity } = {}) {
+    const srv = { held, silent: new Set(), refused: new Set() };
+    srv.respond = ({ cmd, data }) => {
+        if ((cmd !== 510 && cmd !== 511) || srv.silent.has(cmd)) return null;
+        if (srv.refused.has(cmd)) return { error_code: 221, error_message: "too many requests", data: null };
+        const group = cmd === 511;
+        const after = srv.held.filter(([id, g]) => g === group && Number(id) > Number(data.lastId));
+        const rows = after.slice(0, size).map(([id]) => row(id, { group }));
+        return page(cmd, rows, {
+            more: after.length > rows.length ? 1 : 0,
+            lastActionId: rows.at(-1)?.msgId ?? data.lastId,
+            reqId: data.reqId,
+        });
+    };
+    return srv;
+}
+const askedFor = (d, cmd) =>
+    queueRequests(d.listener)
+        .filter((p) => p.cmd === cmd)
+        .map((p) => p.data.lastId);
+const savedCursor = (queueName) => JSON.parse(getSyncState(`offlineCursor:${queueName}`) ?? "null");
+const idsIn = (items) => items.map((r) => r.msg.data.msgId);
+
+describe("#86: a gap the position passed before the upgrade is asked for again, once", () => {
+    before(() => assertSandboxed(CONFIG_DIR));
+
+    /**
+     * What an engine before 4.1.0 left behind: messages stored before and after a drop, both positions past it, the
+     * gap pending. `holds(all)` picks what the server still has of it all.
+     */
+    function passed({ holds = (all) => all, size, group = true, ...over } = {}) {
+        const id = {};
+        for (const k of ["dm0", "g0", "dm1", "g1", "lostDm", "lostG", "dm2", "g2"]) id[k] = nextId();
+        const isGroup = (k) => k.includes("g") || k.includes("G");
+        const all = Object.keys(id).map((k) => [id[k], isGroup(k)]);
+        const srv = keeping(holds(all, id), { size });
+        const d = daemon({ respond: srv.respond, ...over });
+        for (const k of ["dm0", "g0", "dm1", "g1", "dm2", "g2"]) {
+            if (k === "g2" && !group) continue;
+            live(d.listener, row(id[k], { group: isGroup(k) }), isGroup(k));
+        }
+        recordSyncGap(tsOf(id.g1) + 6_000, tsOf(id.dm2) - 1_000, "reconnect-gap");
+        return { d, srv, id };
+    }
+
+    it("the queue still holds it: stored, handed to nobody, closed, and the position stays", async () => {
+        const t = passed();
+        await connectAndSettle(t.d);
+        assert.deepEqual([askedFor(t.d, 510), askedFor(t.d, 511)], [[t.id.dm2], [t.id.g2]]);
+        assert.equal(getMessageById(t.id.lostG), null, "the normal catch-up asks after it");
+        assert.equal(pending().length, 1);
+        const kept = getMessageById(t.id.g1);
+        const before = [savedCursor("510_1"), savedCursor("511_1")];
+        t.d.listener.sent.length = 0;
+
+        assert.equal(await t.d.fire(), OLD_GAP_DELAY_MS);
+        assert.deepEqual([askedFor(t.d, 510), askedFor(t.d, 511)], [[t.id.dm0], [t.id.g0]]);
+        for (const k of ["lostDm", "lostG"]) {
+            assert.equal(JSON.parse(getMessageById(t.id[k]).raw_data).src, "offline", "marked as any recovered row");
+        }
+        assert.deepEqual(idsIn(t.d.old), [t.id.lostDm, t.id.lostG]);
+        assert.deepEqual(t.d.recovered, [], "nothing for the agents, the Companion or the webhook");
+        assert.deepEqual(pending(), []);
+        assert.deepEqual([savedCursor("510_1"), savedCursor("511_1")], before);
+        assert.deepEqual(getMessageById(t.id.g1), kept, "a stored row is left as it was");
+        assert.deepEqual(t.d.waits, []);
+        assert.equal(t.d.heal.queueAcks().held, false, "acknowledgements go on");
+        assert.deepEqual(
+            t.d.told.map((c) => [c.messages.length, c.pending.length]),
+            [
+                [0, 1],
+                [2, 0],
+            ],
+        );
+    });
+
+    it("an empty or partial answer proves nothing: it stays pending, asked, and no restart asks again", async () => {
+        for (const [what, holds, back] of [
+            ["nothing at all", () => [], []],
+            ["only what came after", (all) => all.slice(6), []],
+            ["the lost ones, not the message before them", (all) => all.slice(4), ["lostDm", "lostG"]],
+            ["one queue whole, one forgotten", (all) => all.filter(([, g]) => g), ["lostG"]],
+        ]) {
+            initDb(join(ROOT, `db${dbSeq++}.sqlite`));
+            const t = passed({ holds });
+            await connectAndSettle(t.d);
+            const gaps = pending();
+            await t.d.fire();
+            assert.deepEqual(
+                idsIn(t.d.old),
+                back.map((k) => t.id[k]),
+                what,
+            );
+            assert.deepEqual(pending(), gaps, what);
+            const report = coverageReport();
+            assert.match(report.pending[0].askedAgainAt, /^2\d{3}-/, what);
+            assert.match(report.command, /zalo-agent sync --from/, "a sync is still offered");
+
+            const again = daemon({ respond: t.srv.respond });
+            await connectAndSettle(again);
+            assert.deepEqual(again.waits, [], `${what}: once per gap, over a restart`);
+        }
+    });
+
+    it("a queue that says it dropped items proves nothing, whatever came back", async () => {
+        const t = passed();
+        await connectAndSettle(t.d);
+        t.d.listener.respond = (p) => {
+            const body = t.srv.respond(p);
+            if (p.cmd === 511) body.data.queueStatus["511_1"].evict = 1;
+            return body;
+        };
+        await t.d.fire();
+        assert.ok(getMessageById(t.id.lostG));
+        assert.equal(pending().length, 1);
+    });
+
+    it("one message stored before the gap: asked from it, but nothing can prove the answer", async () => {
+        const [g1, lost, g2] = [nextId(), nextId(), nextId()];
+        const srv = keeping([g1, lost, g2].map((id) => [id, true]));
+        const d = daemon({ respond: srv.respond });
+        live(d.listener, row(g1));
+        live(d.listener, row(g2));
+        recordSyncGap(tsOf(g1) + 6_000, tsOf(g2) - 1_000, "reconnect-gap");
+        await connectAndSettle(d);
+        d.listener.sent.length = 0;
+        await d.fire();
+        assert.deepEqual([askedFor(d, 510), askedFor(d, 511)], [[], [g1]]);
+        assert.ok(getMessageById(lost));
+        assert.equal(pending().length, 1);
+    });
+
+    it("a quiet queue whose position never passed the gap is not asked twice", async () => {
+        const t = passed({ group: false, holds: (all, id) => all.filter(([x]) => x !== id.g2) });
+        await connectAndSettle(t.d);
+        assert.deepEqual(askedFor(t.d, 511), [t.id.g1], "the normal catch-up asked it from before the gap");
+        assert.ok(getMessageById(t.id.lostG));
+        assert.deepEqual(idsIn(t.d.recovered), [t.id.lostG], "and hands on what it brought, as ever");
+        t.d.listener.sent.length = 0;
+        await t.d.fire();
+        assert.deepEqual([askedFor(t.d, 510), askedFor(t.d, 511)], [[t.id.dm0], []]);
+        assert.deepEqual(pending(), []);
+    });
+
+    it("it reads no further than the gap's end", async () => {
+        const t = passed({ size: 1 });
+        await connectAndSettle(t.d);
+        for (let i = 0; i < 3; i++) {
+            const id = nextId();
+            t.srv.held.push([id, true]);
+            live(t.d.listener, row(id));
+        }
+        t.d.listener.sent.length = 0;
+        await t.d.fire();
+        assert.deepEqual(askedFor(t.d, 511), [t.id.g0, t.id.g1, t.id.lostG], "g2 lies past the end");
+        assert.deepEqual(pending(), []);
+    });
+
+    it("a message newer than the position is left to the live push, which announces it", async () => {
+        const t = passed();
+        await connectAndSettle(t.d);
+        const fresh = nextId();
+        t.srv.held.push([fresh, true]);
+        await t.d.fire();
+        assert.equal(getMessageById(fresh), null);
+        const push = new GroupMessage(OWN, row(fresh));
+        assert.equal(t.d.heal.isRepeatedRepush(push), false);
+        live(t.d.listener, row(fresh));
+        assert.equal(savedCursor("511_1").id, fresh);
+        assert.deepEqual(pending(), []);
+    });
+
+    it("a recall applied long ago is not applied again", async () => {
+        const recalled = [];
+        const t = passed({ storeUndo: recording(recalled) });
+        const undoOf = (target, id) =>
+            row(id, { msgType: "chat.undo", content: { globalMsgId: Number(target), cliMsgId: 1, deleteMsg: 1 } });
+        storeLiveUndo(new Undo(OWN, undoOf(t.id.g1, "1"), true));
+        const kept = getMessageById(t.id.g1);
+        assert.equal(kept.type, "deleted");
+        await connectAndSettle(t.d);
+        t.d.listener.respond = (p) => {
+            const body = t.srv.respond(p);
+            if (p.cmd === 511) body.data.groupMsgs.splice(2, 0, undoOf(t.id.g1, String(Number(t.id.g1) + 1)));
+            return body;
+        };
+        await t.d.fire();
+        assert.deepEqual(recalled, []);
+        assert.deepEqual(getMessageById(t.id.g1), kept);
+    });
+
+    it("cut short, it is asked again on a later connection, a few times in all", async () => {
+        const t = passed();
+        for (let i = 0; i < OLD_GAP_TRIES; i++) {
+            t.srv.silent.clear();
+            t.d.listener.reconnect();
+            await connectAndSettle(t.d);
+            t.srv.silent.add(511);
+            await t.d.fire();
+            assert.deepEqual(t.d.waits, [], "a silent queue is not pressed on the same connection");
+            assert.equal(pending().length, 1);
+        }
+        t.srv.silent.clear();
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+        assert.deepEqual(t.d.waits, []);
+    });
+
+    it("several gaps: the newest first, one at a time; what the server said it dropped is not asked for", async () => {
+        const t = passed();
+        const older = tsOf(t.id.dm1) + 6_000;
+        recordSyncGap(older, older + 2_000, "startup-gap");
+        recordSyncGap(tsOf(t.id.g1) + 6_500, tsOf(t.id.dm2) - 1_500, "queue-evicted:511_1");
+        recordSyncGap(tsOf(t.id.g1) + 6_500, tsOf(t.id.dm2) - 1_500, "new-device");
+        t.srv.held.length = 0;
+        await connectAndSettle(t.d);
+        t.d.listener.sent.length = 0;
+        assert.equal(await t.d.fire(), OLD_GAP_DELAY_MS);
+        assert.deepEqual(askedFor(t.d, 510), [t.id.dm0], "the newer gap");
+        assert.equal(await t.d.fire(), OLD_GAP_PAUSE_MS);
+        assert.equal(askedFor(t.d, 510).length, 2);
+        assert.deepEqual(t.d.waits, []);
+        assert.equal(pending().length, 4);
+    });
+
+    it("nothing is asked on a socket that is gone, or while a stage closes the gap", async () => {
+        const t = passed();
+        await connectAndSettle(t.d);
+        t.d.listener.sent.length = 0;
+        t.d.listener.reconnect(); // no handshake yet
+        await t.d.fire();
+        assert.deepEqual(queueRequests(t.d.listener), []);
+
+        await connectAndSettle(t.d);
+        t.d.listener.sent.length = 0;
+        const free = await t.d.lock.acquire("a phone restore");
+        const [wait] = t.d.waits.splice(0);
+        wait.fn();
+        await sleep(0);
+        resolveSyncGap(getPendingSyncGaps()[0].id);
+        free();
+        await t.d.heal.settled();
+        assert.deepEqual(queueRequests(t.d.listener), []);
+    });
+});
+
+describe("#86: a catch-up that did not finish is tried again while the connection lasts", () => {
+    before(() => assertSandboxed(CONFIG_DIR));
+
+    async function silentGroupQueue() {
+        const [before1, lost] = [nextId(), nextId()];
+        const srv = keeping([
+            [before1, true],
+            [lost, true],
+        ]);
+        srv.silent.add(511);
+        const d = daemon({ respond: srv.respond, timeoutMs: 20 });
+        live(d.listener, row(before1));
+        recordSyncGap(tsOf(before1) + 1_000, tsOf(lost) + 1_000, "reconnect-gap");
+        await connectAndSettle(d);
+        return { d, srv, before1, lost };
+    }
+
+    it("each wait is longer than the last, then it stops until the next connect", async () => {
+        const t = await silentGroupQueue();
+        const waited = [];
+        while (t.d.waits.length) waited.push(await t.d.fire());
+        assert.deepEqual(waited, RETRY_WAITS_MS);
+        for (let i = 1; i < waited.length; i++) assert.ok(waited[i] >= 2 * waited[i - 1]);
+        assert.deepEqual(askedFor(t.d, 511), Array(waited.length + 1).fill(t.before1), "always from before the gap");
+        t.d.listener.reconnect();
+        await connectAndSettle(t.d);
+        assert.equal(t.d.waits[0].ms, RETRY_WAITS_MS[0], "a new connection counts from the start");
+    });
+
+    it("the queue answers on a later try: recovered as by any catch-up, and the gap closes", async () => {
+        const t = await silentGroupQueue();
+        t.srv.silent.clear();
+        await t.d.fire();
+        assert.deepEqual(idsIn(t.d.recovered), [t.lost]);
+        assert.deepEqual(t.d.old, []);
+        assert.deepEqual(pending(), []);
+        assert.deepEqual(t.d.waits, []);
+        assert.equal(t.d.heal.queueAcks().held, false);
+    });
+
+    it("not on a socket that dropped, and not after the server answered with an error", async () => {
+        const t = await silentGroupQueue();
+        t.d.listener.sent.length = 0;
+        t.d.listener.reconnect(); // no handshake yet
+        await t.d.fire();
+        assert.deepEqual(queueRequests(t.d.listener), []);
+        assert.deepEqual(t.d.waits, []);
+
+        t.srv.silent.clear();
+        t.srv.refused.add(511);
+        await connectAndSettle(t.d);
+        assert.deepEqual(askedFor(t.d, 511), [t.before1]);
+        assert.deepEqual(t.d.waits, [], "left alone until the next connect");
+        assert.equal(pending().length, 1);
     });
 });

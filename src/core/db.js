@@ -862,6 +862,35 @@ export function getPendingSyncGaps() {
     return db.prepare("SELECT * FROM sync_gaps WHERE status = 'pending' ORDER BY fromTs ASC").all();
 }
 
+/**
+ * The newest messages of one kind, 1-1 or group, that came over this account's own socket (live, or from its offline
+ * queue) up to a time: their numeric server ids, the highest first. At most the five newest rows of a conversation are
+ * looked at, each through its index, so a large cache costs one short seek per conversation and never a scan. Left out:
+ * rows a phone restore or a history fetch wrote (they were never in this device's queue), group events (their id is
+ * made here), removed messages (their row no longer says where it came from) and Zalo Bot conversations.
+ *
+ * @param {boolean} isGroup
+ * @param {number} until - epoch ms, inclusive
+ * @param {number} [limit=20]
+ * @returns {Array<{id: string, ts: number}>}
+ */
+export function newestSocketMessages(isGroup, until, limit = 20) {
+    if (!db) throw new Error("Database not initialized");
+    const newerFirst = (a, b) => (BigInt(a.id) < BigInt(b.id) ? 1 : -1);
+    return db
+        .prepare(
+            `SELECT m.msgId AS id, m.timestamp AS ts FROM threads t JOIN messages m ON m.rowid IN (
+                 SELECT x.rowid FROM messages x WHERE x.threadId = t.threadId AND x.timestamp <= @until
+                 ORDER BY x.timestamp DESC LIMIT 5)
+             WHERE (t.type = 'group') = @isGroup AND t.threadId NOT LIKE 'zb:%'
+               AND m.msgId <> '' AND m.msgId NOT GLOB '*[^0-9]*' AND m.type NOT IN ('group_event', 'deleted')
+               AND CASE WHEN json_valid(m.raw_data) THEN json_extract(m.raw_data, '$.src') END IN ('listen', 'offline')
+             ORDER BY m.timestamp DESC LIMIT @limit`,
+        )
+        .all({ until, isGroup: isGroup ? 1 : 0, limit })
+        .sort(newerFirst);
+}
+
 /** Mark a gap resolved after a sync round-trip has actually covered it. */
 export function resolveSyncGap(id) {
     if (!db) throw new Error("Database not initialized");

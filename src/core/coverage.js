@@ -15,6 +15,7 @@
 
 import { getPendingSyncGaps, countSyncGaps } from "./db.js";
 import { describeGap } from "./sync-v2/gap-advice.js";
+import { oldGapAsk } from "./old-gaps.js";
 
 /**
  * The coverage report for the account whose db is open.
@@ -31,7 +32,7 @@ import { describeGap } from "./sync-v2/gap-advice.js";
  *   pendingCount: number,
  *   resolvedCount: number,
  *   pending: Array<{id: number, reason: string, from: string, to: string, fromTs: number, toTs: number,
- *     span: string, recordedAt: string|null, command: string}>,
+ *     span: string, recordedAt: string|null, askedAgainAt?: string, command: string}>,
  *   command: string|null,
  *   hint: string
  * }}
@@ -47,6 +48,7 @@ export function coverageReport() {
             reason: g.reason || undefined,
             pendingGaps: rows,
         });
+        const asked = oldGapAsk(g);
         return {
             id: g.id,
             reason: advice.reason,
@@ -56,6 +58,8 @@ export function coverageReport() {
             toTs: Number(g.toTs) || 0,
             span: advice.span,
             recordedAt: g.createdAt ? new Date(Number(g.createdAt)).toISOString() : null,
+            // Zalo's offline queue was asked again for it (./old-gaps.js) and could not prove it whole.
+            ...(asked && { askedAgainAt: new Date(asked.at).toISOString() }),
             // Restores this gap alone (and any later one).
             command: advice.command,
         };

@@ -199,8 +199,10 @@ function request({ listener, tap, queue, data, deadline, onFrame, onStray }) {
  * @param {number} [args.maxPages]
  * @param {(frame: object) => void} [args.onPage] - told each answer's frame (with its raw bytes) as it arrives,
  *   before the next page is asked for: how the control replay hands each page on
+ * @param {(rows: object[]) => boolean} [args.until] - asked before each further page, with every row so far: true ends
+ *   the drain as "enough" (never `complete`), for a caller that wants only part of the queue
  * @returns {Promise<{rows: object[], ids: string[], pages: number, complete: boolean,
- *   reason: "drained"|"timeout"|"closed"|"stalled"|"page-cap"|"reset"|"error",
+ *   reason: "drained"|"enough"|"timeout"|"closed"|"stalled"|"page-cap"|"reset"|"error",
  *   evicted: boolean, resetTo: string|null, lastActionId: string|null}>}
  *   `rows` are the server's raw message rows, oldest page first; `ids` the queue items the pages named
  *   (`queueStatus[queue].ids`), for the acknowledgement that follows once the rows are stored. `complete`
@@ -218,6 +220,7 @@ export async function drainOfflineQueue({
     log,
     maxPages = DEFAULT_MAX_PAGES,
     onPage,
+    until,
 }) {
     const deadline = Date.now() + timeoutMs;
     const onStray = log
@@ -268,6 +271,7 @@ export async function drainOfflineQueue({
         const next = d.lastActionId;
         // A cursor that does not move would ask for the same page forever.
         if (next === undefined || next === null || String(next) === cursor) return { ...out, reason: "stalled" };
+        if (until?.(out.rows)) return { ...out, reason: "enough" };
         cursor = String(next);
         first = false;
     }

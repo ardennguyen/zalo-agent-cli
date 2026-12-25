@@ -217,7 +217,7 @@ export const CLOUD_META = {
                 .optional()
                 .describe("plan/apply: only these kinds"),
             msgIds: z
-                .array(z.string().regex(/^d+$/))
+                .array(z.string().regex(/^\d+$/))
                 .min(1)
                 .max(100)
                 .optional()

@@ -15,7 +15,8 @@
  *   src/core/secure-page.js, whose `ticket` the repeated call carries; the caller cannot answer for them), or `off`
  *   (no question). `zalo_write` runs raw endpoints and is guarded even when the mode is `off`. Where the approve page's
  *   link goes and what it asks besides a click are the deployment's `approval.deliver` and `approval.secret`
- *   (src/core/approval.js).
+ *   (src/core/approval.js). An agent's own powers may ask for more than the mode does, or let it confirm some kinds
+ *   itself (src/core/agent-powers.js); they never reach the CLI's guard.
  */
 import { error, info } from "../utils/output.js";
 import { askOnSecurePage, getSecurePage } from "./secure-page.js";
@@ -24,6 +25,7 @@ import { resolveApproval } from "./deploy-policy.js";
 import { policyFor } from "./policy-layer.js";
 import { createHash } from "node:crypto";
 import { inputRequired, inputResponse } from "@modelcontextprotocol/server";
+import { kindOf, modeUnderPowers } from "./agent-powers.js";
 import { asksInCall, requestStateCodec } from "../mcp/server-extensions.js";
 
 /** What an unconfirmed guarded CLI command exits with: distinct from a failure (1). */
@@ -406,6 +408,17 @@ export const GUARDS = Object.freeze({
 });
 
 /**
+ * The guarded actions by kind (the part of a key before its first dot): what an agent's `powers.risky` may allow
+ * (./agent-powers.js), each with its GUARDS keys.
+ */
+export const GUARD_KINDS = Object.freeze(
+    Object.keys(GUARDS).reduce((by, key) => {
+        (by[kindOf(key)] ??= []).push(key);
+        return by;
+    }, {}),
+);
+
+/**
  * The parts every reply about one guarded action shares.
  *
  * @param {string} key - a GUARDS key
@@ -772,6 +785,8 @@ async function askInCall(key, target, d, ctx, mode) {
  * @param {import("./secure-page.js").SecurePage} [call.securePage] - the process's page (getSecurePage())
  * @param {string|null} [call.accountDir] - the account folder, for the approver password (approval.secret)
  * @param {() => import("./hidden-chats.js").HiddenChats} [call.hidden] - the hidden set, for approval.secret "pin"
+ * @param {ReturnType<import("./agent-powers.js").powersInEffect>} [call.powers] - the calling agent's powers in force
+ *   (null: nothing beyond the account's mode)
  * @returns {Promise<object|null>}
  */
 export async function gateMcp(
@@ -792,6 +807,7 @@ export async function gateMcp(
         securePage,
         accountDir = null,
         hidden = null,
+        powers = null,
     } = {},
 ) {
     if (dryRun === true) {
@@ -799,7 +815,7 @@ export async function gateMcp(
         return { content: [{ type: "text", text: JSON.stringify(report) }] };
     }
     if (!applies) return null;
-    let { mode } = resolveConfirmMode({ config, env, accountId });
+    let mode = modeUnderPowers(resolveConfirmMode({ config, env, accountId }).mode, key, powers);
     if (mode === "off" && always) mode = "agent";
     if (mode === "off") return null;
     // A 2026-07-28 client that declared form elicitation is asked in the call itself (askInCall): its user answers.

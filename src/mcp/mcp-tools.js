@@ -123,11 +123,12 @@ import {
     groupInfoFrom,
     memberChangeFrom,
 } from "../core/group-admin.js";
+import { NO_WORK_MESSAGE, NO_WORK_POWER, modeUnderPowers, powersInEffect } from "../core/agent-powers.js";
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
 import { createLabel, deleteLabel, renameLabel } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
-import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler } from "./inbox-tool.js";
+import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
 import { ownMessageOrigin } from "./self-messages.js";
 import { botSendRefusal, botThreadsMiddleware } from "./bot-threads.js";
 import { isBotId } from "../core/zbot/ingest.js";
@@ -175,7 +176,16 @@ import { createToolLayer } from "./tool-layer.js";
 import { structuredResultMiddleware, toolMetaMiddleware } from "./tool-meta.js";
 import { wantsTask } from "./server-extensions.js";
 import { allowUnknownInput, knownIdsMiddleware } from "./known-id-guard.js";
-import { CONVERSATION_LISTS, LIST_TOOLS, accessRefusal, routedConversationList } from "./routed-threads.js";
+import {
+    CONVERSATION_LISTS,
+    LIST_TOOLS,
+    UNCHECKED_TOOLS,
+    accessRefusal,
+    isWorkOnly,
+    routedConversationList,
+    routedLabels,
+    toolNeed,
+} from "./routed-threads.js";
 import { fileItemSchema, fileResolver, fileSourceSchema } from "./file-input.js";
 import { FILE_META, fileTool } from "./file-tool.js";
 import { generateQrTransferImage, qrTransferCaption } from "../utils/bank-helpers.js";
@@ -655,6 +665,20 @@ function mapResultBody(result, fn) {
     return { ...result, content };
 }
 
+/**
+ * What came of a guarded action, from the guard's reply (src/core/confirm-guard.js gateMcp): `used` (it goes ahead),
+ * `asked` (someone is asked first) or `refused`.
+ */
+function guardOutcome(held) {
+    if (!held) return "used";
+    if (held.resultType) return "asked";
+    try {
+        return JSON.parse(held.content[0].text).confirmationRequired === true ? "asked" : "refused";
+    } catch {
+        return "refused";
+    }
+}
+
 /** The inputs every tool takes besides its own, which the tool's handler never sees. */
 export const ACCESS_INPUTS = Object.freeze(["forMsgId", "callId"]);
 
@@ -879,7 +903,7 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
 /** What zalo_get_messages and zalo_wait_for_message say about the system events in their list. */
 const SYSTEM_EVENTS_NOTE =
     "System events (`system: true`, `msgId` null; only when no `threadId` is given) carry `type` and a `text` to show: " +
-    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction` and `read_state`. ";
+    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction`, `read_state` and `coverage`. ";
 
 /**
  * The progress reporter of a call whose client gave a progress token, else null: `(progress, total, message)` sends
@@ -1029,7 +1053,7 @@ export function registerTools(
     // answering a message (`forMsgId`) goes where that sender's rule lets it; one answering none, where the
     // connection's rule does (the owner's connection: the owner's).
     const trackAgentSend =
-        (handler) =>
+        (handler, tool = "zalo_send_message") =>
         (...args) => {
             const who = callerOf(args[0]?.consumer ?? null);
             const run = async () => {
@@ -1041,6 +1065,7 @@ export function registerTools(
                         callId: args[0]?.callId ?? null,
                         ownChat: t.toLowerCase() === "me" || (ownIdOf(api) && t === String(ownIdOf(api))) || undefined,
                     });
+                    noteWork(router, who, d, { action: tool, threadId: t, read: false });
                     if (!d.ok) {
                         router.noteRefused?.(who, t, d.code);
                         return err(`${d.code}: ${d.message}`);
@@ -1087,15 +1112,55 @@ export function registerTools(
      */
     function toolRefusal(name, args, who) {
         if (!router) return null;
+        const seen = [];
+        const refusal = ruleRefusal(name, args, who, seen);
+        if (!who?.agent?.powers) return refusal;
+        // One `power` event for the call: the conversation it needed the power for, when there is just one.
+        const refused = refusal?.startsWith(`${NO_WORK_POWER}:`) ?? false;
+        const mine = seen.filter((s) => (refused ? s.d.code === NO_WORK_POWER : s.d.byWork));
+        const threads = [...new Set(mine.map((s) => s.t))];
+        const named = { forMsgId: args?.forMsgId ?? null, callId: args?.callId ?? null };
+        const list = LIST_TOOLS.has(name) || (name === "zalo_conversation" && CONVERSATION_LISTS.has(args?.action));
+        // Every conversation's (a list, `view: "all"`), or what only the power allows: work, whichever is named.
+        const wide = list || args?.view === "all" || isWorkOnly(name, args);
+        const used = !refusal && (mine.length > 0 || (wide && !router.limitedCode?.(who, named)));
+        if (refused || used) {
+            const action = typeof args?.action === "string" ? `${name} ${args.action}` : name;
+            noteWork(router, who, refused ? { ok: false, code: NO_WORK_POWER } : { ok: true, byWork: true }, {
+                action: /^[a-z_ ]{1,80}$/.test(action) ? action : name,
+                threadId: threads.length === 1 ? threads[0] : null,
+                // Of a forward, this is the message read; where it goes is trackAgentSend's.
+                read:
+                    list ||
+                    UNCHECKED_TOOLS.has(name) ||
+                    name === "zalo_forward_message" ||
+                    toolNeed(name, args ?? {}) === "read",
+            });
+        }
+        return refusal;
+    }
+    /** {@link toolRefusal}'s decision; each access decision it took is added to `seen`. */
+    function ruleRefusal(name, args, who, seen) {
         const named = { forMsgId: args?.forMsgId ?? null, callId: args?.callId ?? null };
         const check = (t, need, o = {}) => {
             if (name === "zalo_forward_message" && need === "reply") need = "read"; // the source; trackAgentSend the target
-            return router.access(who, t, need, { ...named, ...o });
+            const d = router.access(who, t, need, { ...named, ...o });
+            seen.push({ t, need, d });
+            return d;
         };
-        if (name === "zalo_send_message") return null;
+        const workOff = router.workOff?.(who) === true;
+        if (name === "zalo_send_message" && !workOff) return null;
         // Search hits carry message text: content, so a connection that is not the owner's (an agent on a server that
         // asks for no token) names the message first.
-        if (name === "zalo_search_messages" && router.needsMessage?.(who, named))
+        const unnamed = name === "zalo_search_messages" && router.needsMessage?.(who, named) === true;
+        if (unnamed && workOff) return `${NO_WORK_POWER}: ${NO_WORK_MESSAGE}`;
+        if (workOff && name === "zalo_search_messages") {
+            // It is searched in the conversation of the message it answers (the call-access middleware), so that is asked.
+            const t = router.namedThread(named);
+            const d = t === null ? null : check(t, "read");
+            if (d && !d.ok) return `${d.code}: ${d.message}`;
+        }
+        if (unnamed)
             return (
                 "FOR_MSG_REQUIRED: this connection is not signed in (the server asks for no token): name the message " +
                 "you are answering (forMsgId). Without it it may only look things up; nothing was done."
@@ -1105,7 +1170,8 @@ export function registerTools(
             const d = router.access(who, null, "read", named);
             if (!d.ok && d.code === "UNKNOWN_MESSAGE") return `${d.code}: ${d.message}`;
         }
-        return accessRefusal(name, args, { check, look, limitedCode: router.limitedCode?.(who, named) ?? null });
+        const limitedCode = router.limitedCode?.(who, named) ?? null;
+        return accessRefusal(name, args, { check, look, limitedCode, workOff });
     }
 
     // The account's Zalo Bot conversations (`zb:` ids, ./bot-threads.js): installed first so it runs first. A send goes
@@ -1232,7 +1298,7 @@ export function registerTools(
             id: "call-access",
             meta: (name, meta) => withCallInput(name, meta),
             wrap: (name, handler) => {
-                const inner = name === "zalo_forward_message" ? trackAgentSend(handler) : handler;
+                const inner = name === "zalo_forward_message" ? trackAgentSend(handler, name) : handler;
                 return async (...args) => {
                     const end =
                         buffer.agentPresence?.begin(callerOf(args[0]?.consumer ?? null), {
@@ -1269,6 +1335,10 @@ export function registerTools(
                                 const mark = markOf(who, threadId, others ? {} : named);
                                 return prefixMark({ text }, mark).text;
                             });
+                        // An agent that may only answer searches the conversation it answers in, nowhere else.
+                        const workOff = router?.workOff?.(who) === true;
+                        if (workOff && name === "zalo_search_messages")
+                            callArgs[0] = { ...callArgs[0], threadId: router.namedThread(named) };
                         let result = await inner(...callArgs);
                         if (SENT_BY_READS.includes(name)) result = annotateSentBy(result, buffer.sentBy);
                         if (router) {
@@ -1297,6 +1367,14 @@ export function registerTools(
                                 );
                             else if (name === "zalo_conversation" && CONVERSATION_LISTS.has(args[0]?.action))
                                 result = mapResultBody(result, (body) => routedConversationList(body, mayList));
+                            // Nor does it learn how many conversations it may not see, or which ones a label has.
+                            if (workOff && LIST_TOOLS.has(name))
+                                result = mapResultBody(result, (body) => {
+                                    const shown = body.conversations ?? body.threads ?? body.results;
+                                    return shown && "total" in body ? { ...body, total: shown.length } : body;
+                                });
+                            if (workOff && name === "zalo_label")
+                                result = mapResultBody(result, (body) => routedLabels(body, mayList));
                         }
                         return result;
                     } finally {
@@ -1329,8 +1407,12 @@ export function registerTools(
     // Over the stateless HTTP transport this server lives for one request (mcp-http-transport.js marks it), so
     // "human" mode cannot ask there; the guard hands out a one-time approve page and the call is repeated with
     // `ticket` (src/core/secure-page.js).
-    const gate = (key, target, { confirm, dryRun, ticket } = {}, extra, more = {}) =>
-        gateMcp(key, target, {
+    // The calling agent's own powers (src/core/agent-powers.js) are read at each call, and what came of a risky action is
+    // noted for one that has them.
+    const gate = async (key, target, { confirm, dryRun, ticket } = {}, extra, more = {}) => {
+        const who = callerOf();
+        const powers = powersInEffect(who);
+        const held = await gateMcp(key, target, {
             confirm,
             dryRun,
             ticket,
@@ -1342,8 +1424,20 @@ export function registerTools(
             // approval.secret: the approver password lives in the account folder, the PIN's hash in the hidden set.
             accountDir: accountDir ?? null,
             hidden: () => hiddenSet(),
+            powers,
             ...more,
         });
+        if (powers && dryRun !== true && more.applies !== false) {
+            const ids = [target?.threadId, target?.groupId, ...(target?.threadIds ?? [])].filter(Boolean);
+            router?.notePower?.(who, {
+                power: "risky",
+                action: key,
+                threadId: ids.length === 1 ? ids[0] : null,
+                outcome: guardOutcome(held),
+            });
+        }
+        return held;
+    };
 
     // Hidden chats (src/core/hidden-chats.js), shown by the deployment's hiddenChats policy (src/core/deploy-policy.js):
     // `exclude` (default) leaves them out of every list, search, history and event; `contentless` turns an event in
@@ -4772,10 +4866,15 @@ export function registerTools(
             // dryRun is the write's own: it returns the request itself, so only a real call is gated. A raw
             // endpoint runner stays gated even in confirmMode "off". One write the owner can approve ahead of time:
             // voice-to-text (preapproveVoiceToText), which nobody else sees; the call still says `confirm: true`.
+            const powers = powersInEffect(callerOf());
+            const asks = modeUnderPowers("agent", "write.run", powers) === "human";
             const preapproved =
+                !asks &&
                 name === "voice-to-text" &&
                 confirm === true &&
                 resolvePreapproveVoiceToText({ config, accountId: ownIdOf(api) || undefined }).enabled;
+            if (!dryRun && preapproved && powers)
+                router?.notePower?.(callerOf(), { power: "risky", action: "write.run", outcome: "used" });
             if (!dryRun && !preapproved) {
                 const def = WRITES[name];
                 const held = await gate(

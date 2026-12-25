@@ -29,8 +29,13 @@
  * `me`, and a caller bound to no agent or to one turned off, is a bare `🤖`. Credentials in
  * `routing.unmarkedCredentials` (people, or the service itself, writing through a key) stay as without it.
  *
- * This module has no imports: the policy schema (./policy-schema.js) checks the same shape with it.
+ * Each agent's **powers** (`powers`, optional): whether it may work on the account or only answer, and what a risky
+ * action of its takes (./agent-powers.js). An agent without the field works as it did before 4.2.0.
+ *
+ * This module imports nothing but the pure ./agent-powers.js: the policy schema (./policy-schema.js) checks the same
+ * shape with it.
  */
+import { checkPowers } from "./agent-powers.js";
 
 /** What every default agent mark (`🤖 <name>:`) and the Companion's own mark start with. */
 export const AI_MARK = "🤖";
@@ -102,6 +107,7 @@ export function checkAgents(value) {
             "delivery",
             "enabled",
             "since",
+            "powers",
         ];
         const extra = Object.keys(a).find((k) => !known.includes(k));
         if (extra) return { error: `${at} has an unknown field "${extra}"` };
@@ -148,6 +154,13 @@ export function checkAgents(value) {
             since = typeof a.since === "number" ? a.since : Date.parse(String(a.since));
             if (!Number.isFinite(since) || since <= 0) return { error: `${at}.since is not a time` };
         }
+        // What it may do beyond answering (./agent-powers.js); unset: as before 4.2.0.
+        let powers = null;
+        if (a.powers !== undefined && a.powers !== null) {
+            const checked = checkPowers(a.powers);
+            if (checked.error) return { error: `${at}.${checked.error}` };
+            powers = checked.value;
+        }
         slugs.add(slug);
         credentials.add(credential);
         out.push({
@@ -162,6 +175,7 @@ export function checkAgents(value) {
             delivery,
             enabled: a.enabled !== false,
             ...(since ? { since } : {}),
+            ...(powers ? { powers } : {}),
         });
     }
     return { value: out };

@@ -9,6 +9,36 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.2.0] — 2026-12-25
+
+**4.2 lets the owner say what each agent may do on its own, and goes back for messages an older engine missed.**
+Everything new is off or additive: an upgrade from 4.1.0 needs no change.
+
+#### Added
+
+- **`routing.agents[i].powers`** (optional): what one agent may do on its own. `work: false` lets it only answer: in the
+  conversations whose messages were sent to it, naming the message, the owner's included; anything else is refused
+  `NO_WORK_POWER`. `risky` says who confirms the actions asked about first: `ask` (the owner, each time, whatever
+  `confirmMode` says), `account` (as `confirmMode` says) or a list of kinds the agent may confirm itself. `workUntil`
+  and `riskyUntil` end a power at a time, read at each call. The agent is told its powers on connect and by `zalo_inbox`
+  `whoami`; each use is a `power` routing event (ids only). An agent without `powers` works as in 4.1.0. See
+  `docs/configuration.md`.
+- **`coverage` system event** for a chat client that turned `clientEvents` on (#86, asked for by
+  [@kenshei](https://github.com/kenshei)): after a catch-up, how many missed messages came back and whether some may
+  still be missing, as counts and times. It reaches nobody else and wakes no agent.
+- **`zalo_coverage` says `askedAgainAt`** on a pending gap that Zalo's offline queue was asked for again.
+
+#### Fixed
+
+- **A gap left behind by an engine before 4.1.0 is asked for again** (#86, reported by
+  [@kenshei](https://github.com/kenshei)). 4.1.0 stopped new gaps from being skipped; one the saved position had already
+  passed still waited for a phone sync. The daemon now asks Zalo's offline queue for it, once per gap, after the normal
+  catch-up. What comes back is stored and handed to no agent, webhook or notifier, because it is old. The gap closes only
+  when the queue proves it still held all of it; else it stays pending and `zalo-agent sync` is still offered.
+- **A catch-up that did not finish is tried again on the same connection** (#86), after 1, 4, 15 and 60 minutes, instead
+  of only at the next connect. It stops when the connection drops or Zalo answers with an error.
+- **`zalo_cloud` `plan` and `apply` accept `msgIds`.** The input check refused every real message id.
+
 ## [4.1.0] — 2026-12-25
 
 **4.1 gives a chat client what it needs to draw a conversation, and stops losing messages around a dropped
@@ -1680,7 +1710,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.1.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.2.0...v3.0-dev
+[4.2.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.2.0
 [4.1.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.1.0
 [4.0.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.0.0
 [3.17.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v3.17.0

@@ -93,6 +93,16 @@
  *   `534` ids are noted even with self-heal off (read only: nothing sent, nothing written), so a re-push of a
  *   message the daemon already got live stays one event there too.
  *
+ * - **What was not finished is asked again on the same connection** ({@link RETRY_WAITS_MS}): a few times, each wait
+ *   longer, only while this very socket is up, never after the server answered with an error. Before, only the next
+ *   connect asked again, which on a steady connection can be days away.
+ * - **A gap the position had already passed is asked for once** (#86, ./old-gaps.js): quietly, after the catch-up, one
+ *   gap at a time, newest first, from before the gap and no further than its end. The saved position is neither read
+ *   back nor moved by it. The rows are stored like any recovered row, but they are old: `onRecovered` gets them marked
+ *   `old`, and the daemon hands them to no agent, webhook or notifier. The gap closes only on proof: in every queue
+ *   the last message stored before the gap came back and the answer reached past its end. Else it stays pending,
+ *   asked, and a `sync` is still offered.
+ *
  * Out of scope here, on purpose: the 533/570 resend path (the server asking us for ids it says we hold). It
  * repairs a push lost in transit on a live socket; the catch-up above is a cursor pull and does not depend on
  * it.
@@ -126,6 +136,7 @@ import { describeGap } from "./sync-v2/gap-advice.js";
 import { STORE_SLICE_MS, stepPause } from "./sync-v2/slices.js";
 import { performance } from "node:perf_hooks";
 import { queueOverflowEvent, repairGroupsFromCloud } from "./overflow-repair.js";
+import { OLD_GAP_MARGIN_MS, mayAskOldGap, noteOldGapAsk, positionBefore } from "./old-gaps.js";
 
 /** THREAD_TYPE.Group; anything else is a 1-1. */
 const THREAD_GROUP = 1;
@@ -151,6 +162,21 @@ const AWAIT_MAX = 500;
 
 /** recordGap's own floor: shorter than this is not a gap worth naming. */
 const MIN_GAP_MS = 1000;
+
+/**
+ * The waits before a catch-up that did not finish is asked again on the same connection. A queue answers in about
+ * 0.1 s, so 30 s of silence (the page wait) is a queue that will not answer now, and what was seen to answer was one
+ * asked minutes later: hence one minute, then four. The last two are for trouble that lasts. After them this socket
+ * is taken to be deaf on that queue, and the next connect asks. Four small requests in 80 minutes are no load.
+ */
+export const RETRY_WAITS_MS = Object.freeze([60_000, 4 * 60_000, 15 * 60_000, 60 * 60_000]);
+
+/** How long after a finished catch-up the first old gap is asked for, and how long between two of them. */
+export const OLD_GAP_DELAY_MS = 15_000;
+export const OLD_GAP_PAUSE_MS = 30_000;
+
+/** Losses the server itself named: it said the messages are gone, so asking again brings nothing. */
+const SAID_GONE = /^queue-(evicted|reset)/;
 
 /** The reason of a window before this device's login, which the device's queue cannot reach (./device-since.js). */
 export const NEW_DEVICE_REASON = "new-device";
@@ -203,9 +229,15 @@ const uncoveredReason = (reason, cause = null) =>
  *   write nothing, and subscribe to nothing but the read-only note of `534` ids
  *   that `isRepeatedRepush` answers from
  * @param {(line: string) => void} [args.log] - one line per run; stderr only
- * @param {(items: Array<{msg: object, info: object}>) => void} [args.onRecovered] -
+ * @param {(items: Array<{msg: object, info: object}>, how: {old: boolean}) => void} [args.onRecovered] -
  *   the messages a queue brought that the cache never had, oldest first, once per queue as soon as they are stored,
- *   for the daemon's bot-facing output (the MCP buffer, `listen`'s events and webhook)
+ *   for the daemon's bot-facing output (the MCP buffer, `listen`'s events and webhook). With `old` they belong to a gap
+ *   from before: stored, and to be handed to nobody
+ * @param {(told: {messages: Array<{threadId: string, isGroup: boolean, ts: number}>, pending: object[]}) => void}
+ *   [args.onCoverage] - after each catch-up, old gap or group repair: what it brought back, old or not, and the gaps
+ *   still pending
+ * @param {number[]} [args.retryWaitsMs] - {@link RETRY_WAITS_MS}
+ * @param {{setTimeout: Function, clearTimeout: Function}} [args.timers] - for the retries and the old gaps
  * @param {() => number} [args.now]
  * @param {number} [args.timeoutMs] - the whole catch-up's deadline, every queue and page included
  *   (`offline_timeout`); there is no per-page wait
@@ -242,6 +274,9 @@ export function createSelfHeal({
     onNotice = () => {},
     groupRepair = {},
     onRun = () => {},
+    onCoverage = () => {},
+    retryWaitsMs = RETRY_WAITS_MS,
+    timers = { setTimeout, clearTimeout },
 } = {}) {
     const cursors = new Map();
     // Tells Zalo which queue items are safely stored (Y10). Nothing is handed to it before the commit.
@@ -269,6 +304,17 @@ export function createSelfHeal({
     let running = null;
     let again = false;
     let lastResult = null;
+    /** The connection the last handshake was on: its number, its raw socket, and what was asked on it so far. */
+    let connection = 0;
+    let connectionWs = null;
+    let retries = 0;
+    /** The queues drained to the end on this connection, each with the id it was asked from. */
+    const drainedHere = new Map();
+    let retryTimer = null;
+    let oldTimer = null;
+    let oldRun = Promise.resolve();
+    /** What was brought back since `onCoverage` was last told. */
+    let brought = [];
     /** The repair a live overflow started, so they run one at a time. */
     let overflowRun = Promise.resolve();
 
@@ -508,6 +554,7 @@ export function createSelfHeal({
                     await handleOverflow(getApi?.(), lost);
                 } finally {
                     release();
+                    tellCoverage();
                 }
             })
             .catch((e) => say(`overflow repair failed: ${e?.message || e}`));
@@ -525,8 +572,8 @@ export function createSelfHeal({
      * event loop is handed back whenever the rows have held it for {@link STORE_SLICE_MS}, so the socket and live
      * messages are served while the backlog is written.
      */
-    async function storeRowsSliced(queue, rows, ownId, cursorId) {
-        const out = newStoreOut();
+    async function storeRowsSliced(queue, rows, ownId, cursorId, { old = false } = {}) {
+        const out = { ...newStoreOut(), old };
         let since = performance.now();
         for (const raw of rows) {
             if (performance.now() - since >= STORE_SLICE_MS) {
@@ -539,7 +586,7 @@ export function createSelfHeal({
     }
 
     function newStoreOut() {
-        return { added: [], untouched: 0, removals: 0, newest: null, oldestTs: null, older: 0, failed: 0 };
+        return { added: [], untouched: 0, removals: 0, newest: null, oldestTs: null, older: 0, failed: 0, old: false };
     }
 
     /** Write one recovered row into `out`'s counts. */
@@ -561,7 +608,11 @@ export function createSelfHeal({
                 Object.hasOwn(content, "deleteMsg")
             ) {
                 // A recall: the listener turns exactly this shape into its `undo` event.
-                if (storeUndo(new Undo(ownId, row, isGroup)).stored) out.removals++;
+                const undo = new Undo(ownId, row, isGroup);
+                // An old gap's pages repeat recalls applied long ago; the row keeps what the first one noted.
+                const target = out.old ? getMessageById(String(undo.data?.content?.globalMsgId ?? "")) : null;
+                if (target?.type === "deleted") out.untouched++;
+                else if (storeUndo(undo).stored) out.removals++;
                 return;
             }
             const msg = isGroup ? new GroupMessage(ownId, row) : new UserMessage(ownId, row);
@@ -572,8 +623,9 @@ export function createSelfHeal({
             const r = storeHistoryMessage(msg, { src: "offline" });
             if (r.stored) {
                 out.added.push({ msg, info: r.info });
-                // Handed on from here: a live push of the same message must not announce it a second time.
-                noteOurs(row.msgId);
+                // Handed on from here: a live push of the same message must not announce it a second time. An old
+                // gap's message is handed to nobody, so a push of it is still news.
+                if (!out.old) noteOurs(row.msgId);
             } else {
                 out.untouched++;
                 // A row deliberately not written is handled; one whose write failed is not.
@@ -620,13 +672,31 @@ export function createSelfHeal({
         return { resolved, remainders };
     }
 
-    /** Give recovered messages to the daemon's bot-facing output. */
-    function handOn(items) {
+    /** Give recovered messages to the daemon's bot-facing output (`old`: stored only, see the file header). */
+    function handOn(items, { old = false } = {}) {
         if (!items.length) return;
+        for (const { msg } of items) {
+            brought.push({
+                threadId: String(msg.threadId),
+                isGroup: msg.type === THREAD_GROUP,
+                ts: Number(msg.data?.ts) || 0,
+            });
+        }
         try {
-            onRecovered(items);
+            onRecovered(items, { old });
         } catch (e) {
             say(`handing recovered messages on failed: ${e?.message || e}`);
+        }
+    }
+
+    /** Tell `onCoverage` what came back since the last time, and what is still missing. */
+    function tellCoverage() {
+        const messages = brought;
+        brought = [];
+        try {
+            onCoverage({ messages, pending: getPendingSyncGaps() });
+        } catch (e) {
+            say(`the coverage notice failed: ${e?.message || e}`);
         }
     }
 
@@ -698,6 +768,7 @@ export function createSelfHeal({
             }
             // Not a full answer, whatever `more` said.
             const complete = r.complete && !s.older && current;
+            if (complete && !r.evicted && !drainedHere.has(queueName)) drainedHere.set(queueName, p.cursor.id);
             const reason = !r.complete ? r.reason : s.older ? "out-of-order" : current ? r.reason : "reconnected";
             results.push({ queue: p.queue, cursor: p.cursor, ...r, ...s, complete, reason });
         }
@@ -943,12 +1014,16 @@ export function createSelfHeal({
             return;
         }
         const startedAt = now();
+        clearTimer("retry");
+        clearTimer("old");
         running = (async () => {
+            let outcome = null;
             try {
                 let why = reason;
                 do {
                     again = false;
-                    lastResult = await healUnderLock(why);
+                    outcome = null;
+                    outcome = lastResult = await healUnderLock(why);
                     why = "reconnected during the last run";
                 } while (again);
             } catch (e) {
@@ -962,8 +1037,190 @@ export function createSelfHeal({
                 } catch {
                     /* a hook failure is not the catch-up's */
                 }
+                tellCoverage();
+                try {
+                    whatNext(outcome);
+                } catch (e) {
+                    say(`could not plan what to ask next: ${e?.message || e}`);
+                }
             }
         })();
+    }
+
+    function clearTimer(which) {
+        const timer = which === "retry" ? retryTimer : oldTimer;
+        if (timer !== null) timers.clearTimeout(timer);
+        if (which === "retry") retryTimer = null;
+        else oldTimer = null;
+    }
+
+    /** Whether connection number `conn` is still the one we are on, its socket open and authenticated. */
+    function stillOn(conn) {
+        const listener = getApi?.()?.listener;
+        return (
+            conn > 0 &&
+            conn === connection &&
+            Boolean(listener?.cipherKey) &&
+            listener.ws === connectionWs &&
+            listener.ws?.readyState === 1
+        );
+    }
+
+    /**
+     * After a catch-up: a queue it did not finish is asked again on this connection, later; with every queue
+     * finished, the gaps the position had already passed come next. A server that answered with an error is left alone
+     * until the next connect: it may be limiting the account.
+     */
+    function whatNext(outcome) {
+        const conn = connection;
+        if (!stillOn(conn)) return;
+        if (outcome?.queues?.some((q) => q.reason === "error")) {
+            say("Zalo answered with an error: nothing more is asked on this connection; the next connect asks again");
+            return;
+        }
+        const open = messageQueuesFrom(tap?.auth()?.qCmds).filter((q) => held.has(q.queueName));
+        if (!open.length) return scheduleOldGaps(conn, OLD_GAP_DELAY_MS);
+        const names = open.map((q) => q.queueName).join(", ");
+        const wait = retryWaitsMs[retries];
+        if (wait === undefined) {
+            say(`${names} still not finished after ${retries} more tries; the next connect asks again`);
+            return;
+        }
+        retries++;
+        say(`${names} not finished: asking again in ${Math.round(wait / 1000)} s while this connection lasts`);
+        retryTimer = timers.setTimeout(() => {
+            retryTimer = null;
+            if (!stillOn(conn) || running) return; // a run on its way plans the next step itself
+            verifier?.hold();
+            trigger(`try ${retries + 1} on this connection`);
+        }, wait);
+        retryTimer?.unref?.();
+    }
+
+    function scheduleOldGaps(conn, wait) {
+        clearTimer("old");
+        if (!nextOldGap()) return;
+        oldTimer = timers.setTimeout(() => {
+            oldTimer = null;
+            oldRun = oldRun
+                .then(() => oldGapStep(conn))
+                .catch((e) => say(`asking again for an old gap failed: ${e?.message || e}`));
+        }, wait);
+        oldTimer?.unref?.();
+    }
+
+    /**
+     * The newest pending gap to ask for again, with where each queue is asked from (`position` null: nothing stored
+     * before the gap); null when there is none. Newest first: it is the one the queue most likely still holds.
+     */
+    function nextOldGap() {
+        const queues = messageQueuesFrom(tap?.auth()?.qCmds);
+        if (!queues.length || queues.some((q) => held.has(q.queueName))) return null;
+        const floor = coverageFloor()?.ts ?? 0;
+        for (const gap of getPendingSyncGaps().reverse()) {
+            const why = baseReason(gap.reason);
+            if (SAID_GONE.test(why) || why === NEW_DEVICE_REASON || Number(gap.toTs) <= floor) continue;
+            if (!mayAskOldGap(gap)) continue;
+            const plan = queues.map((queue) => {
+                const position = positionBefore(queue.threadType === THREAD_GROUP, gap.fromTs);
+                const saved = readCursor(queue.queueName);
+                // A queue this connection drained from before the gap is covered, wherever live messages moved it since.
+                const from = drainedHere.get(queue.queueName) ?? saved?.id;
+                return { queue, position, saved, passed: Boolean(position && idGreater(from, position.witness.id)) };
+            });
+            if (plan.some((p) => p.passed)) return { gap, plan };
+        }
+        return null;
+    }
+
+    /** Ask for one old gap, under the stage lock, then plan the next one. */
+    async function oldGapStep(conn) {
+        if (!stillOn(conn)) return;
+        const release = lock ? await lock.acquire("self-heal") : () => {};
+        let goOn = false;
+        try {
+            // Read once the lock is ours: the stage it waited for may have closed the gap, or the socket be another.
+            // A catch-up waiting for the lock goes first, and plans the old gaps again when it is done.
+            const next = stillOn(conn) && !running ? nextOldGap() : null;
+            if (!next) return;
+            verifier?.hold();
+            goOn = await askOldGap(next);
+        } finally {
+            if (conn === connection && !running) verifier?.release();
+            release();
+            tellCoverage();
+        }
+        if (goOn && stillOn(conn) && !running) scheduleOldGaps(conn, OLD_GAP_PAUSE_MS);
+    }
+
+    /**
+     * Ask each queue again for one gap its position has passed, and close the gap when every queue proved it.
+     *
+     * @returns {Promise<boolean>} whether the queues answered (else nothing more is asked on this connection)
+     */
+    async function askOldGap({ gap, plan }) {
+        const api = getApi?.();
+        const ownId = String(api?.getOwnId?.() ?? api?.getContext?.()?.uid ?? "");
+        const toTs = Number(gap.toTs);
+        const enough = (rows) => rows.some((r) => Number(r?.ts) > toTs + OLD_GAP_MARGIN_MS);
+        noteOldGapAsk(gap, { at: now() });
+        const unproven = [];
+        const starts = [];
+        let added = 0;
+        let answered = true;
+        for (const { queue, position, saved, passed } of plan) {
+            const { queueName } = queue;
+            const drainedFrom = drainedHere.get(queueName);
+            if (!position) {
+                unproven.push(`${queueName} has nothing stored before it`);
+                continue;
+            }
+            if (!passed) {
+                // This queue's position never passed the gap: this connection's own catch-up answered for it.
+                if (drainedFrom) starts.push(position.witness.ts);
+                else unproven.push(`${queueName} was not caught up from before it`);
+                continue;
+            }
+            const r = await drainOfflineQueue({
+                listener: api.listener,
+                tap,
+                queue,
+                lastId: position.start.id,
+                timeoutMs,
+                maxPages,
+                log: say,
+                until: enough,
+            });
+            // What lies after the saved position is the live messages' and the catch-up's: they announce it.
+            const rows = r.rows.filter((row) => !idGreater(row?.msgId, saved.id));
+            const s = await storeRowsSliced(queue, rows, ownId, position.start.id, { old: true });
+            added += s.added.length;
+            handOn(s.added, { old: true });
+            if (["timeout", "closed", "error"].includes(r.reason)) {
+                unproven.push(`${queueName} did not answer in full (${r.reason})`);
+                answered = false;
+                break;
+            }
+            const back = r.rows.some((row) => String(row?.msgId ?? "") === position.witness.id);
+            if (!position.proof) unproven.push(`${queueName} has a single message stored before it, so no proof`);
+            else if (!back) unproven.push(`${queueName} no longer holds the message before it`);
+            else if (r.evicted || s.older || s.failed || !(r.complete || r.reason === "enough")) {
+                unproven.push(`${queueName} answered only in part`);
+            } else if (toTs > saved.ts && !drainedFrom) {
+                unproven.push(`${queueName} was not caught up to its end`);
+            } else starts.push(position.witness.ts);
+        }
+        if (answered) noteOldGapAsk(gap, { done: true, at: now() });
+        const proven = answered && unproven.length === 0;
+        if (proven) resolveCovered({ from: Math.max(...starts), to: toTs, cause: null });
+        const advice = describeGap({ ...gap, pendingGaps: getPendingSyncGaps() });
+        say(
+            `asked again for the older gap ${advice.from} → ${advice.to}: ${added} message(s) came back, stored without ` +
+                (proven
+                    ? "waking anyone; the queue proved it held all of it, so the gap is closed"
+                    : `waking anyone; the gap stays pending (${unproven.join("; ")}) — close it with: ${advice.command}`),
+        );
+        return answered;
     }
 
     /** Control kinds already reported as unhandled, so each is named once. */
@@ -1059,7 +1316,13 @@ export function createSelfHeal({
 
     if (tap) tap.on(CMD_PUSH_MISS, noteRepushIds);
     if (enabled && tap) {
-        tap.on(CMD_AUTHEN, () => {
+        tap.on(CMD_AUTHEN, (_frame, from) => {
+            connection++;
+            connectionWs = (from ?? getApi?.()?.listener)?.ws ?? null;
+            retries = 0;
+            drainedHere.clear();
+            clearTimer("retry");
+            clearTimer("old");
             // A new connection: what was waiting to be acknowledged belonged to the old one. Nothing is acknowledged
             // until this connection's catch-up is over (`verify_on_done_offline`).
             verifier?.reset();
@@ -1095,7 +1358,7 @@ export function createSelfHeal({
             return lastResult;
         },
         settled() {
-            return Promise.all([running ?? Promise.resolve(), overflowRun]).then(() => {});
+            return Promise.all([running ?? Promise.resolve(), overflowRun, oldRun]).then(() => {});
         },
         noteDelivered,
         isRepeatedRepush,

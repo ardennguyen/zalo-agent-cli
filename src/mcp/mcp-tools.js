@@ -1696,7 +1696,7 @@ export function registerTools(
                         .optional()
                         .describe("VietQR transfer image; `text` replaces its caption"),
                     threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
-                    quoteMsgId: z.string().optional().describe("msgId of a cached text message to quote"),
+                    quoteMsgId: z.string().optional().describe("msgId of a cached text or picture message to quote"),
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()

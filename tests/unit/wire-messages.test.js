@@ -60,6 +60,14 @@ const QUOTE = Object.freeze({
     ttl: 0,
 });
 
+/** A quoted photo, as `buildQuote` makes it: no text, the picture in `attach`. */
+const PICTURE_QUOTE = Object.freeze({
+    ...QUOTE,
+    content: "",
+    msgType: "chat.photo",
+    attach: { title: "", href: "https://photo.example/full.jpg", thumb: "https://photo.example/thumb.jpg", params: "" },
+});
+
 /** Bold, an indent of 2 (the engine's `ind_$`), a bullet list: what src/zalo/format/markdown.js produces. */
 const STYLES = [
     { start: 0, len: 5, st: "b" },
@@ -226,6 +234,32 @@ const CASES = [
             assert.equal(own.requests[0].path, "/api/group/quote");
             assert.deepEqual(JSON.parse(p.qmsgAttach), QUOTE.propertyExt);
             reportsWireId(own, (r) => r.message.cliMsgId);
+        },
+    },
+    {
+        name: "sendMessage/quote-picture-dm",
+        method: "sendMessage",
+        args: [{ msg: "a reply", quote: PICTURE_QUOTE }, USER, 0],
+        fixture: sent,
+        check(own) {
+            const p = own.requests[0].params;
+            assert.equal(own.requests[0].path, "/api/message/quote");
+            assert.equal(p.qmsg, "");
+            assert.equal(p.qmsgType, 32, "a photo is client type 32");
+            assert.equal(p.qmsgAttach, undefined, "a 1-1 quote carries no qmsgAttach");
+        },
+    },
+    {
+        name: "sendMessage/quote-picture-group",
+        method: "sendMessage",
+        args: [{ msg: "a reply", quote: PICTURE_QUOTE }, GROUP, 1],
+        fixture: sent,
+        check(own) {
+            const p = own.requests[0].params;
+            assert.equal(own.requests[0].path, "/api/group/quote");
+            assert.equal(p.qmsg, "");
+            assert.equal(p.qmsgType, 32);
+            assert.deepEqual(JSON.parse(p.qmsgAttach), PICTURE_QUOTE.attach, "the picture, not propertyExt");
         },
     },
     {

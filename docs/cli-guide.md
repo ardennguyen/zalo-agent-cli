@@ -109,8 +109,8 @@ offsets themselves.
 ```bash
 zalo-agent msg send <gID> "đã nhận ạ" -t 1 --quote <msgId>
 ```
-Text messages only — Zalo has no native quote for a sticker/photo/file, and the
-command says so rather than failing inside the API. The quoted message must be in
+Text and picture messages (photo, GIF, doodle) only: the command refuses a
+sticker, file, video or link and says so. The quoted message must be in
 the local cache: its `cliMsgId` and bubble properties exist nowhere else. A running
 `listen`/`mcp` daemon caches messages as they arrive; `sync` and
 `msg history <threadId> -t <0|1>` backfill older ones.

@@ -9,6 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **A call says whether it was missed.** Its text is "Cuộc gọi" either way. `zalo_get_history`, `msg history --json` and
+  the live messages (`zalo_get_messages`, `zalo_wait_for_message`, the webhook) now carry `call`:
+  `{missed, video, duration}`, `duration` in seconds and `null` for a missed call. Only one-to-one calls have it.
+
 ## [4.2.0] — 2026-12-25
 
 **4.2 lets the owner say what each agent may do on its own, and goes back for messages an older engine missed.**

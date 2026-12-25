@@ -86,12 +86,37 @@ function stylesOf(raw, text) {
     return out;
 }
 
+/** Whether a one-to-one call went unanswered, by the action of its bubble (Zalo's spelling). */
+const CALL_MISSED = new Map([
+    ["recommened.misscall", true],
+    ["recommened.calltime", false],
+]);
+
+/**
+ * What a call bubble says about the call. Zalo sends a call as a link whose text is "Cuộc gọi" either way; the action
+ * says whether it was answered, and the params how long it lasted (seconds) and whether it was a video call. A group
+ * call's bubble is not one: it says a call is on or over, not who answered.
+ *
+ * @param {object|null} att - the message's first attachment, live or restored
+ * @returns {{missed: boolean, video: boolean, duration: number|null}|null} null when the message is not such a call
+ */
+export function callOf(att) {
+    const missed = CALL_MISSED.get(att?.action);
+    if (missed === undefined) return null;
+    const params = objectOf(att.params);
+    return {
+        missed,
+        video: Number(params.calltype) === 1,
+        duration: missed ? null : Number(params.duration ?? att.duration) || null,
+    };
+}
+
 /**
  * A cached message's extra fields: `voice` (`url`, what `voice-to-text` takes, `duration` and `wave` as Zalo sent them),
- * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back) and `styles`.
+ * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles` and `call`.
  *
  * @param {object} row - a `messages` row
- * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[]}}
+ * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], call?: object}}
  */
 export function messageExtras(row) {
     if (!row || row.type === "deleted") return {};
@@ -113,6 +138,8 @@ export function messageExtras(row) {
     if (sticker) out.sticker = sticker;
     const styles = stylesOf(raw, row.text);
     if (styles.length) out.styles = styles;
+    const call = callOf(att);
+    if (call) out.call = call;
     return out;
 }
 

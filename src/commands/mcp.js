@@ -211,6 +211,7 @@ import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { senderNameFields, startDaemonAliases } from "../core/contact-names.js";
+import { callOf } from "../core/message-extras.js";
 
 // __ZALO_PKG_VERSION__ is substituted by esbuild in the published bundle (scripts/build.mjs); undefined from source.
 const PKG_VERSION =
@@ -240,6 +241,7 @@ export function normalizeMessage(msg, info = null) {
     const data = msg.data || {};
     const cls = info || classifyLiveMessage(data);
     const media = cls.attachments.find((a) => a.url || a.thumbUrl) || null;
+    const call = callOf(cls.attachments[0]);
     return {
         // `msgId`, the name every tool takes and every reply uses (3.0 dropped the older `id`).
         msgId: data.msgId,
@@ -265,6 +267,8 @@ export function normalizeMessage(msg, info = null) {
             : null,
         // What this message replies to, so an agent can tell what "look at this" points at (bug-reports #8).
         replyTo: resolveReplyTo(quotedReply(data.quote), msg.threadId),
+        // A call, answered or missed: its text does not say which.
+        ...(call && { call }),
     };
 }
 

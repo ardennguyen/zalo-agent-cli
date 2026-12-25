@@ -569,12 +569,16 @@ export function registerFriendCommands(program) {
 
     friend
         .command("block-feed <userId>")
-        .description("Hide a user's posts from your feed (or show them again with --unblock)")
-        .option("--unblock", "Show this user's feed again")
+        .description("Stop a user from seeing your posts (or let them again with --unblock)")
+        .option("--unblock", "Let this user see your posts again")
         .action(async (userId, opts) => {
             try {
                 const result = await getApi().blockViewFeed(!opts.unblock, userId);
-                output(result, program.opts().json, () => success(opts.unblock ? "Feed shown again" : "Feed hidden"));
+                output(result, program.opts().json, () =>
+                    success(
+                        opts.unblock ? "This user can see your posts again" : "Your posts are hidden from this user",
+                    ),
+                );
             } catch (e) {
                 error(`Block feed failed: ${e.message}`);
             }

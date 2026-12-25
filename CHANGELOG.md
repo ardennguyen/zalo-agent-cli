@@ -14,6 +14,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A picture can be quoted.** `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or doodle, sent
   the way Zalo's apps do it, so the reply shows the picture. Stickers, files, videos and links are still refused.
 
+#### Fixed
+
+- **`friend block-feed` and `zalo_friend` `block_feed` say what they do.** They were described as hiding a user's posts
+  from your feed. Zalo's call does the reverse: it stops that user from seeing your posts ("Chặn người này xem nhật ký
+  của tôi"). Only the descriptions and the CLI's success line change; the call, its inputs and its reply are the same.
+
 ## [4.2.0] — 2026-12-25
 
 **4.2 lets the owner say what each agent may do on its own, and goes back for messages an older engine missed.**

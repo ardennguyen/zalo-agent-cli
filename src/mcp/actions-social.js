@@ -140,6 +140,7 @@ export const FRIEND_EXTRA_ACTIONS = {
             return { userId: a.userId, data: (await api.getBizAccount(a.userId)) ?? null };
         },
     },
+    // Hides this account's posts from the user, not the user's posts from this account.
     block_feed: {
         needs: ["userId"],
         async run(a, { api }) {
@@ -154,7 +155,7 @@ export const FRIEND_EXTRA_ACTIONS = {
 export const FRIEND_EXTRA_INPUTS = {
     userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("User ids (qr, common_groups)"),
     phones: z.array(z.string().min(3)).min(1).max(50).optional().describe("find_phones: phone numbers"),
-    unblock: z.boolean().optional().describe("block_feed: show posts again"),
+    unblock: z.boolean().optional().describe("block_feed: let the user see your posts again"),
     askAnyway: z.boolean().optional().describe("last_online: ask even if your status is hidden"),
     cached: z.boolean().optional().describe("last_online: from the presence cache"),
     isOA: z.boolean().optional().describe("last_online: the user is an OA"),

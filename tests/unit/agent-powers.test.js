@@ -117,7 +117,14 @@ function seed() {
  * One daemon's tools as the agent `dev` with `powers`. `calls` lists every request that reached the session, whatever
  * its name (reads of the account's own identity and of its lists aside: `listed`).
  */
-async function rig({ powers, confirmMode, routing = ROUTING, buffered = [], server: more = {} } = {}) {
+async function rig({
+    powers,
+    confirmMode,
+    preapproved = false,
+    routing = ROUTING,
+    buffered = [],
+    server: more = {},
+} = {}) {
     seed();
     const calls = [];
     const listed = ["getOwnId", "getContext", "getLabels", "getPinConversations", "getGroupMembersInfo"];
@@ -192,7 +199,7 @@ async function rig({ powers, confirmMode, routing = ROUTING, buffered = [], serv
             readCursor: () => 0,
         },
         { isWatched: () => true },
-        { routing: { ...routing, agents }, ...(confirmMode && { confirmMode }) },
+        { routing: { ...routing, agents }, ...(confirmMode && { confirmMode }), preapproveVoiceToText: preapproved },
         { ready: true, get: () => null, search: () => [] },
         undefined,
     );
@@ -662,11 +669,11 @@ describe("a time that passes, and an agent with no powers", () => {
 describe("risky actions", () => {
     it("`ask` is the owner's to answer, whatever the account's mode and the caller's confirm", async () => {
         for (const confirmMode of ["agent", "off", "human"]) {
-            const { call, calls } = await rig({ powers: { work: true }, confirmMode });
+            const { call, calls } = await rig({ powers: { work: true }, confirmMode, preapproved: true });
             for (const args of [
                 ["zalo_undo", { threadId: MINE, msgId: HERE }],
                 ["zalo_friend", { action: "remove", userId: OTHERS }],
-                ["zalo_write", { name: "voice-to-text", args: { threadId: MINE, msgId: HERE } }],
+                ["zalo_write", { name: "voice-to-text", args: { url: "https://example.com/v.m4a" } }],
             ]) {
                 const r = await call(args[0], { ...args[1], confirm: true });
                 assert.notEqual(r.error, undefined, `${confirmMode}: ${args[0]} went ahead`);

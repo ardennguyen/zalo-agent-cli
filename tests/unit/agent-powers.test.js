@@ -127,10 +127,23 @@ async function rig({
 } = {}) {
     seed();
     const calls = [];
-    const listed = ["getOwnId", "getContext", "getLabels", "getPinConversations", "getGroupMembersInfo"];
+    const listed = [
+        "getOwnId",
+        "getContext",
+        "getLabels",
+        "getPinConversations",
+        "getGroupMembersInfo",
+        "zpwServiceMap",
+    ];
     const replies = {
         getOwnId: () => OWN_ID,
-        getContext: () => ({ loginInfo: { send2me_id: MYDOCS } }),
+        getContext: () => ({
+            loginInfo: { send2me_id: MYDOCS },
+            secretKey: "MDEyMzQ1Njc4OWFiY2RlZg==",
+            language: "vi",
+        }),
+        // A raw write is built, its host included, before anyone is asked about it.
+        zpwServiceMap: new Proxy({}, { get: () => ["https://x.test.invalid"] }),
         getLabels: async () => ({
             labelData: [{ id: 1, text: "L", conversations: [MINE, OTHERS, `g${OTHER_GROUP}`] }],
         }),
@@ -688,6 +701,15 @@ describe("risky actions", () => {
             assert.equal(dry.error, undefined);
             assert.equal(dry.body.dryRun, true, "a dry run is free");
         }
+        // The same write under the account's own rules: approved ahead of time, so nobody is asked.
+        const free = await rig({ powers: { work: true, risky: "account" }, confirmMode: "human", preapproved: true });
+        const args = { url: "https://example.com/v.m4a" };
+        const sent = await free.call("zalo_write", { name: "voice-to-text", args, confirm: true });
+        assert.equal(sent.body?.confirmMode, undefined, "past the guard");
+        assert.deepEqual(
+            (await free.powerEvents()).filter((e) => e.power === "risky"),
+            [{ agent: "dev", power: "risky", action: "write.run", outcome: "used" }],
+        );
     });
 
     it("its own ticket counts only once a person approved it, as in mode human", async () => {

@@ -15,8 +15,8 @@
 import fs from "node:fs";
 import {
     insertMessage,
-    lastSenderNameIn,
     insertMessageIfAbsent,
+    lastSenderNameIn,
     getThreadDeleteMarker,
     getThreadType,
     runInTransaction,
@@ -897,9 +897,17 @@ const SYSTEM_LINE_EVENTS = new Set([
     "unpin_topic",
 ]);
 
+/** The system lines that say something happened to members. */
+const MEMBERSHIP_EVENTS = new Set(["join", "leave", "remove_member", "block_member", "add_admin", "remove_admin"]);
+
+/** From this many people on, a system line names the first three and counts the rest, as Zalo does. */
+const NAMES_COUNTED_FROM = 5;
+
 /**
- * The sentence for a live membership event, in the words a sync stores ("A được B thêm vào nhóm"), or null when the
- * event does not say who it is about. The people come from `updateMembers[]`; the event names its actor by uid only.
+ * The sentence for a live membership event, in Zalo's own words ("A được B thêm vào nhóm"), or null when Zalo shows
+ * none or the event does not say who it is about: no people in it (someone who left quietly), a group's creator joining
+ * it, the owner in a list of deputies. The people come from `updateMembers[]`, our own account first; the event names
+ * who did it by uid only, and one whose name is not known is left out.
  *
  * @param {string} type - the event type, lower case
  * @param {object} data - the event's data
@@ -907,27 +915,35 @@ const SYSTEM_LINE_EVENTS = new Set([
  * @returns {string|null}
  */
 export function groupEventSentence(type, data, { threadId, ownId = null }) {
+    if (!MEMBERSHIP_EVENTS.has(type)) return null;
     const own = (id) => ownId !== null && String(id) === String(ownId);
-    const members = (Array.isArray(data?.updateMembers) ? data.updateMembers : []).filter((m) => m?.id);
-    const names = members.map((m) => (own(m.id) ? "bạn" : nameFor(m.id, m.dName))).filter(Boolean);
+    const creator = data?.creatorId ? String(data.creatorId) : "";
+    const people = (Array.isArray(data?.updateMembers) ? data.updateMembers : [])
+        .filter((m) => m?.id && !(type === "add_admin" && String(m.id) === creator))
+        .sort((a, b) => Number(own(b.id)) - Number(own(a.id)));
+    const names = people.map((m) => (own(m.id) ? "bạn" : nameFor(m.id, m.dName)));
+    // Someone unnamed among them: the sentence would say it was only the others.
+    if (!names.length || names.some((n) => !n)) return null;
     const by = data?.sourceId ? String(data.sourceId) : "";
-    const actor = !by ? null : own(by) ? "bạn" : (nameFor(by) ?? lastSenderNameIn(threadId, by));
-    const self = !by || members.some((m) => String(m.id) === by);
-    // Someone who left is the actor; the member list may be empty.
-    if (type === "leave" && !names.length && actor) names.push(actor);
-    if (!names.length) return null;
+    const alone = people.length === 1 && String(people[0].id) === by;
+    if (type === "join" && alone && by === creator) return null;
+    const rest = names.length - 3;
     const who =
-        names.length > 4 ? `${names.slice(0, 3).join(", ")} và ${names.length - 3} người khác` : names.join(", ");
-    const other = self ? null : actor;
+        names.length < NAMES_COUNTED_FROM ? names.join(", ") : `${names.slice(0, 3).join(", ")}, và ${rest} người nữa`;
+    const actor = !by || alone ? null : own(by) ? "bạn" : (nameFor(by) ?? lastSenderNameIn(threadId, by));
+    const did = actor ? `${actor} ` : "";
     const line = {
-        join: other ? `${who} được ${other} thêm vào nhóm` : `${who} vừa tham gia nhóm`,
-        leave: `${who} đã rời nhóm`,
-        remove_member: other ? `${who} bị ${other} xóa khỏi nhóm` : `${who} bị xóa khỏi nhóm`,
-        block_member: other ? `${who} bị ${other} chặn khỏi nhóm` : `${who} bị chặn khỏi nhóm`,
-        add_admin: other ? `${other} đã bổ nhiệm ${who} làm phó nhóm` : `${who} được bổ nhiệm làm phó nhóm`,
-        remove_admin: other ? `${other} đã xóa vai trò phó nhóm của ${who}` : `${who} không còn là phó nhóm`,
-    }[type];
-    return line ? line[0].toUpperCase() + line.slice(1) : null;
+        join: () =>
+            by && !alone ? `được ${did}thêm vào nhóm` : own(people[0].id) ? "vừa tham gia nhóm" : "đã tham gia nhóm",
+        leave: () => "đã rời khỏi nhóm",
+        remove_member: () => `được ${did}xóa khỏi nhóm`,
+        block_member: () => `bị ${did}chặn khỏi nhóm này`,
+        add_admin: () =>
+            names.length === 1 && own(people[0].id) ? "đã trở thành phó nhóm" : "đã được bổ nhiệm thành phó nhóm",
+        remove_admin: () => "đã không còn là phó nhóm",
+    }[type]();
+    // Only our own "bạn" starts with a capital here: a person's name stays as they write it.
+    return `${own(people[0].id) ? `B${who.slice(1)}` : who} ${line}`;
 }
 
 /**
@@ -939,7 +955,7 @@ export function groupEventSentence(type, data, { threadId, ownId = null }) {
  * socket delivered is thrown away.
  *
  * @param {object} event - the listener's group event
- * @param {{ownId?: string|null}} [opts] - our uid, named "bạn" in the sentence as a sync does
+ * @param {{ownId?: string|null}} [opts] - our uid, named "bạn" in the sentence as Zalo does
  * @returns {{stored: boolean, msgId?: string, reason?: string}}
  */
 export function storeGroupEventRow(event, { ownId = null } = {}) {

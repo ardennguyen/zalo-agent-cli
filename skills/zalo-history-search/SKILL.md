@@ -35,7 +35,7 @@ Names are alias first: the owner's alias, else the name his contacts show, else 
 - `{query}` (up to 100 characters) over the cache, all chats or one (`threadId`), no network call. Accents and case are ignored (`duoc` finds `được`); `accents: "exact"` requires them.
 - Narrow with `senderId`, `since`/`until` or `last`, and `types` (`text`, `photo`, `video`, `file`, `link`, `sticker`, …; `media` is photo and video; files and links match on their titles).
 - Newest first, every hit unless `limit`; page with the reply's `nextCursor` as `cursor`. `context` (up to 10) adds messages around each hit.
-- Each hit has a `snippet`; `counts` gives matches by type; `coverage` says how far back the cache reaches.
+- Each hit has a `snippet`; `counts` gives matches by type (pass `counts: false` when you do not need them: much faster for a common word); `coverage` says how far back the cache reaches.
 
 ## Before you say "there is no such message"
 

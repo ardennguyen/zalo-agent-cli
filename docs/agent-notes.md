@@ -1068,6 +1068,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
 | the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
+| a phone call in a chat | `phoneCall` | `{missed, reason, video, duration}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
 | an open call (3.9 to 3.10, gone in 3.11) | `callId` | accepted and ignored one release (mapped to its message when a daemon still holds a 3.10 state's call); `call.id` is null; no longer an input of the tools in 4.0 (`zalo_inbox` still reads it) |
 | a sync job (4.0) | `jobId`, `cancelJobId` | `jobId` from zalo_sync, read with zalo_sync_status; `cancelJobId` is a jobId given to zalo_sync to cancel that job |
 
@@ -1827,6 +1828,10 @@ numbers (matches by type), context around a hit, previews, and the coverage note
 a phone restore has finished, the pending gaps and the `sync --from` command). `msg search` and `zalo_search_messages` are
 thin around it. `msg search` is marked local-only, so the program's pre-action login is skipped: it reads `zalo.db` and
 nothing else.
+
+**A page of a common keyword** (over 5,000 matches) reads the newest 4,000 messages directly, then asks the index for what is
+older. Without that bound, a word common only years ago made the page read every newer message first: ten times slower
+than the plain search on 80,000 made-up messages, and worse with every message added.
 
 **The index, and why it is built the way it is.** Measured on a copy of the 421,000-message test account while the machine
 was at 100% CPU for other reasons: a scan of `text_norm` costs 0.8 to 2 s, and 6 s for a keyword nobody wrote. An FTS5

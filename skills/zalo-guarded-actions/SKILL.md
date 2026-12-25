@@ -33,6 +33,8 @@ The deployment sets `confirmMode`; a reply tells you which applies.
   - Otherwise (including every HTTP call), the reply carries a one-time `secureUrl` (valid 5 minutes) and `retryWith: {ticket}`. Give the link to the user; once they approved there, repeat the same call with the `ticket` (it works once, for that account, action and target).
 - **`off`**: nothing is asked, except `zalo_write`, which always needs `confirm: true`.
 
+The owner may set this for you alone (`zalo_inbox` `whoami`, `agent.powers.risky`): `ask` works as `human` whatever the mode; a list names the kinds your own `confirm: true` settles, every other kind asks him; `account` is the mode above.
+
 `approvalPending: true` (no link in the reply): the owner got the approval page elsewhere, for example in his console. Repeat with `ticket` once he says it is done.
 
 The approval page may ask the owner for a password or PIN. Never ask the user for a password, a PIN or any secret in chat. The same goes for hidden-chat PINs: a `pinRequired` reply carries its own `secureUrl` and `ticket`.

@@ -11,6 +11,13 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Added
 
+- **`routing.agents[i].powers`** (optional): what one agent may do on its own. `work: false` lets it only answer: in the
+  conversations whose messages were sent to it, naming the message, the owner's included; anything else is refused
+  `NO_WORK_POWER`. `risky` says who confirms the actions asked about first: `ask` (the owner, each time, whatever
+  `confirmMode` says), `account` (as `confirmMode` says) or a list of kinds the agent may confirm itself. `workUntil`
+  and `riskyUntil` end a power at a time, read at each call. The agent is told its powers on connect and by `zalo_inbox`
+  `whoami`; each use is a `power` routing event (ids only). An agent without `powers` works as in 4.1.0. See
+  `docs/configuration.md`.
 - **`coverage` system event** for a chat client that turned `clientEvents` on (#86, asked for by
   [@kenshei](https://github.com/kenshei)): after a catch-up, how many missed messages came back and whether some may
   still be missing, as counts and times. It reaches nobody else and wakes no agent.

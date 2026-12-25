@@ -26,7 +26,8 @@ import { defaultMark, voiceFor as agentVoiceFor } from "../core/routing-policy.j
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { connectionState, isOwnerPrincipal, presenceState } from "./agents.js";
+import { connectionState, isOwnerPrincipal, isSignedIn, presenceState } from "./agents.js";
+import { NO_WORK_MESSAGE, NO_WORK_POWER, powersInEffect } from "../core/agent-powers.js";
 import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/index.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 import { callerLevel, decideAccess, ownerLevelOf } from "../core/access.js";
@@ -90,6 +91,17 @@ const BRIEF_CACHE_MS = 5 * 60_000;
 /** The largest brief (UTF-8 bytes): its answer must fit the admin and fleet APIs' 64 KB JSON bodies. */
 export const MAX_BRIEF_BYTES = 48 * 1024;
 export const BRIEF_CODES = Object.freeze(["NO_BRIEF", "COMPANION_DID_NOT_ANSWER", "TOO_LARGE", "COMPANION_ERROR"]);
+/**
+ * The conversations routed to each agent (short name -> conversation -> until): an agent whose `work` power is off
+ * answers in these only. Kept for every agent, so one whose power is turned off can go on answering what it was sent.
+ */
+const REACHED_MS = 30 * DAY_MS;
+const REACHED_THREADS_MAX = 5000;
+/** A work read is in the events at most once this often per agent, tool and conversation; the reads remembered. */
+export const POWER_READ_EVERY_MS = 60 * 60_000;
+export const POWER_READS_MAX = 2000;
+/** A conversation as an event may name it: an id, never what a caller typed in its place. */
+const EVENT_THREAD = /^(\d{1,30}|zb:[A-Za-z0-9_-]{1,64}:[A-Za-z0-9._-]{1,64})$/;
 const NOT_AGENTS = new Set(["human", "nobody", "system"]);
 
 /**
@@ -254,6 +266,7 @@ export function createRouterRuntime({
     const stateFile = accountDir ? join(accountDir, ROUTING_STATE_FILE) : null;
     let saveTimer = null;
     let memory = null;
+    const reached = new Map(); // slug -> Map(threadId -> until), REACHED_MS
     const legacyCalls = new Map(); // callId of a v2 state -> its sender's rule (one release)
     let savedOwners = null; // the owner's ids found before, read back at start (ownerPhoneIds, below)
     const save = () => {
@@ -263,6 +276,7 @@ export function createRouterRuntime({
                 v: 3,
                 ...memory.snapshot(),
                 owners: ownersSnapshot(),
+                reached: [...reached].map(([slug, m]) => [slug, [...m].filter(([, until]) => until > now())]),
             });
         } catch (e) {
             log(`[router] ${ROUTING_STATE_FILE} not written: ${e.message}`);
@@ -279,6 +293,9 @@ export function createRouterRuntime({
             const saved = readSealedJson(stateFile, scopeOfDir(accountDir), STATE_SPEC);
             memory.restore(saved);
             if (Array.isArray(saved?.owners)) savedOwners = saved.owners;
+            for (const [slug, list] of Array.isArray(saved?.reached) ? saved.reached : [])
+                if (typeof slug === "string" && Array.isArray(list))
+                    reached.set(slug, new Map(list.filter(([, until]) => until > now())));
             if (saved?.v === 2) {
                 for (const c of Array.isArray(saved.calls) ? saved.calls : []) {
                     if (!c || typeof c.id !== "string" || c.threadId === undefined || c.threadId === null) continue;
@@ -651,6 +668,7 @@ export function createRouterRuntime({
         if (key === agentsSeen) return;
         agentsSeen = key;
         const live = new Set(slugs);
+        for (const slug of reached.keys()) if (!live.has(slug) && reached.delete(slug)) changed();
         for (const slug of new Set(memory.agentsHeld()))
             if (slug && !live.has(slug) && !slug.startsWith("staff:") && !NOT_AGENTS.has(slug)) {
                 if (memory.forgetAgent(slug))
@@ -983,11 +1001,32 @@ export function createRouterRuntime({
         return agentVoiceFor(agent, { owner: Boolean(caller?.owner), group, marks: r?.marks });
     }
     /** One responder's entry on a message: its sender's rule, how it reached the responder and its voice to him. */
-    const reach = (n, caller, by, slug, { before = null } = {}) =>
-        callView({ ...caller, msgId: n?.msgId ? String(n.msgId) : null }, by, {
+    const reach = (n, caller, by, slug, { before = null } = {}) => {
+        if (slug) noteReached(slug, n?.threadId);
+        return callView({ ...caller, msgId: n?.msgId ? String(n.msgId) : null }, by, {
             voice: slug ? voiceOf(slug, caller) : null,
             before,
         });
+    };
+    /** A conversation a message of which went to an agent (saved again once a day, not at every message). */
+    function noteReached(slug, threadId) {
+        if (threadId === undefined || threadId === null) return;
+        const t = String(threadId);
+        const m = reached.get(slug) ?? new Map();
+        reached.set(slug, m);
+        const until = m.get(t) ?? 0;
+        if (until - now() > REACHED_MS - DAY_MS) return;
+        m.delete(t);
+        m.set(t, now() + REACHED_MS);
+        cap(m, REACHED_THREADS_MAX);
+        changed();
+    }
+    /** Whether the conversation of a message (its sender's rule result) is one routed to the agent. */
+    function wasRoutedTo(slug, s) {
+        if ((reached.get(slug)?.get(String(s.threadId)) ?? 0) > now()) return true;
+        // Kept longer than the conversations, and from before this engine kept them.
+        return memory.routedMessage(s.msgId)?.agent === slug;
+    }
 
     /**
      * A message for the responders, before it reaches them. Returns the message with its `route` (routing on; the
@@ -1424,6 +1463,8 @@ export function createRouterRuntime({
         if (!THREAD_ID.test(threadId) || !msgId)
             return refuse("UNKNOWN_MESSAGE", "Name the message to hand over by its threadId and msgId.");
         const message = typeof findBuffered === "function" ? findBuffered(threadId, msgId) : null;
+        // Without the work power it hands over only what was sent to it.
+        if (message && workOff(who) && !sentTo(message, from.slug)) return refuse(NO_WORK_POWER, NO_WORK_MESSAGE);
         if (!message || message.isSelf === true || message.system === true)
             return refuse(
                 "UNKNOWN_MESSAGE",
@@ -1626,7 +1667,42 @@ export function createRouterRuntime({
     const ownerLevel = () => ownerLevelOf(accessNow());
 
     /** Whether a connection acts as the owner when it names no message (src/mcp/agents.js isOwnerPrincipal). */
-    const isOwnerConnection = (who) => isOwnerPrincipal(who);
+    const isOwnerConnection = (who) => isOwnerPrincipal(who, now());
+
+    // ── The agent's own powers (src/core/agent-powers.js), read at each call ──
+
+    /** Whether the caller is an agent whose `work` power is off now. */
+    const workOff = (who) => powersInEffect(who, now())?.work === false;
+    /** Whether a buffered message was sent to an agent: its target, an observer, or told of an absence. */
+    const sentTo = (m, slug) =>
+        Boolean(m?.calls?.[slug]) ||
+        m?.route?.to === slug ||
+        m?.route?.absence?.notifier === slug ||
+        (m?.route?.observers ?? []).includes(slug);
+
+    const powerReads = new Map(); // agent, tool and conversation -> when its last work read was noted
+    /**
+     * Note in the routing events (`power`) that an agent used one of its powers, was refused for want of it, or was
+     * told to ask: ids only. Only an agent with `powers` has any. A work read is noted at most once an hour per agent,
+     * tool and conversation.
+     *
+     * @param {object} who
+     * @param {{power: "work"|"risky", action: string, threadId?: string|null, outcome: "used"|"asked"|"refused",
+     *   read?: boolean}} p - `action`: the tool with its action, or the guarded action's key
+     */
+    function notePower(who, { power, action, threadId = null, outcome, read = false }) {
+        if (!powersInEffect(who, now())) return;
+        const agent = who.agent.slug;
+        const t = EVENT_THREAD.test(String(threadId ?? "")) ? String(threadId) : null;
+        if (read) {
+            const key = [agent, String(action).split(" ")[0], t ?? ""].join("\n");
+            if (now() - (powerReads.get(key) ?? -Infinity) < POWER_READ_EVERY_MS) return;
+            powerReads.delete(key);
+            powerReads.set(key, now());
+            cap(powerReads, POWER_READS_MAX);
+        }
+        emit("power", { agent, power, action, ...(t && { threadId: t }), outcome });
+    }
 
     /**
      * The rule for the people in a conversation (for a connection that is not the owner's, naming no message): the
@@ -1685,7 +1761,8 @@ export function createRouterRuntime({
      * @param {{forMsgId?: string|null, callId?: string|null, ownChat?: boolean, listing?: boolean}} [o] - `callId`:
      *   an older client's name for its call, mapped to its message when this daemon still knows it, else ignored (one
      *   release); `listing`: a list of conversations is filtered (names only, no content)
-     * @returns {{ok: true, level: string, actingFor: object} | {ok: false, code: string, message: string}}
+     * @returns {{ok: true, level: string, actingFor: object, byWork?: true} | {ok: false, code: string,
+     *   message: string}} `byWork`: allowed only by the agent's `work` power
      */
     function access(who, threadId, need, { forMsgId = null, callId = null, ownChat = null, listing = false } = {}) {
         const named = senderFor({ forMsgId, callId });
@@ -1698,16 +1775,23 @@ export function createRouterRuntime({
                     "given. Nothing was done.",
             };
         const t = threadId === null || threadId === undefined ? null : String(threadId);
-        return decideAccess({
+        const limited = powersInEffect(who, now());
+        const o = {
             sender: named.sender,
-            ownerConnection: isOwnerConnection(who),
+            ownerConnection: isSignedIn(who),
             threadId: t,
             need,
             ownerLevel: ownerLevel(),
             ruleOf: conversationRule,
             ownChat: ownChat ?? (t !== null && (t.toLowerCase() === "me" || isMyDocuments(t))),
             listing,
-        });
+        };
+        if (!limited) return decideAccess(o);
+        const reachedIt = named.sender ? wasRoutedTo(who.agent.slug, named.sender) : true;
+        const without = decideAccess({ ...o, work: false, reached: reachedIt });
+        if (!limited.work) return without;
+        const d = decideAccess(o);
+        return d.ok && !without.ok ? { ...d, byWork: true } : d;
     }
 
     /**
@@ -1724,8 +1808,9 @@ export function createRouterRuntime({
      */
     function limitedCode(who, { forMsgId = null, callId = null } = {}) {
         const { sender } = senderFor({ forMsgId, callId });
-        if (sender) return sender.owner || sender.level === "full" ? null : "OUTSIDE_SENDER_RULE";
-        return isOwnerConnection(who) ? null : "CALLER_LEVEL";
+        if (sender ? !sender.owner && sender.level !== "full" : !isSignedIn(who))
+            return sender ? "OUTSIDE_SENDER_RULE" : "CALLER_LEVEL";
+        return workOff(who) ? NO_WORK_POWER : null;
     }
 
     /**
@@ -1747,6 +1832,8 @@ export function createRouterRuntime({
             const s = slug && m.msgId ? senders.get(String(m.msgId)) : null;
             return s ? { ...rest, call: callView(s, null, { voice: voiceOf(slug, s) }) } : rest;
         };
+        // With the `work` power off, only what was sent to it (and the account's own events), routing on or off.
+        if (workOff(who)) messages = messages.filter((m) => m?.system || sentTo(m, slug));
         if (!on()) return messages.map(own);
         const shown = filterView(messages, who, view).map(own);
         // The ids of the guidelines in force for this caller where each routed message is (never their text).
@@ -1906,6 +1993,10 @@ export function createRouterRuntime({
         limitedCode,
         needsMessage,
         isOwnerConnection,
+        workOff,
+        notePower,
+        /** The conversation of the message a tool call answers, by `forMsgId` or an older `callId`; null for none. */
+        namedThread: (named) => senderFor(named).sender?.threadId ?? null,
         /** The conversation of a message a tool call answers (`forMsgId`), or null when it is not known here. */
         messageThread: (msgId) => senderOf(msgId)?.threadId ?? null,
         ownerLevel,
@@ -1924,13 +2015,18 @@ export function createRouterRuntime({
         handOff,
         /** Note a refused call (the access decision's code) in the routing events. */
         noteRefused(who, threadId, code) {
+            // Its `power` event says it.
+            if (code === NO_WORK_POWER) return;
             emit("refusedSend", {
                 threadId: threadId === null || threadId === undefined ? null : String(threadId),
                 by: who?.agent?.slug ?? null,
                 code,
             });
         },
-        eventsHead: () => (on() || companionOf() || aiSentSeen.any ? { bootId, seq } : null),
+        eventsHead: () =>
+            on() || companionOf() || aiSentSeen.any || routingNow().agents.some((a) => a.powers)
+                ? { bootId, seq }
+                : null,
         noteAiSent,
         serve,
     };

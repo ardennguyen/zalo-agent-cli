@@ -405,6 +405,39 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
   xác thực mà con người hoặc chính dịch vụ dùng để viết, theo dạng `credential` của agent; văn bản của chúng giữ như khi
   không có `aiMarkRequired`. Một client OAuth bao gồm các lần cấp quyền của nó, trừ lần đăng nhập cho địa chỉ riêng của
   một agent (ghi `connector:<slug>` của nó). Trong policy đang chạy, chỉ đặt được ở policy riêng của tài khoản.
+- **`powers`** (4.2.0; tùy chọn): agent được tự làm những gì. Nó chỉ thu hẹp những gì quy tắc Hành vi và chế độ xác nhận
+  của tài khoản cho; agent không có mục này, và kết nối chưa gắn agent, không bị giới hạn ở đây.
+
+  ```json
+  "powers": {"work": true, "workUntil": "2026-12-26T03:00:00Z", "risky": ["msg", "label"], "riskyUntil": "2026-12-26T03:00:00Z"}
+  ```
+
+  - **`work`** (`true` hoặc `false`, bắt buộc): agent có được làm việc trên tài khoản, không chỉ trả lời? `true`: khi
+    không nêu tin nào, nó làm thay chủ như mọi kết nối đã đăng nhập. `false`: nó chỉ trả lời. Lệnh nêu một tin
+    (`forMsgId`) chỉ tới cuộc trò chuyện của tin đó, tối đa mức `reply`, dù ai viết, kể cả chủ, và chỉ khi tin của cuộc đó
+    đã được gửi tới agent (của nó, nó quan sát hoặc được chuyển cho nó, trong 30 ngày gần nhất). Được gửi vào My Documents
+    khi đang trả lời một tin. Không nêu tin nào thì chỉ được tra tên (một người, danh sách cuộc trò chuyện theo quy tắc).
+    Nó chỉ thấy các tin gửi tới nó, kể cả với `view: "all"`. Những gì chạy qua nhiều cuộc trò chuyện hoặc trên cả tài
+    khoản bị từ chối: đồng bộ, zCloud, tool API chính thức, đọc và ghi thô (`zalo_read` trừ sticker và GIF,
+    `zalo_write`), danh sách bạn bè, tự động trả lời, cài đặt và thiết bị của hồ sơ. Điều chỉ quyền này mới cho phép bị từ
+    chối **`NO_WORK_POWER`**.
+  - **`workUntil`** (tùy chọn, chỉ khi `work: true`): từ lúc này, `work` tắt.
+  - **`risky`**: ai xác nhận các thao tác phải hỏi trước. `"ask"` (mặc định): chủ, mỗi lần, như `confirmMode` `human` hỏi,
+    dù tài khoản đặt chế độ nào; `confirm: true` của chính agent không tính. `"account"`: theo `confirmMode` của tài khoản.
+    Một danh sách loại: các loại này chạy với `confirm: true` của chính agent; mọi loại khác vẫn hỏi. Loại là phần đầu
+    trong khóa của thao tác: `msg`, `conv`, `group`, `friend`, `poll`, `reminder`, `label`, `catalog`, `cloud`, `bank`,
+    `autoReply`, `quickMsg`, `profile`, `presence`, `oa`, `write`, và `account`, `db`, `fleet`, `logout`, `webhook` (chỉ
+    CLI có các thao tác này). Cho phép `write` thì `zalo_write` theo đúng chế độ của tài khoản. `dryRun` luôn tự do, và
+    bước xác nhận của CLI không đổi. Agent mở được trang duyệt thì có thể duyệt ở đó: hãy đặt `approval.secret` hoặc
+    `approval.deliver`, như với `human`.
+  - **`riskyUntil`** (tùy chọn, chỉ khi là danh sách): từ lúc này, mọi loại đều hỏi.
+
+  Thời gian theo ISO 8601 có múi giờ và được đọc ở mỗi lệnh: không cần khởi động lại. Trường hay loại lạ, hoặc thời gian
+  sai, làm policy bị từ chối. Agent được báo quyền của nó khi kết nối, và `zalo_inbox` `whoami` cho biết quyền ngay lúc
+  này (`agent.powers`). Mỗi lần dùng là một sự kiện phân công **`power`**, chỉ có id: `{agent, power: "work"|"risky",
+  action, threadId?, outcome: "used"|"asked"|"refused"}`, `action` là tool kèm thao tác (`zalo_conversation mute`) hoặc
+  khóa của thao tác phải hỏi (`msg.undo`): mọi thao tác rủi ro và mọi thay đổi, còn đọc thì tối đa mỗi giờ một lần cho
+  mỗi agent, tool và cuộc trò chuyện.
 - **`type`**: `service` (mặc định cho loại `companion`) hoặc `client` (mặc định cho mọi loại khác). Dịch vụ được đánh
   thức khi có tin: luôn `ready` (sẵn sàng), không bao giờ vắng, và chỉ khi tắt (`enabled: false`) thì tin của nó mới
   không tới. Client (ứng dụng tương tác, như một phiên MCP có thể đóng) có thể ngoại tuyến (bên dưới). Đặt trên bản ghi, không bao giờ đoán
@@ -721,7 +754,7 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
 - **Từ chối** (không gì tới Zalo): `CALLER_LEVEL` (mức không cho phép), `OUTSIDE_SENDER_RULE` (ngoài cuộc trò chuyện
   của tin đã nêu, quy tắc của người gửi không tới), `UNKNOWN_MESSAGE` (`forMsgId` đã nêu không được biết ở đây), `FOR_MSG_REQUIRED` (kết nối không phải của chủ, tức agent trên máy chủ không đòi
   token, không nêu tin nào mà đòi nội dung một cuộc trò chuyện, gửi tin hay thay đổi). Mỗi lần
-  là một sự kiện `refusedSend` kèm `code`. `CALL_CLOSED` và `OUTSIDE_CALL` không bao giờ được gửi nữa.
+  là một sự kiện `refusedSend` kèm `code`; `NO_WORK_POWER` (agent có `powers.work` tắt, ở trên) là một sự kiện `power`. `CALL_CLOSED` và `OUTSIDE_CALL` không bao giờ được gửi nữa.
 - **Trên mỗi tin** agent đọc: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, quy tắc của người gửi
   như khi tin tới agent này: `level` là mức của người gửi, `by` là cách tin tới nó (`trigger`, `rule`, `observe`,
   `absence`, `pass`, `companion`, ...), `forMsgId` là `msgId` của tin; `id` luôn là null (giữ thêm một phiên bản cho
@@ -734,7 +767,7 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   **`callId`** (3.9 tới 3.10) đã lỗi thời và còn được nhận thêm một phiên bản: chỉ được ánh xạ tới tin của nó khi daemon
   đọc được trạng thái phân công của 3.10 có cuộc gọi đó, nếu không thì bị bỏ qua (không bao giờ bị từ chối). `zalo_inbox`
   `whoami` trả `calls: []` và lệnh không nêu tin nào làm thay ai (`actsFor`: `owner` với mọi kết nối đã đăng nhập,
-  `rules` với agent trên máy chủ không đòi token).
+  `rules` với agent trên máy chủ không đòi token hoặc agent có `powers.work` tắt).
 - **Việc riêng của Trợ lý** (3.9.1): một yêu cầu từ Trợ lý của tài khoản (agent loại `companion`) trên khóa riêng của nó
   có header **`X-Zalo-Call: none`** là việc hệ thống của runtime (tên của tài khoản và của chủ, My Documents của chủ,
   danh sách cuộc trò chuyện cho các bản tóm tắt, thông báo cho chủ, việc của chủ) và làm thay chủ. Nó không bao giờ là

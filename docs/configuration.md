@@ -405,6 +405,39 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
   through which people or the service itself write, in the forms of an agent's `credential`; their texts stay as they
   are without `aiMarkRequired`. An OAuth client covers its grants, but not a sign-in made for an agent's own address
   (list its `connector:<slug>`). In a live policy it is set in an account's own policy only.
+- **`powers`** (4.2.0; optional): what the agent may do on its own. It only narrows what the Behaviour rules and the
+  account's confirm mode give; an agent without it, and a connection bound to no agent, are not limited here.
+
+  ```json
+  "powers": {"work": true, "workUntil": "2026-12-26T03:00:00Z", "risky": ["msg", "label"], "riskyUntil": "2026-12-26T03:00:00Z"}
+  ```
+
+  - **`work`** (`true` or `false`, required): may it work on the account, not only answer? `true`: naming no message it
+    acts for the owner, as every signed-in connection does. `false`: it answers only. A call naming a message
+    (`forMsgId`) reaches that message's conversation and no other, at `reply` at most, whoever wrote it, the owner
+    included, and only when messages of that conversation were sent to the agent (its own, observed or handed to it, in
+    the last 30 days). A send to My Documents is allowed while it answers a message. Naming none it may only look up
+    names (a person, a list of conversations by the rules). It sees the messages sent to it, also with `view: "all"`. What
+    works across conversations or on the account is refused: sync, zCloud, the official-API tool, raw reads and writes
+    (`zalo_read` but for stickers and GIFs, `zalo_write`), friend lists, auto-replies, the profile's settings and devices.
+    What only this power would allow is refused **`NO_WORK_POWER`**.
+  - **`workUntil`** (optional, only with `work: true`): from this time on, `work` is off.
+  - **`risky`**: who confirms the actions asked about first. `"ask"` (default): the owner, each time, as `confirmMode`
+    `human` asks him, whatever the account's mode; the agent's own `confirm: true` does not count. `"account"`: the
+    account's `confirmMode`. A list of kinds: these run on the agent's own `confirm: true`; every other kind asks. The
+    kinds are the first part of a guarded action's key: `msg`, `conv`, `group`, `friend`, `poll`, `reminder`, `label`,
+    `catalog`, `cloud`, `bank`, `autoReply`, `quickMsg`, `profile`, `presence`, `oa`, `write`, and `account`, `db`,
+    `fleet`, `logout`, `webhook`, whose actions only the CLI has. Allowing `write` leaves `zalo_write` with the
+    account's own mode. `dryRun` is always free, and the CLI's own confirmation is not touched. An agent that can open
+    the approve page could approve there: set `approval.secret` or `approval.deliver`, as for `human`.
+  - **`riskyUntil`** (optional, only with a list): from this time on, every kind asks.
+
+  Times are ISO 8601 with their zone and are read at each call: no restart. An unknown field or kind, or a bad time,
+  refuses the policy. The agent is told its powers on connect, and `zalo_inbox` `whoami` gives them as they are now
+  (`agent.powers`). Each use is a **`power`** routing event, ids only: `{agent, power: "work"|"risky", action, threadId?,
+  outcome: "used"|"asked"|"refused"}`, `action` being the tool with its action (`zalo_conversation mute`) or the guarded
+  action's key (`msg.undo`): every risky action and every change, and a read at most once an hour per agent, tool and
+  conversation.
 - **`type`**: `service` (default for the `companion` kind) or `client` (default for every other kind). A service is
   woken when a message comes: it is always `ready`, never away, and only turning it off (`enabled: false`) stops its
   messages. A client (an interactive client, such as an MCP session that can be closed) may be offline (below). Set on the record,
@@ -728,7 +761,7 @@ The levels are the account's Behaviour groups, in order, the first that matches 
 - **Refusals** (nothing reaches Zalo): `CALLER_LEVEL` (the level does not allow it), `OUTSIDE_SENDER_RULE` (outside
   the conversation of the message named, its sender's rule does not reach), `UNKNOWN_MESSAGE` (the `forMsgId` named is
   not known here), `FOR_MSG_REQUIRED` (a connection that is not the owner's, an agent on a server that asks for
-  no token, named no message and asked for a conversation's content, a send or a change). Each is a `refusedSend` routing event with its `code`. `CALL_CLOSED` and `OUTSIDE_CALL` are never
+  no token, named no message and asked for a conversation's content, a send or a change). Each is a `refusedSend` routing event with its `code`. `NO_WORK_POWER` (an agent whose `powers.work` is off, above) is a `power` event instead. `CALL_CLOSED` and `OUTSIDE_CALL` are never
   sent any more.
 - **On a message** an agent reads: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, its sender's
   rule as it reached this agent: `level` the sender's level, `by` how it reached it (`trigger`, `rule`, `observe`,
@@ -742,7 +775,7 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   (3.9 to 3.10) is deprecated and accepted one release: mapped to its message only when the daemon read a 3.10 routing
   state holding that call, else ignored (never refused). `zalo_inbox` `whoami` answers `calls: []` and whom a call
   naming no message acts for (`actsFor`: `owner` on every signed-in connection, `rules` for an agent on a server
-  that asks for no token).
+  that asks for no token or one whose `powers.work` is off).
 - **The Companion's own work** (3.9.1): a request from the account's Companion (its agent of kind `companion`) on its
   own key with the header **`X-Zalo-Call: none`** is its runtime's system work (the account's and the owner's names,
   the owner's My Documents, the conversation list for briefs, notices to the owner, the owner's jobs) and acts as the

@@ -24,6 +24,7 @@ import { z } from "zod";
 import { agentView, callerMark } from "./agents.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 import { assistantReply } from "./assistant-tools.js";
+import { NO_WORK_POWER } from "../core/agent-powers.js";
 import { isBotId } from "../core/zbot/ingest.js";
 
 /**
@@ -105,6 +106,7 @@ function guidelinesReply({ who, routing, router, threadId, senderId, threadType,
     // A conversation the rules do not let the caller read is not its to know about either.
     if (threadId && router) {
         const d = router.access(who, threadId, "read", named);
+        noteWork(router, who, d, { action: "zalo_inbox guidelines", threadId, read: true });
         if (!d.ok) return err(`${d.code}: ${d.message}`);
     }
     const t = threadId ?? null;
@@ -140,6 +142,12 @@ function guidelinesReply({ who, routing, router, threadId, senderId, threadType,
         guidelines: r.guidelines.map((g) => ({ id: g.id, title: g.title, scope: g.scope, text: g.text })),
         ...(routing.guidelines?.items?.length ? {} : { note: "The owner has set no guidelines for the agents." }),
     });
+}
+
+/** Note a decision that turned on the agent's `work` power, used or missing (./router-runtime.js notePower). */
+export function noteWork(router, who, d, { action, threadId = null, read, used = d.byWork === true }) {
+    const outcome = d.ok ? (used ? "used" : null) : d.code === NO_WORK_POWER ? "refused" : null;
+    if (outcome) router?.notePower?.(who, { power: "work", action, threadId, outcome, read });
 }
 
 /** The routing state an agent is told. */
@@ -278,7 +286,17 @@ export function inboxHandler({
         if (action === "calls") return ok({ action, agent: who.agent?.slug ?? null, calls: [] });
         if (action === "done") return ok({ action, closed: [], open: [] });
         if (action === "assistant")
-            return assistantReply({ who, routing, router, client: assistant, threadId, tool, args, ...named });
+            return assistantReply({
+                who,
+                routing,
+                router,
+                client: assistant,
+                threadId,
+                tool,
+                args,
+                noteWork,
+                ...named,
+            });
         if (action === "guidelines")
             return guidelinesReply({ who, routing, router, threadId, senderId, threadType, named });
         if (action === "brief") {
@@ -292,6 +310,7 @@ export function inboxHandler({
             if (!router) return err("NOT_ROUTED: this server routes nothing.");
             // Whoever the rules let read the conversation may read its brief (owner, 2026-12-09: no switch per agent).
             const d = router.access(who, threadId, "read", named);
+            noteWork(router, who, d, { action: "zalo_inbox brief", threadId, read: true });
             if (!d.ok) return err(`${d.code}: ${d.message}`);
             return ok({ action, ...(await router.brief(who, threadId)) });
         }
@@ -338,7 +357,8 @@ export function inboxHandler({
             marks: routing.marks,
             routing: routingSummary(routing),
             // `calls` is always empty (kept one release). `actsFor`: with no message named, `owner` (every signed-in
-            // connection) or `rules` (an agent on a server that asks for no token: lookups only).
+            // connection) or `rules` (an agent on a server that asks for no token, or whose `work` power is off:
+            // lookups only).
             calls: [],
             actsFor: !router || router.isOwnerConnection(who) ? "owner" : "rules",
             ...(who.agent

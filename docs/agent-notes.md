@@ -2794,3 +2794,25 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   record of the sticker; the old fallbacks (7 on a send, 3 on a forward) are gone, and an unknown one is refused.
 - **Text styles** are counted on the title Zalo sent. `stylesOf` moves them to where our text starts and cuts what lies
   outside, so a reader can apply them to `text` without checking.
+
+## An agent's own powers (4.2.0, 2026-12-25)
+
+- **One function says what is in force**: `powersInEffect(who, now)` (src/core/agent-powers.js), null when nothing limits
+  the caller. The access decision, the MCP guard, `whoami` and the connect text all read it at the call. Do not test
+  `agent.powers` elsewhere.
+- **`work` off is computed as two decisions**: today's, and the one a connection that is not the owner's would get with
+  the message named counted as nobody's special (`decideAccess` `work: false`). Refused by the first: its own code.
+  Refused by the second only: `NO_WORK_POWER`. Work on runs both too, and "allowed by the first only" is what a `power`
+  event calls used. So the power can only narrow, never widen.
+- **The conversation a call names is not enough.** Several tools act on an id alone: `zalo_view_media` with another
+  conversation's `msgId` and the right `threadId` read that message. Without `work`, every `msgId`, `quoteMsgId` and
+  `reminderId` is looked up and its conversation checked too (`threadsOfIds`), and the calls that no conversation can
+  place are listed in `WORK_ONLY` (both src/mcp/routed-threads.js). A new tool or action that reads across conversations
+  goes in that list; the walk in tests/unit/agent-powers.test.js fails for a tool it does not know.
+- **`forMsgId` is whatever the caller types**, so without `work` its conversation must be one routed to the agent
+  (`reached` in `routing-state.json`, 30 days, kept for every agent so that turning the power off does not cut the
+  conversations it is in).
+- **A bad `powers` in a config file must not refuse the whole agents list**: an agent bound to nothing acts as the
+  owner's own connection. `resolveRouting` gives that one agent the least powers and says so. The live policy refuses it
+  on write.
+- **The CLI's guard takes no powers**: `gateMcp` alone does.

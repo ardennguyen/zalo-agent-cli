@@ -43,9 +43,10 @@ const OWN_ID = "1001";
 const MYDOCS = "9009";
 const MINE = "5001"; // a customer's message to dev, m1 (reply)
 const OTHERS = "5002"; // nothing sent to dev
-const MY_GROUP = "8001"; // a team group: a member's message to dev, m2 (full), and the owner's, m3
-const OTHER_GROUP = "8002"; // nothing sent to dev; m4 is the owner's message there, to the companion
-const OWNER_PHONE = "5077"; // the owner's other account
+const MY_GROUP = "8001"; // a team group: a member's message to dev, m2 (full)
+const OTHER_GROUP = "8002"; // nothing sent to dev
+const OWNER = "5077"; // the owner's other account: his message to dev, m3
+const OWNER_TOO = "5078"; // another one: his message to the companion, m4
 const HERE = "7100000000001";
 const THERE = "7100000000002";
 const THERE_TOO = "7100000000003";
@@ -58,8 +59,8 @@ const agentsWith = (powers) => [
 ];
 const ROUTING = {
     enabled: true,
-    owners: [OWNER_PHONE],
-    routes: [{ id: "mine", target: "dev", match: { threads: [MINE, MY_GROUP] } }],
+    owners: [OWNER, OWNER_TOO],
+    routes: [{ id: "mine", target: "dev", match: { threads: [MINE, MY_GROUP, OWNER] } }],
     default: { target: "ai" },
     access: {
         groups: [
@@ -78,6 +79,8 @@ function seed() {
     for (const [t, type] of [
         [MINE, "dm"],
         [OTHERS, "dm"],
+        [OWNER, "dm"],
+        [OWNER_TOO, "dm"],
         [MY_GROUP, "group"],
         [OTHER_GROUP, "group"],
     ])
@@ -162,8 +165,8 @@ async function rig({ powers, confirmMode, routing = ROUTING, buffered = [], serv
     const heard = [
         await say("m1", MINE, MINE),
         await say("m2", MY_GROUP, "5009"),
-        await say("m3", MY_GROUP, OWNER_PHONE),
-        await say("m4", OTHER_GROUP, OWNER_PHONE),
+        await say("m3", OWNER, OWNER),
+        await say("m4", OWNER_TOO, OWNER_TOO),
     ];
     assert.deepEqual(
         heard.map((m) => [m.route.to, Object.values(m.calls)[0].level, Object.values(m.calls)[0].owner === true]),
@@ -511,7 +514,7 @@ describe("work off", () => {
         for (const [forMsgId, threadId] of [
             ["m1", MINE],
             ["m2", MY_GROUP],
-            ["m3", MY_GROUP],
+            ["m3", OWNER],
         ]) {
             const { call, calls } = await rig({ powers: WORK_OFF });
             const send = await call("zalo_send_message", { threadId, text: "x", format: "plain", forMsgId });
@@ -529,10 +532,10 @@ describe("work off", () => {
 
     it("the owner's message opens nothing: another conversation, or his rights at the assistant", async () => {
         const { runtime, who: dev } = await rig({ powers: WORK_OFF });
-        const here = runtime.access(dev(), MY_GROUP, "reply", { forMsgId: "m3" });
+        const here = runtime.access(dev(), OWNER, "reply", { forMsgId: "m3" });
         assert.deepEqual([here.ok, here.level, here.actingFor.owner], [true, "reply", false]);
         assert.equal(runtime.access(dev(), OTHERS, "read", { forMsgId: "m3" }).code, "NO_WORK_POWER");
-        assert.equal(runtime.access(dev(), OTHER_GROUP, "read", { forMsgId: "m4" }).code, "NO_WORK_POWER");
+        assert.equal(runtime.access(dev(), OWNER_TOO, "read", { forMsgId: "m4" }).code, "NO_WORK_POWER");
         assert.equal(runtime.access(dev(), OTHERS, "read", { callId: "c00000000000a" }).code, "NO_WORK_POWER");
     });
 
@@ -550,7 +553,7 @@ describe("work off", () => {
 
     it("the lists hold what the message's rule lets it read", async () => {
         const { call } = await rig({ powers: WORK_OFF });
-        const pinned = await call("zalo_conversation", { action: "pinned", forMsgId: "m3" });
+        const pinned = await call("zalo_conversation", { action: "pinned", forMsgId: "m2" });
         assert.deepEqual(pinned.body.conversations, [MY_GROUP]);
         const labels = await call("zalo_label", { action: "list" });
         assert.equal(labels.error, undefined, labels.error);

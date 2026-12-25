@@ -43,10 +43,11 @@ Each message you get carries `call` `{level, owner, voice, by, forMsgId, …}`:
 
 - Pass `forMsgId` (the message's msgId) in **every** tool call you make for that message. You then act with that sender's rights in his conversation, and elsewhere only with what his rule allows there.
 - Naming no message, a signed-in connection acts for the owner, anywhere. So never leave `forMsgId` out while answering someone else.
-- Only an agent on a server that asks for no token is limited to lookups without `forMsgId`.
+- An agent on a server that asks for no token is limited to lookups without `forMsgId`.
+- The owner may limit you further: your powers (told on connect; now: `whoami` `agent.powers`). With `work: false` you only answer: each message in its own conversation, the owner's included, always with `forMsgId`. A power can end at a time.
 - Who gets a message (your name, a reply to you, the owner's routes) never widens what the sender's rule allows.
 
-Refusals: `CALLER_LEVEL` (the sender's level does not allow it), `OUTSIDE_SENDER_RULE` (outside the conversation his rule allows), `UNKNOWN_MESSAGE` (no such `forMsgId`), `FOR_MSG_REQUIRED` (name the message). Nothing reached Zalo; do not retry the same call.
+Refusals: `CALLER_LEVEL` (the sender's level does not allow it), `OUTSIDE_SENDER_RULE` (outside the conversation his rule allows), `UNKNOWN_MESSAGE` (no such `forMsgId`), `FOR_MSG_REQUIRED` (name the message), `NO_WORK_POWER` (work on the account is off for you: say so to the owner, only he turns it on). Nothing reached Zalo; do not retry the same call.
 
 ## Marks and voice
 

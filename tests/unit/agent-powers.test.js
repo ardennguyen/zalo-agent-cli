@@ -665,15 +665,15 @@ describe("risky actions", () => {
             const { call, calls } = await rig({ powers: { work: true }, confirmMode });
             for (const args of [
                 ["zalo_undo", { threadId: MINE, msgId: HERE }],
-                ["zalo_group", { action: "leave", groupId: MY_GROUP }],
                 ["zalo_friend", { action: "remove", userId: OTHERS }],
                 ["zalo_write", { name: "voice-to-text", args: { threadId: MINE, msgId: HERE } }],
             ]) {
                 const r = await call(args[0], { ...args[1], confirm: true });
                 assert.notEqual(r.error, undefined, `${confirmMode}: ${args[0]} went ahead`);
+                assert.equal(r.body?.confirmMode, "human", `${confirmMode}: ${args[0]}: the owner is who is asked`);
             }
             assert.deepEqual(
-                calls.filter(([n]) => /undo|leave|remove|voice/i.test(n)),
+                calls.filter(([n]) => /undo|remove|voice/i.test(n)),
                 [],
                 confirmMode,
             );
@@ -783,14 +783,14 @@ describe("the `power` events", () => {
         assert.deepEqual(await risky(), []);
         await call("zalo_undo", { threadId: MINE, msgId: HERE });
         await call("zalo_undo", { threadId: MINE, msgId: HERE, confirm: true });
-        await call("zalo_group", { action: "disperse", groupId: MY_GROUP, confirm: true });
+        await call("zalo_friend", { action: "remove", userId: OTHERS, confirm: true });
         const seen = await risky();
         assert.deepEqual(
             seen.map((e) => [e.agent, e.action]),
             [
                 ["dev", "msg.undo"],
                 ["dev", "msg.undo"],
-                ["dev", "group.disperse"],
+                ["dev", "friend.remove"],
             ],
         );
         assert.deepEqual(

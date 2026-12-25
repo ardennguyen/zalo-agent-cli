@@ -359,7 +359,8 @@ export function accessRefusal(tool, args, { check, look, limitedCode = null, wor
                 "name the conversation (threadId or groupId)."
             );
         }
-        const d = check(t, need, NAME_READS(tool, need) ? { listing: true } : {});
+        // Without the `work` power a group's members and info are that group's own, message or not.
+        const d = check(t, need, !workOff && NAME_READS(tool, need) ? { listing: true } : {});
         if (!d.ok) return `${d.code}: ${d.message}`;
     }
     if (!threads.length && (ACCOUNT_TOOLS.has(tool) || !ROUTED_THREADS[tool])) {

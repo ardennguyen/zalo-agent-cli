@@ -54,6 +54,7 @@ import { scopeOfDir } from "../keystore/keyring.js";
 import { mediaPlainSize, writeSealedMedia } from "../keystore/media-seal.js";
 import { sniffMedia, sniffMediaType } from "../media-type.js";
 import { openDeadLinksCached } from "./dead-links.js";
+import { jpegTwinUrl } from "../../utils/jpeg-twin.js";
 import { checkDiskRoom, noteUsageBytes } from "../storage-quota.js";
 import { mediaWaitsForOpen, resolveMediaOnOpen, resolveMediaStore } from "../deploy-policy.js";
 import { loadCloudKey } from "../cloud-key-store.js";
@@ -502,27 +503,7 @@ async function fetchBytes(
     return { ok: true, buf, contentType: ct };
 }
 
-/**
- * The JPEG copy Zalo serves of a JPEG XL picture, for a reader that cannot decode JPEG XL: `…/jxl/…/x.jxl?jxlstatus=1`
- * is also served as `…/jpg/…/x.jpg`. Null for any other URL, and for an end-to-end encrypted session's URL (its
- * picture has no plain twin).
- *
- * @param {unknown} url
- * @returns {string|null}
- */
-export function jpegTwinUrl(url) {
-    if (typeof url !== "string" || !/^https?:\/\/[^?#]*\/jxl\/[^?#]*\.jxl(?:[?#]|$)/i.test(url)) return null;
-    let u;
-    try {
-        u = new URL(url);
-    } catch {
-        return null;
-    }
-    if (u.searchParams.has("e2esession")) return null;
-    u.searchParams.delete("jxlstatus");
-    u.pathname = u.pathname.replace(/\/jxl\//i, "/jpg/").replace(/\.jxl$/i, ".jpg");
-    return u.href;
-}
+export { jpegTwinUrl };
 
 /**
  * Fetch, without keeping it, the JPEG copy Zalo serves of a message's JPEG XL picture (zalo_view_media sends it inline

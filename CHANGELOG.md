@@ -22,7 +22,7 @@ Everything here came from [@kenshei](https://github.com/kenshei) (#105 to #109).
   (`busy`, `no_answer`, `rejected`, `canceled`, else `null`); `duration` is in seconds, `null` for a missed call. Only
   one-to-one calls have it.
 - **`zalo_search_messages` takes `counts`** (#106): `false` leaves out the matches per type, the slow part of a search
-  for a common word (`counts` is then `null`). The default does not change.
+  for a common word (the reply then has no `counts`). The default does not change.
 
 #### Changed
 

@@ -17,7 +17,7 @@
  * "[File] …") as the content of an attachment, so the kind is read from the
  * row's classified `type`, never from the shape of its content.
  */
-import { jpegTwinUrl } from "../core/sync-v2/media.js";
+import { jpegTwinUrl } from "./jpeg-twin.js";
 
 /** The picture kinds that can be quoted, by the row's `type`, with the `msgType` each goes out as. */
 const PICTURE_MSG_TYPE = { photo: "chat.photo", image: "chat.photo", gif: "chat.gif", doodle: "chat.doodle" };

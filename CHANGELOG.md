@@ -18,6 +18,20 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   and `riskyUntil` end a power at a time, read at each call. The agent is told its powers on connect and by `zalo_inbox`
   `whoami`; each use is a `power` routing event (ids only). An agent without `powers` works as in 4.1.0. See
   `docs/configuration.md`.
+- **`coverage` system event** for a chat client that turned `clientEvents` on (#86, asked for by
+  [@kenshei](https://github.com/kenshei)): after a catch-up, how many missed messages came back and whether some may
+  still be missing, as counts and times. It reaches nobody else and wakes no agent.
+- **`zalo_coverage` says `askedAgainAt`** on a pending gap that Zalo's offline queue was asked for again.
+
+#### Fixed
+
+- **A gap left behind by an engine before 4.1.0 is asked for again** (#86, reported by
+  [@kenshei](https://github.com/kenshei)). 4.1.0 stopped new gaps from being skipped; one the saved position had already
+  passed still waited for a phone sync. The daemon now asks Zalo's offline queue for it, once per gap, after the normal
+  catch-up. What comes back is stored and handed to no agent, webhook or notifier, because it is old. The gap closes only
+  when the queue proves it still held all of it; else it stays pending and `zalo-agent sync` is still offered.
+- **A catch-up that did not finish is tried again on the same connection** (#86), after 1, 4, 15 and 60 minutes, instead
+  of only at the next connect. It stops when the connection drops or Zalo answers with an error.
 
 ## [4.1.0] — 2026-12-25
 

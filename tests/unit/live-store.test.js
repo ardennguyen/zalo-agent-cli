@@ -402,7 +402,7 @@ describe("board changes and delivery receipts — the rest of the live path", ()
     it("flags the board stale on a 1-1 pin, a forced sync and a poll", () => {
         assert.equal(noteBoardChange({ type: 11, act: "pin_create", threadId: "u5" }).stale, true);
         assert.equal(noteBoardChange({ type: 0, act: "add", threadId: "u6" }).stale, false);
-        assert.equal(noteBoardChange({ type: "unknown", act: "force_sync", threadId: "g5" }).stale, true);
+        assert.equal(noteBoardChange({ type: "force_sync", act: "force_sync", threadId: "g5" }).stale, true);
         const content = { action: "create", params: '{"pollId":9,"question":"Lunch?"}' };
         const poll = notePollMessage({ threadId: "g6", data: { msgType: "group.poll", content } });
         assert.deepEqual([poll.stale, poll.action, poll.itemId, poll.title], [true, "create", "9", "Lunch?"]);

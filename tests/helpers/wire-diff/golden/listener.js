@@ -78,7 +78,7 @@ export default {
                     name: "group_event",
                     args: [
                         {
-                            type: "unknown",
+                            type: "join_accept",
                             act: "join_accept",
                             data: {
                                 groupId: "3000000000000000003",

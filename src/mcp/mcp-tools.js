@@ -97,7 +97,7 @@ import { departureMessage, planLeave, runLeave } from "../core/group-departure.j
 import { mutualGroupsOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { conversationDetails } from "../core/conversation-list.js";
-import { conversationStateReader, rereadConversationState } from "../core/conversation-state.js";
+import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
 import "../core/local-reads.js";
 import { buildWrite, callWrite, describeWrites, WRITE_NAMES, WRITES } from "../zalo/writes.js";
@@ -1360,11 +1360,13 @@ export function registerTools(
                                                 !m?.threadId ||
                                                 (name === "zalo_search_messages" ? mayRead : mayList)(m.threadId),
                                         )
-                                        // A list shows names; a message's words only to a caller who may read them.
+                                        // A list shows names; a message's words and what the account set on the
+                                        // conversation (labels, mute, ...) only to a caller who may read it.
                                         .map((m) => {
-                                            if (!m?.lastMessage || !m.threadId || mayRead(m.threadId)) return m;
+                                            if (name !== "zalo_list_conversations" && !m?.lastMessage) return m;
+                                            if (!m?.threadId || mayRead(m.threadId)) return m;
                                             const named = { ...m };
-                                            delete named.lastMessage;
+                                            for (const k of ["lastMessage", ...STATE_FIELDS]) delete named[k];
                                             return named;
                                         }),
                                 );

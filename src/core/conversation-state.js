@@ -39,6 +39,9 @@ export const REFRESH_EVERY_MS = 10 * 60_000;
 /** The facets, in the order they are read. Pins and unread marks are read together. */
 export const STATE_FACETS = Object.freeze(["pins", "archived", "muted", "labels", "autoDelete"]);
 
+/** The fields {@link conversationStateReader} gives of a conversation. */
+export const STATE_FIELDS = Object.freeze(["archived", "mutedUntil", "labels", "markedUnread", "autoDeleteTtl"]);
+
 /** `sync_state` keys: when each facet was last read whole (without it the facet is unknown, not empty). */
 const readKey = (facet) => `convStateRead:${facet}`;
 const LABELS_KEY = "convStateLabels";

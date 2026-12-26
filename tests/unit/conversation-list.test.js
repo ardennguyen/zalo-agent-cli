@@ -235,7 +235,9 @@ describe("zalo_list_conversations", () => {
             isOwnerConnection: () => false,
             needsMessage: () => false,
         };
-        const [row] = await list({ router });
+        noteConversationState({ threadId: "7", threadType: "group", archived: true });
+        const [row] = await list({ router, args: { include: ["state"] } });
+        assert.equal("archived" in row, false);
         assert.equal(row.threadId, "7");
         assert.equal("lastMessage" in row, false);
     });

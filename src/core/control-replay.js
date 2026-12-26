@@ -11,7 +11,8 @@
  * So does this client now. Each page that comes back is handed to the listener as if it had arrived as a `601`: the
  * frame's command is rewritten and the bytes are given to the socket's own `message` handlers, so the listener emits
  * the same `group_event` and `friend_event`, and everything that reads `601` here (the unread marks, the transcripts, the
- * unknown-action collector, the cursor keeper) sees it as it sees a push. Nothing is written by this module, nothing
+ * unknown-action collector, the cursor keeper) sees it as it sees a push. The events made from such a page carry
+ * `catchUp: true`: they tell of something that happened while the client was away. Nothing is written by this module, nothing
  * is acknowledged (controls take no acknowledgment at all: the cursor is the whole mechanism),
  * and the cursor only moves where `601` handling moves it: forward, from the answer's own `queueStatus`.
  *
@@ -23,6 +24,7 @@
  *    unreadable without a Signal stack, and `518` is deleted by an acknowledgement, so asking for them without
  *    handling them would only lose them (see docs/agent-notes.md, "connect-time pulls").
  */
+import { markReplayed } from "../zalo/listener/frames.js";
 import { drainOfflineQueue } from "../zalo/queues/offline-queue.js";
 
 /** The command a replayed page is presented as: the control push. */
@@ -43,7 +45,7 @@ export function replayAsPush(listener, raw) {
     copy[3] = 0;
     // `true`: a binary frame. The listener reads only binary frames (it ignores text ones), and `ws`
     // hands its handlers the data as text unless told it is binary.
-    ws.emit("message", copy, true);
+    ws.emit("message", markReplayed(copy), true);
     return true;
 }
 

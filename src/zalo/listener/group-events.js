@@ -2,17 +2,15 @@
  * Group controls (cmd 601/603 `controls[]` with `content.act_type === "group"`) -> the `group_event` object.
  *
  * `{type, act, data, threadId, isSelf}`: `act` is the server's name for the change, `type` the name the engine
- * prints and gates on (`group_${type}` in `listen`). For 3.0.0 `type` keeps the 22-name vocabulary the engine has
- * always seen, which equals `act` for every name in it, and is "unknown" for any other act (Zalo also sends
- * `join_accept`, `group_type`, `new_group_invitation`, `update_group_invitation`, `remove_group_invitation`,
- * `update_status`); `act` always carries the real name.
+ * prints and gates on (`group_${type}` in `listen`). `type` equals `act` for every name listed here and is "unknown"
+ * for an act Zalo starts sending later; `act` always carries the real name.
  *
  * Pure functions. Ids are compared as strings, so an id the parser left as a number still matches.
  */
 
 /**
- * The `type` names, in the order agent/docs/zca-replace/spec-listener.md 2.6 lists them (the vocabulary the engine
- * has always read; `listen` prints `group_${type}` and gates on these names).
+ * The `type` names; `listen` prints `group_${type}` and gates on them. The first 22 are the vocabulary the engine has
+ * always read, in the order agent/docs/zca-replace/spec-listener.md 2.6 lists them.
  */
 export const GROUP_EVENT_TYPES = Object.freeze([
     "join_request",
@@ -37,6 +35,19 @@ export const GROUP_EVENT_TYPES = Object.freeze([
     "accept_remind",
     "reject_remind",
     "remind_topic",
+    // Known since 3.1; before, their `type` was "unknown".
+    "join_accept",
+    "invite_multi",
+    "remove_multi",
+    "group_type",
+    "update_status",
+    "new_group_invitation",
+    "update_group_invitation",
+    "remove_group_invitation",
+    "add_media",
+    "remove_media",
+    "suggest_groupboard",
+    "force_sync",
 ]);
 
 /** The `type` of an act outside {@link GROUP_EVENT_TYPES}. */

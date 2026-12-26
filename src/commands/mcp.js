@@ -55,8 +55,8 @@ import { attachUnknownActs } from "../core/unknown-acts.js";
 import { attachVoiceText, voiceTextFile } from "../core/voice-text.js";
 import { createReadStateSync } from "../core/read-state.js";
 import { createConversationStateSync } from "../core/conversation-state.js";
-import { attachLastOnline } from "../core/last-online.js";
-import { attachControlEvents } from "../core/control-events.js";
+import { attachLastOnline, createOnlineGate } from "../core/last-online.js";
+import { attachControlEvents, reminderDueOf } from "../core/control-events.js";
 import { attachHiddenChatControls, hiddenChatsFor, hiddenEventView } from "../core/hidden-chats.js";
 import {
     resolveApproval,
@@ -89,6 +89,7 @@ import {
     getThreadType,
     getMessages,
     getPendingSyncGaps,
+    getReactionTotals,
     getSyncState,
     getThreadNames,
     getThreadNamesOf,
@@ -121,6 +122,7 @@ import {
     storeGroupEvent,
     storeGroupEventRow,
     noteBoardChange,
+    notePollMessage,
     storeReceipts,
 } from "../core/live-store.js";
 import { downloadSyncedMedia } from "../core/sync-v2/media.js";
@@ -211,7 +213,7 @@ import { ZaloNotifier } from "../mcp/notifier.js";
 import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
-import { senderNameFields, startDaemonAliases } from "../core/contact-names.js";
+import { nameFor, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
 import { messageExtras } from "../core/message-extras.js";
 
 // __ZALO_PKG_VERSION__ is substituted by esbuild in the published bundle (scripts/build.mjs); undefined from source.
@@ -1804,7 +1806,11 @@ export function registerMCPCommands(program) {
                 watches: (threadId, threadType) => filter.shouldWatch(threadId, threadType),
                 hiddenMode: () => hiddenPolicy.mode,
                 isHidden: (threadId) => hidden.isHidden(threadId),
+                nameFor,
+                countOf: (msgIds) => getReactionTotals(msgIds.slice(0, 1)).get(msgIds[0])?.num ?? 0,
             });
+            // Who is online is told only while the account shows its own status, as Zalo shows it.
+            const mayShowOnline = createOnlineGate({ getSettings: () => getApi().getSettings() });
 
             // Delivered receipts: the same shared implementation `listen` uses
             // (AGENTS.md §13 -- the two listeners must not differ). Diagnostics
@@ -1952,11 +1958,17 @@ export function registerMCPCommands(program) {
                 tap: socketTap,
                 getApi,
                 log: (line) => console.error(`[mcp] ${line}`),
-                onChange: (change) => clientEvents.conversationState?.(change),
+                onChange: (change) => clientEvents.conversationState(change),
             });
             // A user's last-online time as Zalo pushes it (602 online_status), kept for zalo_friend `last_online`
             // with `cached`, as in `listen` (src/core/last-online.js).
-            attachLastOnline({ tap: socketTap, log: (line) => console.error(`[mcp] ${line}`) });
+            attachLastOnline({
+                tap: socketTap,
+                log: (line) => console.error(`[mcp] ${line}`),
+                onEvent: (ev) => {
+                    if (clientEventsOn() && mayShowOnline()) clientEvents.presence(ev);
+                },
+            });
             // The cloud queue, kept current when the server says it may be stale (cmd 621): bounded, read-only,
             // never beside another stage (src/core/cloud-verify.js). Same in `listen` and `mcp start`.
             createCloudVerifier({
@@ -1981,16 +1993,26 @@ export function registerMCPCommands(program) {
             });
             // A DM reminder created, edited or removed on another device is stored or dropped in the cache, a
             // device-list change is logged, the conversation, quick-message, catalog and settings changes are read
-            // (there is no cache of them to keep), as in `listen` (src/core/control-events.js); the events are
-            // printed only by `listen`.
+            // (there is no cache of them to keep), as in `listen` (src/core/control-events.js), which prints the events;
+            // here a chat client hears of them (`clientEvents`).
             attachControlEvents({
                 tap: socketTap,
                 ownId: activeAcc.ownId,
                 log: (line) => console.error(`[mcp] ${line}`),
+                onEvent: (ev) => {
+                    if (ev.event === "settings_changed") mayShowOnline.note(ev.settings);
+                    clientEvents.control(ev);
+                },
             });
             // Hidden chats hidden, unhidden or their PIN changed or removed on another device (601 `hidden_chat`).
             // Same in `listen` and `mcp start`.
-            attachHiddenChatControls({ tap: socketTap, set: hidden, getApi, readControls });
+            attachHiddenChatControls({
+                tap: socketTap,
+                set: hidden,
+                getApi,
+                readControls,
+                onChange: () => clientEvents.hiddenChats(),
+            });
             // End-to-end encrypted messages this client cannot read: the first is named in the log, the rest counted.
             const undecryptable = createUndecryptableNotice({ log: (line) => console.error(`[mcp] ${line}`) });
             const selfHeal = createSelfHeal({
@@ -2002,7 +2024,10 @@ export function registerMCPCommands(program) {
                 // Coverage never spans a device change (src/core/device-since.js). Same in `listen`.
                 deviceSince: () => deviceSinceOf(activeAcc.ownId, getApi()),
                 // A catch-up finished: on-demand presence ends its start-up and pulse holds. Same in `listen`.
-                onRun: ({ ms }) => daemonPresence?.noteCatchUpDone({ ms }),
+                onRun: ({ ms, result }) => {
+                    daemonPresence?.noteCatchUpDone({ ms });
+                    clientEvents.resync(result?.controls);
+                },
                 // What came back and what may still be missing, for a chat client that asked (`clientEvents`).
                 onCoverage: (told) => clientEvents.coverage(told),
                 // Zalo dropped part of a queue: the log, the webhook and the live buffer, like the other notices.
@@ -2011,12 +2036,18 @@ export function registerMCPCommands(program) {
                     webhookDelivery?.enqueue(null, event);
                     buffer.pushSystem(queueOverflowSystemEvent(event));
                 },
+                // What was read meanwhile, here on another device and by others, asked again after such a loss.
+                onRefreshed: ({ reads, moved }) => {
+                    for (const change of reads) clientEvents.readState(change);
+                    clientEvents.receipts(moved);
+                },
                 // A bot must see what arrived while the socket was down, as it
                 // would have seen it live -- same filters, flagged as catch-up and `recovered` (its original
                 // `timestamp` kept): the webhook sends it in the recovered lane, behind every live event.
                 // An old gap's messages (`old`) are only stored: nobody is to answer them now (#86).
                 onRecovered: (items, { old = false } = {}) => {
                     for (const { msg, info } of items) {
+                        notePollMessage(msg);
                         if (info?.hasAttachment) fetchMedia(String(msg.threadId));
                         if (old) continue;
                         const self = routeSelf(msg);
@@ -2197,6 +2228,7 @@ export function registerMCPCommands(program) {
                     // buffered as one for an agent to read.
                     if (stored.removal) {
                         const r = stored.removal;
+                        clientEvents.deleted(msg, r);
                         if (r.stored && r.conversation)
                             console.error(
                                 `[mcp] conversation deleted: ${r.threadId} (${r.deleted} message(s) removed)`,
@@ -2215,6 +2247,7 @@ export function registerMCPCommands(program) {
                         log: (line) => console.error(`[mcp] ${line}`),
                     }).catch((e) => console.error(`[mcp] identity refresh failed: ${e.message}`));
                     if (stored.info.hasAttachment) fetchMedia(String(msg.threadId));
+                    clientEvents.poll(msg, notePollMessage(msg));
 
                     // The account's own messages (the own-message flag, src/mcp/self-messages.js): one the engine sent
                     // (an agent's tool call, a notice) never reaches the responders; one the owner typed on a device
@@ -2293,6 +2326,8 @@ export function registerMCPCommands(program) {
                     // sees. A recall used to stop at the cache, so a waiter on
                     // zalo_wait_for_message never woke for one and zalo_get_messages never
                     // listed it (bug-reports #3). Self recalls are the agent's own zalo_undo.
+                    // A chat client hears of the owner's, made on any device.
+                    clientEvents.recall(u, r);
                     if (u?.isSelf) return;
                     const recalled = normalizeUndo(u);
                     if (!recalled) return;
@@ -2303,8 +2338,19 @@ export function registerMCPCommands(program) {
                     );
                 });
 
-                api.listener.on("delivered_messages", (m) => storeReceipts(m, STATUS_RECEIVED));
-                api.listener.on("seen_messages", (m) => storeReceipts(m, STATUS_SEEN));
+                const receipts = (m, status) =>
+                    clientEvents.receipts(storeReceipts(m, status, { ownId: activeAcc.ownId }).moved);
+                api.listener.on("delivered_messages", (m) => receipts(m, STATUS_RECEIVED));
+                api.listener.on("seen_messages", (m) => receipts(m, STATUS_SEEN));
+
+                // Friends, requests and blocks: a chat client hears of them. A 1-1 pin marks that board stale, as in `listen`.
+                api.listener.on("friend_event", (event) => {
+                    noteBoardChange(event);
+                    clientEvents.friend(event);
+                });
+                // The owner's aliases and profile changed on another device; daemonAliases reads the names again.
+                api.listener.on("alias_change", (c) => clientEvents.account("aliases", c));
+                api.listener.on("profile_change", (c) => clientEvents.account("profile", c));
 
                 api.listener.on("group_event", (event) => {
                     noteBoardChange(event);
@@ -2312,6 +2358,12 @@ export function registerMCPCommands(program) {
                     // later events are skipped until a join names us (as Zalo does).
                     const gone = storeGroupEvent(event, { ownId: activeAcc.ownId });
                     if (gone.ignored) return;
+                    if (event?.act === "remind_topic")
+                        clientEvents.reminderDue({
+                            ...reminderDueOf(event.data, { threadId: String(event.threadId), threadType: "group" }),
+                            catchUp: event.catchUp,
+                        });
+                    else clientEvents.group(event);
                     if (gone.gone) {
                         // Purge or keep (groups.onLeave, read now); the group_gone event goes through the sink.
                         applyGroupExit({

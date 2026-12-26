@@ -352,6 +352,33 @@ describe("decodeReply", () => {
         });
     });
 
+    it("a refusal says why in one stable word, in Zalo's own words for the session's language", async () => {
+        const words = { vi: "Bạn đã bị chặn", en: "You are blocked" };
+        const refusal = { error_code: 119, error_message: "raw", error_message_localized: words };
+        const caught = async (session, body) =>
+            decodeReply({ ...ctx, ...session }, json(body)).then(
+                () => assert.fail("expected a rejection"),
+                (e) => [e.message, e.code, e.reason],
+            );
+        assert.deepEqual(await caught({ language: "vi" }, refusal), [
+            "Bạn đã bị chặn (blocked, code 119)",
+            119,
+            "blocked",
+        ]);
+        assert.deepEqual(await caught({}, refusal), ["You are blocked (blocked, code 119)", 119, "blocked"]);
+        const inData = { error_code: 5, error_message: "raw", data: { error_message_localize: JSON.stringify(words) } };
+        assert.deepEqual(await caught({ language: "en" }, inData), ["You are blocked", 5, undefined]);
+        for (const [code, reason] of [
+            [124, "strangers_refused"],
+            [221, "rate_limited"],
+            [129, "spam_flagged"],
+            [803, "banned"],
+        ]) {
+            const [message, , said] = await caught({}, { error_code: code, error_message: "no" });
+            assert.deepEqual([message, said], [`no (${reason}, code ${code})`, reason]);
+        }
+    });
+
     it("keeps the error envelope's data on .data, outer and inner, and leaves .data off when there is none", async () => {
         const caught = async (p) => {
             try {

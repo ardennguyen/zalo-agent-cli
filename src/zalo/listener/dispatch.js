@@ -149,12 +149,19 @@ export function dispatchChat(uid, cmd, data) {
     // 502 is the 1-1 receipt push and 522 the group one; in a mixed push an entry with a group id is a group's.
     const groupDelivered = (d) => (cmd === 522 ? true : cmd === 502 ? false : d?.groupId !== undefined);
     const delivered = [];
-    for (const d of listOf(data, "delivereds")) {
-        guarded(delivered, `cmd ${cmd} delivereds`, () =>
-            groupDelivered(d) ? new GroupDeliveredMessage(uid, d) : new UserDeliveredMessage(d),
-        );
-    }
     const seen = [];
+    for (const d of listOf(data, "delivereds")) {
+        guarded(delivered, `cmd ${cmd} delivereds`, () => {
+            // Our own devices reporting a message to themselves say nothing about the other side.
+            if (Array.isArray(d?.deliveredUids) && d.deliveredUids.length === 1 && String(d.deliveredUids[0]) === uid)
+                return null;
+            const receipt = groupDelivered(d) ? new GroupDeliveredMessage(uid, d) : new UserDeliveredMessage(d);
+            // A delivery that says it was also read is a "seen", as Zalo reads it.
+            if (Number(d?.seen) !== 1) return receipt;
+            seen.push(receipt);
+            return null;
+        });
+    }
     for (const d of listOf(data, "seens")) guarded(seen, `cmd ${cmd} seens`, () => new UserSeenMessage(d));
     for (const d of listOf(data, "groupSeens")) {
         guarded(seen, `cmd ${cmd} groupSeens`, () => new GroupSeenMessage(uid, d));
@@ -220,6 +227,9 @@ function reactionSteps(uid, cmd, data) {
     return out;
 }
 
+/** What a forward can renew the address of. */
+const RENEWED_ACT_TYPES = new Set(["video", "file", "photo"]);
+
 /** A control's `data` as an object, parsing JSON text; anything else as it is. */
 function controlData(data) {
     if (typeof data !== "string") return data;
@@ -260,16 +270,18 @@ function controlSteps(uid, control) {
             { emit: "upload_attachment", args: [{ fileUrl: url, fileId }] },
         ];
     }
-    // A video forward's link renewal answered later (`video` / `renew_link`, data `[{originalUrl, renewUrl, error,
-    // destId, destType}]`): each item settles the renewal waiting on its original address (src/zalo/api/upload.js).
-    if (actType === "video" && content.act === "renew_link") {
+    // A forward's link renewal answered later (act `renew_link`): each item settles the renewal waiting on its original
+    // address (src/zalo/api/upload.js). `video` and `file` items are `{originalUrl, renewUrl, error, destId, destType}`,
+    // `photo` items `{img, normal, hd, thumb, errorCode, destId, destType}`, `img` the original address.
+    if (RENEWED_ACT_TYPES.has(actType) && content.act === "renew_link") {
+        const [from, to] = actType === "photo" ? ["img", "normal"] : ["originalUrl", "renewUrl"];
         const items = controlData(content.data);
         return (Array.isArray(items) ? items : [])
-            .filter((it) => it && typeof it.originalUrl === "string" && it.originalUrl)
+            .filter((it) => it && typeof it[from] === "string" && it[from])
             .map((it) => ({
                 settle: {
-                    fileId: `renew_link:${it.originalUrl}`,
-                    url: typeof it.renewUrl === "string" ? it.renewUrl : null,
+                    fileId: `renew_link:${it[from]}`,
+                    url: typeof it[to] === "string" && it[to] ? it[to] : null,
                     kind: "renew_link",
                     control: it,
                 },

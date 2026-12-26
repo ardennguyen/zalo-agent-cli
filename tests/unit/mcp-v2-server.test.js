@@ -161,7 +161,7 @@ describe("both protocol eras over HTTP (createMcpHandler)", () => {
 });
 
 describe("tools/list as a client sees it", () => {
-    it("every tool: a title, all five hints, a flat object schema; alwaysLoad on exactly two", async () => {
+    it("every tool: a title, all five hints, a flat object schema; alwaysLoad on exactly two", async (t) => {
         const c = await connect();
         try {
             const { tools } = await c.client.listTools();
@@ -185,6 +185,7 @@ describe("tools/list as a client sees it", () => {
             }
             // The size a client puts in its model's context: 152,175 characters before the 4.0 rewrite.
             const listed = JSON.stringify(tools);
+            t.diagnostic(`tools/list is ${listed.length} characters`);
             assert.ok(listed.length < 80_000, `tools/list is ${listed.length} characters`);
             assert.equal(listed.includes('"$schema"'), false, "no $schema per schema");
             const withCallId = tools.filter((t) => t.inputSchema.properties?.callId).map((t) => t.name);

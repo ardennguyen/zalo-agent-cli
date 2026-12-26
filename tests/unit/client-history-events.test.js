@@ -30,7 +30,7 @@ import {
 } from "../../src/core/deploy-policy.js";
 import { parseCliValue, validatePolicy } from "../../src/core/policy-schema.js";
 import { sentMessageRecorded } from "../../src/core/upload-consume.js";
-import { createClientEvents } from "../../src/mcp/client-events.js";
+import { PRESENCE_EVERY_MS, createClientEvents } from "../../src/mcp/client-events.js";
 import { MessageBuffer } from "../../src/mcp/message-buffer.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { normalizeMessage } from "../../src/commands/mcp.js";
@@ -383,11 +383,10 @@ describe("clientEvents: own messages, reactions and reads elsewhere (#83, #87)",
         assert.deepEqual([mark.lastReadMsgId, mark.marked], [null, true]);
     });
 
-    it("no event for a tap already counted, a pin, or a conversation not watched", () => {
+    it("no event for a tap already counted, or a conversation not watched", () => {
         const { events, all } = clientEvents();
         assert.equal(events.reaction(reaction(), stored({ changed: 0 })), false);
         assert.equal(events.reaction(reaction(), { stored: false, reason: "x" }), false);
-        assert.equal(events.readState({ kind: "pin", threadId: "t1" }), false);
         assert.equal(clientEvents({ watched: () => false }).events.own(own()), false);
         assert.deepEqual(all(), []);
     });
@@ -690,5 +689,236 @@ describe("zalo_get_history from the cache", () => {
         });
         assert.equal(r.stickerId, "501");
         assert.deepEqual(sent[0][0], { id: 501, cateId: 12, type: 3 });
+    });
+});
+
+describe("clientEvents: what other people and the account's other devices change", () => {
+    const moved = (over = {}) => ({
+        threadId: "t1",
+        isGroup: false,
+        userId: "u1",
+        msgId: "5",
+        status: "seen",
+        ...over,
+    });
+
+    it("receipt: the latest per person and status replaces the one before", () => {
+        const { events, all } = clientEvents();
+        assert.equal(
+            events.receipts([moved(), moved({ msgId: "7" }), moved({ status: "delivered", msgId: "9" })]),
+            true,
+        );
+        assert.deepEqual(
+            all().map((e) => [e.type, e.threadId, e.threadType, e.userId, e.status, e.upToMsgId]),
+            [
+                ["receipt", "t1", "dm", "u1", "seen", "7"],
+                ["receipt", "t1", "dm", "u1", "delivered", "9"],
+            ],
+        );
+    });
+
+    it("recall: only the account's own; a deletion names its messages or its conversation", () => {
+        const { events, all } = clientEvents();
+        const undo = {
+            isSelf: true,
+            threadId: "g1",
+            isGroup: true,
+            data: { content: { globalMsgId: 12, cliMsgId: 0 } },
+        };
+        assert.equal(events.recall({ ...undo, isSelf: false }), false);
+        events.recall(undo, { stored: true, msgId: "12" });
+        events.deleted({ type: 0, threadId: "t1" }, { stored: true, applied: [{ msgId: "3" }, { msgId: "4" }] });
+        events.deleted(
+            { type: 0, threadId: "t1" },
+            { stored: true, applied: [{ conversation: true, threadId: "t2", msgId: "8" }] },
+        );
+        assert.equal(events.deleted({ type: 0, threadId: "t1" }, { stored: false }), false);
+        const [r, d, c] = all();
+        assert.deepEqual(
+            [r.type, r.threadType, r.msgIds, r.cliMsgId, r.isSelf],
+            ["recall", "group", ["12"], null, true],
+        );
+        assert.deepEqual([d.type, d.threadId, d.msgIds], ["message_deleted", "t1", ["3", "4"]]);
+        assert.deepEqual([c.type, c.threadId, c.upToMsgId], ["conversation_deleted", "t2", "8"]);
+    });
+
+    it("friend: who and what, the note of a request; a 1-1 pin is a board event", () => {
+        const { events, all } = clientEvents();
+        events.friend({
+            type: 2,
+            act: "req_v2",
+            threadId: "u1",
+            isSelf: false,
+            data: { fromUid: "u1", toUid: OWN, message: "hello", src: 30 },
+            catchUp: true,
+        });
+        events.friend({ type: 0, act: "add", threadId: "u2", data: "u2", isSelf: false });
+        events.friend({
+            type: 11,
+            act: "pin_create",
+            threadId: "u2",
+            data: { topic: { id: "p1", type: 2 } },
+            isSelf: true,
+        });
+        assert.equal(events.friend({ type: 12, act: "new_thing", threadId: "", data: "{}" }), false);
+        const [req, add, pin] = all();
+        assert.deepEqual(
+            [req.type, req.action, req.userId, req.message, req.isSelf, req.catchUp],
+            ["friend", "request", "u1", "hello", false, true],
+        );
+        assert.deepEqual([add.action, add.userId, add.catchUp], ["added", "u2", undefined]);
+        assert.deepEqual(
+            [pin.type, pin.threadType, pin.action, pin.kind, pin.itemId, pin.isSelf],
+            ["board", "dm", "pinned", "pinned_message", "p1", true],
+        );
+    });
+
+    it("group and board: the act, who did it and whom it touched", () => {
+        const { events, all } = clientEvents();
+        const ev = (act, data) => ({ type: act, act, threadId: "g1", isSelf: false, data });
+        events.group(ev("remove_member", { sourceId: "u1", updateMembers: [{ id: "u2" }] }));
+        events.group(ev("update", { sourceId: "u1", groupName: "New name" }));
+        events.group(
+            ev("update_board", {
+                sourceId: "u1",
+                groupTopic: { id: "n1", type: 0, action: 1, params: '{"title":"N"}' },
+            }),
+        );
+        events.group(ev("remove_topic", { sourceId: "u1", groupTopic: { id: "r1", type: 0, startTime: 5 } }));
+        assert.equal(events.group(ev("something_new", {})), false);
+        const [out, name, note, reminder] = all();
+        assert.deepEqual(
+            [out.type, out.threadId, out.action, out.actorId, out.memberIds],
+            ["group", "g1", "removed", "u1", ["u2"]],
+        );
+        assert.deepEqual([name.action, name.name], ["renamed", "New name"]);
+        assert.deepEqual(
+            [note.type, note.threadType, note.action, note.kind, note.itemId, note.title, note.userId],
+            ["board", "group", "created", "note", "n1", "N", "u1"],
+        );
+        assert.deepEqual([reminder.action, reminder.kind], ["removed", "reminder"]);
+    });
+
+    it("poll, reminder due, account and conversation changes, and resync", () => {
+        const { events, all } = clientEvents();
+        events.poll(
+            { threadId: "g1", data: { uidFrom: "u1" }, isSelf: false },
+            { stale: true, action: "create", itemId: "9", title: "Lunch?" },
+        );
+        events.control({
+            event: "reminder_due",
+            threadId: "t1",
+            threadType: "dm",
+            reminderId: "7",
+            when: "now",
+            title: "T",
+        });
+        events.control({ event: "reminder_removed", threadId: "t1", reminderId: "7", by: OWN });
+        events.control({ event: "settings_changed", changed: [{ setting: "s", value: 1, label: "x" }] });
+        events.control({ event: "auto_reply_changed", catchUp: true });
+        assert.equal(events.control({ event: "mute_changed", threadId: "t1" }), false, "conversationState tells it");
+        events.conversationState({ threadId: "t1", threadType: "dm", archived: true });
+        assert.equal(events.resync([{ complete: true, evicted: false }]), false);
+        events.resync([{ complete: false }]);
+        const got = all();
+        assert.deepEqual(
+            got.map((e) => e.type),
+            [
+                "board",
+                "reminder_due",
+                "board",
+                "account_state_changed",
+                "account_state_changed",
+                "conversation_state",
+                "resync",
+            ],
+        );
+        assert.deepEqual([got[0].action, got[0].kind, got[0].itemId, got[0].title], ["created", "poll", "9", "Lunch?"]);
+        assert.deepEqual([got[1].when, got[1].reminderId], ["now", "7"]);
+        assert.deepEqual([got[2].action, got[2].isSelf], ["removed", true]);
+        assert.deepEqual([got[3].what, got[3].changed], ["settings", [{ setting: "s", value: 1 }]]);
+        assert.deepEqual([got[4].what, got[4].catchUp], ["auto_reply", true]);
+        assert.equal(got[5].archived, true);
+    });
+
+    it("a pin set on another device is a change of the conversation, not of what was read", () => {
+        const { events, all } = clientEvents();
+        events.readState({ kind: "pin", threadId: "g1", isGroup: true, pinned: true, pinnedAt: 5 });
+        const [e, ...rest] = all();
+        assert.deepEqual(
+            [e.type, e.threadId, e.threadType, e.pinned, e.pinnedAt],
+            ["conversation_state", "g1", "group", true, 5],
+        );
+        assert.equal(rest.length, 0);
+    });
+
+    it("a group's poll, a block on sharing and the account's other lists, from their controls", () => {
+        const { events, all } = clientEvents();
+        events.control({ event: "poll_changed", threadId: "g1", threadType: "group", by: "u1" });
+        const sharing = { event: "block_sharing_changed", threadId: "t1", threadType: "dm", blocked: true };
+        events.control({ ...sharing, catchUp: true });
+        for (const event of ["bank_accounts_changed", "oa_block_changed", "stickers_changed"])
+            events.control({ event });
+        const [poll, state, ...lists] = all();
+        assert.deepEqual(
+            [poll.type, poll.threadId, poll.action, poll.kind, poll.userId, poll.isSelf],
+            ["board", "g1", "changed", "poll", "u1", false],
+        );
+        assert.deepEqual(
+            [state.type, state.threadId, state.blockSharing, state.catchUp],
+            ["conversation_state", "t1", true, true],
+        );
+        assert.deepEqual(
+            lists.map((e) => [e.type, e.what]),
+            [
+                ["account_state_changed", "bank_accounts"],
+                ["account_state_changed", "blocked_official_accounts"],
+                ["account_state_changed", "stickers"],
+            ],
+        );
+    });
+
+    it("hidden chats changed: only for a client that shows them", () => {
+        const shown = clientEvents({ mode: "include" });
+        assert.equal(shown.events.hiddenChats(), true);
+        assert.equal(shown.all()[0].what, "hidden_chats");
+        assert.equal(clientEvents({ mode: "exclude" }).events.hiddenChats(), false);
+        assert.equal(clientEvents({ mode: "contentless" }).events.hiddenChats(), false);
+    });
+
+    it("presence: at most once a minute per person", (t) => {
+        t.mock.timers.enable({ apis: ["Date"], now: 1_790_000_000_000 });
+        const { events, all } = clientEvents();
+        assert.equal(events.presence({ userId: "u1", lastOnline: 1 }), true);
+        assert.equal(events.presence({ userId: "u1", lastOnline: 2 }), false);
+        t.mock.timers.tick(PRESENCE_EVERY_MS);
+        assert.equal(events.presence({ userId: "u1", lastOnline: 3 }), true);
+        assert.deepEqual(
+            all().map((e) => [e.type, e.userId, e.lastOnline]),
+            [["presence", "u1", 3]],
+        );
+    });
+
+    it("none of them when off, for a conversation not watched, or for a hidden one", () => {
+        const cases = [
+            clientEvents({ on: false }),
+            clientEvents({ watched: () => false }),
+            clientEvents({ mode: "contentless", hidden: ["t1"] }),
+            clientEvents({ mode: "exclude", hidden: ["t1"] }),
+        ];
+        for (const { events, all } of cases) {
+            assert.equal(events.receipts([moved()]), false);
+            assert.equal(
+                events.recall({ isSelf: true, threadId: "t1", data: { content: { globalMsgId: "1" } } }),
+                false,
+            );
+            assert.equal(events.deleted({ type: 0, threadId: "t1" }, { applied: [{ msgId: "3" }] }), false);
+            assert.equal(events.group({ act: "join", threadId: "t1", data: {} }), false);
+            assert.equal(events.conversationState({ threadId: "t1", threadType: "dm", archived: true }), false);
+            assert.equal(events.presence({ userId: "t1", lastOnline: 1 }), false);
+            assert.deepEqual(all(), []);
+        }
+        const hidden = clientEvents({ mode: "exclude", hidden: ["u9"] }).events;
+        assert.equal(hidden.friend({ type: 0, act: "add", threadId: "u9", data: "u9" }), false, "a hidden person");
     });
 });

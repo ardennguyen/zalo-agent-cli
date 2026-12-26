@@ -103,9 +103,9 @@
  *   the last message stored before the gap came back and the answer reached past its end. Else it stays pending,
  *   asked, and a `sync` is still offered.
  *
- * Out of scope here, on purpose: the 533/570 resend path (the server asking us for ids it says we hold). It
- * repairs a push lost in transit on a live socket; the catch-up above is a cursor pull and does not depend on
- * it.
+ * Out of scope here: 533, where the server names messages it holds for us and Zalo asks for them with 570. It repairs
+ * a push lost in transit on a live socket; the catch-up above is a cursor pull and does not depend on it. How often it
+ * comes is counted, by number only, in unknown-acts.json (./unknown-acts.js).
  */
 import { GroupMessage, UserMessage, Undo } from "../zalo/listener/models.js";
 import {
@@ -119,6 +119,7 @@ import {
     runInTransaction,
     setSyncState,
 } from "./db.js";
+import { refreshAfterLoss } from "./state-refresh.js";
 import { isRemovalMessage, storeHistoryMessage, storeLiveDelete, storeLiveUndo } from "./live-store.js";
 import { IDLE_EVICTED_REASON, IDLE_GAP_REASON } from "./listener-lifecycle.js";
 import {
@@ -251,6 +252,9 @@ const uncoveredReason = (reason, cause = null) =>
  *   log, webhook and MCP buffer
  * @param {object} [args.groupRepair] - options for ./overflow-repair.js `repairGroupsFromCloud` (tests: its seams);
  *   `false` turns the group repair off
+ * @param {typeof refreshAfterLoss|false} [args.refreshState] - asks the read state and receipts again after a loss
+ *   (./state-refresh.js); `false` turns it off
+ * @param {(changed: {reads: object[], moved: object[]}) => void} [args.onRefreshed] - what that changed
  * @param {(done: {reason: string, ms: number, result: object|null}) => void} [args.onRun] - a catch-up (one run, with
  *   the runs folded into it) finished: on-demand presence ends its start-up and pulse holds here
  * @returns {{attach: (listener: object) => void, run: (reason?: string) => Promise<object>,
@@ -273,6 +277,8 @@ export function createSelfHeal({
     deviceSince = null,
     onNotice = () => {},
     groupRepair = {},
+    refreshState = refreshAfterLoss,
+    onRefreshed = () => {},
     onRun = () => {},
     onCoverage = () => {},
     retryWaitsMs = RETRY_WAITS_MS,
@@ -941,6 +947,14 @@ export function createSelfHeal({
             onNotice(event);
         } catch (e) {
             say(`the overflow notice failed: ${e?.message || e}`);
+        }
+        // The dropped part also told what was read elsewhere, and by whom.
+        if (refreshState) {
+            try {
+                onRefreshed(await refreshState({ api, ownId, log: say }));
+            } catch (e) {
+                say(`the state could not be asked again: ${e?.message || e}`);
+            }
         }
         return event;
     }

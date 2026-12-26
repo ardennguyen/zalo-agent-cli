@@ -86,6 +86,7 @@ import {
     withDetails,
     withReactions,
 } from "../core/message-extras.js";
+import { withReceipts } from "../core/message-receipts.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import {
@@ -876,6 +877,7 @@ function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache
     else rows = getAllMessagesInRange(String(threadId), { since, until }).rows;
     const cloudOwnId = cloudOwner(ownId);
     const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details)));
+    withReceipts(messages, { threadId, ownId, details });
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
     return {
@@ -923,6 +925,7 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null, details 
     const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details))).sort(
         (a, b) => (a.timestamp || 0) - (b.timestamp || 0),
     );
+    withReceipts(messages, { threadId, ownId, details });
 
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
@@ -944,7 +947,7 @@ const detailsInput = () => z.boolean().optional().describe("Add `media`, `file`,
 /** What zalo_get_messages and zalo_wait_for_message say about the system events in their list. */
 const SYSTEM_EVENTS_NOTE =
     "System events (`system: true`, `msgId` null; only when no `threadId` is given) carry `type` and a `text` to show: " +
-    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction`, `read_state`, `typing` and `coverage`. ";
+    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction`, `receipt`, `friend`, `board` ... ";
 
 /**
  * The progress reporter of a call whose client gave a progress token, else null: `(progress, total, message)` sends
@@ -2657,7 +2660,7 @@ export function registerTools(
                     };
                     return details ? addDetails(shown, row) : shown;
                 });
-                withReactions(allMessages);
+                withReceipts(withReactions(allMessages), { threadId, ownId: ownIdOf(api), details });
 
                 // Sort oldest first; the oldest message is where the next page starts.
                 allMessages.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));

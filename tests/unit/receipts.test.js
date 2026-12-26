@@ -45,6 +45,7 @@ const HOSTS = {
     group: "https://tt-group.test.invalid",
     conversation: "https://tt-convers.test.invalid",
     label: "https://label.test.invalid",
+    reaction: "https://tt-reaction.test.invalid",
 };
 
 /**
@@ -538,6 +539,77 @@ describe("createDeliveredReceipts — the listener's automatic receipts", () => 
         for (let i = 0; i < 5; i++) listener.emit("message", groupEcho({ msgId: String(8000000002000 + i) }));
         assert.equal(stored.length, 5);
         receipts.stop();
+    });
+
+    it("tells the reactions that arrived in one call for the 1-1s and one per group, then starts over", async () => {
+        const { sent, receipts, listener } = setup();
+        const reaction = (threadId, msgId, isGroup) =>
+            listener.emit("reaction", { threadId, isGroup, isSelf: false, data: { msgId } });
+        reaction(PEER, "8000000000901", false);
+        reaction(MEMBER, "8000000000902", false);
+        reaction(GRID, "8000000000903", true);
+        reaction(GRID, undefined, true);
+        assert.equal(sent.length, 0, "nothing goes out before the round");
+        await receipts.tellReactions();
+        assert.deepEqual(
+            sent.map((r) => [r.path, r.params]),
+            [
+                ["/api/message/react_delivered", { msg_ids: ["8000000000901", "8000000000902"], imei: IMEI }],
+                ["/api/group/react_delivered", { grid: GRID, msg_ids: ["8000000000903"], imei: IMEI }],
+            ],
+        );
+        await receipts.tellReactions();
+        assert.equal(sent.length, 2, "each is told once");
+        reaction(PEER, "8000000000904", false);
+        receipts.stop();
+        await receipts.tellReactions();
+        assert.equal(sent.length, 2, "nothing after a stop");
+
+        const off = setup({ enabled: false });
+        off.listener.emit("reaction", { threadId: PEER, isGroup: false, data: { msgId: "8000000000905" } });
+        await off.receipts.tellReactions();
+        assert.equal(off.sent.length, 0, "--no-delivered-receipts covers them");
+    });
+
+    it("stops telling reactions once Zalo refuses it, and only then", async () => {
+        const lines = [];
+        let fail = () => {
+            throw new Error("fetch failed");
+        };
+        const { sent, receipts, listener } = setup({ log: (l) => lines.push(l), respond: () => fail() });
+        const reaction = (threadId, msgId, isGroup) =>
+            listener.emit("reaction", { threadId, isGroup, isSelf: false, data: { msgId } });
+        reaction(PEER, "8000000000901", false);
+        await receipts.tellReactions();
+        fail = () => {
+            throw Object.assign(new Error("The operation was aborted due to timeout"), {
+                name: "TimeoutError",
+                code: 23,
+            });
+        };
+        reaction(PEER, "8000000000906", false);
+        await receipts.tellReactions();
+        assert.equal(sent.length, 2);
+
+        fail = () => ({ zaloError: { code: 114, message: "Invalid" } });
+        reaction(PEER, "8000000000902", false);
+        reaction(GRID, "8000000000903", true);
+        await receipts.tellReactions();
+        assert.equal(
+            sent.length,
+            3,
+            "a lost network or a timeout did not end it; the refusal does, for the groups too",
+        );
+        assert.match(lines.at(-1), /off until a restart/);
+
+        fail = () => ({ status: 0 });
+        reaction(PEER, "8000000000904", false);
+        assert.equal(receipts.queueReaction({ threadId: PEER, data: { msgId: "8000000000905" } }), false);
+        await receipts.tellReactions();
+        assert.equal(sent.length, 3, "never asked again");
+        listener.emit("message", dmIncoming());
+        await receipts.flush();
+        assert.equal(sent.at(-1).path, "/api/message/deliveredv2", "the messages' receipts go on");
     });
 
     it("bounds its memory when Zalo stops answering", async () => {

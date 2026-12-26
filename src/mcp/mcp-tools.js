@@ -3744,23 +3744,25 @@ export function registerTools(
         {
             title: "Zalo Reminders",
             description:
-                "Reminders in a DM or group. create (threadId, title), list (threadId), info and responses (reminderId; groups only), answer (reminderId, threadId, answer; groups only, everyone sees it), edit (reminderId, threadId, title), remove (reminderId, threadId; guarded). Read-only: list, info, responses.",
+                "Reminders in a DM or group; info, responses and answer (everyone sees it) for groups only. remove is guarded. Read-only: list, info, responses.",
             inputSchema: z.object({
-                action: z.enum(["create", "list", "info", "responses", "answer", "edit", "remove"]),
-                threadId: z.string().min(1).optional(),
-                threadType: z.enum(["dm", "group"]).optional().describe("dm or group (omit to infer)"),
-                reminderId: z.string().min(1).optional(),
-                title: z.string().min(1).optional(),
+                action: z
+                    .enum(["create", "list", "info", "responses", "answer", "edit", "remove"])
+                    .describe("What to do"),
+                threadId: z.string().min(1).optional().describe("Not for info, responses"),
+                threadType: z.enum(["dm", "group"]).optional().describe("Omit to infer"),
+                reminderId: z.string().min(1).optional().describe("Its id, from list"),
+                title: z.string().min(1).optional().describe("create, edit"),
                 time: z
                     .union([z.number().int().positive(), z.string().min(1)])
                     .optional()
                     .describe("Start: epoch ms, 'YYYY-MM-DD HH:mm' or ISO (default now)"),
-                emoji: z.string().min(1).optional().describe("Default ⏰"),
-                repeat: z.enum(Object.keys(REPEAT_MODES)).optional(),
+                emoji: z.string().min(1).optional().describe("Icon (default ⏰)"),
+                repeat: z.enum(Object.keys(REPEAT_MODES)).optional().describe("How often it comes back"),
                 days: z.array(z.enum(WEEKDAYS)).min(1).optional().describe("Days of a weekly repeat"),
                 onlyMe: z.boolean().optional().describe("Remind only this account"),
                 answer: z.enum(Object.keys(ENUMS.rsvp)).optional().describe("none takes it back"),
-                page: z.number().int().min(1).optional().describe("list: this page only"),
+                page: z.number().int().min(1).max(9999).optional().describe("list: this page only"),
                 count: z.number().int().min(1).max(100).optional().describe("list: per page (20)"),
                 confirm: confirmInput("'remove'"),
                 ticket: ticketInput(),
@@ -3930,27 +3932,29 @@ export function registerTools(
         {
             title: "Zalo Notes & Pins",
             description:
-                "Notes and pins. create (groupId, title), edit (groupId, noteId, title), remove (groupId, noteId; guarded), list (groupId: notes, pins, polls; threadId: a DM's pins), pin_item and unpin_item (groupId, noteId, kind), pin_message and unpin_message (msgId of a cached message, any conversation). Read-only: list.",
+                "Notes and pins. remove is guarded; list gives a group's notes, pins and polls or a DM's pins; pin_item and unpin_item take a note, poll or reminder of a group, pin_message and unpin_message a cached message of any conversation. Read-only: list.",
             inputSchema: z.object({
-                action: z.enum([
-                    "create",
-                    "edit",
-                    "remove",
-                    "list",
-                    "pin_item",
-                    "unpin_item",
-                    "pin_message",
-                    "unpin_message",
-                ]),
-                groupId: z.string().min(1).optional(),
+                action: z
+                    .enum([
+                        "create",
+                        "edit",
+                        "remove",
+                        "list",
+                        "pin_item",
+                        "unpin_item",
+                        "pin_message",
+                        "unpin_message",
+                    ])
+                    .describe("What to do"),
+                groupId: z.string().min(1).optional().describe("Not for messages"),
                 threadId: z.string().min(1).optional().describe("Default: the message's"),
                 threadType: z.enum(["dm", "group"]).optional().describe("Omit to infer"),
-                noteId: z.string().min(1).optional().describe("The item's id from list"),
+                noteId: z.string().min(1).optional().describe("Its id, from list"),
                 kind: z.enum(Object.keys(PIN_ITEM_KINDS)).optional().describe("pin_item, unpin_item (note)"),
-                title: z.string().min(1).optional(),
+                title: z.string().min(1).optional().describe("create, edit"),
                 pin: z.boolean().default(false).describe("create, edit: pin the note"),
-                msgId: z.string().min(1).optional(),
-                page: z.number().int().min(1).optional().describe("list: this page only"),
+                msgId: z.string().min(1).optional().describe("For pin_message, unpin_message"),
+                page: z.number().int().min(1).max(9999).optional().describe("list: this page only"),
                 count: z.number().int().min(1).max(100).optional().describe("list: per page (20)"),
                 confirm: confirmInput("'remove'"),
                 ticket: ticketInput(),
@@ -4113,24 +4117,32 @@ export function registerTools(
         {
             title: "Zalo Polls",
             description:
-                "Polls in a group. Actions: create (groupId, question, 2 to 30 options), info (details: voters' names), vote (optionIds), unvote, add_options (options), lock (guarded: closes it for good), share. Read-only: info.",
+                "Polls in a group. create takes 2 to 30 options; lock (guarded) closes a poll for good. Read-only: info.",
             inputSchema: z.object({
-                action: z.enum(["create", "info", "vote", "unvote", "add_options", "lock", "share"]),
-                groupId: z.string().min(1).optional(),
+                action: z
+                    .enum(["create", "info", "vote", "unvote", "add_options", "lock", "share"])
+                    .describe("What to do"),
+                groupId: z.string().min(1).optional().describe("create: the group"),
                 pollId: z
                     .union([z.number().int().positive(), z.string().regex(/^\d+$/)])
                     .optional()
                     .describe("Poll id (all but create)"),
-                question: z.string().min(1).optional(),
-                options: z.array(z.string().min(1)).optional(),
+                question: z.string().min(1).optional().describe("create: its text"),
+                options: z.array(z.string().min(1)).optional().describe("create, add_options"),
                 optionIds: z.array(z.number().int()).optional().describe("Option ids to vote for (from info)"),
                 multi: z.boolean().default(false).describe("create: allow several picks"),
                 allowAddOptions: z.boolean().default(false).describe("create: members may add options"),
                 anonymous: z.boolean().default(false).describe("create: hide who voted"),
                 hidePreview: z.boolean().default(false).describe("create: hide counts until voted"),
-                pin: z.boolean().optional(),
-                details: z.boolean().optional(),
-                expireMinutes: z.number().int().positive().optional().describe("create: close after N minutes"),
+                pin: z.boolean().optional().describe("create: pin it"),
+                details: z.boolean().optional().describe("info: name the voters"),
+                expireMinutes: z
+                    .number()
+                    .int()
+                    .positive()
+                    .max(9999999)
+                    .optional()
+                    .describe("create: close after N minutes"),
                 voteNewOptions: z.boolean().default(false).describe("add_options: also vote for them"),
                 confirm: confirmInput("'lock'"),
                 ticket: ticketInput(),
@@ -4562,28 +4574,30 @@ export function registerTools(
     tools.registerTool(
         "zalo_friend",
         {
-            title: "Zalo Friends and Friend Requests",
+            title: "Zalo Friends",
             description:
-                "Friends and friend requests. Read-only: status, sent_requests, received_requests, suggestions, list, alias_list, blocked, online, close, last_online, find_phones, qr, common_groups, biz. The others change something (block_feed stops userId seeing your posts); guarded (`dryRun`, `confirm`): reject, undo, remove, block. userId is the numeric id (zalo_lookup_user finds it). Send requests sparingly: Zalo restricts heavy senders.",
+                "Friends and friend requests. Read-only: status, sent_requests, received_requests, suggestions, list, alias_list, blocked, online, close, last_online, find_phones, qr, common_groups, biz. The others change something (block_feed stops userId seeing your posts); guarded (`dryRun`, `confirm`): reject, undo, remove, block. Send requests sparingly: Zalo restricts heavy senders.",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
-                    action: z.enum([
-                        "status",
-                        "sent_requests",
-                        "received_requests",
-                        "suggestions",
-                        "send",
-                        "accept",
-                        "reject",
-                        "undo",
-                        "list",
-                        "alias",
-                        "alias_list",
-                        ...Object.keys(FRIEND_EXTRA_ACTIONS),
-                    ]),
-                    userId: z.string().min(1).optional(),
-                    message: z.string().optional(),
+                    action: z
+                        .enum([
+                            "status",
+                            "sent_requests",
+                            "received_requests",
+                            "suggestions",
+                            "send",
+                            "accept",
+                            "reject",
+                            "undo",
+                            "list",
+                            "alias",
+                            "alias_list",
+                            ...Object.keys(FRIEND_EXTRA_ACTIONS),
+                        ])
+                        .describe("What to do"),
+                    userId: z.string().min(1).optional().describe("Numeric id (zalo_lookup_user finds it)"),
+                    message: z.string().optional().describe("send: its text"),
                     alias: z.string().max(200).optional().describe("alias: nickname ('' removes it)"),
                     limit: z.number().int().min(1).optional().describe("list, alias_list, suggestions: max entries"),
                     details: z.boolean().optional().describe("Lists: add avatar, marks, birthday, request source"),
@@ -4724,20 +4738,22 @@ export function registerTools(
         {
             title: "Zalo Groups",
             description:
-                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaving a group with members gives `newOwner` or `randomOwner`.",
+                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaves with `newOwner` or `randomOwner`.",
             inputSchema: z
                 .object({
-                    action: z.enum([
-                        "leave",
-                        "info",
-                        "create",
-                        "add_members",
-                        "remove_member",
-                        "rename",
-                        ...Object.keys(GROUP_EXTRA_ACTIONS),
-                    ]),
-                    groupId: z.string().min(1).optional(),
-                    name: z.string().optional(),
+                    action: z
+                        .enum([
+                            "leave",
+                            "info",
+                            "create",
+                            "add_members",
+                            "remove_member",
+                            "rename",
+                            ...Object.keys(GROUP_EXTRA_ACTIONS),
+                        ])
+                        .describe("What to do"),
+                    groupId: z.string().min(1).optional().describe("The group (not for links, lists)"),
+                    name: z.string().optional().describe("create, rename"),
                     userIds: z
                         .array(z.string().min(1))
                         .min(1)
@@ -4746,7 +4762,7 @@ export function registerTools(
                         .describe("User ids (create, add_members, admins, block, approve, members_info)"),
                     userId: z.string().min(1).optional().describe("User id (remove_member, transfer_owner, invite_to)"),
                     silent: z.boolean().optional().describe("leave: hide the notice from members"),
-                    newOwner: z.string().min(1).optional(),
+                    newOwner: z.string().min(1).optional().describe("leave as owner: user id of the next owner"),
                     randomOwner: z.boolean().optional().describe("leave as owner: Zalo picks the next owner"),
                     ...GROUP_EXTRA_INPUTS,
                     allowUnknown: allowUnknownInput(),

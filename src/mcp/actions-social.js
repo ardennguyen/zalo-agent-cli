@@ -169,7 +169,7 @@ export const FRIEND_EXTRA_INPUTS = {
     source: z.enum(SEND_SOURCE_NAMES).optional().describe("send: where you know them from (chat)"),
     groupId: z.string().min(1).optional().describe("send: the group, for source group"),
     userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("User ids (qr, common_groups)"),
-    phones: z.array(z.string().min(3)).min(1).max(50).optional(),
+    phones: z.array(z.string().min(3)).min(1).max(50).optional().describe("For find_phones"),
     unblock: z.boolean().optional().describe("block_feed: let the user see your posts again"),
     askAnyway: z.boolean().optional().describe("last_online: ask even if your status is hidden"),
     cached: z.boolean().optional().describe("last_online: from the presence cache"),
@@ -487,7 +487,7 @@ export const GROUP_EXTRA_INPUTS = {
         .strict()
         .optional()
         .describe("settings: flags to change, the rest kept (joinAppr off is guarded)"),
-    page: z.number().int().min(1).optional().describe("This page only (lists)"),
+    page: z.number().int().min(1).max(9999).optional().describe("This page only (lists)"),
     limit: z.number().int().min(1).max(200).optional().describe("Page size (blocked 50, invite_info 10)"),
     details: z.boolean().optional().describe("info, blocked, invite_boxes, pending: more fields"),
     blockFutureInvites: z.boolean().optional().describe("delete_invite: refuse future invites"),

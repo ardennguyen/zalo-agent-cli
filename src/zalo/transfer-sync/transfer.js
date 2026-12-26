@@ -16,7 +16,8 @@
  * | 6 | the person rejected it | fatal; release the session with reason 2 |
  * | 7 | the person cancelled | fatal; release with reason 0 |
  * | 8, 9, 10 | the phone is busy, low on storage, or signed out | fatal; reason 2 |
- * | 1, 2 | the phone is idle | fatal only if it stays so for ten minutes |
+ * | 1 | Zalo is active on the phone (again) | go on; the idle clock stops |
+ * | 2 | Zalo is idle on the phone | fatal only if it stays so for ten minutes |
  *
  * Until now anything from 4 up counted as "confirmed", so a rejection (6) read
  * as an empty window that was settled: the run recorded success and closed the
@@ -29,7 +30,7 @@
 /** How long the phone may take to confirm. Zalo waits ten minutes. */
 export const CONFIRM_WAIT_MS = 600_000;
 
-/** How long the phone may stay idle (status 1 or 2) while a sync runs. */
+/** How long the phone may stay idle (status 2) while a sync runs. */
 export const IDLE_TIMEOUT_MS = 600_000;
 
 /**
@@ -56,7 +57,7 @@ export const PARTITION_NOT_FOUND = 502;
 export const DISPOSE_REASON = Object.freeze({ CANCELLED: 0, SUCCESS: 1, ERROR: 2, OUTDATED: 3 });
 
 const STATUS = new Map([
-    [1, { kind: "idle" }],
+    [1, { kind: "active" }],
     [2, { kind: "idle" }],
     [3, { kind: "waiting" }],
     [4, { kind: "confirmed" }],

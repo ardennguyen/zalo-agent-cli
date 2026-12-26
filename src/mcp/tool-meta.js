@@ -114,6 +114,9 @@ const OUTPUT = {
         pendingCount: any(),
         pending: list(),
         command: any(),
+        syncReasons: list(),
+        lastRun: any(),
+        unknown: list(),
     }),
     zalo_sync_status: shape({
         jobId: any(),
@@ -122,6 +125,8 @@ const OUTPUT = {
         events: list(),
         result: any(),
         error: any(),
+        progress: any(),
+        errorCode: any(),
     }),
     zalo_lookup_user: shape({
         userId: any(),

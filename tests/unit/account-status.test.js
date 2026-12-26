@@ -13,11 +13,11 @@ import {
     daysUntil,
     describeAccountStatus,
     readAccountStatus,
-    resolveBizLimits,
     summarizeSubscription,
     zcloudState,
     zcloudTierName,
 } from "../../src/core/account-status.js";
+import { resolveBizLimits } from "../../src/core/account-limits.js";
 
 const NOW = Date.UTC(2026, 9, 28);
 const DAY = 86_400_000;
@@ -232,6 +232,7 @@ describe("reading an account with a zBusiness package and a paid zCloud plan", (
         );
         assert.equal(status.zbusiness.limits.ar.limit_template_create, 3);
         assert.deepEqual(status.enterprise, { isEnterprise: false });
+        assert.deepEqual(status.voiceToText, { enabled: null, formats: [] }, "the login did not say");
         assert.equal(status.name, "Fake Owner");
     });
 

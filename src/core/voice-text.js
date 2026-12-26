@@ -55,16 +55,74 @@ export function loadTranscripts(file) {
     }
 }
 
+/** What Zalo answers with instead of a text, on the push (`err`). */
+const RESULT_ERRORS = { 212: "VOICE_FILE_NOT_FOUND", 810: "VOICE_SERVICE_ERROR" };
+/** What it refuses the request itself with. */
+const REQUEST_ERRORS = { 114: "VOICE_INVALID_REQUEST", 221: "VOICE_RATE_LIMITED" };
+/** Asking again gives the same answer: nothing was said in the message, or Zalo no longer has the file. */
+const FINAL = new Set(["VOICE_NO_TEXT", "VOICE_FILE_NOT_FOUND"]);
+/** How long Zalo itself waits for the text before it calls the request failed (ask again then). */
+export const VOICE_ANSWER_MS = 10_000;
+
+const failure = (code) => ({ code, canRetry: !FINAL.has(code) });
+
+/**
+ * Why a finished transcript has no text, and whether asking again can help (as Zalo offers it): `VOICE_NO_TEXT` (it was
+ * read and holds no words), `VOICE_FILE_NOT_FOUND`, `VOICE_SERVICE_ERROR`, `VOICE_SERVER_ERROR`.
+ *
+ * @param {{err: number, text: string, done: boolean}} v
+ * @returns {{code: string, canRetry: boolean}|null} null for one with a text, or not finished
+ */
+export function transcriptFailure(v) {
+    if (Number(v.err)) return failure(RESULT_ERRORS[Number(v.err)] ?? "VOICE_SERVER_ERROR");
+    return v.done && !String(v.text ?? "").trim() ? failure("VOICE_NO_TEXT") : null;
+}
+
+/**
+ * Why the request to transcribe was refused, and whether asking again can help: `VOICE_RATE_LIMITED` (too many in a
+ * short time: wait first), `VOICE_INVALID_REQUEST`, `VOICE_SERVER_ERROR` (another code of Zalo's) or
+ * `VOICE_NETWORK_ERROR` (no answer from Zalo).
+ *
+ * @param {{code?: number|string|null}} error - what the call threw (src/zalo/errors.js)
+ * @returns {{code: string, canRetry: boolean}}
+ */
+export function voiceRequestFailure(error) {
+    const n = Number(error?.code);
+    if (error?.code === null || error?.code === undefined || !Number.isFinite(n)) return failure("VOICE_NETWORK_ERROR");
+    return failure(REQUEST_ERRORS[n] ?? "VOICE_SERVER_ERROR");
+}
+
+/**
+ * Whether Zalo offers voice to text on this account, from the settings its login carries.
+ *
+ * @param {object|null|undefined} features - `settings.features`
+ * @returns {{enabled: boolean|null, formats: string[]}} `enabled` null when the login did not say
+ */
+export function voiceToTextSetting(features) {
+    const t = features?.v2t?.transcribe;
+    const on = t?.enabled;
+    return {
+        enabled: on === undefined || on === null ? null : on === true || Number(on) === 1,
+        formats: Array.isArray(t?.supported_formats) ? t.supported_formats.map(String) : [],
+    };
+}
+
 /**
  * One transcript, or all of them (newest first) when no request id is given.
  *
  * @param {string} file
  * @param {string} [reqId]
- * @returns {{reqId: string, at: string, err: number, text: string, done: boolean}|null|Array<object>}
+ * @returns {{reqId: string, at: string, err: number, text: string, done: boolean,
+ *   failure?: {code: string, canRetry: boolean}}|null|Array<object>} `failure`: only on one that gave no text
+ *   ({@link transcriptFailure})
  */
 export function readTranscript(file, reqId) {
     const items = loadTranscripts(file);
-    const shape = (id, v) => ({ reqId: id, at: new Date(v.at).toISOString(), err: v.err, text: v.text, done: v.done });
+    const shape = (id, v) => {
+        const why = transcriptFailure(v);
+        const row = { reqId: id, at: new Date(v.at).toISOString(), err: v.err, text: v.text, done: v.done };
+        return why ? { ...row, failure: why } : row;
+    };
     if (reqId) return items[reqId] ? shape(reqId, items[reqId]) : null;
     return Object.entries(items)
         .sort((a, b) => b[1].at - a[1].at)

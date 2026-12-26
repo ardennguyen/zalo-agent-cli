@@ -10,6 +10,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { cleanProgress, closeProgress } from "../core/job-progress.js";
+import { reasonCode } from "../core/reason-codes.js";
 
 /**
  * The stages zalo_sync can start. Only `messages` taps the owner's phone; the rest run on this server's session
@@ -46,6 +48,7 @@ function loadJobs(file) {
                 job.state = "interrupted";
                 job.error = INTERRUPTED;
                 job.finishedAt = job.finishedAt ?? Date.now();
+                if (job.progress) job.progress = closeProgress(job.progress, "failed", "interrupted");
             }
             jobs.set(job.jobId, job);
         }
@@ -140,13 +143,19 @@ export function createSyncJobs({ runners, lock, file = null }) {
                     job.result = await runners[stage](
                         params,
                         (event) => {
-                            // Retain recent progress, never an unbounded event stream.
-                            job.events.push({
-                                at: Date.now(),
-                                phase: String(event.phase || "progress").slice(0, 80),
-                                detail: String(event.detail || "").slice(0, 1000),
-                            });
-                            if (job.events.length > 20) job.events.shift();
+                            // Where the stage is, as data (src/core/sync-v2/progress.js).
+                            const progress = cleanProgress(event.progress);
+                            if (progress) job.progress = progress;
+                            // Retain recent progress, never an unbounded event stream. An event that only carries
+                            // `progress` has no sentence to keep.
+                            if (event.phase !== "state") {
+                                job.events.push({
+                                    at: Date.now(),
+                                    phase: String(event.phase || "progress").slice(0, 80),
+                                    detail: String(event.detail || "").slice(0, 1000),
+                                });
+                                if (job.events.length > 20) job.events.shift();
+                            }
                             // The stage's event-loop watchdog (a restore's): the longest wait so far, kept current.
                             const loop = event.eventLoop;
                             if (loop && Number.isFinite(loop.maxMs)) {
@@ -160,8 +169,14 @@ export function createSyncJobs({ runners, lock, file = null }) {
                 } catch (error) {
                     job.state = stop.signal.aborted && job.cancellable ? "cancelled" : "failed";
                     job.error = error?.message || String(error);
+                    // Beside the sentence, as an account job has it (src/core/reason-codes.js).
+                    if (job.state === "failed") job.errorCode = reasonCode("failed", job.error);
                 } finally {
                     job.finishedAt = Date.now();
+                    if (job.progress) {
+                        const end = job.state === "completed" ? "done" : job.state;
+                        job.progress = closeProgress(job.progress, end, null, job.errorCode);
+                    }
                     stops.delete(job.jobId);
                     release();
                     changed(job);

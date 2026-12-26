@@ -156,7 +156,7 @@ All but `status` refuse while a `listen` / `mcp start` daemon holds the account 
 ## 8. After a leak
 
 1. **Revoke the device on the phone** (Zalo → Settings → Account and security → logged-in devices). This ends the login at Zalo; nothing on the server can.
-2. `zalo-agent logout --purge` (or `account remove`) on every machine that held the account: this deletes the credentials, the data and the keyring.
+2. `zalo-agent logout --purge --yes` (or `account remove`) on every machine that held the account: this deletes the credentials, the data and the keyring.
 3. If the machine stays in service: a new QR login, then `account security rekey` (new keys) and, if the provider's secret may have leaked, `account security provider` to a new one (a new KMS key, a new passphrase).
 4. Rotate whatever else the host held: MCP bearer tokens (this also signs every OAuth client out), OAuth client secrets (and delete `oauth-state.json` with the server stopped), webhook secrets, the admin token (`policy token --rotate`), the confirmation password (`mcp approver set`), OA tokens.
 5. Remember what the dkey layer cannot do here: the dkey does not change when a device is revoked, so data copied together with a working login stays readable to whoever has both.

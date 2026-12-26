@@ -7,6 +7,7 @@
 import { zaloPost } from "../zalo/receipts.js";
 import { getMessages, forgetThread } from "./db.js";
 import { removeConversationMedia } from "./forget-media.js";
+import { assertAutoDeleteTime } from "./account-limits.js";
 import { getActive } from "./accounts.js";
 import { isArchived, rereadConversationState } from "./conversation-state.js";
 import { pinnedEntries } from "./sync-v2/conv-state.js";
@@ -143,13 +144,14 @@ const AUTO_DELETE_BUSY = new Set([112, 272]);
 
 /**
  * Set how long new messages of a conversation stay, as Zalo does it: sent once more after a pause when Zalo is busy, and
- * a person whose Zalo is too old for it is named as the reason.
+ * a person whose Zalo is too old for it is named as the reason. 1 hour is refused when the account's package lacks it.
  *
  * @param {object} api - logged-in session
  * @param {{ttl: number, threadId: string, type: 0|1, pauseMs?: number}} opts - `ttl` in ms, 0 off
  * @returns {Promise<unknown>} Zalo's answer
  */
 export async function setAutoDelete(api, { ttl, threadId, type, pauseMs = 3000 }) {
+    await assertAutoDeleteTime(api, ttl);
     for (let attempt = 0; ; attempt++) {
         try {
             return await api.updateAutoDeleteChat(ttl, threadId, type);

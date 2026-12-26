@@ -238,6 +238,7 @@ const uncoveredReason = (reason, cause = null) =>
  *   [args.onCoverage] - after each catch-up, old gap or group repair: what it brought back, old or not, and the gaps
  *   still pending
  * @param {number[]} [args.retryWaitsMs] - {@link RETRY_WAITS_MS}
+ * @param {number} [args.sliceMs] - how long the rows of a page may hold the event loop before it is handed back
  * @param {{setTimeout: Function, clearTimeout: Function}} [args.timers] - for the retries and the old gaps
  * @param {() => number} [args.now]
  * @param {number} [args.timeoutMs] - the whole catch-up's deadline, every queue and page included
@@ -282,6 +283,7 @@ export function createSelfHeal({
     onRun = () => {},
     onCoverage = () => {},
     retryWaitsMs = RETRY_WAITS_MS,
+    sliceMs = STORE_SLICE_MS,
     timers = { setTimeout, clearTimeout },
 } = {}) {
     const cursors = new Map();
@@ -578,14 +580,14 @@ export function createSelfHeal({
 
     /**
      * {@link storeRows} for an offline backlog, which can be thousands of rows (every page of hours offline): the
-     * event loop is handed back whenever the rows have held it for {@link STORE_SLICE_MS}, so the socket and live
+     * event loop is handed back whenever the rows have held it for `sliceMs`, so the socket and live
      * messages are served while the backlog is written.
      */
     async function storeRowsSliced(queue, rows, ownId, cursorId, { old = false } = {}) {
         const out = { ...newStoreOut(), old };
         let since = performance.now();
         for (const raw of rows) {
-            if (performance.now() - since >= STORE_SLICE_MS) {
+            if (performance.now() - since >= sliceMs) {
                 await stepPause();
                 since = performance.now();
             }

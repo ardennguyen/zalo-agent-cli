@@ -138,11 +138,13 @@ export function createClientEvents({
             });
         },
 
-        /** Messages, or a whole conversation, deleted for this account (src/core/live-store.js `storeLiveDelete`). */
+        /** Messages deleted for this account or for everyone, or a whole conversation (src/core/live-store.js `storeLiveDelete`). */
         deleted(msg, removal) {
             const applied = removal?.applied ?? [];
             const threadType = msg?.type === 1 ? "group" : "dm";
-            const msgIds = applied.filter((r) => !r.conversation).map((r) => String(r.msgId));
+            const idsOf = (list) => list.filter((r) => !r.conversation).map((r) => String(r.msgId));
+            const forAll = applied.filter((r) => r.reason === "delete-for-everyone");
+            const msgIds = idsOf(applied.filter((r) => !forAll.includes(r)));
             const threadId = String(msg?.threadId ?? "");
             let any = false;
             if (msgIds.length && threadId)
@@ -153,6 +155,19 @@ export function createClientEvents({
                     msgIds,
                     text: `Deleted for you: ${msgIds.join(", ")} in ${threadId}`,
                 });
+            if (forAll.length && threadId) {
+                const removedBy = forAll[0].removedBy ?? null;
+                const added = tell({
+                    type: "message_deleted",
+                    threadId,
+                    threadType,
+                    msgIds: idsOf(forAll),
+                    forEveryone: true,
+                    removedBy,
+                    text: `Deleted for everyone by ${who(removedBy)}: ${idsOf(forAll).join(", ")} in ${threadId}`,
+                });
+                any = added || any;
+            }
             for (const r of applied.filter((x) => x.conversation)) {
                 const added = tell({
                     type: "conversation_deleted",

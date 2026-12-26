@@ -39,7 +39,7 @@ import { createSelfHeal, OLD_GAP_DELAY_MS, OLD_GAP_PAUSE_MS, RETRY_WAITS_MS } fr
 import { coverageReport } from "../../src/core/coverage.js";
 import { OLD_GAP_TRIES } from "../../src/core/old-gaps.js";
 import { fakeListener } from "./support/fake-socket.js";
-import { assertWellUnder, watchLoop } from "../helpers/loop-watch.js";
+import { assertInSteps, watchTurns } from "../helpers/loop-watch.js";
 
 const ROOT = mkdtempSync(join(tmpdir(), "zalo-self-heal-"));
 let dbSeq = 0;
@@ -139,6 +139,7 @@ function daemon({
     deviceSince,
     groupRepair,
     timeoutMs = 150,
+    sliceMs,
 } = {}) {
     const listener = fakeListener({ respond });
     // The waits before a retry and an old gap: kept here, and over only when a test says so (`fire`).
@@ -170,6 +171,7 @@ function daemon({
         onCoverage: (c) => told.push(c),
         timers,
         timeoutMs,
+        sliceMs,
         maxPages: 4,
         now,
         acks,
@@ -265,23 +267,21 @@ describe("self-heal: catch up from the offline queue on the daemon's own socket"
     });
 
     it("(b) a large offline backlog is stored with the event loop handed back: the socket is served meanwhile", async () => {
-        // Hours offline: thousands of rows in a page. Each is written as the listener would have (its own commit); the
+        // Hours offline: hundreds of rows in a page, or thousands. Each is written as the listener would have (its own commit); the
         // loop is handed back between slices of them, so it is never held for the whole backlog.
-        // The old way, on a twin database, measured on the same host: every row of the page stored in one stretch.
-        const twinRows = Array.from({ length: 3000 }, () => row(nextId()));
-        const twin = daemon();
-        const whole = await watchLoop(() => {
-            for (const r of twinRows) live(twin.listener, r);
-        });
-        assert.ok(getMessageById(twinRows.at(-1).msgId), "the twin stored its rows");
-        initDb(join(ROOT, `db${dbSeq++}.sqlite`));
+        const db = initDb(join(ROOT, `db${dbSeq++}.sqlite`));
+        // A slice lasts STORE_SLICE_MS; with no time at all it is one row, whatever the host's speed.
         const seed = nextId();
-        const rows = Array.from({ length: 3000 }, () => row(nextId()));
-        const d = daemon({ respond: scripted({ 511: [page(511, rows)] }) });
+        const rows = Array.from({ length: 100 }, () => row(nextId()));
+        const d = daemon({ respond: scripted({ 511: [page(511, rows)] }), sliceMs: 0 });
         live(d.listener, row(seed));
-        const watched = await watchLoop(() => connectAndSettle(d));
-        for (const r of [rows[0], rows[1500], rows.at(-1)]) assert.ok(getMessageById(r.msgId), "every row is stored");
-        assertWellUnder(`an offline backlog of ${rows.length} rows, in one stretch / in slices`, watched, whole);
+        const stored = db.prepare("SELECT count(*) AS n FROM messages");
+        const watched = await watchTurns(
+            () => connectAndSettle(d),
+            () => stored.get().n,
+        );
+        for (const r of [rows[0], rows[50], rows.at(-1)]) assert.ok(getMessageById(r.msgId), "every row is stored");
+        assertInSteps("an offline backlog", watched, { total: rows.length, atMost: 1 });
     });
 
     it("(a) it asks one queue at a time, controls last: asked at once, Zalo answered only the first", async () => {

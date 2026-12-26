@@ -199,6 +199,22 @@ it("retains bounded progress and returns immutable snapshots", async () => {
     await tick();
 });
 
+it("progress is data beside the sentences, and a failed job says why with a code", async () => {
+    const f = fixture();
+    f.jobs.start(request);
+    await tick();
+    f.progress({ phase: "confirm", detail: "tap the phone" });
+    f.progress({ phase: "state", detail: "", progress: { phase: "running", percent: 40, done: 2, total: 5 } });
+    let s = f.jobs.status();
+    assert.equal(s.events.length, 1, "an event that only carries progress is no sentence");
+    assert.deepEqual([s.progress.phase, s.progress.percent, s.progress.total], ["running", 40, 5]);
+    f.fail(new Error("your phone is signed out of Zalo"));
+    await tick();
+    s = f.jobs.status();
+    assert.equal(s.errorCode, "PHONE_SIGNED_OUT");
+    assert.deepEqual([s.progress.phase, s.progress.code, s.progress.percent], ["failed", "PHONE_SIGNED_OUT", 40]);
+});
+
 it("ten-job retention and account isolation are explicit (a tracker with no file keeps nothing)", async () => {
     const f = fixture();
     const first = f.jobs.start(request);

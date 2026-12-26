@@ -9,6 +9,69 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.4.0] — 2026-12-26
+
+The slow download queue was reported and first fixed by [@kenshei](https://github.com/kenshei) (#124).
+
+#### Added
+
+- **A sync says where it is, as data.** `zalo_sync_status` and an account job carry `progress`: `phase`
+  (`waiting-for-phone`, `preparing`, `running`, `paused`, `done`, `nothing-to-do`, `cancelled`, `failed`), `percent`
+  counted from the conversations the phone has answered for (`null` until it is known), when the phone was asked
+  (`askedAt`) and when that request ends (`askEndsAt`), and `code`. It is `paused` while the phone says Zalo is idle there
+  and goes on when it is active again. A failed `zalo_sync` job also has `errorCode`.
+- **A code for each thing the phone can answer:** `PHONE_REJECTED`, `PHONE_CANCELLED`, `PHONE_BUSY`,
+  `PHONE_LOW_STORAGE`, `PHONE_IDLE`, `PHONE_SIGNED_OUT`; `NO_SPACE` when the disk here is full. `PHONE_NOT_CONFIRMED` is
+  now only a request nobody answered in time.
+- **`zalo_coverage` says why a sync would help** (`syncReasons`): pending gaps, messages Zalo dropped from the offline
+  queue, a last run that did not finish, no finished sync yet, encrypted messages stored without their text. With it
+  `lastSync`, `lastRun`, `lastConnectedAt`, `sinceLastConnectedMs`, and `unknown`: what this server cannot tell.
+- **Which cloud keeps a file:** `mediaCloud` (`my-documents` or `zcloud`) in `zalo_get_history` and `msg history --json`,
+  also for a file already downloaded. `mediaInCloud` is unchanged.
+- **Voice to text says whether asking again can help:** `failure` (`{code, canRetry}`) on a transcript with no text, and
+  the same on a refused request (`VOICE_RATE_LIMITED` when Zalo was asked too often). `account status` says whether Zalo
+  offers it on the account.
+- **What Zalo allows the account, in one place:** `limits` in `account status --json` and `zalo_read` `account-status`:
+  recall time, auto-delete times, quick messages, polls, forwards, files, original photos, pins, invitations and the
+  numbers of the zBusiness package. Each is `{value, source}`: Zalo's own number for this account (`zalo`), or the one
+  Zalo assumes when the login does not carry it (`default`); a number that depends on a plan not known is `null`. It
+  comes from the settings the login already received: no further request.
+- **A message a group's owner or admin deleted for everyone is kept as such.** It stays as a `deleted` placeholder with
+  `removed: "delete-for-everyone"` and `removedBy` (who, when Zalo says) in `zalo_get_history`; before, it left the cache
+  like one deleted for this account only. `listen` reports it as `deleted_for_everyone`.
+- **`join_invite` and `group join-invite` say whether the account joined:** `status` is `joined`, or `waiting_approval`
+  when an admin has to approve first, which was an error before.
+
+#### Changed
+
+- **Limits checked here are now Zalo's, and the account's own when the login carries them.** A quick message takes a
+  shortcut of 20 characters (was 50) and a text of 2,800 (was 2,000); a product a name of 120 (200), a price of 12 digits
+  and a description of 3,000 (5,000); a catalog a name of 36 (200); a poll question 200 characters and an option 120, also
+  when added later (no check before); `find_phones` 30 numbers a call (50); a group 50 new people a call (100); one person
+  10 groups a call (100); an auto-reply rule 50 chosen people (100); a report 10 messages (50). The commands check the
+  same as the tools.
+- **1 hour auto-delete is refused when the account's zBusiness package does not have it**, before anything is changed.
+  When the package is not known, Zalo decides.
+- **Finding the attachments still to download no longer reads every message with one.** The queue has an index of its
+  own, built once by a running daemon beside the search index; until then it is read as before. On 300,000 made-up
+  messages a page took 40-50 ms and now takes 0.01-3 ms.
+
+#### Fixed
+
+- **An active phone is no longer taken for an idle one.** Zalo's status 1 means active; it started the clock that ends a
+  sync when the phone stays idle.
+- **"Your phone is signed out of Zalo" is no longer reported as this account's own sign-out** (`NOT_SIGNED_IN`).
+- **The fleet controller's logout and removal work again.** Since 3.0.0 the commands behind them need `--yes`, which the
+  controller did not send: the account was stopped, and nothing was signed out or deleted. It now sends it, once its own
+  confirm token was accepted.
+- **A failed logout or removal no longer leaves the account stopped.** The controller starts its daemon again and answers
+  with the command's own reason. A removal that stopped halfway says what is left (`left`), and the same request finishes
+  it; before, an account already off the list could not be finished.
+- **Removing any account through the fleet controller signs its device out at Zalo**, not only the active account. Both
+  answers say whether Zalo confirmed it (`signedOut`). The question before a logout says so too: it said the phone would
+  still list the device.
+- **`account remove` finishes for an account whose saved login can no longer be opened** (its key is gone).
+
 ## [4.3.1] — 2026-12-26
 
 #122 and #123 came from [@kenshei](https://github.com/kenshei).
@@ -1932,7 +1995,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.3.1...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.4.0...v3.0-dev
+[4.4.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.4.0
 [4.3.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.3.1
 [4.3.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.3.0
 [4.2.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.2.0

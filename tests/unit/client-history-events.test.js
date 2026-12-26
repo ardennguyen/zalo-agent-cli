@@ -15,6 +15,7 @@ import {
     getReactions,
     initDb,
     insertMessage,
+    markMessageRecalled,
     upsertReaction,
     upsertThread,
 } from "../../src/core/db.js";
@@ -693,6 +694,18 @@ describe("zalo_get_history from the cache", () => {
         const { messages } = await call("zalo_get_history", { threadId: "t1", threadType: "group" });
         const m = messages.find((x) => x.msgId === "m1");
         assert.deepEqual(m.sticker, { stickerId: "501", catId: "12", type: 3 });
+        const removal = async (msgId, opts) => {
+            const base = { threadId: "t1", senderId: "u1", senderName: "", text: "bye", type: "text", raw_data: {} };
+            insertMessage({ msgId, timestamp: Date.now(), ...base });
+            markMessageRecalled(msgId, Date.now(), opts);
+            const page = await call("zalo_get_history", { threadId: "t1", threadType: "group" });
+            const { removed, removedBy } = page.messages.find((x) => x.msgId === msgId);
+            return [removed, removedBy && removedBy.userId];
+        };
+        assert.deepEqual(await removal("m2", { reason: "recall" }), ["recall", undefined]);
+        const everyone = { reason: "delete-for-everyone" };
+        assert.deepEqual(await removal("m3", { ...everyone, removedBy: "u9" }), ["delete-for-everyone", "u9"]);
+        assert.deepEqual(await removal("m4", everyone), ["delete-for-everyone", null], "Zalo did not say who");
         assert.deepEqual(m.reactions, { num: 1, icons: { "/-heart": 1 }, users: ["u2"] });
         const r = await call("zalo_send_message", {
             threadId: "t1",
@@ -745,7 +758,16 @@ describe("clientEvents: what other people and the account's other devices change
             { stored: true, applied: [{ conversation: true, threadId: "t2", msgId: "8" }] },
         );
         assert.equal(events.deleted({ type: 0, threadId: "t1" }, { stored: false }), false);
-        const [r, d, c] = all();
+        events.deleted(
+            { type: 1, threadId: "g1" },
+            { stored: true, applied: [{ msgId: "5", reason: "delete-for-everyone", removedBy: "u9" }] },
+        );
+        const [r, d, c, e] = all();
+        assert.deepEqual(
+            [e.type, e.msgIds, e.forEveryone, e.removedBy],
+            ["message_deleted", ["5"], true, "u9"],
+            "an admin deleted it for everyone",
+        );
         assert.deepEqual(
             [r.type, r.threadType, r.msgIds, r.cliMsgId, r.isSelf],
             ["recall", "group", ["12"], null, true],

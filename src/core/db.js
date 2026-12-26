@@ -501,6 +501,9 @@ export function initDb(dbPath) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS removed_messages (msgId TEXT PRIMARY KEY, threadId TEXT, cliMsgId TEXT, removedAt INTEGER)",
     );
+    // End-to-end encrypted messages stored without their text (./e2ee-notice.js), by id only: a count for the client
+    // without a walk of every message. A row whose text a later sync brought is no longer counted (countUnreadable).
+    db.exec("CREATE TABLE IF NOT EXISTS unreadable_messages (msgId TEXT PRIMARY KEY, at INTEGER)");
     // When each user was last online, as the listener hears it (602 online_status) (./last-online.js). Read by
     // `friend last-online --cached` and zalo_friend `last_online` with `cached`, without a request.
     db.exec(
@@ -1198,6 +1201,7 @@ export function insertMessage(msg) {
 
     const raw_data =
         typeof msg.raw_data === "object" && msg.raw_data !== null ? JSON.stringify(msg.raw_data) : msg.raw_data;
+    if (rawObj?.undecryptable === true) noteUnreadable(msg.msgId, msg.timestamp);
 
     return stmt.run({
         msgId: msg.msgId,
@@ -1213,6 +1217,33 @@ export function insertMessage(msg) {
         has_attachment: msg.has_attachment ? 1 : 0,
         msgStatus: inheritedStatus,
     });
+}
+
+/** Remember that a message was stored without its text. */
+function noteUnreadable(msgId, timestamp) {
+    db.prepare("INSERT OR IGNORE INTO unreadable_messages (msgId, at) VALUES (?, ?)").run(
+        String(msgId),
+        Number(timestamp) || 0,
+    );
+}
+
+/**
+ * How many stored messages still lack their text because they were end-to-end encrypted: those noted when they were
+ * stored, less the ones a later sync brought in full or that were deleted since. Messages an older version stored were
+ * not noted.
+ *
+ * @returns {{count: number, oldest: number|null}} `oldest`: epoch ms of the first of them
+ */
+export function countUnreadable() {
+    if (!db) throw new Error("Database not initialized");
+    const row = db
+        .prepare(
+            `SELECT count(*) AS n, min(m.timestamp) AS oldest FROM unreadable_messages u
+             JOIN messages m ON m.msgId = u.msgId
+             WHERE COALESCE(m.type, '') <> 'deleted' AND json_valid(m.raw_data) AND json_extract(m.raw_data, '$.undecryptable') = 1`,
+        )
+        .get();
+    return { count: Number(row?.n) || 0, oldest: Number(row?.oldest) || null };
 }
 
 /**
@@ -1543,6 +1574,37 @@ export function ensureSearchIndex({
     setSyncState("searchIndexReady", "1");
     searchReady = true;
     return { ready: true, phase: "ready" };
+}
+
+/** The index of the download queue: the files not downloaded yet, newest first ({@link getAttachmentMessages}). */
+const QUEUE_INDEX = "idx_messages_queue";
+let queueIndexGen = -1;
+
+/**
+ * Whether the download queue's index is there. It is built beside a daemon ({@link buildQueueIndex}), so a database no
+ * daemon has served yet has none; a yes is remembered, a no is asked again.
+ *
+ * @returns {boolean}
+ */
+export function queueIndexReady() {
+    if (!db) return false;
+    if (queueIndexGen === dbGeneration) return true;
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(QUEUE_INDEX)) return false;
+    queueIndexGen = dbGeneration;
+    return true;
+}
+
+/**
+ * Build the download queue's index, once. One statement that reads every message (about as long as the timestamp index
+ * of the search takes), so it runs in the index builder's thread (./search-index-worker.js), never when a database
+ * opens. `mediaGoneAt` and `mediaPrunedAt` are in it so the rows a download skips are passed over in the index.
+ */
+export function buildQueueIndex() {
+    if (!db) throw new Error("Database not initialized");
+    db.exec(
+        `CREATE INDEX IF NOT EXISTS ${QUEUE_INDEX} ON messages(timestamp DESC, msgId DESC, mediaGoneAt, mediaPrunedAt) ` +
+            "WHERE has_attachment = 1 AND localPath IS NULL",
+    );
 }
 
 /** How many rows still have a text and no fold. */
@@ -2053,6 +2115,8 @@ export function getAttachmentMessages(opts = {}) {
         limit = 500,
         before = null,
     } = opts;
+    // The queue across every conversation reads its own index, once it is built: SQLite does not choose it by itself.
+    const indexed = onlyMissing && !threadId && !msgIds && queueIndexReady();
     const where = ["has_attachment = 1"];
     const params = [];
     if (onlyMissing) where.push("localPath IS NULL");
@@ -2071,12 +2135,20 @@ export function getAttachmentMessages(opts = {}) {
     if (Number.isFinite(until)) (where.push("timestamp <= ?"), params.push(until));
     // The next page after the last row of the previous one (newest first, the message id breaking ties).
     if (before && Number.isFinite(Number(before.timestamp))) {
-        where.push("(timestamp < ? OR (timestamp = ? AND msgId < ?))");
+        // The same rows both ways: an index in time order can start from a plain bound, not from the OR.
+        where.push(
+            indexed
+                ? "timestamp <= ? AND (timestamp < ? OR msgId < ?)"
+                : "(timestamp < ? OR (timestamp = ? AND msgId < ?))",
+        );
         params.push(Number(before.timestamp), Number(before.timestamp), String(before.msgId));
     }
     params.push(limit);
+    const from = indexed ? ` INDEXED BY ${QUEUE_INDEX}` : "";
     return db
-        .prepare(`SELECT * FROM messages WHERE ${where.join(" AND ")} ORDER BY timestamp DESC, msgId DESC LIMIT ?`)
+        .prepare(
+            `SELECT * FROM messages${from} WHERE ${where.join(" AND ")} ORDER BY timestamp DESC, msgId DESC LIMIT ?`,
+        )
         .all(...params);
 }
 
@@ -3103,7 +3175,14 @@ export function summarizeCloudItems() {
 /** The zCloud backup for one message, if the cloud queue has told us about it. */
 export function getCloudItemByMsgId(msgId) {
     if (!db) throw new Error("Database not initialized");
-    return db.prepare("SELECT * FROM cloud_items WHERE msgId = ? LIMIT 1").get(String(msgId)) || null;
+    return cloudLookup("msgId").get(String(msgId)) || null;
+}
+
+/** The two cloud lookups' statements, compiled once per open database: a long history asks them for every file. */
+let cloudLookups = { gen: -1 };
+function cloudLookup(column) {
+    if (cloudLookups.gen !== dbGeneration) cloudLookups = { gen: dbGeneration };
+    return (cloudLookups[column] ??= db.prepare(`SELECT * FROM cloud_items WHERE ${column} = ? LIMIT 1`));
 }
 
 /**
@@ -3113,7 +3192,7 @@ export function getCloudItemByMsgId(msgId) {
  */
 export function getCloudItemByZKey(zKey) {
     if (!db) throw new Error("Database not initialized");
-    return db.prepare("SELECT * FROM cloud_items WHERE zKey = ? LIMIT 1").get(String(zKey)) || null;
+    return cloudLookup("zKey").get(String(zKey)) || null;
 }
 
 /**
@@ -3403,6 +3482,10 @@ export function getReactions({ msgId = null, threadId = null, limit = 500 } = {}
  * Zalo's "Thu hồi" removes the message for everyone; a cache that keeps the
  * text readable afterwards is retaining something the sender withdrew. The row
  * stays so the conversation still shows that something was there and when.
+ *
+ * `opts.reason` "delete-for-everyone" is a message someone deleted for the whole conversation (a group's owner or
+ * admin), `opts.removedBy` their user id: the same placeholder, saying so. A message already removed keeps what its
+ * first removal noted (`already`). "delete-for-me" removes the row.
  */
 export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
     if (!db) throw new Error("Database not initialized");
@@ -3413,6 +3496,9 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
     // version always claimed success, which is how a recall handler that
     // updated zero rows went unnoticed.
     if (!row) return { changes: 0, localPath: null, missing: true };
+
+    const everyone = opts.reason === "delete-for-everyone";
+    if (everyone && row.type === "deleted") return { changes: 0, localPath: null, missing: false, already: true };
 
     // Keep the identifiers, drop the content. `cliMsgId` is the only local copy
     // of a client id and `msg delete` / `msg undo` / `conv delete` all need it,
@@ -3428,7 +3514,8 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
     }
     const raw = JSON.stringify({
         src: "listen",
-        removedAs: opts.reason === "delete-for-me" ? "delete-for-me" : "recall",
+        removedAs: everyone || opts.reason === "delete-for-me" ? opts.reason : "recall",
+        removedBy: everyone && opts.removedBy ? String(opts.removedBy) : undefined,
         removedAt: Number(at) || Date.now(),
         originalType: row.type,
         cliMsgId: cliMsgId === undefined || cliMsgId === null ? undefined : String(cliMsgId),

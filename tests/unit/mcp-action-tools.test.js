@@ -516,6 +516,20 @@ describe("guarded actions", () => {
         });
     }
 
+    it("join_invite says whether the account is in the group or waits for an admin", async () => {
+        const join = (answer) =>
+            tools({ api: fakeApi({ joinGroupInviteBox: answer }).api }).call("zalo_group", {
+                action: "join_invite",
+                groupId: GROUP,
+            });
+        assert.equal((await join({})).body.status, "joined");
+        const waits = await join(Object.assign(new Error("wait"), { code: 240 }));
+        assert.equal(waits.isError, false);
+        assert.deepEqual([waits.body.groupId, waits.body.status], [GROUP, "waiting_approval"]);
+        const gone = await join(Object.assign(new Error("the invitation has expired"), { code: 228 }));
+        assert.equal(gone.isError, true, "any other refusal is still one");
+    });
+
     it("group settings asks only when it turns join approval off", async () => {
         const fa = fakeApi({ getGroupInfo: groupSetting });
         const off = await tools({ api: fa.api }).call("zalo_group", {

@@ -147,16 +147,28 @@ const ctx = (extra = {}) => ({ account: "a1", ref: "r1", options: {}, state: {},
 const mk = randomBytes(32);
 
 describe("the dpapi provider (fake PowerShell)", () => {
-    // Protect = reverse the bytes; Unprotect = reverse again, unless the blob was marked as from another user.
+    // Protect = the user's own header, then the bytes reversed; Unprotect takes back only a blob with that header. The
+    // header is separate from the key's bytes, so no random key can pass for another user's blob.
+    const protect = (user, bytes) => Buffer.concat([Buffer.from(`dpapi:${user}:`), Buffer.from(bytes).reverse()]);
+    const HEADER = protect("me", []);
     const ps = {
         "powershell.exe": (args, { input }) => {
             const script = args.at(-1);
             const bytes = Buffer.from(String(input).trim(), "base64");
-            if (script.includes("::Protect(")) return { stdout: Buffer.from(bytes).reverse().toString("base64") };
-            if (bytes[0] === 0xee) return { status: 1, stderr: "Key not valid for use in specified state." };
-            return { stdout: Buffer.from(bytes).reverse().toString("base64") };
+            if (script.includes("::Protect(")) return { stdout: protect("me", bytes).toString("base64") };
+            if (!bytes.subarray(0, HEADER.length).equals(HEADER))
+                return { status: 1, stderr: "Key not valid for use in specified state." };
+            return { stdout: Buffer.from(bytes.subarray(HEADER.length)).reverse().toString("base64") };
         },
     };
+
+    it("wraps and unwraps a key whatever its last byte is", () => {
+        const p = createProviders({ run: fakeRun(ps).run, platform: "win32" }).dpapi;
+        for (let last = 0; last < 256; last++) {
+            const key = Buffer.from([...mk.subarray(0, 31), last]);
+            assert.deepEqual(p.unwrap(p.wrap(key, ctx()).wrapped, ctx()), key);
+        }
+    });
 
     it("wraps and unwraps with the blob on stdin, never on the command line", () => {
         const { run, calls } = fakeRun(ps);
@@ -193,11 +205,9 @@ describe("the dpapi provider (fake PowerShell)", () => {
 
     it("says another user or machine sealed it, for a blob DPAPI refuses", () => {
         const p = createProviders({ run: fakeRun(ps).run, platform: "win32" }).dpapi;
-        const foreign = Buffer.from([0xee, ...randomBytes(31)])
-            .reverse()
-            .toString("base64");
+        const foreign = protect("someone-else", mk).toString("base64");
         assert.throws(
-            () => p.unwrap(Buffer.from(foreign, "base64").reverse().toString("base64"), ctx()),
+            () => p.unwrap(foreign, ctx()),
             (e) => e.code === "WRONG_KEY" && /another Windows user or machine/.test(e.message),
         );
     });

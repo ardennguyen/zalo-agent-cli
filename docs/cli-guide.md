@@ -33,10 +33,10 @@ Use `--account <ID>` (or `ZALO_ACCOUNT=<ID>`) on any personal-account CLI comman
 ```bash
 zalo-agent status                # Logged in? which account?
 zalo-agent whoami                # Full profile of the logged-in user
-zalo-agent logout                # Real logout: sign the device out at Zalo, delete the saved credentials (next use needs a QR)
-zalo-agent logout --keep-session # ...only end this session's key (pre-v3.0 behavior); the saved login stays valid at Zalo
-zalo-agent logout --delete-history  # ...and delete the local chat cache (zalo.db + media)
-zalo-agent logout --purge        # ...and wipe all local data + the registry entry
+zalo-agent logout --yes          # Real logout: sign the device out at Zalo, delete the saved credentials (next use needs a QR)
+zalo-agent logout --yes --keep-session # ...only end this session's key (pre-v3.0 behavior); the saved login stays valid at Zalo
+zalo-agent logout --yes --delete-history # ...and delete the local chat cache (zalo.db + media)
+zalo-agent logout --yes --purge  # ...and wipe all local data + the registry entry
 zalo-agent sync                  # Restore everything from the phone into zalo.db (one confirm)
 zalo-agent sync-media             # Re-run/resume the media fetch on its own (no phone confirm; two at a time, --media-limit <n> caps a run)
 zalo-agent sync-media --prune 90  # Free disk: delete downloaded media older than 90 days (keeps text)
@@ -74,8 +74,8 @@ zalo-agent msg send-link <ID> <url>                     # Link preview
 zalo-agent msg sticker <ID> "keyword"                   # Sticker
 zalo-agent msg sticker <ID> --id <stickerId>            # ...one exact sticker (from sticker-list, or a received one's in msg history --json)
 zalo-agent msg react <msgId> <ID> ":>"                  # React (cliMsgId from cache; refused if absent)
-zalo-agent msg undo <msgId> <ID>                        # Recall both sides (cliMsgId from cache)
-zalo-agent msg delete <msgId> <ID>                      # Delete self only (--everyone for a group member's)
+zalo-agent msg undo <msgId> <ID> --yes                  # Recall both sides (cliMsgId from cache)
+zalo-agent msg delete <msgId> <ID> --yes                # Delete self only (--everyone for a group member's)
 zalo-agent msg forward <msgId> <targetId>               # Forward (cached messages only; media needs no download)
 zalo-agent msg history <threadId> --around <msgId>      # The messages on both sides of one
 zalo-agent msg pin <msgId> [threadId]                   # Pin a cached message (text, photo, GIF, video, file, link)
@@ -196,8 +196,8 @@ zalo-agent conv unpin <threadId>             # Unpin
 zalo-agent conv archive <threadId>           # Move to Zalo's Other tab
 zalo-agent conv unarchive <threadId>         # Move back to Focused
 zalo-agent conv read <threadId> --read       # Clear unread + send a seen receipt (without --read: nothing sent)
-zalo-agent conv forget <threadId>            # Remove ALL local data for one conversation
-zalo-agent conv forget --orphans             # ...for every conversation the account no longer has
+zalo-agent conv forget <threadId> --yes      # Remove ALL local data for one conversation
+zalo-agent conv forget --orphans --yes       # ...for every conversation the account no longer has
 ```
 **`sync-mobile` is the working full-history restore** (transfer-sync-v2, socket cmd 590/591). It sends ONE sync request the owner confirms on their phone, enumerates every conversation, requests message history in shards of ≤30, decrypts with Zalo's `libzproto` WASM (fetched+cached from Zalo's CDN on first run), decodes protobuf, maps each opaque conversation id to the real numeric threadId + name via the friend/group lists, and writes to `zalo.db`. The phone is the data source, so it **must** show a confirmation prompt — tap it. Non-friend/OA conversations may stay keyed by an opaque id. **A running `listen`/`mcp` daemon no longer has to be stopped** — the restore runs on that daemon's socket over its loopback channel, with live capture continuing throughout; with no daemon up it takes `daemon.lock` itself. Zalo's one-web-session rule applies either way, and so does the phone tap.
 
@@ -211,7 +211,7 @@ zalo-agent friend find "phone"   # Find
 zalo-agent friend list           # All friends
 zalo-agent friend add <ID>       # Request
 zalo-agent friend accept <ID>    # Accept
-zalo-agent friend block <ID>     # Block
+zalo-agent friend block <ID> --yes # Block
 ```
 
 ### Groups
@@ -243,7 +243,7 @@ ZALO_ACCOUNT=<ownerId> zalo-agent conv recent --json        # Or pin via environ
 zalo-agent account export -o creds.json --yes               # Export (guarded)
 zalo-agent account devices                                  # List linked devices/sessions (read-only)
 zalo-agent account status                                   # Plans: zBusiness package, zCloud plan/usage/limits (read-only; --json)
-zalo-agent account remove <ownerId>                         # Invalidate remote session + wipe local data + delete creds
+zalo-agent account remove <ownerId> --yes                   # Sign the device out (the active account) + wipe local data + delete creds
 ```
 
 ### Official Account (OA) and ZBS — official APIs

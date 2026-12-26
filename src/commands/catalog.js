@@ -5,7 +5,7 @@
 import { resolve } from "path";
 import { getApi } from "../core/zalo-client.js";
 import { success, error, info, output, warning } from "../utils/output.js";
-import { editProduct, renameCatalog } from "../core/business-edits.js";
+import { addProduct, createCatalog, editProduct, renameCatalog } from "../core/business-edits.js";
 import { allCatalogs, allProducts } from "../core/list-all.js";
 import { parseIntOption } from "../utils/parse-options.js";
 import { parseOnOff } from "../utils/cli-args.js";
@@ -46,7 +46,7 @@ export function registerCatalogCommands(program) {
         .description("Create a new catalog")
         .action(async (name) => {
             try {
-                const result = await getApi().createCatalog(name);
+                const result = await createCatalog(getApi(), name);
                 output(result, program.opts().json, () => success(`Catalog "${name}" created`));
             } catch (e) {
                 error(`Create catalog failed: ${e.message}`);
@@ -127,7 +127,7 @@ export function registerCatalogCommands(program) {
             try {
                 const payload = { catalogId, productName: name, price, description };
                 if (opts.photos) payload.product_photos = opts.photos;
-                const result = await getApi().createProductCatalog(payload);
+                const result = await addProduct(getApi(), payload);
                 output(result, program.opts().json, () => success(`Product "${name}" added to catalog`));
             } catch (e) {
                 error(`Add product failed: ${e.message}`);

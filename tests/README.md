@@ -13,7 +13,7 @@ contacts Zalo or reads your real `~/.zalo-agent-cli/`. Some tests use disposable
 loopback servers and subprocess transports.
 
 ```bash
-npm test                      # 7385 offline tests — no Zalo session needed
+npm test                      # 7492 offline tests — no Zalo session needed
 npm run test:unit             # just tests/unit/
 npm run test:cli              # just tests/cli/
 npm run lint                  # ESLint over src/ and tests/
@@ -59,6 +59,7 @@ tests/
 │   ├── cli-fast.js              # checkCli: a CLI run in the in-process worker, re-run as a real child when its check fails
 │   ├── fake-api.js              # a fake logged-in session: any method answers a canned or empty reply
 │   ├── no-network.mjs           # `--import` preload: fetch fails instead of reaching the network
+│   ├── fake-zalo/child.mjs      # preload: a real `fleet serve`, its daemons and commands on the fake Zalo
 │   ├── targets.js               # disposable-target registry + blast-radius guard
 │   ├── live.js                  # session probe, tier gates, write helpers
 │   ├── fake-zalo/               # an offline Zalo: HTTP via fetch, plus a real local WebSocket server
@@ -373,7 +374,7 @@ Grouped by area; each file's header comment says what would turn it red.
 | Storage quotas               | `unit/storage-quota`, `unit/fleet-purge`                                                                                                                                                                      | the quota clock (`warn`, `over`, `grace_ending`, `purged`, `ok`), the purge order, retention rules, `fleet purge` beside running and stopped daemons                                                                                               |
 | Runtime policy, admin API    | `unit/policy-store`, `unit/policy-users`, `unit/admin-api`, `cli/policy`                                                                                                                                      | schema, revisions and `If-Match`, sealed files and file drops, restart-only keys, users and membership (`409 MEMBERSHIP`), the always-on cap, the admin credential (an agent token refused)                                                        |
 | On-demand presence           | `unit/presence`, `unit/presence-park`, `unit/presence-leases`, `unit/daemon-presence`, `unit/account-state`, `unit/kick-marker`, `cli/presence`                                                               | park/wake on a fake clock, hysteresis, planned `idle` gaps, CRM leases, `WARMING` / `YIELDED` / `SIGNED_OUT`, `account_state` events, `/ready` while parked, the kick marker                                                                       |
-| Fleet                        | `unit/fleet-controller`, `unit/fleet-qr`, `unit/config-samples`, `cli/fleet`                                                                                                                                  | `fleet serve` routes and supervisors, the QR add flow, the generated VPS files and the five use-case sample sets                                                                                                                                   |
+| Fleet                        | `unit/fleet-controller`, `unit/fleet-qr`, `unit/config-samples`, `cli/fleet`, `cli/fleet-logout-remove`                                                                                                       | `fleet serve` routes and supervisors, the QR add flow, logout and removal through the real commands on the fake Zalo, the generated VPS files and the five use-case sample sets                                                                    |
 | Approvals, links, public URL | `unit/confirm-guard`, `unit/approval-delivery`, `unit/secure-page`, `unit/public-url`, `unit/media-deliver`, `unit/media-route`, `cli/confirm-guard`, `cli/msg-media`                                         | the confirmation guard on both surfaces, approve pages and where their links go, the one-time secure page, `publicUrl`, media delivery modes and `/zalo/media/<token>`                                                                             |
 | Hidden chats                 | `unit/hidden-chats`, `unit/hidden-conversations-view`, `unit/mcp-hidden-chats`, `cli/hidden-chats-cli`, `cli/hidden-filters-cli`                                                                              | the `hiddenChats` policy on every list, search, history and event, the PIN flow and its lockout, no PIN hash handed out                                                                                                                            |
 | Names                        | `unit/contact-names`, `unit/current-user-names`, `unit/thread-name-cache`                                                                                                                                     | alias first everywhere, the daemon's alias snapshot, the `alias` and `profile` controls                                                                                                                                                            |

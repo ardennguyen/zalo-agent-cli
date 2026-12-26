@@ -1068,7 +1068,7 @@ away: show it, ring no bell. A hidden chat's events come only with `hiddenChats:
 |---|---|---|
 | `receipt` | `userId`, `status` (`delivered`, `seen`), `upToMsgId` | Someone was sent, or read, the conversation up to that message. Only the latest per person and status is kept |
 | `recall` | `msgIds`, `cliMsgId`, `isSelf: true` | The account recalled its own message, on any device (another person's comes as `undo`, to every reader) |
-| `message_deleted` | `msgIds` | Messages deleted for this account only |
+| `message_deleted` | `msgIds`, `forEveryone`, `removedBy` | Messages deleted for this account only; with `forEveryone: true`, by a group's owner or admin for everyone (`removedBy` their user id, `null` when Zalo does not say) |
 | `conversation_deleted` | `upToMsgId` | The conversation deleted for this account, up to that message |
 | `friend` | `action`, `userId`, `userIds`, `name`, `message`, `source`, `isSelf` | `action`: `added`, `removed`, `request`, `request_undone`, `request_rejected`, `requests_seen`, `blocked`, `unblocked`, `call_blocked`, `call_unblocked`, `close_added`, `close_removed`, `list_changed`. `isSelf`: the account did it |
 | `group` | `action`, `actorId`, `memberIds`, `isSelf`, and `name`, `avatar`, `settings`, `link` or `pending` with the change | `action`: `joined`, `left`, `removed`, `blocked`, `admin_added`, `admin_removed`, `renamed`, `avatar`, `settings`, `link`, `join_request`, `type`, `invitations` |

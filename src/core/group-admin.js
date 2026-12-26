@@ -1,12 +1,13 @@
 /**
  * Group administration, as the MCP tool `zalo_group` reads Zalo's answers.
  *
- * Pure reshapers: nothing here talks to Zalo or writes zalo.db. Members are
+ * Reshapers: only {@link joinInvitation} talks to Zalo, and nothing here writes zalo.db. Members are
  * listed by `src/core/group-members.js`; this file covers what that one does
  * not: a group's own details, and the outcome of creating a group or changing
  * its membership.
  */
 import { extractErrorCode, toIso } from "./friend-requests.js";
+import { errorCodeOf } from "../zalo/errors.js";
 
 /**
  * Zalo's error codes for leaving a group the account is not in. 167 ("Không thể rời nhóm") was measured on a live
@@ -85,6 +86,27 @@ const ADMIN_ERRORS = Object.freeze({
 export function groupAdminError(e) {
     const code = Number(e?.code ?? extractErrorCode(e?.message));
     return Object.hasOwn(ADMIN_ERRORS, code) ? `${e.message}: ${ADMIN_ERRORS[code]}` : (e?.message ?? String(e));
+}
+
+/** Zalo's answer to an accepted invitation whose group lets nobody in before an admin approves. */
+const WAITS_FOR_APPROVAL = 240;
+
+/**
+ * Accept a group invitation, and say whether the account is in the group or waits for an admin.
+ *
+ * @param {object} api - logged-in session
+ * @param {string} groupId
+ * @returns {Promise<{groupId: string, status: "joined"|"waiting_approval"}>}
+ * @throws {Error} Zalo's refusal
+ */
+export async function joinInvitation(api, groupId) {
+    try {
+        await api.joinGroupInviteBox(groupId);
+        return { groupId, status: "joined" };
+    } catch (e) {
+        if (Number(errorCodeOf(e)) !== WAITS_FOR_APPROVAL) throw e;
+        return { groupId, status: "waiting_approval" };
+    }
 }
 
 /** Zalo's code ("Nhóm không có thành viên.") for removing someone who is not in the group, measured live. */

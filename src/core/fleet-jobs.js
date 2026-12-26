@@ -31,6 +31,7 @@
 import { randomBytes } from "node:crypto";
 import { leaseHeldHere } from "./fleet-lease.js";
 import { reasonCode } from "./reason-codes.js";
+import { cleanProgress, closeProgress } from "./job-progress.js";
 
 /** The stages of `sync`, by the name of their `--no-<stage>` switch: a sync job's `stages` picks among them. */
 export const JOB_STAGES = Object.freeze(["messages", "reactions", "conv-state", "boards", "cloud", "media"]);
@@ -131,7 +132,8 @@ function counts(stats) {
  *
  * @param {object} job
  * @param {object} e - {type: "plan", stages: [{name, run, why}]} | {type: "stage", stage, status, reason, stats}
- *   | {type: "phone", state}
+ *   | {type: "phone", state} | {type: "progress", stage, progress}: where the message restore is
+ *   (src/core/sync-v2/progress.js), kept as `job.progress`
  */
 export function applyProgress(job, e) {
     if (!e || typeof e !== "object") return false;
@@ -167,6 +169,12 @@ export function applyProgress(job, e) {
     if (e.type === "phone" && PHONE_STATES.includes(e.state)) {
         if (job.phone === e.state) return false;
         job.phone = e.state;
+        return true;
+    }
+    if (e.type === "progress") {
+        const progress = cleanProgress(e.progress);
+        if (!progress) return false;
+        job.progress = progress;
         return true;
     }
     return false;
@@ -313,6 +321,11 @@ export function createFleetJobs({
             const tail = String(r.stderr ?? "").trim();
             job.error = tail ? tail.slice(-500) : null;
             job.errorCode = reasonCode("failed", job.error);
+        }
+        // A child that was killed never said how its restore ended.
+        if (job.progress) {
+            const end = job.state === "succeeded" ? "done" : job.state;
+            job.progress = closeProgress(job.progress, end, null, job.errorCode);
         }
         log(`[fleet] job ${job.id} ${job.kind} ${job.accountId} ${job.state} (exit ${r.code})`);
         publish({ event: "job", accountId: job.accountId, job: view(job) });

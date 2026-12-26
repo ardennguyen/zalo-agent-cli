@@ -10,7 +10,7 @@ import { getInviteBoxInfo } from "../zalo/custom/group-invite.js";
 import { getGroupHistory } from "../zalo/custom/group-history.js";
 import { fetchMemberNames, groupMemberUids, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { allGroupBlocked, allInviteBoxes, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
-import { addMemberReasons, groupAdminError } from "../core/group-admin.js";
+import { addMemberReasons, groupAdminError, joinInvitation } from "../core/group-admin.js";
 import { aliasFirst, ensureAliases, nameFor, personNameFields, senderNameFields } from "../core/contact-names.js";
 import { success, error, info, warning, output } from "../utils/output.js";
 import { parseIntOption, parseIntAtLeast } from "../utils/parse-options.js";
@@ -20,6 +20,7 @@ import { PIN_ITEM_KINDS, pinBoardItem, unpinBoardItem } from "../zalo/custom/pin
 import { departureMessage, planDisperse, planLeave, runDisperse, runLeave } from "../core/group-departure.js";
 import { getGroupInfoWatched, recordOwnExit, describeGroupGone } from "../core/group-exit.js";
 import { initDb } from "../core/db.js";
+import { assertWithin } from "../core/account-limits.js";
 import { getActive } from "../core/accounts.js";
 import { getAccountDbPath } from "../core/credentials.js";
 import { recordCliKnownIds } from "./known-id-guards.js";
@@ -300,6 +301,7 @@ export function registerGroupCommands(program) {
         .description("Add members to a group")
         .action(async (groupId, userIds) => {
             try {
+                assertWithin(getApi(), { addPeople: userIds });
                 const result = await getApi().addUserToGroup(userIds, groupId);
                 output(result, program.opts().json, () => {
                     const refused = result?.errorMembers?.length ?? 0;
@@ -843,8 +845,12 @@ export function registerGroupCommands(program) {
         .description("Accept a group invitation from invite box")
         .action(async (groupId) => {
             try {
-                const result = await getApi().joinGroupInviteBox(groupId);
-                output(result, program.opts().json, () => success(`Joined group ${groupId} via invitation`));
+                const result = await joinInvitation(getApi(), groupId);
+                output(result, program.opts().json, () =>
+                    result.status === "joined"
+                        ? success(`Joined group ${groupId} via invitation`)
+                        : info(`Group ${groupId} asks an admin to approve: you are in once they do`),
+                );
             } catch (e) {
                 error(`Join invite failed: ${e.message}`);
             }
@@ -870,6 +876,7 @@ export function registerGroupCommands(program) {
         .description("Invite a user to one or more groups")
         .action(async (userId, groupIds) => {
             try {
+                assertWithin(getApi(), { inviteGroups: groupIds });
                 const result = await getApi().inviteUserToGroups(userId, groupIds);
                 output(result, program.opts().json, () => success(`Invited ${userId} to ${groupIds.length} group(s)`));
             } catch (e) {

@@ -62,6 +62,7 @@ function unreadMention(rows, ownId, read) {
         if (left <= 0) return false;
         if (!/^\d+$/.test(row.msgId) || BigInt(row.msgId) <= mark) continue;
         if (row.type === "deleted" || String(row.senderId ?? "") === String(ownId)) continue;
+        if (parseRawData(row.raw_data).countUnread === 0) continue;
         if (mentionsMe(row, ownId)) return true;
         left--;
     }

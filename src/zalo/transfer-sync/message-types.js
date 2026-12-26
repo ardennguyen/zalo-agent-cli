@@ -502,6 +502,12 @@ export function classifyLiveMessage(data) {
             mentions: data?.mentions?.length ? data.mentions : undefined,
             ttl: data?.ttl ? Number(data.ttl) : undefined,
             property: data?.propertyExt || undefined,
+            // What a forward or a story reply points back at: `{type, data}`, as the phone's copy keeps it.
+            reference: data?.reference || undefined,
+            // 1 important, 2 urgent. Only a live message says so: the phone's copy has no field for it.
+            urgency: Number(data?.specialMsgType) || undefined,
+            // 0: Zalo does not count this message as unread. Kept only then.
+            countUnread: isZero(data?.paramsExt?.countUnread) ? 0 : undefined,
             // A seen or delivered receipt names its message by these three, and
             // they exist nowhere but on the socket frame: a receipt echoes them
             // back verbatim (e.g. `"st":3,"at":9,"cmd":501`), and `at`
@@ -514,6 +520,9 @@ export function classifyLiveMessage(data) {
         },
     };
 }
+
+/** True for a given 0, as a number or as text. */
+const isZero = (v) => v !== undefined && v !== null && v !== "" && Number(v) === 0;
 
 /**
  * A numeric socket-frame field, or undefined when the frame did not carry one.

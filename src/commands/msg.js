@@ -37,13 +37,15 @@ import { decryptToTempfile, removeMediaTemp } from "../core/media-deliver.js";
 import { describeZaloError } from "../core/sync-v2/board.js";
 import {
     cachedCliMsgId,
+    cachedReplyTo,
     cachedText,
+    forwardContent,
     resolveSenderUid,
     cachedMessageById,
     reactionCliMsgId,
     recallCliMsgId,
 } from "../core/cached-message.js";
-import { messageExtras, stickerOfRow, withReactions } from "../core/message-extras.js";
+import { addDetails, messageExtras, stickerOfRow, withReactions } from "../core/message-extras.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import {
     buildForwardReference,
@@ -230,6 +232,7 @@ async function forwardSource(api, row) {
     return {
         cliMsgId,
         senderUid: sender.uid,
+        own: String(sender.uid) === String(getOwnId()),
         threadId,
         isGroup: kind === "group" && !isMyDocuments,
         // Zalo's sendDttm: the server timestamp for any message it did not
@@ -297,9 +300,10 @@ function historyRow(data, threadId) {
  * A cached row as `msg history` shows it, with the fields zalo_get_history adds (src/core/message-extras.js).
  *
  * @param {object} m - a `messages` row
+ * @param {boolean} [details] - with what only a screen draws
  * @returns {object}
  */
-function cachedHistoryRow(m) {
+function cachedHistoryRow(m, details = false) {
     return {
         msgId: m.msgId,
         threadId: m.threadId,
@@ -309,8 +313,30 @@ function cachedHistoryRow(m) {
         timestamp: m.timestamp,
         type: m.type,
         mediaCached: Boolean(m.localPath),
-        ...messageExtras(m),
+        ...(m.has_attachment && { hasAttachment: true }),
+        ...rowFields(m, details),
     };
+}
+
+/**
+ * What a history row says besides its columns, cached or just fetched: `cliMsgId`, `msgStatus`, `replyTo` and the
+ * extra fields, each only when the row has it.
+ *
+ * @param {object} m - a `messages` row, or one of {@link historyRow}
+ * @param {boolean} details
+ * @returns {object}
+ */
+function rowFields(m, details) {
+    const row = typeof m.raw_data === "string" ? m : { ...m, raw_data: JSON.stringify(m.raw_data ?? {}) };
+    const cliMsgId = cachedCliMsgId(row);
+    const replyTo = cachedReplyTo(row);
+    const fields = {
+        ...(cliMsgId && { cliMsgId }),
+        ...((m.msgStatus ?? null) !== null && { msgStatus: m.msgStatus }),
+        ...(replyTo && { replyTo }),
+        ...messageExtras(row),
+    };
+    return details ? addDetails(fields, row) : fields;
 }
 
 /**
@@ -645,7 +671,7 @@ async function showHistoryRange({ api, activeAcc, threadId, threadType, opts, cm
 
     const messages = await withCurrentSenderNames(
         api,
-        withReactions(kept.map(cachedHistoryRow)),
+        withReactions(kept.map((m) => cachedHistoryRow(m, Boolean(opts.details)))),
         threadType === 0 ? [threadId] : [],
     );
     const when = (t) => (t === null ? "…" : new Date(t).toLocaleString());
@@ -1713,8 +1739,8 @@ export function registerMsgCommands(program) {
                 }
                 return;
             }
-            const text = cachedText(row);
-            if (!text) {
+            const { message, rtfProps, previous } = forwardContent(row);
+            if (!message) {
                 error(`Message ${msgId} has no text to forward.`);
                 process.exit(1);
             }
@@ -1734,10 +1760,10 @@ export function registerMsgCommands(program) {
             }
 
             try {
-                const { reference, decorLog } = buildForwardReference(source);
+                const { reference, decorLog } = buildForwardReference({ ...source, previous });
                 const result = await sendForward(
                     api,
-                    { message: text, reference, decorLog },
+                    { message, rtfProps, reference, decorLog },
                     [threadId],
                     Number(opts.type),
                 );
@@ -1897,6 +1923,10 @@ export function registerMsgCommands(program) {
             "Allow a hidden conversation: asks for the hidden-chat PIN (never pass it on the command line)",
         )
         .option("--pin-stdin", "Read the hidden-chat PIN from standard input instead of a prompt")
+        .option(
+            "--details",
+            "With --json: also what a screen draws (media, file, link, contact or location, and replyTo.thumb)",
+        )
         .action(async (threadId, opts, cmd) => {
             const jsonMode = program.opts().json;
             const threadType = Number(opts.type);
@@ -1994,7 +2024,7 @@ export function registerMsgCommands(program) {
                         }
                         const messages = await withCurrentSenderNames(
                             api,
-                            withReactions(localMsgs.map(cachedHistoryRow)),
+                            withReactions(localMsgs.map((m) => cachedHistoryRow(m, Boolean(opts.details)))),
                             threadType === 0 ? [threadId] : [],
                         );
 
@@ -2158,7 +2188,7 @@ export function registerMsgCommands(program) {
                     api,
                     withReactions(
                         result.map((m) => {
-                            const r = { ...m, ...messageExtras(m) };
+                            const r = { ...m, ...rowFields(m, Boolean(opts.details)) };
                             delete r.raw_data;
                             return r;
                         }),

@@ -211,7 +211,7 @@ import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { senderNameFields, startDaemonAliases } from "../core/contact-names.js";
-import { callOf, mentionRanges } from "../core/message-extras.js";
+import { messageExtras } from "../core/message-extras.js";
 
 // __ZALO_PKG_VERSION__ is substituted by esbuild in the published bundle (scripts/build.mjs); undefined from source.
 const PKG_VERSION =
@@ -241,8 +241,9 @@ export function normalizeMessage(msg, info = null) {
     const data = msg.data || {};
     const cls = info || classifyLiveMessage(data);
     const media = cls.attachments.find((a) => a.url || a.thumbUrl) || null;
-    const phoneCall = callOf(cls.attachments[0]);
-    const mentions = mentionRanges(cls.raw, cls.text);
+    // The message's own timestamp, not the moment we happened to process it: buffer eviction is age-based, and
+    // Date.now() made every message look brand new.
+    const timestamp = data.ts ? Number(data.ts) : Date.now();
     return {
         // `msgId`, the name every tool takes and every reply uses (3.0 dropped the older `id`).
         msgId: data.msgId,
@@ -254,10 +255,7 @@ export function normalizeMessage(msg, info = null) {
         // Alias first, as Zalo shows the sender to this account; `senderZaloName` is the name the message carried.
         ...senderNameFields(data.uidFrom, data.dName),
         text: cls.text,
-        // The message's own timestamp, not the moment we happened to process
-        // it: buffer eviction is age-based, and Date.now() made every message
-        // look brand new.
-        timestamp: data.ts ? Number(data.ts) : Date.now(),
+        timestamp,
         type: cls.type,
         attachment: media
             ? {
@@ -268,10 +266,9 @@ export function normalizeMessage(msg, info = null) {
             : null,
         // What this message replies to, so an agent can tell what "look at this" points at (bug-reports #8).
         replyTo: resolveReplyTo(quotedReply(data.quote), msg.threadId),
-        // A phone call, answered or missed: its text does not say which. (`call` is the sender's rule, set per agent.)
-        ...(phoneCall && { phoneCall }),
-        // Who the text tags and where, as in zalo_get_history.
-        ...(mentions.length > 0 && { mentions }),
+        // What zalo_get_history says of it too, only when the message has it: `voice`, `sticker`, `styles`,
+        // `mentions`, `phoneCall` (`call` is the sender's rule, set per agent), `forwarded`, `urgency`, ...
+        ...messageExtras({ type: cls.type, text: cls.text, timestamp, raw_data: cls.raw }),
     };
 }
 

@@ -59,6 +59,84 @@ export function cachedText(row) {
     return typeof content === "string" && content.length > 0 ? content : row?.text || "";
 }
 
+/** An object given as itself or as its JSON text; {} for anything else. */
+function objectOf(v) {
+    if (v && typeof v === "object") return v;
+    if (typeof v !== "string") return {};
+    try {
+        const o = JSON.parse(v);
+        return o && typeof o === "object" ? o : {};
+    } catch {
+        return {};
+    }
+}
+
+/** A message reference's `type` when the message was forwarded (1 is a reply to a story). */
+const REFERENCE_FORWARD = 3;
+
+/**
+ * What a forwarded message says about where it came from: its own source, how many times it was forwarded and the
+ * message the chain began with. Zalo gives only a hash of each, never a name.
+ *
+ * @param {object} raw - the row's record
+ * @returns {{id?: string, ts?: number, logSrcType?: number, fwLvl?: number, rootMsgRef?: object}|null} null when the
+ *   message was not forwarded
+ */
+export function forwardedReference(raw) {
+    if (Number(raw?.reference?.type) !== REFERENCE_FORWARD) return null;
+    return objectOf(raw.reference.data);
+}
+
+/**
+ * What a forward of a cached text carries: the words as sent, their styles as Zalo stored them, and, when the message
+ * was itself forwarded, the reference it came with.
+ *
+ * @param {object} row - a `messages` row
+ * @returns {{message: string, rtfProps?: string, previous?: object}}
+ */
+export function forwardContent(row) {
+    const raw = parseRawData(row?.raw_data);
+    const live = raw.content && typeof raw.content === "object" ? raw.content : null;
+    const styled = live ?? (Array.isArray(raw.attachments) ? raw.attachments[0] : null);
+    const previous = forwardedReference(raw);
+    const out = { message: cachedText(row) };
+    if (styled?.action === "rtf" && typeof styled.title === "string" && styled.title) {
+        out.message = styled.title;
+        const params = styled.params;
+        if (params) out.rtfProps = typeof params === "string" ? params : JSON.stringify(params);
+    }
+    if (previous) out.previous = previous;
+    return out;
+}
+
+/**
+ * The kind of a quoted message, by the client type its quote names, in the words a message's `type` uses. Zalo sends a
+ * contact card and a link with one number.
+ */
+const QUOTED_TYPE = Object.freeze({
+    1: "text",
+    31: "voice",
+    32: "photo",
+    36: "sticker",
+    37: "doodle",
+    38: "link",
+    40: "link",
+    43: "location",
+    44: "video",
+    46: "file",
+    49: "gif",
+    52: "event",
+    61: "event",
+});
+
+/** The part of a message a reply quotes (`{start, len}`, UTF-16 offsets in it), or null when it quotes all of it. */
+function quotedPart(quote) {
+    const p = objectOf(quote.partialQuote);
+    const start = Number(p.pos);
+    const len = Number(p.len);
+    return Number.isInteger(start) && start >= 0 && Number.isInteger(len) && len > 0 ? { start, len } : null;
+}
+
 /** A Zalo user id is all digits; a synced row's author can be an opaque noised id, which no tool takes. */
 const USER_ID = /^\d+$/;
 
@@ -69,7 +147,9 @@ const USER_ID = /^\d+$/;
  *
  * @param {object|null|undefined} quote
  * @returns {{msgId: string|null, cliMsgId: string|null, senderId: string|null, senderName: string|null,
- *   senderAlias: string|null, senderZaloName: string|null, text: string, timestamp: number|null, hasAttachment: boolean}|null}
+ *   senderAlias: string|null, senderZaloName: string|null, text: string, timestamp: number|null, hasAttachment: boolean,
+ *   type?: string, part?: {start: number, len: number}}|null} `type`: the quoted message's kind, when the quote says it;
+ *   `part`: only when the reply quotes some words of it
  */
 export function quotedReply(quote) {
     if (!quote || typeof quote !== "object") return null;
@@ -80,6 +160,8 @@ export function quotedReply(quote) {
     const owner = id(quote.ownerId);
     const senderId = owner && USER_ID.test(owner) ? owner : null;
     const attach = typeof quote.attach === "string" ? quote.attach.trim() : quote.attach;
+    const type = QUOTED_TYPE[Number(quote.cliMsgType)];
+    const part = quotedPart(quote);
     return {
         msgId,
         cliMsgId,
@@ -90,6 +172,8 @@ export function quotedReply(quote) {
         text: typeof quote.msg === "string" ? quote.msg : "",
         timestamp: Number(quote.ts) || null,
         hasAttachment: Boolean(attach) && attach !== "{}",
+        ...(type && { type }),
+        ...(part && { part }),
     };
 }
 

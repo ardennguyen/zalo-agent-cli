@@ -50,6 +50,10 @@ const C = { msgId: "7100000000023", cliMsgId: "1700000000023", timestamp: 170000
 const D = { msgId: "7100000000024", cliMsgId: "1700000000024", timestamp: 1700000000324, text: "offline forward D" };
 const E = { msgId: "7100000000025", cliMsgId: null, timestamp: 1700000000325, text: "offline forward E" };
 const F = { msgId: "7100000000026", cliMsgId: "1700000000026", timestamp: 1700000000326, text: "offline forward F" };
+/** A styled text that was itself forwarded once: Zalo keeps its styles and the root of the chain. */
+const G = { msgId: "7100000000027", cliMsgId: "1700000000027", timestamp: 1700000000327, text: "offline forward G" };
+const G_STYLES = '{"styles":[{"start":0,"len":7,"st":"b"}],"ver":0}';
+const G_ROOT = { id: "root-hash", ts: 1690000000000, logSrcType: 1 };
 
 /** md5(cliMsgId + senderUid + conversationKey), precomputed for the ids above. */
 const REF_ID = {
@@ -76,6 +80,13 @@ before(() => {
     seedMessage({ ...D, threadId: GROUP_SRC, senderId: NOISED, src: "sync-v2" });
     seedMessage({ ...E, threadId: GROUP_SRC, senderId: OWN_UID });
     seedMessage({ ...F, threadId: GROUP_SRC, senderId: "VNOISED0000000000000000000000026", src: "sync-v2" });
+    const data = JSON.stringify({ id: "previous", ts: 1695000000000, logSrcType: 2, fwLvl: 1, rootMsgRef: G_ROOT });
+    seedMessage({
+        ...G,
+        threadId: PEER_SRC,
+        senderId: PEER_SRC,
+        raw: { content: { title: G.text, action: "rtf", params: G_STYLES }, reference: { type: 3, data } },
+    });
 });
 
 /**
@@ -143,6 +154,22 @@ describe("msg forward sends the captured reference and decorLog", () => {
             assert.deepEqual(Object.keys(q.params.toIds[0]), ["clientId", "toUid", "ttl"]);
             assert.equal(q.params.toIds[0].toUid, PEER_DST);
             assert.equal(q.params.imei, "offline-test-imei");
+        });
+    });
+
+    it("a styled text that was forwarded before keeps its styles and its root, one level up (UNVERIFIED live)", async () => {
+        await checkOffline(["msg", "forward", G.msgId, GROUP_DST, "-t", "1"], {}, (r) => {
+            const q = onlyForward(r, "/api/group/mforward");
+            const info = JSON.parse(q.params.msgInfo);
+            assert.deepEqual(Object.keys(info), ["message", "rtfProps", "reference"]);
+            assert.equal(info.message, G.text);
+            assert.equal(info.rtfProps, G_STYLES);
+            const reference = JSON.parse(JSON.parse(info.reference).data);
+            assert.equal(reference.fwLvl, 2);
+            assert.deepEqual(reference.rootMsgRef, G_ROOT);
+            const { fw } = JSON.parse(q.params.decorLog);
+            assert.equal(fw.fwLvl, 2);
+            assert.deepEqual(fw.rmsg, { st: G_ROOT.logSrcType, ts: G_ROOT.ts, id: G_ROOT.id });
         });
     });
 

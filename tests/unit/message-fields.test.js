@@ -1,0 +1,251 @@
+/**
+ * What a chat screen draws, on every way a message is read: the fields that are always there when set (`forwarded`,
+ * `urgency`, `countUnread`, `expiresAt`), the parts that come with `details`, the live message equal to the cached
+ * one; the text and the reference a forward carries; and options zalo_send_message refuses rather than drops.
+ */
+import { assertSandboxed } from "../helpers/sandbox.js";
+import { describe, it, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { getMessageForAction, getReadStates, initDb, insertMessage, recordReadWatermark } from "../../src/core/db.js";
+import { forwardContent } from "../../src/core/cached-message.js";
+import { messageDetails, messageExtras, withDetails } from "../../src/core/message-extras.js";
+import { classifyLiveMessage } from "../../src/zalo/transfer-sync/message-types.js";
+import { buildForwardReference } from "../../src/zalo/custom/forward.js";
+import { normalizeMessage } from "../../src/commands/mcp.js";
+import { tool } from "./support/mcp-send-harness.js";
+
+assertSandboxed(CONFIG_DIR);
+const ROOT = mkdtempSync(join(tmpdir(), "zalo-msg-fields-"));
+const opened = [];
+let n = 0;
+beforeEach(() => opened.push(initDb(join(ROOT, `db${n++}.sqlite`))));
+after(() => {
+    for (const h of opened) h.close();
+    rmSync(ROOT, { recursive: true, force: true });
+});
+
+const SENT_AT = 1_750_000_000_000;
+const data = (over) => ({
+    msgId: "101",
+    cliMsgId: "9001",
+    uidFrom: "200",
+    dName: "Lan",
+    ts: String(SENT_AT),
+    msgType: "webchat",
+    content: "hello",
+    ...over,
+});
+
+/** Stores the message as the listener does and gives its row back. */
+function stored(over) {
+    const d = data(over);
+    const info = classifyLiveMessage(d);
+    insertMessage({
+        msgId: d.msgId,
+        threadId: "7",
+        senderId: d.uidFrom,
+        senderName: d.dName,
+        text: info.text,
+        timestamp: Number(d.ts),
+        type: info.type,
+        raw_data: info.raw,
+        has_attachment: info.hasAttachment,
+    });
+    return getMessageForAction(d.msgId);
+}
+const live = (over) => normalizeMessage({ threadId: "7", type: 1, isSelf: false, data: data(over) });
+
+const ROOT_REF = { id: "root-hash", ts: 1_740_000_000_000, logSrcType: 2 };
+const forwardedAs = (fwLvl) => ({
+    type: 3,
+    data: JSON.stringify({ id: "src-hash", ts: 1_745_000_000_000, logSrcType: 1, fwLvl, rootMsgRef: ROOT_REF }),
+});
+
+describe("fields a message has only when set", () => {
+    it("forwarded, urgency, countUnread and expiresAt, the same cached and live", () => {
+        const over = {
+            reference: forwardedAs(1),
+            ttl: 60_000,
+            paramsExt: { countUnread: 0, specialMsgType: 0 },
+            specialMsgType: 2,
+        };
+        const want = { forwarded: true, urgency: "urgent", countUnread: false, expiresAt: SENT_AT + 60_000 };
+        const pick = (o) => Object.fromEntries(Object.keys(want).map((k) => [k, o[k]]));
+        assert.deepEqual(messageExtras(stored(over)), want);
+        assert.deepEqual(pick(live(over)), want);
+    });
+
+    it("a plain message has none of them, and a reply to a story is not a forward", () => {
+        assert.deepEqual(messageExtras(stored()), {});
+        assert.deepEqual(messageExtras(stored({ msgId: "102", reference: { type: 1, data: "{}" } })), {});
+    });
+
+    it("a message Zalo does not count leaves the unread count alone", () => {
+        stored({ msgId: "100" });
+        recordReadWatermark({ threadId: "7", msgId: "100", ts: SENT_AT });
+        stored({ msgId: "101" });
+        stored({ msgId: "102", paramsExt: { countUnread: 0 } });
+        stored({ msgId: "103", paramsExt: { countUnread: 1 } });
+        assert.equal(getReadStates(["7"], "300").get("7").unreadAfter, 2);
+    });
+});
+
+describe("details: the parts a screen draws", () => {
+    it("a photo: address, small picture and size", () => {
+        const row = stored({
+            msgType: "chat.photo",
+            content: {
+                title: "at the sea",
+                href: "https://photo.example.invalid/a.jpg",
+                thumb: "https://photo.example.invalid/t.jpg",
+                params: JSON.stringify({ width: 1200, height: 800, hd: "https://photo.example.invalid/hd.jpg" }),
+            },
+        });
+        assert.deepEqual(messageDetails(row).media, {
+            url: "https://photo.example.invalid/hd.jpg",
+            thumb: "https://photo.example.invalid/t.jpg",
+            width: 1200,
+            height: 800,
+        });
+    });
+
+    it("a file: its name with the extension Zalo keeps apart; a folder says so", () => {
+        const row = stored({
+            msgType: "share.file",
+            content: {
+                title: "report",
+                href: "https://file.example.invalid/x",
+                params: JSON.stringify({ fileExt: "PDF", fileSize: "10", fType: 2 }),
+            },
+        });
+        assert.deepEqual(messageDetails(row).file, { name: "report.pdf", ext: "pdf", folder: true });
+    });
+
+    it("a link: the page's title apart from the words sent with it", () => {
+        const row = stored({
+            msgType: "chat.recommended",
+            content: {
+                title: "look at this",
+                description: "All about it",
+                href: "https://example.com/page",
+                thumb: "https://example.com/p.jpg",
+                action: "recommened.link",
+                params: JSON.stringify({ mediaTitle: "The page", src: "example.com" }),
+            },
+        });
+        assert.deepEqual(messageDetails(row), {
+            link: {
+                url: "https://example.com/page",
+                title: "The page",
+                description: "All about it",
+                thumb: "https://example.com/p.jpg",
+                site: "example.com",
+                caption: "look at this",
+            },
+        });
+    });
+
+    it("a contact card: whose it is, null for what Zalo left out", () => {
+        const row = stored({
+            msgType: "chat.recommended",
+            content: {
+                title: "Minh",
+                description: JSON.stringify({ phone: "0901234567", qrCodeUrl: "" }),
+                href: "",
+                thumb: "",
+                action: "recommened.user",
+                params: "400",
+            },
+        });
+        assert.deepEqual(messageDetails(row), {
+            contact: { userId: "400", name: "Minh", phone: "0901234567", avatar: null },
+        });
+    });
+
+    it("text has no parts; a live message gets them from its row, and one that is not cached stays as it is", () => {
+        assert.deepEqual(messageDetails(stored()), {});
+        const over = {
+            msgId: "105",
+            msgType: "chat.photo",
+            content: { href: "https://photo.example.invalid/a.jpg", params: "{}" },
+        };
+        stored(over);
+        const [known, unknown] = withDetails([live(over), live({ ...over, msgId: "106" })]);
+        assert.equal(known.media.url, "https://photo.example.invalid/a.jpg");
+        assert.equal("media" in unknown, false);
+    });
+});
+
+describe("a forwarded text", () => {
+    const styles = '{"styles":[{"start":0,"len":5,"st":"b"}],"ver":0}';
+    const source = { cliMsgId: "9001", senderUid: "200", threadId: "7", isGroup: true, ts: SENT_AT };
+
+    it("carries its styles as Zalo stored them", () => {
+        const row = stored({ content: { title: "hello you", action: "rtf", params: styles } });
+        assert.deepEqual(forwardContent(row), { message: "hello you", rtfProps: styles });
+        assert.deepEqual(forwardContent(stored({ msgId: "102" })), { message: "hello" });
+    });
+
+    it("keeps the root of a message that was itself forwarded, one level up, the same level for one's own", () => {
+        const { previous } = forwardContent(stored({ reference: forwardedAs(2) }));
+        const first = buildForwardReference(source).reference;
+        assert.equal(first.fwLvl, 1);
+        const again = buildForwardReference({ ...source, previous });
+        assert.deepEqual(again.reference, { ...first, fwLvl: 3, rootMsgRef: ROOT_REF });
+        assert.deepEqual(again.decorLog.fw.rmsg, { st: 2, ts: ROOT_REF.ts, id: "root-hash" });
+        assert.deepEqual(again.decorLog.fw.pmsg, { st: 2, ts: SENT_AT, id: first.id });
+        assert.equal(buildForwardReference({ ...source, previous, own: true }).reference.fwLvl, 2);
+    });
+});
+
+describe("zalo_send_message refuses what it cannot send", () => {
+    const parse = (args) =>
+        tool()
+            .tools.get("zalo_send_message")
+            .meta.inputSchema.safeParse({ threadId: "7", ...args });
+    const file = { files: ["/tmp/a.txt"] };
+
+    it("a reply or an urgency on content that carries no text", () => {
+        for (const content of [
+            { sticker: "hi" },
+            { cardUserId: "400" },
+            { link: "https://example.com" },
+            { voiceUrl: "https://example.com/a.m4a" },
+            { bankCard: { bank: "vcb", accountNumber: "1" } },
+            file,
+        ]) {
+            for (const option of [{ quoteMsgId: "101" }, { urgency: "urgent" }]) {
+                const res = parse({ ...content, ...option });
+                assert.equal(res.success, false, JSON.stringify({ ...content, ...option }));
+                assert.match(res.error.issues[0].message, new RegExp(Object.keys(option)[0]));
+            }
+        }
+        assert.equal(parse({ link: "https://example.com", urgency: "normal" }).success, true, "normal is no urgency");
+    });
+
+    it("a text with a contact card, and Markdown asked for a link's caption", () => {
+        assert.equal(parse({ cardUserId: "400", text: "hi" }).success, false);
+        assert.equal(parse({ link: "https://example.com", text: "**hi**", format: "markdown" }).success, false);
+        assert.equal(parse({ link: "https://example.com", text: "hi" }).success, true);
+    });
+
+    it("takes both with the caption of files, which goes out as a text of its own", async () => {
+        stored();
+        const path = join(ROOT, "a.txt");
+        writeFileSync(path, "x");
+        const args = { threadId: "7", files: [path], text: "see this", quoteMsgId: "101", urgency: "important" };
+        assert.equal(parse(args).success, true);
+        const t = tool();
+        const res = await t.call(args);
+        assert.equal(res.isError, false, res.text);
+        const { content } = t.sent[0];
+        assert.equal(content.msg, "see this");
+        assert.equal(content.quote.msgId, "101");
+        assert.equal(content.urgency, 1);
+        assert.equal(content.captionApart, true);
+    });
+});

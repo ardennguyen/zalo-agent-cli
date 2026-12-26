@@ -26,7 +26,7 @@ export const fileIdSchema = () =>
 /**
  * A file given as itself rather than a path: `{fileId}`, `{url, name?}` or `{data, name, mimeType?}`. One flat object
  * (no `anyOf` in the tools' schemas, which every tool with a file would repeat), checked to be exactly one of the
- * three forms, strictly.
+ * three forms, strictly. Its keys say what they are: a description here is repeated by every tool that takes a file.
  *
  * @returns {import("zod").ZodType}
  */
@@ -34,10 +34,10 @@ export function fileSourceSchema() {
     return z
         .object({
             fileId: fileIdSchema().optional(),
-            url: z.string().url().optional().describe("http(s) link to download"),
+            url: z.string().url().optional(),
             data: z.string().min(1).optional().describe("File bytes, base64 (with name)"),
-            name: z.string().min(1).max(200).optional().describe("File name"),
-            mimeType: z.string().min(3).max(100).optional().describe("Media type (data only)"),
+            name: z.string().min(1).max(200).optional(),
+            mimeType: z.string().min(3).max(100).optional(),
         })
         .strict()
         .superRefine((v, ctx) => {

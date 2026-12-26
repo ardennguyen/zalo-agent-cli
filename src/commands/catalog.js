@@ -5,6 +5,7 @@
 import { resolve } from "path";
 import { getApi } from "../core/zalo-client.js";
 import { success, error, info, output, warning } from "../utils/output.js";
+import { editProduct, renameCatalog } from "../core/business-edits.js";
 import { allCatalogs, allProducts } from "../core/list-all.js";
 import { parseIntOption } from "../utils/parse-options.js";
 import { parseOnOff } from "../utils/cli-args.js";
@@ -57,7 +58,7 @@ export function registerCatalogCommands(program) {
         .description("Rename a catalog")
         .action(async (catalogId, name) => {
             try {
-                const result = await getApi().updateCatalog({ catalogId, catalogName: name });
+                const result = await renameCatalog(getApi(), catalogId, name);
                 output(result, program.opts().json, () => success(`Catalog renamed to "${name}"`));
             } catch (e) {
                 error(`Rename catalog failed: ${e.message}`);
@@ -134,21 +135,23 @@ export function registerCatalogCommands(program) {
         });
 
     catalog
-        .command("update-product <catalogId> <productId> <name> <price> <description>")
-        .description("Update a product in a catalog")
-        .option("--photos <urls...>", "Product photo URLs (up to 5)")
+        .command("update-product <catalogId> <productId> [name] [price] [description]")
+        .description("Change a product; what is not given, its photos too, is kept")
+        .option("--name <text>", "Only the name (instead of the argument)")
+        .option("--price <text>", "Only the price")
+        .option("--description <text>", "Only the description")
+        .option("--photos <urls...>", "Its photos from now on (URLs, up to 5)")
+        .option("--no-photos", "Take its photos away")
         .action(async (catalogId, productId, name, price, description, opts) => {
             try {
-                const payload = {
+                const result = await editProduct(getApi(), {
                     catalogId,
                     productId,
-                    productName: name,
-                    price,
-                    description,
-                    createTime: Date.now(),
-                };
-                if (opts.photos) payload.product_photos = opts.photos;
-                const result = await getApi().updateProductCatalog(payload);
+                    name: opts.name ?? name,
+                    price: opts.price ?? price,
+                    description: opts.description ?? description,
+                    photoUrls: opts.photos === false ? [] : opts.photos,
+                });
                 output(result, program.opts().json, () => success(`Product ${productId} updated`));
             } catch (e) {
                 error(`Update product failed: ${e.message}`);

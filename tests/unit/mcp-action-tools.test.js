@@ -208,7 +208,12 @@ const HAPPY = {
     zalo_profile: [
         ["avatar", { filePath: IMAGE }, "changeAccountAvatar"],
         ["bio", {}, "fetchAccountInfo", { fetchAccountInfo: { profile: { status: "hi" } } }],
-        ["update", { name: "Lan" }, "updateProfile", { fetchAccountInfo: { profile: { sdob: "01/02/2000" } } }],
+        [
+            "update",
+            { name: "Lan" },
+            "updateProfile",
+            { fetchAccountInfo: { profile: { displayName: "Lan", sdob: "01/02/2000", gender: 1 } } },
+        ],
         ["settings", {}, "getSettings", { getSettings: { show_online_status: true } }],
         ["set", { setting: "online-status", value: 0 }, "updateSettings"],
         ["avatars", {}, "getAvatarList"],
@@ -225,13 +230,29 @@ const HAPPY = {
     zalo_auto_reply: [
         ["list", {}, "getAutoReplyList"],
         ["create", { content: "Away" }, "createAutoReply"],
-        ["update", { autoReplyId: "5", content: "Back" }, "updateAutoReply"],
+        [
+            "update",
+            { autoReplyId: "5", content: "Back" },
+            "updateAutoReply",
+            {
+                getAutoReplyList: {
+                    item: [
+                        { id: 5, enable: true, content: "Away", startTime: 1000, endTime: 2000, scope: 0, uids: [] },
+                    ],
+                },
+            },
+        ],
         ["delete", { autoReplyId: "5", confirm: true }, "deleteAutoReply"],
     ],
     zalo_quick_message: [
         ["list", {}, "getQuickMessageList"],
         ["add", { keyword: "hi", title: "Xin chào" }, "addQuickMessage"],
-        ["update", { quickMessageId: "3", keyword: "hi", title: "Chào" }, "updateQuickMessage"],
+        [
+            "update",
+            { quickMessageId: "3", keyword: "hi", title: "Chào" },
+            "updateQuickMessage",
+            { getQuickMessageList: { items: [{ id: 3, keyword: "hi", type: 0, message: { title: "Xin chào" } }] } },
+        ],
         ["remove", { quickMessageIds: ["3"], confirm: true }, "removeQuickMessage"],
         ["enable", {}, "updateSettings"],
         ["disable", {}, "updateSettings"],
@@ -239,7 +260,12 @@ const HAPPY = {
     zalo_catalog: [
         ["list", {}, "getCatalogList"],
         ["create", { name: "Áo" }, "createCatalog"],
-        ["rename", { catalogId: "c1", name: "Quần" }, "updateCatalog"],
+        [
+            "rename",
+            { catalogId: "c1", name: "Quần" },
+            "updateCatalog",
+            { getCatalogList: { items: [{ id: "c1", name: "Áo", catalog_photo: "" }], has_more: 0 } },
+        ],
         ["delete", { catalogId: "c1", confirm: true }, "deleteCatalog"],
         ["products", { catalogId: "c1" }, "getProductCatalogList"],
         ["product", { productId: "p1" }, "getProductInfo"],
@@ -252,6 +278,7 @@ const HAPPY = {
             "update_product",
             { catalogId: "c1", productId: "p1", name: "Áo", price: "1", description: "x" },
             "updateProductCatalog",
+            { getProductInfo: { product_id: "p1", product_name: "Áo", product_photos: [], create_time: 1 } },
         ],
         ["delete_product", { catalogId: "c1", productIds: ["p1"], confirm: true }, "deleteProductCatalog"],
         ["upload_photo", { filePath: IMAGE }, "uploadProductPhoto"],

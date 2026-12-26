@@ -192,6 +192,8 @@ const argvTable = () => ({
     // A file argument is optional where --url / --file-id can stand for it: name one.
     "msg send-image": [FAKE_PEER_ID, files.image],
     "msg send-file": [FAKE_PEER_ID, files.text],
+    // The query is optional where --type can stand for it.
+    "msg search": ["xin chao"],
     // The keyword is optional where --id can stand for it.
     "msg sticker": [FAKE_PEER_ID, "fake"],
     // A voice is a local .aac/.m4a or an http(s) address: the address keeps the walk off the upload path.
@@ -249,6 +251,7 @@ const argvTable = () => ({
         "--args",
         JSON.stringify({ threadId: FAKE_PEER_ID, isGroup: false, enabled: true }),
     ],
+    "quick-msg update": ["1", "fake", "Fake text"],
     "catalog add-product": ["1", "Fake product", "1000", "Fake description"],
     "catalog update-product": ["1", "1", "Fake product", "1000", "Fake description"],
     "bank add": ["0123456789", "--bank", "vcb", "--name", "FAKE NAME"],

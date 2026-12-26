@@ -1,7 +1,11 @@
 /** What a gallery shows of a stored message (src/core/message-extras.js `galleryExtras`). */
+import { assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { galleryExtras } from "../../src/core/message-extras.js";
+import { CONFIG_DIR } from "../../src/core/credentials.js";
+
+assertSandboxed(CONFIG_DIR);
 
 const row = (type, attachment) => ({ type, raw_data: JSON.stringify({ attachments: attachment ? [attachment] : [] }) });
 

@@ -1,4 +1,5 @@
 /** Who read the account's own messages, as `details` shows it (src/core/message-receipts.js). */
+import "../helpers/sandbox.js";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { closeDb, initDb, recordReceipt } from "../../src/core/db.js";

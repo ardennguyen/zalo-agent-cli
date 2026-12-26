@@ -1129,6 +1129,15 @@ describe("a link answered 404/410 is remembered and not asked again", () => {
         assert.equal(countPendingAttachments(), 2, "the rows themselves stay as they are");
     });
 
+    it("a 404 on a message just sent is not remembered: the CDN may not have the file yet", async () => {
+        row({ msgId: "m-fresh", timestamp: Date.now() }, [photo("/gone.jpg")]);
+        await run();
+        const again = await run();
+        // Red if the first 404 is final: the picture could then never be opened again.
+        assert.equal(again.dead, 0);
+        assert.equal(hits["/gone.jpg"], 2);
+    });
+
     it("remembers nothing else: a lapsed-signature body, a 5xx, a 403 and a timeout are asked again", async () => {
         row({}, [photo("/expired.jpg")]);
         row({}, [photo("/servererr.jpg")]);

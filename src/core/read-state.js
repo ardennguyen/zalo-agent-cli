@@ -233,7 +233,7 @@ export function pinMarksFrom(data) {
         }
         if (!payload || typeof payload !== "object" || !Array.isArray(payload.pinIds)) continue;
         const ts = Number(payload.ts);
-        for (const id of payload.pinIds) {
+        for (const [i, id] of payload.pinIds.entries()) {
             const raw = String(id ?? "");
             if (raw.length < 2) continue;
             const isGroup = raw.startsWith("g");
@@ -243,7 +243,8 @@ export function pinMarksFrom(data) {
                 threadId,
                 isGroup,
                 pinned: Number(payload.action) === 1,
-                ts: Number.isFinite(ts) && ts > 0 ? ts : null,
+                // Several pinned at once keep their order, as in Zalo: a later one is above an earlier one.
+                ts: Number.isFinite(ts) && ts > 0 ? ts + i : null,
             });
         }
     }
@@ -433,16 +434,25 @@ export function createReadStateSync({ tap, ownId = "", onChange = () => {}, log 
     }
 
     function pinsOf(frame, changes) {
-        for (const m of pinMarksFrom(frame.data)) {
+        for (const [i, m] of pinMarksFrom(frame.data).entries()) {
+            let at;
             try {
                 const before = getConvState(m.threadId);
                 if (Boolean(before?.pinned) === m.pinned) continue;
-                upsertConvState({ threadId: m.threadId, pinned: m.pinned, pinnedAt: m.ts ?? Date.now() });
+                at = m.ts ?? Date.now() + i;
+                upsertConvState({ threadId: m.threadId, pinned: m.pinned, pinnedAt: at });
             } catch (e) {
                 say(`could not store the pin of ${m.threadId}: ${e?.message || e}`);
                 continue;
             }
-            changes.push({ kind: "pin", threadId: m.threadId, isGroup: m.isGroup, pinned: m.pinned, cmd: frame.cmd });
+            changes.push({
+                kind: "pin",
+                threadId: m.threadId,
+                isGroup: m.isGroup,
+                pinned: m.pinned,
+                pinnedAt: m.pinned ? at : null,
+                cmd: frame.cmd,
+            });
         }
     }
 

@@ -181,7 +181,7 @@ describe("pinMarksFrom -- the 601 pinned_convers control", () => {
         );
         assert.deepEqual(out, [
             { threadId: "501", isGroup: true, pinned: true, ts: 9 },
-            { threadId: "502", isGroup: false, pinned: true, ts: 9 },
+            { threadId: "502", isGroup: false, pinned: true, ts: 10 },
             { threadId: "503", isGroup: true, pinned: false, ts: null },
         ]);
     });

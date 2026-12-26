@@ -403,7 +403,8 @@ const FLAG_CONTRACT = {
     "bank accounts": ["--page", "--limit"],
     "bank add": ["--bank", "--name"],
     "bank update": ["--bank", "--name"],
-    "conv recent": ["--limit", "--friends-only", "--groups-only"],
+    "conv recent": ["--limit", "--friends-only", "--groups-only", "--state"],
+    "msg sticker-list": ["--details"],
     // --type picks the payload: seenv2 and the conversation ids differ for a
     // group ("g<id>", type 1) and a DM ("u<id>", type 0).
     // --read: a read mark on Zalo is asked for, never a side effect (without it nothing is sent).

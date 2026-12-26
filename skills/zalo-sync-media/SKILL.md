@@ -38,6 +38,8 @@ Read-only. Lists the pending gaps (windows when the connection to Zalo was down,
 - `link`: a `url` valid for 10 minutes (it may need the server's Authorization);
 - `tempfile`: a private decrypted copy on the server's machine, for a client on that machine only.
 
+`size: "thumb"` gives only the small picture of a photo, video or file, inline, without downloading the media.
+
 Default: pictures and voice inline, videos and files as a link, as the deployment allows. `open: true` also opens it on the server's own screen (local stdio only).
 
 ## zCloud: `zalo_cloud`

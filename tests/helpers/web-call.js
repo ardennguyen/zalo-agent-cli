@@ -24,6 +24,8 @@ export const SERVICE_KEYS = new Set([
     "group",
     "group_cloud_message",
     "label",
+    "media_store",
+    "media_store_send2me",
     "group_board",
     "boards",
     "profile",

@@ -199,6 +199,26 @@ describe("what a history row says besides its text (#83, #85, #88)", () => {
         assert.equal(messageExtras(row("text", [att], { text: "something else" })).styles, undefined);
     });
 
+    it("styles and counted reactions of a message restored from the phone, whose text is the record's content", () => {
+        const text = "Hello world";
+        const styles = [{ start: 0, len: 5, st: "b" }];
+        const emoji = { num: 2, most: ":>", first: ":>", last: ":>", text: "" };
+        const restored = (over = {}) => ({
+            msgId: "m1",
+            type: "text",
+            text,
+            raw_data: JSON.stringify({
+                content: text,
+                attachments: [{ params: JSON.stringify({ styles }) }],
+                property: { ext: JSON.stringify({ emoji }) },
+                ...over,
+            }),
+        });
+        assert.deepEqual(messageExtras(restored()).styles, styles);
+        assert.deepEqual(messageExtras(restored()).reactions, { num: 2, most: ":>", first: ":>", last: ":>" });
+        assert.equal(messageExtras(restored({ property: { ext: '{"emoji":{"num":0}}' } })).reactions, undefined);
+    });
+
     it("mentions: as ranges on the text, @All as -1, moved with the text; live messages carry them too", () => {
         const mentions = [
             { uid: "77", pos: 3, len: 3, type: 0 },

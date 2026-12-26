@@ -9,6 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **Messages restored from the phone show their text styles and reaction counts.** `zalo_get_history` left out `styles`
+  for them, because their text sits in another place in the stored record, and `reactions` when Zalo had only counted
+  them on the message.
+
 ## [4.3.0] — 2026-12-26
 
 #105 to #109 came from [@kenshei](https://github.com/kenshei).

@@ -80,7 +80,8 @@ function stylesOf(raw, text) {
     const content = raw.content && typeof raw.content === "object" ? raw.content : null;
     const params = objectOf(content?.params ?? att?.params);
     if (!Array.isArray(params.styles) || typeof text !== "string" || !text) return [];
-    const title = content?.title ?? att?.title;
+    // A message restored from the phone keeps its text as the record's `content`, and the styles beside it.
+    const title = content?.title ?? att?.title ?? raw.content;
     if (typeof title !== "string" || !title) return [];
     const from = textStart(title, text);
     if (from === null) return [];
@@ -337,6 +338,13 @@ export function messageExtras(row) {
             duration: Number(att.duration ?? params.duration) || null,
             wave: params.waveformSamples ?? null,
         };
+    }
+    // The reactions Zalo counted on the message when it came; the stored ones, when there are any, replace it
+    // (withReactions below).
+    const emoji = objectOf(objectOf(raw.property).ext).emoji;
+    if (Number(emoji?.num) > 0) {
+        const { num, most = null, first = null, last = null } = emoji;
+        out.reactions = { num: Number(num), most, first, last };
     }
     const size =
         Number(att?.size) || (SIZED_KINDS.has(att?.kind) && row.localPath ? Number(mediaPlainSize(row.localPath)) : 0);

@@ -90,7 +90,9 @@ export function registerProfileCommands(program) {
 
     profile
         .command("update")
-        .description("Update profile name, birthday, or gender")
+        .description(
+            "Update profile name, birthday, or gender (the rest is kept; refused when the profile does not say it)",
+        )
         .option("-n, --name <name>", "Display name")
         .option("-d, --dob <YYYY-MM-DD>", "Date of birth")
         .option("-g, --gender <0|1>", "Gender: 0=Male, 1=Female")
@@ -103,7 +105,7 @@ export function registerProfileCommands(program) {
                 // Fetch current profile to fill missing fields (API requires all 3)
                 const current = await getApi().fetchAccountInfo();
                 const p = current?.profile || {};
-                const payload = profileUpdatePayload(p, opts);
+                const payload = profileUpdatePayload(current, opts);
                 const result = await getApi().updateProfile(payload);
                 updateAccountName(p.userId || getOwnId(), payload.profile.name);
                 output(result, program.opts().json, () => success("Profile updated"));

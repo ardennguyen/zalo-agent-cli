@@ -249,6 +249,7 @@ const argvTable = () => ({
         "--args",
         JSON.stringify({ threadId: FAKE_PEER_ID, isGroup: false, enabled: true }),
     ],
+    "quick-msg update": ["1", "fake", "Fake text"],
     "catalog add-product": ["1", "Fake product", "1000", "Fake description"],
     "catalog update-product": ["1", "1", "Fake product", "1000", "Fake description"],
     "bank add": ["0123456789", "--bank", "vcb", "--name", "FAKE NAME"],

@@ -27,15 +27,15 @@ Read the profile itself with `zalo_lookup_user` `{self: true}`.
 
 ## Auto-replies: `zalo_auto_reply`
 
-`list`, `create` (`content`, `enabled?`, `startTime?`, `endTime?` in epoch ms, `scope` all, friends or strangers, or `userIds`), `update` (the same, for `autoReplyId`), `delete` (guarded). A rule with no window starts now and runs for a year.
+`list`, `create` (`content`, `enabled?`, `startTime?`, `endTime?` in epoch ms, `scope` `all`, `friends`, `strangers`, or `friends_include` / `friends_except` with `userIds`), `update` (`autoReplyId` and only what changes; the rest is kept), `delete` (guarded). A new rule with no window starts now and runs for a year. `list` says whom each rule answers in `audience`.
 
 ## Quick messages: `zalo_quick_message`
 
-Saved texts the apps insert for `/keyword`: `list`, `add` (`keyword`, `title` = the text), `update` (`quickMessageId`), `remove` (`quickMessageIds`, guarded), `enable` / `disable` the feature.
+Saved texts the apps insert for `/keyword`: `list`, `add` (`keyword`, `title` = the text), `update` (`quickMessageId` and what changes; its picture stays unless `removePhoto`), `remove` (`quickMessageIds`, guarded), `enable` / `disable` the feature.
 
 ## Zalo Shop catalog: `zalo_catalog`
 
-`list`, `create` / `rename` (`name`, `catalogId`), `delete` (guarded: the catalog and every product), `products`, `product` (`productId`), `add_product` / `update_product` (`name`, `price` as Zalo shows it, `description`, `photoUrls` up to five from `upload_photo`), `delete_product` (guarded), `upload_photo` (a `file`; returns its URL), `register` (turn the feature on or off).
+`list`, `create` / `rename` (`name`, `catalogId`), `delete` (guarded: the catalog and every product), `products`, `product` (`productId`), `add_product` / `update_product` (`name`, `price` as Zalo shows it, `description`, `photoUrls` up to five from `upload_photo`; an update keeps what is not given), `delete_product` (guarded), `upload_photo` (a `file`; returns its URL), `register` (turn the feature on or off).
 
 ## Bank accounts: `zalo_bank`
 

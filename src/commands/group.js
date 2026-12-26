@@ -15,6 +15,7 @@ import { success, error, info, warning, output } from "../utils/output.js";
 import { parseIntOption, parseIntAtLeast } from "../utils/parse-options.js";
 import { cliFileItems, withCliFiles } from "../utils/cli-files.js";
 import { gateCli, guardSubcommand } from "../core/confirm-guard.js";
+import { PIN_ITEM_KINDS, pinBoardItem, unpinBoardItem } from "../zalo/custom/pin.js";
 import { departureMessage, planDisperse, planLeave, runDisperse, runLeave } from "../core/group-departure.js";
 import { getGroupInfoWatched, recordOwnExit, describeGroupGone } from "../core/group-exit.js";
 import { initDb } from "../core/db.js";
@@ -750,6 +751,48 @@ export function registerGroupCommands(program) {
         });
 
     group
+        .command("note-remove <groupId> <noteId>")
+        .description("Remove a note from a group, for everyone")
+        .action(async (groupId, noteId) => {
+            try {
+                const result = await getApi().removeNote(noteId, groupId);
+                output(result, program.opts().json, () => success(`Note ${noteId} removed`));
+            } catch (e) {
+                error(`Remove note failed: ${e.message}`);
+            }
+        });
+
+    group
+        .command("pin-item <groupId> <itemId>")
+        .description("Pin a note, poll or reminder to the top of a group (a message: `msg pin`)")
+        .option("-k, --kind <kind>", `What it is: ${Object.keys(PIN_ITEM_KINDS).join(", ")}`, "note")
+        .action(async (groupId, itemId, opts) => {
+            try {
+                const result = await pinBoardItem(getApi(), { groupId, itemId, kind: opts.kind });
+                output(result, program.opts().json, () => success(`Pinned ${opts.kind} ${itemId}`));
+            } catch (e) {
+                error(`Pin failed: ${e.message}`);
+            }
+        });
+
+    group
+        .command("unpin-item <groupId> <itemId>")
+        .description("Unpin a note, poll or reminder in a group (a message: `msg unpin`)")
+        .option("-k, --kind <kind>", `What it is: ${Object.keys(PIN_ITEM_KINDS).join(", ")}`, "note")
+        .action(async (groupId, itemId, opts) => {
+            try {
+                const result = await unpinBoardItem(getApi(), { groupId, itemId, kind: opts.kind });
+                if (result.notPinned) {
+                    error(`The ${opts.kind} ${itemId} is not pinned in ${groupId}.`);
+                    return;
+                }
+                output(result, program.opts().json, () => success(`Unpinned ${opts.kind} ${itemId}`));
+            } catch (e) {
+                error(`Unpin failed: ${e.message}`);
+            }
+        });
+
+    group
         .command("invite-boxes")
         .description("List pending group invitations received")
         .action(async () => {
@@ -902,6 +945,7 @@ export function registerGroupCommands(program) {
         target: (groupId, userIds) => ({ groupId, userIds }),
     });
     guardSubcommand(group, "disable-link", "group.disableLink", { target: (groupId) => ({ groupId }) });
+    guardSubcommand(group, "note-remove", "group.removeNote", { target: (groupId, noteId) => ({ groupId, noteId }) });
     guardSubcommand(group, "disperse", "group.disperse", { target: () => ({}), deferred: true });
     // Only turning membership approval off is asked about; every other setting goes ahead as before.
     guardSubcommand(group, "settings", "group.settings", {

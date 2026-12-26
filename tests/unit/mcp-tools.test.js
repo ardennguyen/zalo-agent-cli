@@ -1813,6 +1813,59 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         }
     });
 
+    it("zalo_note removes a note only when confirmed, and lists a DM's pins", async () => {
+        const removed = [];
+        const { server } = register({
+            api: {
+                removeNote: async (...args) => removed.push(args),
+                getFriendBoardList: async () => ({ data: [{ id: "7", type: 2, params: '{"title":"hi"}' }] }),
+            },
+        });
+        const remove = { action: "remove", groupId: "g1", noteId: "41" };
+        const held = await server.call("zalo_note", remove);
+        assert.equal(held.isError, true);
+        assert.deepEqual(removed, []);
+        assert.equal(payloadOf(await server.call("zalo_note", { ...remove, confirm: true })).success, true);
+        assert.deepEqual(removed, [["41", "g1"]]);
+        const pins = payloadOf(await server.call("zalo_note", { action: "list", threadId: "u1", threadType: "dm" }));
+        assert.deepEqual(pins.items, [{ boardType: 2, data: { id: "7", type: 2, params: { title: "hi" } } }]);
+    });
+
+    it("zalo_poll takes 2 to 30 options, pins on request, and names the voters with details", async () => {
+        const sent = [];
+        const { server } = register({
+            api: {
+                createPoll: async (opts) => {
+                    sent.push(opts);
+                    return { poll_id: 1 };
+                },
+                getPollDetail: async () => ({ poll_id: 1, options: [{ voters: ["u8", "u9"] }, { voters: ["u8"] }] }),
+                getGroupMembersInfo: async () => ({ profiles: { u8_0: { zaloName: "Lan" } } }),
+            },
+        });
+        const create = (n, more) => {
+            const options = Array.from({ length: n }, (_, i) => `o${i}`);
+            return server.call("zalo_poll", { action: "create", groupId: "g1", question: "Q", options, ...more });
+        };
+        assert.equal((await create(1)).isError, true);
+        assert.match((await create(31)).content[0].text, /at most 30/);
+        await create(30, { pin: true });
+        await create(2);
+        assert.deepEqual(
+            sent.map((o) => o.pin),
+            [true, undefined],
+        );
+        const info = payloadOf(await server.call("zalo_poll", { action: "info", pollId: 1, details: true }));
+        assert.deepEqual(
+            info.voters.map((v) => [v.userId, v.zaloName]),
+            [
+                ["u8", "Lan"],
+                ["u9", null],
+            ],
+        );
+        assert.equal("voters" in payloadOf(await server.call("zalo_poll", { action: "info", pollId: 1 })), false);
+    });
+
     it("zalo_poll dispatches create, info, vote, unvote, add_options, lock, and share", async () => {
         const calls = [];
         const { server } = register({

@@ -54,7 +54,8 @@ import {
 } from "../zalo/custom/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { fetchMemberNames } from "../core/group-members.js";
-import { pinMessage, unpinMessage, textPinParams } from "../zalo/custom/pin.js";
+import { pinOfRow } from "../core/message-pin.js";
+import { listPins, pinMessage, unpinMessage } from "../zalo/custom/pin.js";
 import { expandMentions, parseMentionSpecs, shiftStyles, ALL_MENTION_UID } from "../zalo/format/mentions.js";
 import { applySelfThreadAlias } from "../utils/my-documents.js";
 import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
@@ -1778,8 +1779,8 @@ export function registerMsgCommands(program) {
 
     msg.command("pin <msgId> [threadId]")
         .description(
-            "Pin a text message to the top of its conversation, as the apps do. The message must be in the local " +
-                "cache; [threadId] defaults to the one it was cached under",
+            "Pin a message (text, photo, GIF, doodle, video, file or link) to the top of its conversation, as the " +
+                "apps do. It must be in the local cache; [threadId] defaults to the one it was cached under",
         )
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group (default: the cached conversation's kind)", "0")
         .action(async (msgId, threadId, opts, cmd) => {
@@ -1800,35 +1801,16 @@ export function registerMsgCommands(program) {
                     refuse(`Message ${msgId} belongs to thread ${row.threadId}, not ${threadId}.`);
                     return;
                 }
-                if (row.type !== "text") {
-                    refuse(
-                        `Only text messages can be pinned from the CLI; message ${msgId} is a ` +
-                            `${row.type || "message of unknown kind"}. Pin it from the app.`,
-                    );
-                    return;
-                }
-                const cliMsgId = cachedCliMsgId(row);
-                if (!cliMsgId) {
-                    refuse(`Message ${msgId}'s cliMsgId was never cached, and a pin must name it.`);
-                    return;
-                }
                 const conversation = String(threadId || row.threadId);
                 const isGroup = threadIsGroup(conversation, opts, cmd);
 
                 const api = getApi();
-                const sender = await resolveSenderUid(api, row.senderId, getOwnId());
-                if (sender.error) {
-                    refuse(`Cannot pin message ${msgId}: ${sender.error}.`);
+                const pin = await pinOfRow(api, row, getOwnId());
+                if (pin.error) {
+                    refuse(pin.error);
                     return;
                 }
-                const params = textPinParams({
-                    cliMsgId,
-                    msgId,
-                    senderUid: sender.uid,
-                    senderName: row.senderName,
-                    text: cachedText(row),
-                });
-                const result = await pinMessage(api, { threadId: conversation, isGroup, params });
+                const result = await pinMessage(api, { threadId: conversation, isGroup, ...pin });
                 output(result, program.opts().json, () => success(`Pinned message ${msgId} in ${conversation}`));
             } catch (e) {
                 refuse(`Pin failed: ${describeZaloError(e)}`);
@@ -1868,6 +1850,26 @@ export function registerMsgCommands(program) {
                 output(result, program.opts().json, () => success(`Unpinned message ${msgId} in ${conversation}`));
             } catch (e) {
                 refuse(`Unpin failed: ${describeZaloError(e)}`);
+            }
+        });
+
+    msg.command("pins <threadId>")
+        .description("List what is pinned in a conversation: messages, and a group's notes, polls and reminders")
+        .option("-t, --type <n>", "Thread type: 0=User, 1=Group (default: the cached conversation's kind)", "0")
+        .action(async (threadId, opts, cmd) => {
+            try {
+                const isGroup = threadIsGroup(threadId, opts, cmd);
+                const pins = await listPins(getApi(), { threadId, isGroup });
+                output(pins, program.opts().json, () => {
+                    info(`${pins.length} pinned`);
+                    for (const p of pins) {
+                        const title = p.params?.title || p.question || "";
+                        const of = p.params?.global_msg_id ? `  (message ${p.params.global_msg_id})` : "";
+                        console.log(`  ${p.emoji || ""} [${p.id ?? p.poll_id}] ${title}${of}`);
+                    }
+                });
+            } catch (e) {
+                refuse(`List pins failed: ${describeZaloError(e)}`);
             }
         });
 

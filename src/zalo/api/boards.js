@@ -404,7 +404,7 @@ export const POLL_CREATE = Object.freeze({
         question: a.question,
         options: a.options,
         expired_time: a.expiredTime,
-        pinAct: false,
+        pinAct: a.pin ? 1 : 0,
         allow_multi_choices: a.allowMultiChoices,
         allow_add_new_option: a.allowAddNewOption,
         is_hide_vote_preview: a.hideVotePreview,
@@ -567,7 +567,7 @@ export const REMINDER_UPDATE_DM = Object.freeze({
     transform: topicReply,
 });
 
-/** `POST {group_board}/api/board/topic/remove`. */
+/** `POST {group_board}/api/board/topic/remove`: a group reminder or note. */
 export const REMINDER_REMOVE_GROUP = Object.freeze({
     host: BOARD_HOST,
     path: "/api/board/topic/remove",
@@ -826,6 +826,15 @@ export function boardMethods(s) {
             }),
 
         /**
+         * Remove a group note.
+         *
+         * @param {string|number} noteId
+         * @param {string} groupId
+         * @returns {Promise<any>}
+         */
+        removeNote: (noteId, groupId) => s.call(REMINDER_REMOVE_GROUP, { reminderId: noteId, threadId: groupId }),
+
+        /**
          * One page of a group's board: notes, pinned messages and polls. Page 2 and later take the cursor of the
          * page before (`boardCursor(items)`).
          *
@@ -846,8 +855,8 @@ export function boardMethods(s) {
          * Create a poll in a group.
          *
          * @param {{question: string, options: string[], expiredTime?: number, allowMultiChoices?: boolean,
-         *   allowAddNewOption?: boolean, hideVotePreview?: boolean, isAnonymous?: boolean}} options -
-         *   `expiredTime` in epoch ms, 0 for never
+         *   allowAddNewOption?: boolean, hideVotePreview?: boolean, isAnonymous?: boolean, pin?: boolean}} options -
+         *   `expiredTime` in epoch ms, 0 for never; `pin` pins it
          * @param {string} groupId
          * @returns {Promise<object>} the poll
          */
@@ -861,6 +870,7 @@ export function boardMethods(s) {
                 allowAddNewOption: Boolean(options?.allowAddNewOption),
                 hideVotePreview: Boolean(options?.hideVotePreview),
                 isAnonymous: Boolean(options?.isAnonymous),
+                pin: Boolean(options?.pin),
             }),
 
         /**

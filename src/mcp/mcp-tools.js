@@ -83,7 +83,16 @@ import {
     voiceResendOptions,
 } from "../zalo/custom/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
-import { pinMessage, unpinMessage, textPinParams } from "../zalo/custom/pin.js";
+import { pinOfRow } from "../core/message-pin.js";
+import { pollOptionsError, pollVoters } from "../core/polls.js";
+import {
+    PIN_ITEM_KINDS,
+    listPins,
+    pinBoardItem,
+    pinMessage,
+    unpinBoardItem,
+    unpinMessage,
+} from "../zalo/custom/pin.js";
 import { coverageReport } from "../core/coverage.js";
 import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
@@ -3746,7 +3755,7 @@ export function registerTools(
                     .union([z.number().int().positive(), z.string().min(1)])
                     .optional()
                     .describe("Start: epoch ms, 'YYYY-MM-DD HH:mm' or ISO (default now)"),
-                emoji: z.string().min(1).optional().describe("Icon emoji (default ⏰)"),
+                emoji: z.string().min(1).optional().describe("Default ⏰"),
                 repeat: z.enum(Object.keys(REPEAT_MODES)).optional(),
                 days: z.array(z.enum(WEEKDAYS)).min(1).optional().describe("Days of a weekly repeat"),
                 onlyMe: z.boolean().optional().describe("Remind only this account"),
@@ -3921,32 +3930,52 @@ export function registerTools(
         {
             title: "Zalo Notes & Pins",
             description:
-                "Group notes and pins. Actions: create (groupId, title), edit (groupId, noteId, title), list (groupId; notes, pins, polls), pin_message and unpin_message (msgId of a cached text message, any conversation). Read-only: list.",
+                "Notes and pins. create (groupId, title), edit (groupId, noteId, title), remove (groupId, noteId; guarded), list (groupId: notes, pins, polls; threadId: a DM's pins), pin_item and unpin_item (groupId, noteId, kind), pin_message and unpin_message (msgId of a cached message, any conversation). Read-only: list.",
             inputSchema: z.object({
-                action: z.enum(["create", "edit", "list", "pin_message", "unpin_message"]),
+                action: z.enum([
+                    "create",
+                    "edit",
+                    "remove",
+                    "list",
+                    "pin_item",
+                    "unpin_item",
+                    "pin_message",
+                    "unpin_message",
+                ]),
                 groupId: z.string().min(1).optional(),
-                threadId: z.string().min(1).optional().describe("pin/unpin: conversation (default: the message's)"),
-                threadType: z.enum(["dm", "group"]).optional().describe("pin/unpin: dm or group (omit to infer)"),
-                noteId: z.string().min(1).optional().describe("The note's topicId from list (edit)"),
+                threadId: z.string().min(1).optional().describe("Default: the message's"),
+                threadType: z.enum(["dm", "group"]).optional().describe("Omit to infer"),
+                noteId: z.string().min(1).optional().describe("The item's id from list"),
+                kind: z.enum(Object.keys(PIN_ITEM_KINDS)).optional().describe("pin_item, unpin_item (note)"),
                 title: z.string().min(1).optional(),
-                pin: z.boolean().default(false).describe("Pin the note to the board"),
-                msgId: z.string().min(1).optional().describe("Cached text message to pin or unpin"),
+                pin: z.boolean().default(false).describe("create, edit: pin the note"),
+                msgId: z.string().min(1).optional(),
                 page: z.number().int().min(1).optional().describe("list: this page only"),
                 count: z.number().int().min(1).max(100).optional().describe("list: per page (20)"),
+                confirm: confirmInput("'remove'"),
+                ticket: ticketInput(),
+                dryRun: dryRunInput("'remove'"),
             }),
         },
-        async ({
-            action,
-            groupId,
-            threadId: threadIdIn,
-            threadType: threadTypeIn,
-            noteId,
-            title,
-            pin,
-            msgId,
-            page,
-            count,
-        }) => {
+        async (
+            {
+                action,
+                groupId,
+                threadId: threadIdIn,
+                threadType: threadTypeIn,
+                noteId,
+                kind,
+                title,
+                pin,
+                msgId,
+                page,
+                count,
+                confirm,
+                dryRun,
+                ticket,
+            },
+            extra,
+        ) => {
             try {
                 if (action === "create") {
                     if (!groupId) return err("groupId is required for action='create'.");
@@ -3964,6 +3993,32 @@ export function registerTools(
                     const topicId = noteId;
                     const result = await api.editNote({ title, topicId, pinAct }, groupId);
                     return ok({ action, success: true, groupId, noteId, pinned: pinAct, result });
+                }
+
+                if (["remove", "pin_item", "unpin_item"].includes(action)) {
+                    if (!groupId) return err(`groupId is required for action='${action}'.`);
+                    if (!noteId) return err(`noteId is required for action='${action}'.`);
+                    if (action === "remove") {
+                        const asked = { confirm, dryRun, ticket };
+                        const held = await gate("group.removeNote", { groupId, noteId }, asked, extra);
+                        if (held) return held;
+                        await api.removeNote(noteId, groupId);
+                        return ok({ action, success: true, groupId, noteId });
+                    }
+                    const item = { groupId, itemId: noteId, kind };
+                    if (action === "pin_item") await pinBoardItem(api, item);
+                    else if ((await unpinBoardItem(api, item)).notPinned)
+                        return err(`The ${kind ?? "note"} ${noteId} is not pinned in ${groupId}.`);
+                    return ok({ action, success: true, groupId, noteId, kind: kind ?? "note" });
+                }
+
+                if (action === "list" && !groupId && threadIdIn) {
+                    if (Number(resolveThreadType(threadIdIn, threadTypeIn)) !== THREAD_GROUP) {
+                        const pins = await listPins(api, { threadId: threadIdIn, isGroup: false });
+                        const items = pins.map((data) => ({ boardType: Number(data.type) === 2 ? 2 : 1, data }));
+                        return ok({ action, threadId: threadIdIn, items, count: items.length });
+                    }
+                    groupId = threadIdIn;
                 }
 
                 if (action === "list") {
@@ -4007,28 +4062,12 @@ export function registerTools(
                     if (targetThread && row.threadId && String(row.threadId) !== String(targetThread)) {
                         return err(`Message ${msgId} belongs to thread ${row.threadId}, not ${targetThread}.`);
                     }
-                    if (row.type !== "text") {
-                        return err(`Only text messages can be pinned; message ${msgId} is "${row.type || "unknown"}".`);
-                    }
-                    const cliMsgId = cachedCliMsgId(row);
-                    if (!cliMsgId) {
-                        return err(`Message ${msgId}'s cliMsgId was never cached, and a pin must name it.`);
-                    }
                     const conversation = String(targetThread || row.threadId);
                     const resolvedType = resolveThreadType(conversation, threadTypeIn);
                     const isGroup = Number(resolvedType) === THREAD_GROUP;
-                    const sender = await resolveSenderUid(api, row.senderId, ownIdOf(api));
-                    if (sender.error) {
-                        return err(`Cannot pin message ${msgId}: ${sender.error}.`);
-                    }
-                    const params = textPinParams({
-                        cliMsgId,
-                        msgId,
-                        senderUid: sender.uid,
-                        senderName: row.senderName,
-                        text: cachedText(row),
-                    });
-                    const result = await pinMessage(api, { threadId: conversation, isGroup, params });
+                    const pinned = await pinOfRow(api, row, ownIdOf(api));
+                    if (pinned.error) return err(pinned.error);
+                    const result = await pinMessage(api, { threadId: conversation, isGroup, ...pinned });
                     return ok({ action, success: true, msgId, threadId: conversation, isGroup, result });
                 }
 
@@ -4074,7 +4113,7 @@ export function registerTools(
         {
             title: "Zalo Polls",
             description:
-                "Polls in a group. Actions: create (groupId, question, 2+ options), info, vote (optionIds), unvote, add_options (options), lock (guarded: closes it for good), share. Read-only: info.",
+                "Polls in a group. Actions: create (groupId, question, 2 to 30 options), info (details: voters' names), vote (optionIds), unvote, add_options (options), lock (guarded: closes it for good), share. Read-only: info.",
             inputSchema: z.object({
                 action: z.enum(["create", "info", "vote", "unvote", "add_options", "lock", "share"]),
                 groupId: z.string().min(1).optional(),
@@ -4083,12 +4122,14 @@ export function registerTools(
                     .optional()
                     .describe("Poll id (all but create)"),
                 question: z.string().min(1).optional(),
-                options: z.array(z.string().min(1)).optional().describe("Option texts (2+ for create)"),
+                options: z.array(z.string().min(1)).optional(),
                 optionIds: z.array(z.number().int()).optional().describe("Option ids to vote for (from info)"),
                 multi: z.boolean().default(false).describe("create: allow several picks"),
                 allowAddOptions: z.boolean().default(false).describe("create: members may add options"),
                 anonymous: z.boolean().default(false).describe("create: hide who voted"),
                 hidePreview: z.boolean().default(false).describe("create: hide counts until voted"),
+                pin: z.boolean().optional(),
+                details: z.boolean().optional(),
                 expireMinutes: z.number().int().positive().optional().describe("create: close after N minutes"),
                 voteNewOptions: z.boolean().default(false).describe("add_options: also vote for them"),
                 confirm: confirmInput("'lock'"),
@@ -4108,6 +4149,8 @@ export function registerTools(
                 allowAddOptions,
                 anonymous,
                 hidePreview,
+                pin,
+                details,
                 expireMinutes,
                 voteNewOptions,
                 confirm,
@@ -4120,9 +4163,8 @@ export function registerTools(
                 if (action === "create") {
                     if (!groupId) return err("groupId is required for action='create'.");
                     if (!question) return err("question is required for action='create'.");
-                    if (!Array.isArray(options) || options.length < 2) {
-                        return err("A poll requires at least 2 options in `options`.");
-                    }
+                    const refused = pollOptionsError(options);
+                    if (refused) return err(refused);
                     const expiredTime = expireMinutes ? Date.now() + expireMinutes * 60 * 1000 : 0;
                     const pollOpts = {
                         question,
@@ -4131,6 +4173,7 @@ export function registerTools(
                         allowAddNewOption: Boolean(allowAddOptions),
                         isAnonymous: Boolean(anonymous),
                         hideVotePreview: Boolean(hidePreview),
+                        ...(pin && { pin }),
                         expiredTime,
                     };
                     const result = await api.createPoll(pollOpts, groupId);
@@ -4150,7 +4193,8 @@ export function registerTools(
 
                 if (action === "info") {
                     const result = await api.getPollDetail(numericPollId);
-                    return ok({ action, pollId: numericPollId, poll: result });
+                    const voters = details ? await pollVoters(api, result) : undefined;
+                    return ok({ action, pollId: numericPollId, poll: result, ...(voters && { voters }) });
                 }
 
                 if (action === "vote") {
@@ -4538,7 +4582,7 @@ export function registerTools(
                         ...Object.keys(FRIEND_EXTRA_ACTIONS),
                     ]),
                     userId: z.string().min(1).optional(),
-                    message: z.string().optional().describe("send: request message"),
+                    message: z.string().optional(),
                     alias: z.string().max(200).optional().describe("alias: nickname ('' removes it)"),
                     limit: z.number().int().min(1).optional().describe("list, alias_list, suggestions: max entries"),
                     details: z.boolean().optional().describe("Lists: add avatar, marks, birthday, request source"),
@@ -4701,7 +4745,7 @@ export function registerTools(
                         .describe("User ids (create, add_members, admins, block, approve, members_info)"),
                     userId: z.string().min(1).optional().describe("User id (remove_member, transfer_owner, invite_to)"),
                     silent: z.boolean().optional().describe("leave: hide the notice from members"),
-                    newOwner: z.string().min(1).optional().describe("leave as owner: next owner's user id"),
+                    newOwner: z.string().min(1).optional(),
                     randomOwner: z.boolean().optional().describe("leave as owner: Zalo picks the next owner"),
                     ...GROUP_EXTRA_INPUTS,
                     allowUnknown: allowUnknownInput(),

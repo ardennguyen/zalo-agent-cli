@@ -168,7 +168,7 @@ export const FRIEND_EXTRA_INPUTS = {
     source: z.enum(SEND_SOURCE_NAMES).optional().describe("send: where you know them from (chat)"),
     groupId: z.string().min(1).optional().describe("send: the group, for source group"),
     userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("User ids (qr, common_groups)"),
-    phones: z.array(z.string().min(3)).min(1).max(50).optional().describe("find_phones: phone numbers"),
+    phones: z.array(z.string().min(3)).min(1).max(50).optional(),
     unblock: z.boolean().optional().describe("block_feed: let the user see your posts again"),
     askAnyway: z.boolean().optional().describe("last_online: ask even if your status is hidden"),
     cached: z.boolean().optional().describe("last_online: from the presence cache"),

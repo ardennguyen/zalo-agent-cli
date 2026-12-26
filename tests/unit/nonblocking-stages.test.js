@@ -8,11 +8,11 @@ import { assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdirSync } from "node:fs";
+import fs, { mkdirSync, statSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
 import {
     checkpointDb,
-    clearThreadUpTo,
     configureSearchIndex,
     countThreadUpTo,
     deleteThreadChunkUpTo,
@@ -31,15 +31,20 @@ import {
 } from "../../src/core/db.js";
 import { awaitSearchIndex, resetSearchIndexBuilder, startSearchIndexBuilder } from "../../src/core/search-index.js";
 import { searchPage } from "../../src/core/search.js";
-import { clearConversationUpTo, settleConversationClears, storeLiveReaction } from "../../src/core/live-store.js";
-import { openDeadLinks, openDeadLinksCached } from "../../src/core/sync-v2/dead-links.js";
+import {
+    CLEAR_CHUNK,
+    clearConversationUpTo,
+    settleConversationClears,
+    storeLiveReaction,
+} from "../../src/core/live-store.js";
+import { DEAD_LINKS_FILE, openDeadLinks, openDeadLinksCached } from "../../src/core/sync-v2/dead-links.js";
 import { drainReactions } from "../../src/core/sync-v2/reactions.js";
-import { fillInSlices, stepPause, yieldLoop } from "../../src/core/sync-v2/slices.js";
+import { FILL_CHUNK, fillInSlices, stepPause, yieldLoop } from "../../src/core/sync-v2/slices.js";
 import { runNameWrites } from "../../src/core/sync-v2/store-core.js";
 import { fillDeferredNames, queueDeferredNames } from "../../src/core/sync-v2/deferred-names.js";
 import { scopeOfDir } from "../../src/core/keystore/keyring.js";
-import { drainReactionBacklog } from "../../src/zalo/listener/reactions.js";
-import { assertWellUnder, watchLoop } from "../helpers/loop-watch.js";
+import { countCommits } from "../helpers/commit-count.js";
+import { assertInSteps, watchTurns } from "../helpers/loop-watch.js";
 
 const T = Date.UTC(2026, 9, 1);
 let seq = 0;
@@ -73,6 +78,12 @@ function account(
     return { id, dir, db, threadId, senderId };
 }
 
+/** The rows of one `messages` condition, read afresh at every call: a progress for {@link watchTurns}. */
+const counter = (db, where, ...params) => {
+    const st = db.prepare(`SELECT count(*) AS n FROM messages WHERE ${where}`);
+    return () => st.get(...params).n;
+};
+
 before(() => assertSandboxed(CONFIG_DIR));
 after(() => configureSearchIndex({ budgetMs: 2000 }));
 
@@ -80,53 +91,45 @@ describe("the search index is built beside the daemon", () => {
     after(() => resetSearchIndexBuilder());
 
     it("in a worker, a step at a time: the loop is never held, a search meanwhile waits, then finds", async () => {
-        const text = (i) => (i === 12_345 ? "the rare word zephyrine" : `chào bạn ${i}`);
-        // The old way, on a twin, measured on the same host: the whole build inline.
-        const twin = account(30_000, { text });
-        twin.db.exec("UPDATE messages SET text_norm = NULL");
-        twin.db.exec("DELETE FROM sync_state WHERE key IN ('searchIndexReady', 'searchIndexCursor')");
-        const inline = await watchLoop(() => ensureSearchIndex({ budgetMs: Infinity }));
-        const a = account(30_000, { text });
+        const text = (i) => (i === 1234 ? "the rare word zephyrine" : `chào bạn ${i}`);
+        const a = account(10_000, { text });
         // Rows an older engine wrote: no fold yet, no index.
         a.db.exec("UPDATE messages SET text_norm = NULL");
         a.db.exec("DELETE FROM sync_state WHERE key IN ('searchIndexReady', 'searchIndexCursor')");
         assert.equal(ensureSearchIndex({ budgetMs: 0 }).ready, false);
 
         let refused = null;
-        const watched = await watchLoop(async () => {
-            const b = startSearchIndexBuilder({});
-            // A search that comes while it is built waits (here: too briefly) and is refused, never building inline.
-            refused = await awaitSearchIndex({ timeoutMs: 1 }).then(
-                () => null,
-                (e) => e,
-            );
-            return b.ready;
-        });
+        // What this thread's connection writes meanwhile: built inline, every row of the index would be its own.
+        const written = a.db.prepare("SELECT total_changes() AS n");
+        const watched = await watchTurns(
+            async () => {
+                const b = startSearchIndexBuilder({});
+                // A search that comes while it is built waits (here: too briefly) and is refused, never building inline.
+                refused = await awaitSearchIndex({ timeoutMs: 1 }).then(
+                    () => null,
+                    (e) => e,
+                );
+                return b.ready;
+            },
+            () => written.get().n,
+        );
         assert.equal(watched.result, true, "the builder finished");
         assert.equal(refused?.code, "SEARCH_INDEX_BUILDING");
-        assertWellUnder("search index of 30,000 messages, inline / in a worker", watched, inline);
+        assert.equal(watched.done, 0, "the main thread wrote none of the index: the worker did");
+        assert.ok(watched.turns > 1, "the loop came round while it was built");
         assert.equal(ensureSearchIndex({ budgetMs: 0 }).ready, true, "the main connection sees it complete");
         await awaitSearchIndex();
         const page = searchPage({ query: "zephyrine" });
         assert.equal(page.count, 1);
         assert.equal(page.hits[0].row.text, "the rare word zephyrine");
-        assert.equal(searchPage({ query: "chao ban 29999" }).count, 1, "folded search finds an accented row");
+        assert.equal(searchPage({ query: "chao ban 9999" }).count, 1, "folded search finds an accented row");
     });
 });
 
 describe("a large delete conversation is applied in steps", () => {
     it("the marker at once, the rows a chunk at a time; the loop is never held", async () => {
-        // The steps' own holds are measured, not SQLite's: the commit that takes the WAL past 1000 pages checkpoints it
-        // on this thread (every ~16 steps here, 200-380 ms each on a loaded host), whichever writer it is. Off for
-        // both measures; a daemon's checkpoints are its own matter.
-        // The old way, on a twin, measured on the same host: every row in one transaction.
-        const twin = account(60_000);
-        const wasAuto = setWalAutocheckpoint(0);
-        const whole = await watchLoop(() => clearThreadUpTo(twin.threadId, T + 60_000));
-        setWalAutocheckpoint(wasAuto);
-        assert.equal(whole.result.deleted, 60_000);
-        const a = account(60_000);
-        setWalAutocheckpoint(0);
+        const rows = 10_000;
+        const a = account(rows);
         // A message after the cut stays.
         insertMessage({
             msgId: "77000001",
@@ -136,29 +139,30 @@ describe("a large delete conversation is applied in steps", () => {
             timestamp: T + 150_000,
             type: "text",
         });
-        const watched = await watchLoop(async () => {
-            const r = clearConversationUpTo({ threadId: a.threadId, at: T + 60_000 });
-            // Nothing at or before the cut is stored again, from the moment of the delete.
-            const late = insertMessage({
-                msgId: "77000002",
-                threadId: a.threadId,
-                senderId: a.senderId,
-                text: "old",
-                timestamp: T + 5,
-                type: "text",
-            });
-            await settleConversationClears();
-            return { r, late };
-        }).finally(() => setWalAutocheckpoint(wasAuto));
-        assert.equal(watched.result.r.deleted, 60_000);
+        const left = counter(a.db, "threadId = ? AND timestamp <= ?", a.threadId, T + rows);
+        const watched = await watchTurns(
+            async () => {
+                const r = clearConversationUpTo({ threadId: a.threadId, at: T + rows });
+                // Nothing at or before the cut is stored again, from the moment of the delete.
+                const late = insertMessage({
+                    msgId: "77000002",
+                    threadId: a.threadId,
+                    senderId: a.senderId,
+                    text: "old",
+                    timestamp: T + 5,
+                    type: "text",
+                });
+                await settleConversationClears();
+                return { r, late };
+            },
+            () => -left(),
+        );
+        assert.equal(watched.result.r.deleted, rows);
         assert.equal(watched.result.r.inSteps, true);
         assert.equal(watched.result.late.changes, 0, "the delete marker was raised at once");
-        assert.equal(countThreadUpTo(a.threadId, T + 60_000), 0, "every message at or before the cut is gone");
+        assert.equal(countThreadUpTo(a.threadId, T + rows), 0, "every message at or before the cut is gone");
         assert.ok(getMessageById("77000001"), "the message after the cut stays");
-        // In one transaction it is quick here (500-900 ms), near the loaded host's odd held stretch: see orThirdOfRun.
-        assertWellUnder("a delete of 60,000 messages, in one transaction / in steps", watched, whole, {
-            orThirdOfRun: true,
-        });
+        assertInSteps("a delete of a large conversation", watched, { total: rows, atMost: CLEAR_CHUNK });
     });
 
     it("a small one is applied at once, as before", () => {
@@ -176,23 +180,32 @@ describe("the media downloader's per-call reads are kept in memory", () => {
         const media = `${a.dir}/media`;
         const scope = scopeOfDir(a.dir);
         const first = openDeadLinksCached(media, scope);
-        for (let i = 0; i < 20_000; i++) first.add(`https://cdn.invalid/dead/${i}.jpg`);
+        for (let i = 0; i < 2000; i++) first.add(`https://cdn.invalid/dead/${i}.jpg`);
         first.flush();
-        // The old way, measured on the same host: the file read again at every call.
-        const reread = await watchLoop(async () => {
-            for (let i = 0; i < 200; i++) openDeadLinks(media, scope);
-        });
-        const watched = await watchLoop(async () => {
-            const handles = [];
+        // Every read of the list's file, counted.
+        let reads = 0;
+        const { readFileSync } = fs;
+        fs.readFileSync = (file, ...rest) => {
+            if (String(file).endsWith(DEAD_LINKS_FILE)) reads++;
+            return readFileSync(file, ...rest);
+        };
+        syncBuiltinESMExports();
+        const handles = [];
+        try {
+            openDeadLinks(media, scope);
+            assert.ok(reads > 0, "the count sees a list that is read");
+            reads = 0;
             for (let i = 0; i < 200; i++) handles.push(openDeadLinksCached(media, scope));
-            return handles;
-        });
+        } finally {
+            fs.readFileSync = readFileSync;
+            syncBuiltinESMExports();
+        }
+        assert.equal(reads, 0, "200 opens of an unchanged list read the file no more");
         assert.ok(
-            watched.result.every((h) => h === first),
-            "the same list, not read again",
+            handles.every((h) => h === first),
+            "the same list",
         );
-        assert.ok(first.has("https://cdn.invalid/dead/19999.jpg"));
-        assertWellUnder("200 opens of a 20,000-link list, read each time / kept", watched, reread);
+        assert.ok(first.has("https://cdn.invalid/dead/1999.jpg"));
         // Another process writes the file: it is read again, with what that process added.
         const elsewhere = openDeadLinks(media, scope);
         elsewhere.add("https://cdn.invalid/dead/elsewhere.jpg");
@@ -235,25 +248,20 @@ describe("a reaction page is one commit", () => {
             };
             return l;
         };
-        // The old way, on a twin, measured on the same host: a commit per reaction.
-        const twin = account(2000);
-        const each = await watchLoop(() =>
-            drainReactionBacklog({
-                listener: serving(pageOf(twin)),
-                timeoutMs: 2000,
-                store: (r) => storeLiveReaction(r, { source: "backlog" }),
-            }),
-        );
-        assert.equal(each.result.stored, 2000);
+        const one = account(20);
+        const each = await countCommits(one.db, () => {
+            for (const reaction of pageOf(one).slice(0, 20)) storeLiveReaction(reaction, { source: "backlog" });
+        });
+        assert.equal(each.commits, 20, "the count sees every commit: one per reaction, stored one by one");
         const a = account(2000);
         const listener = serving(pageOf(a));
-        const commits = [];
-        const watched = await watchLoop(() =>
+        const pages = [];
+        const watched = await countCommits(a.db, () =>
             drainReactions({
                 listener,
                 timeoutMs: 2000,
                 onProgress: (p) => {
-                    if (p.phase === "page") commits.push(p);
+                    if (p.phase === "page") pages.push(p);
                 },
             }),
         );
@@ -261,8 +269,8 @@ describe("a reaction page is one commit", () => {
         assert.equal(listener.asked, 2);
         assert.equal(watched.result.stored, 2000);
         assert.equal(kept, 2000, "every reaction is stored");
-        assert.equal(commits.length, 2, "a page per thread type");
-        assertWellUnder("a page of 2,000 reactions, a commit each / one commit", watched, each);
+        assert.equal(pages.length, 2, "a page per thread type");
+        assert.equal(watched.commits, 1, "one commit for the page of 2,000 (the other type's page is empty)");
     });
 
     it("the protocol layer runs each page's writes through the hook it is given", async () => {
@@ -297,21 +305,23 @@ describe("a reaction page is one commit", () => {
 });
 
 describe("a sender's rows are filled in bounded steps", () => {
-    it("fillInSlices fills a 60,000-row sender a chunk at a time, the loop handed back", async () => {
+    it("fills a sender of 10,000 rows a chunk at a time, the loop handed back", async () => {
         const opaque = "VNOISED0000000000000000000000091";
-        // The old way, on a twin, measured on the same host: one UPDATE over every row of the sender.
-        account(60_000, { senderId: opaque });
-        const whole = await watchLoop(() => fillOpaqueSender(opaque, "1000000000000000405", "Filled In"));
-        const a = account(60_000, { senderId: opaque });
-        const watched = await watchLoop(() =>
-            runNameWrites("opaqueSenders", [[opaque, { id: "1000000000000000405", name: "Filled In" }]]),
+        const rows = 10_000;
+        const a = account(rows, { senderId: opaque });
+        // A step lasts STORE_SLICE_MS; with no time at all a step is one chunk, whatever the host's speed.
+        const watched = await watchTurns(
+            () =>
+                runNameWrites("opaqueSenders", [[opaque, { id: "1000000000000000405", name: "Filled In" }]], {
+                    sliceMs: 0,
+                }),
+            counter(a.db, "senderId = ?", "1000000000000000405"),
         );
-        const row = getMessageById(`${a.id.slice(-6)}${100000 + 59_999}`);
+        const row = getMessageById(`${a.id.slice(-6)}${100000 + rows - 1}`);
         assert.equal(row.senderId, "1000000000000000405");
         assert.equal(row.senderName, "Filled In");
         assert.equal(watched.result.errors, 0);
-        assert.equal(whole.result, 60_000);
-        assertWellUnder("60,000 rows of one sender, in one statement / in steps", watched, whole);
+        assertInSteps("the rows of one sender", watched, { total: rows, atMost: FILL_CHUNK });
     });
 
     it("an item that fills a whole step is filled again until it is done, and one that fails is skipped", async () => {
@@ -351,44 +361,35 @@ describe("stepped work writes the WAL back in small steps", () => {
     // SQLite checkpoints the WAL inside the commit that takes it past 1000 pages, on the committing thread: 200-380 ms
     // in one stretch, every ~16 steps of a delete. Stepped work now checkpoints PASSIVE between its steps (stepPause),
     // each step's pages only. Both ways run with SQLite's automatic checkpoints on, as a daemon's connection has them.
-    it("a large delete conversation: no stretch holds the loop for a checkpoint of the whole WAL", async () => {
+    // The log's file never shrinks, so its size at the end says whether it ever reached those 1000 pages.
+    const AUTOCHECKPOINT_PAGES = 1000;
+    const walPages = (db) =>
+        Math.floor(statSync(`${db.name}-wal`).size / (Number(db.pragma("page_size", { simple: true })) + 24));
+
+    it("a large delete conversation: the WAL never reaches the size SQLite checkpoints in one stretch", async () => {
+        const rows = 20_000;
         // The old way, on a twin: the same 500-row chunks with the loop handed back, and SQLite checkpointing.
-        const twin = account(60_000);
-        const older = await watchLoop(async () => {
-            let n = 0;
-            for (;;) {
-                await yieldLoop();
-                const r = deleteThreadChunkUpTo(twin.threadId, T + 60_000, 500);
-                n += r.deleted;
-                if (r.deleted < 500) return n;
-            }
-        });
-        assert.equal(older.result, 60_000);
-        const a = account(60_000);
+        const twin = account(rows);
+        for (;;) {
+            await yieldLoop();
+            if (deleteThreadChunkUpTo(twin.threadId, T + rows, CLEAR_CHUNK).deleted < CLEAR_CHUNK) break;
+        }
+        const older = walPages(twin.db);
+        assert.ok(older >= AUTOCHECKPOINT_PAGES, `this much work reaches SQLite's own checkpoint (${older} pages)`);
+        const a = account(rows);
         walStepStats({ reset: true });
-        const newer = await watchLoop(async () => {
-            const r = clearConversationUpTo({ threadId: a.threadId, at: T + 60_000 });
-            await settleConversationClears();
-            return r;
-        });
+        const r = clearConversationUpTo({ threadId: a.threadId, at: T + rows });
+        await settleConversationClears();
         const steps = walStepStats({ reset: true });
-        assert.equal(newer.result.inSteps, true);
-        assert.equal(countThreadUpTo(a.threadId, T + 60_000), 0);
-        assert.ok(steps.steps >= 100, `a checkpoint step after each of the ~120 chunks (${steps.steps})`);
-        console.error(
-            `[loop] WAL steps: ${steps.steps}, longest ${steps.maxMs.toFixed(1)} ms; old way's longest stretch ` +
-                `${older.maxMs.toFixed(0)} ms`,
-        );
-        // A fast disk checkpoints the old way's whole WAL in a few ms too (CI's runner: 37 ms at most), and then one
-        // step can catch a pause of the runner's own: under a third of the run is the same bound assertWellUnder keeps.
+        assert.equal(r.inSteps, true);
+        assert.equal(countThreadUpTo(a.threadId, T + rows), 0);
+        assert.ok(steps.steps >= rows / CLEAR_CHUNK, `a checkpoint step after each chunk (${steps.steps})`);
+        const newer = walPages(a.db);
+        console.error(`[loop] WAL of a delete of ${rows} messages: ${older} pages the old way, ${newer} in steps`);
         assert.ok(
-            steps.maxMs < older.maxMs / 2 || steps.maxMs < newer.totalMs / 3,
-            `the longest checkpoint step (${steps.maxMs.toFixed(0)} ms) is a small part of the old way's longest ` +
-                `stretch (${older.maxMs.toFixed(0)} ms), or of the run (${newer.totalMs.toFixed(0)} ms)`,
+            newer < AUTOCHECKPOINT_PAGES,
+            `each step wrote back its own pages only (${newer} pages at most, ${older} the old way)`,
         );
-        assertWellUnder("a delete of 60,000 messages: SQLite's checkpoints / checkpoints in steps", newer, older, {
-            orThirdOfRun: true,
-        });
         // Nothing is left behind: a last step finds every page of the WAL already in the database file.
         const last = walStep();
         assert.equal(last.checkpointed, last.log, "the WAL is written back in full: no reader or writer held it");

@@ -30,6 +30,14 @@ waited while it ran. It stays low because the restore decodes and stores its bat
 a worker thread of its own; its result's `store` says where the batches were stored,
 how many transactions it took and the longest one.
 
+`progress` says where the job is, as data (a client can draw a notice from it): `phase`
+(`waiting-for-phone`, `preparing`, `running`, `paused` while Zalo is idle on the phone,
+then `done`, `nothing-to-do`, `cancelled` or `failed`), `percent` with `done` and `total`
+(the conversations the phone has answered for; `null` until it is known, never a guess),
+`askedAt` and `askEndsAt` (when the phone was asked, and when that request ends),
+`confirmedAt`, `pausedAt`, `complete` and `code`; times are epoch ms. The media and boards
+stages count files and conversations the same way.
+
 Messages supports `days` (positive integer, up to 36500) **or** `from` (valid
 YYYY-MM-DD UTC date). Omit both for all history the phone still holds. The window
 applies to all conversations, not a single group. `waitMs` is an optional
@@ -75,9 +83,17 @@ revoked this one (add the account again by QR). See
 such. The runner preserves received data; the job tracker adds no database writes.
 Failure produces `state: "failed"` with `error`; the stage lock is always released.
 A phone that rejects the request, cancels it, is busy, is low on storage or is
-signed out also fails the job, with that reason in `error`: nothing is restored
+signed out also fails the job, with that reason in `error` and a code in `errorCode`
+(`PHONE_REJECTED`, `PHONE_CANCELLED`, `PHONE_BUSY`, `PHONE_LOW_STORAGE`,
+`PHONE_SIGNED_OUT`, `PHONE_IDLE`, `PHONE_NOT_CONFIRMED` when nobody answered in time,
+`NO_SPACE` when the disk here is full): nothing is restored
 and nothing is recorded as synced. Only the phone's confirmations count as
 `confirmed`, and the wait for one is ten minutes.
+
+`zalo_coverage` also says why a sync would help (`syncReasons`: `COVERAGE_GAPS`,
+`QUEUE_OVERFLOW`, `LAST_SYNC_UNFINISHED`, `NEVER_SYNCED`, `UNREADABLE_MESSAGES`, each with
+`count` and `since`), the last run (`lastRun`), `sinceLastConnectedMs`, and in `unknown`
+what this server cannot tell.
 
 Use a unique 1–64 character `requestId` (`A-Z a-z 0-9 . _ : -`) for a new run.
 Retry the same key **and arguments** after a client timeout: while retained, it

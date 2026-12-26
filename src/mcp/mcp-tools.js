@@ -98,7 +98,9 @@ import {
     unpinBoardItem,
     unpinMessage,
 } from "../zalo/custom/pin.js";
-import { coverageReport } from "../core/coverage.js";
+import { coverageReport, syncReasons } from "../core/coverage.js";
+import { voiceRequestFailure } from "../core/voice-text.js";
+import { cloudPlaceOf } from "../core/cloud-place.js";
 import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
@@ -685,9 +687,10 @@ export function withCallInput(name, meta) {
  * @param {object} m - a `messages` row
  * @param {string|null} [cloudOwnId] - the account's own id when its files can come from zCloud ({@link cloudOwner})
  * @param {boolean} [details] - with what only a screen draws (src/core/message-extras.js messageDetails)
+ * @param {{ownId: string|null, selfIds?: string[]}} [account] - {@link accountIds}, for where a file is in the cloud
  * @returns {object}
  */
-function cachedHistoryRow(m, cloudOwnId = null, details = false) {
+function cachedHistoryRow(m, cloudOwnId = null, details = false, account = { ownId: null }) {
     const row = {
         msgId: m.msgId,
         cliMsgId: cachedCliMsgId(m) ?? undefined,
@@ -700,6 +703,7 @@ function cachedHistoryRow(m, cloudOwnId = null, details = false) {
         mediaCached: m.localPath ? true : undefined,
         hasAttachment: m.has_attachment ? true : undefined,
         mediaInCloud: cloudOwnId && inCloudIndex(m, cloudOwnId) ? true : undefined,
+        mediaCloud: cloudPlaceOf(m, account) ?? undefined,
         msgStatus: m.msgStatus ?? undefined,
         replyTo: cachedReplyTo(m),
         // A removed message: `recall` (withdrawn, as Zalo shows "message recalled") or `delete-for-me` (gone from this
@@ -708,6 +712,22 @@ function cachedHistoryRow(m, cloudOwnId = null, details = false) {
         ...messageExtras(m),
     };
     return details ? addDetails(row, m) : row;
+}
+
+/**
+ * The account's own id and the ids its My Documents goes by.
+ *
+ * @param {object} api
+ * @returns {{ownId: string|null, selfIds: string[]}}
+ */
+function accountIds(api) {
+    let send2me = null;
+    try {
+        send2me = api.getContext?.()?.loginInfo?.send2me_id ?? null;
+    } catch {
+        /* no session yet */
+    }
+    return { ownId: ownIdOf(api), selfIds: send2me === null ? [] : [String(send2me)] };
 }
 
 /**
@@ -808,16 +828,17 @@ export async function stickerPicture(api, row, buffered, fetchImpl = (...a) => f
  * @param {string} threadId
  * @param {{since: number|null, until: number|null, limit: number}} range - `limit` Infinity: every message in the period
  * @param {object} [nameCache]
- * @param {string|null} [ownId] - the account's own id
+ * @param {{ownId: string|null, selfIds?: string[]}} [account] - {@link accountIds}
  * @returns {object} tool payload
  */
-function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache, ownId = null) {
+function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache, account = { ownId: null }) {
+    const { ownId } = account;
     let rows;
     let nextSince = null;
     if (Number.isFinite(limit)) ({ rows, nextSince } = getMessagesInRange(String(threadId), { since, until, limit }));
     else rows = getAllMessagesInRange(String(threadId), { since, until }).rows;
     const cloudOwnId = cloudOwner(ownId);
-    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details)));
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details, account)));
     withReceipts(messages, { threadId, ownId, details });
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
@@ -849,11 +870,12 @@ function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache
  * @param {number} limit - Infinity: every cached message
  * @param {number} [before] - epoch ms; return messages older than this
  * @param {object} [nameCache]
- * @param {string|null} [ownId] - the account's own id
+ * @param {{ownId: string|null, selfIds?: string[]}} [account] - {@link accountIds}
  * @param {boolean} [details] - {@link cachedHistoryRow}
  * @returns {object|null} tool payload, or null when the cache is empty/unopened
  */
-function cacheHistory(threadId, limit, before, nameCache, ownId = null, details = false) {
+function cacheHistory(threadId, limit, before, nameCache, account = { ownId: null }, details = false) {
+    const { ownId } = account;
     let rows;
     try {
         rows = getMessages(String(threadId), Number.isFinite(limit) ? limit : -1, before);
@@ -863,7 +885,7 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null, details 
     if (!rows || rows.length === 0) return null;
 
     const cloudOwnId = cloudOwner(ownId);
-    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details))).sort(
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details, account))).sort(
         (a, b) => (a.timestamp || 0) - (b.timestamp || 0),
     );
     withReceipts(messages, { threadId, ownId, details });
@@ -2524,7 +2546,9 @@ export function registerTools(
                         );
                     }
                     const cloudOwnId = cloudOwner(ownIdOf(api));
-                    const messages = withReactions(page.rows.map((m) => cachedHistoryRow(m, cloudOwnId, details)));
+                    const messages = withReactions(
+                        page.rows.map((m) => cachedHistoryRow(m, cloudOwnId, details, accountIds(api))),
+                    );
                     withReceipts(messages, { threadId, ownId: ownIdOf(api), details });
                     const info = nameCache?.get(String(threadId));
                     if (info) for (const m of messages) m.threadName = info.name;
@@ -2564,7 +2588,7 @@ export function registerTools(
                         threadId,
                         { since: from, until: to, limit, details },
                         nameCache,
-                        ownIdOf(api),
+                        accountIds(api),
                     );
                     page.threadType = threadType === THREAD_USER ? "dm" : "group";
                     page.messages = await withCurrentSenderNames(
@@ -2582,7 +2606,7 @@ export function registerTools(
                 // answers: Zalo returns an empty set for the socket history
                 // request on current accounts, while the cache holds whatever
                 // the listener saw and whatever a transfer sync restored.
-                const cached = cacheHistory(threadId, limit, before, nameCache, ownIdOf(api), details);
+                const cached = cacheHistory(threadId, limit, before, nameCache, accountIds(api), details);
                 if (cached) {
                     cached.messages = await withCurrentSenderNames(
                         api,
@@ -3252,12 +3276,12 @@ export function registerTools(
         {
             title: "Zalo Cache Coverage",
             description:
-                "How complete the local message cache is: pending gaps (times the connection was down), resolved count, and the `zalo-agent sync --from <date>` that restores them (it taps the owner's phone: only when the owner asks).",
+                "How complete the local message cache is: pending gaps (times the connection was down), resolved count, and the `zalo-agent sync --from <date>` that restores them (it taps the owner's phone: only when the owner asks). `syncReasons` lists why a sync would help (codes); `unknown` what this server cannot tell.",
             inputSchema: z.object({}),
         },
         async () => {
             try {
-                return ok(coverageReport());
+                return ok({ ...coverageReport(), ...syncReasons() });
             } catch (e) {
                 console.error("[mcp-tools] zalo_coverage error:", e.message);
                 return err(e.message);
@@ -3383,7 +3407,7 @@ export function registerTools(
         {
             title: "Zalo Sync Status",
             description:
-                "Progress and result of a zalo_sync job (`jobId`, or the latest). `completed` means the runner returned: read `result.reason` (partial, timeout, socket loss). States: running, completed, failed, cancelled, interrupted; the last ten jobs are kept across restarts.",
+                "Progress and result of a zalo_sync job (`jobId`, or the latest). `progress`: `phase`, `percent` (null while unknown), `askEndsAt` (when the phone's prompt ends), `code`. `completed` means the runner returned: read `result.reason` (partial, timeout, socket loss). States: running, completed, failed, cancelled, interrupted; the last ten jobs are kept across restarts.",
             inputSchema: z
                 .object({
                     jobId: z.string().uuid().optional().describe("jobId from zalo_sync (omit for the latest)"),
@@ -5051,8 +5075,11 @@ export function registerTools(
                 const data = await callWrite(api, name, args || {}, { dryRun: dryRun === true });
                 return ok(dryRun ? data : { name, data: data ?? null });
             } catch (e) {
-                if (!(e instanceof ReadUsageError)) console.error("[mcp-tools] zalo_write error:", e.message);
-                return err(e.message);
+                if (e instanceof ReadUsageError) return err(e.message);
+                console.error("[mcp-tools] zalo_write error:", e.message);
+                // Voice to text: whether asking again can help, as data beside the sentence.
+                if (name !== "voice-to-text") return err(e.message);
+                return { ...err(e.message), structuredContent: { error: e.message, ...voiceRequestFailure(e) } };
             }
         },
     );

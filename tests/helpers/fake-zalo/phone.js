@@ -83,6 +83,7 @@ export function fakeCodecs({ decryptDelayMs = 0 } = {}) {
  *   nothing served; `n` counts the requests so far, from 1
  * @param {(partition: string, attempt: number) => boolean} [opts.losePartition] - the phone never sends this
  *   partition's batch and goes idle (status 2) instead: a batch lost on the way
+ * @param {boolean} [opts.pauseFirst] - before it serves messages the phone says it is idle (2), then active again (1)
  * @param {number} [opts.releaseAckDelayMs] - how long it takes to acknowledge a 591 release (0: at once)
  * @param {number} [opts.failCode] - the `err` the phone gives a failed partition (default 1)
  * @param {(partition: string, attempt: number) => boolean} [opts.failPartition] - the phone reports this partition as
@@ -242,6 +243,10 @@ export function installFakePhone(zalo, opts = {}) {
                     ...(lost.length ? [transferStatus(inner.syncId, 2)] : []),
                 ]);
             };
+            if (opts.pauseFirst) {
+                push601([transferStatus(inner.syncId, 2)]);
+                push601([transferStatus(inner.syncId, 1)]);
+            }
             const delay =
                 typeof opts.serveDelayMs === "function" ? opts.serveDelayMs(requests.at(-1)) : opts.serveDelayMs;
             if (delay > 0) setTimeout(serve, delay);

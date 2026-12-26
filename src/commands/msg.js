@@ -65,6 +65,7 @@ import { sendTyping } from "../core/typing.js";
 import { reportMessages } from "../core/report-evidence.js";
 import { stripImageMetadata } from "../zalo/strip-metadata.js";
 import { leftUnreadReply, seenMessages } from "../core/receipts.js";
+import { cloudPlaceOf } from "../core/cloud-place.js";
 
 /**
  * Open the active account's SQLite cache.
@@ -277,7 +278,11 @@ async function historyAround(api, { threadId, threadType, msgId, count, ownId, d
     }
     const messages = await withCurrentSenderNames(
         api,
-        withReceipts(withReactions(page.rows.map((m) => cachedHistoryRow(m, details))), { threadId, ownId, details }),
+        withReceipts(withReactions(page.rows.map((m) => cachedHistoryRow(m, details, accountIds(api, ownId)))), {
+            threadId,
+            ownId,
+            details,
+        }),
         threadType === 0 ? [threadId] : [],
     );
     return {
@@ -301,14 +306,27 @@ function printHistoryLine(m) {
     console.log(`  [${date}] ${name}: ${(m.text || "").slice(0, 200)}${mediaInfo}`);
 }
 
+/** The account's own id and the id its My Documents goes by, when the session says it. */
+function accountIds(api, ownId) {
+    let send2me = null;
+    try {
+        send2me = api?.getContext?.()?.loginInfo?.send2me_id ?? null;
+    } catch {
+        /* no session: the own id alone */
+    }
+    return { ownId: ownId ? String(ownId) : null, selfIds: send2me === null ? [] : [String(send2me)] };
+}
+
 /**
  * A cached row as `msg history` shows it, with the fields zalo_get_history adds (src/core/message-extras.js).
  *
  * @param {object} m - a `messages` row
  * @param {boolean} [details] - with what only a screen draws
+ * @param {{ownId: string|null, selfIds?: string[]}} [account] - for `mediaCloud` (src/core/cloud-place.js)
  * @returns {object}
  */
-function cachedHistoryRow(m, details = false) {
+function cachedHistoryRow(m, details = false, account = { ownId: null }) {
+    const mediaCloud = cloudPlaceOf(m, account);
     return {
         msgId: m.msgId,
         threadId: m.threadId,
@@ -319,6 +337,7 @@ function cachedHistoryRow(m, details = false) {
         type: m.type,
         mediaCached: Boolean(m.localPath),
         ...(m.has_attachment && { hasAttachment: true }),
+        ...(mediaCloud && { mediaCloud }),
         ...rowFields(m, details),
     };
 }
@@ -696,11 +715,16 @@ async function showHistoryRange({ api, activeAcc, threadId, threadType, opts, cm
 
     const messages = await withCurrentSenderNames(
         api,
-        withReceipts(withReactions(kept.map((m) => cachedHistoryRow(m, Boolean(opts.details)))), {
-            threadId,
-            ownId: activeAcc.ownId,
-            details: Boolean(opts.details),
-        }),
+        withReceipts(
+            withReactions(
+                kept.map((m) => cachedHistoryRow(m, Boolean(opts.details), accountIds(api, activeAcc.ownId))),
+            ),
+            {
+                threadId,
+                ownId: activeAcc.ownId,
+                details: Boolean(opts.details),
+            },
+        ),
         threadType === 0 ? [threadId] : [],
     );
     const when = (t) => (t === null ? "…" : new Date(t).toLocaleString());
@@ -1962,7 +1986,11 @@ export function registerMsgCommands(program) {
                         const messages = await withCurrentSenderNames(
                             api,
                             withReceipts(
-                                withReactions(localMsgs.map((m) => cachedHistoryRow(m, Boolean(opts.details)))),
+                                withReactions(
+                                    localMsgs.map((m) =>
+                                        cachedHistoryRow(m, Boolean(opts.details), accountIds(api, api.getOwnId())),
+                                    ),
+                                ),
                                 { threadId, ownId: api.getOwnId(), details: Boolean(opts.details) },
                             ),
                             threadType === 0 ? [threadId] : [],

@@ -8,6 +8,7 @@
  */
 import chalk from "chalk";
 import { getApi } from "../core/zalo-client.js";
+import { voiceRequestFailure } from "../core/voice-text.js";
 import { callWrite, describeWrites, WRITES } from "../zalo/writes.js";
 import { ReadUsageError } from "../zalo/reads.js";
 import { error, info, output } from "../utils/output.js";
@@ -78,7 +79,12 @@ export function registerWriteCommands(program) {
                 const result = await callWrite(getApi(), name, args, { dryRun: !!opts.dryRun });
                 output(result ?? null, program.opts().json);
             } catch (e) {
-                error(e instanceof ReadUsageError ? e.message : `${name} failed: ${e.message}`);
+                const usage = e instanceof ReadUsageError;
+                const why = !usage && name === "voice-to-text" ? voiceRequestFailure(e) : null;
+                const again = why
+                    ? ` (${why.code}; ${why.canRetry ? "can be asked again" : "asking again will not help"})`
+                    : "";
+                error(usage ? e.message : `${name} failed: ${e.message}${again}`);
                 process.exit(1);
             }
         });

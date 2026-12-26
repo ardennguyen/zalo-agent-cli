@@ -13,8 +13,10 @@
  * Read-only: nothing here writes zalo.db or contacts Zalo.
  */
 
-import { getPendingSyncGaps, countSyncGaps } from "./db.js";
+import { getPendingSyncGaps, countSyncGaps, countSyncRanges, countUnreadable, getSyncState } from "./db.js";
+import { isAlarmingGap } from "./listener-lifecycle.js";
 import { describeGap } from "./sync-v2/gap-advice.js";
+import { lastRun } from "./sync-v2/progress.js";
 import { oldGapAsk } from "./old-gaps.js";
 
 /**
@@ -90,5 +92,76 @@ export function coverageReport() {
             `\`${command}\` restores them from the owner's phone — the phone asks for a tap on "ĐỒNG BỘ NGAY" — ` +
             "and a run that completes resolves every gap that starts on or after that date. Nothing has to be " +
             "stopped first: a running `mcp start` or `listen` performs the restore on its own socket.",
+    };
+}
+
+/** Why a sync would help, by code ({@link syncReasons}). */
+export const SYNC_REASON_CODES = Object.freeze([
+    "COVERAGE_GAPS",
+    "QUEUE_OVERFLOW",
+    "LAST_SYNC_UNFINISHED",
+    "NEVER_SYNCED",
+    "UNREADABLE_MESSAGES",
+]);
+
+/** A gap Zalo itself reported: it dropped messages from this device's offline queue (./self-heal.js). */
+const DROPPED_BY_ZALO = /^queue-(evicted|reset)/;
+
+/**
+ * Why a sync from the phone would help this account now, and what is known about the last one. Only what this machine
+ * knows: `unknown` says in words what it does not, and nothing is inferred from it.
+ *
+ * | code | when |
+ * |---|---|
+ * | `COVERAGE_GAPS` | windows in which the connection was down are pending (`count`, `since`) |
+ * | `QUEUE_OVERFLOW` | some of them are messages Zalo dropped from the offline queue |
+ * | `LAST_SYNC_UNFINISHED` | the last sync stopped before it had everything (`count`: conversations left, if known) |
+ * | `NEVER_SYNCED` | no sync from the phone has finished on this machine |
+ * | `UNREADABLE_MESSAGES` | end-to-end encrypted messages are stored without their text (`count`) |
+ *
+ * @param {number} [now]
+ * @returns {{syncReasons: Array<{code: string, count: number|null, since: string|null}>, lastSync: object,
+ *   lastRun: object|null, lastConnectedAt: string|null, sinceLastConnectedMs: number|null, unknown: string[]}}
+ */
+export function syncReasons(now = Date.now()) {
+    const iso = (t) => (Number(t) > 0 ? new Date(Number(t)).toISOString() : null);
+    const reasons = [];
+    const add = (code, count = null, since = null) => reasons.push({ code, count, since: iso(since) });
+    const unknown = [];
+
+    // A daemon's planned idle windows are not a loss: they are read back when it wakes.
+    const gaps = getPendingSyncGaps().filter(isAlarmingGap);
+    const dropped = gaps.filter((g) => DROPPED_BY_ZALO.test(String(g.reason)));
+    if (gaps.length) add("COVERAGE_GAPS", gaps.length, gaps[0].fromTs);
+    if (dropped.length) add("QUEUE_OVERFLOW", dropped.length, dropped[0].fromTs);
+
+    const okAt = Number(getSyncState("lastSyncOkAt")) || null;
+    const okFrom = getSyncState("lastSyncOkFrom");
+    // An older version kept only the last run's window: one that began at the start was a full one.
+    const fullAt =
+        Number(getSyncState("fullSyncOkAt")) || (okAt && okFrom !== null && Number(okFrom) <= 0 ? okAt : null);
+    const run = lastRun(now);
+    const ranges = countSyncRanges();
+    const left = ranges.pending + ranges.failed;
+    if (run ? run.unfinished : left > 0)
+        add("LAST_SYNC_UNFINISHED", left || null, run?.askedAt && Date.parse(run.askedAt));
+    if (!okAt) add("NEVER_SYNCED");
+    else if (!fullAt) unknown.push("Whether the full history was ever synced: only that a sync of a period finished.");
+
+    const unreadable = countUnreadable();
+    if (unreadable.count) add("UNREADABLE_MESSAGES", unreadable.count, unreadable.oldest);
+    unknown.push(
+        "Encrypted messages stored without their text by an older version are not counted.",
+        "After how long away Zalo itself suggests a sync: compare sinceLastConnectedMs with a limit of your own.",
+    );
+
+    const connectedAt = Number(getSyncState("lastConnectedAt")) || null;
+    return {
+        syncReasons: reasons,
+        lastSync: { at: iso(okAt), from: okFrom === null ? null : iso(okFrom), fullAt: iso(fullAt) },
+        lastRun: run,
+        lastConnectedAt: iso(connectedAt),
+        sinceLastConnectedMs: connectedAt ? Math.max(0, now - connectedAt) : null,
+        unknown,
     };
 }

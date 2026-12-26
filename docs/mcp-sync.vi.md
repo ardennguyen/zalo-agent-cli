@@ -30,6 +30,14 @@ xem job mới nhất hoặc `{"state":"idle"}`. Job messages còn có `eventLoop
 restore giải mã và lưu các lô trong một worker thread riêng; `store` trong kết quả cho biết
 các lô được lưu ở đâu, bao nhiêu transaction và transaction dài nhất.
 
+`progress` cho biết job đang ở đâu, dưới dạng dữ liệu (để client vẽ thông báo): `phase`
+(`waiting-for-phone`, `preparing`, `running`, `paused` khi Zalo trên điện thoại đang nghỉ,
+rồi `done`, `nothing-to-do`, `cancelled` hoặc `failed`), `percent` cùng `done` và `total`
+(số hội thoại điện thoại đã trả lời; `null` khi chưa biết, không bao giờ đoán), `askedAt`
+và `askEndsAt` (lúc hỏi điện thoại và lúc yêu cầu đó hết hạn), `confirmedAt`, `pausedAt`,
+`complete` và `code`; thời gian là epoch ms. Các bước media và boards đếm tệp và hội thoại
+theo cùng cách.
+
 Messages nhận `days` (số nguyên dương, tối đa 36500) **hoặc** `from` (ngày UTC
 hợp lệ YYYY-MM-DD). Bỏ cả hai để lấy mọi lịch sử điện thoại còn giữ. Khoảng
 thời gian áp dụng cho tất cả hội thoại, không giới hạn một nhóm. `waitMs` tùy
@@ -75,9 +83,17 @@ Phải báo đúng kết quả `partial`, `timeout`, `socket-lost` hoặc chưa 
 Runner giữ dữ liệu đã nhận; bộ theo dõi job không thêm thao tác ghi database.
 Lỗi trả `state: "failed"` và `error`; luôn nhả khóa stage.
 Điện thoại từ chối yêu cầu, hủy, đang bận, thiếu dung lượng hoặc đã đăng xuất
-cũng làm job thất bại, với lý do đó trong `error`: không khôi phục gì và không
+cũng làm job thất bại, với lý do đó trong `error` và một mã trong `errorCode`
+(`PHONE_REJECTED`, `PHONE_CANCELLED`, `PHONE_BUSY`, `PHONE_LOW_STORAGE`,
+`PHONE_SIGNED_OUT`, `PHONE_IDLE`, `PHONE_NOT_CONFIRMED` khi không ai trả lời kịp,
+`NO_SPACE` khi ổ đĩa phía này đầy): không khôi phục gì và không
 ghi nhận là đã đồng bộ. Chỉ các xác nhận từ điện thoại mới tính là `confirmed`,
 và thời gian chờ xác nhận là mười phút.
+
+`zalo_coverage` còn cho biết vì sao nên đồng bộ (`syncReasons`: `COVERAGE_GAPS`,
+`QUEUE_OVERFLOW`, `LAST_SYNC_UNFINISHED`, `NEVER_SYNCED`, `UNREADABLE_MESSAGES`, mỗi mục có
+`count` và `since`), lần chạy gần nhất (`lastRun`), `sinceLastConnectedMs`, và trong
+`unknown` những gì máy chủ này không thể biết.
 
 Dùng `requestId` riêng dài 1–64 ký tự (`A-Z a-z 0-9 . _ : -`) cho lần chạy mới.
 Sau timeout phía client, thử lại cùng khóa **và tham số**: khi job còn được giữ,

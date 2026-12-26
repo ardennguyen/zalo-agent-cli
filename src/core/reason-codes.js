@@ -8,7 +8,14 @@
  * | `DB_BUSY`           | the account's message database was busy (another writer held it) |
  * | `ACCOUNT_HELD`      | another process or machine holds the account (its daemon, another sync) |
  * | `NOT_SIGNED_IN`     | the account has no usable login |
- * | `PHONE_NOT_CONFIRMED` | the phone did not confirm the restore |
+ * | `PHONE_REJECTED`    | the person refused the sync on the phone |
+ * | `PHONE_CANCELLED`   | the person cancelled the sync on the phone |
+ * | `PHONE_BUSY`        | the phone is syncing or backing up something else |
+ * | `PHONE_LOW_STORAGE` | the phone has no room to prepare the sync |
+ * | `PHONE_IDLE`        | Zalo went idle on the phone and stopped answering |
+ * | `PHONE_SIGNED_OUT`  | the phone is signed out of Zalo (not this account's login here: `NOT_SIGNED_IN`) |
+ * | `PHONE_NOT_CONFIRMED` | nobody confirmed on the phone before the request ended |
+ * | `NO_SPACE`          | the disk on this side is full |
  * | `RATE_LIMITED`      | Zalo asked to slow down |
  * | `CONNECTION_LOST`   | the connection closed before the stage finished |
  * | `TIMED_OUT`         | the stage ran out of time |
@@ -20,6 +27,15 @@
  */
 
 const PATTERNS = [
+    // What the phone said (src/zalo/transfer-sync/transfer.js) comes first: "signed out" there is the phone, not this
+    // account's login.
+    ["PHONE_REJECTED", /you rejected the sync request|declined on the phone/i],
+    ["PHONE_CANCELLED", /sync request was cancelled on your phone/i],
+    ["PHONE_BUSY", /your phone is busy/i],
+    ["PHONE_LOW_STORAGE", /your phone is low on storage/i],
+    ["PHONE_SIGNED_OUT", /your phone is signed out of Zalo/i],
+    ["PHONE_IDLE", /your phone went idle/i],
+    ["NO_SPACE", /ENOSPC|no space left|SQLITE_FULL|database or disk is full/i],
     ["DB_BUSY", /database is locked|SQLITE_BUSY|database is busy/i],
     [
         "ACCOUNT_HELD",
@@ -31,11 +47,11 @@ const PATTERNS = [
     ],
     [
         "PHONE_NOT_CONFIRMED",
-        /phone (did not|didn't|never) confirm|declined on the phone|no confirmation from the phone/i,
+        /phone (did not|didn't|never) (confirm|answer the sync prompt)|no confirmation from the phone/i,
     ],
     ["RATE_LIMITED", /\b221\b|rate.?limit|too many requests|slow down/i],
     ["CONNECTION_LOST", /socket closed|connection (closed|reset|lost)|ECONNRESET|socket hang up/i],
-    ["TIMED_OUT", /timed? ?out|timeout/i],
+    ["TIMED_OUT", /timed? ?out|timeout|confirmed but served no messages/i],
     ["NOT_A_MEMBER", /not in it|does not include group|not a member|no longer in the group/i],
     ["NO_ZCLOUD", /no zcloud plan/i],
     ["NOTHING_TO_DO", /nothing (waiting|to do|new)|0 waiting/i],

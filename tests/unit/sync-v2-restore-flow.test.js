@@ -21,6 +21,7 @@ import {
     setSyncRangeStatus,
 } from "../../src/core/db.js";
 import { STORE_SLICE, SyncV2 } from "../../src/core/sync-v2/index.js";
+import { lastRun } from "../../src/core/sync-v2/progress.js";
 import { isSealed, readSealedJson, scopeOfDir } from "../../src/core/keystore/index.js";
 import { FAKE, installQueuePulls, startFakeZalo } from "../helpers/fake-zalo/index.js";
 import { fakeCodecs, installFakePhone } from "../helpers/fake-zalo/phone.js";
@@ -222,8 +223,29 @@ describe("a restore against the fake phone", () => {
         assert.ok(getSyncState("lastSyncOkAt"));
     });
 
+    it("tells where it is as data, from the prompt to the end, paused while the phone is idle", async () => {
+        const { events } = await run({ pauseFirst: true });
+        const seen = events.filter((e) => e.phase === "state").map((e) => e.progress);
+        const phases = seen.map((p) => p.phase).filter((p, i, all) => p !== all[i - 1]);
+        assert.deepEqual(phases, ["waiting-for-phone", "preparing", "running", "paused", "running", "done"]);
+        const [first] = seen;
+        assert.ok(first.askedAt > 0 && first.askEndsAt > first.askedAt, "when it was asked, and when that ends");
+        const last = seen.at(-1);
+        assert.deepEqual([last.percent, last.done, last.total, last.complete], [100, 2, 2, true]);
+        const percents = seen.map((p) => p.percent).filter((p) => p !== null);
+        assert.deepEqual(
+            percents,
+            [...percents].sort((a, b) => a - b),
+        );
+        assert.equal(lastRun().state, "ended");
+        assert.equal(lastRun().unfinished, false);
+        assert.ok(getSyncState("fullSyncOkAt"), "everything was asked for, once");
+    });
+
     it("a phone that says no ends the run with its own reason, releases as failed, and records nothing", async () => {
-        const { error, phone } = await run({ outcome: "decline" });
+        const { error, phone, events } = await run({ outcome: "decline" });
+        const end = events.filter((e) => e.progress).at(-1).progress;
+        assert.deepEqual([end.phase, end.code, end.percent], ["failed", "PHONE_REJECTED", null]);
         assert.ok(error);
         assert.equal(error.reason, "phone-rejected");
         assert.deepEqual(

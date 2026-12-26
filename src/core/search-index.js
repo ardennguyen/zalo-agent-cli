@@ -6,10 +6,13 @@
  * a search that comes while the index is being built waits for it, without holding the loop, up to a limit, and is
  * then refused with how far the build is.
  *
+ * The same thread then builds the index the attachment download queue reads (src/core/db.js `buildQueueIndex`); until it
+ * is there the queue is read the old way.
+ *
  * One builder per process (a daemon serves one account).
  */
 import { Worker } from "node:worker_threads";
-import { configureSearchIndex, ensureSearchIndex, isDbOpen, writerSecrets } from "./db.js";
+import { configureSearchIndex, ensureSearchIndex, isDbOpen, queueIndexReady, writerSecrets } from "./db.js";
 import { startHeartbeat } from "./worker-heartbeat.js";
 
 /** How long a search waits for the index being built before it is refused, by default. */
@@ -38,7 +41,7 @@ function indexReady() {
  * @param {(line: string) => void} [o.log]
  * @param {URL|string} [o.workerUrl] - the builder's entry (tests may bring their own)
  * @param {number} [o.stepMs] - how long one step of the builder may run
- * @returns {{ready: Promise<boolean>, state: () => {state: string, phase?: string, done?: number, total?: number|null,
+ * @returns {{ready: Promise<boolean>, queue: Promise<boolean>, state: () => {state: string, phase?: string, done?: number, total?: number|null,
  *   error?: string}, stop: () => Promise<void>}}
  */
 export function startSearchIndexBuilder({
@@ -48,15 +51,23 @@ export function startSearchIndexBuilder({
 } = {}) {
     configureSearchIndex({ budgetMs: 0 });
     if (current) return current;
-    if (!isDbOpen() || indexReady()) {
-        current = { ready: Promise.resolve(true), state: () => ({ state: "ready" }), stop: async () => {} };
+    const searchDone = !isDbOpen() || indexReady();
+    if (!isDbOpen() || (searchDone && queueIndexReady())) {
+        const yes = Promise.resolve(true);
+        current = { ready: yes, queue: yes, state: () => ({ state: "ready" }), stop: async () => {} };
         return current;
     }
     const db = writerSecrets();
     if (!db) {
         // An in-memory database (a test): build inline, as a CLI does.
         configureSearchIndex({ budgetMs: 2000 });
-        current = { ready: Promise.resolve(false), state: () => ({ state: "inline" }), stop: async () => {} };
+        const no = Promise.resolve(searchDone);
+        current = {
+            ready: no,
+            queue: Promise.resolve(false),
+            state: () => ({ state: "inline" }),
+            stop: async () => {},
+        };
         return current;
     }
     const beat = startHeartbeat();
@@ -64,13 +75,19 @@ export function startSearchIndexBuilder({
         workerData: { db, heartbeat: beat.buffer, ...(Number.isFinite(stepMs) && { stepMs }) },
     });
     worker.unref();
-    let status = { state: "building", phase: "fold", done: 0, total: null };
+    // An index complete before this start: searches do not wait, only the download queue's index is built.
+    let status = searchDone ? { state: "ready" } : { state: "building", phase: "fold", done: 0, total: null };
     let settle;
     const ready = new Promise((r) => {
         settle = r;
     });
+    if (searchDone) settle(true);
+    let settleQueue;
+    const queue = new Promise((r) => {
+        settleQueue = r;
+    });
     const finish = (ok, error) => {
-        beat.stop();
+        if (status.state !== "building") return;
         if (ok) {
             status = { state: "ready" };
             log("[search] the search index is built");
@@ -86,14 +103,26 @@ export function startSearchIndexBuilder({
         if (m?.progress) status = { state: "building", ...m.progress };
         else if (m?.ready) finish(true);
         else if (m?.error) finish(false, m.error);
+        else if (m?.queueReady) {
+            log("[media] the download queue's index is built");
+            settleQueue(true);
+        } else if (m?.queueError) {
+            log(
+                `[media] the download queue's index could not be built (${m.queueError}); the queue is read without it`,
+            );
+            settleQueue(false);
+        }
     });
     worker.on("error", (e) => finish(false, e?.message || String(e)));
     worker.on("exit", (code) => {
-        if (status.state === "building") finish(false, `exit ${code}`);
+        beat.stop();
+        finish(false, `exit ${code}`);
+        settleQueue(false);
     });
-    log("[search] building the search index beside the daemon");
+    if (!searchDone) log("[search] building the search index beside the daemon");
     current = {
         ready,
+        queue,
         state: () => ({ ...status }),
         async stop() {
             beat.stop();

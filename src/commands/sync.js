@@ -2103,20 +2103,24 @@ function jobProgress(event) {
 
 let phoneSeen = null;
 
+/** The restore's phases that only come once the phone has accepted (a daemon of an older version sends no `progress`). */
+const AFTER_CONFIRM = new Set(["resolve", "messages", "progress"]);
+
 /**
- * The phone prompt's steps from the restore's status phases: the prompt shows (confirm), then the first later phase
- * means it was confirmed.
+ * One event of a restore, for the job: the phone prompt's steps (the prompt shows, the phone accepted) and where the
+ * restore is (`progress`, src/core/sync-v2/progress.js).
  *
- * @param {string} phase
+ * @param {{phase: string, progress?: object}} event
  */
-function phoneProgress(phase) {
+function restoreProgress({ phase, progress }) {
     if (phase === "confirm") {
         if (phoneSeen !== "waiting") jobProgress({ type: "phone", state: "waiting" });
         phoneSeen = "waiting";
-    } else if (phoneSeen === "waiting") {
+    } else if (phoneSeen !== "confirmed" && (progress?.confirmedAt || AFTER_CONFIRM.has(phase))) {
         jobProgress({ type: "phone", state: "confirmed" });
         phoneSeen = "confirmed";
     }
+    if (progress) jobProgress({ type: "progress", stage: "messages", progress });
 }
 
 async function runUnifiedSync(activeAcc, opts, jsonMode) {
@@ -2237,8 +2241,9 @@ async function runUnifiedSync(activeAcc, opts, jsonMode) {
                     fullResync: Boolean(opts.fullResync),
                     waitMs: Math.max(CONFIRM_WAIT_MS / 1000, Number(opts.wait) || 0) * 1000,
                 },
-                onEvent: ({ phase, detail }) => {
-                    phoneProgress(phase);
+                onEvent: (event) => {
+                    const { phase, detail } = event;
+                    restoreProgress(event);
                     if (phase === "confirm") warning(detail);
                     else if (detail) info(`  ${detail}`);
                 },
@@ -2343,8 +2348,9 @@ async function runUnifiedSync(activeAcc, opts, jsonMode) {
                                     keepAlive: false,
                                     reconnect: () => reconnectListener(api),
                                     onSelfName: (name) => updateAccountName(activeAcc.ownId, name),
-                                    onStatus: ({ phase, detail }) => {
-                                        phoneProgress(phase);
+                                    onStatus: (event) => {
+                                        const { phase, detail } = event;
+                                        restoreProgress(event);
                                         if (phase === "confirm") warning(detail);
                                         else if (detail) info(`  ${detail}`);
                                     },

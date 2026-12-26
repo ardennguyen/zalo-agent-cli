@@ -68,6 +68,7 @@ import {
 import { createBatchDownloader } from "../../zalo/transfer-sync/download.js";
 import { createDownloadFetch } from "../../zalo/download-fetch.js";
 import { coveredAfter, planRanges, rangeStatusAfter } from "./ranges.js";
+import { RUN_BEAT_MS, createSyncProgress, recordRun } from "./progress.js";
 import {
     CONFIRM_WAIT_MS,
     DISPOSE_REASON,
@@ -227,6 +228,8 @@ export function recordRestoreSuccess(win, opts = {}) {
     // How far back this run actually covered, so a later, WIDER sync is not
     // silently skipped by the freshness debounce.
     setSyncState("lastSyncOkFrom", String(win.from));
+    // The last run may be a short window; that everything was fetched once is remembered by itself.
+    if (Number(win.from) <= FULL_HISTORY_FROM) setSyncState("fullSyncOkAt", now);
     let resolvedGaps = 0;
     if (opts.resolveGaps) {
         for (const g of getPendingSyncGaps()) {
@@ -823,13 +826,31 @@ export class SyncV2 {
         const loopDelay = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS });
         loopDelay.enable();
         this._loopDelay = loopDelay;
+        // Where the run is, as data beside the sentences (./progress.js): an event of its own, with no sentence, each
+        // time it changes. The record of the run follows each phase, and is refreshed while the run lives, so a killed
+        // one can be told.
+        let recorded = null;
+        const progress = createSyncProgress({
+            onChange: (p) => {
+                if (recorded?.phase !== p.phase || recorded.askedAt !== p.askedAt) recordRun(p);
+                recorded = p;
+                opts.onStatus?.({ phase: "state", detail: "", progress: p });
+            },
+        });
+        const beat = setInterval(() => recordRun(progress.snapshot()), RUN_BEAT_MS);
+        beat.unref?.();
+        this._progress = progress;
+        this._nothingToAsk = false;
         let res;
         try {
             res = await this._restoreRun(opts);
+            progress.ended(res, { nothing: this._nothingToAsk });
         } catch (e) {
             loopDelay.disable();
+            progress.failed(e);
             throw e;
         } finally {
+            clearInterval(beat);
             // The name lookups that ran beside the restore (never in its way): finished before it reports. A cancel
             // or a rate limit ends them quickly; what they did not get is queued below.
             // A finished task may queue another (the tier-3 ids queue their names), so wait until none is added.
@@ -919,6 +940,7 @@ export class SyncV2 {
             : REQUEST_RETRY_DELAYS_MS;
         const onStatus = typeof opts.onStatus === "function" ? opts.onStatus : () => {};
         const log = (m) => onStatus({ phase: "info", detail: m });
+        const progress = this._progress ?? createSyncProgress();
         // The key the phone offered at a QR login with auto sync ticked (a `transfer_after_login` control), when the
         // caller has one. Sent with the conversation request only.
         const tempKey = typeof opts.tempKey === "string" ? opts.tempKey : "";
@@ -1077,6 +1099,9 @@ export class SyncV2 {
                 if (!s || s.abandoned) continue;
                 const ev = applyControl(s, { act: ctl.act, data: ctl.data });
                 if (ev.type === "batch" && ev.batch.msgUrl) downloader.start(ev.batch.msgUrl);
+                if (ev.type === "status") progress.phoneStatus(ev.cls.kind);
+                else if (ev.type === "batch" || ev.type === "failure")
+                    progress.arrived([...s.covered, ...s.failed], { counts: !s.recent });
                 if (ev.type === "status") {
                     if (ev.cls.status === 3) {
                         onStatus({
@@ -1214,14 +1239,18 @@ export class SyncV2 {
             if (!ok || !L.ws || L.ws.readyState > 1) return false;
             closeInfo = null;
             attachSocketTaps();
+            progress.reconnected();
             return true;
         };
 
-        const newSession = (kind, wantPartitions = []) => {
+        const newSession = (kind, wantPartitions = [], recentRound = false) => {
             const id = randId();
             // Completion is measured by coverage: every partition asked for has to come back in some
             // batch's `scopes`, or be reported as failed (see ../../zalo/transfer-sync/transfer.js).
-            sessions.set(id, createTransferSession({ kind, want: wantPartitions }));
+            const session = createTransferSession({ kind, want: wantPartitions });
+            // What the recent round brings comes again in the full rounds: it is not counted as progress.
+            if (recentRound) session.recent = true;
+            sessions.set(id, session);
             return id;
         };
 
@@ -1335,7 +1364,7 @@ export class SyncV2 {
         const requestSession = async (kind, wantPartitions, req, tempKey = "", delays = requestRetryDelaysMs) => {
             for (let attempt = 0; ; attempt++) {
                 const ek = zproto.generateKeyPair();
-                const sid = newSession(kind, wantPartitions);
+                const sid = newSession(kind, wantPartitions, kind === "msg" && req.priority === 0);
                 try {
                     const sent = await sendRequest(kind, sid, ek, req, tempKey);
                     return { ...sent, sid, ek };
@@ -1569,9 +1598,11 @@ export class SyncV2 {
                 batchSize: 2000,
                 queries: [{ partition: "", from: win.from, to: win.to, limit: 2147483647 }],
             };
+            const convAskedAt = Date.now();
             const convSent = await requestSession("conv", [], convRequest, tempKey, []);
             // Without the conversation list there is nothing to keep: an unanswered request ends the run here.
             if (convSent.unanswered) throw convSent.unanswered;
+            if (!convSent.socketClosed) progress.asked(waitMs, convAskedAt);
             let ekConv = convSent.ek;
             let convId = convSent.sid;
             let convWhy = convSent.socketClosed ? "socket-closed" : await waitDone(convId, waitMs);
@@ -1597,6 +1628,7 @@ export class SyncV2 {
                 channel.resetUssidx(0);
                 const retrySent = await requestSession("conv", [], convRequest, tempKey, []);
                 if (retrySent.unanswered) throw retrySent.unanswered;
+                if (!retrySent.socketClosed) progress.asked(waitMs);
                 const retryId = retrySent.sid;
                 ekConv = retrySent.ek;
                 convWhy = retrySent.socketClosed ? "socket-closed" : await waitDone(retryId, waitMs);
@@ -1830,6 +1862,7 @@ export class SyncV2 {
             if (!todo.length) {
                 // Everything was settled by earlier runs: nothing to ask, and nothing left unfinished.
                 onStatus({ phase: "messages", detail: "every conversation was already settled by an earlier run" });
+                this._nothingToAsk = true;
                 reason = "complete";
                 recordRestoreSuccess(win, { resolveGaps: true });
                 resumeInfo = { resumes: 0, rePrompted: false, ranges: { ...rangeInfo, ...countSyncRanges() } };
@@ -1838,6 +1871,7 @@ export class SyncV2 {
             const shards = [];
             for (let i = 0; i < todo.length; i += shardSize) shards.push(todo.slice(i, i + shardSize));
             onStatus({ phase: "messages", detail: `${todo.length} conversations in ${shards.length} batch(es)` });
+            progress.messages(todo.map((q) => q.partition));
 
             // ---- the recent round ----
             // As Zalo does before the full history: the most recent conversations, a page of messages each, at

@@ -147,7 +147,8 @@ export function searchCoverage({ threadId } = {}) {
  * One page of a search of the local cache.
  *
  * @param {object} opts
- * @param {string} opts.query - the keyword (cut to 100 characters, folded)
+ * @param {string} [opts.query] - the keyword (cut to 100 characters, folded); left out with `types`, the page lists the
+ *   messages of those types (a conversation's photos, files or links), whatever they say
  * @param {"fold"|"exact"} [opts.accents="fold"] - `fold`: "duoc" finds "được"; `exact`: accents must match (case may not)
  * @param {string} [opts.threadId]
  * @param {string} [opts.senderId]
@@ -157,7 +158,7 @@ export function searchCoverage({ threadId } = {}) {
  * @param {number} [opts.limit] - hits per page; omitted (or not a positive number) = every hit, in one page
  * @param {string} [opts.cursor] - `nextCursor` of the page before
  * @param {number} [opts.context=0] - messages shown before and after each hit, at most {@link MAX_CONTEXT}
- * @param {boolean} [opts.counts] - the tabs' numbers (default: on the first page only)
+ * @param {boolean} [opts.counts] - the tabs' numbers (default: on the first page only, and never without a keyword)
  * @param {string[]} [opts.excludeThreadIds] - conversations left out of the hits and the counts (hidden chats,
  *   src/core/hidden-chats.js); a page is still filled to `limit`
  * @returns {{
@@ -165,12 +166,13 @@ export function searchCoverage({ threadId } = {}) {
  *   hits: Array<{row: object, snippet: object, context?: {before: object[], after: object[]}}>,
  *   hasMore: boolean, nextCursor: string|null, counts: Record<string, number>|null, coverage: object
  * }}
- * @throws {Error} for an empty keyword or a cursor that is not ours
+ * @throws {Error} for no keyword and no types, or a cursor that is not ours
  */
 export function searchPage(opts = {}) {
     const kw = normalizeKeyword(opts.query);
-    if (!kw.norm) throw new Error("A search query is required.");
-    const accents = opts.accents === "exact" ? "exact" : "fold";
+    const types = resolveTypes(opts.types);
+    if (!kw.norm && !types) throw new Error("A search query is required (or `types`, to list messages of a type).");
+    const accents = kw.norm && opts.accents === "exact" ? "exact" : "fold";
     // No limit asked = every hit: nothing is capped unless the caller asked for a cap.
     const limit = Math.trunc(Number(opts.limit)) > 0 ? Math.trunc(Number(opts.limit)) : Infinity;
     const context = Math.min(MAX_CONTEXT, Math.max(0, Math.trunc(Number(opts.context)) || 0));
@@ -180,7 +182,7 @@ export function searchPage(opts = {}) {
         senderId: opts.senderId,
         since: opts.since,
         until: opts.until,
-        types: resolveTypes(opts.types),
+        types,
     };
     const after = decodeCursor(opts.cursor);
     const firstPage = after === null;
@@ -208,7 +210,7 @@ export function searchPage(opts = {}) {
     const page = hits.slice(0, limit);
 
     let counts = null;
-    if (opts.counts ?? firstPage) {
+    if (opts.counts ?? (firstPage && Boolean(kw.norm))) {
         counts = accents === "exact" ? exactCounts(filters, kw.keyword) : countSearchMatchesByType(filters);
         // Take a left-out conversation's own matches back off the numbers, so they show nothing of it.
         for (const id of excluded) {

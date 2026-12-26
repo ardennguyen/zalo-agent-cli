@@ -21,13 +21,15 @@ import {
 } from "../core/db.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { conversationDetails } from "../core/conversation-list.js";
+import { conversationStateReader, muteDetails } from "../core/conversation-state.js";
 import { describeReadState, readStateLabel } from "../core/read-state.js";
-import { pinnedConversations } from "../core/sync-v2/conv-state.js";
+import { pinnedEntries } from "../core/sync-v2/conv-state.js";
 import { leftUnreadReply, markConversationRead, unreadMarkAnchor } from "../core/receipts.js";
 import {
     AUTO_DELETE_TTLS,
     SEEN_ANCHOR_SCAN_DEPTH,
     forgetConversation,
+    muteDuration,
     newestMessageAnchor as newestAnchorFromSources,
     setConversationArchived,
     setConversationPinned,
@@ -94,6 +96,17 @@ function threadTypeOf(value) {
     return t === 0 || t === 1 ? t : null;
 }
 
+/** What `conv recent --state` prints after a name: `  [archived, muted, label: VIP]`, or nothing. */
+function stateLabel(c) {
+    const words = [
+        c.archived && "archived",
+        c.mutedUntil && (c.mutedUntil === -1 ? "muted" : `muted until ${new Date(c.mutedUntil).toLocaleString()}`),
+        c.labels?.length > 0 && `label: ${c.labels.map((l) => l.name).join(", ")}`,
+        c.autoDeleteTtl > 0 && `auto-delete ${c.autoDeleteTtl / 86_400_000}d`,
+    ].filter(Boolean);
+    return words.length ? `  [${words.join(", ")}]` : "";
+}
+
 /**
  * Register the `conv` command group.
  *
@@ -112,6 +125,7 @@ export function registerConvCommands(program, deps = {}) {
         .option("-n, --limit <n>", "Max results per type (default: all)", parseIntAtLeast(1))
         .option("--friends-only", "Show only friend conversations")
         .option("--groups-only", "Show only group conversations")
+        .option("--state", "Add archived, mutedUntil, labels, markedUnread and autoDeleteTtl (from the cache)")
         .option(
             "--include-hidden",
             "Show hidden conversations too: asks for the hidden-chat PIN (never pass it on the command line)",
@@ -163,6 +177,7 @@ export function registerConvCommands(program, deps = {}) {
                         localThreads.map((t) => String(t.threadId)),
                         activeAcc.ownId,
                     );
+                    const stateOf = opts.state ? conversationStateReader() : null;
                     const conversations = localThreads.map((t) => ({
                         threadId: t.threadId,
                         name: t.name,
@@ -171,6 +186,7 @@ export function registerConvCommands(program, deps = {}) {
                         lastActive: t.lastUpdate ? new Date(t.lastUpdate).toLocaleString() : "?",
                         readState: describeReadState(reads.get(String(t.threadId))),
                         ...conversationDetails(t, { ownId: activeAcc.ownId, read: reads.get(String(t.threadId)) }),
+                        ...stateOf?.(t.threadId),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                     }));
@@ -184,7 +200,8 @@ export function registerConvCommands(program, deps = {}) {
                             const id = c.threadId.padEnd(22);
                             const read = readStateLabel(c.readState).padEnd(18);
                             const gone = c.gone ? `  [gone: ${c.goneReason}]` : "";
-                            console.log(`  ${id}  ${c.type.padEnd(12)}  ${read}  ${c.name}${gone}`);
+                            const state = stateOf ? stateLabel(c) : "";
+                            console.log(`  ${id}  ${c.type.padEnd(12)}  ${read}  ${c.name}${gone}${state}`);
                         }
                         console.log();
                         info("Use thread_id with messaging commands:");
@@ -299,13 +316,17 @@ export function registerConvCommands(program, deps = {}) {
                 // A hidden chat is left out, as Zalo's list leaves it out (`u<id>`/`g<id>` entries).
                 const active = getActive();
                 const hidden = active ? await hiddenSetForCli(active.ownId, zaloApi(), { preferMirror: true }) : null;
-                const conversations = withoutHidden(
-                    pinnedConversations(result?.conversations),
-                    hidden,
-                    "exclude",
-                    (c) => c,
+                // Both tabs' pins; those of the Other tab are named again under `otherTabConvs`, as Zalo answers them.
+                const pins = withoutHidden(pinnedEntries(result), hidden, "exclude", (p) => p.threadId);
+                const other = pins.filter((p) => p.tab === "other").map((p) => p.raw);
+                output(
+                    {
+                        ...result,
+                        conversations: pins.map((p) => p.raw),
+                        ...(Array.isArray(result?.otherTabConvs) && { otherTabConvs: other }),
+                    },
+                    program.opts().json,
                 );
-                output({ ...result, conversations }, program.opts().json);
             } catch (e) {
                 error(e.message);
             }
@@ -384,10 +405,10 @@ export function registerConvCommands(program, deps = {}) {
                         ? `Moved conversation ${threadId} to Other (archived)`
                         : `Moved conversation ${threadId} back to Focused`,
                 );
-                if (result.needResync) {
+                if (result.needSync && result.archived !== archived) {
                     warning(
-                        "Zalo answered needResync: its archived list had moved on since it was read. " +
-                            "Check the result with `zalo-agent conv archived`.",
+                        "Zalo's archived list had changed on another device, and read again it does not show this " +
+                            "change. Check it with `zalo-agent conv archived`.",
                     );
                 }
             });
@@ -409,8 +430,13 @@ export function registerConvCommands(program, deps = {}) {
     conv.command("mute <threadId>")
         .description("Mute a conversation")
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
-        .option("-d, --duration <secs>", "Duration in seconds (-1 = forever)", "-1")
+        .option("-d, --duration <secs>", "How long: 1h, 4h, 8am (until the next 8:00), seconds, or -1 (forever)", "-1")
         .action(async (threadId, opts) => {
+            const duration = muteDuration(opts.duration);
+            if (duration === null) {
+                error(`Invalid --duration "${opts.duration}": use 1h, 4h, 8am, a number of seconds, or -1.`);
+                return;
+            }
             try {
                 // The session's signature is setMute(params, threadID, type) -- the options
                 // object comes FIRST. This used to pass (threadId, type,
@@ -420,7 +446,7 @@ export function registerConvCommands(program, deps = {}) {
                 // time: `conv mute` had never once worked. Same defect, and
                 // the same shape, as the `msg delete` arity bug.
                 const result = await getApi().setMute(
-                    { duration: Number(opts.duration), action: MUTE_ACTION.MUTE },
+                    { duration, action: MUTE_ACTION.MUTE },
                     threadId,
                     Number(opts.type),
                 );
@@ -1002,15 +1028,17 @@ export function registerConvCommands(program, deps = {}) {
             const raw = await zaloApi().getMute();
             // Zalo's answer: `{chatEntries: [{id, ...}], groupChatEntries: [{id, ...}]}`.
             const shown = await hiddenFilter(opts);
+            // Each entry as Zalo sent it, with `mutedUntil` and the advanced settings in words.
+            const entries = (list) => shown(list, (m) => m?.id).map((m) => ({ ...m, ...muteDetails(m) }));
             const result =
                 raw && typeof raw === "object"
                     ? {
                           ...raw,
                           ...(Array.isArray(raw.chatEntries) && {
-                              chatEntries: shown(raw.chatEntries, (m) => m?.id),
+                              chatEntries: entries(raw.chatEntries),
                           }),
                           ...(Array.isArray(raw.groupChatEntries) && {
-                              groupChatEntries: shown(raw.groupChatEntries, (m) => m?.id),
+                              groupChatEntries: entries(raw.groupChatEntries),
                           }),
                       }
                     : raw;
@@ -1020,7 +1048,11 @@ export function registerConvCommands(program, deps = {}) {
                     ["group", result?.groupChatEntries ?? []],
                 ]) {
                     info(`${entries.length} muted ${label}(s)`);
-                    for (const m of entries) console.log(`  ${m.id}  mode=${m.muteMode}  duration=${m.duration}`);
+                    for (const m of entries) {
+                        const until = m.mutedUntil > 0 ? new Date(m.mutedUntil).toLocaleString() : null;
+                        const when = until ? `until ${until}` : m.mutedUntil === -1 ? "until unmuted" : "ended";
+                        console.log(`  ${m.id}  ${when}`);
+                    }
                 }
             });
         } catch (e) {

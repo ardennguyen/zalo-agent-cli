@@ -342,8 +342,12 @@ export function createClientEvents({
             return true;
         },
 
-        /** A stored change of the read state (src/core/read-state.js); a pin is not one. */
+        /** A stored change of the read state (src/core/read-state.js); a pin is told as a `conversation_state`. */
         readState(change) {
+            if (change?.kind === "pin") {
+                const { threadId, isGroup, pinned, pinnedAt } = change;
+                return this.conversationState({ threadId, threadType: isGroup ? "group" : "dm", pinned, pinnedAt });
+            }
             if (!enabled() || (change?.kind !== "read" && change?.kind !== "unread_mark")) return false;
             const threadId = String(change.threadId);
             const threadType = change.isGroup ? "group" : "dm";

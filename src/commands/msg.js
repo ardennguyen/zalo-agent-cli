@@ -47,7 +47,7 @@ import {
 } from "../core/cached-message.js";
 import { addDetails, messageExtras, stickerOfRow, withReactions } from "../core/message-extras.js";
 import { withReceipts } from "../core/message-receipts.js";
-import { findSticker, fullSticker } from "../core/stickers.js";
+import { findSticker, fullSticker, searchStickers } from "../core/stickers.js";
 import {
     buildForwardReference,
     sendForward,
@@ -1420,8 +1420,19 @@ export function registerMsgCommands(program) {
 
     msg.command("sticker-list <keyword>")
         .description("Search stickers by keyword (returns sticker IDs)")
-        .action(async (keyword) => {
+        .option("--details", "Each sticker's category, type and picture address too")
+        .action(async (keyword, opts) => {
             try {
+                if (opts.details) {
+                    const stickers = await searchStickers(getApi(), keyword);
+                    output(stickers, program.opts().json, () => {
+                        info(`${stickers.length} sticker(s) found for "${keyword}"`);
+                        for (const s of stickers) {
+                            console.log(`  ${s.stickerId}  category ${s.categoryId ?? "?"}  ${s.url ?? ""}`);
+                        }
+                    });
+                    return;
+                }
                 const result = await getApi().getStickers(keyword);
                 output(result, program.opts().json, () => {
                     const ids = Array.isArray(result) ? result : [];

@@ -481,6 +481,13 @@ export function initDb(dbPath) {
     try {
         db.exec("ALTER TABLE conv_state ADD COLUMN reactSeenId TEXT");
     } catch {}
+    // Archived ("Other"), muted until (epoch ms, -1 until unmuted, 0 not muted) and the auto-delete time (ms, 0 off), as
+    // the account's own lists say (./conversation-state.js). Nullable: a row without one was in no list that was read.
+    for (const column of CONV_FACETS) {
+        try {
+            db.exec(`ALTER TABLE conv_state ADD COLUMN ${column} INTEGER`);
+        } catch {}
+    }
     // Repeated taps of one icon by one person count, as in Zalo; a row from before counts as one tap (upsertReaction).
     try {
         db.exec("ALTER TABLE reactions ADD COLUMN count INTEGER NOT NULL DEFAULT 1");
@@ -1575,7 +1582,9 @@ function searchWhere({ norm, threadId, senderId, since, until, types, walk = fal
     const like = `%${text.replace(/[\\%_]/g, "\\$&")}%`;
     const where = ["COALESCE(type, '') != 'deleted'"];
     const params = [];
-    if (searchReady) {
+    if (!text) {
+        // No word: the messages of a type, whatever they say (a photo has no text at all).
+    } else if (searchReady) {
         // The trigram index narrows to the rows holding the keyword (it needs three characters); the LIKE then makes
         // the match exact, so the index can only ever make a search faster, never change what it finds.
         if (!walk && [...text].length >= 3) {
@@ -1689,9 +1698,10 @@ function walkEnd({ threadId, until, after }) {
  * @param {object} spec - as {@link iterateSearchRows}
  */
 function* searchRows(spec) {
-    prepareSearch();
+    if (spec.norm) prepareSearch();
     // A filter by sender or type can leave few hits however common the word is, so those go straight to the index.
-    const walk = spec.paged && !spec.senderId && !spec.types?.length && isCommonKeyword(String(spec.norm ?? ""));
+    const walk =
+        spec.paged && spec.norm && !spec.senderId && !spec.types?.length && isCommonKeyword(String(spec.norm ?? ""));
     if (!walk) {
         const { stmt, params } = searchStatement(spec);
         yield* stmt.iterate(...params);
@@ -1717,7 +1727,7 @@ function* searchRows(spec) {
  * adds. Pages are keyed on `(timestamp, msgId)`, so a new message arriving between two pages cannot shift one.
  *
  * @param {object} spec
- * @param {string} spec.norm - the folded keyword
+ * @param {string} [spec.norm] - the folded keyword; without one, every message the other filters leave
  * @param {string} [spec.threadId]
  * @param {string} [spec.senderId]
  * @param {number} [spec.since] - epoch ms, inclusive
@@ -1755,7 +1765,7 @@ export function* iterateSearchRows(spec = {}) {
  */
 export function countSearchMatchesByType(spec = {}) {
     if (!db) throw new Error("Database not initialized");
-    prepareSearch();
+    if (spec.norm) prepareSearch();
     const { where, params } = searchWhere({ ...spec, types: undefined });
     const rows = db
         .prepare(
@@ -3499,6 +3509,9 @@ export function findMessageByClientId(cliMsgId, threadId = null) {
 /** Prepared client-id lookups, one set per open database (a new initDb makes a new connection). */
 const cliLookups = new WeakMap();
 
+/** The `conv_state` columns {@link storeConvFacet} writes. */
+export const CONV_FACETS = Object.freeze(["archived", "mutedUntil", "autoDeleteTtl"]);
+
 /** Pinned / unread-marked state for a conversation. Applies to DMs too. */
 export function upsertConvState(st) {
     if (!db) throw new Error("Database not initialized");
@@ -3521,6 +3534,43 @@ export function upsertConvState(st) {
             unreadMarkedAt: st.unreadMarked === undefined ? null : Number(st.unreadMarkedAt) || Date.now(),
             updatedAt: Date.now(),
         });
+}
+
+/**
+ * Store one facet of the conversations' state (./conversation-state.js): each entry of `values` that differs from what
+ * is stored, and with `whole` 0 for every stored conversation the list no longer has. One transaction.
+ *
+ * @param {"archived"|"mutedUntil"|"autoDeleteTtl"} column
+ * @param {Map<string, number>} values - thread id to value (0: not archived, not muted, off)
+ * @param {{whole?: boolean}} [opts] - `values` is the complete list
+ * @returns {Array<{threadId: string, value: number}>} what changed
+ */
+export function storeConvFacet(column, values, { whole = false } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (!CONV_FACETS.includes(column)) throw new Error(`not a conversation state column: ${column}`);
+    return db.transaction(() => {
+        const stored = new Map(
+            db
+                .prepare(`SELECT threadId, ${column} AS v FROM conv_state WHERE ${column} IS NOT NULL`)
+                .all()
+                .map((r) => [String(r.threadId), Number(r.v)]),
+        );
+        const next = new Map([...values].map(([id, v]) => [String(id), Number(v) || 0]));
+        if (whole) for (const id of stored.keys()) if (!next.has(id)) next.set(id, 0);
+        const write = db.prepare(
+            `INSERT INTO conv_state (threadId, ${column}, updatedAt) VALUES (?, ?, ?)
+             ON CONFLICT(threadId) DO UPDATE SET ${column} = excluded.${column}, updatedAt = excluded.updatedAt`,
+        );
+        const changed = [];
+        for (const [threadId, value] of next) {
+            const before = stored.get(threadId);
+            if (before === value) continue;
+            write.run(threadId, value, Date.now());
+            // Nothing stored read as 0: writing the 0 down is no change.
+            if ((before ?? 0) !== value) changed.push({ threadId, value });
+        }
+        return changed;
+    })();
 }
 
 /**

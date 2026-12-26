@@ -50,6 +50,7 @@ import { createCloudVerifier } from "../core/cloud-verify.js";
 import { attachUnknownActs } from "../core/unknown-acts.js";
 import { attachVoiceText, voiceTextFile } from "../core/voice-text.js";
 import { createReadStateSync, readStateEvent } from "../core/read-state.js";
+import { createConversationStateSync } from "../core/conversation-state.js";
 import { attachLastOnline } from "../core/last-online.js";
 import { groupEventNames, nameFor, personLabel, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
 import {
@@ -989,6 +990,10 @@ export function registerListenCommand(program) {
                     emitEvent(data, human);
                 },
             });
+            // Archived, muted, labelled, auto-delete, pins and unread marks: read again after a handshake and kept
+            // current from the controls (src/core/conversation-state.js). `--events conversation` prints the controls
+            // themselves. Same in `mcp start`.
+            createConversationStateSync({ tap: socketTap, getApi, log: (line) => console.error(`[listen] ${line}`) });
             // The cloud queue, kept current when the server says it may be stale (cmd 621): bounded, read-only,
             // never beside another stage (src/core/cloud-verify.js). Same in `listen` and `mcp start`.
             createCloudVerifier({

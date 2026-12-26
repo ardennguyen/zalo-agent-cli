@@ -387,7 +387,6 @@ describe("clientEvents: own messages, reactions and reads elsewhere (#83, #87)",
         const { events, all } = clientEvents();
         assert.equal(events.reaction(reaction(), stored({ changed: 0 })), false);
         assert.equal(events.reaction(reaction(), { stored: false, reason: "x" }), false);
-        assert.equal(events.readState({ kind: "pin", threadId: "t1" }), false);
         assert.equal(clientEvents({ watched: () => false }).events.own(own()), false);
         assert.deepEqual(all(), []);
     });
@@ -840,6 +839,17 @@ describe("clientEvents: what other people and the account's other devices change
         assert.deepEqual([got[3].what, got[3].changed], ["settings", [{ setting: "s", value: 1 }]]);
         assert.deepEqual([got[4].what, got[4].catchUp], ["auto_reply", true]);
         assert.equal(got[5].archived, true);
+    });
+
+    it("a pin set on another device is a change of the conversation, not of what was read", () => {
+        const { events, all } = clientEvents();
+        events.readState({ kind: "pin", threadId: "g1", isGroup: true, pinned: true, pinnedAt: 5 });
+        const [e, ...rest] = all();
+        assert.deepEqual(
+            [e.type, e.threadId, e.threadType, e.pinned, e.pinnedAt],
+            ["conversation_state", "g1", "group", true, 5],
+        );
+        assert.equal(rest.length, 0);
     });
 
     it("a group's poll, a block on sharing and the account's other lists, from their controls", () => {

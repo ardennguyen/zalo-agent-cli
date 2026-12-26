@@ -74,6 +74,57 @@ export function resolveLossyThreadId(lossy, threads, type) {
 }
 
 /**
+ * Both lists of a pinned-conversation answer in one, as Zalo reads them: the main tab's (`conversations`), then the
+ * pinned ones of the Other tab (`otherTabConvs`). The first is the top one of its tab.
+ *
+ * @param {object|null|undefined} res - what `getPinConversations()` answered
+ * @returns {Array<{raw: string, threadId: string, type: "group"|"dm"|null, tab: "main"|"other"}>}
+ */
+export function pinnedEntries(res) {
+    const seen = new Set();
+    const out = [];
+    for (const [list, tab] of [
+        [res?.conversations, "main"],
+        [res?.otherTabConvs, "other"],
+    ]) {
+        for (const raw of pinnedConversations(list)) {
+            const { threadId, type } = parsePinnedId(raw);
+            if (seen.has(threadId)) continue;
+            seen.add(threadId);
+            out.push({ raw: String(raw), threadId, type, tab });
+        }
+    }
+    return out;
+}
+
+/** Write the pins in the list's order (the first is the top one, so it gets the latest time), when it differs. */
+function storePins(ids, now) {
+    const pinned = getConvState().filter((r) => r.pinned);
+    const wanted = new Set(ids);
+    const changes = [];
+    for (const row of pinned) {
+        if (wanted.has(String(row.threadId))) continue;
+        upsertConvState({ threadId: row.threadId, pinned: false, pinnedAt: now });
+        changes.push({ threadId: String(row.threadId), pinned: false, pinnedAt: null });
+    }
+    // The stored order, as the conversation list sorts it. The same order keeps its times; another one is written whole:
+    // a new pin, a new order, or the upside-down order an earlier version stored.
+    const times = pinned.filter((r) => wanted.has(String(r.threadId))).map((r) => Number(r.pinnedAt) || 0);
+    const stored = pinned
+        .filter((r) => wanted.has(String(r.threadId)))
+        .sort((a, b) => (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0))
+        .map((r) => String(r.threadId));
+    const same = new Set(times).size === ids.length && stored.join() === ids.join();
+    if (!same) {
+        ids.forEach((threadId, i) => {
+            upsertConvState({ threadId, pinned: true, pinnedAt: now - i });
+            changes.push({ threadId, pinned: true, pinnedAt: now - i });
+        });
+    }
+    return changes;
+}
+
+/**
  * Pull pinned + unread state and write it to `conv_state`, reconciling rows
  * whose state was cleared on another device.
  *
@@ -81,45 +132,58 @@ export function resolveLossyThreadId(lossy, threads, type) {
  * @param {object} args.api - logged-in session (REST only; no socket)
  * @param {number} [args.now] - clock, for tests
  * @param {Array<{threadId: string, type: string}>} [args.threads] - cached threads; defaults to the cache
+ * @param {(facet: "pinned"|"unread", fetch: () => Promise<any>) => Promise<any>} [args.read] - runs each request (the
+ *   daemon reads again when a change arrived meanwhile, src/core/conversation-state.js)
  * @returns {Promise<{pinned: number, unpinned: number, unread: number, unmarked: number,
- *   unresolved: number, ambiguous: number, failures: Array<{what: string, reason: string}>}>}
+ *   unresolved: number, ambiguous: number, failures: Array<{what: string, reason: string}>,
+ *   changes: Array<{threadId: string, pinned: boolean, pinnedAt: number|null}
+ *     | {threadId: string, unreadMarked: boolean}>}>} `changes`: what was not stored that way before
  */
-export async function syncConvState({ api, now = Date.now(), threads } = {}) {
+export async function syncConvState({ api, now = Date.now(), threads, read = (_facet, fetch) => fetch() } = {}) {
     if (!api) throw new Error("syncConvState needs a logged-in api");
     const known = (threads || getRecentThreads(100000)).map((t) => ({
         threadId: String(t.threadId),
         type: t.type,
     }));
     const byId = new Map(known.map((t) => [t.threadId, t]));
-    const stats = { pinned: 0, unpinned: 0, unread: 0, unmarked: 0, unresolved: 0, ambiguous: 0, failures: [] };
-    const previous = getConvState();
+    const stats = {
+        pinned: 0,
+        unpinned: 0,
+        unread: 0,
+        unmarked: 0,
+        unresolved: 0,
+        ambiguous: 0,
+        failures: [],
+        changes: [],
+    };
+
+    // A list that failed to load says nothing about what is pinned or unread, so its reconciliation is skipped entirely --
+    // otherwise one failed request would unpin every conversation. Each list is written as soon as it was read.
 
     // --- pinned
-    let pinnedIds = null;
     try {
-        const res = await api.getPinConversations();
-        pinnedIds = new Set();
-        for (const raw of pinnedConversations(res?.conversations)) {
-            const { threadId } = parsePinnedId(raw);
+        const res = await read("pinned", () => api.getPinConversations());
+        const ids = [];
+        for (const { threadId } of pinnedEntries(res)) {
             // Only conversations the cache knows: a pin for a thread we have
             // never seen has nothing to attach to, and inventing a row would
             // make it look synced.
-            if (!byId.has(threadId)) {
-                stats.unresolved++;
-                continue;
-            }
-            pinnedIds.add(threadId);
+            if (byId.has(threadId)) ids.push(threadId);
+            else stats.unresolved++;
         }
+        const changes = storePins(ids, now);
+        stats.pinned = ids.length;
+        stats.unpinned = changes.filter((c) => !c.pinned).length;
+        stats.changes.push(...changes);
     } catch (e) {
         stats.failures.push({ what: "pinned", reason: e?.message || String(e) });
     }
 
     // --- unread marks
-    let unreadIds = null;
     try {
-        const res = await api.getUnreadMark();
+        const res = await read("unread", () => api.getUnreadMark());
         const d = res?.data || res || {};
-        unreadIds = new Map();
+        const unreadIds = new Map();
         for (const [list, type] of [
             [d.convsGroup, "group"],
             [d.convsUser, "dm"],
@@ -134,39 +198,24 @@ export async function syncConvState({ api, now = Date.now(), threads } = {}) {
                 unreadIds.set(r.threadId, Number(e?.ts) || now);
             }
         }
-    } catch (e) {
-        stats.failures.push({ what: "unread", reason: e?.message || String(e) });
-    }
-
-    // --- write, then reconcile. A list that failed to load says nothing about
-    // what is pinned or unread, so its reconciliation is skipped entirely --
-    // otherwise one failed request would unpin every conversation.
-    if (pinnedIds) {
-        // A pin already known keeps its time and a new one gets the next, as Zalo does: the list is ordered by it.
-        const pinnedAt = new Map(previous.filter((r) => r.pinned).map((r) => [String(r.threadId), r.pinnedAt]));
-        let next = now;
-        for (const threadId of pinnedIds) {
-            upsertConvState({ threadId, pinned: true, pinnedAt: pinnedAt.get(threadId) || next++ });
-            stats.pinned++;
-        }
-        for (const row of previous) {
-            if (row.pinned && !pinnedIds.has(String(row.threadId))) {
-                upsertConvState({ threadId: row.threadId, pinned: false, pinnedAt: now });
-                stats.unpinned++;
-            }
-        }
-    }
-    if (unreadIds) {
+        const marked = new Set(
+            getConvState()
+                .filter((r) => r.unreadMarked)
+                .map((r) => String(r.threadId)),
+        );
         for (const [threadId, ts] of unreadIds) {
             upsertConvState({ threadId, unreadMarked: true, unreadMarkedAt: ts });
             stats.unread++;
+            if (!marked.has(threadId)) stats.changes.push({ threadId, unreadMarked: true });
         }
-        for (const row of previous) {
-            if (row.unreadMarked && !unreadIds.has(String(row.threadId))) {
-                upsertConvState({ threadId: row.threadId, unreadMarked: false, unreadMarkedAt: now });
-                stats.unmarked++;
-            }
+        for (const threadId of marked) {
+            if (unreadIds.has(threadId)) continue;
+            upsertConvState({ threadId, unreadMarked: false, unreadMarkedAt: now });
+            stats.unmarked++;
+            stats.changes.push({ threadId, unreadMarked: false });
         }
+    } catch (e) {
+        stats.failures.push({ what: "unread", reason: e?.message || String(e) });
     }
     return stats;
 }

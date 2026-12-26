@@ -38,6 +38,7 @@ import { ZaloApiError } from "../errors.js";
 import { openSession } from "../kernel/cipher.js";
 import { callEndpoint } from "../kernel/endpoint.js";
 import { preParse } from "../kernel/json-ids.js";
+import { repeatFields } from "../repeat-rule.js";
 
 // ── Constants (spec-boards 0) ───────────────
 
@@ -403,7 +404,7 @@ export const POLL_CREATE = Object.freeze({
         question: a.question,
         options: a.options,
         expired_time: a.expiredTime,
-        pinAct: false,
+        pinAct: a.pin,
         allow_multi_choices: a.allowMultiChoices,
         allow_add_new_option: a.allowAddNewOption,
         is_hide_vote_preview: a.hideVotePreview,
@@ -472,7 +473,8 @@ export const POLL_ADD_OPTIONS = Object.freeze({
 
 /**
  * A group reminder's topic body, in the expected order:
- * `grid, type, color, emoji, startTime, duration, params, [topicId,] repeat, [src,] imei, pinAct`.
+ * `grid, type, color, emoji, startTime, duration, params, [topicId,] repeat, [src,] imei, [repeatRule, onlyMe,]
+ * pinAct`.
  */
 function groupReminderBody(a, ctx, { update }) {
     const body = {
@@ -488,13 +490,15 @@ function groupReminderBody(a, ctx, { update }) {
     body.repeat = a.repeat;
     if (!update) body.src = CREATE_SRC;
     body.imei = ctx.imei;
+    Object.assign(body, a.extra);
     body.pinAct = update ? 2 : 0;
     return body;
 }
 
 /**
  * A DM reminder's `objectData`, in the expected order: `toUid, creatorUid, type,
- * color, emoji, startTime, duration, params, needPin, repeat`, then `src` on a create or `reminderId` on an edit.
+ * color, emoji, startTime, duration, params, needPin, repeat, [repeatRule, onlyMe]`, then `src` on a create or
+ * `reminderId` on an edit.
  */
 function dmReminderObject(a, { update }) {
     const o = {
@@ -508,6 +512,7 @@ function dmReminderObject(a, { update }) {
         params: a.params,
         needPin: false,
         repeat: a.repeat,
+        ...a.extra,
     };
     if (update) o.reminderId = a.topicId;
     else o.src = CREATE_SRC;
@@ -562,7 +567,7 @@ export const REMINDER_UPDATE_DM = Object.freeze({
     transform: topicReply,
 });
 
-/** `POST {group_board}/api/board/topic/remove`. */
+/** `POST {group_board}/api/board/topic/remove`: a group reminder or note. */
 export const REMINDER_REMOVE_GROUP = Object.freeze({
     host: BOARD_HOST,
     path: "/api/board/topic/remove",
@@ -821,6 +826,15 @@ export function boardMethods(s) {
             }),
 
         /**
+         * Remove a group note.
+         *
+         * @param {string|number} noteId
+         * @param {string} groupId
+         * @returns {Promise<any>}
+         */
+        removeNote: (noteId, groupId) => s.call(REMINDER_REMOVE_GROUP, { reminderId: noteId, threadId: groupId }),
+
+        /**
          * One page of a group's board: notes, pinned messages and polls. Page 2 and later take the cursor of the
          * page before (`boardCursor(items)`).
          *
@@ -841,8 +855,8 @@ export function boardMethods(s) {
          * Create a poll in a group.
          *
          * @param {{question: string, options: string[], expiredTime?: number, allowMultiChoices?: boolean,
-         *   allowAddNewOption?: boolean, hideVotePreview?: boolean, isAnonymous?: boolean}} options -
-         *   `expiredTime` in epoch ms, 0 for never
+         *   allowAddNewOption?: boolean, hideVotePreview?: boolean, isAnonymous?: boolean, pin?: boolean}} options -
+         *   `expiredTime` in epoch ms, 0 for never; `pin` pins it
          * @param {string} groupId
          * @returns {Promise<object>} the poll
          */
@@ -856,6 +870,7 @@ export function boardMethods(s) {
                 allowAddNewOption: Boolean(options?.allowAddNewOption),
                 hideVotePreview: Boolean(options?.hideVotePreview),
                 isAnonymous: Boolean(options?.isAnonymous),
+                pin: Boolean(options?.pin),
             }),
 
         /**
@@ -924,31 +939,35 @@ export function boardMethods(s) {
         /**
          * Create a reminder in a DM (type 0) or a group (type 1).
          *
-         * @param {{title: string, emoji?: string, startTime?: number, repeat?: number}} options - `startTime` in
-         *   epoch ms (now by default); `repeat` 0 none, 1 daily, 2 weekly, 3 monthly
+         * @param {{title: string, emoji?: string, startTime?: number, repeat?: number, days?: string[],
+         *   onlyMe?: boolean}} options - `startTime` in epoch ms (now by default); `repeat` 0 none, 1 daily, 2 weekly,
+         *   3 monthly, 4 yearly; `days` (MO to SU) of a weekly one; `onlyMe` reminds this account alone
          * @param {string} threadId
          * @param {number} [type] - 0 user (default), 1 group
          * @returns {Promise<object>} the reminder (a DM one has `reminderId`, a group one `id`)
          */
         createReminder: async (options, threadId, type) => {
             const kind = threadTypeOf(type);
+            const { repeat, onlyMe, extra } = repeatFields(options);
             const a = {
                 threadId,
                 creatorUid: String(s.ctx.uid),
                 color: TOPIC_COLOR,
                 emoji: options?.emoji ?? REMINDER_EMOJI,
                 startTime: options?.startTime ?? s.now(),
-                params: { title: options?.title },
-                repeat: options?.repeat ?? 0,
+                params: { title: options?.title, ...(onlyMe && { onlyMe: 1 }) },
+                repeat,
+                extra,
             };
             return s.call(kind === THREAD_TYPE.GROUP ? REMINDER_CREATE_GROUP : REMINDER_CREATE_DM, a);
         },
 
         /**
-         * Change a reminder. The reminder is read first, and every field not given keeps its current value.
+         * Change a reminder. The reminder is read first, and every field not given keeps its current value, the days
+         * it repeats on and its "only me" mark included.
          *
-         * @param {{topicId: string|number, title?: string, emoji?: string, startTime?: number, repeat?: number}}
-         *   options - `topicId` is the reminder's id
+         * @param {{topicId: string|number, title?: string, emoji?: string, startTime?: number, repeat?: number,
+         *   days?: string[], onlyMe?: boolean}} options - `topicId` is the reminder's id
          * @param {string} threadId
          * @param {number} [type] - 0 user (default), 1 group
          * @returns {Promise<object>}
@@ -958,7 +977,9 @@ export function boardMethods(s) {
             const kind = threadTypeOf(type);
             const topicId = options?.topicId;
             const cur = await currentReminder(s, topicId, threadId, kind);
-            const curParams = paramsObject(cur.params);
+            const curParams = { ...paramsObject(cur.params) };
+            const { repeat, onlyMe, extra } = repeatFields(options, { ...cur, params: curParams });
+            delete curParams.onlyMe;
             const a = {
                 threadId,
                 topicId,
@@ -966,8 +987,9 @@ export function boardMethods(s) {
                 color: typeof cur.color === "number" ? cur.color : TOPIC_COLOR,
                 emoji: options?.emoji ?? cur.emoji ?? REMINDER_EMOJI,
                 startTime: options?.startTime ?? cur.startTime ?? s.now(),
-                params: { ...curParams, title: options?.title ?? curParams.title },
-                repeat: options?.repeat ?? cur.repeat ?? 0,
+                params: { ...curParams, title: options?.title ?? curParams.title, ...(onlyMe && { onlyMe: 1 }) },
+                repeat,
+                extra,
             };
             return s.call(kind === THREAD_TYPE.GROUP ? REMINDER_UPDATE_GROUP : REMINDER_UPDATE_DM, a);
         },

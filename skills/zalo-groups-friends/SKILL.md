@@ -20,7 +20,7 @@ These are asked about first and take `dryRun` / `confirm` / `ticket` (see the za
 - `zalo_friend`: `reject`, `undo`, `remove`, `block`;
 - `zalo_conversation`: `unhide`, `hidden_pin_reset`, `delete`, `forget`;
 - `zalo_label`: `delete`, and `update` when the new list drops a label;
-- `zalo_poll` `lock`, `zalo_reminder` `remove`.
+- `zalo_poll` `lock`, `zalo_reminder` `remove`, `zalo_note` `remove`.
 
 ## Patterns
 
@@ -36,9 +36,9 @@ These are asked about first and take `dryRun` / `confirm` / `ticket` (see the za
 - **Hidden chats:** `hide` needs a PIN set; `unhide`, `hidden` and `hidden_pin` answer `pinRequired` with a one-time `secureUrl` where the owner types the PIN. Never ask for the PIN in chat.
 - **`delete` vs `forget`:** `delete` removes the conversation's history on Zalo for this account; `forget` removes only this machine's copy and contacts nobody.
 - **Labels:** `list`, `create` `{labelText, color?, emoji?}`, `rename` `{labelId|labelText, newText?, color?, emoji?}`, `assign`/`unassign` `{labelId|labelText, threadId|threadIds}`. Prefer these to the raw `update`.
-- **Polls (groups only):** `create` `{groupId, question, options (2+)}`, `info`, `vote` `{pollId, optionIds}`, `lock` closes it for everyone.
-- **Notes and pins:** `zalo_note` `create`/`edit`/`list` group notes; `pin_message`/`unpin_message` a cached text message in any chat.
-- **Reminders (DMs and groups):** `create` `{threadId, title, time?, repeat?}`, `list`, `edit`, `remove`; `info` and `responses` exist for group reminders only.
+- **Polls (groups only):** `create` `{groupId, question, options (2 to 30)}`, `info`, `vote` `{pollId, optionIds}`, `lock` closes it for everyone.
+- **Notes and pins:** `zalo_note` `create`/`edit`/`remove`/`list` group notes; `pin_item`/`unpin_item` a group's note, poll or reminder; `pin_message`/`unpin_message` a cached message in any chat.
+- **Reminders (DMs and groups):** `create` `{threadId, title, time?, repeat?, days?, onlyMe?}`, `list`, `edit`, `remove`; `info`, `responses` and `answer` exist for group reminders only.
 
 ## Acting for someone
 

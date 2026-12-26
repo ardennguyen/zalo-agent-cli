@@ -118,6 +118,7 @@ function fakeApi(answers = {}) {
             chat: host("chat"),
             group: host("group"),
             group_cloud_message: host("gcm"),
+            friend: host("friend"),
         },
     };
     const api = new Proxy(base, {
@@ -324,6 +325,7 @@ const HAPPY = {
         ["online", {}, "getFriendOnlines"],
         ["remove", { userId: PEER, confirm: true }, "removeFriend"],
         ["block", { userId: PEER, confirm: true }, "blockUser"],
+        ["blocked", {}, "http"],
         ["unblock", { userId: PEER }, "unblockUser"],
         ["last_online", { userId: PEER }, "lastOnline"],
         ["close", {}, "getCloseFriends", { getCloseFriends: [{ userId: PEER, displayName: "Lan" }] }],
@@ -926,6 +928,23 @@ describe("zalo_group details", () => {
             inviterAvatar: "https://pic.example/p.jpg",
             expiresAt: "2026-09-21T14:13:20.000Z",
         });
+    });
+
+    it("blocked adds the picture, and info the ids and flags Zalo keeps", async () => {
+        const more = {
+            getGroupBlockedMember: { blocked_members: [{ id: PEER, dName: "P", avatar: "https://pic.example/p.jpg" }] },
+            getGroupInfo: {
+                gridInfoMap: { [GROUP]: { groupId: GROUP, subType: 2, e2ee: 0, setting: { addMemberOnly: 1 } } },
+            },
+        };
+        const ask = async (args) => (await tools({ api: fakeApi(more).api }).call("zalo_group", args)).body;
+        const blocked = { action: "blocked", groupId: GROUP };
+        assert.equal("avatar" in (await ask(blocked)).members[0], false);
+        assert.equal((await ask({ ...blocked, details: true })).members[0].avatar, "https://pic.example/p.jpg");
+        const info = { action: "info", groupId: GROUP };
+        assert.equal("subType" in (await ask(info)), false);
+        const { globalId, subType, status, version, e2ee, approvalOn } = await ask({ ...info, details: true });
+        assert.deepEqual([globalId, subType, status, version, e2ee, approvalOn], [null, 2, null, null, 0, true]);
     });
 
     it("pending adds the picture and who added the person, null when they asked themselves", async () => {

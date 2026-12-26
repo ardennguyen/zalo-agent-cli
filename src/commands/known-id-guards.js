@@ -118,6 +118,9 @@ export const CLI_ID_GUARDS = {
     "group blocked": groupAt(0),
     "group note-create": groupAt(0),
     "group note-edit": groupAt(0),
+    "group note-remove": groupAt(0),
+    "group pin-item": groupAt(0),
+    "group unpin-item": groupAt(0),
     "group disperse": groupAt(0),
     "group invite-to": (cmd, args) => [
         ...person(0, "userId")(cmd, args),
@@ -150,7 +153,10 @@ export const CLI_ID_GUARDS = {
     "msg history": at(0, "threadId"),
     "msg typing": at(0, "threadId"),
     "friend info": person(0, "userId"),
-    "friend add": person(0, "userId"),
+    "friend add": (cmd, args) => [
+        ...person(0, "userId")(cmd, args),
+        ...(cmd.opts().group ? [{ id: cmd.opts().group, as: "group", field: "--group" }] : []),
+    ],
     "friend remove": person(0, "userId"),
     "friend block": person(0, "userId"),
     "friend unblock": person(0, "userId"),

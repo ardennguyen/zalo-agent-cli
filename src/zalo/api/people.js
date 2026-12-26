@@ -214,20 +214,23 @@ export const ALIAS_REMOVE = Object.freeze({
     reply: "session",
 });
 
-/** `POST {friend}/api/friend/sendreq` with the 1-1 chat source (`{src: 30, srcParams}`). */
+/**
+ * `POST {friend}/api/friend/sendreq`: where the request comes from is `reqsrc`, with `srcParams` for the sources that
+ * name a chat or a group. The 1-1 chat is the default.
+ */
 export const SEND_REQUEST = Object.freeze({
     host: "friend",
     path: "/api/friend/sendreq",
     cmd: 11424,
     method: "post",
-    body: ({ userId, msg }, ctx) => ({
+    body: ({ userId, msg, source = { src: REQ_SRC_CHAT, srcParams: { uidTo: userId } } }, ctx) => ({
         toid: userId,
         msg,
-        reqsrc: REQ_SRC_CHAT,
+        reqsrc: source.src,
         imei: ctx.imei,
         language: ctx.language,
         // A JSON string inside the JSON body, as the server expects it.
-        srcParams: JSON.stringify({ uidTo: userId }),
+        ...(source.srcParams && { srcParams: JSON.stringify(source.srcParams) }),
     }),
     reply: "session",
 });
@@ -532,13 +535,14 @@ export function peopleMethods(s) {
         removeFriendAlias: (friendId) => s.call(ALIAS_REMOVE, { friendId }),
 
         /**
-         * Send a friend request, as from a 1-1 chat.
+         * Send a friend request, as from a 1-1 chat unless `source` says otherwise.
          *
          * @param {string} msg - the message sent with it
          * @param {string} userId
+         * @param {{src: number, srcParams?: object}} [source] - Zalo's number for where it comes from
          * @returns {Promise<unknown>}
          */
-        sendFriendRequest: (msg, userId) => s.call(SEND_REQUEST, { msg, userId }),
+        sendFriendRequest: (msg, userId, source) => s.call(SEND_REQUEST, { msg, userId, source }),
 
         /**
          * Accept a friend request.

@@ -1696,7 +1696,7 @@ export function registerTools(
                         .optional()
                         .describe("VietQR transfer image; `text` replaces its caption"),
                     threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
-                    quoteMsgId: z.string().optional().describe("msgId of a cached text message to quote"),
+                    quoteMsgId: z.string().optional().describe("msgId of a cached text or picture message to quote"),
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()
@@ -3218,10 +3218,16 @@ export function registerTools(
                 limit: z.number().int().min(1).optional().describe("Hits per page (omit for all)"),
                 cursor: z.string().min(1).optional().describe("Previous page's nextCursor"),
                 context: z.number().int().min(0).max(10).default(0).describe("Messages around each hit (0-10)"),
+                counts: z
+                    .boolean()
+                    .optional()
+                    .describe(
+                        "Matches per type: default on the first page only; false skips them, faster for a common word",
+                    ),
             }),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         },
-        async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context }) => {
+        async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context, counts }) => {
             try {
                 // A daemon builds its search index beside it: a search that comes meanwhile waits for it, never
                 // building it inline (src/core/search-index.js).
@@ -3237,6 +3243,7 @@ export function registerTools(
                     limit,
                     cursor,
                     context,
+                    counts,
                     excludeThreadIds: hiddenIds(),
                 });
                 const threadNames = getThreadNames();
@@ -4415,7 +4422,7 @@ export function registerTools(
         {
             title: "Manage Zalo Friends and Friend Requests",
             description:
-                "Friends and friend requests. Read-only: status, sent_requests, received_requests, list, alias_list, online, close, last_online, find_phones, qr, common_groups, biz. Changing: send, accept, alias, unblock, block_feed. Guarded (`dryRun`, `confirm`): reject, undo, remove, block. userId is the numeric id (zalo_lookup_user finds it). Send requests sparingly: Zalo restricts heavy senders.",
+                "Friends and friend requests. Read-only: status, sent_requests, received_requests, list, alias_list, online, close, last_online, find_phones, qr, common_groups, biz. Changing: send, accept, alias, unblock, block_feed (stops userId seeing your posts). Guarded (`dryRun`, `confirm`): reject, undo, remove, block. userId is the numeric id (zalo_lookup_user finds it). Send requests sparingly: Zalo restricts heavy senders.",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),

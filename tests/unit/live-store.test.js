@@ -43,6 +43,7 @@ import {
     storeGroupEvent,
     noteBoardChange,
     storeReceipts,
+    groupEventSentence,
     storeGroupEventRow,
 } from "../../src/core/live-store.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
@@ -1088,6 +1089,76 @@ describe("group events become the system line a sync would restore", () => {
         assert.equal(row.timestamp, 1_790_198_411_011);
         assert.match(row.msgId, /^ge:/);
         assert.equal(JSON.parse(row.raw_data).groupEvent.data.groupName, "Renamed");
+    });
+
+    const membership = (type, over = {}) => ({
+        type,
+        threadId: G,
+        data: { sourceId: "71", updateMembers: [{ id: "72", dName: "New Person" }], time: "1790198411011", ...over },
+    });
+    const textOf = (event, opts) => {
+        const { msgId } = storeGroupEventRow(event, opts);
+        return groupRows().find((r) => r.msgId === msgId).text;
+    };
+
+    it("names who joined and who added them", () => {
+        insertMessage({ ...syncedRow("5", 1_000), senderId: "71", senderName: "Adder", type: "text", text: "hi" });
+        assert.equal(textOf(membership("join")), "New Person được Adder thêm vào nhóm");
+        assert.equal(
+            textOf(membership("join", { time: "1790198511011" }), { ownId: "71" }),
+            "New Person được bạn thêm vào nhóm",
+        );
+        assert.equal(
+            textOf(membership("join", { time: "1790198611011" }), { ownId: "72" }),
+            "Bạn được Adder thêm vào nhóm",
+        );
+    });
+
+    it("does not guess: an unknown actor is left out, and what Zalo shows no line for keeps the marker", () => {
+        assert.equal(textOf(membership("join")), "New Person được thêm vào nhóm");
+        const at = (n) => ({ time: String(1790198411011 + n * 100_000) });
+        assert.equal(textOf(membership("join", { sourceId: "72", ...at(1) })), "New Person đã tham gia nhóm");
+        assert.equal(textOf(membership("leave", { sourceId: "72", ...at(2) })), "New Person đã rời khỏi nhóm");
+        assert.equal(
+            textOf(membership("remove_member", { updateMembers: [], ...at(3) })),
+            "[group_event remove_member]",
+        );
+        // Someone who left quietly: the event names nobody, only who sent it.
+        insertMessage({ ...syncedRow("6", 1_000), senderId: "72", senderName: "Quiet", type: "text", text: "hi" });
+        assert.equal(
+            textOf(membership("leave", { sourceId: "72", updateMembers: [], ...at(4) })),
+            "[group_event leave]",
+        );
+        // The creator "joins" a group as it is made.
+        assert.equal(textOf(membership("join", { sourceId: "72", creatorId: "72", ...at(5) })), "[group_event join]");
+        // A new owner arrives among the deputies.
+        assert.equal(textOf(membership("add_admin", { creatorId: "72", ...at(6) })), "[group_event add_admin]");
+        // A person with no name among them.
+        assert.equal(
+            textOf(membership("join", { updateMembers: [{ id: "72", dName: "New Person" }, { id: "73" }], ...at(7) })),
+            "[group_event join]",
+        );
+    });
+
+    it("says each membership change in Zalo's words, our own account first, a long list counted", () => {
+        const say = (type, data, ownId = "1") => groupEventSentence(type, data, { threadId: G, ownId });
+        const people = (...ids) => ids.map((id) => ({ id, dName: `P${id}` }));
+        const by1 = (...ids) => ({ sourceId: "1", updateMembers: people(...ids) });
+        assert.equal(say("join", { sourceId: "1", updateMembers: people("1") }), "Bạn vừa tham gia nhóm");
+        assert.equal(say("remove_member", by1("2")), "P2 được bạn xóa khỏi nhóm");
+        assert.equal(say("block_member", by1("2", "3")), "P2, P3 bị bạn chặn khỏi nhóm này");
+        assert.equal(say("add_admin", by1("2")), "P2 đã được bổ nhiệm thành phó nhóm");
+        assert.equal(say("add_admin", { sourceId: "2", updateMembers: people("1") }), "Bạn đã trở thành phó nhóm");
+        assert.equal(say("remove_admin", by1("2")), "P2 đã không còn là phó nhóm");
+        assert.equal(
+            say("join", { sourceId: "2", updateMembers: people("3", "1") }, "1"),
+            "Bạn, P3 được thêm vào nhóm",
+        );
+        assert.equal(say("join", by1("2", "3", "4", "5")), "P2, P3, P4, P5 được bạn thêm vào nhóm");
+        assert.equal(say("join", by1("2", "3", "4", "5", "6")), "P2, P3, P4, và 2 người nữa được bạn thêm vào nhóm");
+        assert.equal(say("update_setting", by1("2")), null);
+        const lower = { sourceId: "9", updateMembers: [{ id: "9", dName: "an" }] };
+        assert.equal(say("leave", lower), "an đã rời khỏi nhóm", "a name stays as its owner writes it");
     });
 
     it("lets the synced row replace the placeholder, one for one", () => {

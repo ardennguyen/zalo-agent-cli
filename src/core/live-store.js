@@ -16,6 +16,7 @@ import fs from "node:fs";
 import {
     insertMessage,
     insertMessageIfAbsent,
+    lastSenderNameIn,
     getThreadDeleteMarker,
     getThreadType,
     runInTransaction,
@@ -42,7 +43,7 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { stepPause } from "./sync-v2/slices.js";
 import { emitConversationGone } from "./conversation-gone.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
-import { aliasSnapshot } from "./contact-names.js";
+import { aliasSnapshot, nameFor } from "./contact-names.js";
 import { exitReasonOf } from "./group-exit.js";
 import { recordGroupEventMembers } from "./known-ids.js";
 
@@ -896,6 +897,55 @@ const SYSTEM_LINE_EVENTS = new Set([
     "unpin_topic",
 ]);
 
+/** The system lines that say something happened to members. */
+const MEMBERSHIP_EVENTS = new Set(["join", "leave", "remove_member", "block_member", "add_admin", "remove_admin"]);
+
+/** From this many people on, a system line names the first three and counts the rest, as Zalo does. */
+const NAMES_COUNTED_FROM = 5;
+
+/**
+ * The sentence for a live membership event, in Zalo's own words ("A được B thêm vào nhóm"), or null when Zalo shows
+ * none or the event does not say who it is about: no people in it (someone who left quietly), a group's creator joining
+ * it, the owner in a list of deputies. The people come from `updateMembers[]`, our own account first; the event names
+ * who did it by uid only, and one whose name is not known is left out.
+ *
+ * @param {string} type - the event type, lower case
+ * @param {object} data - the event's data
+ * @param {{threadId: string, ownId?: string|null}} ctx
+ * @returns {string|null}
+ */
+export function groupEventSentence(type, data, { threadId, ownId = null }) {
+    if (!MEMBERSHIP_EVENTS.has(type)) return null;
+    const own = (id) => ownId !== null && String(id) === String(ownId);
+    const creator = data?.creatorId ? String(data.creatorId) : "";
+    const people = (Array.isArray(data?.updateMembers) ? data.updateMembers : [])
+        .filter((m) => m?.id && !(type === "add_admin" && String(m.id) === creator))
+        .sort((a, b) => Number(own(b.id)) - Number(own(a.id)));
+    const names = people.map((m) => (own(m.id) ? "bạn" : nameFor(m.id, m.dName)));
+    // Someone unnamed among them: the sentence would say it was only the others.
+    if (!names.length || names.some((n) => !n)) return null;
+    const by = data?.sourceId ? String(data.sourceId) : "";
+    const alone = people.length === 1 && String(people[0].id) === by;
+    if (type === "join" && alone && by === creator) return null;
+    const rest = names.length - 3;
+    const who =
+        names.length < NAMES_COUNTED_FROM ? names.join(", ") : `${names.slice(0, 3).join(", ")}, và ${rest} người nữa`;
+    const actor = !by || alone ? null : own(by) ? "bạn" : (nameFor(by) ?? lastSenderNameIn(threadId, by));
+    const did = actor ? `${actor} ` : "";
+    const line = {
+        join: () =>
+            by && !alone ? `được ${did}thêm vào nhóm` : own(people[0].id) ? "vừa tham gia nhóm" : "đã tham gia nhóm",
+        leave: () => "đã rời khỏi nhóm",
+        remove_member: () => `được ${did}xóa khỏi nhóm`,
+        block_member: () => `bị ${did}chặn khỏi nhóm này`,
+        add_admin: () =>
+            names.length === 1 && own(people[0].id) ? "đã trở thành phó nhóm" : "đã được bổ nhiệm thành phó nhóm",
+        remove_admin: () => "đã không còn là phó nhóm",
+    }[type]();
+    // Only our own "bạn" starts with a capital here: a person's name stays as they write it.
+    return `${own(people[0].id) ? `B${who.slice(1)}` : who} ${line}`;
+}
+
 /**
  * Store a live group event as the `group_event` row a sync would store.
  *
@@ -905,9 +955,10 @@ const SYSTEM_LINE_EVENTS = new Set([
  * socket delivered is thrown away.
  *
  * @param {object} event - the listener's group event
+ * @param {{ownId?: string|null}} [opts] - our uid, named "bạn" in the sentence as Zalo does
  * @returns {{stored: boolean, msgId?: string, reason?: string}}
  */
-export function storeGroupEventRow(event) {
+export function storeGroupEventRow(event, { ownId = null } = {}) {
     const type = String(event?.type || "").toLowerCase();
     if (!SYSTEM_LINE_EVENTS.has(type)) return { stored: false, reason: "not a system-line event" };
     const threadId = event?.threadId;
@@ -933,8 +984,12 @@ export function storeGroupEventRow(event) {
             senderId: String(d.sourceId || d.actorId || d.creatorId || ""),
             senderName: "",
             // The sync's text is the phone's localized sentence, which the event
-            // does not carry. Say what happened rather than invent the wording.
-            text: type === "update" && d.groupName ? `[group_event update: ${d.groupName}]` : `[group_event ${type}]`,
+            // does not carry. A membership change names its people, so say who;
+            // for the rest say what happened rather than invent the wording.
+            text:
+                type === "update" && d.groupName
+                    ? `[group_event update: ${d.groupName}]`
+                    : (groupEventSentence(type, d, { threadId: String(threadId), ownId }) ?? `[group_event ${type}]`),
             timestamp: ts,
             type: "group_event",
             raw_data: {

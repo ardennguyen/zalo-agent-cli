@@ -19,7 +19,7 @@ import {
     upsertThread,
 } from "../../src/core/db.js";
 import { storeLiveReaction } from "../../src/core/live-store.js";
-import { messageExtras, stickerOfRow, withReactions } from "../../src/core/message-extras.js";
+import { callOf, messageExtras, stickerOfRow, withReactions } from "../../src/core/message-extras.js";
 import { findSticker, fullSticker } from "../../src/core/stickers.js";
 import {
     ON_OPEN_MAX_BYTES,
@@ -33,6 +33,7 @@ import { sentMessageRecorded } from "../../src/core/upload-consume.js";
 import { createClientEvents } from "../../src/mcp/client-events.js";
 import { MessageBuffer } from "../../src/mcp/message-buffer.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { normalizeMessage } from "../../src/commands/mcp.js";
 
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
 
@@ -196,6 +197,49 @@ describe("what a history row says besides its text (#83, #85, #88)", () => {
             { start: 0, len: 5, st: "i,c_db342e" },
         ]);
         assert.equal(messageExtras(row("text", [att], { text: "something else" })).styles, undefined);
+    });
+
+    it("phoneCall: taken or not and why, the length and the kind, live and restored", () => {
+        const call = (action, params) => messageExtras(row("link", [{ kind: "link", action, params }])).phoneCall;
+        const missed = { duration: 0, reason: 2, isCaller: 0, calltype: 0 };
+        const not = { missed: true, video: false, duration: null };
+        assert.deepEqual(call("recommened.misscall", missed), { ...not, reason: "no_answer" });
+        for (const [reason, word] of [
+            [1, "busy"],
+            [3, "rejected"],
+            [4, "canceled"],
+            [5, "canceled"],
+            [undefined, null],
+        ])
+            assert.deepEqual(call("recommened.misscall", { ...missed, reason }), { ...not, reason: word });
+        const taken = { missed: false, reason: null, video: true, duration: 217 };
+        assert.deepEqual(call("recommened.calltime", JSON.stringify({ duration: 217, calltype: 1 })), taken);
+        assert.deepEqual(call("recommened.receivecall", { duration: 217, calltype: 1, reason: 3 }), taken);
+        assert.equal(call("recommened.link", {}), undefined);
+        assert.equal(call("recommened.groupcall", { callId: 1 }), undefined);
+        assert.equal(callOf(null), null);
+    });
+
+    it("phoneCall: on a live message too, and only on a call", () => {
+        const live = (msgType, content) =>
+            normalizeMessage({
+                type: 0,
+                threadId: "t2",
+                data: { msgId: "1", uidFrom: "t2", dName: "A", ts: "1790000000500", msgType, content },
+            });
+        const bubble = {
+            title: "sendBubbleMessage",
+            description: "Cuộc gọi",
+            href: "",
+            thumb: "",
+            childnumber: 0,
+            action: "recommened.misscall",
+            params: JSON.stringify({ duration: 0, reason: 2, isCaller: 0, calltype: 0 }),
+        };
+        const m = live("chat.recommended", bubble);
+        assert.deepEqual(m.phoneCall, { missed: true, reason: "no_answer", video: false, duration: null });
+        assert.equal("call" in m, false, "`call` is the sender's rule an agent reads: never a phone call");
+        assert.equal("phoneCall" in live("webchat", "hi"), false);
     });
 });
 

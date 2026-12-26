@@ -109,8 +109,8 @@ offsets themselves.
 ```bash
 zalo-agent msg send <gID> "đã nhận ạ" -t 1 --quote <msgId>
 ```
-Text messages only — Zalo has no native quote for a sticker/photo/file, and the
-command says so rather than failing inside the API. The quoted message must be in
+Text and picture messages (photo, GIF, doodle) only: the command refuses a
+sticker, file, video or link and says so. The quoted message must be in
 the local cache: its `cliMsgId` and bubble properties exist nowhere else. A running
 `listen`/`mcp` daemon caches messages as they arrive; `sync` and
 `msg history <threadId> -t <0|1>` backfill older ones.
@@ -306,7 +306,7 @@ To run **multiple Zalo accounts live at once**, launch one MCP server per accoun
 | `zalo_coverage` | Read-only: pending coverage gaps, resolved count, and the `sync --from <date>` run that restores them | — |
 | `zalo_sync` | Only after an explicit owner request: start a messages restore (phone confirmation), or a reactions, cloud, media or boards stage; returns immediately | `requestId`, `stage?`, `days?` or `from?`, `waitMs?`, `fullResync?` and `shardSize?` (messages only), `applyRemovals?` (reactions only), `threadId?`, `kinds?`, `limit?` (media, boards), `full?` (cloud) |
 | `zalo_sync_status` | Read progress/result, without another prompt; inspect result.reason before claiming a complete restore | `jobId?` |
-| `zalo_search_messages` | Search message text across the local SQLite cache (`zalo.db`), zero network calls; accent-insensitive by default (`duoc` finds `được`) | `query`, `threadId?`, `senderId?`, `since?`, `until?`, `last?`, `types?`, `accents` (`fold`/`exact`), `limit?` (omit for every hit; with it, pages by `cursor`), `cursor?`, `context` |
+| `zalo_search_messages` | Search message text across the local SQLite cache (`zalo.db`), zero network calls; accent-insensitive by default (`duoc` finds `được`) | `query`, `threadId?`, `senderId?`, `since?`, `until?`, `last?`, `types?`, `accents` (`fold`/`exact`), `limit?` (omit for every hit; with it, pages by `cursor`), `cursor?`, `context`, `counts?` |
 | `zalo_lookup_user` | Look up a Zalo user by phone, username, userId, or inspect own profile (`self: true`) | One of `self: true`, `phone`, `username`, `userId` |
 | `zalo_forward_message` | Forward a cached message (`msgId`) to `threadId` (`msg forward` parity) | `msgId`, `threadId`, `threadType?` |
 | `zalo_delete_message` | Delete a message from own view (`everyone: false`) or for everyone in a group (`everyone: true`) | `msgId`, `threadId`, `threadType?`, `cliMsgId?`, `senderId?`, `everyone?` |

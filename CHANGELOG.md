@@ -9,6 +9,36 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+Everything here came from [@kenshei](https://github.com/kenshei) (#105 to #109).
+
+#### Added
+
+- **A picture can be quoted** (#107). `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or
+  doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture. Stickers, files, videos
+  and links are still refused.
+- **A phone call says whether it was missed** (#109). Its text is "Cuộc gọi" either way. `zalo_get_history`,
+  `msg history --json` and the live messages (`zalo_get_messages`, `zalo_wait_for_message`, the webhook) now carry
+  `phoneCall`: `{missed, reason, video, duration}`. `missed` means nobody took the call and `reason` says why
+  (`busy`, `no_answer`, `rejected`, `canceled`, else `null`); `duration` is in seconds, `null` for a missed call. Only
+  one-to-one calls have it.
+- **`zalo_search_messages` takes `counts`** (#106): `false` leaves out the matches per type, the slow part of a search
+  for a common word (the reply then has no `counts`). The default does not change.
+
+#### Changed
+
+- **A page of a search for a common word comes back in milliseconds** (#106). With a `limit`, the newest messages are read
+  first instead of collecting and sorting every match; a word common only long ago still comes from the index. The
+  results and their order are the same.
+
+#### Fixed
+
+- **A live group event names its people** (#105). Someone joining, being added, leaving, being removed or blocked, or
+  becoming or ceasing to be a deputy is stored as the sentence Zalo shows ("A được B thêm vào nhóm") instead of
+  `[group_event join]`. Where Zalo shows no line (someone left quietly) or a name is missing, the marker stays.
+- **`friend block-feed` and `zalo_friend` `block_feed` say what they do** (#108). They were described as hiding a user's
+  posts from your feed. Zalo's call does the reverse: it stops that user from seeing your posts ("Chặn người này xem nhật
+  ký của tôi"). Only the descriptions and the CLI's success line change; the call, its inputs and its reply are the same.
+
 ## [4.2.0] — 2026-12-25
 
 **4.2 lets the owner say what each agent may do on its own, and goes back for messages an older engine missed.**

@@ -6,7 +6,7 @@ import { getApi } from "../core/zalo-client.js";
 import { withUserIdHint } from "../core/user-id-hint.js";
 import { success, error, info, output, warning } from "../utils/output.js";
 import { parseIntOption } from "../utils/parse-options.js";
-import { describeFriendUndoError, friendAddFailure, readSentRequests } from "../core/friend-requests.js";
+import { describeFriendUndoError, friendAddFailure, readSentRequests, sendRequest } from "../core/friend-requests.js";
 import { requestSource } from "../core/people-details.js";
 import { errorCodeOf } from "../zalo/errors.js";
 import { readUserAliases } from "../core/current-user-names.js";
@@ -188,9 +188,14 @@ export function registerFriendCommands(program) {
         .option("-m, --msg <text>", "Message to include", "")
         .action(async (userId, opts) => {
             try {
-                // Session signature: sendFriendRequest(msg, userId)
-                const result = await getApi().sendFriendRequest(opts.msg, userId);
-                output(result, program.opts().json, () => success(`Friend request sent to ${userId}`));
+                const { result, nowFriends } = await sendRequest(getApi(), userId, opts.msg);
+                output(nowFriends ? { userId, nowFriends } : result, program.opts().json, () =>
+                    success(
+                        nowFriends
+                            ? `${userId} had already asked you: you are now friends`
+                            : `Friend request sent to ${userId}`,
+                    ),
+                );
             } catch (e) {
                 // Zalo's error codes as actionable messages; no "(code null)" for an error without one.
                 error(friendAddFailure(e, userId));

@@ -25,6 +25,9 @@ export const SUGGESTED_FRIEND = 1;
 /** Zalo's code for "this account has no open sent friend requests" (`/api/friend/requested/list`). */
 export const NO_SENT_REQUESTS = 112;
 
+/** Zalo's code for a request to someone who had already asked this account: Zalo then makes the two friends. */
+export const ALREADY_ASKED_US = 222;
+
 /** Zalo's code for "too many friend requests taken back": Zalo says to wait 24 hours. */
 export const UNDO_LIMIT_REACHED = 301;
 
@@ -51,13 +54,24 @@ export function extractErrorCode(msg) {
 export function describeFriendAddError(code, userId) {
     const map = {
         225: `Already friends with ${userId}. Use "friend list" to verify.`,
-        215: `User ${userId} may have blocked you or is unreachable.`,
-        222: `User ${userId} already sent you a friend request. Use "friend accept ${userId}" instead.`,
+        215: `Either ${userId} has blocked you or you have blocked them: no request can be sent.`,
+        [ALREADY_ASKED_US]:
+            `${userId} had already sent you a friend request, so Zalo should have made you friends, but that is not ` +
+            `confirmed. Check with "friend request-status ${userId}"; if you are not, "friend accept ${userId}".`,
         "-1": `Invalid userId "${userId}". Use "friend find <phone>" to get the correct userId first.`,
         // Names from Zalo's own error table (TOO_MANY_REQUESTS, FULL_FRIEND_REQUESTING, FULL_FRIEND).
         221: "Zalo says too many requests were sent: wait a while before sending more.",
         223: "Zalo says the pending friend-request list is full (223).",
         224: "Zalo says the friend list is full (224).",
+        210: "Zalo says this account cannot use this feature now; its support has to be asked (210).",
+        216: `Zalo does not know the user ${userId} (216).`,
+        // The person's own privacy settings: who may ask them, by where the request comes from.
+        231: `${userId} refuses friend requests that come from their phone number (231).`,
+        232: `${userId} refuses friend requests that come from their username (232).`,
+        233: `${userId} refuses friend requests that come from their QR code (233).`,
+        234: `${userId} refuses friend requests that come from their contact card (234).`,
+        235: `${userId} refuses friend requests that come from a group (235).`,
+        251: `The friend list of ${userId} is full (251).`,
     };
     return map[String(code)];
 }
@@ -76,6 +90,27 @@ export function friendAddFailure(err, userId) {
     if (known) return known;
     const why = err?.message ?? String(err);
     return code === null ? `Friend request failed: ${why}` : `Friend request failed (code ${code}): ${why}`;
+}
+
+/**
+ * Send a friend request. When the person had already asked this account, Zalo answers with an error although it makes
+ * the two friends: the status is read again, and only a confirmed friendship counts as done.
+ *
+ * @param {object} api - a logged-in api
+ * @param {string} userId
+ * @param {string} message
+ * @returns {Promise<{result: unknown, nowFriends: boolean}>}
+ * @throws {Error} Zalo's refusal (code in `.code`), 222 included when the friendship is not confirmed
+ */
+export async function sendRequest(api, userId, message) {
+    try {
+        return { result: await api.sendFriendRequest(message, userId), nowFriends: false };
+    } catch (e) {
+        if (errorCodeOf(e) !== ALREADY_ASKED_US) throw e;
+        const status = await api.getFriendRequestStatus(userId).catch(() => null);
+        if (!friendStatusFrom(status, userId).is_friend) throw e;
+        return { result: null, nowFriends: true };
+    }
 }
 
 /**

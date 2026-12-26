@@ -109,6 +109,7 @@ import { MAX_SETTLE_MS, batchParams, waitResult } from "./wait-result.js";
 import { SYNC_STAGES } from "./sync-jobs.js";
 import {
     describeFriendAddError,
+    sendRequest,
     describeFriendUndoError,
     extractErrorCode,
     friendStatusFrom,
@@ -4583,9 +4584,10 @@ export function registerTools(
                         const count = suggestions.length;
                         return ok({ action, total, count, truncated: count < total, suggestions });
                     }
-                    case "send":
-                        await api.sendFriendRequest(message ?? "", target);
-                        return ok({ action, success: true, userId: target });
+                    case "send": {
+                        const { nowFriends } = await sendRequest(api, target, message ?? "");
+                        return ok({ action, success: true, userId: target, ...(nowFriends && { nowFriends }) });
+                    }
                     case "accept":
                         await api.acceptFriendRequest(target);
                         return ok({ action, success: true, userId: target });

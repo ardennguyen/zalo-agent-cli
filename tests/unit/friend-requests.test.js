@@ -21,6 +21,7 @@ import {
     readSentRequests,
     receivedRequestsFrom,
     sentRequestsFrom,
+    sendRequest,
     suggestionsFrom,
     toIso,
 } from "../../src/core/friend-requests.js";
@@ -152,9 +153,10 @@ describe("error wording shared with `friend add`", () => {
     it("keeps the CLI's original wording and names the codes Zalo itself names", () => {
         assert.match(describeFriendAddError(225, "9"), /Already friends with 9/);
         assert.match(describeFriendAddError("215", "9"), /blocked you/);
-        assert.match(describeFriendAddError(222, "9"), /friend accept 9/);
+        assert.match(describeFriendAddError(222, "9"), /already sent you a friend request.*not confirmed.*accept 9/);
         assert.match(describeFriendAddError(-1, "9"), /Invalid userId "9"/);
-        for (const code of [221, 223, 224]) assert.ok(describeFriendAddError(code, "9"), `code ${code}`);
+        for (const code of [210, 216, 221, 223, 224, 231, 232, 233, 234, 235, 251])
+            assert.ok(describeFriendAddError(code, "9"), `code ${code}`);
         assert.equal(describeFriendAddError(999, "9"), undefined, "an unknown code is left for the caller to report");
         assert.equal(describeFriendAddError(null, "9"), undefined);
     });
@@ -165,6 +167,29 @@ describe("error wording shared with `friend add`", () => {
         const coded = Object.assign(new Error("odd"), { code: 999 });
         assert.equal(friendAddFailure(coded, "9"), "Friend request failed (code 999): odd");
         assert.match(friendAddFailure(Object.assign(new Error("x"), { code: 225 }), "9"), /Already friends with 9/);
+    });
+});
+
+describe("a request to someone who had already asked", () => {
+    const refusal = (code) => Object.assign(new Error("refused"), { code });
+    const api = (code, status) => ({
+        sendFriendRequest: async () => {
+            if (code) throw refusal(code);
+            return "";
+        },
+        getFriendRequestStatus: async () => {
+            if (status instanceof Error) throw status;
+            return status;
+        },
+    });
+
+    it("is done only when the status read again says the two are friends", async () => {
+        assert.deepEqual(await sendRequest(api(222, { is_friend: 1 }), "9", ""), { result: null, nowFriends: true });
+        // Red if the answer alone were taken as success, or a failed status read hid the refusal.
+        for (const status of [{ is_friend: 0 }, null, new Error("offline")])
+            await assert.rejects(sendRequest(api(222, status), "9", ""), { code: 222 });
+        await assert.rejects(sendRequest(api(225, { is_friend: 1 }), "9", ""), { code: 225 });
+        assert.deepEqual(await sendRequest(api(null), "9", "hi"), { result: "", nowFriends: false });
     });
 });
 

@@ -81,9 +81,9 @@ export const AUTO_REPLY_META = {
         "This account's auto-reply rules. list (read-only), create (content), update (autoReplyId and what changes), delete (guarded).",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(AUTO_REPLY_ACTIONS)).describe("Auto-reply operation"),
-            autoReplyId: z.string().min(1).optional().describe("Rule id from list (update, delete)"),
-            content: z.string().min(1).max(2000).optional().describe("Reply text (create, update)"),
+            action: z.enum(Object.keys(AUTO_REPLY_ACTIONS)).describe("Operation"),
+            autoReplyId: z.string().min(1).optional().describe("Rule id from list"),
+            content: z.string().min(1).max(2000).optional().describe("Reply text"),
             enabled: z.boolean().optional().describe("New rule: true"),
             startTime: z.number().int().min(0).optional().describe("Epoch ms (new rule: now)"),
             endTime: z.number().int().min(0).optional().describe("Epoch ms (new rule: a year later)"),
@@ -157,11 +157,11 @@ export const QUICK_MESSAGE_META = {
         "This account's quick messages (texts inserted on `/keyword`). list (read-only), add (keyword, title), update (quickMessageId and what changes), remove (quickMessageIds; guarded), enable and disable (the feature).",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(QUICK_MESSAGE_ACTIONS)).describe("Quick-message operation"),
-            quickMessageId: z.string().min(1).optional().describe("Id from list (update)"),
+            action: z.enum(Object.keys(QUICK_MESSAGE_ACTIONS)).describe("Operation"),
+            quickMessageId: z.string().min(1).optional().describe("Id from list"),
             quickMessageIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Ids from list (remove)"),
-            keyword: z.string().min(1).max(50).optional().describe("Shortcut after / (add, update)"),
-            title: z.string().min(1).max(2000).optional().describe("The saved text (add, update)"),
+            keyword: z.string().min(1).max(50).optional().describe("Shortcut after /"),
+            title: z.string().min(1).max(2000).optional().describe("The saved text"),
             removePhoto: z.boolean().optional().describe("update: take its picture away"),
             confirm: confirmInput("'remove'"),
             ticket: ticketInput(),
@@ -278,19 +278,19 @@ export const CATALOG_META = {
         "Zalo Shop catalogs and products. Read-only: list, products, product. Changing: create, rename, add_product, update_product (only what changes), upload_photo (returns a URL for photoUrls), register. Guarded: delete (with its products), delete_product.",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(CATALOG_ACTIONS)).describe("Catalog operation"),
+            action: z.enum(Object.keys(CATALOG_ACTIONS)).describe("Operation"),
             catalogId: z.string().min(1).optional().describe("Catalog id from list"),
             productId: z.string().min(1).optional().describe("Product id (product, update_product)"),
             productIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Product ids (delete_product)"),
             name: z.string().min(1).max(200).optional().describe("Catalog or product name"),
-            price: z.string().min(1).max(30).optional().describe("Price as Zalo shows it, e.g. '150000'"),
+            price: z.string().min(1).max(30).optional().describe("Price as shown, e.g. '150000'"),
             description: z.string().max(5000).optional().describe("Product description"),
             photoUrls: z
                 .array(z.string().url())
                 .max(5)
                 .optional()
                 .describe("Up to 5 photo URLs from upload_photo; [] removes them"),
-            filePath: z.string().min(1).optional().describe("upload_photo: local image path (local callers only)"),
+            filePath: z.string().min(1).optional().describe("upload_photo: image path (local callers only)"),
             file: fileInput("'upload_photo'"),
             enabled: z.boolean().optional().describe("register: on (true) or off"),
             limit: z.number().int().min(1).max(200).optional().describe("Page size (list 20, products 100)"),

@@ -7,7 +7,8 @@
 import { nameFor, personNameFields } from "../core/contact-names.js";
 import { z } from "zod";
 import { getInviteBoxInfo } from "../zalo/custom/group-invite.js";
-import { allGroupBlocked, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
+import { groupAdminError } from "../core/group-admin.js";
+import { allGroupBlocked, allInviteBoxes, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
 import { applyGroupSettingChanges } from "../zalo/custom/group-settings.js";
 import { SETTING_FLAGS } from "../core/group-settings.js";
 import { lastOnlineStatus } from "../core/last-online.js";
@@ -219,6 +220,7 @@ export const GROUP_EXTRA_ACTIONS = {
             await api.addGroupDeputy(a.userIds, a.groupId);
             return { success: true, groupId: a.groupId, userIds: a.userIds };
         },
+        fail: groupAdminError,
     },
     remove_admin: {
         needs: ["groupId", "userIds"],
@@ -235,6 +237,7 @@ export const GROUP_EXTRA_ACTIONS = {
             await api.changeGroupOwner(a.userId, a.groupId);
             return { success: true, groupId: a.groupId, userId: a.userId };
         },
+        fail: groupAdminError,
     },
     block_member: {
         needs: ["groupId", "userIds"],
@@ -262,6 +265,7 @@ export const GROUP_EXTRA_ACTIONS = {
             const members = (res?.blocked_members ?? []).map((m) => ({
                 userId: String(m.id),
                 ...personNameFields(m.id, m),
+                ...(a.details && { avatar: avatarOf(m) }),
             }));
             return {
                 groupId: a.groupId,
@@ -278,6 +282,7 @@ export const GROUP_EXTRA_ACTIONS = {
             await api.upgradeGroupToCommunity(a.groupId);
             return { success: true, groupId: a.groupId };
         },
+        fail: groupAdminError,
     },
     settings: {
         needs: ["groupId", "settings"],
@@ -394,7 +399,11 @@ export const GROUP_EXTRA_ACTIONS = {
     },
     invite_boxes: {
         async run(a, { api }) {
-            const res = await api.getGroupInviteBoxList();
+            // No page asked: every page (src/core/list-all.js). Zalo counts these pages from 0.
+            const res =
+                a.page === undefined
+                    ? await allInviteBoxes(api)
+                    : await api.getGroupInviteBoxList({ page: a.page - 1 });
             const invitations = (res?.invitations ?? []).map((inv) => ({
                 groupId: inv.groupInfo?.groupId ? String(inv.groupInfo.groupId) : null,
                 name: inv.groupInfo?.name ?? null,
@@ -402,7 +411,13 @@ export const GROUP_EXTRA_ACTIONS = {
                 inviterName: nameFor(inv.inviterInfo?.id ?? inv.inviterInfo?.uid, inv.inviterInfo?.dName),
                 ...(a.details && invitationDetails(inv)),
             }));
-            return { count: invitations.length, total: res?.total ?? invitations.length, invitations };
+            return {
+                count: invitations.length,
+                total: res?.total ?? invitations.length,
+                invitations,
+                ...(res?.hasMore && { hasMore: true }),
+                ...(res?.paging?.note && { note: res.paging.note }),
+            };
         },
     },
     invite_info: {
@@ -472,8 +487,8 @@ export const GROUP_EXTRA_INPUTS = {
         .strict()
         .optional()
         .describe("settings: flags to change, the rest kept (joinAppr off is guarded)"),
-    page: z.number().int().min(1).optional().describe("This page only (blocked, link_preview, invite_info)"),
+    page: z.number().int().min(1).optional().describe("This page only (lists)"),
     limit: z.number().int().min(1).max(200).optional().describe("Page size (blocked 50, invite_info 10)"),
-    details: z.boolean().optional().describe("invite_boxes, pending: add avatars, size, expiry, who added"),
+    details: z.boolean().optional().describe("info, blocked, invite_boxes, pending: more fields"),
     blockFutureInvites: z.boolean().optional().describe("delete_invite: refuse future invites"),
 };

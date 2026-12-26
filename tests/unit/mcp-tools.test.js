@@ -2639,6 +2639,12 @@ describe("zalo_group", () => {
             failed: [U2],
             errorData: { 270: [U2] },
         });
+        // A code whose meaning is known is also said in words.
+        const waiting = groupApi({ addUserToGroup: { errorMembers: [U2], error_data: { 240: [U2] } } });
+        assert.deepEqual(
+            payloadOf(await call(waiting, { action: "add_members", groupId: G, userIds: [U1, U2] })).reasons,
+            { 240: "waiting for an admin's approval" },
+        );
         // Zalo's reply is a success even when it took nobody; the tool must not say so.
         const all = await call(groupApi({ addUserToGroup: { errorMembers: [U1], error_data: { 270: [U1] } } }), {
             action: "add_members",

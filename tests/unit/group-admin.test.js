@@ -13,6 +13,7 @@ import {
     NOT_A_MEMBER_CODES,
     REMOVE_NOT_IN_GROUP,
     createdGroupFrom,
+    groupAdminError,
     groupInfoFrom,
     memberChangeFrom,
 } from "../../src/core/group-admin.js";
@@ -120,6 +121,16 @@ describe("memberChangeFrom", () => {
             errorData: null,
         });
         assert.deepEqual(memberChangeFrom(undefined, [A]).done, [A]);
+    });
+
+    it("says a refusal in words when its code is known", () => {
+        const data = { 178: [A], 999: [B] };
+        assert.deepEqual(memberChangeFrom({ errorMembers: [A, B], error_data: data }, [A, B]).reasons, {
+            178: "already a member",
+        });
+        assert.equal("reasons" in memberChangeFrom({ errorMembers: [B], error_data: { 999: [B] } }, [B]), false);
+        assert.match(groupAdminError(Object.assign(new Error("Failed"), { code: 33333 })), /^Failed: a bot is in/);
+        assert.equal(groupAdminError(new Error("Failed (1)")), "Failed (1)");
     });
 
     it("knows the codes Zalo gives for leaving a group you are not in (167 measured live, 166 documented) and for removing a non-member (165)", () => {

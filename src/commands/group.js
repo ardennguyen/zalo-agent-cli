@@ -9,7 +9,8 @@ import { recordGroupInfoMembers } from "../core/known-ids.js";
 import { getInviteBoxInfo } from "../zalo/custom/group-invite.js";
 import { getGroupHistory } from "../zalo/custom/group-history.js";
 import { fetchMemberNames, groupMemberUids, memberRole, MEMBER_BATCH } from "../core/group-members.js";
-import { allGroupBlocked, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
+import { allGroupBlocked, allInviteBoxes, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
+import { addMemberReasons, groupAdminError } from "../core/group-admin.js";
 import { aliasFirst, ensureAliases, nameFor, personNameFields, senderNameFields } from "../core/contact-names.js";
 import { success, error, info, warning, output } from "../utils/output.js";
 import { parseIntOption, parseIntAtLeast } from "../utils/parse-options.js";
@@ -147,7 +148,10 @@ export function registerGroupCommands(program) {
         .action(async (name, memberIds) => {
             try {
                 const result = await getApi().createGroup({ members: memberIds, name });
-                output(result, program.opts().json, () => success(`Group "${name}" created`));
+                output(result, program.opts().json, () => {
+                    success(`Group "${name}" created`);
+                    warnNotAdded(result);
+                });
             } catch (e) {
                 error(e.message);
             }
@@ -297,7 +301,11 @@ export function registerGroupCommands(program) {
         .action(async (groupId, userIds) => {
             try {
                 const result = await getApi().addUserToGroup(userIds, groupId);
-                output(result, program.opts().json, () => success("Member(s) added"));
+                output(result, program.opts().json, () => {
+                    const refused = result?.errorMembers?.length ?? 0;
+                    if (refused < userIds.length) success(`${userIds.length - refused} member(s) added`);
+                    warnNotAdded(result);
+                });
             } catch (e) {
                 error(e.message);
             }
@@ -360,7 +368,7 @@ export function registerGroupCommands(program) {
                 const result = await getApi().addGroupDeputy(userIds, groupId);
                 output(result, program.opts().json, () => success("Admin(s) added"));
             } catch (e) {
-                error(`Add admin failed: ${e.message}`);
+                error(`Add admin failed: ${groupAdminError(e)}`);
             }
         });
 
@@ -384,7 +392,7 @@ export function registerGroupCommands(program) {
                 const result = await getApi().changeGroupOwner(userId, groupId);
                 output(result, program.opts().json, () => success(`Ownership transferred to ${userId}`));
             } catch (e) {
-                error(`Transfer owner failed: ${e.message}`);
+                error(`Transfer owner failed: ${groupAdminError(e)}`);
             }
         });
 
@@ -420,7 +428,7 @@ export function registerGroupCommands(program) {
                 const result = await getApi().upgradeGroupToCommunity(groupId);
                 output(result, program.opts().json, () => success("Group upgraded to community"));
             } catch (e) {
-                error(`Upgrade failed: ${e.message}`);
+                error(`Upgrade failed: ${groupAdminError(e)}`);
             }
         });
 
@@ -795,9 +803,18 @@ export function registerGroupCommands(program) {
     group
         .command("invite-boxes")
         .description("List pending group invitations received")
-        .action(async () => {
+        .option("-p, --page <n>", "Read only this page (default: every page)", parseIntAtLeast(1))
+        .action(async (opts) => {
             try {
-                const raw = await getApi().getGroupInviteBoxList();
+                let raw;
+                if (opts.page === undefined) {
+                    // No page asked: every page (src/core/list-all.js).
+                    const { paging, ...all } = await allInviteBoxes(getApi());
+                    raw = all;
+                    if (paging.note) warning(paging.note);
+                } else {
+                    raw = await getApi().getGroupInviteBoxList({ page: opts.page - 1 });
+                }
                 if (raw?.invitations?.length) await ensureAliases(getApi());
                 const result = Array.isArray(raw?.invitations)
                     ? {
@@ -952,6 +969,21 @@ export function registerGroupCommands(program) {
         target: (groupId, opts) => ({ groupId, approvalOff: opts.joinAppr === false }),
         when: (target) => target.approvalOff,
     });
+}
+
+/**
+ * Name each person Zalo did not add to a group, and why.
+ *
+ * @param {object} result - the raw reply of `createGroup` or `addUserToGroup`
+ */
+function warnNotAdded(result) {
+    const failed = (result?.errorMembers ?? []).map(String);
+    if (!failed.length) return;
+    const reasons = addMemberReasons(result.error_data) ?? {};
+    const why = new Map();
+    for (const [code, ids] of Object.entries(result.error_data ?? {}))
+        for (const id of Array.isArray(ids) ? ids : []) why.set(String(id), reasons[code] ?? `Zalo's code ${code}`);
+    for (const id of failed) warning(`${id} was not added${why.has(id) ? `: ${why.get(id)}` : ""}`);
 }
 
 /**

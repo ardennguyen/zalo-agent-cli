@@ -4838,6 +4838,7 @@ export function registerTools(
                         const info = groupInfoFrom(
                             await getGroupInfoWatched(api, ownIdOf(api) || null, [String(gid)]),
                             gid,
+                            { details: args.details },
                         );
                         if (!info) {
                             return err(
@@ -4857,13 +4858,15 @@ export function registerTools(
                             name: groupName,
                             added: made.added,
                             failed: made.failed,
+                            ...(made.reasons && { reasons: made.reasons }),
                         });
                     }
                     case "add_members": {
                         const change = memberChangeFrom(await api.addUserToGroup(members, gid), members);
                         if (change.done.length === 0) {
                             const why = change.errorData
-                                ? ` (Zalo's error codes: ${JSON.stringify(change.errorData)})`
+                                ? ` (Zalo's error codes: ${JSON.stringify(change.errorData)}` +
+                                  `${change.reasons ? `; ${JSON.stringify(change.reasons)}` : ""})`
                                 : "";
                             return err(
                                 `Zalo did not add any of the ${members.length} member(s) to group ${gid}${why}.`,
@@ -4875,6 +4878,7 @@ export function registerTools(
                             added: change.done,
                             failed: change.failed,
                             ...(change.errorData && { errorData: change.errorData }),
+                            ...(change.reasons && { reasons: change.reasons }),
                         });
                     }
                     case "remove_member": {

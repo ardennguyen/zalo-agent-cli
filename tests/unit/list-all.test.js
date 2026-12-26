@@ -14,6 +14,7 @@ import {
     allBankAccounts,
     allBoardItems,
     allGroupBlocked,
+    allInviteBoxes,
     allProducts,
     allReminders,
     groupLinkInfoAll,
@@ -23,6 +24,26 @@ import { callReadAll } from "../../src/zalo/reads.js";
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
 
 const ids = (from, n) => Array.from({ length: n }, (_, i) => ({ id: String(from + i) }));
+
+describe("allInviteBoxes", () => {
+    const page = (from, n, hasMore) => ({
+        total: 15,
+        hasMore,
+        invitations: ids(from, n).map((g) => ({ groupInfo: { groupId: g.id } })),
+    });
+
+    it("reads page after page from 0, naming the last group of the page before, until hasMore is false", async () => {
+        const asked = [];
+        const pages = [page(1, 12, true), page(13, 3, false)];
+        const api = { getGroupInviteBoxList: async (q) => (asked.push(q), pages[q.page]) };
+        const res = await allInviteBoxes(api);
+        assert.deepEqual(asked, [
+            { page: 0, lastGroupId: null },
+            { page: 1, lastGroupId: "12" },
+        ]);
+        assert.deepEqual([res.invitations.length, res.total, res.hasMore, res.paging.complete], [15, 15, false, true]);
+    });
+});
 
 describe("readAllPages", () => {
     it("fetches all three pages, one at a time, and stops on the empty page after them", async () => {

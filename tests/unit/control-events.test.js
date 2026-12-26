@@ -108,8 +108,7 @@ describe("the three controls are known", () => {
                 ["update_user_devices", "devices", true],
                 ["create_reminder11", "reminder", true],
                 ["update_reminder11", "reminder", true],
-                // Another act of the `oneone` family is still named as unhandled.
-                ["remind_reminder11", "unknown", false],
+                ["remind_reminder11", "reminder", true],
             ],
         );
         assert.equal(out[0].ts, 1_790_000_000_000, "the control's own time is kept");
@@ -412,6 +411,11 @@ describe("`listen` prints them only when asked", () => {
             quick_messages_changed: "quick-message",
             reminder_due: "reminder",
             auto_reply_changed: "auto-reply",
+            block_sharing_changed: "conversation",
+            poll_changed: "conversation",
+            bank_accounts_changed: "settings",
+            oa_block_changed: "settings",
+            stickers_changed: "settings",
         });
     });
 
@@ -439,6 +443,50 @@ describe("a reminder falls due, and the auto-reply rules changed", () => {
                 ["reminder_due", PEER, "8", "now", null, true],
                 ["auto_reply_changed", undefined, undefined, undefined, undefined, true],
             ],
+        );
+    });
+});
+
+describe("bank accounts, official accounts, stickers, polls and the block on sharing changed", () => {
+    it("reports each with what it names, and marks a poll's board stale", () => {
+        const stale = [];
+        const data = frameData(
+            ["1", "transfer", "create", {}],
+            ["2", "oa", "block", { uids: [PEER] }],
+            ["3", "oa", "unblock", { uids: [PEER] }],
+            ["4", "sticker", "sync", { version: 5, stickerCates: [] }],
+            ["5", "conv_settings", "update_block_sharing", { threadId: "77", isGroup: 1, isEnabled: 1, fromId: PEER }],
+            ["6", "conv_settings", "update_block_sharing", { threadId: PEER, isGroup: 0, isEnabled: 0, fromId: OWN }],
+            ["7", "conv_settings", "update_block_sharing", { isGroup: 0, isEnabled: 1 }],
+        );
+        const poll = { act_type: "poll", action: "vote" };
+        data.controls.push({ actionId: "8", idTo: "77", uidFrom: PEER, content: poll });
+        data.controls.push({ actionId: "9", idTo: "0", uidFrom: PEER, content: poll });
+        const events = applyControlEvents({ data, stale: (id) => stale.push(id) });
+        assert.deepEqual(
+            events.map((e) => [e.event, e.threadId ?? null, e.blocked ?? null]),
+            [
+                ["bank_accounts_changed", null, null],
+                ["oa_block_changed", null, true],
+                ["oa_block_changed", null, false],
+                ["stickers_changed", null, null],
+                ["block_sharing_changed", "77", true],
+                ["block_sharing_changed", PEER, false],
+                ["poll_changed", "77", null],
+            ],
+        );
+        assert.deepEqual(events[1].userIds, [PEER]);
+        assert.deepEqual([events[4].threadType, events[5].threadType], ["group", "dm"]);
+        assert.deepEqual([events[6].act, events[6].by], ["vote", PEER]);
+        assert.deepEqual(stale, ["77"], "a poll with no group marks nothing");
+        for (const e of events) assert.notEqual(describeControlEvent(e), e.event, "each has a line of its own");
+    });
+
+    it("another act of those families is still named as unhandled", () => {
+        const out = readControls(frameData(["1", "transfer", "other", {}], ["2", "oa", "other", {}]));
+        assert.deepEqual(
+            out.map((c) => c.handled),
+            [false, false],
         );
     });
 });

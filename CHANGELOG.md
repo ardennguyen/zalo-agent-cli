@@ -43,6 +43,17 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   back on connect, in `listen` and in `clientEvents`.
 - **`listen --events receipt`** and **`auto-reply`**, and `reminder_due` under `reminder`: a reminder now, in 30 minutes
   or in a day. Friend and group events carry `act`, Zalo's own name of the change.
+- **More changes made elsewhere have a name**: `bank_accounts_changed`, `oa_block_changed` and `stickers_changed`
+  (`listen --events settings`), `block_sharing_changed` and `poll_changed` (`--events conversation`); in `clientEvents`
+  they are `account_state_changed`, `conversation_state` (`blockSharing`) and `board`.
+- **A refusal says why in one word**: `blocked`, `you_blocked_them`, `strangers_refused`, `not_allowed`,
+  `account_deactivated`, `rate_limited`, `spam_flagged` or `banned`, in the error text with Zalo's number and on the
+  library error's `reason`. On `spam_flagged` and `banned`, stop sending. Zalo's own words come in the session's language
+  when it sends them so.
+- **A quick message can have a picture**: `quick-msg add|update --photo <path>`, and `file` or `filePath` in
+  `zalo_quick_message`.
+- **Reactions received are acknowledged as delivered** every half hour, as Zalo does; `--no-delivered-receipts` turns it
+  off with the others.
 - **A reaction can be taken back**: `zalo_react` `remove: true`, `msg react <msgId> <threadId> --remove`.
 - **A picture can be quoted** (#107). `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or
   doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture. Stickers, files, videos
@@ -60,15 +71,20 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A friend request event names the other person.** In `listen`, `threadId` of `friend_request`, `undo_request` and
   `reject_request` is now whoever is on the other side; a received request named the account itself. `isSelf` says who
   acted. **A script that read `threadId` there must use it as the other person.**
+- **More group events have a name in `listen`** instead of `group_unknown`: `group_join_accept`, `group_invite_multi`,
+  `group_remove_multi`, `group_group_type`, `group_update_status`, `group_new_group_invitation`,
+  `group_update_group_invitation`, `group_remove_group_invitation`, `group_add_media`, `group_remove_media`,
+  `group_suggest_groupboard`, `group_force_sync`. **A script that read them as `group_unknown` must read the new name.**
 - **More friend events have a name in `listen`** instead of `friend_unknown`: `call_blocked`, `call_unblocked`, `pinned`,
   `unpinned`, `close_friend_added`, `close_friend_removed`, `request_sent`, `friend_list_changed`, `pins_reordered`,
-  `pins_changed`.
+  `pins_changed`, `phone_number_searched`, `phone_number_search_reminder`.
 - **A page of a search for a common word comes back in milliseconds** (#106). With a `limit`, the newest messages are read
   first instead of collecting and sorting every match; a word common only long ago still comes from the index. The
   results and their order are the same.
 
 #### Fixed
 
+- **What was read while Zalo dropped part of a queue is asked again**, so chats read on the phone do not stay unread here.
 - **A message the other side read shows as read.** A delivery that also says "seen" was stored as delivered only, and a
   receipt changed only the message it names, not the account's earlier ones. One that only the account's own devices sent
   no longer counts as delivered.

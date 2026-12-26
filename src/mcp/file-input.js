@@ -21,7 +21,7 @@ export const fileIdSchema = () =>
     z
         .string()
         .regex(/^f_[A-Za-z0-9_-]{24}$/, "a fileId from zalo_file (f_ and 24 letters, digits, _ or -)")
-        .describe("Uploaded file id (zalo_file)");
+        .describe("From zalo_file");
 
 /**
  * A file given as itself rather than a path: `{fileId}`, `{url, name?}` or `{data, name, mimeType?}`. One flat object
@@ -34,10 +34,10 @@ export function fileSourceSchema() {
     return z
         .object({
             fileId: fileIdSchema().optional(),
-            url: z.string().url().optional().describe("http(s) link to download"),
-            data: z.string().min(1).optional().describe("File bytes, base64 (with name)"),
+            url: z.string().url().optional().describe("http(s) link"),
+            data: z.string().min(1).optional().describe("base64, with name"),
             name: z.string().min(1).max(200).optional().describe("File name"),
-            mimeType: z.string().min(3).max(100).optional().describe("Media type (data only)"),
+            mimeType: z.string().min(3).max(100).optional().describe("With data only"),
         })
         .strict()
         .superRefine((v, ctx) => {

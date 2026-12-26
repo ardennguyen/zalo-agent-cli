@@ -2650,7 +2650,7 @@ each one means:
   shared files).
 
 The map is matched by `act_type/act` first, then `act_type`, then `act`, so a pair entry (`conv_settings/update_ttl`)
-leaves its siblings (`conv_settings/update_block_sharing`) reported as unhandled until someone decides them.
+leaves its siblings reported as unhandled until someone decides them.
 
 ## Engine pools: leased mode and the SQLite journal on NFS (v3.4, 2026-11-22)
 
@@ -2830,6 +2830,11 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   so every event made from it says `catchUp: true`, whichever handler makes it. A receipt covers every message before the
   one it names: the `receipts` table keeps one row per person and conversation, and the account's own earlier messages are
   raised with it (the newest 500; Zalo names only the last one). A delivery with `seen: 1` is a read.
+- **After a queue loss** (`src/core/state-refresh.js`) the read state and the receipts are asked again: `last-seen` answers
+  how far *this account* read (not the other side), `message-status` who was sent and who read. Zalo also has socket
+  commands for the three (575, 576, 578); the HTTP reads answer the same and need no open socket.
+- **Error reasons** (`errorReason`, `src/zalo/errors.js`) are words of our own, stable whatever Zalo's text says. The
+  message carries the word and the number, so an MCP caller, which sees only text, can act on it.
 - **`media.onOpen`** is checked in the one downloader. A run that names messages (`msgIds`) is somebody opening them and
   fetches; every other run skips the rows and reads whole pages, or a small `limit` would find only waiting rows. The
   upload reaper counts such a message as recorded, or a sent video's upload would stay until `uploads.recordWait`.

@@ -107,6 +107,13 @@ export const AUTO_REPLY_META = {
 
 // --- zalo_quick_message ---
 
+/** Whether the action was given a picture. */
+const hasPhoto = (a) => a.file !== undefined || a.filePath !== undefined;
+/** A picture is not needed; both forms of one are refused. */
+const photoCheck = (a) => (hasPhoto(a) ? singleFileCheck(a) : undefined);
+/** Run `fn` with the picture's path, or with none. */
+const withPhoto = (a, ctx, fn) => (hasPhoto(a) ? withSingleFile(a, ctx, fn) : fn(undefined));
+
 /** The action table; see src/mcp/action-tool.js for what a row holds. */
 export const QUICK_MESSAGE_ACTIONS = {
     list: {
@@ -116,16 +123,23 @@ export const QUICK_MESSAGE_ACTIONS = {
     },
     add: {
         needs: ["keyword", "title"],
-        async run(a, { api }) {
-            const res = await api.addQuickMessage({ keyword: a.keyword, title: a.title });
-            return { success: true, keyword: a.keyword, data: res ?? null };
+        check: photoCheck,
+        async run(a, ctx) {
+            const { keyword, title } = a;
+            const res = await withPhoto(a, ctx, (media) =>
+                ctx.api.addQuickMessage({ keyword, title, ...(media && { media }) }),
+            );
+            return { success: true, keyword, data: res ?? null };
         },
     },
     update: {
         needs: ["quickMessageId"],
-        async run(a, { api }) {
+        check: photoCheck,
+        async run(a, ctx) {
             const { quickMessageId, keyword, title, removePhoto } = a;
-            await editQuickMessage(api, quickMessageId, { keyword, title, removePhoto });
+            await withPhoto(a, ctx, (media) =>
+                editQuickMessage(ctx.api, quickMessageId, { keyword, title, removePhoto, media }),
+            );
             return { success: true, quickMessageId, ...(keyword !== undefined && { keyword }) };
         },
     },
@@ -162,6 +176,8 @@ export const QUICK_MESSAGE_META = {
             quickMessageIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Ids from list (remove)"),
             keyword: z.string().min(1).max(50).optional().describe("Shortcut after /"),
             title: z.string().min(1).max(2000).optional().describe("The saved text"),
+            filePath: z.string().min(1).optional().describe("Picture path (local callers only)"),
+            file: fileInput("'add', 'update'"),
             removePhoto: z.boolean().optional().describe("update: take its picture away"),
             confirm: confirmInput("'remove'"),
             ticket: ticketInput(),

@@ -74,6 +74,16 @@ const KNOWN = new Map([
     ["archived_chat", { kind: "archived", handler: "control-events" }],
     ["quick_message", { kind: "quick-message", handler: "control-events" }],
     ["conv_settings/update_ttl", { kind: "auto-delete", handler: "control-events" }],
+    // A conversation's block on sharing its content switched on or off, the account's bank accounts (`transfer`), the
+    // official accounts it blocks (`oa`) and its stickers changed, a group's poll changed: src/core/control-events.js.
+    ["conv_settings/update_block_sharing", { kind: "block-sharing", handler: "control-events" }],
+    ["transfer/create", { kind: "bank-accounts", handler: "control-events" }],
+    ["transfer/update", { kind: "bank-accounts", handler: "control-events" }],
+    ["transfer/delete", { kind: "bank-accounts", handler: "control-events" }],
+    ["oa/block", { kind: "oa-block", handler: "control-events" }],
+    ["oa/unblock", { kind: "oa-block", handler: "control-events" }],
+    ["sticker/sync", { kind: "stickers", handler: "control-events" }],
+    ["poll", { kind: "poll", handler: "control-events" }],
     // Known, and nothing to do: what each is for, and why this client has nothing to change.
     [
         "media_send2me",
@@ -131,6 +141,9 @@ function knownOf(actType, act) {
     return KNOWN.get(`${actType}/${act}`) ?? KNOWN.get(actType) ?? KNOWN.get(act) ?? null;
 }
 
+/** An id as text, or null when there is none. */
+const idOf = (v) => (v === undefined || v === null || v === "" || String(v) === "0" ? null : String(v));
+
 /** A control's `data`: an object, or the JSON text of one, or null when it is neither. */
 function dataOf(data) {
     let obj = data;
@@ -149,7 +162,9 @@ function dataOf(data) {
  *
  * @param {object|null|undefined} data - a decoded 601 frame's `data`
  * @returns {Array<{actionId: string|null, actType: string, act: string, kind: string, handler: string|null,
- *   handled: boolean, ignored: string|null, data: object|null, ts: number|null}>} `handled` is false for a control
+ *   handled: boolean, ignored: string|null, data: object|null, ts: number|null, idTo: string|null,
+ *   uidFrom: string|null}>} `idTo` and `uidFrom` are the group and the person of a `poll` control, which stand beside its
+ *   content and not in its data. `handled` is false for a control
  *   this client does not know; `ignored` is the reason a known control needs nothing done (then `handler` is null);
  *   `data` is the control's own data when it is an object; `ts` is the control's own time, when it has one
  */
@@ -171,6 +186,10 @@ export function readControls(data) {
             ignored: known?.ignored ?? null,
             data: dataOf(content.data),
             ts: Number.isFinite(Number(content.ts)) && Number(content.ts) > 0 ? Number(content.ts) : null,
+            // Zalo names a poll's change `action`, not `act`.
+            ...(actType === "poll"
+                ? { act: act || String(content.action ?? ""), idTo: idOf(c.idTo), uidFrom: idOf(c.uidFrom) }
+                : {}),
         });
     }
     return out;

@@ -33,6 +33,10 @@ export const IGNORED_ACTIONS = new Map([
         "recent_search",
         "Zalo's list of recent searches, kept on each device for its search box; this client has no such list",
     ],
+    [
+        "update_setting/force",
+        "Zalo asks for its own server settings (limits, feature switches) to be read again; this client reads them at each login",
+    ],
 ]);
 
 /**

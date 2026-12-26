@@ -147,6 +147,8 @@ const FRIEND_EVENT_LABELS = {
     16: "friend_list_changed",
     17: "pins_reordered",
     18: "pins_changed",
+    19: "phone_number_searched",
+    20: "phone_number_search_reminder",
 };
 const FRIEND_REQUEST_TYPE = 2;
 
@@ -163,7 +165,7 @@ export function registerListenCommand(program) {
         )
         .option(
             "-e, --events <types>",
-            "Comma-separated event types: message,friend,group,reaction,read (default), plus the opt-in typing (someone is typing), upload (Zalo finished processing a video or file you uploaded), catalog (a product catalog changed on another device), reminder (a DM reminder was created, updated or removed on another device, or a reminder falls due), devices (the account's device list changed), online (a user's last-online time, as Zalo pushes it), settings (this account's own settings changed on another device), conversation (a conversation muted or unmuted, archived or back, its auto-delete time or the labels changed on another device), quick-message (a quick message created, edited or deleted on another device), auto-reply (the auto-reply rules changed on another device) and receipt (how far a person read, or was sent, a conversation)",
+            "Comma-separated event types: message,friend,group,reaction,read (default), plus the opt-in typing (someone is typing), upload (Zalo finished processing a video or file you uploaded), catalog (a product catalog changed on another device), reminder (a DM reminder was created, updated or removed on another device, or a reminder falls due), devices (the account's device list changed), online (a user's last-online time, as Zalo pushes it), settings (this account's own settings, bank accounts, stickers or blocked official accounts changed on another device), conversation (a conversation muted or unmuted, archived or back, its auto-delete time, its block on copying and forwarding, a group's poll or the labels changed on another device), quick-message (a quick message created, edited or deleted on another device), auto-reply (the auto-reply rules changed on another device) and receipt (how far a person read, or was sent, a conversation)",
             "message,friend,group,reaction,read",
         )
         .option("-f, --filter <type>", "Message filter: user (DM only), group (groups only), all", "all")
@@ -1038,6 +1040,16 @@ export function registerListenCommand(program) {
             });
             // End-to-end encrypted messages this client cannot read: the first is named in the log, the rest counted.
             const undecryptable = createUndecryptableNotice({ log: (line) => console.error(`[listen] ${line}`) });
+            /** How far people read, or were sent, a conversation, one event each. */
+            const emitReceipts = (moved) => {
+                if (!enabledEvents.has("receipt")) return;
+                for (const { msgId, ...r } of moved) {
+                    emitEvent(
+                        { event: "receipt", ...r, upToMsgId: msgId },
+                        `${r.status === "seen" ? "Seen" : "Delivered"} by ${personLabel(r.userId)} up to ${msgId} in ${r.threadId}`,
+                    );
+                }
+            };
             const selfHeal = createSelfHeal({
                 getApi,
                 tap: socketTap,
@@ -1049,6 +1061,14 @@ export function registerListenCommand(program) {
                 deviceSince: () => deviceSinceOf(activeAcc.ownId, getApi()),
                 // Zalo dropped part of a queue: reported like any other event (stdout, webhook, JSONL).
                 onNotice: (event) => emitEvent(event, describeQueueOverflow(event)),
+                // What was read meanwhile, here on another device and by others, asked again after such a loss.
+                onRefreshed: ({ reads, moved }) => {
+                    for (const change of enabledEvents.has("read") ? reads : []) {
+                        const { data, human } = readStateEvent(change);
+                        emitEvent(data, human);
+                    }
+                    emitReceipts(moved);
+                },
                 // A catch-up finished: on-demand presence ends its start-up and pulse holds. Same in `mcp start`.
                 onRun: ({ ms }) => daemonPresence?.noteCatchUpDone({ ms }),
                 // A message recovered after a drop reaches stdout, the JSONL and
@@ -1348,16 +1368,8 @@ export function registerListenCommand(program) {
                 // goes stale the moment the restore finishes. Always on: this is
                 // durable state, not the typing/presence noise it resembles.
                 // Printed with `--events receipt`: how far each person read, or was sent, a conversation.
-                const receipts = (m, status) => {
-                    const { moved } = storeReceipts(m, status, { ownId: activeAcc.ownId });
-                    if (!enabledEvents.has("receipt")) return;
-                    for (const { msgId, ...r } of moved) {
-                        emitEvent(
-                            { event: "receipt", ...r, upToMsgId: msgId },
-                            `${r.status === "seen" ? "Seen" : "Delivered"} by ${personLabel(r.userId)} up to ${msgId} in ${r.threadId}`,
-                        );
-                    }
-                };
+                const receipts = (m, status) =>
+                    emitReceipts(storeReceipts(m, status, { ownId: activeAcc.ownId }).moved);
                 api.listener.on("delivered_messages", (m) => receipts(m, 4));
                 api.listener.on("seen_messages", (m) => receipts(m, 5));
 

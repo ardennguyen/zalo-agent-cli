@@ -875,7 +875,7 @@ Hôm nay, theo thứ tự giảm dần mức kiểm soát bạn thực sự có:
 | **`mode: "manual"`** | — | **Cấu hình chết.** Không gì trong `src/` đọc nó |
 | **`limits.autoDigestThreshold`** | — | **Cấu hình chết.** Nó chỉ tồn tại trong giá trị mặc định |
 | **`notify.*`** | `ZaloNotifier`: nhắn vào một nhóm khi không có agent nào kết nối | **Nửa sống nửa chết.** `setAgentConnected()` không bao giờ được gọi, nên `_agentConnected` luôn là `false`: với `notify.enabled` và `notify.thread` được đặt, mọi tin khớp đều được gộp lô gửi tới nhóm đó dù có bot đang poll hay không. Nó cũng gửi qua phiên lúc khởi động (§1.1) |
-| **Các lệnh `auto-reply`** | Các quy tắc tự trả lời phía máy chủ của chính Zalo | **Hoạt động, nhưng không phải LLM.** Văn bản tĩnh, `--scope` 0 = tất cả, 1 = bạn bè, 2 = người lạ, hoặc một danh sách `--uids`. Tốt làm phương án dự phòng ("chúng tôi đã nhận được tin nhắn của bạn"), không phải làm bot |
+| **Các lệnh `auto-reply`** | Các quy tắc tự trả lời phía máy chủ của chính Zalo | **Hoạt động, nhưng không phải LLM.** Văn bản tĩnh, `--scope` all (tất cả), friends (bạn bè) hoặc strangers (người lạ), hoặc những người bạn trong danh sách `--uids`. Tốt làm phương án dự phòng ("chúng tôi đã nhận được tin nhắn của bạn"), không phải làm bot |
 
 Thư mục `skills/` chứa các **Agent Skill cho AI agent gọi tool** ([skills.vi.md](skills.vi.md)): chúng dạy Claude Code, Codex, Antigravity hoặc OpenClaw cách dùng các MCP tool (còn `zalo-cli`, nơi chứa tham chiếu lệnh, dạy CLI). Chúng không phải là prompt lúc chạy cho chat bot của bạn. Đừng nhầm lẫn chúng; chúng có đối tượng ngược nhau.
 

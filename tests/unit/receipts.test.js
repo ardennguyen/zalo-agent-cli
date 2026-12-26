@@ -45,6 +45,7 @@ const HOSTS = {
     group: "https://tt-group.test.invalid",
     conversation: "https://tt-convers.test.invalid",
     label: "https://label.test.invalid",
+    reaction: "https://tt-reaction.test.invalid",
 };
 
 /**
@@ -538,6 +539,36 @@ describe("createDeliveredReceipts — the listener's automatic receipts", () => 
         for (let i = 0; i < 5; i++) listener.emit("message", groupEcho({ msgId: String(8000000002000 + i) }));
         assert.equal(stored.length, 5);
         receipts.stop();
+    });
+
+    it("tells the reactions that arrived in one call for the 1-1s and one per group, then starts over", async () => {
+        const { sent, receipts, listener } = setup();
+        const reaction = (threadId, msgId, isGroup) =>
+            listener.emit("reaction", { threadId, isGroup, isSelf: false, data: { msgId } });
+        reaction(PEER, "8000000000901", false);
+        reaction(MEMBER, "8000000000902", false);
+        reaction(GRID, "8000000000903", true);
+        reaction(GRID, undefined, true);
+        assert.equal(sent.length, 0, "nothing goes out before the round");
+        await receipts.tellReactions();
+        assert.deepEqual(
+            sent.map((r) => [r.path, r.params]),
+            [
+                ["/api/message/react_delivered", { msg_ids: ["8000000000901", "8000000000902"], imei: IMEI }],
+                ["/api/group/react_delivered", { grid: GRID, msg_ids: ["8000000000903"], imei: IMEI }],
+            ],
+        );
+        await receipts.tellReactions();
+        assert.equal(sent.length, 2, "each is told once");
+        reaction(PEER, "8000000000904", false);
+        receipts.stop();
+        await receipts.tellReactions();
+        assert.equal(sent.length, 2, "nothing after a stop");
+
+        const off = setup({ enabled: false });
+        off.listener.emit("reaction", { threadId: PEER, isGroup: false, data: { msgId: "8000000000905" } });
+        await off.receipts.tellReactions();
+        assert.equal(off.sent.length, 0, "--no-delivered-receipts covers them");
     });
 
     it("bounds its memory when Zalo stops answering", async () => {

@@ -201,4 +201,7 @@ export const ACCOUNT_CHANGES = Object.freeze({
     auto_reply_changed: "auto_reply",
     catalog_changed: "catalog",
     devices_changed: "devices",
+    bank_accounts_changed: "bank_accounts",
+    oa_block_changed: "blocked_official_accounts",
+    stickers_changed: "stickers",
 });

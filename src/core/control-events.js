@@ -19,6 +19,13 @@
  *   0 is 30 minutes before, 2 a day before, anything else now. Reports a `reminder_due` event. A group's comes as the group
  *   event `remind_topic`, with the same three times ({@link reminderDueOf} reads both).
  * - **`auto_reply`**. The auto-reply rules changed. Reports an `auto_reply_changed` event; `auto-reply list` reads them.
+ * - **`transfer`** (`create`, `update`, `delete`): the account's saved bank accounts changed: `bank_accounts_changed`.
+ * - **`oa` / `block`, `unblock`** (`{uids}`): official accounts blocked or unblocked: `oa_block_changed`.
+ * - **`sticker` / `sync`** (`{version, stickerCates}`): the account's sticker packs changed: `stickers_changed`.
+ * - **`poll`**: a poll of the group `idTo` changed: the group's stored board is marked stale, and `poll_changed` reported.
+ * - **`conv_settings` / `update_block_sharing`** (`{threadId, isGroup, isEnabled, fromId, ts}`): copying and forwarding a
+ *   conversation's content was blocked or allowed: `block_sharing_changed`; nothing is stored.
+ *   None of these five was seen live: the field names are Zalo's.
  * - **`my_settings` / `update`**. Zalo merges the changed settings into its store. This reports them as a
  *   `settings_changed` event (`listen --events settings`); nothing is stored.
  * - **`user_devices` / `update_user_devices`**. A trusted device checks the new, signed device list it
@@ -51,6 +58,7 @@
  * `listen` and `mcp start` both build one (AGENTS.md §13); only `listen` prints the events.
  */
 import { removeReminder, upsertReminder } from "./db.js";
+import { markBoardStale } from "./live-store.js";
 import { describeSettingChanges } from "./profile-settings.js";
 import { readControls } from "../zalo/queues/control-queue.js";
 
@@ -330,6 +338,25 @@ export function autoDeleteEvent(c) {
 }
 
 /**
+ * A `conv_settings/update_block_sharing` control as an event.
+ *
+ * @param {{data: object|null, ts: number|null}} c
+ * @returns {object}
+ */
+export function blockSharingEvent(c) {
+    const d = c.data || {};
+    return {
+        event: "block_sharing_changed",
+        threadId: str(d.threadId),
+        threadType: threadTypeOf(num(d.isGroup) === 1),
+        blocked: num(d.isEnabled) === 1,
+        by: str(d.fromId),
+        ts: num(d.ts) ?? c.ts,
+        control: c.data,
+    };
+}
+
+/**
  * Apply and report the controls of one `601` frame.
  *
  * @param {object} args
@@ -338,6 +365,7 @@ export function autoDeleteEvent(c) {
  * @param {Set<string>} [args.seen] - action ids already handled (updated)
  * @param {typeof removeReminder} [args.remove]
  * @param {typeof upsertReminder} [args.upsert]
+ * @param {(threadId: string) => object} [args.stale] - marks a conversation's stored board stale
  * @param {(line: string) => void} [args.say]
  * @param {() => number} [args.now] - to tell a mute that has already run out
  * @param {boolean} [args.catchUp] - the frame is a replayed page: each event says so
@@ -349,6 +377,7 @@ export function applyControlEvents({
     seen = new Set(),
     remove = removeReminder,
     upsert = upsertReminder,
+    stale = markBoardStale,
     say = () => {},
     now = Date.now,
     catchUp = false,
@@ -387,6 +416,31 @@ export function applyControlEvents({
             out.push(ev);
         } else if (c.kind === "auto-reply") {
             out.push({ event: "auto_reply_changed", act: c.act, ts: c.ts });
+        } else if (c.kind === "bank-accounts") {
+            out.push({ event: "bank_accounts_changed", act: c.act, ts: c.ts });
+        } else if (c.kind === "oa-block") {
+            const uids = Array.isArray(c.data?.uids) ? c.data.uids : [];
+            out.push({
+                event: "oa_block_changed",
+                blocked: c.act === "block",
+                userIds: uids.map(str).filter(Boolean),
+                ts: c.ts,
+            });
+        } else if (c.kind === "stickers") {
+            out.push({ event: "stickers_changed", version: num(c.data?.version), ts: c.ts });
+        } else if (c.kind === "poll") {
+            if (!c.idTo) continue;
+            stale(c.idTo);
+            out.push({
+                event: "poll_changed",
+                threadId: c.idTo,
+                threadType: "group",
+                act: c.act || null,
+                by: c.uidFrom,
+                ts: c.ts,
+            });
+        } else if (c.kind === "block-sharing") {
+            if (str(c.data?.threadId)) out.push(blockSharingEvent(c));
         } else if (c.act === "remind_reminder11") {
             const threadId = str(c.data?.user_id);
             out.push({ ...reminderDueOf(c.data, { threadId, threadType: "dm", ts: c.ts }), control: c.data });
@@ -472,6 +526,11 @@ export const CONTROL_EVENT_KINDS = Object.freeze({
     labels_changed: "conversation",
     archived_changed: "conversation",
     auto_delete_changed: "conversation",
+    block_sharing_changed: "conversation",
+    poll_changed: "conversation",
+    bank_accounts_changed: "settings",
+    oa_block_changed: "settings",
+    stickers_changed: "settings",
     quick_messages_changed: "quick-message",
 });
 
@@ -504,6 +563,16 @@ export function describeControlEvent(ev) {
             } in ${ev.threadId ?? "?"}`;
         case "auto_reply_changed":
             return "Auto-reply rules changed on another device — see `zalo-agent auto-reply list`";
+        case "bank_accounts_changed":
+            return "The account's saved bank accounts changed on another device — see `zalo-agent bank list`";
+        case "oa_block_changed":
+            return `Official account ${ev.blocked ? "blocked" : "unblocked"}: ${ev.userIds.join(", ") || "?"}`;
+        case "stickers_changed":
+            return "The account's sticker packs changed on another device";
+        case "poll_changed":
+            return `Poll changed in ${ev.threadId} — run sync-boards to refresh`;
+        case "block_sharing_changed":
+            return `Copying and forwarding ${ev.blocked ? "blocked" : "allowed"} in ${ev.threadId}`;
         case "devices_changed":
             return "The account's device list changed — see `zalo-agent account devices`";
         case "settings_changed":

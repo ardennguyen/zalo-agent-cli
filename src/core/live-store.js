@@ -1032,6 +1032,8 @@ const BOARD_EVENTS = new Set([
     "remind_topic",
     "accept_remind",
     "reject_remind",
+    // The server asks for the board to be read again.
+    "force_sync",
 ]);
 
 /**
@@ -1043,8 +1045,7 @@ const BOARD_EVENTS = new Set([
  */
 export function noteBoardChange(event) {
     const type = String(event?.type ?? "").toLowerCase();
-    // `force_sync` (read the board again) is no `type` of its own: the event's `act` names it.
-    if (!BOARD_EVENTS.has(type) && event?.act !== "force_sync" && !isPinEvent(event)) return { stale: false };
+    if (!BOARD_EVENTS.has(type) && !isPinEvent(event)) return { stale: false };
     return markBoardStale(event?.threadId);
 }
 
@@ -1077,8 +1078,13 @@ export function notePollMessage(msg) {
     };
 }
 
-/** Flag a conversation's board for the next `sync-boards`. */
-function markBoardStale(threadId) {
+/**
+ * Flag a conversation's board for the next `sync-boards`.
+ *
+ * @param {string|null|undefined} threadId
+ * @returns {{stale: boolean, threadId?: string}}
+ */
+export function markBoardStale(threadId) {
     if (threadId === undefined || threadId === null || threadId === "") return { stale: false };
     try {
         // A key per thread, so `sync-boards` can refresh only what moved rather

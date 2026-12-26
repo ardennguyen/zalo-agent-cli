@@ -842,6 +842,32 @@ describe("clientEvents: what other people and the account's other devices change
         assert.equal(got[5].archived, true);
     });
 
+    it("a group's poll, a block on sharing and the account's other lists, from their controls", () => {
+        const { events, all } = clientEvents();
+        events.control({ event: "poll_changed", threadId: "g1", threadType: "group", by: "u1" });
+        const sharing = { event: "block_sharing_changed", threadId: "t1", threadType: "dm", blocked: true };
+        events.control({ ...sharing, catchUp: true });
+        for (const event of ["bank_accounts_changed", "oa_block_changed", "stickers_changed"])
+            events.control({ event });
+        const [poll, state, ...lists] = all();
+        assert.deepEqual(
+            [poll.type, poll.threadId, poll.action, poll.kind, poll.userId, poll.isSelf],
+            ["board", "g1", "changed", "poll", "u1", false],
+        );
+        assert.deepEqual(
+            [state.type, state.threadId, state.blockSharing, state.catchUp],
+            ["conversation_state", "t1", true, true],
+        );
+        assert.deepEqual(
+            lists.map((e) => [e.type, e.what]),
+            [
+                ["account_state_changed", "bank_accounts"],
+                ["account_state_changed", "blocked_official_accounts"],
+                ["account_state_changed", "stickers"],
+            ],
+        );
+    });
+
     it("presence: at most once a minute per person", (t) => {
         t.mock.timers.enable({ apis: ["Date"], now: 1_790_000_000_000 });
         const { events, all } = clientEvents();

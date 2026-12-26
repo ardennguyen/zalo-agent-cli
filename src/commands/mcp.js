@@ -2023,6 +2023,11 @@ export function registerMCPCommands(program) {
                     webhookDelivery?.enqueue(null, event);
                     buffer.pushSystem(queueOverflowSystemEvent(event));
                 },
+                // What was read meanwhile, here on another device and by others, asked again after such a loss.
+                onRefreshed: ({ reads, moved }) => {
+                    for (const change of reads) clientEvents.readState(change);
+                    clientEvents.receipts(moved);
+                },
                 // A bot must see what arrived while the socket was down, as it
                 // would have seen it live -- same filters, flagged as catch-up and `recovered` (its original
                 // `timestamp` kept): the webhook sends it in the recovered lane, behind every live event.

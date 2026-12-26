@@ -230,18 +230,28 @@ export function createClientEvents({
             if (ev?.event === "reminder_due") return this.reminderDue(ev);
             const reminder = reminderBoardView(ev, ownId);
             if (reminder) return ev.threadId ? tellBoard(String(ev.threadId), "dm", reminder, ev.catchUp) : false;
+            if (ev?.event === "poll_changed") {
+                const poll = { action: "changed", kind: "poll", itemId: null, title: null };
+                const who = { userId: ev.by, isSelf: String(ev.by) === String(ownId) };
+                return tellBoard(ev.threadId, "group", { ...poll, ...who }, ev.catchUp);
+            }
+            if (ev?.event === "block_sharing_changed") {
+                const { threadId, threadType, blocked, catchUp } = ev;
+                return this.conversationState({ threadId, threadType, blockSharing: blocked }, { catchUp });
+            }
             const what = ACCOUNT_CHANGES[ev?.event];
             return what ? this.account(what, { changed: ev.changed, catchUp: ev.catchUp }) : false;
         },
 
         /** What a conversation is set to: only the fields that changed (src/core/conversation-state.js). */
-        conversationState({ threadId, threadType, ...changed }) {
+        conversationState({ threadId, threadType, ...changed }, { catchUp = false } = {}) {
             if (!threadId) return false;
             return tell({
                 type: "conversation_state",
                 threadId: String(threadId),
                 threadType,
                 ...changed,
+                catchUp,
                 text: `Changed in ${threadId}: ${Object.keys(changed).join(", ")}`,
             });
         },

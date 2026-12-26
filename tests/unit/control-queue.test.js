@@ -109,15 +109,15 @@ describe("readControls", () => {
     });
 
     it("matches act_type/act before act_type: a sibling act of a pair entry stays unknown", () => {
-        const [ttl, blockSharing, photoOther] = readControls({
+        const [ttl, settingOther, photoOther] = readControls({
             controls: [
                 control("51", "conv_settings", "update_ttl"),
-                control("52", "conv_settings", "update_block_sharing"),
+                control("52", "conv_settings", "something_else"),
                 control("53", "photo", "something_else"),
             ],
         });
         assert.equal(ttl.handled, true);
-        assert.equal(blockSharing.handled, false, "only update_ttl of conv_settings is handled");
+        assert.equal(settingOther.handled, false, "only the two named acts of conv_settings are handled");
         assert.equal(photoOther.handled, false, "only renew_link of photo is known");
         assert.equal(ttl.ignored, null);
     });

@@ -72,7 +72,7 @@ function groupData(act, self) {
     };
 }
 
-const UNKNOWN_GROUP_ACTS = ["join_accept", "group_type", "new_group_invitation", "update_status"];
+const UNKNOWN_GROUP_ACTS = ["something_new", "another_act"];
 
 /** The `data` each friend act carries. */
 function friendData(act, self) {
@@ -209,11 +209,14 @@ describe("message objects", () => {
 });
 
 describe("group events", () => {
-    it("keeps the 22 type names and calls every other act unknown, with the real act beside it", () => {
-        assert.equal(GROUP_EVENT_TYPES.length, 22);
+    it("keeps the 34 type names and calls every other act unknown, with the real act beside it", () => {
+        assert.equal(GROUP_EVENT_TYPES.length, 34);
         for (const t of GROUP_EVENT_TYPES) assert.equal(groupEventType(t), t);
-        const ev = toGroupEvent(OWN, "join_accept", { groupId: GROUP, updateMembers: [{ id: OWN }] });
-        assert.deepEqual([ev.type, ev.act, ev.threadId, ev.isSelf], [GROUP_EVENT_UNKNOWN, "join_accept", GROUP, true]);
+        const ev = toGroupEvent(OWN, "something_new", { groupId: GROUP, updateMembers: [{ id: OWN }] });
+        assert.deepEqual(
+            [ev.type, ev.act, ev.threadId, ev.isSelf],
+            [GROUP_EVENT_UNKNOWN, "something_new", GROUP, true],
+        );
     });
 
     it("every act: the group is the thread, and the account is itself where its act's field names it", () => {
@@ -271,6 +274,8 @@ describe("friend events", () => {
                 REFRESH: 16,
                 PIN_REORDER: 17,
                 PIN_FORCE_SYNC: 18,
+                PHONE_SEARCHED: 19,
+                PHONE_SEARCH_REMINDER: 20,
             },
         );
         const expected = {
@@ -292,6 +297,8 @@ describe("friend events", () => {
             refresh: 16,
             pin_reorder: 17,
             pin_force_sync: 18,
+            search_me: 19,
+            remind_search_me: 20,
             something_new: 12,
             req: 12,
             "": 12,

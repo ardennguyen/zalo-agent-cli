@@ -1073,8 +1073,8 @@ away: show it, ring no bell. A hidden chat's events come only with `hiddenChats:
 | `group` | `action`, `actorId`, `memberIds`, `isSelf`, and `name`, `avatar`, `settings`, `link` or `pending` with the change | `action`: `joined`, `left`, `removed`, `blocked`, `admin_added`, `admin_removed`, `renamed`, `avatar`, `settings`, `link`, `join_request`, `type`, `invitations` |
 | `board` | `action`, `kind`, `itemId`, `title`, `userId`, `isSelf` | `action`: `created`, `updated`, `removed`, `pinned`, `unpinned`, `reordered`, `changed` (read the board again), `accepted`, `declined`; `kind`: `note`, `link`, `pinned_message`, `poll`, `reminder` or null |
 | `reminder_due` | `reminderId`, `when` (`now`, `in_30_minutes`, `in_1_day`), `title`, `startTime` | A reminder falls due |
-| `conversation_state` | the fields that changed | A conversation pinned, muted, archived, labeled or given an auto-delete time |
-| `account_state_changed` | `what`, and `changed` (`[{setting, value}]`) for `settings` | Read that list again. `what`: `settings`, `labels`, `quick_messages`, `auto_reply`, `catalog`, `devices`, `aliases`, `profile` |
+| `conversation_state` | the fields that changed | A conversation pinned, muted, archived, labeled, given an auto-delete time, or its copying and forwarding blocked (`blockSharing`) |
+| `account_state_changed` | `what`, and `changed` (`[{setting, value}]`) for `settings` | Read that list again. `what`: `settings`, `labels`, `quick_messages`, `auto_reply`, `catalog`, `devices`, `aliases`, `profile`, `bank_accounts`, `blocked_official_accounts`, `stickers` |
 | `presence` | `userId`, `lastOnline` | A person's last-online time, at most once a minute each; never while the account hides its own |
 | `resync` | | The changes made while the server was away could not all be read: read friends, groups, labels and settings again |
 

@@ -29,6 +29,8 @@ export const FRIEND_EVENT_TYPE = Object.freeze({
     REFRESH: 16,
     PIN_REORDER: 17,
     PIN_FORCE_SYNC: 18,
+    PHONE_SEARCHED: 19,
+    PHONE_SEARCH_REMINDER: 20,
 });
 
 const T = FRIEND_EVENT_TYPE;
@@ -53,6 +55,10 @@ const BY_ACT = new Map([
     ["rm_closefr", T.REMOVE_CLOSE],
     ["sent_request", T.REQUEST_SENT],
     ["refresh", T.REFRESH],
+    // Zalo's notices about people who looked the account up by its phone number (`{num_search_me}`), and about how much
+    // of a plan's lookups is used (`{pkgId, reachedPercent}`).
+    ["search_me", T.PHONE_SEARCHED],
+    ["remind_search_me", T.PHONE_SEARCH_REMINDER],
 ]);
 
 /**

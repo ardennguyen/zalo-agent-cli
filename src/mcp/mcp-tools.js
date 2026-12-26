@@ -74,6 +74,7 @@ import {
     resolveReplyTo,
 } from "../core/cached-message.js";
 import { addDetails, messageExtras, stickerOfRow, withDetails, withReactions } from "../core/message-extras.js";
+import { withReceipts } from "../core/message-receipts.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import {
@@ -851,6 +852,7 @@ function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache
     else rows = getAllMessagesInRange(String(threadId), { since, until }).rows;
     const cloudOwnId = cloudOwner(ownId);
     const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details)));
+    withReceipts(messages, { threadId, ownId, details });
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
     return {
@@ -898,6 +900,7 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null, details 
     const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details))).sort(
         (a, b) => (a.timestamp || 0) - (b.timestamp || 0),
     );
+    withReceipts(messages, { threadId, ownId, details });
 
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
@@ -2600,7 +2603,7 @@ export function registerTools(
                     };
                     return details ? addDetails(shown, row) : shown;
                 });
-                withReactions(allMessages);
+                withReceipts(withReactions(allMessages), { threadId, ownId: ownIdOf(api), details });
 
                 // Sort oldest first; the oldest message is where the next page starts.
                 allMessages.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));

@@ -46,6 +46,7 @@ import {
     recallCliMsgId,
 } from "../core/cached-message.js";
 import { addDetails, messageExtras, stickerOfRow, withReactions } from "../core/message-extras.js";
+import { withReceipts } from "../core/message-receipts.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import {
     buildForwardReference,
@@ -671,7 +672,11 @@ async function showHistoryRange({ api, activeAcc, threadId, threadType, opts, cm
 
     const messages = await withCurrentSenderNames(
         api,
-        withReactions(kept.map((m) => cachedHistoryRow(m, Boolean(opts.details)))),
+        withReceipts(withReactions(kept.map((m) => cachedHistoryRow(m, Boolean(opts.details)))), {
+            threadId,
+            ownId: activeAcc.ownId,
+            details: Boolean(opts.details),
+        }),
         threadType === 0 ? [threadId] : [],
     );
     const when = (t) => (t === null ? "…" : new Date(t).toLocaleString());
@@ -1925,7 +1930,7 @@ export function registerMsgCommands(program) {
         .option("--pin-stdin", "Read the hidden-chat PIN from standard input instead of a prompt")
         .option(
             "--details",
-            "With --json: also what a screen draws (media, file, link, contact or location, and replyTo.thumb)",
+            "With --json: also what a screen draws (media, file, link, contact or location, replyTo.thumb, and who read your messages)",
         )
         .action(async (threadId, opts, cmd) => {
             const jsonMode = program.opts().json;
@@ -2024,7 +2029,10 @@ export function registerMsgCommands(program) {
                         }
                         const messages = await withCurrentSenderNames(
                             api,
-                            withReactions(localMsgs.map((m) => cachedHistoryRow(m, Boolean(opts.details)))),
+                            withReceipts(
+                                withReactions(localMsgs.map((m) => cachedHistoryRow(m, Boolean(opts.details)))),
+                                { threadId, ownId: api.getOwnId(), details: Boolean(opts.details) },
+                            ),
                             threadType === 0 ? [threadId] : [],
                         );
 
@@ -2186,12 +2194,15 @@ export function registerMsgCommands(program) {
                 // Format final output
                 const cleanResult = await withCurrentSenderNames(
                     api,
-                    withReactions(
-                        result.map((m) => {
-                            const r = { ...m, ...rowFields(m, Boolean(opts.details)) };
-                            delete r.raw_data;
-                            return r;
-                        }),
+                    withReceipts(
+                        withReactions(
+                            result.map((m) => {
+                                const r = { ...m, ...rowFields(m, Boolean(opts.details)) };
+                                delete r.raw_data;
+                                return r;
+                            }),
+                        ),
+                        { threadId, ownId: api.getOwnId(), details: Boolean(opts.details) },
                     ),
                     threadType === 0 ? [threadId] : [],
                 );

@@ -39,7 +39,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   - with `details: true` (`msg history --details`): `media` (address, small picture, width, height, a video's duration),
     `file` (`name` with its extension, `ext`, `folder`), `link` (`url`, `title`, `description`, `thumb`, `site`,
     `caption`), `contact` (`userId`, `name`, `phone`, `avatar`), `location` (`lat`, `lng`, `title`, `address`) and
-    `replyTo.thumb`.
+    `replyTo.thumb`; and on this account's own messages `seenBy` and `deliveredTo` (user ids; someone who read a message
+    is only in `seenBy`), kept from the receipts the listener saw.
 - **Live messages say as much as the history**: `voice`, `fileSize`, `sticker`, `styles` and `album` too.
   `msg history --json` carries `cliMsgId`, `msgStatus`, `replyTo` and `hasAttachment`, as the tool.
 - **`zalo_friend` `suggestions`** lists the people Zalo suggests as friends (`limit`, `details`).

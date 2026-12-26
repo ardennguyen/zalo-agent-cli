@@ -383,7 +383,7 @@ describe("clientEvents: own messages, reactions and reads elsewhere (#83, #87)",
         assert.deepEqual([mark.lastReadMsgId, mark.marked], [null, true]);
     });
 
-    it("no event for a tap already counted, a pin, or a conversation not watched", () => {
+    it("no event for a tap already counted, or a conversation not watched", () => {
         const { events, all } = clientEvents();
         assert.equal(events.reaction(reaction(), stored({ changed: 0 })), false);
         assert.equal(events.reaction(reaction(), { stored: false, reason: "x" }), false);

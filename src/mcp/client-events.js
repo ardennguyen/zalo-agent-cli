@@ -4,9 +4,15 @@
  *
  * - every message the account sends itself, on a device or through the engine, as a message marked `isSelf: true` with
  *   its `sentFrom`;
- * - a live reaction, as a system event `reaction` (ids only: the counts are in zalo_get_history);
+ * - a live reaction, as a system event `reaction` (ids, its `icon`, and `count`, the message's reactions now);
  * - a conversation read or marked unread on another device, as a system event `read_state` (ids only);
  * - someone typing or sending a file, as a system event `typing` (ids only), which is gone after Zalo's own time;
+ * - what other people and the account's other devices changed, each as a system event of its own `type`: `receipt` (how
+ *   far someone read, or was sent, a conversation), `recall` (the account's own message; another person's comes to every
+ *   reader as `undo`), `message_deleted` and `conversation_deleted` (for this account only), `friend`, `group`, `board`
+ *   (pins, notes, polls, reminders), `reminder_due`, `conversation_state` (pin, mute, archive, labels, auto-delete),
+ *   `account_state_changed` (`what`: a list or setting to read again), `presence` and `resync` (./client-event-views.js);
+ *   one that happened while the client was away carries `catchUp: true`, so nobody rings a bell for it;
  * - after a catch-up, how many messages came back and whether some may still be missing, as a system event `coverage`
  *   (counts and times only, #86). A client reads the messages themselves from the history.
  *
@@ -20,9 +26,16 @@
  * under `include`, and its messages count in `coverage` only then.
  */
 import { isAlarmingGap } from "../core/listener-lifecycle.js";
+import { ACCOUNT_CHANGES, boardView, friendView, groupView, reminderBoardView } from "./client-event-views.js";
 
 /** How long Zalo shows someone as typing, or as sending a file, after the last word of it. */
 export const TYPING_MS = Object.freeze({ typing: 10_000, fsending: 20_000 });
+
+/** How long the latest receipt of a person, or their last-online time, is kept for a client that has not read it. */
+const RECEIPT_MS = 60 * 60_000;
+const PRESENCE_MS = 5 * 60_000;
+/** A person's last-online time is told at most this often. */
+export const PRESENCE_EVERY_MS = 60_000;
 
 const iso = (ts) => new Date(ts).toISOString();
 
@@ -34,18 +47,261 @@ const iso = (ts) => new Date(ts).toISOString();
  * @param {(threadId: string, threadType: "dm"|"group") => boolean} o.watches
  * @param {() => "exclude"|"contentless"|"include"} o.hiddenMode
  * @param {(threadId: string) => boolean} o.isHidden
- * @returns {{own: (view: object, more?: object) => boolean, reaction: (reaction: object, stored: object) => boolean,
- *   readState: (change: object) => boolean, typing: (event: object) => boolean,
- *   coverage: (told: {messages?: Array<{threadId: string, isGroup: boolean, ts: number}>, pending?: object[]}) => boolean}}
- *   each says whether it added something
+ * @param {(msgIds: string[]) => number} [o.countOf] - how many reactions the first of these messages has now
+ * @param {(userId: string, raw?: string|null) => string|null} [o.nameFor] - a person's name as Zalo shows it to the owner
+ * @returns {Record<string, (...args: any[]) => boolean>} one function per kind (`own`, `reaction`, `readState`, `typing`,
+ *   `coverage`, `receipts`, `recall`, `deleted`, `friend`, `group`, `board`, `poll`, `reminderDue`, `control`,
+ *   `conversationState`, `account`, `presence`, `resync`); each says whether it added something
  */
-export function createClientEvents({ buffer, enabled, ownId, watches, hiddenMode, isHidden }) {
+export function createClientEvents({
+    buffer,
+    enabled,
+    ownId,
+    watches,
+    hiddenMode,
+    isHidden,
+    nameFor = () => null,
+    countOf = () => 0,
+}) {
     const shown = (threadId, threadType) =>
         watches(threadId, threadType) && (hiddenMode() === "include" || !isHidden(threadId));
     /** The gaps the last `coverage` event named, so the same ones are not told after every catch-up. */
     let toldPending = "";
+    /** When each person's last-online time was last told. */
+    const toldOnline = new Map();
+
+    /**
+     * Add one system event of a conversation (or, with `threadId` null, of the account).
+     * @param {{threadId?: string|null, threadType?: "dm"|"group"|null, catchUp?: boolean}} event
+     * @param {{key: string, ttlMs: number}} [moment] - only the latest with this key is kept, for this long
+     */
+    const tell = ({ catchUp, ...event }, moment = null) => {
+        if (!enabled()) return false;
+        if (event.threadId && !shown(event.threadId, event.threadType)) return false;
+        const entry = { ...event, ...(catchUp ? { catchUp: true } : {}), forClient: true };
+        if (moment) buffer.pushMoment(moment.key, entry, moment.ttlMs);
+        else buffer.pushSystem(entry);
+        return true;
+    };
+    /** Whether a person may be named: their 1-1 conversation is not a hidden one. */
+    const mayName = (userId) => !userId || hiddenMode() === "include" || !isHidden(String(userId));
+    /** A person in a line people read. */
+    const who = (userId) => (userId ? (nameFor(String(userId)) ?? String(userId)) : "someone");
+    const tellBoard = (threadId, threadType, view, catchUp) =>
+        tell({
+            type: "board",
+            threadId,
+            threadType,
+            ...view,
+            catchUp,
+            text: `Board ${view.kind ?? "item"} ${view.action}${view.title ? ` "${view.title}"` : ""} in ${threadId}`,
+        });
 
     return {
+        /** How far people read, or were sent, a conversation (src/core/live-store.js `storeReceipts` `moved`). */
+        receipts(moved) {
+            let any = false;
+            for (const m of moved ?? []) {
+                const added = tell(
+                    {
+                        type: "receipt",
+                        threadId: m.threadId,
+                        threadType: m.isGroup ? "group" : "dm",
+                        userId: m.userId,
+                        status: m.status,
+                        upToMsgId: m.msgId,
+                        text: `${m.status === "seen" ? "Seen" : "Delivered"} up to message ${m.msgId} in ${m.threadId}`,
+                    },
+                    { key: `receipt:${m.threadId}:${m.userId}:${m.status}`, ttlMs: RECEIPT_MS },
+                );
+                any = added || any;
+            }
+            return any;
+        },
+
+        /** One of the account's own messages recalled, on this device or another. */
+        recall(undo, applied) {
+            if (!undo?.isSelf) return false;
+            const c = undo.data?.content ?? {};
+            const id = (v) => (v && String(v) !== "0" ? String(v) : null);
+            const threadId = String(undo.threadId ?? "");
+            const msgIds = [applied?.msgId ?? id(c.globalMsgId)].filter(Boolean);
+            if (!threadId) return false;
+            return tell({
+                type: "recall",
+                threadId,
+                threadType: undo.isGroup || undo.type === 1 ? "group" : "dm",
+                msgIds,
+                cliMsgId: id(c.cliMsgId),
+                isSelf: true,
+                text: `You recalled message ${msgIds[0] ?? "?"} in ${threadId}`,
+            });
+        },
+
+        /** Messages, or a whole conversation, deleted for this account (src/core/live-store.js `storeLiveDelete`). */
+        deleted(msg, removal) {
+            const applied = removal?.applied ?? [];
+            const threadType = msg?.type === 1 ? "group" : "dm";
+            const msgIds = applied.filter((r) => !r.conversation).map((r) => String(r.msgId));
+            const threadId = String(msg?.threadId ?? "");
+            let any = false;
+            if (msgIds.length && threadId)
+                any = tell({
+                    type: "message_deleted",
+                    threadId,
+                    threadType,
+                    msgIds,
+                    text: `Deleted for you: ${msgIds.join(", ")} in ${threadId}`,
+                });
+            for (const r of applied.filter((x) => x.conversation)) {
+                const added = tell({
+                    type: "conversation_deleted",
+                    threadId: r.threadId,
+                    threadType,
+                    upToMsgId: r.msgId ? String(r.msgId) : null,
+                    text: `Conversation deleted: ${r.threadId}`,
+                });
+                any = added || any;
+            }
+            return any;
+        },
+
+        /** The friend list, a request, a block (the listener's `friend_event`); a 1-1 pin is a `board` event. */
+        friend(event) {
+            const pin = boardView(event);
+            if (pin) return event.threadId ? tellBoard(String(event.threadId), "dm", pin, event.catchUp) : false;
+            const view = friendView(event, { nameFor });
+            if (!view || !mayName(view.userId)) return false;
+            if (view.userIds) view.userIds = view.userIds.filter(mayName);
+            if (view.userIds && !view.userIds.length) return false;
+            return tell({
+                type: "friend",
+                ...view,
+                catchUp: event.catchUp,
+                text: `Friends: ${view.action.replaceAll("_", " ")}${view.userId ? ` (${view.name ?? view.userId})` : ""}`,
+            });
+        },
+
+        /** A group's members, name, picture, settings, requests, or its board (the listener's `group_event`). */
+        group(event) {
+            const threadId = event?.threadId ? String(event.threadId) : null;
+            const board = boardView(event);
+            if (board) return threadId ? tellBoard(threadId, "group", board, event.catchUp) : false;
+            const view = groupView(event);
+            if (!view) return false;
+            return tell({
+                type: "group",
+                threadId,
+                threadType: "group",
+                ...view,
+                catchUp: event.catchUp,
+                text: `Group ${threadId ?? ""}: ${view.action.replaceAll("_", " ")} by ${who(view.actorId)}`,
+            });
+        },
+
+        /** A poll made, voted or locked (src/core/live-store.js `notePollMessage`). */
+        poll(msg, note) {
+            if (!note?.stale) return false;
+            const userId = msg?.data?.uidFrom ? String(msg.data.uidFrom) : null;
+            const view = { action: note.action === "create" ? "created" : "updated", kind: "poll" };
+            Object.assign(view, { itemId: note.itemId, title: note.title, userId, isSelf: Boolean(msg?.isSelf) });
+            return tellBoard(String(msg.threadId), "group", view);
+        },
+
+        /** A reminder that falls due (src/core/control-events.js `reminderDueOf`). */
+        reminderDue(due) {
+            if (!due?.threadId) return false;
+            const { threadId, threadType, reminderId, when, title, startTime, catchUp } = due;
+            return tell({
+                type: "reminder_due",
+                threadId,
+                threadType,
+                reminderId,
+                when,
+                title,
+                startTime,
+                catchUp,
+                text: `Reminder ${when.replaceAll("_", " ")}: ${title ?? reminderId ?? "?"} in ${threadId}`,
+            });
+        },
+
+        /** A change made on another device (src/core/control-events.js `onEvent`). */
+        control(ev) {
+            if (ev?.event === "reminder_due") return this.reminderDue(ev);
+            const reminder = reminderBoardView(ev, ownId);
+            if (reminder) return ev.threadId ? tellBoard(String(ev.threadId), "dm", reminder, ev.catchUp) : false;
+            if (ev?.event === "poll_changed") {
+                const poll = { action: "changed", kind: "poll", itemId: null, title: null };
+                const who = { userId: ev.by, isSelf: String(ev.by) === String(ownId) };
+                return tellBoard(ev.threadId, "group", { ...poll, ...who }, ev.catchUp);
+            }
+            if (ev?.event === "block_sharing_changed") {
+                const { threadId, threadType, blocked, catchUp } = ev;
+                return this.conversationState({ threadId, threadType, blockSharing: blocked }, { catchUp });
+            }
+            const what = ACCOUNT_CHANGES[ev?.event];
+            return what ? this.account(what, { changed: ev.changed, catchUp: ev.catchUp }) : false;
+        },
+
+        /** What a conversation is set to: only the fields that changed (src/core/conversation-state.js). */
+        conversationState({ threadId, threadType, ...changed }, { catchUp = false } = {}) {
+            if (!threadId) return false;
+            return tell({
+                type: "conversation_state",
+                threadId: String(threadId),
+                threadType,
+                ...changed,
+                catchUp,
+                text: `Changed in ${threadId}: ${Object.keys(changed).join(", ")}`,
+            });
+        },
+
+        /**
+         * A list or setting of the account changed: `what` says which, for the client to read it again; for `settings` the
+         * known ones are under `changed` (`[{setting, value}]`).
+         */
+        account(what, { changed = undefined, catchUp = false } = {}) {
+            return tell({
+                type: "account_state_changed",
+                what,
+                ...(changed?.length ? { changed: changed.map(({ setting, value }) => ({ setting, value })) } : {}),
+                catchUp,
+                text: `Changed on another device: ${what.replaceAll("_", " ")}`,
+            });
+        },
+
+        /** The set of hidden chats changed, for a client that shows them; any other is not told that there are some. */
+        hiddenChats() {
+            return hiddenMode() === "include" ? this.account("hidden_chats") : false;
+        },
+
+        /** Someone's last-online time, at most once a minute each. */
+        presence({ userId, lastOnline }) {
+            const id = String(userId ?? "");
+            if (!enabled() || !id || !shown(id, "dm")) return false;
+            const now = Date.now();
+            if (now - (toldOnline.get(id) ?? 0) < PRESENCE_EVERY_MS) return false;
+            for (const [k, at] of toldOnline) if (now - at >= PRESENCE_EVERY_MS) toldOnline.delete(k);
+            toldOnline.set(id, now);
+            return tell(
+                { type: "presence", userId: id, lastOnline, text: `Online: ${who(id)} at ${iso(lastOnline)}` },
+                { key: `presence:${id}`, ttlMs: PRESENCE_MS },
+            );
+        },
+
+        /**
+         * A catch-up could not replay every change made while the client was away (src/core/control-replay.js): the lists a
+         * client keeps (friends, groups, labels, settings, conversation states) are to be read again.
+         */
+        resync(controls) {
+            const lost = (controls ?? []).filter((c) => !c.complete || c.evicted);
+            if (!lost.length) return false;
+            return tell({
+                type: "resync",
+                text: "Changes made while this server was away may be missing: read the lists again",
+            });
+        },
+
         /** One of the account's own messages, as normalizeMessage gives it. */
         own(view, more = {}) {
             if (!enabled() || !watches(view.threadId, view.threadType)) return false;
@@ -77,14 +333,21 @@ export function createClientEvents({ buffer, enabled, ownId, watches, hiddenMode
                 userId: isSelf ? String(ownId) : from === null ? null : String(from),
                 isSelf,
                 removed: Boolean(stored.removing),
+                icon: stored.removing ? null : (stored.icon ?? null),
+                // The message's reactions now, of everyone and every icon.
+                count: msgIds.length ? countOf(msgIds) : 0,
                 forClient: true,
                 text: `Reaction ${stored.removing ? "removed from" : "on"} message ${msgIds.join(", ") || "?"} in ${threadId}`,
             });
             return true;
         },
 
-        /** A stored change of the read state (src/core/read-state.js); a pin is not one. */
+        /** A stored change of the read state (src/core/read-state.js); a pin is told as a `conversation_state`. */
         readState(change) {
+            if (change?.kind === "pin") {
+                const { threadId, isGroup, pinned, pinnedAt } = change;
+                return this.conversationState({ threadId, threadType: isGroup ? "group" : "dm", pinned, pinnedAt });
+            }
             if (!enabled() || (change?.kind !== "read" && change?.kind !== "unread_mark")) return false;
             const threadId = String(change.threadId);
             const threadType = change.isGroup ? "group" : "dm";

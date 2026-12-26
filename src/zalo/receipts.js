@@ -36,12 +36,16 @@
  */
 import { boundUtils } from "./kernel/bound.js";
 import { THREAD_TYPE } from "./enums.js";
+import { ZaloApiError } from "./errors.js";
 
 const THREAD_USER = THREAD_TYPE.USER;
 const THREAD_GROUP = THREAD_TYPE.GROUP;
 
 /** The socket command a message arrives on, which its receipt echoes as `cmd`. */
 export const RECEIPT_CMD = Object.freeze({ [THREAD_USER]: 501, [THREAD_GROUP]: 521 });
+
+/** How often the reactions that arrived are told as delivered, as Zalo does. */
+export const REACTIONS_DELIVERED_EVERY_MS = 30 * 60_000;
 
 /** Zalo's per-call cap, shared by both receipts (the last 50). */
 export const MAX_RECEIPTS_PER_CALL = 50;
@@ -227,6 +231,30 @@ export async function sendReactionSeen(api, { threadId, type, reactionId, signal
 }
 
 /**
+ * Tell Zalo that reactions arrived on this device, as Zalo expects every half hour: `{reaction}/api/message/react_delivered`
+ * (cmd 12423) with `{msg_ids, imei}` for the reactions of every 1-1 conversation, `{reaction}/api/group/react_delivered`
+ * (12424) with `{grid, msg_ids, imei}` for one group's. The ids are the reactions' own, as in {@link sendReactionSeen}.
+ *
+ * Unverified: never seen on the wire.
+ *
+ * @param {object} api - logged-in session
+ * @param {object} opts
+ * @param {string[]} opts.reactionIds
+ * @param {string|null} [opts.groupId] - the group they came in; none for 1-1 conversations
+ * @param {AbortSignal} [opts.signal]
+ * @returns {Promise<any>}
+ */
+export async function sendReactionsDelivered(api, { reactionIds, groupId = null, signal } = {}) {
+    const ids = (reactionIds ?? []).filter(isId).map(String);
+    if (!ids.length) throw new Error("A reaction-delivered receipt needs the reactions' own message ids.");
+    return zaloPost(api, {
+        url: `${api.zpwServiceMap.reaction[0]}/api/${groupId ? "group" : "message"}/react_delivered`,
+        params: (ctx) => ({ ...(groupId ? { grid: String(groupId) } : {}), msg_ids: ids, imei: ctx.imei }),
+        signal,
+    });
+}
+
+/**
  * Send deliveredv2 for up to 50 messages of one conversation.
  *
  * Group: `{"seen":0,"data":[…],"grid":<id>}` plus `imei`; DM: `{"seen":0,"data":[…]}`
@@ -296,6 +324,12 @@ export function liveReceiptTarget(msg) {
     };
 }
 
+/**
+ * Whether Zalo answered and said no (an error code, or HTTP 4xx), not a timeout, a lost network or a server fault. Only
+ * our own error class counts: an aborted request's error has a numeric `code` too.
+ */
+const isRefusal = (e) => e instanceof ZaloApiError && (e.code !== null || (e.status >= 400 && e.status < 500));
+
 // ---- the listener's automatic delivered receipts -----------------------------
 
 /**
@@ -343,6 +377,7 @@ export function createDeliveredReceipts({
     delayMs = DELIVERED_QUEUE_DELAY_MS,
     timeoutMs = 15_000,
     maxPending = 1000,
+    reactionsEveryMs = REACTIONS_DELIVERED_EVERY_MS,
     log = (line) => console.error(line),
 } = {}) {
     /** @type {{threadId: string, type: number, messages: object[]}[]} */
@@ -358,6 +393,11 @@ export function createDeliveredReceipts({
     let quietFailures = 0;
     let droppedNoted = false;
 
+    /** Reactions not yet told, by group id; "" holds every 1-1 conversation's. */
+    const reactions = new Map();
+    let reactionTimer = null;
+    let reactionsRefused = false;
+
     const say = (line) => {
         try {
             log(line);
@@ -365,6 +405,50 @@ export function createDeliveredReceipts({
             /* a broken logger must not break the listener either */
         }
     };
+
+    /** Tell the reactions collected so far: one call for the 1-1 conversations, one per group. One that did not get
+     * through is dropped; one Zalo refused ends them for the rest of the process, so it is not asked again and again. */
+    async function tellReactions() {
+        clearTimeout(reactionTimer);
+        reactionTimer = null;
+        const waiting = [...reactions];
+        reactions.clear();
+        for (const [groupId, reactionIds] of waiting) {
+            if (stopped) return;
+            try {
+                const signal = AbortSignal.timeout(timeoutMs);
+                await sendReactionsDelivered(getApi(), { reactionIds, groupId: groupId || null, signal });
+            } catch (e) {
+                if (!isRefusal(e)) {
+                    say(`reactions' delivered receipt failed: ${e?.message || e}`);
+                    continue;
+                }
+                reactionsRefused = true;
+                clearTimeout(reactionTimer);
+                reactionTimer = null;
+                reactions.clear();
+                say(`reactions' delivered receipts are off until a restart: Zalo refused one (${e?.message || e})`);
+                return;
+            }
+        }
+    }
+
+    /** Collect one listener reaction event for the next round. Never throws. */
+    function queueReaction(reaction) {
+        const id = reaction?.data?.msgId;
+        if (!enabled || stopped || reactionsRefused || !isId(id)) return false;
+        const key = reaction.isGroup ? String(reaction.threadId ?? "") : "";
+        if (reaction.isGroup && !key) return false;
+        const ids = reactions.get(key) ?? [];
+        ids.push(String(id));
+        if (ids.length > maxPending) ids.shift();
+        reactions.set(key, ids);
+        if (!reactionTimer) {
+            reactionTimer = setTimeout(() => void tellReactions(), reactionsEveryMs);
+            reactionTimer.unref?.();
+        }
+        return true;
+    }
 
     /** Wait `ms` on a timer that never keeps the process alive; flush() cuts it short. */
     const pause = (ms) =>
@@ -504,10 +588,15 @@ export function createDeliveredReceipts({
             const onMessage = (msg) => {
                 queue(msg);
             };
+            const onReaction = (reaction) => {
+                queueReaction(reaction);
+            };
             listener.on("message", onMessage);
+            listener.on("reaction", onReaction);
             return () => {
                 try {
                     listener.removeListener("message", onMessage);
+                    listener.removeListener("reaction", onReaction);
                 } catch {
                     /* an already torn-down listener is fine */
                 }
@@ -515,6 +604,8 @@ export function createDeliveredReceipts({
         },
 
         queue,
+        queueReaction,
+        tellReactions,
 
         /**
          * Send everything queued now, without the delay. Resolves when the
@@ -537,6 +628,8 @@ export function createDeliveredReceipts({
         stop() {
             stopped = true;
             wake?.();
+            clearTimeout(reactionTimer);
+            reactions.clear();
             counts.dropped += pending;
             batches.length = 0;
             pending = 0;

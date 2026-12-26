@@ -457,6 +457,24 @@ describe("frames read differently from the previous engine", () => {
         ]);
     });
 
+    it("reads a delivery that was also seen as seen, and drops one of our own devices only", async () => {
+        const r = await rig();
+        await startKeyed(r);
+        const base = { cmsgId: "1", msgId: "5000000000000000021", dSts: "1", mSts: "1" };
+        const receipts = [
+            { ...base, seen: 1, deliveredUids: [PEER], seenUids: [PEER] },
+            { ...base, seen: 0, deliveredUids: [OWN], seenUids: [] },
+            { ...base, msgId: "5000000000000000022", seen: 0, deliveredUids: [PEER], seenUids: [] },
+        ];
+        r.sock.push(502, 0, ok({ delivereds: receipts, seens: [] }));
+        await until(() => r.names().includes("delivered_messages"), "the delivery");
+        await until(() => r.names().includes("seen_messages"), "the seen");
+        const ids = (name) =>
+            r.events.filter((e) => e.name === name).flatMap((e) => e.args[0].map((m) => String(m.data.msgId)));
+        assert.deepEqual(ids("seen_messages"), ["5000000000000000021"]);
+        assert.deepEqual(ids("delivered_messages"), ["5000000000000000022"]);
+    });
+
     it("gives a recall its thread type: 0 in a 1-1 conversation, 1 in a group", async () => {
         const r = await rig();
         await startKeyed(r);
@@ -561,5 +579,24 @@ describe("upload settlement (601)", () => {
         r.sock.push(601, 0, ok({ controls: [renew] }));
         const s = await r.ctx.uploadCallbacks.waitFor("renew_link:https://v.invalid/a.mp4", { timeoutMs: 1000 });
         assert.deepEqual([s.kind, s.url, s.data], ["renew_link", "https://v.invalid/b.mp4", item]);
+    });
+
+    it("settles a file's and a photo's link renewal the same way, a refused one with no address", async () => {
+        const r = await rig();
+        await startKeyed(r);
+        const file = { originalUrl: "https://f.invalid/a.pdf", renewUrl: "https://f.invalid/b.pdf", error: 0 };
+        const photo = { img: "https://p.invalid/a.jpg", normal: "https://p.invalid/b.jpg", hd: "", errorCode: 0 };
+        const refused = { img: "https://p.invalid/c.jpg", errorCode: 5 };
+        const renew = (act_type, items) => ({ content: { act_type, act: "renew_link", data: JSON.stringify(items) } });
+        r.sock.push(601, 0, ok({ controls: [renew("file", [file]), renew("photo", [photo, refused])] }));
+        const settled = (url) => r.ctx.uploadCallbacks.waitFor(`renew_link:${url}`, { timeoutMs: 1000 });
+        const [f, p, no] = [
+            await settled(file.originalUrl),
+            await settled(photo.img),
+            await settled(refused.img).catch((e) => e),
+        ];
+        assert.deepEqual([f.kind, f.url, f.data], ["renew_link", file.renewUrl, file]);
+        assert.deepEqual([p.kind, p.url, p.data], ["renew_link", photo.normal, photo]);
+        assert.deepEqual([no.url, no.data], [null, refused]);
     });
 });

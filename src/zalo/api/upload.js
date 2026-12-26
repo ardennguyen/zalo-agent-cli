@@ -1291,7 +1291,7 @@ export function uploadMethods(s) {
                     info.url = (await renewLink(s, { ...to, info, url: info.url })).url ?? info.url;
                 } else if (msgType === FORWARD_PHOTO) {
                     const got = await renewLink(s, { ...to, info, url: info.oriUrl, extra: { url: info.oriUrl } });
-                    if (got.oriUrl) Object.assign(info, got);
+                    Object.assign(info, got.oriUrl ? got : { oriUrl: got.url });
                 }
             } catch (e) {
                 e.nothingSent = true;

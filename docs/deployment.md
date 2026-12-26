@@ -873,7 +873,7 @@ Today, in descending order of how much control you actually get:
 | **`mode: "manual"`** | — | **Dead config.** Nothing in `src/` reads it |
 | **`limits.autoDigestThreshold`** | — | **Dead config.** It exists only in the defaults |
 | **`notify.*`** | `ZaloNotifier`: message a group when no agent is connected | **Half-dead.** `setAgentConnected()` is never called, so `_agentConnected` stays `false`: with `notify.enabled` and `notify.thread` set, every matching message is batched to that group whether or not a bot is polling. It also sends through the startup session (§1.1) |
-| **`auto-reply` commands** | Zalo's own server-side auto-reply rules | **Works, but it is not an LLM.** Static text, `--scope` 0 = all, 1 = friends, 2 = strangers, or a `--uids` list. Good as a fallback ("we've received your message"), not as the bot |
+| **`auto-reply` commands** | Zalo's own server-side auto-reply rules | **Works, but it is not an LLM.** Static text, `--scope` all, friends or strangers, or the friends in a `--uids` list. Good as a fallback ("we've received your message"), not as the bot |
 
 The `skills/` directory holds **Agent Skills for the AI agent that calls the tools** ([skills.md](skills.md)): they teach Claude Code, Codex, Antigravity or OpenClaw how to use the MCP tools (and `zalo-cli`, which holds the command reference, the CLI). They are not a runtime prompt for your chat bot. Do not confuse them; they have opposite audiences.
 

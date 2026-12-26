@@ -36,23 +36,29 @@ async function readFirst(what, read) {
  *
  * @param {object} api - logged-in session
  * @param {string|number} id
- * @param {{keyword?: string, title?: string, removePhoto?: boolean}} change
+ * @param {{keyword?: string, title?: string, removePhoto?: boolean, media?: string|object}} change - `media`: a new
+ *   picture in place of the old one
  * @returns {Promise<object>} Zalo's answer
  * @throws {Error} when nothing is given, the item cannot be read, or nothing would be left of it
  */
 export async function editQuickMessage(api, id, change) {
-    if (change.keyword === undefined && change.title === undefined && !change.removePhoto) {
-        throw new Error("Nothing to change: give the keyword, the text or the photo's removal.");
+    if (change.keyword === undefined && change.title === undefined && !change.removePhoto && !change.media) {
+        throw new Error("Nothing to change: give the keyword, the text, a photo or the photo's removal.");
     }
+    if (change.media && change.removePhoto) throw new Error("Give a new photo or its removal, not both.");
     const list = (await readFirst("The quick message", () => api.getQuickMessageList()))?.items;
     if (!Array.isArray(list)) throw new Error("The quick message could not be read first, so nothing was changed.");
     const item = list.find((q) => String(q?.id) === String(id));
     if (!item) throw new Error(`No quick message with id ${id}; the list shows them.`);
     const media = !change.removePhoto && item.media?.items?.length ? item.media : undefined;
     const title = change.title ?? item.message?.title ?? "";
-    if (!title.trim() && !media) throw new Error("A quick message needs a text or a picture.");
+    if (!title.trim() && !media && !change.media) throw new Error("A quick message needs a text or a picture.");
     return api.updateQuickMessage(
-        { keyword: change.keyword ?? item.keyword, title, ...(media && { mediaBlock: media, type: item.type }) },
+        {
+            keyword: change.keyword ?? item.keyword,
+            title,
+            ...(change.media ? { media: change.media } : media && { mediaBlock: media, type: item.type }),
+        },
         Number(id),
     );
 }

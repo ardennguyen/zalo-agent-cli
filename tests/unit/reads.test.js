@@ -493,6 +493,7 @@ describe("the table", () => {
         assert.deepEqual(
             all.filter((r) => r.verified !== true).map((r) => r.name),
             [
+                "emoji-status-friends",
                 "group-media",
                 "group-media-recent",
                 "mydocs-media",

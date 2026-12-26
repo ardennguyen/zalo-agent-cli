@@ -24,9 +24,14 @@ export function registerQuickMsgCommands(program) {
 
     qm.command("add <keyword> <title>")
         .description("Add a quick message")
-        .action(async (keyword, title) => {
+        .option("--photo <path>", "A picture to send with it")
+        .action(async (keyword, title, opts) => {
             try {
-                const result = await getApi().addQuickMessage({ keyword, title });
+                const result = await getApi().addQuickMessage({
+                    keyword,
+                    title,
+                    ...(opts.photo && { media: opts.photo }),
+                });
                 output(result, program.opts().json, () => success(`Quick message added: "${keyword}" → "${title}"`));
             } catch (e) {
                 error(`Add quick message failed: ${e.message}`);
@@ -35,6 +40,7 @@ export function registerQuickMsgCommands(program) {
 
     qm.command("update <itemId> [keyword] [title]")
         .description("Change a quick message; its picture, and what is not given, is kept")
+        .option("--photo <path>", "A new picture, in place of the old one")
         .option("--remove-photo", "Take its picture away")
         .action(async (itemId, keyword, title, opts) => {
             try {
@@ -42,6 +48,7 @@ export function registerQuickMsgCommands(program) {
                     keyword,
                     title,
                     removePhoto: opts.removePhoto,
+                    media: opts.photo,
                 });
                 output(result, program.opts().json, () => success(`Quick message ${itemId} updated`));
             } catch (e) {

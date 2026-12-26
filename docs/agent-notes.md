@@ -2649,14 +2649,13 @@ each one means:
   `reset_cloud` answered by the forced walk rather than by emptying the index from one entry.
 - **Known, nothing to do**, with the reason in the map (`ignored` in src/zalo/queues/control-queue.js,
   `IGNORED_ACTIONS` and `IGNORED_COMMANDS` in src/core/unknown-acts.js): `media_send2me` (the My Cloud media panel; the
-  zCloud index follows cmd 620/621, not this), `photo`/`file`/`video` `renew_link` (the late answer to a link renewal
-  made while forwarding, matched by `originalUrl` to a waiting callback), `emoji_status`, `contact_tab`,
+  zCloud index follows cmd 620/621, not this), `emoji_status`, `contact_tab`,
   `transfer_msg/transfer_after_login` (read by `login`'s auto sync; a daemon never starts a phone-backed restore, and
   its `temp_key` is never logged or stored), 602 `recent_search`, cmd 530 (the download marks of
   shared files).
 
 The map is matched by `act_type/act` first, then `act_type`, then `act`, so a pair entry (`conv_settings/update_ttl`)
-leaves its siblings (`conv_settings/update_block_sharing`) reported as unhandled until someone decides them.
+leaves its siblings reported as unhandled until someone decides them.
 
 ## Engine pools: leased mode and the SQLite journal on NFS (v3.4, 2026-11-22)
 
@@ -2825,13 +2824,22 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   asks (`read`/`waitForMessages` `clientEvents: true`): filtering after the read would still have woken a waiting agent,
   used up its `limit` and pushed messages out of the ring. `deliverOwn` runs the responders' path first and adds the entry
   only when that path did not buffer the message, so `ownMyDocuments` and an owner's call are never doubled. The noise
-  filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent. The account's own
-  recalls are not in it.
+  filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent.
 - **`typing`** (`clientEvents`) is a moment, not a record: `pushMoment` keeps the latest per person and conversation and
   stops returning it after the time Zalo shows it (10 s, 20 s for a file), so a client that polls late sees nobody typing.
 - **`coverage`** (`clientEvents`, #86) carries counts and times only: the client reads the messages from the history. It
   comes when something came back or the set of pending gaps changed, not after every catch-up; `idle` windows are planned
   and not counted, hidden and unwatched chats' messages neither.
+- **The other client events** are pure views (`src/mcp/client-event-views.js`) of what `listen` prints, one shape for
+  all. A page of a control queue replayed on connect is marked at the frame (`markReplayed`, `src/zalo/listener/frames.js`),
+  so every event made from it says `catchUp: true`, whichever handler makes it. A receipt covers every message before the
+  one it names: the `receipts` table keeps one row per person and conversation, and the account's own earlier messages are
+  raised with it (the newest 500; Zalo names only the last one). A delivery with `seen: 1` is a read.
+- **After a queue loss** (`src/core/state-refresh.js`) the read state and the receipts are asked again: `last-seen` answers
+  how far *this account* read (not the other side), `message-status` who was sent and who read. Zalo also has socket
+  commands for the three (575, 576, 578); the HTTP reads answer the same and need no open socket.
+- **Error reasons** (`errorReason`, `src/zalo/errors.js`) are words of our own, stable whatever Zalo's text says. The
+  message carries the word and the number, so an MCP caller, which sees only text, can act on it.
 - **`media.onOpen`** is checked in the one downloader. A run that names messages (`msgIds`) is somebody opening them and
   fetches; every other run skips the rows and reads whole pages, or a small `limit` would find only waiting rows. The
   upload reaper counts such a message as recorded, or a sent video's upload would stay until `uploads.recordWait`.

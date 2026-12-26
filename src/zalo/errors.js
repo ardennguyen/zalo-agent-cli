@@ -54,14 +54,19 @@ export const CLOSE_CODE = Object.freeze({
     POLICY_VIOLATION: 1008,
     MESSAGE_TOO_BIG: 1009,
     MANDATORY_EXTENSION: 1010,
+    RESERVED: 1004,
     INTERNAL_ERROR: 1011,
     SERVER_RESTART: 1012,
     TRY_AGAIN_LATER: 1013,
+    BAD_GATEWAY: 1014,
     TLS_HANDSHAKE_FAIL: 1015,
     NOT_AUTHENTICATED: 3000,
     READ_MAX_CONNECTION: 3001,
     NOT_FOUND_WORKER: 3002,
     KICK_CONNECTION: 3003,
+    // What a client closes with itself.
+    RECONNECT_BY_PING_TIMEOUT: 2021,
+    DECOMPRESS_FAIL: 2022,
 });
 
 /**
@@ -133,6 +138,83 @@ export function classifyServerError(code) {
     if (typeof n !== "number" || !Number.isFinite(n)) return { code: null, name: "NONE", kind: "unknown" };
     const known = SERVER_ERRORS.get(n);
     return known ? { code: n, ...known } : { code: n, name: "UNKNOWN", kind: "unknown" };
+}
+
+/**
+ * Why Zalo refused, as one stable word a caller can act on, by `error_code`. `spam_flagged` and `banned` mean: stop
+ * sending, since more of it raises the risk of the account being locked.
+ */
+const REASONS = new Map([
+    [119, "blocked"], // the other person blocked this account
+    [215, "blocked"],
+    [136, "you_blocked_them"],
+    ...[120, 122, 124, 206].map((code) => [code, "strangers_refused"]),
+    [125, "not_allowed"],
+    [126, "account_deactivated"],
+    ...[127, 221].map((code) => [code, "rate_limited"]),
+    ...[121, 123, 128, 129, 130].map((code) => [code, "spam_flagged"]),
+    [803, "banned"],
+    // What was sent does not fit.
+    [200, "file_too_large"],
+    [207, "file_too_small"],
+    [208, "image_too_small"],
+    [307, "auto_reply_limit"],
+    [309, "active_auto_reply_limit"],
+    [820, "duplicate_keyword"],
+    [821, "size_not_supported"],
+]);
+
+/**
+ * The stable reason word of a server `error_code`.
+ *
+ * @param {number|string|null|undefined} code
+ * @returns {string|null} null for a code with no word of its own
+ */
+export function errorReason(code) {
+    return code === null || code === undefined || code === "" ? null : (REASONS.get(Number(code)) ?? null);
+}
+
+/** Zalo's words for an error in one language, out of `{vi, en}` or its JSON text. */
+function localizedText(value, language) {
+    let words = value;
+    if (typeof words === "string") {
+        try {
+            words = JSON.parse(words);
+        } catch {
+            return words.trim() || null;
+        }
+    }
+    if (!words || typeof words !== "object") return null;
+    for (const key of [language, "en", "vi"]) {
+        if (typeof words[key] === "string" && words[key].trim()) return words[key].trim();
+    }
+    return null;
+}
+
+/**
+ * The error of an answer that says no: Zalo's own words, in the session's language when it sent them so, and for a
+ * refusal with a stable reason also that word and the number, `<words> (blocked, code 119)`, with the word on `.reason`.
+ *
+ * @param {{error_code?: number|string, error_message?: string|null, error_message_localized?: object|string,
+ *   data?: any}} env - the envelope
+ * @param {string} [language] - the session's, `vi` or `en`
+ * @returns {ZaloApiError}
+ */
+export function errorFromEnvelope(env, language) {
+    const n = Number(env?.error_code);
+    const words =
+        localizedText(env?.error_message_localized, language) ??
+        localizedText(env?.data?.error_message_localize, language) ??
+        env?.error_message ??
+        `Zalo answered error ${env?.error_code}`;
+    const reason = errorReason(n);
+    const err = new ZaloApiError(
+        reason ? `${words} (${reason}, code ${n})` : words,
+        Number.isFinite(n) ? n : null,
+        env?.data ?? undefined,
+    );
+    if (reason) err.reason = reason;
+    return err;
 }
 
 /**

@@ -134,7 +134,11 @@ describe("replaying a control queue", () => {
         const tap = createSocketTap();
         tap.attach(listener);
         const replayed = [];
-        tap.on(601, (frame) => replayed.push(frame.data.controls.map((c) => `${c.content.act_type}/${c.content.act}`)));
+        const marks = [];
+        tap.on(601, (frame) => {
+            marks.push(frame.catchUp);
+            replayed.push(frame.data.controls.map((c) => `${c.content.act_type}/${c.content.act}`));
+        });
         const [r] = await replayControlQueues({
             listener,
             tap,
@@ -152,6 +156,7 @@ describe("replaying a control queue", () => {
             "the cursor of the first page, then the answer's own lastActionId",
         );
         assert.deepEqual(replayed, [["mark_unread/add", "voice2text/convert_finish"], ["group/update"]]);
+        assert.deepEqual(marks, [true, true], "each says it is old");
         assert.equal(r.replayed, 3);
         assert.equal(r.complete, true);
         assert.equal(r.reason, "drained");

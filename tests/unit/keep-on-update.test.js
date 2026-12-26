@@ -194,6 +194,12 @@ describe("changing a quick message", () => {
         assert.deepEqual(s.sent("updateQuickMessage"), [[{ keyword: "hi", title: "Hello" }, 3]]);
     });
 
+    it("takes a new picture in place of the old one", async () => {
+        const s = session({ getQuickMessageList: list });
+        await editQuickMessage(s.api, 3, { media: "/tmp/new.jpg" });
+        assert.deepEqual(s.sent("updateQuickMessage"), [[{ keyword: "hi", title: "Hello", media: "/tmp/new.jpg" }, 3]]);
+    });
+
     it("refuses an unread or unknown item, and one left with nothing", async () => {
         const photoOnly = { items: [{ ...list.items[0], message: { title: "" } }] };
         for (const [replies, id, change, why] of [
@@ -202,6 +208,7 @@ describe("changing a quick message", () => {
             [{ getQuickMessageList: list }, 4, { title: "x" }, /No quick message with id 4/],
             [{ getQuickMessageList: photoOnly }, 3, { removePhoto: true }, /needs a text or a picture/],
             [{ getQuickMessageList: list }, 3, {}, /Nothing to change/],
+            [{ getQuickMessageList: list }, 3, { media: "/tmp/a.jpg", removePhoto: true }, /not both/],
         ]) {
             const s = session(replies);
             await assert.rejects(editQuickMessage(s.api, id, change), why);

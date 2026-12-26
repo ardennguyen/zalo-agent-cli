@@ -140,8 +140,9 @@ for (const { file, attachFn } of LISTENERS) {
             assert.ok(called.includes(delivers), "a catch-up's message is handed on: the check below can fail");
             called.length = 0;
             onRecovered(items, { old: true });
-            // Only the attachment's download: it runs before Zalo's link expires and tells nobody.
-            assert.deepEqual(called, file === "mcp.js" ? ["fetchMedia"] : []);
+            // Only what tells nobody: a poll marks its stored board stale (src/core/live-store.js), and the attachment's
+            // download runs before Zalo's link expires.
+            assert.deepEqual(called, file === "mcp.js" ? ["notePollMessage", "fetchMedia"] : ["notePollMessage"]);
         });
 
         it(`attaches the tap and the self-heal inside ${attachFn}, after the storing handler`, () => {

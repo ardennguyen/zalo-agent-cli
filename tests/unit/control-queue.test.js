@@ -89,8 +89,6 @@ describe("readControls", () => {
         const out = readControls({
             controls: [
                 control("41", "media_send2me", "remove_media"),
-                control("42", "photo", "renew_link"),
-                control("43", "file", "renew_link"),
                 control("44", "emoji_status", "add"),
                 control("45", "emoji_status", "delete"),
                 control("46", "contact_tab", "clicked"),
@@ -104,20 +102,30 @@ describe("readControls", () => {
         }
         assert.deepEqual(
             out.map((c) => c.kind),
-            ["self-chat-media", "renew-link", "renew-link", "emoji-status", "emoji-status", "ui", "sync"],
+            ["self-chat-media", "emoji-status", "emoji-status", "ui", "sync"],
+        );
+    });
+
+    it("hands the late answer to a photo, file or video forward's link renewal to the listener", () => {
+        const out = readControls({
+            controls: ["photo", "file", "video"].map((type, i) => control(String(42 + i), type, "renew_link")),
+        });
+        assert.deepEqual(
+            out.map((c) => [c.kind, c.handler, c.ignored]),
+            Array(3).fill(["renew-link", "listener", null]),
         );
     });
 
     it("matches act_type/act before act_type: a sibling act of a pair entry stays unknown", () => {
-        const [ttl, blockSharing, photoOther] = readControls({
+        const [ttl, settingOther, photoOther] = readControls({
             controls: [
                 control("51", "conv_settings", "update_ttl"),
-                control("52", "conv_settings", "update_block_sharing"),
+                control("52", "conv_settings", "something_else"),
                 control("53", "photo", "something_else"),
             ],
         });
         assert.equal(ttl.handled, true);
-        assert.equal(blockSharing.handled, false, "only update_ttl of conv_settings is handled");
+        assert.equal(settingOther.handled, false, "only the two named acts of conv_settings are handled");
         assert.equal(photoOther.handled, false, "only renew_link of photo is known");
         assert.equal(ttl.ignored, null);
     });

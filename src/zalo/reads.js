@@ -207,7 +207,7 @@ export const READS = {
         host: "chat",
         path: "/api/preloadconvers/get-last-seen",
         cmd: 12009,
-        what: "Where the other side has read up to, for the given group and one-to-one conversations",
+        what: "How far this account has read the given group and one-to-one conversations, on any of its devices",
         args: [
             arg("group", "json", "group conversations (array)"),
             arg("oneone", "json", "one-to-one conversations (array)"),
@@ -257,7 +257,7 @@ export const READS = {
             arg(
                 "data",
                 "json",
-                "array of `{tId, ids}`: the group id without its `g`, and the message ids (needed)",
+                "array of `{tId, ids}`: the group id without its `g`, and the members' user ids (needed)",
                 true,
             ),
         ],
@@ -667,7 +667,8 @@ export const READS = {
             maxEmojiStatusId: a.maxEmojiStatusId ?? 0,
             page: a.page ?? 0,
         }),
-        verified: true,
+        // An earlier request was answered by a live account; this one, with its paging fields, not yet.
+        verified: false,
     },
     "emoji-status-config": {
         host: "emoji_stt",

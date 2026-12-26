@@ -53,7 +53,12 @@ import { createReadStateSync, readStateEvent } from "../core/read-state.js";
 import { createConversationStateSync } from "../core/conversation-state.js";
 import { attachLastOnline } from "../core/last-online.js";
 import { groupEventNames, nameFor, personLabel, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
-import { CONTROL_EVENT_KINDS, attachControlEvents, describeControlEvent } from "../core/control-events.js";
+import {
+    CONTROL_EVENT_KINDS,
+    attachControlEvents,
+    describeControlEvent,
+    reminderDueOf,
+} from "../core/control-events.js";
 import {
     clearSyncState,
     dbUsedBytes,
@@ -72,6 +77,7 @@ import {
     storeGroupEvent,
     storeGroupEventRow,
     noteBoardChange,
+    notePollMessage,
     storeReceipts,
     isRemovalMessage,
 } from "../core/live-store.js";
@@ -132,6 +138,18 @@ const FRIEND_EVENT_LABELS = {
     5: "seen_request",
     6: "blocked",
     7: "unblocked",
+    8: "call_blocked",
+    9: "call_unblocked",
+    10: "unpinned",
+    11: "pinned",
+    13: "close_friend_added",
+    14: "close_friend_removed",
+    15: "request_sent",
+    16: "friend_list_changed",
+    17: "pins_reordered",
+    18: "pins_changed",
+    19: "phone_number_searched",
+    20: "phone_number_search_reminder",
 };
 const FRIEND_REQUEST_TYPE = 2;
 
@@ -148,7 +166,7 @@ export function registerListenCommand(program) {
         )
         .option(
             "-e, --events <types>",
-            "Comma-separated event types: message,friend,group,reaction,read (default), plus the opt-in typing (someone is typing), upload (Zalo finished processing a video or file you uploaded), catalog (a product catalog changed on another device), reminder (a DM reminder was created, updated or removed on another device), devices (the account's device list changed), online (a user's last-online time, as Zalo pushes it), settings (this account's own settings changed on another device), conversation (a conversation muted or unmuted, archived or back, its auto-delete time or the labels changed on another device) and quick-message (a quick message created, edited or deleted on another device)",
+            "Comma-separated event types: message,friend,group,reaction,read (default), plus the opt-in typing (someone is typing), upload (Zalo finished processing a video or file you uploaded), catalog (a product catalog changed on another device), reminder (a DM reminder was created, updated or removed on another device, or a reminder falls due), devices (the account's device list changed), online (a user's last-online time, as Zalo pushes it), settings (this account's own settings, bank accounts, stickers or blocked official accounts changed on another device), conversation (a conversation muted or unmuted, archived or back, its auto-delete time, its block on copying and forwarding, a group's poll or the labels changed on another device), quick-message (a quick message created, edited or deleted on another device), auto-reply (the auto-reply rules changed on another device) and receipt (how far a person read, or was sent, a conversation)",
             "message,friend,group,reaction,read",
         )
         .option("-f, --filter <type>", "Message filter: user (DM only), group (groups only), all", "all")
@@ -1028,6 +1046,16 @@ export function registerListenCommand(program) {
             });
             // End-to-end encrypted messages this client cannot read: the first is named in the log, the rest counted.
             const undecryptable = createUndecryptableNotice({ log: (line) => console.error(`[listen] ${line}`) });
+            /** How far people read, or were sent, a conversation, one event each. */
+            const emitReceipts = (moved) => {
+                if (!enabledEvents.has("receipt")) return;
+                for (const { msgId, ...r } of moved) {
+                    emitEvent(
+                        { event: "receipt", ...r, upToMsgId: msgId },
+                        `${r.status === "seen" ? "Seen" : "Delivered"} by ${personLabel(r.userId)} up to ${msgId} in ${r.threadId}`,
+                    );
+                }
+            };
             const selfHeal = createSelfHeal({
                 getApi,
                 tap: socketTap,
@@ -1039,12 +1067,21 @@ export function registerListenCommand(program) {
                 deviceSince: () => deviceSinceOf(activeAcc.ownId, getApi()),
                 // Zalo dropped part of a queue: reported like any other event (stdout, webhook, JSONL).
                 onNotice: (event) => emitEvent(event, describeQueueOverflow(event)),
+                // What was read meanwhile, here on another device and by others, asked again after such a loss.
+                onRefreshed: ({ reads, moved }) => {
+                    for (const change of enabledEvents.has("read") ? reads : []) {
+                        const { data, human } = readStateEvent(change);
+                        emitEvent(data, human);
+                    }
+                    emitReceipts(moved);
+                },
                 // A catch-up finished: on-demand presence ends its start-up and pulse holds. Same in `mcp start`.
                 onRun: ({ ms }) => daemonPresence?.noteCatchUpDone({ ms }),
                 // A message recovered after a drop reaches stdout, the JSONL and
                 // the webhook as a live one would, marked so a consumer can tell.
                 // One from an old gap (`old`) is only stored: nobody is to answer it now (#86).
                 onRecovered: (items, { old = false } = {}) => {
+                    for (const { msg } of items) notePollMessage(msg);
                     if (old) return;
                     for (const { msg } of items) {
                         if (isMuted(msg)) continue;
@@ -1127,6 +1164,7 @@ export function registerListenCommand(program) {
                             console.error(`[listen] message not stored: ${stored.reason}`);
                             return;
                         }
+                        notePollMessage(msg);
                         refreshLiveMessageIdentities(api, msg, {
                             onSelfName: (name) => updateAccountName(activeAcc.ownId, name),
                             log: (line) => console.error(`[listen] ${line}`),
@@ -1164,21 +1202,27 @@ export function registerListenCommand(program) {
                 socketTap.attach(api.listener);
                 selfHeal.attach(api.listener);
 
+                // A pin of a 1-1 conversation comes as a friend event; its board is then stale, whatever --events says.
+                api.listener.on("friend_event", (event) => noteBoardChange(event));
+
                 // --- Friend events ---
                 if (enabledEvents.has("friend")) {
                     api.listener.on("friend_event", async (event) => {
                         const label = FRIEND_EVENT_LABELS[event.type] || "friend_unknown";
                         const data = {
                             event: label,
+                            act: event.act ?? null,
+                            // The other person, whoever of the two did it.
                             threadId: event.threadId,
                             isSelf: event.isSelf,
+                            ...(event.catchUp ? { catchUp: true } : {}),
                             data: event.data,
                             // Alias first, as Zalo shows the person (src/core/contact-names.js).
                             name: nameFor(event.threadId, event.data?.dName ?? event.data?.displayName ?? null),
                         };
                         const humanMsg =
                             event.type === FRIEND_REQUEST_TYPE
-                                ? `Friend request from ${personLabel(event.data.fromUid, event.data.dName ?? event.data.displayName)}: "${event.data.message || ""}"`
+                                ? `Friend request ${event.isSelf ? "to" : "from"} ${personLabel(event.threadId, event.data.dName ?? event.data.displayName)}: "${event.data.message || ""}"`
                                 : `${label} — ${personLabel(event.threadId)}`;
                         emitEvent(data, humanMsg);
 
@@ -1264,16 +1308,23 @@ export function registerListenCommand(program) {
                     if (!row.stored && row.reason && row.reason !== "not a system-line event") {
                         console.error(`[listen] group event not stored: ${row.reason}`);
                     }
+                    if (event.act === "remind_topic" && enabledEvents.has("reminder")) {
+                        const due = reminderDueOf(event.data, { threadId: event.threadId, threadType: "group" });
+                        emitEvent({ ...due, ...(event.catchUp ? { catchUp: true } : {}) }, describeControlEvent(due));
+                    }
                     if (!enabledEvents.has("group")) return;
                     emitEvent(
                         {
                             event: `group_${event.type}`,
+                            // The server's own name of the change, for one with no `type` of its own here.
+                            act: event.act ?? null,
                             threadId: event.threadId,
                             isSelf: event.isSelf,
+                            ...(event.catchUp ? { catchUp: true } : {}),
                             // Members and actor named alias first; the stored system line keeps what Zalo sent.
                             data: groupEventNames(event.data),
                         },
-                        `Group: ${event.type} — ${event.threadId}${groupEventWho(event.data)}`,
+                        `Group: ${event.type === "unknown" ? event.act : event.type} — ${event.threadId}${groupEventWho(event.data)}`,
                     );
                     if (board.stale) {
                         emitEvent(
@@ -1322,8 +1373,11 @@ export function registerListenCommand(program) {
                 // The sync establishes msgStatus per message; without these it
                 // goes stale the moment the restore finishes. Always on: this is
                 // durable state, not the typing/presence noise it resembles.
-                api.listener.on("delivered_messages", (m) => storeReceipts(m, 4));
-                api.listener.on("seen_messages", (m) => storeReceipts(m, 5));
+                // Printed with `--events receipt`: how far each person read, or was sent, a conversation.
+                const receipts = (m, status) =>
+                    emitReceipts(storeReceipts(m, status, { ownId: activeAcc.ownId }).moved);
+                api.listener.on("delivered_messages", (m) => receipts(m, 4));
+                api.listener.on("seen_messages", (m) => receipts(m, 5));
 
                 // --- Undo / recall ---
                 // Always on, regardless of --events. A recall is the sender

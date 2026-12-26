@@ -63,7 +63,7 @@ import { allAliases, allBoardItems, allReminders } from "../core/list-all.js";
 import { fetchAndCacheHistory } from "../core/history-fetch.js";
 import {
     cachedCliMsgId,
-    cachedText,
+    forwardContent,
     resolveSenderUid,
     cachedMessageById,
     reactionCliMsgId,
@@ -72,7 +72,7 @@ import {
     cachedReplyTo,
     resolveReplyTo,
 } from "../core/cached-message.js";
-import { messageExtras, stickerOfRow, withReactions } from "../core/message-extras.js";
+import { addDetails, messageExtras, stickerOfRow, withDetails, withReactions } from "../core/message-extras.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import {
@@ -105,7 +105,6 @@ import "../core/local-reads.js";
 import { REPEAT_MODES, WEEKDAYS, repeatFields, repeatOf } from "../zalo/repeat-rule.js";
 import { ENUMS, buildWrite, callWrite, describeWrites, WRITE_NAMES, WRITES } from "../zalo/writes.js";
 import { describeReadState, readOnZalo } from "../core/read-state.js";
-import { extractMessageText } from "../zalo/format/extract-message-text.js";
 import { expandMentions, shiftStyles, ALL_MENTION_UID } from "../zalo/format/mentions.js";
 import { resolveSelfThread } from "../utils/my-documents.js";
 import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
@@ -292,6 +291,7 @@ async function forwardSourceForMcp(api, row) {
     return {
         cliMsgId,
         senderUid: sender.uid,
+        own: String(sender.uid) === String(ownIdOf(api)),
         threadId,
         isGroup: kind === "group" && !isMyDocuments,
         ts: Number(row.timestamp) || Number(cliMsgId),
@@ -367,6 +367,19 @@ const SEND_MODES = [
     "bankCard",
     "qrTransfer",
 ];
+
+/**
+ * Whether a call has a text that can carry a reply or an urgency: a text message, or the caption of files, which then
+ * goes out as a text of its own before them.
+ *
+ * @param {object} val - the call's input
+ * @returns {boolean}
+ */
+const quotable = (val) => Boolean(val.text) && ["files", undefined].includes(sendModes(val)[0]);
+
+/** Why {@link quotable} refuses, after the input's name. */
+const TEXT_ONLY =
+    "goes with a text: a message, or the `text` of files (sent before them). Send the reply or the urgent text first, then this content";
 
 /** The audio files `voice` sends as a voice message (Zalo's own voice notes are AAC). */
 const VOICE_EXTS = new Set(["aac", "m4a"]);
@@ -714,10 +727,11 @@ export function withCallInput(name, meta) {
  * One cached message as zalo_get_history returns it.
  * @param {object} m - a `messages` row
  * @param {string|null} [cloudOwnId] - the account's own id when its files can come from zCloud ({@link cloudOwner})
+ * @param {boolean} [details] - with what only a screen draws (src/core/message-extras.js messageDetails)
  * @returns {object}
  */
-function cachedHistoryRow(m, cloudOwnId = null) {
-    return {
+function cachedHistoryRow(m, cloudOwnId = null, details = false) {
+    const row = {
         msgId: m.msgId,
         cliMsgId: cachedCliMsgId(m) ?? undefined,
         threadId: m.threadId,
@@ -736,6 +750,7 @@ function cachedHistoryRow(m, cloudOwnId = null) {
         ...(m.type === "deleted" && { removed: removedAsOf(m) }),
         ...messageExtras(m),
     };
+    return details ? addDetails(row, m) : row;
 }
 
 /**
@@ -839,13 +854,13 @@ export async function stickerPicture(api, row, buffered, fetchImpl = (...a) => f
  * @param {string|null} [ownId] - the account's own id
  * @returns {object} tool payload
  */
-function cacheHistoryRange(threadId, { since, until, limit }, nameCache, ownId = null) {
+function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache, ownId = null) {
     let rows;
     let nextSince = null;
     if (Number.isFinite(limit)) ({ rows, nextSince } = getMessagesInRange(String(threadId), { since, until, limit }));
     else rows = getAllMessagesInRange(String(threadId), { since, until }).rows;
     const cloudOwnId = cloudOwner(ownId);
-    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId)));
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details)));
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
     return {
@@ -877,9 +892,10 @@ function cacheHistoryRange(threadId, { since, until, limit }, nameCache, ownId =
  * @param {number} [before] - epoch ms; return messages older than this
  * @param {object} [nameCache]
  * @param {string|null} [ownId] - the account's own id
+ * @param {boolean} [details] - {@link cachedHistoryRow}
  * @returns {object|null} tool payload, or null when the cache is empty/unopened
  */
-function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
+function cacheHistory(threadId, limit, before, nameCache, ownId = null, details = false) {
     let rows;
     try {
         rows = getMessages(String(threadId), Number.isFinite(limit) ? limit : -1, before);
@@ -889,7 +905,7 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
     if (!rows || rows.length === 0) return null;
 
     const cloudOwnId = cloudOwner(ownId);
-    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId))).sort(
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details))).sort(
         (a, b) => (a.timestamp || 0) - (b.timestamp || 0),
     );
 
@@ -906,6 +922,9 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
         hasMore: Number.isFinite(limit) && rows.length >= limit,
     };
 }
+
+/** The `details` input of the tools that return messages. */
+const detailsInput = () => z.boolean().optional().describe("Add `media`, `file`, `link`, `contact`, `location`");
 
 /** What zalo_get_messages and zalo_wait_for_message say about the system events in their list. */
 const SYSTEM_EVENTS_NOTE =
@@ -1539,7 +1558,7 @@ export function registerTools(
         {
             title: "Get Zalo Messages",
             description:
-                "Read new incoming messages (DMs and groups) from the live buffer, oldest first, that this consumer has not marked read; call zalo_mark_read with the reply's `cursor` once handled (or pass it as `since`). To block until one arrives use zalo_wait_for_message. " +
+                "Read new incoming messages (DMs and groups) from the live buffer, oldest first, that this consumer has not marked read; call zalo_mark_read with the reply's `cursor` once handled (or pass it as `since`). To block: zalo_wait_for_message. " +
                 'Each message: `msgId` (pass it as `msgId` or `quoteMsgId` to other tools), `threadId`, `threadType`, `senderId`, `senderName`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp` (ms), `type`, `readOnZalo`. A recall is `type` "undo" naming the recalled `msgId`. ' +
                 SYSTEM_EVENTS_NOTE +
                 "Returns `{ messages, cursor, hasMore }`.",
@@ -1553,11 +1572,12 @@ export function registerTools(
                     .default(0)
                     .describe("Previous reply's `cursor` (default: after your mark_read)"),
                 limit: z.number().int().min(1).optional().describe("Max messages per call (omit for all)"),
+                details: detailsInput(),
                 consumer: consumerSchema,
                 view: viewSchema,
             }),
         },
-        async ({ threadId, since, limit, consumer }) => {
+        async ({ threadId, since, limit, details, consumer }) => {
             try {
                 if (isHiddenThread(threadId)) return err(HIDDEN_THREAD);
                 // An explicit cursor is honored as given; 0 starts after what this consumer marked read.
@@ -1606,6 +1626,7 @@ export function registerTools(
                     result.messages = order.map((m) => system.get(m._cursor) ?? byCursor.get(m._cursor));
                 }
                 result.messages = eventsView(result.messages);
+                if (details) result.messages = withDetails(result.messages);
                 return ok(result);
             } catch (e) {
                 console.error("[mcp-tools] zalo_get_messages error:", e.message);
@@ -1630,15 +1651,13 @@ export function registerTools(
                         .min(1)
                         .optional()
                         .describe(
-                            "Message text. Real line breaks only (never backslash-n). Caption when other content is given; `@[userId]` mentions",
+                            "Real line breaks only. The caption when other content is given; `@[userId]` mentions",
                         ),
                     filePath: z
                         .string()
                         .min(1)
                         .optional()
-                        .describe(
-                            "One file path on this server's machine (local callers only; remote callers use `files`)",
-                        ),
+                        .describe("A path on this server's machine (remote callers use `files`)"),
                     files: z
                         .array(fileItemSchema())
                         .min(1)
@@ -1661,17 +1680,15 @@ export function registerTools(
                         .optional()
                         .describe("One exact sticker, e.g. `sticker.stickerId` of a received one"),
                     voiceUrl: z.string().url().optional().describe("Audio URL sent as a voice message"),
-                    voice: fileItemSchema()
-                        .optional()
-                        .describe("AAC/M4A file sent as a voice message: local path, {fileId}, {url} or {data, name}"),
+                    voice: fileItemSchema().optional().describe("AAC/M4A file sent as a voice message"),
                     video: z
                         .object({
                             source: z
                                 .union([z.string().min(1), fileSourceSchema()])
-                                .describe("Video: URL, local path, {fileId}, {url} or {data, name} (mp4)"),
+                                .describe("mp4: a URL, or as in `files`"),
                             thumbnail: z
                                 .union([z.string().min(1), fileSourceSchema()])
-                                .describe("Thumbnail image: URL, local path, {fileId}, {url} or {data, name}"),
+                                .describe("Its picture, likewise"),
                             durationMs: z.number().int().min(0).optional().describe("Length in ms"),
                             width: z.number().int().min(1).optional().describe("Width in px (default 1280)"),
                             height: z.number().int().min(1).optional().describe("Height in px (default 720)"),
@@ -1691,7 +1708,7 @@ export function registerTools(
                     qrTransfer: z
                         .object({
                             bank: z.string().min(1).describe("Bank short name (vcb, ocb, bidv) or BIN"),
-                            accountNumber: z.string().min(1).max(40).describe("Account number to pay into"),
+                            accountNumber: z.string().min(1).max(40).describe("Account number"),
                             amount: z.number().int().min(1).optional().describe("Amount in VND"),
                             content: z.string().max(50).optional().describe("Transfer note, max 50 chars"),
                             template: z
@@ -1703,11 +1720,14 @@ export function registerTools(
                         .optional()
                         .describe("VietQR transfer image; `text` replaces its caption"),
                     threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
-                    quoteMsgId: z.string().optional().describe("msgId of a cached text or picture message to quote"),
+                    quoteMsgId: z
+                        .string()
+                        .optional()
+                        .describe("msgId of a cached text or picture to quote (needs `text`)"),
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()
-                        .describe("markdown (default: converted to Zalo formatting) or plain (sent as written)"),
+                        .describe("markdown (default) or plain (sent as written)"),
                     styles: z
                         .array(
                             z
@@ -1741,7 +1761,7 @@ export function registerTools(
                     urgency: z
                         .enum(["normal", "important", "urgent"])
                         .optional()
-                        .describe("Important or urgent; omit for normal"),
+                        .describe("Needs `text`; omit for normal"),
                 })
                 .strict()
                 .refine(
@@ -1759,6 +1779,20 @@ export function registerTools(
                             ["sticker", "stickerId", "voiceUrl", "voice", "bankCard"].includes(sendModes(val)[0])
                         ),
                     "A sticker, a voice message or a bank card carries no text: send the text as its own message",
+                )
+                .refine((val) => !val.quoteMsgId || quotable(val), `\`quoteMsgId\` ${TEXT_ONLY}`)
+                .refine(
+                    (val) => !["important", "urgent"].includes(val.urgency) || quotable(val),
+                    `\`urgency\` ${TEXT_ONLY}`,
+                )
+                .refine(
+                    (val) => !(val.text && val.cardUserId),
+                    "A contact card carries no text: send the text as its own message",
+                )
+                .refine(
+                    (val) =>
+                        !(val.format === "markdown" && val.text && ["link", "qrTransfer"].includes(sendModes(val)[0])),
+                    'The caption of a link or a transfer QR has no formatting: leave out format "markdown", or send the text as its own message',
                 )
                 .refine(
                     (val) => !(val.format === "markdown" && (val.styles || val.mentions)),
@@ -1863,6 +1897,39 @@ export function registerTools(
                         ...(thread.notice && { threadId, notice: thread.notice }),
                     });
                 };
+                // 1 (important) or 2 (urgent), mapped exactly as `msg send --urgency` maps it; the session turns it into
+                // the `metaData: {urgency}` Zalo sends. "normal" is no urgency at all.
+                const urgency = urgencyIn ? urgencyLevel(urgencyIn) : null;
+                // The quote `quoteMsgId` names, or why it cannot be one. Reported as this tool's own error rather than
+                // Zalo's: "this kind can't be quoted" and "not cached, fetch the thread" are different problems, and an
+                // agent can act on both.
+                const quoteOf = async (warnings) => {
+                    if (!quoteMsgId) return {};
+                    const fail = (error) => {
+                        console.error("[mcp-tools] zalo_send_message quote error:", error);
+                        return { error };
+                    };
+                    // buildQuote needs `cliMsgId` and the `property` blob, which live only in the cached row's raw_data.
+                    // A db that is not open reads as "not cached", whose message names the fix.
+                    let row = null;
+                    try {
+                        row = getMessageForAction(quoteMsgId);
+                    } catch (e) {
+                        if (e?.code === "ROW_MAC") return fail(e.message);
+                        console.error("[mcp-tools] cache unavailable for quote:", e.message);
+                    }
+                    const built = buildQuote(row, { msgId: quoteMsgId, threadId });
+                    if (built.error) return fail(built.error);
+                    if (built.warning) warnings.push(built.warning);
+                    // A sync-restored row's sender is a noised id that Zalo rejects with code 114, so resolve it rather
+                    // than hand the caller a send that cannot land.
+                    if (built.opaqueSender) {
+                        const fixed = await resolveQuoteSender(built.quote, api);
+                        if (fixed.error) return fail(fixed.error);
+                        if (fixed.resolved) warnings.push(`Resolved the quoted message's sender: ${fixed.resolved}`);
+                    }
+                    return { quote: built.quote };
+                };
                 try {
                     // The kinds `msg sticker`, `send-voice`, `send-video`, `send-bank` and `send-qr-transfer` send,
                     // through the same session calls.
@@ -1912,7 +1979,7 @@ export function registerTools(
                         };
                         // A video's caption (its title) carries no mentions at Zalo: a caption that tags someone goes
                         // first as its own text, with the tags, and the video follows without one. So does a styled one.
-                        const videoCaption = captionOf(text ?? "");
+                        const videoCaption = captionOf(text ?? "", { markdown: formatIn === "markdown" });
                         const captionApart = videoCaption.mentions.length > 0 || videoCaption.styles.length > 0;
                         const sendCaptionApart = async () => {
                             if (captionApart) {
@@ -1995,11 +2062,15 @@ export function registerTools(
                         );
                         if (!qrPath) return err("Could not generate the VietQR image; nothing was sent.");
                         try {
-                            const caption = marked(
-                                text || qrTransferCaption(bin, { ...qrTransfer, bankName: bankName(bin) }),
-                            );
+                            const caption = text
+                                ? captionOf(text)
+                                : { text: marked(qrTransferCaption(bin, { ...qrTransfer, bankName: bankName(bin) })) };
                             const result = await api.sendMessage(
-                                { msg: caption, attachments: [qrPath] },
+                                {
+                                    msg: caption.text,
+                                    attachments: [qrPath],
+                                    ...(caption.mentions?.length > 0 && { mentions: caption.mentions }),
+                                },
                                 threadId,
                                 Number(threadType),
                             );
@@ -2056,6 +2127,11 @@ export function registerTools(
                     }
 
                     const rawFiles = [...(filePath ? [filePath] : []), ...(Array.isArray(files) ? files : [])];
+                    // A reply or an urgency with files: a quote is a text of its own at Zalo, so the caption carries
+                    // them as a text before the files. Built before anything is uploaded.
+                    const fileWarnings = [];
+                    const fileQuote = rawFiles.length > 0 ? await quoteOf(fileWarnings) : {};
+                    if (fileQuote.error) return err(fileQuote.error);
                     const sendFiles = async (got) => {
                         const absPaths = got.map((f) => f.path);
                         // A caption is text too: Markdown in it is converted the same way.
@@ -2084,7 +2160,9 @@ export function registerTools(
                                     ...(caption.styles.length > 0 && { styles: caption.styles }),
                                     ...(caption.mentions.length > 0 && { mentions: caption.mentions }),
                                     // One photo's own caption has no styles at Zalo: a styled one goes as a text first.
-                                    ...(given?.styles.length > 0 && { captionApart: true }),
+                                    ...((given?.styles.length > 0 || urgency) && { captionApart: true }),
+                                    ...(fileQuote.quote && { quote: fileQuote.quote }),
+                                    ...(urgency && { urgency }),
                                 },
                                 threadId,
                                 Number(threadType),
@@ -2124,6 +2202,7 @@ export function registerTools(
                             ...(cliMsgId !== null && { cliMsgId: String(cliMsgId) }),
                             threadType: threadTypeName(threadType),
                             ...(thread.notice && { threadId, notice: thread.notice }),
+                            ...(fileWarnings.length > 0 && { warnings: fileWarnings }),
                         });
                     };
                     if (rawFiles.length > 0) {
@@ -2178,50 +2257,11 @@ export function registerTools(
                         );
                     }
 
-                    let quote;
-                    if (quoteMsgId) {
-                        // buildQuote needs `cliMsgId` and the `property` blob, which
-                        // live only in the cached row's raw_data. A db that is not
-                        // open reads as "not cached", whose message names the fix.
-                        let row = null;
-                        try {
-                            row = getMessageForAction(quoteMsgId);
-                        } catch (e) {
-                            if (e?.code === "ROW_MAC") return err(e.message);
-                            console.error("[mcp-tools] cache unavailable for quote:", e.message);
-                        }
-                        const built = buildQuote(row, { msgId: quoteMsgId, threadId });
-                        // Reported through err() rather than letting the session raise a
-                        // raw ZaloApiError: "stickers can't be quoted" and "not
-                        // cached, fetch the thread" are different problems and the
-                        // agent can act on both.
-                        if (built.error) {
-                            console.error("[mcp-tools] zalo_send_message quote error:", built.error);
-                            return err(built.error);
-                        }
-                        if (built.warning) warnings.push(built.warning);
-                        quote = built.quote;
-                        // A sync-restored row's sender is a noised id that Zalo
-                        // rejects with code 114, so resolve it rather than hand the
-                        // caller a send that cannot land.
-                        if (built.opaqueSender) {
-                            const fixed = await resolveQuoteSender(quote, api);
-                            if (fixed.error) {
-                                console.error("[mcp-tools] zalo_send_message quote sender:", fixed.error);
-                                return err(fixed.error);
-                            }
-                            if (fixed.resolved)
-                                warnings.push(`Resolved the quoted message's sender: ${fixed.resolved}`);
-                        }
-                    }
+                    const { quote, error: quoteError } = await quoteOf(warnings);
+                    if (quoteError) return err(quoteError);
 
                     // Never changes the text: it only tells the agent, in this reply, what it sent.
                     if (hasLiteralNewline(text)) warnings.push(LITERAL_NEWLINE_WARNING);
-
-                    // 1 (important) or 2 (urgent), mapped exactly as `msg send
-                    // --urgency` maps it; the session turns it into the `metaData:
-                    // {urgency}` Zalo sends. "normal" is no urgency at all.
-                    const urgency = urgencyIn ? urgencyLevel(urgencyIn) : null;
 
                     // Zalo refuses one oversized message (114 plain, 112 styled), so a long text goes out as Zalo sends
                     // it: split at 3000 bytes of text plus styles, in order, 300 ms apart. The quote and the urgency
@@ -2420,7 +2460,7 @@ export function registerTools(
         {
             title: "Get Zalo Message History",
             description:
-                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles`. Text search: zalo_search_messages.",
+                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles`, `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
@@ -2431,12 +2471,8 @@ export function registerTools(
                     .int()
                     .min(1)
                     .optional()
-                    .describe("Server path, empty cache: scan the socket's old messages (max raw count)"),
-                lastMsgId: z
-                    .string()
-                    .optional()
-                    .nullable()
-                    .describe("Server path: previous reply's `cursor`, to page back"),
+                    .describe("Server path, empty cache: how many old socket messages to scan"),
+                lastMsgId: z.string().optional().nullable().describe("Server path: previous `cursor`"),
                 before: z
                     .number()
                     .int()
@@ -2451,6 +2487,7 @@ export function registerTools(
                     .describe("At or after this epoch ms (or previous `nextSince`)"),
                 until: z.number().int().positive().optional().describe("At or before this epoch ms"),
                 last: z.string().optional().describe("Period ending now: 12h, 7d, 2w, 3m, 1y"),
+                details: detailsInput(),
             }),
         },
         async (
@@ -2464,6 +2501,7 @@ export function registerTools(
                 since,
                 until,
                 last,
+                details = false,
             },
             ctx,
         ) => {
@@ -2491,7 +2529,7 @@ export function registerTools(
                 try {
                     const page = cacheHistoryRange(
                         threadId,
-                        { since: from, until: to, limit },
+                        { since: from, until: to, limit, details },
                         nameCache,
                         ownIdOf(api),
                     );
@@ -2511,7 +2549,7 @@ export function registerTools(
                 // answers: Zalo returns an empty set for the socket history
                 // request on current accounts, while the cache holds whatever
                 // the listener saw and whatever a transfer sync restored.
-                const cached = cacheHistory(threadId, limit, before, nameCache, ownIdOf(api));
+                const cached = cacheHistory(threadId, limit, before, nameCache, ownIdOf(api), details);
                 if (cached) {
                     cached.messages = await withCurrentSenderNames(
                         api,
@@ -2554,22 +2592,23 @@ export function registerTools(
 
                 const allMessages = fetched.frames.map((f) => {
                     const d = f.data || {};
-                    const rawContent = d.content;
-                    const isText = typeof rawContent === "string";
-                    const text = isText ? rawContent : extractMessageText(rawContent, d.msgType);
+                    // The text and the type a cached row of the same message has.
                     const info = classifyLiveMessage(d);
-                    return {
+                    const timestamp = d.ts ? Number(d.ts) : null;
+                    const row = { type: info.type, text: info.text, timestamp, raw_data: info.raw };
+                    const shown = {
                         msgId: d.msgId,
                         cliMsgId: d.cliMsgId ? String(d.cliMsgId) : undefined,
                         threadId: f.threadId,
                         senderId: d.uidFrom || null,
                         ...senderNameFields(d.uidFrom, d.dName),
-                        text,
-                        timestamp: d.ts ? Number(d.ts) : null,
-                        type: isText ? "text" : d.msgType || "attachment",
+                        text: info.text,
+                        timestamp,
+                        type: info.type,
                         replyTo: resolveReplyTo(quotedReply(d.quote), f.threadId),
-                        ...messageExtras({ type: info.type, text, raw_data: info.raw }),
+                        ...messageExtras(row),
                     };
+                    return details ? addDetails(shown, row) : shown;
                 });
                 withReactions(allMessages);
 
@@ -2873,11 +2912,7 @@ export function registerTools(
                             "msgId of the message (from zalo_get_messages, zalo_get_history or zalo_send_message)",
                         ),
                     threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
-                    reaction: z
-                        .string()
-                        .min(1)
-                        .optional()
-                        .describe("Reaction code (see the tool description), not an emoji"),
+                    reaction: z.string().min(1).optional().describe("Reaction code, not an emoji"),
                     remove: z
                         .boolean()
                         .optional()
@@ -3613,18 +3648,18 @@ export function registerTools(
                     });
                 }
 
-                const text = cachedText(row);
-                if (!text) {
+                const { message, rtfProps, previous } = forwardContent(row);
+                if (!message) {
                     return err(`Message ${msgId} has no text to forward.`);
                 }
                 const source = await forwardSourceForMcp(api, row);
                 if (source.error) {
                     return err(`Cannot forward message ${msgId}: ${source.error}.`);
                 }
-                const { reference, decorLog } = buildForwardReference(source);
+                const { reference, decorLog } = buildForwardReference({ ...source, previous });
                 const result = await sendForward(
                     api,
-                    { message: text, reference, decorLog },
+                    { message, rtfProps, reference, decorLog },
                     [threadId],
                     Number(threadType),
                 );
@@ -4270,19 +4305,8 @@ export function registerTools(
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().min(1).optional().describe("Only this conversation (omit for all)"),
-                since: z
-                    .number()
-                    .int()
-                    .min(0)
-                    .optional()
-                    .describe("Buffer cursor; returns at once if newer messages wait"),
-                timeoutSec: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .max(300)
-                    .default(55)
-                    .describe("Max wait in seconds (default 55, max 300)"),
+                since: z.number().int().min(0).optional().describe("Buffer cursor"),
+                timeoutSec: z.number().int().min(1).max(300).default(55).describe("Max wait in seconds"),
                 limit: z.number().int().min(1).optional().describe("Max messages per call (omit for all waiting)"),
                 settleMs: z
                     .number()
@@ -4291,11 +4315,12 @@ export function registerTools(
                     .max(MAX_SETTLE_MS)
                     .default(0)
                     .describe(`Wait this long after the first message for a burst (ms, max ${MAX_SETTLE_MS})`),
+                details: detailsInput(),
                 consumer: consumerSchema,
                 view: viewSchema,
             }),
         },
-        async ({ threadId, since, timeoutSec = 55, limit, settleMs = 0, consumer }, ctx) => {
+        async ({ threadId, since, timeoutSec = 55, limit, settleMs = 0, details, consumer }, ctx) => {
             // A client that gave a progress token hears from the wait every 20 s, so its own timeout can reset.
             const progress = progressOf(ctx);
             const beat = progress ? setInterval(() => progress(null, null, "waiting for a message"), 20_000) : null;
@@ -4326,7 +4351,7 @@ export function registerTools(
                     clientEvents: readsClientEvents(consumer),
                     ...batch,
                 });
-                const messages = eventsView(waited.messages);
+                const messages = details ? withDetails(eventsView(waited.messages)) : eventsView(waited.messages);
                 const hasMore = waited.hasMore;
                 return ok(
                     waitResult({

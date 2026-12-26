@@ -143,7 +143,9 @@ export function requestSourceOf(source, { userId, groupId }) {
  */
 export async function sendRequest(api, userId, message, source) {
     try {
-        const result = await api.sendFriendRequest(message, userId, ...(source ? [source] : []));
+        const result = source
+            ? await api.sendFriendRequest(message, userId, source)
+            : await api.sendFriendRequest(message, userId);
         return { result, nowFriends: false };
     } catch (e) {
         if (errorCodeOf(e) !== ALREADY_ASKED_US) throw e;

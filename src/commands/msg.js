@@ -12,6 +12,7 @@ import { withCurrentSenderNames } from "../core/current-user-names.js";
 import { success, error, info, output, warning } from "../utils/output.js";
 import { sendRefusal } from "../core/group-exit.js";
 import { parseIntOption } from "../utils/parse-options.js";
+import { readJsonInput } from "../utils/json-input.js";
 import { cliFileItems, collect, consumeCliSent, materializeCliFiles } from "../utils/cli-files.js";
 import { parseThreadTypeArg, parseReportReason } from "../utils/cli-args.js";
 import { getActive } from "../core/accounts.js";
@@ -62,6 +63,8 @@ import { registerMsgSearch } from "./msg-search.js";
 import { registerMsgMedia } from "./msg-media.js";
 import { markdownToZalo, resolveSendFormat } from "../zalo/format/markdown.js";
 import { splitMessage, sendParts } from "../zalo/format/split-message.js";
+import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
+import { findNonMembers } from "../core/known-ids.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { sendTyping } from "../core/typing.js";
 import { leftUnreadReply, seenMessages } from "../core/receipts.js";
@@ -734,6 +737,11 @@ export function registerMsgCommands(program) {
             "Send as a quote-reply to this message. Text and picture messages only, and it must already be in the local cache. A running `listen`/`mcp` daemon is what puts messages there as they arrive; `msg history`/`sync` backfill older ones, but neither can seed a message you just sent.",
         )
         .option("--style <specs...>", "Text styles. Format: start:len:style (e.g. 0:5:bold 6:5:italic)")
+        .option(
+            "--styles <json>",
+            "Styles as `msg history --json` gives them: [{start, len, st}] (inline JSON or a file). The message is sent as written, @[userId] included",
+        )
+        .option("--mentions <json>", 'Mentions likewise: [{start, len, userId}], each range covering "@Name" (groups)')
         .option("--md", "Parse markdown-like formatting: **bold** *italic* __underline__ ~~strike~~ {red:text}")
         .option(
             "--markdown",
@@ -759,7 +767,43 @@ export function registerMsgCommands(program) {
                 let styles = [];
                 let finalMsg = message;
 
-                if (
+                // Styles and mentions given as ranges: the message goes as it is, never converted.
+                let given = null;
+                if (opts.styles || opts.mentions) {
+                    if (opts.md || opts.markdown || opts.style || opts.mention) {
+                        error("--styles and --mentions do not combine with --md, --markdown, --style or --mention.");
+                        return;
+                    }
+                    const list = (v, what) => {
+                        const out = v ? readJsonInput(v, what) : [];
+                        if (!Array.isArray(out)) throw new Error(`${what}: not a list of ranges`);
+                        return out;
+                    };
+                    given = checkRanges(message, {
+                        styles: list(opts.styles, "--styles"),
+                        mentions: list(opts.mentions, "--mentions"),
+                    });
+                    if (given.error) {
+                        error(`${given.error} Nothing was sent.`);
+                        return;
+                    }
+                    if (given.mentions.length) {
+                        if (Number(opts.type) !== 1) {
+                            error("--mentions only work in a group (-t 1). Nothing was sent.");
+                            return;
+                        }
+                        const api = getApi();
+                        const uids = given.mentions.map((m) => m.uid);
+                        const out = opts.allowUnknown
+                            ? []
+                            : await findNonMembers(api, String(api.getOwnId?.() ?? ""), threadId, uids);
+                        if (out.length) {
+                            error(`Not in this group: ${out.join(", ")} (--mentions). Nothing was sent.`);
+                            return;
+                        }
+                    }
+                    styles = given.styles;
+                } else if (
                     resolveSendFormat({ explicit: opts.markdown ? "markdown" : null, fallback: "plain" }) === "markdown"
                 ) {
                     // Real Markdown: bullets, headings, bold and italic as Markdown means them.
@@ -788,11 +832,13 @@ export function registerMsgCommands(program) {
                 // cache to learn which uids it could not name, then again with
                 // whatever one batched lookup filled in.
                 const missing = new Set();
-                let expanded = expandMentions(finalMsg, (uid) => {
-                    const name = mentionName(uid, cached);
-                    if (!name && uid !== ALL_MENTION_UID) missing.add(uid);
-                    return name;
-                });
+                let expanded = given
+                    ? { text: finalMsg, mentions: given.mentions, edits: [] }
+                    : expandMentions(finalMsg, (uid) => {
+                          const name = mentionName(uid, cached);
+                          if (!name && uid !== ALL_MENTION_UID) missing.add(uid);
+                          return name;
+                      });
                 if (missing.size > 0 && Number(opts.type) === 1) {
                     const fetched = await fetchMentionNames([...missing]);
                     if (fetched.size > 0) {
@@ -845,6 +891,8 @@ export function registerMsgCommands(program) {
                 // urgency belong to the first part only.
                 const urgency = opts.urgency;
                 const parts = splitMessage({ text: finalMsg, styles, mentions });
+                if (numberingRestarts(parts))
+                    warning("Split inside a numbered list: its numbers start again from 1 in the next part.");
                 const contentOf = (part, index) => {
                     const first = index === 0;
                     const extras = part.mentions.length > 0 || part.styles.length > 0 || (first && (quote || urgency));
@@ -1377,7 +1425,7 @@ export function registerMsgCommands(program) {
             }
         });
 
-    msg.command("react <msgId> <threadId> <reaction>")
+    msg.command("react <msgId> <threadId> [reaction]")
         .description(
             "React to a message. Reaction codes: :> (haha), /-heart (heart), /-strong (like), :o (wow), :-(( (cry), :-h (angry)",
         )
@@ -1386,7 +1434,12 @@ export function registerMsgCommands(program) {
             "-c, --cli-msg-id <id>",
             "Message's cliMsgId. Looked up in the local cache when omitted; the reaction is refused when neither has it",
         )
+        .option("--remove", "Take back your own reactions on the message, instead of a reaction code")
         .action(async (msgId, threadId, reaction, opts) => {
+            if (Boolean(reaction) === Boolean(opts.remove)) {
+                error("Give either a reaction code or --remove. Nothing was sent.");
+                return;
+            }
             try {
                 // The session's addReaction(icon, dest) — dest needs msgId + cliMsgId.
                 // The cliMsgId used to fall back to the msgId, which Zalo
@@ -1405,8 +1458,11 @@ export function registerMsgCommands(program) {
                     threadId,
                     type: Number(opts.type),
                 };
-                const result = await getApi().addReaction(reaction, dest);
-                output(result, program.opts().json, () => success(`Reacted with '${reaction}'`));
+                // An empty icon is how Zalo takes the account's own reactions back.
+                const result = await getApi().addReaction(opts.remove ? "" : reaction, dest);
+                output(result, program.opts().json, () =>
+                    success(opts.remove ? "Took back your reactions" : `Reacted with '${reaction}'`),
+                );
             } catch (e) {
                 error(`React failed: ${withUserIdHint(e, threadId, opts.type)}`);
             }

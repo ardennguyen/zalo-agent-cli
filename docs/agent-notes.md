@@ -1156,6 +1156,11 @@ bullets or headings, and the tool had no pass at all.
   numbers as typed, as Zalo does, instead of relying on `lst_2` numbering; links become
   `text (url)` because Zalo links a bare URL itself. An `@[uid]` mention token passes through whole, so
   `@[123](x)` is not read as a link.
+- **`src/zalo/format/ranges.js` is the other way in** (2026-12-26): `styles` and `mentions` as ranges, in the shape the
+  history returns, for a client with its own editor. No conversion runs. A list item or an indent counts only for a line
+  it wholly covers, so the assistant's mark on the first line grows that range instead of moving it (`shiftRight`); a
+  numbered list has no start number on the wire, so its numbers start again in the next part of a split text. One photo's
+  or a video's caption and a link carry no styles at Zalo: a styled photo or video caption goes first as its own text.
 - **Order: Markdown, then mentions, then `shiftStyles`.** The ranges are counted before `@[uid]` expands
   to a longer name, and `shiftStyles` (already used by `--md`) moves them across; a range spanning a
   mention grows with it.
@@ -2816,6 +2821,8 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   only when that path did not buffer the message, so `ownMyDocuments` and an owner's call are never doubled. The noise
   filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent. The account's own
   recalls are not in it.
+- **`typing`** (`clientEvents`) is a moment, not a record: `pushMoment` keeps the latest per person and conversation and
+  stops returning it after the time Zalo shows it (10 s, 20 s for a file), so a client that polls late sees nobody typing.
 - **`coverage`** (`clientEvents`, #86) carries counts and times only: the client reads the messages from the history. It
   comes when something came back or the set of pending gaps changed, not after every catch-up; `idle` windows are planned
   and not counted, hidden and unwatched chats' messages neither.

@@ -3,8 +3,10 @@
  */
 import { registerTools } from "../../../src/mcp/mcp-tools.js";
 
-/** The real tools against a fake api that records every send; `failOn` (1-based) makes that send throw like Zalo. */
-export function tool({ failOn = 0 } = {}) {
+/**
+ * The real tools against a fake api that records every send; `failOn` (1-based) makes that send throw like Zalo;
+ * `api` adds methods to the fake. */
+export function tool({ failOn = 0, api: extra = {} } = {}) {
     const sent = [];
     const tools = new Map();
     const server = { registerTool: (name, meta, handler) => tools.set(name, { meta, handler }) };
@@ -14,6 +16,7 @@ export function tool({ failOn = 0 } = {}) {
             if (sent.length === failOn) throw Object.assign(new Error("Lỗi không xác định"), { code: 112 });
             return { message: { msgId: `m${sent.length}`, cliMsgId: `c${sent.length}` } };
         },
+        ...extra,
     };
     registerTools(
         server,

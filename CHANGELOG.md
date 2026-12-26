@@ -9,10 +9,21 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
-Everything here came from [@kenshei](https://github.com/kenshei) (#105 to #109).
+#105 to #109 came from [@kenshei](https://github.com/kenshei).
 
 #### Added
 
+- **Styles and mentions can be sent as ranges**, for a chat client with its own editor. `zalo_send_message` takes
+  `styles` (`[{start, len, st}]`) and `mentions` (`[{start, len, userId}]`), `msg send` takes `--styles` and
+  `--mentions`, in the shape the history returns, so a message can be read and sent again unchanged: bold, italic,
+  underline, strike, four colors, small, large and very large, bullet and numbered lists, indents. The text goes exactly
+  as written; a range that does not fit it is refused with the reason and nothing is sent. The library exports
+  `checkRanges`.
+- **Messages say whom they tag, and pictures which album they belong to.** `zalo_get_history` and `msg history --json`
+  carry `mentions` (also on live messages) and `album` (`{id, index, count}`).
+- **`clientEvents` also tells who is typing**: a `typing` event (`threadId`, `userId`, `action` `typing` or `fsending`),
+  gone after the time Zalo shows it. Off by default, as the others.
+- **A reaction can be taken back**: `zalo_react` `remove: true`, `msg react <msgId> <threadId> --remove`.
 - **A picture can be quoted** (#107). `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or
   doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture. Stickers, files, videos
   and links are still refused.

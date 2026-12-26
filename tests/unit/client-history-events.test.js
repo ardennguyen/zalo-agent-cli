@@ -199,6 +199,52 @@ describe("what a history row says besides its text (#83, #85, #88)", () => {
         assert.equal(messageExtras(row("text", [att], { text: "something else" })).styles, undefined);
     });
 
+    it("mentions: as ranges on the text, @All as -1, moved with the text; live messages carry them too", () => {
+        const mentions = [
+            { uid: "77", pos: 3, len: 3, type: 0 },
+            { uid: "-1", pos: 7, len: 4, type: 1 },
+            { uid: "88", pos: 40, len: 3, type: 0 },
+        ];
+        const want = [
+            { start: 3, len: 3, userId: "77" },
+            { start: 7, len: 4, userId: "-1" },
+        ];
+        const text = "hi @An @All";
+        const cached = (over) => messageExtras({ msgId: "m1", type: "text", text, ...over }).mentions;
+        assert.deepEqual(cached({ raw_data: JSON.stringify({ content: text, mentions }) }), want);
+        assert.deepEqual(cached({ raw_data: JSON.stringify({ content: `  ${text}`, mentions }) }), [
+            { start: 1, len: 3, userId: "77" },
+            { start: 5, len: 4, userId: "-1" },
+        ]);
+        assert.equal(cached({ raw_data: JSON.stringify({ content: text }) }), undefined);
+        const live = (more) =>
+            normalizeMessage({
+                type: 1,
+                threadId: "t1",
+                data: {
+                    msgId: "1",
+                    uidFrom: "5",
+                    dName: "A",
+                    ts: "1790000000500",
+                    msgType: "webchat",
+                    content: text,
+                    ...more,
+                },
+            });
+        assert.deepEqual(live({ mentions }).mentions, want);
+        assert.equal("mentions" in live({}), false);
+    });
+
+    it("album: the group, the place and the count of pictures sent together; none for one sent alone", () => {
+        const photo = (params) =>
+            messageExtras(row("photo", [{ kind: "photo", params: JSON.stringify(params) }])).album;
+        const layout = { is_group_layout: 1, group_layout_id: 1790000000500, id_in_group: 0, total_item_in_group: 3 };
+        assert.deepEqual(photo(layout), { id: "1790000000500", index: 0, count: 3 });
+        assert.equal(photo({ ...layout, total_item_in_group: 1 }), undefined);
+        assert.equal(photo({ ...layout, is_group_layout: 0 }), undefined);
+        assert.equal(photo({}), undefined);
+    });
+
     it("phoneCall: taken or not and why, the length and the kind, live and restored", () => {
         const call = (action, params) => messageExtras(row("link", [{ kind: "link", action, params }])).phoneCall;
         const missed = { duration: 0, reason: 2, isCaller: 0, calltype: 0 };
@@ -343,6 +389,32 @@ describe("clientEvents: own messages, reactions and reads elsewhere (#83, #87)",
         assert.equal(events.reaction(reaction(), { stored: false, reason: "x" }), false);
         assert.equal(events.readState({ kind: "pin", threadId: "t1" }), false);
         assert.equal(clientEvents({ watched: () => false }).events.own(own()), false);
+        assert.deepEqual(all(), []);
+    });
+
+    it("typing: who, where and what, only the latest of each person, and gone after Zalo's own time", (t) => {
+        t.mock.timers.enable({ apis: ["Date"], now: 1_790_000_000_000 });
+        const typing = (uid, over = {}) => ({ type: 1, threadId: "t1", data: { uid }, action: "typing", ...over });
+        const { events, all, buffer } = clientEvents();
+        assert.equal(clientEvents({ on: false }).events.typing(typing("u1")), false);
+        assert.equal(clientEvents({ mode: "contentless", hidden: ["t1"] }).events.typing(typing("u1")), false);
+        events.typing(typing("u1"));
+        events.typing(typing("u1"));
+        events.typing(typing("u2", { type: 0, threadId: "u2", action: "fsending" }));
+        const [a, b, ...rest] = all();
+        assert.deepEqual(rest, []);
+        assert.deepEqual(
+            [a.type, a.threadId, a.threadType, a.userId, a.action, a.forClient, a.system],
+            ["typing", "t1", "group", "u1", "typing", true, true],
+        );
+        assert.deepEqual([b.threadType, b.userId, b.action], ["dm", "u2", "fsending"]);
+        assert.deepEqual(buffer.read(null, 0).messages, [], "an agent never sees them");
+        t.mock.timers.tick(10_000);
+        assert.deepEqual(
+            all().map((e) => e.userId),
+            ["u2"],
+        );
+        t.mock.timers.tick(10_000);
         assert.deepEqual(all(), []);
     });
 

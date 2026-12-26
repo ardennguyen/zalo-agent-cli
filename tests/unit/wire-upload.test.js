@@ -450,6 +450,21 @@ describe("wire: attachments", () => {
         assert.equal("mentionInfo" in dm.own.requests.at(-1).params, false);
     });
 
+    it("captionApart: a single photo's caption goes first as its own text, with its styles", async () => {
+        captionCalls.length = 0;
+        const styles = [{ start: 0, len: 4, st: "b" }];
+        const rec = await wire.run("sendMessage", [
+            { msg: "look", styles, captionApart: true, attachments: [IMAGES.png.path] },
+            GROUP,
+            1,
+        ]);
+        assert.equal(captionCalls.length, 1);
+        assert.deepEqual(captionCalls[0].message.styles, styles);
+        assert.equal(captionCalls[0].message.captionApart, undefined);
+        const send = rec.own.at(-1);
+        assert.equal(send.params.desc, "");
+    });
+
     it("several photos with a captioned mention: the caption goes first with its mentions, the photos without", async () => {
         captionCalls.length = 0;
         const mentions = [{ pos: 0, uid: USER, len: 4 }];

@@ -159,14 +159,16 @@ function languageOf(ctx) {
  *
  * @param {boolean} group
  * @param {string} text
- * @param {Array<{pos: number, uid: string, len: number}>|undefined} mentions
+ * @param {Array<{pos: number, uid: string, len: number}|{start: number, userId: string, len: number}>|undefined} mentions -
+ *   the second form is the one messages are read with
  * @returns {Array<{pos: number, uid: string, len: number, type: number}>}
  * @throws {ZaloApiError} when the mentions cover more characters than the text has
  */
 export function mentionsOf(group, text, mentions) {
     if (!group || !Array.isArray(mentions)) return [];
     const out = mentions
-        .filter((m) => m && m.pos >= 0 && m.uid && m.len > 0)
+        .map((m) => ({ pos: m?.pos ?? m?.start, uid: m?.uid ?? m?.userId, len: m?.len }))
+        .filter((m) => m.pos >= 0 && m.uid && m.len > 0)
         .map((m) => ({ pos: m.pos, uid: m.uid, len: m.len, type: String(m.uid) === "-1" ? 1 : 0 }));
     const covered = out.reduce((n, m) => n + m.len, 0);
     if (covered > text.length) {

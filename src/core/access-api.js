@@ -75,7 +75,7 @@ import { describeWebhookUrl, webhookHeaders } from "./webhook-outbox.js";
 import { envForAccount, resolvePrimaryOAuthClient, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { resolvePublicUrl } from "./deploy-policy.js";
 import { agentsReport, resolveRouting } from "../mcp/agents.js";
-import { checkRouting, decide, leadingMentions, mentionSpans, withoutMentions } from "./message-router.js";
+import { asSpan, checkRouting, decide, leadingMentions, mentionSpans, withoutMentions } from "./message-router.js";
 import { labelOf } from "./audience.js";
 import { checkAgents } from "./routing-policy.js";
 import { BotApiError, checkBotToken, checkWebhookSecret, createBotClient } from "./zbot/api.js";
@@ -606,7 +606,7 @@ export function createAccessApi({
                                 : Array.isArray(m.mentions) && typeof m.text === "string"
                                   ? withoutMentions(
                                         m.text.slice(0, 4000),
-                                        leadingMentions(m.text.slice(0, 4000), m.mentions.slice(0, 50)),
+                                        leadingMentions(m.text.slice(0, 4000), m.mentions.slice(0, 50).map(asSpan)),
                                     )
                                   : null,
                         // The owner typing on a device outside My Documents: only a call goes anywhere (3.9).

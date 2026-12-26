@@ -115,6 +115,10 @@ export const ID_GUARDS = {
         thread(a.threadId, a.threadType),
         ...(a.cardUserId ? [user(a.cardUserId, "cardUserId")] : []),
         ...mentionUids(a.text).map((u) => user(u, "text @[userId]")),
+        ...(Array.isArray(a.mentions) ? a.mentions : []).map((m) => ({
+            ...user(m?.userId, "mentions"),
+            ...(a.threadType !== "dm" && { group: String(a.threadId) }),
+        })),
     ],
     zalo_forward_message: (a) => [thread(a.threadId, a.threadType)],
     zalo_react: (a) => [thread(a.threadId, a.threadType)],

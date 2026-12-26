@@ -653,6 +653,10 @@ export function withoutMentions(text, mentions) {
     return out.trim();
 }
 
+/** A mention as the tools give it (`{start, len, userId}`) in the `{pos, len, uid}` form Zalo sends; that form as it is. */
+export const asSpan = (m) =>
+    m && m.pos === undefined && m.start !== undefined ? { pos: m.start, len: m.len, uid: m.userId } : m;
+
 /**
  * A message's Zalo mention spans as the router reads them: the user each names (`-1`: @All) and where it is in the text.
  * Anything without a user is left out.
@@ -662,6 +666,7 @@ export function withoutMentions(text, mentions) {
  */
 export function mentionSpans(list) {
     return (Array.isArray(list) ? list : [])
+        .map(asSpan)
         .filter((m) => m && m.uid !== undefined && m.uid !== null && String(m.uid) !== "")
         .slice(0, 100)
         .map((m) => ({ uid: String(m.uid), pos: Number(m.pos), len: Number(m.len) }));

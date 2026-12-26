@@ -65,6 +65,7 @@ export function namesBotId(args) {
 export function botSendRefusal(args) {
     const what = BOT_UNSUPPORTED_SEND.filter((k) => args?.[k] !== undefined && args[k] !== null);
     if (args?.urgency && args.urgency !== "normal") what.push("urgency");
+    for (const k of ["styles", "mentions"]) if (args?.[k]?.length) what.push(k);
     if (what.length)
         return (
             `BOT_UNSUPPORTED: a Zalo Bot cannot send ${what.join(", ")} (the Bot API has text, photos, files, AAC ` +

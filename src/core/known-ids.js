@@ -270,6 +270,29 @@ async function membersOf(api, ownId, accountDir, groupId) {
 }
 
 /**
+ * Who of `ids` is not in a group, by its member list (at most one read every {@link LIST_REFRESH_MS}, and one more
+ * when an older read lacks somebody: they may have joined since). A list that cannot be read, or that Zalo answered
+ * short of its own count, names nobody.
+ *
+ * @param {object} api - the session
+ * @param {string|null} ownId
+ * @param {string} groupId
+ * @param {Array<string|number>} ids - the account's own id and @All are never named
+ * @returns {Promise<string[]>}
+ */
+export async function findNonMembers(api, ownId, groupId, ids) {
+    const wanted = [...new Set(ids.map(String))].filter((id) => !NEVER_CHECKED.has(id) && id !== String(ownId ?? ""));
+    if (!wanted.length) return [];
+    const absent = (m) => (m?.complete ? wanted.filter((id) => !m.set.has(id)) : []);
+    const before = memberLists.get(`${ownId ?? ""}:${groupId}`);
+    const members = await membersOf(api, ownId, null, String(groupId));
+    const out = absent(members);
+    if (!out.length || members !== before) return out;
+    memberLists.delete(`${ownId ?? ""}:${groupId}`);
+    return absent(await membersOf(api, ownId, null, String(groupId)));
+}
+
+/**
  * The account's friend ids or group ids, read again when the last read is older than LIST_REFRESH_MS. null when the
  * list cannot be read (no session, or Zalo did not answer).
  */

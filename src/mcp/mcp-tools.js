@@ -101,6 +101,8 @@ import { resolveSelfThread } from "../utils/my-documents.js";
 import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
 import { urgencyLevel } from "../zalo/format/urgency.js";
 import { splitMessage, sendParts } from "../zalo/format/split-message.js";
+import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
+import { findNonMembers } from "../core/known-ids.js";
 import { hasLiteralNewline, LITERAL_NEWLINE_WARNING } from "../utils/literal-newline.js";
 import { markdownToZalo, resolveSendFormat } from "../zalo/format/markdown.js";
 import { MAX_SETTLE_MS, batchParams, waitResult } from "./wait-result.js";
@@ -903,7 +905,7 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
 /** What zalo_get_messages and zalo_wait_for_message say about the system events in their list. */
 const SYSTEM_EVENTS_NOTE =
     "System events (`system: true`, `msgId` null; only when no `threadId` is given) carry `type` and a `text` to show: " +
-    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction`, `read_state` and `coverage`. ";
+    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction`, `read_state`, `typing` and `coverage`. ";
 
 /**
  * The progress reporter of a call whose client gave a progress token, else null: `(progress, total, message)` sends
@@ -1613,7 +1615,7 @@ export function registerTools(
         {
             title: "Send Zalo Message",
             description:
-                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). Reply: `quoteMsgId` (cached text messages only). `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
+                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). `styles` and `mentions` give an editor text as ranges. Reply: `quoteMsgId` (cached text or picture). `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -1701,6 +1703,36 @@ export function registerTools(
                         .enum(["markdown", "plain"])
                         .optional()
                         .describe("markdown (default: converted to Zalo formatting) or plain (sent as written)"),
+                    styles: z
+                        .array(
+                            z
+                                .object({
+                                    start: z.number().int().min(0),
+                                    len: z.number().int().min(0),
+                                    st: z.string().min(1).max(100),
+                                })
+                                .strict(),
+                        )
+                        .max(2000)
+                        .optional()
+                        .describe(
+                            "Styles of `text` as zalo_get_history returns them (UTF-16 offsets; implies plain). st, comma-joined: b i u s, c_db342e red, c_f27806 orange, c_f7b503 yellow, c_15a85f green, f_13 small, f_18 large, f_20 very large; whole lines, one range per item: lst_1 bullet, lst_2 numbered, ind_10 to ind_50 indent",
+                        ),
+                    mentions: z
+                        .array(
+                            z
+                                .object({
+                                    start: z.number().int().min(0),
+                                    len: z.number().int().min(1),
+                                    userId: z.string().regex(/^(-1|\d{1,20})$/),
+                                })
+                                .strict(),
+                        )
+                        .max(500)
+                        .optional()
+                        .describe(
+                            'Who `text` tags in a group: each range covers "@Name"; userId -1 is @All (implies plain)',
+                        ),
                     urgency: z
                         .enum(["normal", "important", "urgent"])
                         .optional()
@@ -1722,6 +1754,20 @@ export function registerTools(
                             ["sticker", "stickerId", "voiceUrl", "voice", "bankCard"].includes(sendModes(val)[0])
                         ),
                     "A sticker, a voice message or a bank card carries no text: send the text as its own message",
+                )
+                .refine(
+                    (val) => !(val.format === "markdown" && (val.styles || val.mentions)),
+                    '`styles` and `mentions` are ranges of the text as written: leave out format "markdown"',
+                )
+                .refine(
+                    (val) =>
+                        !(val.styles?.length || val.mentions?.length) ||
+                        (val.text && ["files", "video", "link", undefined].includes(sendModes(val)[0])),
+                    "`styles` and `mentions` need `text`: a message, or the caption of files, a video or a link",
+                )
+                .refine(
+                    (val) => !(val.styles?.length && val.link),
+                    "A link's caption has no styles at Zalo: send the styled text as its own message",
                 ),
         },
         // Tracked: with ownMyDocuments on, the echo of this send in My Documents is not handed back to the agent.
@@ -1745,6 +1791,9 @@ export function registerTools(
                     quoteMsgId,
                     urgency: urgencyIn,
                     format: formatIn,
+                    styles: stylesIn,
+                    mentions: mentionsIn,
+                    allowUnknown = false,
                     forMsgId = null,
                     callId = null,
                 },
@@ -1759,6 +1808,10 @@ export function registerTools(
                     return err(thread.error);
                 }
                 const { threadId, threadType } = thread;
+                // Styles and mentions given as ranges (a chat client's editor): the text goes as it is, never converted.
+                const given =
+                    stylesIn || mentionsIn ? checkRanges(text, { styles: stylesIn, mentions: mentionsIn }) : null;
+                if (given?.error) return err(`${given.error} Nothing was sent.`);
                 // The caller's agent mark (src/mcp/agents.js), in front of every text and caption it sends here.
                 const mark = who ? markOf(who, threadId, { forMsgId, callId }) : "";
                 const marked = (t) => (mark ? putMark({ text: t || "" }, mark).text : t);
@@ -1766,6 +1819,7 @@ export function registerTools(
                 // media message (photo, link), or with the caption sent beside it, so every device, the phones
                 // included, shows them. Mentions exist in groups only.
                 const captionOf = (t, { markdown = false } = {}) => {
+                    if (given) return putMark({ text: t || "", styles: given.styles, mentions: given.mentions }, mark);
                     const converted = markdown && t ? markdownToZalo(t) : { text: t || "", styles: [] };
                     const expanded = expandMentions(converted.text, (uid) => cachedDisplayName(uid));
                     return putMark(
@@ -1780,6 +1834,16 @@ export function registerTools(
                 // A group this account left or lost (src/core/group-exit.js): refused here, not at the server.
                 const goneRefusal = sendRefusal(threadId);
                 if (goneRefusal) return err(goneRefusal);
+                if (given?.mentions.length) {
+                    if (Number(threadType) !== THREAD_GROUP)
+                        return err("`mentions` only work in a group: Zalo tags nobody in a DM. Nothing was sent.");
+                    const uids = given.mentions.map((m) => m.uid);
+                    const out = allowUnknown ? [] : await findNonMembers(api, ownIdOf(api), threadId, uids);
+                    if (out.length)
+                        return err(
+                            `Not in this group: ${out.join(", ")} (\`mentions\`). zalo_get_group_members lists who is. Nothing was sent.`,
+                        );
+                }
                 // The reply every non-text send shares: the new message's ids, as a text send reports them.
                 const sentReply = (kind, result, more = {}) => {
                     const msgId = result?.msgId ?? result?.message?.msgId ?? null;
@@ -1842,13 +1906,17 @@ export function registerTools(
                             height: video.height ?? 720,
                         };
                         // A video's caption (its title) carries no mentions at Zalo: a caption that tags someone goes
-                        // first as its own text, with the tags, and the video follows without one.
+                        // first as its own text, with the tags, and the video follows without one. So does a styled one.
                         const videoCaption = captionOf(text ?? "");
-                        const captionApart = videoCaption.mentions.length > 0;
+                        const captionApart = videoCaption.mentions.length > 0 || videoCaption.styles.length > 0;
                         const sendCaptionApart = async () => {
                             if (captionApart) {
                                 await api.sendMessage(
-                                    { msg: videoCaption.text, mentions: videoCaption.mentions },
+                                    {
+                                        msg: videoCaption.text,
+                                        mentions: videoCaption.mentions,
+                                        ...(videoCaption.styles.length > 0 && { styles: videoCaption.styles }),
+                                    },
                                     threadId,
                                     Number(threadType),
                                 );
@@ -2010,6 +2078,8 @@ export function registerTools(
                                     attachments: absPaths,
                                     ...(caption.styles.length > 0 && { styles: caption.styles }),
                                     ...(caption.mentions.length > 0 && { mentions: caption.mentions }),
+                                    // One photo's own caption has no styles at Zalo: a styled one goes as a text first.
+                                    ...(given?.styles.length > 0 && { captionApart: true }),
                                 },
                                 threadId,
                                 Number(threadType),
@@ -2067,23 +2137,22 @@ export function registerTools(
                     const warnings = [];
 
                     // `@[uid]` -> `@Display Name`, with the mention offsets measured
-                    // on the string that comes out. The CLI runs this last, after
-                    // markdown, because a display name may itself contain `*` or `_`;
-                    // there is no markdown or style pass here, so there is nothing to
-                    // order against and nothing to move — if styles are ever added to
-                    // this tool, they must be run through `shiftStyles(styles,
-                    // expanded.edits)` the way `msg send` does.
+                    // on the string that comes out. A text given with its ranges has neither
+                    // step: its tokens stay as typed.
                     // Markdown first, then mentions: a display name may itself contain `*` or `_`, whereas an
                     // `@[uid]` token contains no Markdown (the converter passes it through). The style ranges
                     // are counted before the names go in, so they move across the substitutions (`shiftStyles`).
                     const format = resolveSendFormat({ explicit: formatIn, fallback: "markdown" });
-                    const converted = format === "markdown" ? markdownToZalo(text) : { text, styles: [] };
+                    const converted =
+                        !given && format === "markdown" ? markdownToZalo(text) : { text, styles: given?.styles ?? [] };
                     const unresolved = [];
-                    const expanded = expandMentions(converted.text, (uid) => {
-                        const name = cachedDisplayName(uid);
-                        if (!name && uid !== ALL_MENTION_UID) unresolved.push(uid);
-                        return name;
-                    });
+                    const expanded = given
+                        ? { text, mentions: given.mentions, edits: [] }
+                        : expandMentions(converted.text, (uid) => {
+                              const name = cachedDisplayName(uid);
+                              if (!name && uid !== ALL_MENTION_UID) unresolved.push(uid);
+                              return name;
+                          });
                     const markedText = putMark(
                         {
                             text: expanded.text,
@@ -2155,6 +2224,11 @@ export function registerTools(
                     const parts = splitMessage({ text: markedText.text, styles, mentions }, undefined, {
                         later: laterMark(who),
                     });
+                    if (numberingRestarts(parts))
+                        warnings.push(
+                            "The text was split inside a numbered list: Zalo numbers each message from 1, so the numbers " +
+                                "start again in the next part.",
+                        );
                     const contentOf = (part, index) => {
                         const first = index === 0;
                         const extras =
@@ -2783,7 +2857,7 @@ export function registerTools(
         {
             title: "React to a Zalo Message",
             description:
-                "React to a message (`msgId`) with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. Needs the message's `cliMsgId` (from the cache or the send reply), else nothing is sent.",
+                "React to a message (`msgId`) with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. Or `remove`: takes your own back. Needs the message's `cliMsgId` (from the cache or the send reply), else nothing is sent.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 msgId: z
@@ -2791,12 +2865,19 @@ export function registerTools(
                     .min(1)
                     .describe("msgId of the message (from zalo_get_messages, zalo_get_history or zalo_send_message)"),
                 threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
-                reaction: z.string().min(1).describe("Reaction code (see the tool description), not an emoji"),
+                reaction: z
+                    .string()
+                    .min(1)
+                    .optional()
+                    .describe("Reaction code (see the tool description), not an emoji"),
+                remove: z.boolean().optional().describe("true: take back your reactions on it, instead of `reaction`"),
                 threadType: threadTypeSchema,
                 cliMsgId: cliMsgIdSchema,
             }),
         },
-        async ({ msgId, threadId: threadIdIn, reaction, threadType: threadTypeIn, cliMsgId }) => {
+        async ({ msgId, threadId: threadIdIn, reaction, remove, threadType: threadTypeIn, cliMsgId }) => {
+            if (Boolean(reaction) === (remove === true))
+                return err("Give either `reaction` or `remove: true`. Nothing was sent.");
             const thread = actionThread(api, threadIdIn, threadTypeIn);
             if (thread.error) {
                 console.error("[mcp-tools] zalo_react refused:", thread.error);
@@ -2813,10 +2894,11 @@ export function registerTools(
                     return err(target.error);
                 }
                 const dest = { data: { msgId, cliMsgId: target.cliMsgId }, threadId, type: Number(threadType) };
-                await api.addReaction(reaction, dest);
+                // An empty icon is how Zalo takes the account's own reactions back.
+                await api.addReaction(remove ? "" : reaction, dest);
                 return ok({
                     success: true,
-                    reaction,
+                    ...(remove ? { removed: true } : { reaction }),
                     msgId,
                     cliMsgId: target.cliMsgId,
                     threadId,

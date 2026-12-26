@@ -52,8 +52,9 @@ import { CloudKeyError, decryptCloudBlob, importCloudPrivateKey } from "../../za
 import { readSealedJson, writeSealedJson } from "../keystore/index.js";
 import { scopeOfDir } from "../keystore/keyring.js";
 import { mediaPlainSize, writeSealedMedia } from "../keystore/media-seal.js";
-import { sniffMedia, sniffMediaType } from "../media-type.js";
+import { SNIFF_HEAD_BYTES, sniffMedia, sniffMediaType } from "../media-type.js";
 import { openDeadLinksCached } from "./dead-links.js";
+import { jpegTwinUrl } from "../../utils/jpeg-twin.js";
 import { checkDiskRoom, noteUsageBytes } from "../storage-quota.js";
 import { mediaWaitsForOpen, resolveMediaOnOpen, resolveMediaStore } from "../deploy-policy.js";
 import { loadCloudKey } from "../cloud-key-store.js";
@@ -502,27 +503,7 @@ async function fetchBytes(
     return { ok: true, buf, contentType: ct };
 }
 
-/**
- * The JPEG copy Zalo serves of a JPEG XL picture, for a reader that cannot decode JPEG XL: `…/jxl/…/x.jxl?jxlstatus=1`
- * is also served as `…/jpg/…/x.jpg`. Null for any other URL, and for an end-to-end encrypted session's URL (its
- * picture has no plain twin).
- *
- * @param {unknown} url
- * @returns {string|null}
- */
-export function jpegTwinUrl(url) {
-    if (typeof url !== "string" || !/^https?:\/\/[^?#]*\/jxl\/[^?#]*\.jxl(?:[?#]|$)/i.test(url)) return null;
-    let u;
-    try {
-        u = new URL(url);
-    } catch {
-        return null;
-    }
-    if (u.searchParams.has("e2esession")) return null;
-    u.searchParams.delete("jxlstatus");
-    u.pathname = u.pathname.replace(/\/jxl\//i, "/jpg/").replace(/\.jxl$/i, ".jpg");
-    return u.href;
-}
+export { jpegTwinUrl };
 
 /**
  * Fetch, without keeping it, the JPEG copy Zalo serves of a message's JPEG XL picture (zalo_view_media sends it inline
@@ -542,6 +523,31 @@ export async function fetchJpegTwin(att, { api, fetchImpl, timeoutMs = 15_000, m
     }
     if (got.buf.length > maxBytes) return { error: `Zalo's JPEG copy is ${got.buf.length} bytes` };
     return { bytes: got.buf, url };
+}
+
+/**
+ * Fetch, without keeping it, the small picture of a message (zalo_view_media `size: "thumb"`): the JPEG copy where the
+ * picture is a JPEG XL. Checked by its bytes: anything but a picture a reader can show is refused.
+ *
+ * @param {object|null} att - the message's attachment (`thumbUrl`)
+ * @param {{api?: object, fetchImpl?: typeof fetch, timeoutMs?: number, maxBytes?: number}} [opts]
+ * @returns {Promise<{bytes: Buffer, mime: string} | {error: string}>}
+ */
+export async function fetchThumb(att, { api, fetchImpl, timeoutMs = 15_000, maxBytes = Infinity } = {}) {
+    if (!/^https?:\/\//i.test(String(att?.thumbUrl ?? ""))) {
+        return { error: "This message names no small picture; leave out `size` for the media itself." };
+    }
+    const url = jpegTwinUrl(att.thumbUrl) ?? att.thumbUrl;
+    const got = await fetchBytes(url, timeoutMs, fetchImpl ?? createDownloadFetch(api));
+    if (!got.ok) {
+        return { error: `The small picture could not be fetched (${got.reason}); leave out \`size\` for the media.` };
+    }
+    const mime = sniffMediaType(got.buf.subarray(0, SNIFF_HEAD_BYTES))?.mime ?? null;
+    if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(mime)) {
+        return { error: "What Zalo served as the small picture is not a picture this can show." };
+    }
+    if (got.buf.length > maxBytes) return { error: `The small picture is ${got.buf.length} bytes, too large to show.` };
+    return { bytes: got.buf, mime };
 }
 
 /**

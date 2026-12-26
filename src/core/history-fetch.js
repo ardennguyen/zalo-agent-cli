@@ -36,6 +36,7 @@
  * insert-if-absent, so a message
  * zalo.db already holds is left exactly as it is.
  */
+import { getMessageForAction, getMessagesAround } from "./db.js";
 import { storeHistoryMessage } from "./live-store.js";
 
 /** THREAD_TYPE.Group */
@@ -115,6 +116,69 @@ function wanted(v) {
     return v === undefined || v === null || !Number.isFinite(n) || n <= 0 ? Infinity : n;
 }
 
+/** Messages shown around one when the caller names no number: a page of Zalo's. */
+export const AROUND_LIMIT = 50;
+
+/**
+ * The cached messages around one of a conversation's, itself included, oldest first.
+ *
+ * @param {string} threadId
+ * @param {string} msgId
+ * @param {number} [limit] - how many in all, about half of them older
+ * @returns {{rows: object[], hasOlder: boolean, hasNewer: boolean}|null} null when that message is not cached here
+ */
+export function cachedAround(threadId, msgId, limit = AROUND_LIMIT) {
+    const row = getMessageForAction(String(msgId));
+    if (!row || String(row.threadId) !== String(threadId)) return null;
+    const older = Math.floor((limit - 1) / 2);
+    const newer = limit - 1 - older;
+    // One more on each side says whether the conversation goes on there.
+    const around = getMessagesAround(threadId, row, older + 1, newer + 1);
+    const hasOlder = around.before.length > older;
+    const hasNewer = around.after.length > newer;
+    const before = hasOlder ? around.before.slice(1) : around.before;
+    return { rows: [...before, row, ...around.after.slice(0, newer)], hasOlder, hasNewer };
+}
+
+/** Whether a conversation is this session's My Documents. */
+function isMyDocuments(api, threadId) {
+    try {
+        return String(api.getContext().loginInfo?.send2me_id ?? "") === threadId;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Ask Zalo for the messages around one and cache what zalo.db does not hold: how Zalo jumps to an old message. Only a
+ * group's and My Documents' messages are kept there; for another conversation nothing is asked.
+ */
+async function fetchAround(api, thread, type, msgId, { limit, cache, onProgress }) {
+    const none = { rawScanned: 0, more: 0, pages: 0, stalled: false, scanned: false };
+    const own = isMyDocuments(api, thread);
+    if (type !== THREAD_GROUP && !own) {
+        return { frames: [], source: "none", cached: cache, added: 0, untouched: 0, filtered: false, ...none };
+    }
+    const { getStoredMessagesAround, CM_PAGE_SIZE } = await import("../zalo/custom/group-history.js");
+    const count = Math.min(Number.isFinite(limit) ? limit : AROUND_LIMIT, CM_PAGE_SIZE);
+    const got = await getStoredMessagesAround(api, thread, msgId, { count, myDocuments: own });
+    const frames = got.groupMsgs.map((m) => ({ threadId: thread, type, data: m.data }));
+    onProgress({ phase: "store", detail: `Fetched ${frames.length} message(s) around ${msgId}.` });
+    let added = 0;
+    if (cache) for (const f of frames) if (storeHistoryMessage(f).stored) added++;
+    return {
+        frames,
+        source: "store",
+        cached: cache,
+        added,
+        untouched: frames.length - added,
+        filtered: got.filtered,
+        ...none,
+        more: got.more,
+        pages: 1,
+    };
+}
+
 /**
  * Fetch a conversation's history and cache what zalo.db does not hold.
  *
@@ -137,6 +201,8 @@ function wanted(v) {
  *   scan for a DM, {@link DEFAULT_SCAN_LIMIT} for a group's fallback
  * @param {number} [opts.timeoutMs=15000] - wait for each stream page
  * @param {string|null} [opts.fromMsgId=null] - start the stream scan below this message
+ * @param {string|null} [opts.aroundMsgId] - only the messages around this one, from Zalo's store (a group or My
+ *   Documents; nothing is asked for another conversation); no scan
  * @param {boolean} [opts.cache=true] - write what was fetched; false only fetches
  * @param {() => Promise<() => void>} [opts.connect] - opens the socket for the
  *   scan and resolves the function that closes it again. Given by a process
@@ -163,6 +229,14 @@ export async function fetchAndCacheHistory(api, threadId, threadType, opts = {})
     const asked = Number(opts.scanLimit) > 0 ? Number(opts.scanLimit) : 0;
     const scanLimit = asked || (type === THREAD_GROUP ? DEFAULT_SCAN_LIMIT : 0);
     const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : () => {};
+
+    if (opts.aroundMsgId) {
+        return fetchAround(api, thread, type, String(opts.aroundMsgId), {
+            limit,
+            cache: opts.cache !== false,
+            onProgress,
+        });
+    }
 
     let frames = [];
     let source = "none";

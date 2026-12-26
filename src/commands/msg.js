@@ -3,7 +3,7 @@
  * stickers, reactions, delete, forward, pin.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { withUserIdHint } from "../core/user-id-hint.js";
 import { basename, extname, resolve, join } from "path";
 import { InvalidArgumentError } from "commander";
@@ -12,6 +12,7 @@ import { withCurrentSenderNames } from "../core/current-user-names.js";
 import { success, error, info, output, warning } from "../utils/output.js";
 import { sendRefusal } from "../core/group-exit.js";
 import { parseIntOption } from "../utils/parse-options.js";
+import { readJsonInput } from "../utils/json-input.js";
 import { cliFileItems, collect, consumeCliSent, materializeCliFiles } from "../utils/cli-files.js";
 import { parseThreadTypeArg, parseReportReason } from "../utils/cli-args.js";
 import { getActive } from "../core/accounts.js";
@@ -27,33 +28,27 @@ import {
 } from "../core/db.js";
 import { parseDateBound, parsePeriod } from "../utils/date-range.js";
 import { sendViaDaemon, getDaemonChannel, getSyncChannel, syncViaDaemon } from "../core/daemon-channel.js";
-import { fetchAndCacheHistory } from "../core/history-fetch.js";
+import { AROUND_LIMIT, cachedAround, fetchAndCacheHistory } from "../core/history-fetch.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { downloadSyncedMedia } from "../core/sync-v2/media.js";
-import { mediaPlainSize } from "../core/keystore/media-seal.js";
 import { scopeOf } from "../core/keystore/index.js";
 import { decryptToTempfile, removeMediaTemp } from "../core/media-deliver.js";
 import { describeZaloError } from "../core/sync-v2/board.js";
 import {
     cachedCliMsgId,
-    cachedText,
-    resolveSenderUid,
+    cachedReplyTo,
     cachedMessageById,
     reactionCliMsgId,
     recallCliMsgId,
 } from "../core/cached-message.js";
-import { messageExtras, stickerOfRow, withReactions } from "../core/message-extras.js";
-import { findSticker, fullSticker } from "../core/stickers.js";
-import {
-    buildForwardReference,
-    sendForward,
-    LOG_SRC_TYPE,
-    videoResendOptions,
-    voiceResendOptions,
-} from "../zalo/custom/forward.js";
+import { addDetails, messageExtras, withReactions } from "../core/message-extras.js";
+import { withReceipts } from "../core/message-receipts.js";
+import { findSticker, fullSticker, searchStickers } from "../core/stickers.js";
+import { forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { fetchMemberNames } from "../core/group-members.js";
-import { pinMessage, unpinMessage, textPinParams } from "../zalo/custom/pin.js";
+import { pinOfRow } from "../core/message-pin.js";
+import { listPins, pinMessage, unpinMessage } from "../zalo/custom/pin.js";
 import { expandMentions, parseMentionSpecs, shiftStyles, ALL_MENTION_UID } from "../zalo/format/mentions.js";
 import { applySelfThreadAlias } from "../utils/my-documents.js";
 import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
@@ -62,8 +57,13 @@ import { registerMsgSearch } from "./msg-search.js";
 import { registerMsgMedia } from "./msg-media.js";
 import { markdownToZalo, resolveSendFormat } from "../zalo/format/markdown.js";
 import { splitMessage, sendParts } from "../zalo/format/split-message.js";
+import { watchUploads } from "../zalo/upload-watch.js";
+import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
+import { findNonMembers } from "../core/known-ids.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { sendTyping } from "../core/typing.js";
+import { reportMessages } from "../core/report-evidence.js";
+import { stripImageMetadata } from "../zalo/strip-metadata.js";
 import { leftUnreadReply, seenMessages } from "../core/receipts.js";
 
 /**
@@ -177,66 +177,6 @@ function threadIsGroup(threadId, opts, cmd) {
 }
 
 /**
- * This session's My Documents thread id (`loginInfo.send2me_id`), or null.
- *
- * @param {object} api
- * @returns {string|null}
- */
-function send2meIdOf(api) {
-    try {
-        const id = api.getContext().loginInfo?.send2me_id;
-        return id ? String(id) : null;
-    } catch {
-        return null;
-    }
-}
-
-/**
- * What a forward reference needs to know about its source message.
- *
- * @param {object} api - a logged-in session
- * @param {object} row - the cached source message
- * @returns {Promise<object>} the input for buildForwardReference, or `{error}`
- */
-async function forwardSource(api, row) {
-    const cliMsgId = cachedCliMsgId(row);
-    if (!cliMsgId) {
-        return {
-            error:
-                "its cliMsgId was never cached, and the forward reference is derived from it " +
-                "(`listen` caches messages as they arrive, `sync` restores older ones)",
-        };
-    }
-    const threadId = String(row.threadId || "");
-    const isMyDocuments = Boolean(threadId) && threadId === send2meIdOf(api);
-    let kind = null;
-    try {
-        kind = threadId ? getThreadType(threadId) : null;
-    } catch {
-        /* reported below */
-    }
-    if (!kind && !isMyDocuments) {
-        return {
-            error:
-                `the local cache does not say whether its conversation (${threadId || "unknown"}) is a group ` +
-                `or a 1-1, and the forward reference depends on it`,
-        };
-    }
-    const sender = await resolveSenderUid(api, row.senderId, getOwnId());
-    if (sender.error) return { error: sender.error };
-    return {
-        cliMsgId,
-        senderUid: sender.uid,
-        threadId,
-        isGroup: kind === "group" && !isMyDocuments,
-        // Zalo's sendDttm: the server timestamp for any message it did not
-        // send itself. The cliMsgId is the fallback for a row that lost it.
-        ts: Number(row.timestamp) || Number(cliMsgId),
-        ...(isMyDocuments && { logSrcType: LOG_SRC_TYPE.MY_CLOUD }),
-    };
-}
-
-/**
  * Commander parser for `--urgency`: `important` → 1, `urgent` → 2. The
  * mapping is src/zalo/format/urgency.js, which `zalo_send_message` shares.
  *
@@ -290,13 +230,85 @@ function historyRow(data, threadId) {
     };
 }
 
+/** The picture types a report takes, by extension. */
+const REPORT_IMAGE_TYPE = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
+
+/**
+ * A local picture as evidence for a report, without what the camera wrote into it.
+ *
+ * @param {string} path
+ * @returns {{name: string, type: string, bytes: Uint8Array}}
+ */
+function reportImage(path) {
+    const type = REPORT_IMAGE_TYPE[extname(path).toLowerCase()];
+    if (!type) throw new Error(`${basename(path)} is not a jpg, png or webp picture. Nothing was sent.`);
+    const bytes = readFileSync(resolve(path));
+    return { name: basename(path), type, bytes: stripImageMetadata(bytes)?.bytes ?? bytes };
+}
+
+/**
+ * `msg history --around`: the messages on both sides of one. Zalo is asked by whichever process holds the account (the
+ * daemon when there is one), which caches them; the answer is read from the cache.
+ *
+ * @param {object} api - a logged-in session
+ * @param {{threadId: string, threadType: number, msgId: string, count: number, ownId: string, details: boolean}} what
+ * @returns {Promise<object>} the reply; `note` when Zalo could not be asked
+ * @throws {Error} when that message is neither cached nor served by Zalo
+ */
+async function historyAround(api, { threadId, threadType, msgId, count, ownId, details }) {
+    const accountDir = getAccountDir(ownId);
+    initDb(join(accountDir, "zalo.db"));
+    const params = { threadId, threadType, limit: count, aroundMsgId: msgId };
+    let note = null;
+    try {
+        const daemon = getDaemonChannel(accountDir);
+        const answer = daemon ? await syncViaDaemon(accountDir, { stage: "history", params }) : null;
+        if (answer && !answer.ok) throw new Error(daemonHistoryFailure(answer, daemon.pid));
+        if (!answer) await fetchAndCacheHistory(api, threadId, threadType, params);
+    } catch (e) {
+        note = `Zalo was not asked: ${e.message}`;
+    }
+    const page = cachedAround(threadId, msgId, count);
+    if (!page) {
+        throw new Error(
+            `Message ${msgId} of this conversation is not cached${note ? ` (${note})` : ""}, and Zalo did not return it. ` +
+                "`zalo-agent sync` restores older ones from your phone.",
+        );
+    }
+    const messages = await withCurrentSenderNames(
+        api,
+        withReceipts(withReactions(page.rows.map((m) => cachedHistoryRow(m, details))), { threadId, ownId, details }),
+        threadType === 0 ? [threadId] : [],
+    );
+    return {
+        threadId,
+        threadType: threadType === 0 ? "dm" : "group",
+        around: String(msgId),
+        count: messages.length,
+        source: "sqlite",
+        hasMore: page.hasOlder,
+        hasNewer: page.hasNewer,
+        ...(note && { note }),
+        messages,
+    };
+}
+
+/** One message as `msg history` prints it for a person. */
+function printHistoryLine(m) {
+    const date = m.timestamp ? new Date(m.timestamp).toLocaleString() : "?";
+    const name = m.senderDisplayName || m.senderId || "?";
+    const mediaInfo = m.mediaCached ? ` [Media: zalo-agent msg media ${m.msgId}]` : "";
+    console.log(`  [${date}] ${name}: ${(m.text || "").slice(0, 200)}${mediaInfo}`);
+}
+
 /**
  * A cached row as `msg history` shows it, with the fields zalo_get_history adds (src/core/message-extras.js).
  *
  * @param {object} m - a `messages` row
+ * @param {boolean} [details] - with what only a screen draws
  * @returns {object}
  */
-function cachedHistoryRow(m) {
+function cachedHistoryRow(m, details = false) {
     return {
         msgId: m.msgId,
         threadId: m.threadId,
@@ -306,8 +318,30 @@ function cachedHistoryRow(m) {
         timestamp: m.timestamp,
         type: m.type,
         mediaCached: Boolean(m.localPath),
-        ...messageExtras(m),
+        ...(m.has_attachment && { hasAttachment: true }),
+        ...rowFields(m, details),
     };
+}
+
+/**
+ * What a history row says besides its columns, cached or just fetched: `cliMsgId`, `msgStatus`, `replyTo` and the
+ * extra fields, each only when the row has it.
+ *
+ * @param {object} m - a `messages` row, or one of {@link historyRow}
+ * @param {boolean} details
+ * @returns {object}
+ */
+function rowFields(m, details) {
+    const row = typeof m.raw_data === "string" ? m : { ...m, raw_data: JSON.stringify(m.raw_data ?? {}) };
+    const cliMsgId = cachedCliMsgId(row);
+    const replyTo = cachedReplyTo(row);
+    const fields = {
+        ...(cliMsgId && { cliMsgId }),
+        ...((m.msgStatus ?? null) !== null && { msgStatus: m.msgStatus }),
+        ...(replyTo && { replyTo }),
+        ...messageExtras(row),
+    };
+    return details ? addDetails(fields, row) : fields;
 }
 
 /**
@@ -512,7 +546,7 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
                 caption: opts.caption,
                 timeoutMs: Number(opts.uploadTimeout),
                 ...(video ? { video } : {}),
-                ...(voice ? { voice: { ttl: Number(opts.ttl) || 0 } } : {}),
+                ...(voice ? { voice: { ttl: opts.ttl } } : {}),
             });
             // null means no daemon answered; fall through and open our own.
             if (viaDaemon) {
@@ -544,12 +578,16 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
         }
     }
 
+    // At the time limit the upload stops, so a send reported as failed does not go out later.
+    const stop = new AbortController();
     try {
-        const send = video
-            ? api.sendVideoFile({ ...video, file: absPaths[0], msg: opts.caption }, threadId, type)
-            : voice
-              ? api.sendVoiceFile({ file: absPaths[0], ttl: Number(opts.ttl) || 0 }, threadId, type)
-              : api.sendMessage({ msg: opts.caption, attachments: absPaths }, threadId, type);
+        const send = watchUploads({ signal: stop.signal, onProgress: uploadLine() }, () =>
+            video
+                ? api.sendVideoFile({ ...video, file: absPaths[0], msg: opts.caption }, threadId, type)
+                : voice
+                  ? api.sendVoiceFile({ file: absPaths[0], ttl: opts.ttl }, threadId, type)
+                  : api.sendMessage({ msg: opts.caption, attachments: absPaths }, threadId, type),
+        );
         const result = await withTimeout(
             send,
             Number(opts.uploadTimeout),
@@ -557,6 +595,7 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
         );
         return { result, listenerStarted };
     } catch (e) {
+        stop.abort(e);
         return { error: e.message, listenerStarted };
     } finally {
         if (listenerStarted) {
@@ -567,6 +606,21 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
             }
         }
     }
+}
+
+/**
+ * How far an upload is, on one line of a terminal; nothing elsewhere, or when it went up in one part.
+ *
+ * @returns {((p: {fileName: string, sent: number, total: number}) => void)|undefined}
+ */
+function uploadLine() {
+    if (!process.stderr.isTTY) return undefined;
+    let shown = false;
+    return ({ sent, total }) => {
+        if (sent >= total && !shown) return;
+        shown = true;
+        process.stderr.write(`\r  Uploading: ${Math.floor((sent / total) * 100)}%${sent >= total ? "\n" : ""}`);
+    };
 }
 
 /**
@@ -642,7 +696,11 @@ async function showHistoryRange({ api, activeAcc, threadId, threadType, opts, cm
 
     const messages = await withCurrentSenderNames(
         api,
-        withReactions(kept.map(cachedHistoryRow)),
+        withReceipts(withReactions(kept.map((m) => cachedHistoryRow(m, Boolean(opts.details)))), {
+            threadId,
+            ownId: activeAcc.ownId,
+            details: Boolean(opts.details),
+        }),
         threadType === 0 ? [threadId] : [],
     );
     const when = (t) => (t === null ? "…" : new Date(t).toLocaleString());
@@ -660,12 +718,7 @@ async function showHistoryRange({ api, activeAcc, threadId, threadType, opts, cm
         jsonMode,
         () => {
             success(`${messages.length} message(s) from ${threadId}, ${when(since)} to ${when(until)} (local cache)`);
-            for (const m of messages) {
-                const date = m.timestamp ? new Date(m.timestamp).toLocaleString() : "?";
-                const name = m.senderDisplayName || m.senderId || "?";
-                const mediaInfo = m.mediaCached ? ` [Media: zalo-agent msg media ${m.msgId}]` : "";
-                console.log(`  [${date}] ${name}: ${(m.text || "").slice(0, 200)}${mediaInfo}`);
-            }
+            for (const m of messages) printHistoryLine(m);
             if (hasMore)
                 info(`More messages are in this period: raise -n, or run again with --since after the last one.`);
             if (messages.length === 0) {
@@ -731,9 +784,14 @@ export function registerMsgCommands(program) {
         )
         .option(
             "--quote <msgId>",
-            "Send as a quote-reply to this message. Text messages only, and it must already be in the local cache. A running `listen`/`mcp` daemon is what puts messages there as they arrive; `msg history`/`sync` backfill older ones, but neither can seed a message you just sent.",
+            "Send as a quote-reply to this message. Text and picture messages only, and it must already be in the local cache. A running `listen`/`mcp` daemon is what puts messages there as they arrive; `msg history`/`sync` backfill older ones, but neither can seed a message you just sent.",
         )
         .option("--style <specs...>", "Text styles. Format: start:len:style (e.g. 0:5:bold 6:5:italic)")
+        .option(
+            "--styles <json>",
+            "Styles as `msg history --json` gives them: [{start, len, st}] (inline JSON or a file). The message is sent as written, @[userId] included",
+        )
+        .option("--mentions <json>", 'Mentions likewise: [{start, len, userId}], each range covering "@Name" (groups)')
         .option("--md", "Parse markdown-like formatting: **bold** *italic* __underline__ ~~strike~~ {red:text}")
         .option(
             "--markdown",
@@ -759,7 +817,43 @@ export function registerMsgCommands(program) {
                 let styles = [];
                 let finalMsg = message;
 
-                if (
+                // Styles and mentions given as ranges: the message goes as it is, never converted.
+                let given = null;
+                if (opts.styles || opts.mentions) {
+                    if (opts.md || opts.markdown || opts.style || opts.mention) {
+                        error("--styles and --mentions do not combine with --md, --markdown, --style or --mention.");
+                        return;
+                    }
+                    const list = (v, what) => {
+                        const out = v ? readJsonInput(v, what) : [];
+                        if (!Array.isArray(out)) throw new Error(`${what}: not a list of ranges`);
+                        return out;
+                    };
+                    given = checkRanges(message, {
+                        styles: list(opts.styles, "--styles"),
+                        mentions: list(opts.mentions, "--mentions"),
+                    });
+                    if (given.error) {
+                        error(`${given.error} Nothing was sent.`);
+                        return;
+                    }
+                    if (given.mentions.length) {
+                        if (Number(opts.type) !== 1) {
+                            error("--mentions only work in a group (-t 1). Nothing was sent.");
+                            return;
+                        }
+                        const api = getApi();
+                        const uids = given.mentions.map((m) => m.uid);
+                        const out = opts.allowUnknown
+                            ? []
+                            : await findNonMembers(api, String(api.getOwnId?.() ?? ""), threadId, uids);
+                        if (out.length) {
+                            error(`Not in this group: ${out.join(", ")} (--mentions). Nothing was sent.`);
+                            return;
+                        }
+                    }
+                    styles = given.styles;
+                } else if (
                     resolveSendFormat({ explicit: opts.markdown ? "markdown" : null, fallback: "plain" }) === "markdown"
                 ) {
                     // Real Markdown: bullets, headings, bold and italic as Markdown means them.
@@ -788,11 +882,13 @@ export function registerMsgCommands(program) {
                 // cache to learn which uids it could not name, then again with
                 // whatever one batched lookup filled in.
                 const missing = new Set();
-                let expanded = expandMentions(finalMsg, (uid) => {
-                    const name = mentionName(uid, cached);
-                    if (!name && uid !== ALL_MENTION_UID) missing.add(uid);
-                    return name;
-                });
+                let expanded = given
+                    ? { text: finalMsg, mentions: given.mentions, edits: [] }
+                    : expandMentions(finalMsg, (uid) => {
+                          const name = mentionName(uid, cached);
+                          if (!name && uid !== ALL_MENTION_UID) missing.add(uid);
+                          return name;
+                      });
                 if (missing.size > 0 && Number(opts.type) === 1) {
                     const fetched = await fetchMentionNames([...missing]);
                     if (fetched.size > 0) {
@@ -845,6 +941,8 @@ export function registerMsgCommands(program) {
                 // urgency belong to the first part only.
                 const urgency = opts.urgency;
                 const parts = splitMessage({ text: finalMsg, styles, mentions });
+                if (numberingRestarts(parts))
+                    warning("Split inside a numbered list: its numbers start again from 1 in the next part.");
                 const contentOf = (part, index) => {
                     const first = index === 0;
                     const extras = part.mentions.length > 0 || part.styles.length > 0 || (first && (quote || urgency));
@@ -1190,7 +1288,11 @@ export function registerMsgCommands(program) {
     msg.command("send-voice <threadId> <voice>")
         .description("Send a voice message from a URL, or from a local .aac or .m4a file (uploaded first)")
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
-        .option("--ttl <ms>", "Time to live in milliseconds", parseIntOption, 0)
+        .option(
+            "--ttl <ms>",
+            "Time to live in milliseconds, 0 for none (default: the conversation's auto-delete time)",
+            parseIntOption,
+        )
         .option("--upload-timeout <ms>", "Max wait for the upload-complete event (a local file)", "120000")
         .action(async (threadId, voice, opts) => {
             if (!/^https?:\/\//i.test(voice)) {
@@ -1341,8 +1443,19 @@ export function registerMsgCommands(program) {
 
     msg.command("sticker-list <keyword>")
         .description("Search stickers by keyword (returns sticker IDs)")
-        .action(async (keyword) => {
+        .option("--details", "Each sticker's category, type and picture address too")
+        .action(async (keyword, opts) => {
             try {
+                if (opts.details) {
+                    const stickers = await searchStickers(getApi(), keyword);
+                    output(stickers, program.opts().json, () => {
+                        info(`${stickers.length} sticker(s) found for "${keyword}"`);
+                        for (const s of stickers) {
+                            console.log(`  ${s.stickerId}  category ${s.categoryId ?? "?"}  ${s.url ?? ""}`);
+                        }
+                    });
+                    return;
+                }
                 const result = await getApi().getStickers(keyword);
                 output(result, program.opts().json, () => {
                     const ids = Array.isArray(result) ? result : [];
@@ -1377,7 +1490,7 @@ export function registerMsgCommands(program) {
             }
         });
 
-    msg.command("react <msgId> <threadId> <reaction>")
+    msg.command("react <msgId> <threadId> [reaction]")
         .description(
             "React to a message. Reaction codes: :> (haha), /-heart (heart), /-strong (like), :o (wow), :-(( (cry), :-h (angry)",
         )
@@ -1386,7 +1499,12 @@ export function registerMsgCommands(program) {
             "-c, --cli-msg-id <id>",
             "Message's cliMsgId. Looked up in the local cache when omitted; the reaction is refused when neither has it",
         )
+        .option("--remove", "Take back your own reactions on the message, instead of a reaction code")
         .action(async (msgId, threadId, reaction, opts) => {
+            if (Boolean(reaction) === Boolean(opts.remove)) {
+                error("Give either a reaction code or --remove. Nothing was sent.");
+                return;
+            }
             try {
                 // The session's addReaction(icon, dest) — dest needs msgId + cliMsgId.
                 // The cliMsgId used to fall back to the msgId, which Zalo
@@ -1401,12 +1519,15 @@ export function registerMsgCommands(program) {
                     return;
                 }
                 const dest = {
-                    data: { msgId, cliMsgId: target.cliMsgId },
+                    data: { msgId, cliMsgId: target.cliMsgId, msgType: target.msgType },
                     threadId,
                     type: Number(opts.type),
                 };
-                const result = await getApi().addReaction(reaction, dest);
-                output(result, program.opts().json, () => success(`Reacted with '${reaction}'`));
+                // An empty icon is how Zalo takes the account's own reactions back.
+                const result = await getApi().addReaction(opts.remove ? "" : reaction, dest);
+                output(result, program.opts().json, () =>
+                    success(opts.remove ? "Took back your reactions" : `Reacted with '${reaction}'`),
+                );
             } catch (e) {
                 error(`React failed: ${withUserIdHint(e, threadId, opts.type)}`);
             }
@@ -1516,20 +1637,11 @@ export function registerMsgCommands(program) {
 
     msg.command("forward <msgId> <threadId>")
         .description(
-            "Forward a cached message to another conversation. Text goes out as a real forward, badged the way " +
-                "the apps badge it; other kinds are re-sent as a message of their own type",
+            "Forward a cached message to another conversation, shown as forwarded. Nothing is uploaded: a file, picture, " +
+                "voice or video goes by the address it already has, or its downloaded copy when that no longer works",
         )
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
         .action(async (msgId, threadId, opts) => {
-            // This command could never have worked. The previous engine took
-            // `forwardMessage(payload, threadIds, type)` where payload is
-            // `{ message: string }` and threadIds is an ARRAY; the old call
-            // passed the msgId string as the payload and a bare string as the
-            // thread list. `if (!payload.message) throw` fires on the first
-            // line of the API, so every invocation died with "Missing message
-            // content" before touching the network -- identically for -t 0 and
-            // -t 1, for every message type. The api-surface test did not
-            // catch it because the method does exist; only its arity was wrong.
             const jsonMode = program.opts().json;
             const activeAcc = getActive();
             if (!activeAcc) {
@@ -1555,46 +1667,13 @@ export function registerMsgCommands(program) {
                 process.exit(1);
             }
 
-            // "Forward" is not one operation in Zalo. Only TEXT rides the
-            // mforward API and gets the "forwarded" badge. Everything else the
-            // app re-sends as a fresh message of its own kind -- measured
-            // 2026-09-28 by forwarding a contact card by hand: the copy that
-            // arrived carried no `reference` and no `fwLvl` at all, where a
-            // forwarded text carries both. So dispatch on the row's classified
-            // type and reproduce what the app does.
-            //
-            // Guard on `type`, never on `typeof text === "string"`: a synced
-            // photo/file/sticker stores a human placeholder ("[Hình ảnh]",
-            // "[File] x.pdf") in the text column, and a type-of check would
-            // forward that placeholder and call it a forwarded photo.
             const api = getApi();
             const threadType = Number(opts.type);
-            let raw = {};
-            try {
-                raw = JSON.parse(row.raw_data || "{}");
-            } catch {
-                /* a row with unreadable raw_data can still forward as text */
-            }
-            const c = raw.content && typeof raw.content === "object" ? raw.content : null;
-
             /**
-             * Re-send a downloaded file as its own attachment.
-             *
-             * Goes through sendAttachments, not api.sendMessage: a non-inline
-             * upload needs a socket to settle its upload-complete frame, and a
-             * running daemon holds the account's only one. Calling sendMessage
-             * directly parks the send in ctx.uploadCallbacks with nothing left
-             * to settle it -- measured, a file forward simply hung for four
-             * minutes and returned nothing at all. sendAttachments hands the
-             * upload to the daemon and falls back to its own socket when none
-             * is running.
+             * Upload the downloaded copy instead, through sendAttachments: an upload is settled over the account's one
+             * socket, which a running daemon holds.
              */
             const resendLocal = async () => {
-                if (!row.localPath || !existsSync(row.localPath)) {
-                    error(`Message ${msgId} is "${row.type}" but its media is not downloaded locally.`);
-                    info("Fetch it first:  zalo-agent sync-media -T <threadId>");
-                    process.exit(1);
-                }
                 // The cached copy is sealed: the upload takes a path, so it gets a private decrypted copy for the
                 // length of the send (0600, its own folder, deleted in finally): src/core/media-deliver.js.
                 const copy = decryptToTempfile(resolve(row.localPath), scopeOf(activeAcc.ownId), {
@@ -1612,118 +1691,26 @@ export function registerMsgCommands(program) {
                     removeMediaTemp(copy);
                 }
             };
-
-            const forwarders = {
-                // action "recommened.user" carries the shared person's uid in
-                // `params`; sendCard reproduces the card exactly as the app does.
-                card: async () => api.sendCard({ userId: String(c?.params ?? "").trim() }, threadId, threadType),
-                // The sticker's own category and type; what the message does not say, Zalo's record of it does.
-                sticker: async () => {
-                    const s = stickerOfRow(row);
-                    const sticker = await fullSticker(api, { id: s?.stickerId, cateId: s?.catId, type: s?.type });
-                    return api.sendSticker(sticker, threadId, threadType);
-                },
-                link: async () => api.sendLink({ link: c?.href }, threadId, threadType),
-                // sendVideo wants the geometry too; Zalo rejects the call with
-                // code 114 when duration/width/height are missing. They live in
-                // the payload's `params` blob, not as top-level fields. A size
-                // the cache knows (params, or the downloaded copy) spares the
-                // HEAD to the CDN; one it does not know is bounded.
-                video: async () =>
-                    api.sendVideo(videoResendOptions(c, mediaPlainSize(row.localPath)), threadId, threadType),
-                voice: async () => api.sendVoice(voiceResendOptions(c), threadId, threadType),
-                photo: resendLocal,
-                file: resendLocal,
-                gif: resendLocal,
-                doodle: resendLocal,
-            };
-
-            // A shared contact arrives as a link whose action says otherwise.
-            const kind = c?.action === "recommened.user" ? "card" : row.type;
-
-            if (kind !== "text") {
-                const send = forwarders[kind];
-                if (!send) {
-                    error(`Cannot forward a "${row.type}" message — no send path reproduces it.`);
-                    info("Text uses the forward API; other kinds are re-sent as a new message of their own type.");
-                    process.exit(1);
-                }
-                try {
-                    const res = await send();
-                    output(res, jsonMode, () => success(`Forwarded ${kind} to ${threadId}`));
-                } catch (e) {
-                    error(`Forward failed (${kind}): ${e.message}`);
-                    process.exit(1);
-                }
-                return;
-            }
-            const text = cachedText(row);
-            if (!text) {
-                error(`Message ${msgId} has no text to forward.`);
-                process.exit(1);
-            }
-
-            // A forward is the text plus a `reference` naming the source
-            // message. Without it the copy arrives as plain text with no
-            // "forwarded" badge, which is all this command used to send. The
-            // reference id is md5(cliMsgId + senderUid + conversationKey),
-            // derived the way Zalo derives it -- src/zalo/custom/forward.js has
-            // the derivation. Refuse rather than
-            // send a reference built from a guess.
-            const source = await forwardSource(api, row);
-            if (source.error) {
-                error(`Cannot forward message ${msgId}: ${source.error}.`);
-                info("To send the words without the forward, use:  zalo-agent msg send <threadId> <text>");
-                process.exit(1);
-            }
-
             try {
-                const { reference, decorLog } = buildForwardReference(source);
-                const result = await sendForward(
-                    api,
-                    { message: text, reference, decorLog },
-                    [threadId],
-                    Number(opts.type),
+                const { kind, sent, uploaded, result } = await forwardCached(api, row, {
+                    threadId,
+                    type: threadType,
+                    ownId: getOwnId(),
+                    resendLocal: row.localPath && existsSync(row.localPath) ? resendLocal : null,
+                });
+                output({ ...result, sent, ...(uploaded && { uploaded }) }, jsonMode, () =>
+                    success(`Forwarded ${kind} to ${threadId}`),
                 );
-
-                // Zalo answers {success: [...], failed: [...]}. This read
-                // `result.fail`, which is never a key on that response, so
-                // the count was always 0 and a rejected target was reported
-                // as a success. Accept both spellings rather than betting on
-                // one.
-                const rejected = result?.failed ?? result?.fail ?? [];
-                if (rejected.length > 0) {
-                    error(`Forward rejected for ${rejected.length} target(s): ${JSON.stringify(rejected)}`);
-                    process.exit(1);
-                }
-
-                // Pair each target's msgId with the cliMsgId, the same
-                // `sent` shape send-image and send-file report. The forward
-                // call mints ONE clientId for the whole call; Zalo echoes it
-                // per target as `clientId`, and sendForward reports it at the
-                // top level as `cliMsgId` (as every send of the session does)
-                // -- neither spot alone gives a
-                // caller the {msgId, cliMsgId} pair that `msg undo` needs.
-                // Tier 4 hit exactly that: it recorded the forwarded msgId
-                // with a null id and could not recall the message.
-                const shared = (result?.cliMsgId ?? null) === null ? null : String(result.cliMsgId);
-                const sent = (Array.isArray(result?.success) ? result.success : [])
-                    .filter((x) => (x?.msgId ?? null) !== null)
-                    .map((x) => ({
-                        msgId: String(x.msgId),
-                        cliMsgId: (x.clientId ?? shared ?? null) === null ? null : String(x.clientId ?? shared),
-                    }));
-
-                output({ ...result, sent }, jsonMode, () => success(`Forwarded to ${threadId}`));
             } catch (e) {
                 error(e.message);
+                process.exit(1);
             }
         });
 
     msg.command("pin <msgId> [threadId]")
         .description(
-            "Pin a text message to the top of its conversation, as the apps do. The message must be in the local " +
-                "cache; [threadId] defaults to the one it was cached under",
+            "Pin a message (text, photo, GIF, doodle, video, file or link) to the top of its conversation, as the " +
+                "apps do. It must be in the local cache; [threadId] defaults to the one it was cached under",
         )
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group (default: the cached conversation's kind)", "0")
         .action(async (msgId, threadId, opts, cmd) => {
@@ -1744,35 +1731,16 @@ export function registerMsgCommands(program) {
                     refuse(`Message ${msgId} belongs to thread ${row.threadId}, not ${threadId}.`);
                     return;
                 }
-                if (row.type !== "text") {
-                    refuse(
-                        `Only text messages can be pinned from the CLI; message ${msgId} is a ` +
-                            `${row.type || "message of unknown kind"}. Pin it from the app.`,
-                    );
-                    return;
-                }
-                const cliMsgId = cachedCliMsgId(row);
-                if (!cliMsgId) {
-                    refuse(`Message ${msgId}'s cliMsgId was never cached, and a pin must name it.`);
-                    return;
-                }
                 const conversation = String(threadId || row.threadId);
                 const isGroup = threadIsGroup(conversation, opts, cmd);
 
                 const api = getApi();
-                const sender = await resolveSenderUid(api, row.senderId, getOwnId());
-                if (sender.error) {
-                    refuse(`Cannot pin message ${msgId}: ${sender.error}.`);
+                const pin = await pinOfRow(api, row, getOwnId());
+                if (pin.error) {
+                    refuse(pin.error);
                     return;
                 }
-                const params = textPinParams({
-                    cliMsgId,
-                    msgId,
-                    senderUid: sender.uid,
-                    senderName: row.senderName,
-                    text: cachedText(row),
-                });
-                const result = await pinMessage(api, { threadId: conversation, isGroup, params });
+                const result = await pinMessage(api, { threadId: conversation, isGroup, ...pin });
                 output(result, program.opts().json, () => success(`Pinned message ${msgId} in ${conversation}`));
             } catch (e) {
                 refuse(`Pin failed: ${describeZaloError(e)}`);
@@ -1815,6 +1783,26 @@ export function registerMsgCommands(program) {
             }
         });
 
+    msg.command("pins <threadId>")
+        .description("List what is pinned in a conversation: messages, and a group's notes, polls and reminders")
+        .option("-t, --type <n>", "Thread type: 0=User, 1=Group (default: the cached conversation's kind)", "0")
+        .action(async (threadId, opts, cmd) => {
+            try {
+                const isGroup = threadIsGroup(threadId, opts, cmd);
+                const pins = await listPins(getApi(), { threadId, isGroup });
+                output(pins, program.opts().json, () => {
+                    info(`${pins.length} pinned`);
+                    for (const p of pins) {
+                        const title = p.params?.title || p.question || "";
+                        const of = p.params?.global_msg_id ? `  (message ${p.params.global_msg_id})` : "";
+                        console.log(`  ${p.emoji || ""} [${p.id ?? p.poll_id}] ${title}${of}`);
+                    }
+                });
+            } catch (e) {
+                refuse(`List pins failed: ${describeZaloError(e)}`);
+            }
+        });
+
     msg.command("history <threadId>")
         .description(
             "A conversation's history: everything cached, or for a group not cached yet, Zalo's group message store " +
@@ -1837,10 +1825,19 @@ export function registerMsgCommands(program) {
         .option("--until <date>", "Every cached message up to this date (YYYY-MM-DD: through the end of that day)")
         .option("--last <period>", "Every cached message of the last period: 12h, 7d, 2w, 3m, 1y (replaces --since)")
         .option(
+            "--around <msgId>",
+            "The messages on both sides of this one, oldest first (-n in all, 50 by default): a group's and My " +
+                "Documents' from Zalo and the cache, another conversation's from the cache",
+        )
+        .option(
             "--include-hidden",
             "Allow a hidden conversation: asks for the hidden-chat PIN (never pass it on the command line)",
         )
         .option("--pin-stdin", "Read the hidden-chat PIN from standard input instead of a prompt")
+        .option(
+            "--details",
+            "With --json: also what a screen draws (media, file, link, contact or location, replyTo.thumb, and who read your messages)",
+        )
         .action(async (threadId, opts, cmd) => {
             const jsonMode = program.opts().json;
             const threadType = Number(opts.type);
@@ -1895,6 +1892,32 @@ export function registerMsgCommands(program) {
                 return;
             }
 
+            if (opts.around !== undefined) {
+                if (opts.scan !== undefined || opts.fromMsgId || opts.cache === false) {
+                    error("--around goes with -n and --details, not with --scan, --from-msg-id or --no-cache.");
+                    process.exit(1);
+                }
+                try {
+                    const page = await historyAround(api, {
+                        threadId,
+                        threadType,
+                        msgId: String(opts.around),
+                        count: Number.isFinite(limit) ? limit : AROUND_LIMIT,
+                        ownId: activeAcc.ownId,
+                        details: Boolean(opts.details),
+                    });
+                    output(page, jsonMode, () => {
+                        if (page.note) info(page.note);
+                        success(`${page.count} message(s) around ${page.around}`);
+                        for (const m of page.messages) printHistoryLine(m);
+                    });
+                } catch (e) {
+                    error(e.message);
+                    process.exit(1);
+                }
+                return;
+            }
+
             if (!jsonMode) {
                 info(
                     "Note: To maintain a complete local cache without missing gaps, ensure the 'zalo-cli listen' daemon is running continuously on this device.",
@@ -1938,7 +1961,10 @@ export function registerMsgCommands(program) {
                         }
                         const messages = await withCurrentSenderNames(
                             api,
-                            withReactions(localMsgs.map(cachedHistoryRow)),
+                            withReceipts(
+                                withReactions(localMsgs.map((m) => cachedHistoryRow(m, Boolean(opts.details)))),
+                                { threadId, ownId: api.getOwnId(), details: Boolean(opts.details) },
+                            ),
                             threadType === 0 ? [threadId] : [],
                         );
 
@@ -1965,12 +1991,7 @@ export function registerMsgCommands(program) {
                                             "the socket's old-message stream; `zalo-agent sync` restores from the phone.",
                                     );
                                 }
-                                for (const m of messages) {
-                                    const date = m.timestamp ? new Date(m.timestamp).toLocaleString() : "?";
-                                    const name = m.senderDisplayName || m.senderId || "?";
-                                    const mediaInfo = m.mediaCached ? ` [Media: zalo-agent msg media ${m.msgId}]` : "";
-                                    console.log(`  [${date}] ${name}: ${(m.text || "").slice(0, 200)}${mediaInfo}`);
-                                }
+                                for (const m of messages) printHistoryLine(m);
                             },
                         );
                         return;
@@ -2100,12 +2121,15 @@ export function registerMsgCommands(program) {
                 // Format final output
                 const cleanResult = await withCurrentSenderNames(
                     api,
-                    withReactions(
-                        result.map((m) => {
-                            const r = { ...m, ...messageExtras(m) };
-                            delete r.raw_data;
-                            return r;
-                        }),
+                    withReceipts(
+                        withReactions(
+                            result.map((m) => {
+                                const r = { ...m, ...rowFields(m, Boolean(opts.details)) };
+                                delete r.raw_data;
+                                return r;
+                            }),
+                        ),
+                        { threadId, ownId: api.getOwnId(), details: Boolean(opts.details) },
                     ),
                     threadType === 0 ? [threadId] : [],
                 );
@@ -2123,12 +2147,7 @@ export function registerMsgCommands(program) {
                     jsonMode,
                     () => {
                         success(`${cleanResult.length} message(s) from ${threadId}`);
-                        for (const m of cleanResult) {
-                            const date = m.timestamp ? new Date(m.timestamp).toLocaleString() : "?";
-                            const name = m.senderDisplayName || m.senderId || "?";
-                            const mediaInfo = m.mediaCached ? ` [Media: zalo-agent msg media ${m.msgId}]` : "";
-                            console.log(`  [${date}] ${name}: ${(m.text || "").slice(0, 200)}${mediaInfo}`);
-                        }
+                        for (const m of cleanResult) printHistoryLine(m);
                     },
                 );
 
@@ -2149,16 +2168,37 @@ export function registerMsgCommands(program) {
                 "and says so",
         )
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
+        .option(
+            "--file",
+            "Show that you are sending a file instead (it goes after about 20 seconds, or when it arrives)",
+        )
+        .option("--folder", "Show that you are sending a folder instead")
+        .option("--client-id <id>", "With --file or --folder: the cliMsgId the file's message will have")
+        .option("--cancel", "With --client-id: take that indicator back")
         .action(async (threadId, opts) => {
+            const file = opts.file || opts.folder;
+            if ((opts.clientId || opts.cancel) && !file) {
+                error("--client-id and --cancel go with --file or --folder. Nothing was sent.");
+                return;
+            }
+            if (opts.cancel && !opts.clientId) {
+                error("--cancel needs the --client-id the indicator was shown with. Nothing was sent.");
+                return;
+            }
             try {
                 // The same reply as zalo_conversation `typing` (src/core/typing.js).
                 const result = await sendTyping(getApi(), {
                     threadId,
                     type: parseThreadTypeArg(opts.type),
                     ownId: getOwnId(),
+                    file: file
+                        ? { folder: Boolean(opts.folder), clientId: opts.clientId, cancel: Boolean(opts.cancel) }
+                        : null,
                 });
                 output(result, program.opts().json, () => {
-                    success("Typing indicator sent");
+                    success(
+                        opts.cancel ? "Indicator taken back" : file ? "File indicator sent" : "Typing indicator sent",
+                    );
                     if (result.note) info(result.note);
                 });
             } catch (e) {
@@ -2221,10 +2261,23 @@ export function registerMsgCommands(program) {
         .requiredOption("-r, --reason <reason>", "sensitive, annoy, fraud or other")
         .option("-c, --content <text>", "What happened (required with --reason other, refused otherwise)")
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
+        .option("--msg-id <ids...>", "Messages of theirs to send as evidence, from the local cache (a user only)")
+        .option("--image <paths...>", "Pictures to send as evidence (a user only)")
         .action(async (threadId, opts) => {
             try {
                 const options = parseReportReason(opts.reason, opts.content);
-                const result = await getApi().sendReport(options, threadId, parseThreadTypeArg(opts.type));
+                const type = parseThreadTypeArg(opts.type);
+                if (type === 1 && (opts.msgId || opts.image)) {
+                    throw new Error(
+                        "--msg-id and --image are for reporting a user: Zalo takes no evidence for a group",
+                    );
+                }
+                if (opts.msgId) {
+                    initDb(getAccountDbPath(getOwnId()));
+                    options.messages = reportMessages(threadId, opts.msgId, getOwnId());
+                }
+                if (opts.image) options.images = opts.image.map(reportImage);
+                const result = await getApi().sendReport(options, threadId, type);
                 output(result, program.opts().json, () => success(`Report sent (id ${result?.reportId ?? "?"})`));
             } catch (e) {
                 error(e.message);

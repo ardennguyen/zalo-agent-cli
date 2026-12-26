@@ -324,6 +324,15 @@ describe("wire: people (src/zalo/api/people.js)", () => {
             });
         });
 
+        it("sendFriendRequest with a source sends its number, and srcParams only when it has them", async () => {
+            const params = async (source) =>
+                (await wire.run("sendFriendRequest", ["", PEER, source], { reply: "" })).own.requests[0].params;
+            const group = await params({ src: 21, srcParams: { groupid: "5" } });
+            assert.deepEqual([group.reqsrc, group.srcParams], [21, '{"groupid":"5"}']);
+            const phone = await params({ src: 40 });
+            assert.deepEqual([phone.reqsrc, "srcParams" in phone], [40, false]);
+        });
+
         it("sendFriendRequest keeps Zalo's code on `.code` (225: already friends)", async () => {
             const rec = await check("sendFriendRequest/225", "sendFriendRequest", ["", PEER], {
                 error: { outer: { error_code: 225, error_message: "fake already friends" } },

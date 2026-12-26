@@ -90,7 +90,15 @@ export const NORMAL_REPLIES = {
         changed_profiles: { [FAKE_PEER_ID]: profile(FAKE_PEER_ID, "Fake Friend") },
         unchanged_profiles: {},
     },
-    fetchAccountInfo: { profile: profile(FAKE_OWN_ID, "Fake Self") },
+    fetchAccountInfo: { profile: { ...profile(FAKE_OWN_ID, "Fake Self"), sdob: "01/02/2000" } },
+    // The items an update reads first and sends back (src/core/auto-reply.js, src/core/business-edits.js).
+    getAutoReplyList: {
+        item: [{ id: 1, enable: true, content: "Fake", startTime: 1000, endTime: 2000, scope: 0, uids: [] }],
+        version: 1,
+    },
+    getQuickMessageList: { items: [{ id: 1, keyword: "fake", type: 0, message: { title: "Fake", params: "" } }] },
+    getCatalogList: { items: [{ id: "1", name: "Fake catalog", catalog_photo: "" }], has_more: 0 },
+    getProductInfo: { product_id: "1", product_name: "Fake", price: "1", product_photos: [], create_time: 1000 },
     findUser: { ...profile(FAKE_PEER_ID, "Fake Friend"), uid: FAKE_PEER_ID },
     searchSticker: [{ sticker_id: 1, cate_id: 1, type: 7 }],
     getArchivedChatList: { version: 1, items: [] },

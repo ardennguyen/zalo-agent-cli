@@ -88,6 +88,31 @@ export function readHeader(buf) {
     return { version: b[0], cmd: b.readUInt16LE(1), subCmd: b[3] };
 }
 
+/** The frames handed to the socket's handlers again from an offline queue. */
+const replayed = new WeakSet();
+
+/**
+ * Mark a frame's bytes as replayed from an offline queue: what it tells happened while the client was away, so the
+ * events made from it carry `catchUp: true` and nobody rings a bell for a day-old friend request.
+ *
+ * @param {Buffer} buf - the very buffer given to the handlers
+ * @returns {Buffer} the same buffer
+ */
+export function markReplayed(buf) {
+    replayed.add(buf);
+    return buf;
+}
+
+/**
+ * Whether a frame's bytes were marked by {@link markReplayed}.
+ *
+ * @param {unknown} buf
+ * @returns {boolean}
+ */
+export function isReplayed(buf) {
+    return buf !== null && typeof buf === "object" && replayed.has(buf);
+}
+
 /**
  * Read a whole inbound frame: the header, then the JSON envelope as it is (the envelope's `data` stays encoded).
  *

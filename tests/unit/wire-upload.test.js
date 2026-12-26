@@ -24,6 +24,7 @@ before(() => {
     keepAlive = setInterval(() => {}, 25);
 });
 after(() => clearInterval(keepAlive));
+import { dispatchFrame } from "../../src/zalo/listener/dispatch.js";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -44,6 +45,7 @@ import {
     uploadMethods,
     uploadSettings,
 } from "../../src/zalo/api/upload.js";
+import { watchUploads } from "../../src/zalo/upload-watch.js";
 import { startFakeSocket } from "../helpers/fake-zalo/socket.js";
 import { controlBody } from "../helpers/fake-zalo/sync.js";
 import { SEED, T0, TZ, expectGolden, freezeTime, loginOnce, openWire, seedRandom } from "../helpers/wire-diff/index.js";
@@ -450,6 +452,21 @@ describe("wire: attachments", () => {
         assert.equal("mentionInfo" in dm.own.requests.at(-1).params, false);
     });
 
+    it("captionApart: a single photo's caption goes first as its own text, with its styles", async () => {
+        captionCalls.length = 0;
+        const styles = [{ start: 0, len: 4, st: "b" }];
+        const raw = await wire.run(
+            "sendMessage",
+            [{ msg: "look", styles, captionApart: true, attachments: [IMAGES.png.path] }, GROUP, 1],
+            { replies: replies() },
+        );
+        assert.equal(raw.own.error, null);
+        assert.equal(captionCalls.length, 1);
+        assert.deepEqual(captionCalls[0].message.styles, styles);
+        assert.equal(captionCalls[0].message.captionApart, undefined);
+        assert.equal(raw.own.requests.at(-1).params.desc, "");
+    });
+
     it("several photos with a captioned mention: the caption goes first with its mentions, the photos without", async () => {
         captionCalls.length = 0;
         const mentions = [{ pos: 0, uid: USER, len: 4 }];
@@ -686,7 +703,8 @@ describe("wire: attachments", () => {
         assert.equal(renewed[0].videoUrl, fileUrlOf("clip.mp4"));
         assert.equal(renewed[0].thumbUrl, photoUrlsOf("image-64x48.png").hdUrl, "a user's thumbnail is its HD form");
         for (const r of [renewVideo, renewThumb]) {
-            assert.deepEqual([r.params.toId, r.params.msgType, r.params.isGroup], [USER, 5, 0]);
+            // The fake session's own id is its My Documents, which Zalo's renewal counts as a group.
+            assert.deepEqual([r.params.toId, r.params.msgType, r.params.isGroup], [USER, 5, 1]);
             assert.equal(r.params.clientId, String(T0));
         }
         assert.deepEqual([forward.params.msgType, forward.params.zsource, forward.params.ttl], [5, 704, 0]);
@@ -806,6 +824,73 @@ describe("wire: attachments", () => {
         const info = JSON.parse(forwards[0].params.msgInfo);
         assert.equal(info.videoUrl, pushed);
         assert.equal(info.thumbUrl, "https://photo.zalo.invalid/r/n.jpg");
+    });
+
+    describe("a forwarded file or photo whose address Zalo renews later", () => {
+        const FROM = "https://file-cdn.zalo.invalid/old";
+        const TO = "https://file-cdn.zalo.invalid/new";
+        const FILE = { msgType: 1, info: { url: `${FROM}.pdf`, fileName: "a.pdf" } };
+        const PHOTO = {
+            msgType: 2,
+            info: { oriUrl: `${FROM}.jpg`, hdUrl: `${FROM}-hd.jpg`, thumbUrl: `${FROM}-t.jpg`, title: "cap" },
+        };
+        /** Forward `media`; Zalo answers "later", then its 601 comes through the listener's own reading of it. */
+        const forwarded = (media, actType, item) =>
+            runOwn(wire, "forwardMedia", [media, GROUP, 1], {
+                replies: { ...replies(), "/renewlink": { data: { async: true } } },
+                during: async () => {
+                    await until(
+                        () => currentFake.requests.some((q) => String(q.url ?? q.path ?? "").includes("/renewlink")),
+                        "the renewal to be asked",
+                    );
+                    await sleep(20);
+                    const content = { act_type: actType, act: "renew_link", data: JSON.stringify([item]) };
+                    for (const { settle } of dispatchFrame(
+                        USER,
+                        { cmd: 601, subCmd: 0 },
+                        { controls: [{ content }] },
+                    )) {
+                        reg.settle(settle.fileId, { url: settle.url, kind: settle.kind, data: settle.control });
+                    }
+                },
+            });
+
+        it("a file goes out with the pushed address", async () => {
+            const item = { originalUrl: `${FROM}.pdf`, renewUrl: `${TO}.pdf`, error: 0, destId: GROUP, destType: 1 };
+            const rec = await forwarded(FILE, "file", item);
+            assert.equal(rec.error, null);
+            const [send, ...more] = ofKind(rec.requests, "forward");
+            assert.equal(more.length, 0);
+            assert.equal(JSON.parse(send.params.msgInfo).url, `${TO}.pdf`);
+        });
+
+        it("a photo goes out with all three pushed addresses", async () => {
+            const item = {
+                img: `${FROM}.jpg`,
+                normal: `${TO}.jpg`,
+                hd: `${TO}-hd.jpg`,
+                thumb: `${TO}-t.jpg`,
+                errorCode: 0,
+            };
+            const rec = await forwarded(PHOTO, "photo", item);
+            assert.equal(rec.error, null);
+            const info = JSON.parse(ofKind(rec.requests, "forward")[0].params.msgInfo);
+            assert.deepEqual(
+                [info.oriUrl, info.hdUrl, info.thumbUrl, info.title],
+                [`${TO}.jpg`, `${TO}-hd.jpg`, `${TO}-t.jpg`, "cap"],
+            );
+        });
+
+        it("a refused one is not sent, at once, and says nothing went out", async () => {
+            for (const [media, actType, item] of [
+                [FILE, "file", { originalUrl: `${FROM}.pdf`, renewUrl: "", error: 5 }],
+                [PHOTO, "photo", { img: `${FROM}.jpg`, errorCode: 5 }],
+            ]) {
+                const rec = await forwarded(media, actType, item);
+                assert.match(String(rec.error?.message ?? rec.error), /did not renew the media's address \(5\)/);
+                assert.equal(ofKind(rec.requests, "forward").length, 0);
+            }
+        });
     });
 
     it("a video whose address Zalo will not renew is not sent", async () => {
@@ -1054,41 +1139,67 @@ describe("wire: a file in several chunks", () => {
         let most = 0;
         const answered = [];
         let lastArrivedAfter = null;
-        const rec = await runOwn(wire, "sendMessage", [{ msg: "", attachments: [made.wide] }, USER, 0], {
-            replies: replies(),
-            raw: (fake) =>
-                fake.rawRoute(
-                    (r) => r.path.endsWith("/asyncfile/upload"),
-                    async (r) => {
-                        const { chunkId, totalChunk } = r.params;
-                        if (chunkId === totalChunk) lastArrivedAfter = [...answered];
-                        inFlight++;
-                        most = Math.max(most, inFlight);
-                        // Chunk 1 answers last of all, and claims another fileId: a sender that took the reply
-                        // that came last, instead of the last chunk's, would send that id.
-                        await sleep(chunkId === 1 ? 300 : 80 + chunkId * 10);
-                        inFlight--;
-                        answered.push(chunkId);
-                        const data =
-                            chunkId < totalChunk
-                                ? { chunkId, finished: 0, fileId: chunkId === 1 ? "5999990001" : "-1" }
-                                : {
-                                      chunkId,
-                                      finished: 1,
-                                      fileId: fileIdOf("wide.bin"),
-                                      clientFileId: r.params.clientId,
-                                  };
-                        return fake.answer({ data }, r);
-                    },
-                ),
-            during: playFileDone(reg, ["wide.bin"], "settle"),
-        });
+        const told = [];
+        const watched = (fn) => watchUploads({ onProgress: (p) => told.push(p) }, fn);
+        const rec = await watched(() =>
+            runOwn(wire, "sendMessage", [{ msg: "", attachments: [made.wide] }, USER, 0], {
+                replies: replies(),
+                raw: (fake) =>
+                    fake.rawRoute(
+                        (r) => r.path.endsWith("/asyncfile/upload"),
+                        async (r) => {
+                            const { chunkId, totalChunk } = r.params;
+                            if (chunkId === totalChunk) lastArrivedAfter = [...answered];
+                            inFlight++;
+                            most = Math.max(most, inFlight);
+                            // Chunk 1 answers last of all, and claims another fileId: a sender that took the reply
+                            // that came last, instead of the last chunk's, would send that id.
+                            await sleep(chunkId === 1 ? 300 : 80 + chunkId * 10);
+                            inFlight--;
+                            answered.push(chunkId);
+                            const data =
+                                chunkId < totalChunk
+                                    ? { chunkId, finished: 0, fileId: chunkId === 1 ? "5999990001" : "-1" }
+                                    : {
+                                          chunkId,
+                                          finished: 1,
+                                          fileId: fileIdOf("wide.bin"),
+                                          clientFileId: r.params.clientId,
+                                      };
+                            return fake.answer({ data }, r);
+                        },
+                    ),
+                during: playFileDone(reg, ["wide.bin"], "settle"),
+            }),
+        );
+        const total = 64000 * 5 + 1000;
+        assert.deepEqual(told.at(-1), { fileName: "wide.bin", sent: total, total });
+        assert.ok(told.length > 1 && told.every((p, i) => !i || p.sent > told[i - 1].sent), "it only grows");
         assert.equal(rec.error, null);
         // Red if the chunks went one by one (1) or all at once (5).
         assert.equal(most, 3);
         assert.deepEqual([...lastArrivedAfter].sort(), [1, 2, 3, 4, 5], "the last chunk waited for every other one");
         assert.equal(ofKind(rec.requests, "file")[0].params.fileId, fileIdOf("wide.bin"));
         assert.equal(ofKind(rec.requests, "chunk").length, 6);
+    });
+});
+
+describe("wire: an upload its caller stops", () => {
+    it("sends no further part and no message", async () => {
+        const wire = await openUploadWire();
+        try {
+            const stop = new AbortController();
+            const onProgress = () => stop.abort(new Error("stopped by the caller"));
+            const rec = await watchUploads({ onProgress, signal: stop.signal }, () =>
+                runOwn(wire, "sendMessage", [{ msg: "", attachments: [made.wide] }, USER, 0], { replies: replies() }),
+            );
+            assert.match(rec.error.message, /stopped by the caller/);
+            // At most the three parts in flight when the first was taken.
+            assert.ok(ofKind(rec.requests, "chunk").length <= 3);
+            assert.equal(ofKind(rec.requests, "file").length, 0);
+        } finally {
+            wire.close();
+        }
     });
 });
 

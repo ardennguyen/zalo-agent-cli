@@ -166,6 +166,8 @@ export function describeZaloError(e) {
     const cause = networkCause(e);
     if (cause) return `${text} (${cause})`;
     const code = e?.code;
+    // A refusal with a reason word names its code already (src/zalo/errors.js).
+    if (e?.reason && text) return text;
     if (code !== undefined && code !== null) return text ? `${text} (code ${code})` : `code ${code}`;
     return text || String(e);
 }

@@ -41,21 +41,22 @@ This reference is the source of truth for the command surface: where another doc
 | Group | Commands |
 |-------|----------|
 | Top-level (login/logout/status/whoami/update/sync/sync-mobile/sync-media/sync-reactions/sync-boards/sync-cloud) | 11 |
-| `msg` | 27 |
-| `friend` | 26 |
-| `group` | 35 |
+| `msg` | 28 |
+| `friend` | 27 |
+| `group` | 38 |
 | `conv` | 22 |
 | `account` | 12 (`list`, `login`, `switch`, `remove`, `info`, `export`, `status`, `devices`, `security status` / `migrate` / `rekey` / `provider`) |
 | `profile` | 14 |
 | `poll` | 7 |
-| `reminder` | 6 |
+| `reminder` | 7 |
 | `auto-reply` | 4 |
 | `quick-msg` | 6 |
-| `label` | 5 |
+| `label` | 8 |
 | `read` | 2 |
 | `write` | 2 |
 | `catalog` | 11 |
-| `cloud` | 4 (`ls`, `plan`, `apply`, `get`) |
+| `cloud` | 8 (`ls`, `plan`, `apply`, `get` and `cloud key`) |
+| `file` | 4 |
 | `bank` | 5 |
 | `db` | 6 (`query`, `backup`, `export`, `verify`, `usage`, `purge`) |
 | `policy` | 4 (`get`, `set`, `unset`, `token`) |
@@ -68,7 +69,7 @@ This reference is the source of truth for the command surface: where another doc
 | `zbs` (all subgroups) | 18 |
 | `social` | 6 |
 | `bot` (with `bot webhook`) | 15 |
-| **Total** | **349 CLI commands** (240 personal + 109 OA/ZBS/Social/Bot) + 39 MCP tools |
+| **Total** | **358 CLI commands** (249 personal + 109 OA/ZBS/Social/Bot) + 39 MCP tools |
 
 ## Provenance
 

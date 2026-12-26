@@ -5,7 +5,13 @@
  */
 
 import { z } from "zod";
-import { activeWindow, AUTO_REPLY_SCOPES } from "../core/auto-reply.js";
+import {
+    AUTO_REPLY_SCOPES,
+    createAutoReplyRule,
+    describeAutoReplies,
+    updateAutoReplyRule,
+} from "../core/auto-reply.js";
+import { editProduct, editQuickMessage, renameCatalog } from "../core/business-edits.js";
 import { findBankAccount, filterBanks } from "../core/bank-accounts.js";
 import { setQuickMessageStatus } from "../core/profile-settings.js";
 import { bankName, resolveBank } from "../core/bank-directory.js";
@@ -35,37 +41,26 @@ function savedAccount(b) {
     };
 }
 
-/** The auto-reply payload `auto-reply create` / `update` send. */
-function autoReplyPayload(a) {
-    return {
-        content: a.content,
-        isEnable: a.enabled ?? true,
-        ...activeWindow({ start: a.startTime, end: a.endTime }),
-        scope: AUTO_REPLY_SCOPES[a.scope ?? "all"],
-        ...(a.userIds && { uids: a.userIds }),
-    };
-}
-
 // --- zalo_auto_reply ---
 
 /** The action table; see src/mcp/action-tool.js for what a row holds. */
 export const AUTO_REPLY_ACTIONS = {
     list: {
         async run(_a, { api }) {
-            return { data: (await api.getAutoReplyList()) ?? null };
+            return { data: describeAutoReplies(await api.getAutoReplyList()) ?? null };
         },
     },
     create: {
         needs: ["content"],
         async run(a, { api }) {
-            const res = await api.createAutoReply(autoReplyPayload(a));
+            const res = await createAutoReplyRule(api, a);
             return { success: true, data: res ?? null };
         },
     },
     update: {
-        needs: ["autoReplyId", "content"],
+        needs: ["autoReplyId"],
         async run(a, { api }) {
-            const res = await api.updateAutoReply({ id: Number(a.autoReplyId), ...autoReplyPayload(a) });
+            const res = await updateAutoReplyRule(api, a.autoReplyId, a);
             return { success: true, autoReplyId: a.autoReplyId, data: res ?? null };
         },
     },
@@ -83,17 +78,25 @@ export const AUTO_REPLY_ACTIONS = {
 export const AUTO_REPLY_META = {
     title: "Manage Zalo Auto-Replies",
     description:
-        "This account's auto-reply rules. Actions: list (read-only), create (content; optional enabled, startTime, endTime, scope, userIds), update (the same, with autoReplyId), delete (guarded). A rule with no window runs for a year from now.",
+        "This account's auto-reply rules. list (read-only), create (content), update (autoReplyId and what changes), delete (guarded).",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(AUTO_REPLY_ACTIONS)).describe("Auto-reply operation"),
-            autoReplyId: z.string().min(1).optional().describe("Rule id from list (update, delete)"),
-            content: z.string().min(1).max(2000).optional().describe("Reply text (create, update)"),
-            enabled: z.boolean().optional().describe("Rule on (default true)"),
-            startTime: z.number().int().min(0).optional().describe("Start, epoch ms (default now)"),
-            endTime: z.number().int().min(0).optional().describe("End, epoch ms (default a year later)"),
-            scope: z.enum(Object.keys(AUTO_REPLY_SCOPES)).optional().describe("all (default), friends or strangers"),
-            userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Only these users"),
+            action: z.enum(Object.keys(AUTO_REPLY_ACTIONS)).describe("Rule operation"),
+            autoReplyId: z.string().min(1).optional().describe("Rule id from list"),
+            content: z.string().min(1).max(2000).optional().describe("Reply text"),
+            enabled: z.boolean().optional().describe("New rule: true"),
+            startTime: z.number().int().min(0).optional().describe("Epoch ms (new rule: now)"),
+            endTime: z.number().int().min(0).optional().describe("Epoch ms (new rule: a year later)"),
+            scope: z
+                .enum(Object.keys(AUTO_REPLY_SCOPES))
+                .optional()
+                .describe("Who it answers (new rule: all); friends_*: with userIds"),
+            userIds: z
+                .array(z.string().min(1))
+                .min(1)
+                .max(100)
+                .optional()
+                .describe("For friends_include or friends_except"),
             confirm: confirmInput("'delete'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'delete'"),
@@ -104,6 +107,13 @@ export const AUTO_REPLY_META = {
 
 // --- zalo_quick_message ---
 
+/** Whether the action was given a picture. */
+const hasPhoto = (a) => a.file !== undefined || a.filePath !== undefined;
+/** A picture is not needed; both forms of one are refused. */
+const photoCheck = (a) => (hasPhoto(a) ? singleFileCheck(a) : undefined);
+/** Run `fn` with the picture's path, or with none. */
+const withPhoto = (a, ctx, fn) => (hasPhoto(a) ? withSingleFile(a, ctx, fn) : fn(undefined));
+
 /** The action table; see src/mcp/action-tool.js for what a row holds. */
 export const QUICK_MESSAGE_ACTIONS = {
     list: {
@@ -113,16 +123,24 @@ export const QUICK_MESSAGE_ACTIONS = {
     },
     add: {
         needs: ["keyword", "title"],
-        async run(a, { api }) {
-            const res = await api.addQuickMessage({ keyword: a.keyword, title: a.title });
-            return { success: true, keyword: a.keyword, data: res ?? null };
+        check: photoCheck,
+        async run(a, ctx) {
+            const { keyword, title } = a;
+            const res = await withPhoto(a, ctx, (media) =>
+                ctx.api.addQuickMessage({ keyword, title, ...(media && { media }) }),
+            );
+            return { success: true, keyword, data: res ?? null };
         },
     },
     update: {
-        needs: ["quickMessageId", "keyword", "title"],
-        async run(a, { api }) {
-            await api.updateQuickMessage({ keyword: a.keyword, title: a.title }, Number(a.quickMessageId));
-            return { success: true, quickMessageId: a.quickMessageId, keyword: a.keyword };
+        needs: ["quickMessageId"],
+        check: photoCheck,
+        async run(a, ctx) {
+            const { quickMessageId, keyword, title, removePhoto } = a;
+            await withPhoto(a, ctx, (media) =>
+                editQuickMessage(ctx.api, quickMessageId, { keyword, title, removePhoto, media }),
+            );
+            return { success: true, quickMessageId, ...(keyword !== undefined && { keyword }) };
         },
     },
     remove: {
@@ -150,14 +168,17 @@ export const QUICK_MESSAGE_ACTIONS = {
 export const QUICK_MESSAGE_META = {
     title: "Manage Zalo Quick Messages",
     description:
-        "This account's quick messages (texts inserted on `/keyword`). Actions: list (read-only), add and update (keyword, title; update needs quickMessageId), remove (quickMessageIds; guarded), enable and disable (the feature).",
+        "This account's quick messages (texts inserted on `/keyword`). list (read-only), add (keyword, title), update (quickMessageId and what changes), remove (quickMessageIds; guarded), enable and disable (the feature).",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(QUICK_MESSAGE_ACTIONS)).describe("Quick-message operation"),
-            quickMessageId: z.string().min(1).optional().describe("Id from list (update)"),
+            action: z.enum(Object.keys(QUICK_MESSAGE_ACTIONS)).describe("List operation"),
+            quickMessageId: z.string().min(1).optional().describe("Id from list"),
             quickMessageIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Ids from list (remove)"),
-            keyword: z.string().min(1).max(50).optional().describe("Shortcut after / (add, update)"),
-            title: z.string().min(1).max(2000).optional().describe("The saved text (add, update)"),
+            keyword: z.string().min(1).max(50).optional().describe("Shortcut after /"),
+            title: z.string().min(1).max(2000).optional().describe("The saved text"),
+            filePath: z.string().min(1).optional().describe("Picture path (local callers only)"),
+            file: fileInput("'add', 'update'"),
+            removePhoto: z.boolean().optional().describe("update: take its picture away"),
             confirm: confirmInput("'remove'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'remove'"),
@@ -189,7 +210,7 @@ export const CATALOG_ACTIONS = {
     rename: {
         needs: ["catalogId", "name"],
         async run(a, { api }) {
-            await api.updateCatalog({ catalogId: a.catalogId, catalogName: a.name });
+            await renameCatalog(api, a.catalogId, a.name);
             return { success: true, catalogId: a.catalogId, name: a.name };
         },
     },
@@ -236,18 +257,9 @@ export const CATALOG_ACTIONS = {
         },
     },
     update_product: {
-        needs: ["catalogId", "productId", "name", "price", "description"],
+        needs: ["catalogId", "productId"],
         async run(a, { api }) {
-            const payload = {
-                catalogId: a.catalogId,
-                productId: a.productId,
-                productName: a.name,
-                price: a.price,
-                description: a.description,
-                createTime: Date.now(),
-            };
-            if (a.photoUrls) payload.product_photos = a.photoUrls;
-            await api.updateProductCatalog(payload);
+            await editProduct(api, a);
             return { success: true, catalogId: a.catalogId, productId: a.productId };
         },
     },
@@ -279,23 +291,22 @@ export const CATALOG_ACTIONS = {
 export const CATALOG_META = {
     title: "Manage the Zalo Shop Catalog",
     description:
-        "Zalo Shop catalogs and products. Read-only: list, products, product. Changing: create, rename, add_product, update_product, upload_photo (returns a URL for photoUrls), register. Guarded: delete (with its products), delete_product.",
+        "Zalo Shop catalogs and products. Read-only: list, products, product. Changing: create, rename, add_product, update_product (only what changes), upload_photo (returns a URL for photoUrls), register. Guarded: delete (with its products), delete_product.",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(CATALOG_ACTIONS)).describe("Catalog operation"),
+            action: z.enum(Object.keys(CATALOG_ACTIONS)).describe("Shop operation"),
             catalogId: z.string().min(1).optional().describe("Catalog id from list"),
             productId: z.string().min(1).optional().describe("Product id (product, update_product)"),
             productIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Product ids (delete_product)"),
             name: z.string().min(1).max(200).optional().describe("Catalog or product name"),
-            price: z.string().min(1).max(30).optional().describe("Price as Zalo shows it, e.g. '150000'"),
+            price: z.string().min(1).max(30).optional().describe("Price as shown, e.g. '150000'"),
             description: z.string().max(5000).optional().describe("Product description"),
             photoUrls: z
                 .array(z.string().url())
-                .min(1)
                 .max(5)
                 .optional()
-                .describe("Up to 5 photo URLs from upload_photo"),
-            filePath: z.string().min(1).optional().describe("upload_photo: local image path (local callers only)"),
+                .describe("Up to 5 photo URLs from upload_photo; [] removes them"),
+            filePath: z.string().min(1).optional().describe("upload_photo: image path (local callers only)"),
             file: fileInput("'upload_photo'"),
             enabled: z.boolean().optional().describe("register: on (true) or off"),
             limit: z.number().int().min(1).max(200).optional().describe("Page size (list 20, products 100)"),

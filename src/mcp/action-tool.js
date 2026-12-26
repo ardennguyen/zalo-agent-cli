@@ -35,7 +35,7 @@ const NUMERIC_INPUTS = {
  * @returns {import("zod").ZodOptional<import("zod").ZodBoolean>}
  */
 export const confirmInput = (which) =>
-    z.boolean().optional().describe(`true to go ahead with ${which} (guarded; see confirmationRequired)`);
+    z.boolean().optional().describe(`true: go ahead with ${which} (see confirmationRequired)`);
 
 /**
  * `ticket`: the token of a one-time secure page (src/core/secure-page.js) the account owner completed, which the call
@@ -49,7 +49,7 @@ export const ticketInput = () =>
         .min(1)
         .max(64)
         .optional()
-        .describe("From a confirmationRequired/pinRequired reply, after the owner approved; works once");
+        .describe("From a confirmationRequired/pinRequired reply, once the owner approved");
 
 /**
  * `dryRun` for the same tools: a preview that sends nothing.

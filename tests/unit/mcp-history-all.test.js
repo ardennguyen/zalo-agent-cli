@@ -70,6 +70,33 @@ describe("zalo_get_history with no limit", () => {
         assert.equal(period.count, 250);
     });
 
+    it("around: the messages on both sides of one, itself in the middle, and whether there is more each way", async () => {
+        const read = tools(api());
+        const r = await read({ threadId: PEER, threadType: "dm", around: "hist-100", limit: 5 });
+        assert.deepEqual(
+            r.messages.map((m) => m.msgId),
+            ["hist-98", "hist-99", "hist-100", "hist-101", "hist-102"],
+        );
+        assert.deepEqual([r.hasMore, r.hasNewer], [true, true]);
+        const end = await read({ threadId: PEER, threadType: "dm", around: "hist-259" });
+        assert.deepEqual([end.messages.at(-1).msgId, end.hasNewer, end.hasMore], ["hist-259", false, true]);
+    });
+
+    it("around refuses a message it cannot find, one of another conversation, and a second way to page", async () => {
+        const handlers = new Map();
+        registerTools({ registerTool: (n, _m, h) => handlers.set(n, h) }, api(), {}, {}, {}, { get: () => null });
+        const ask = (args) => handlers.get("zalo_get_history")({ threadType: "dm", ...args });
+        for (const [args, why] of [
+            [{ threadId: PEER, around: "hist-999" }, /not cached/],
+            [{ threadId: EMPTY_PEER, around: "hist-100" }, /not cached/],
+            [{ threadId: PEER, around: "hist-100", since: 5 }, /goes with `limit`/],
+        ]) {
+            const r = await ask(args);
+            assert.equal(r.isError, true);
+            assert.match(r.content[0].text, why);
+        }
+    });
+
     it("does not scan the socket for an uncached DM unless `scan` is given", async () => {
         const a = api();
         const r = await tools(a)({ threadId: EMPTY_PEER, threadType: "dm" });

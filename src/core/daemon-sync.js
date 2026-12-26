@@ -306,7 +306,7 @@ export function createSyncRunners({
          * opens or closes it.
          *
          * @param {{threadId: string, threadType: number, limit?: number,
-         *   scanLimit?: number, timeoutMs?: number, fromMsgId?: string|null}} params
+         *   scanLimit?: number, timeoutMs?: number, fromMsgId?: string|null, aroundMsgId?: string|null}} params
          * @param {(p: object) => void} onEvent - fetchAndCacheHistory's progress lines
          * @returns {Promise<{frames: Array<object>, source: string, rawScanned: number,
          *   cached: boolean, added: number, untouched: number}>}
@@ -318,6 +318,7 @@ export function createSyncRunners({
                 scanLimit: params.scanLimit,
                 timeoutMs: params.timeoutMs,
                 fromMsgId: params.fromMsgId || null,
+                aroundMsgId: params.aroundMsgId || null,
                 onProgress: onEvent,
             });
         },

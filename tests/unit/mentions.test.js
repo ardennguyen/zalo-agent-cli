@@ -304,15 +304,12 @@ describe("buildQuote — refusals", () => {
         );
     });
 
-    for (const kind of ["photo", "sticker", "file", "video", "link"]) {
+    for (const kind of ["call", "poll", "event"]) {
         it(`refuses a ${kind} instead of letting the ZaloApiError surface`, () => {
-            // The sync path stores a placeholder STRING here ("[Sticker]"), so a
-            // typeof-content check would wave this through; the type column is
-            // what actually distinguishes it.
-            const row = liveRow({ type: kind, text: "[Sticker]", raw: { content: "[Sticker]" } });
+            const row = liveRow({ type: kind, text: "[Call]", raw: { content: "[Call]" } });
             const { error } = buildQuote(row);
-            assert.match(error, new RegExp(`only supports quote-replies to text messages`));
-            assert.match(error, new RegExp(`is a ${kind}`));
+            assert.match(error, /this kind of message cannot be quoted/);
+            assert.match(error, new RegExp(`\\(a ${kind}\\)`));
         });
     }
 

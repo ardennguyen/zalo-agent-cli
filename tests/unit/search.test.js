@@ -286,6 +286,81 @@ describe("search", () => {
             assert.deepEqual(search("duoc").sort(), ["new1", "old1"]);
         });
 
+        it("pages a word most messages hold the same way as a rare one: newest first, every filter kept", () => {
+            const d = rawDb();
+            const add = d.prepare(
+                "INSERT INTO messages (msgId, threadId, senderId, text, text_norm, timestamp, type) VALUES (?,?,?,?,?,?,?)",
+            );
+            d.transaction(() => {
+                for (let i = 0; i < 6000; i++) {
+                    const gone = i === 5998;
+                    const text = `Không ${i}`;
+                    add.run(`c${i}`, `t${i % 3}`, `${i % 7}`, text, `khong ${i}`, 1000 + i, gone ? "deleted" : "text");
+                }
+            })();
+            d.close();
+            assert.equal(ensureSearchIndex().ready, true);
+            assert.deepEqual(search("khong", { limit: 3 }), ["c5999", "c5997", "c5996"]);
+            assert.deepEqual(search("khong", { limit: 2, threadId: "t0" }), ["c5997", "c5994"]);
+            assert.deepEqual(search("khong", { limit: 2, senderId: "3" }), ["c5995", "c5988"]);
+            assert.deepEqual(search("khong", { limit: 2, until: 1010 }), ["c10", "c9"]);
+            const first = searchPage({ query: "không", limit: 2 });
+            const next = searchPage({ query: "không", limit: 2, cursor: first.nextCursor });
+            assert.deepEqual(
+                next.hits.map((x) => x.row.msgId),
+                ["c5996", "c5995"],
+            );
+            const hidden = searchPage({ query: "không", limit: 2, excludeThreadIds: ["t2"] });
+            assert.deepEqual(
+                hidden.hits.map((x) => x.row.msgId),
+                ["c5997", "c5995"],
+                "a left-out conversation's matches are skipped and the page is still filled",
+            );
+            assert.equal(first.counts.text, 5999);
+            assert.equal(searchPage({ query: "không", limit: 2, counts: false }).counts, null);
+        });
+
+        it("reads a page of a common word from the newest messages, and the older ones from the index", () => {
+            const d = rawDb();
+            const add = d.prepare(
+                "INSERT INTO messages (msgId, threadId, senderId, text, text_norm, timestamp, type) VALUES (?,?,?,?,?,?,?)",
+            );
+            // 6000 messages hold the word, then 6000 newer ones do not, but for the last three.
+            const total = 12_000;
+            d.transaction(() => {
+                for (let i = 0; i < total; i++) {
+                    const has = i < 6000 || i >= total - 3;
+                    // Two messages share each time, so a page's edge can fall between them.
+                    add.run(`c${i}`, "t1", "1", "x", `${has ? "khong" : "tin"} ${i}`, 1000 + (i >> 1), "text");
+                }
+            })();
+            d.close();
+            assert.equal(ensureSearchIndex().ready, true);
+            // Out of the word index, still in the messages: only a page read from the messages themselves finds them.
+            // An older one out of it too: only a page read from the index leaves it out.
+            const w = rawDb();
+            const rowid = (id) => w.prepare("SELECT rowid AS r FROM messages WHERE msgId = ?").get(id).r;
+            for (const id of ["c11999", "c11998", "c5997"])
+                w.prepare("DELETE FROM messages_fts WHERE rowid = ?").run(rowid(id));
+            w.close();
+            const want = ["c11999", "c11998", "c11997", "c5999", "c5998", "c5996", "c5995"];
+            assert.deepEqual(search("khong", { limit: 2 }), want.slice(0, 2));
+            assert.deepEqual(search("khong", { limit: 7 }), want);
+            const hidden = searchPage({ query: "khong", limit: 7, excludeThreadIds: ["other"] });
+            assert.deepEqual(
+                hidden.hits.map((x) => x.row.msgId),
+                want,
+            );
+            const seen = [];
+            for (let cursor, k = 0; k < 4; k++) {
+                const page = searchPage({ query: "khong", limit: 2, cursor, counts: false });
+                seen.push(...page.hits.map((x) => x.row.msgId));
+                cursor = page.nextCursor;
+            }
+            assert.deepEqual(seen.slice(0, 3), want.slice(0, 3));
+            assert.equal(new Set(seen).size, 8, "no message twice across the pages");
+        });
+
         it("keeps up with the writers: a new message, an edit, a recall and a delete", () => {
             insertMessage(msg("m1", "hẹn gặp lại"));
             ensureSearchIndex();
@@ -568,6 +643,27 @@ describe("search", () => {
             const capped = searchPage({ query: "trang", limit: 30 });
             assert.equal(capped.count, 30);
             assert.equal(capped.hasMore, true);
+        });
+
+        it("lists a type without a word: photos with and without text, by sender and date, paged", () => {
+            for (const [id, over] of [
+                ["m11", { senderId: "200" }],
+                ["m12", {}],
+                ["m13", { type: "video" }],
+            ])
+                insertMessage(msg(id, null, { type: "photo", ...over }));
+            insertMessage(msg("m14", "elsewhere", { type: "photo", threadId: "t2" }));
+            const all = searchPage({ types: ["media"], threadId: "t1" });
+            assert.deepEqual(ids(all), ["m13", "m12", "m11"]);
+            assert.equal(all.counts, null);
+            assert.deepEqual(ids(searchPage({ types: ["media"], threadId: "t1", senderId: "200" })), ["m11"]);
+            assert.deepEqual(ids(searchPage({ types: ["media"], threadId: "t1", since: T0 + 12_000 })), ["m13", "m12"]);
+            assert.deepEqual(ids(searchPage({ types: ["file"] })), ["m5"]);
+            const first = searchPage({ types: ["media"], threadId: "t1", limit: 2 });
+            assert.equal(first.hasMore, true);
+            const next = searchPage({ types: ["media"], threadId: "t1", limit: 2, cursor: first.nextCursor });
+            assert.deepEqual([...ids(first), ...ids(next)], ["m13", "m12", "m11"]);
+            assert.throws(() => searchPage({ threadId: "t1" }), /query is required/);
         });
 
         it("builds a preview of each hit, with the match located in it", () => {

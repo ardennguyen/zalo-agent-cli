@@ -21,13 +21,13 @@ On the active version branch (`v2.5-dev` for 2.5.x, `v3.0-dev` for 3.0):
    commit link. A major version also needs its breaking changes marked and an upgrade section
    (for 3.0: back up the 2.x home before the first 3.0 command, because sealing it is one-way — docs/security.md §6).
 2. Re-measure the numbers that docs quote — `node scripts/count-surface.mjs` here (no tests); `--tests` runs the whole
-   suite, so run it only on the test server, or take the count from the gate run's summary line — and fix every
+   suite, so take the count from the CI run's summary line — and fix every
    doc that quotes a stale one (AGENTS.md §10 lists them).
 3. Rename `## [Unreleased]` to `## [X.Y.Z] — YYYY-MM-DD`, add a fresh empty `## [Unreleased]` above it,
    add the `[X.Y.Z]: …/releases/tag/vX.Y.Z` link at the bottom and move the `[Unreleased]` compare
    link forward.
 4. `npm version X.Y.Z --no-git-tag-version`, then the full gate: `npm run format && npm run lint &&
-   npm run format:check && npm test`.
+   npm run format:check` here, and `npm test` in CI on the release PR.
 5. Commit as `chore: bump version to X.Y.Z` (stage by path: `package.json`, `package-lock.json`,
    `CHANGELOG.md`, the docs from step 2) and push the version branch.
 6. **(user)** Open and merge the pull request `vX.Y-dev → main`. The merge is the release decision.

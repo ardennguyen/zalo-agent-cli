@@ -6,7 +6,7 @@
  *   message without attachments here). Plain, styled, mention (groups only), quote (1-1 and group), urgency.
  * - `sendCard`, `sendSticker` (+ `searchSticker`, `getStickers`, `getStickersDetail`, `getStickerCategoryDetail`),
  *   `sendLink` (+ `parseLink`), `sendVoice`, `sendVideo` (both by hosted URL, over the forward endpoint),
- *   `sendBankCard`, `sendTypingEvent`, `sendReport`, `scanURL`.
+ *   `sendBankCard`, `sendTypingEvent`, `sendFileEvent`, `sendReport`, `scanURL`.
  *
  * Wire facts this follows where they differ from the previous engine (each is pinned by a golden record in
  * tests/helpers/wire-diff/golden/messages.js):
@@ -30,21 +30,36 @@
  */
 import { ZaloApiError } from "../errors.js";
 import { THREAD_TYPE } from "../enums.js";
+import { settingsForSend } from "../custom/send-settings.js";
+import { boundUtils } from "../kernel/bound.js";
 
 /** How long the HEAD to a user-given video URL may take. */
 export const HEAD_TIMEOUT_MS = 8000;
 
-/** `ttl` when the caller gives none: no self-destruct. */
+/** A quoted message with no auto-delete time of its own. */
 const NO_TTL = 0;
 
 /** `zsource` values (Zalo's send-source tracker; -1 is "not tracked"). */
 const ZSOURCE = Object.freeze({ UNTRACKED: -1, STICKER_SUGGESTION: 101, FORWARD_VIDEO: 704 });
 
 /** `msgType` of the forward endpoint, by what is forwarded. */
-const FORWARD_TYPE = Object.freeze({ VOICE: 3, VIDEO: 5, CONTACT: 6 });
+export const FORWARD_TYPE = Object.freeze({
+    FILE: 1,
+    PHOTO: 2,
+    VOICE: 3,
+    GIF: 4,
+    VIDEO: 5,
+    CONTACT: 6,
+    LOCATION: 7,
+});
 
 /** The typing indicator's destination kind for a person. */
 const DEST_USER = 3;
+
+/** The indicator's `type` for "is sending a file", and what its `fdata` says: sending or no longer, a file or a folder. */
+const TYPING_FILE = 2;
+const FILE_ACT = Object.freeze({ SEND: 1, CANCEL: 2 });
+const FILE_KIND = Object.freeze({ FILE: 1, FOLDER: 2 });
 
 /** `sendReport`'s "other" reason: the only one that carries free text. */
 const REASON_OTHER = 0;
@@ -54,7 +69,7 @@ const GROUP_REPORT_TYPE = 14;
 
 /**
  * The client message type of a quoted message, by its `msgType` (the `qmsgType` param). Unknown kinds count as
- * text, which is the only kind the engine quotes.
+ * text. Anything but text has an empty `content` and the message's own content in `attach`.
  */
 export const QUOTE_TYPE = Object.freeze({
     webchat: 1,
@@ -159,14 +174,16 @@ function languageOf(ctx) {
  *
  * @param {boolean} group
  * @param {string} text
- * @param {Array<{pos: number, uid: string, len: number}>|undefined} mentions
+ * @param {Array<{pos: number, uid: string, len: number}|{start: number, userId: string, len: number}>|undefined} mentions -
+ *   the second form is the one messages are read with
  * @returns {Array<{pos: number, uid: string, len: number, type: number}>}
  * @throws {ZaloApiError} when the mentions cover more characters than the text has
  */
 export function mentionsOf(group, text, mentions) {
     if (!group || !Array.isArray(mentions)) return [];
     const out = mentions
-        .filter((m) => m && m.pos >= 0 && m.uid && m.len > 0)
+        .map((m) => ({ pos: m?.pos ?? m?.start, uid: m?.uid ?? m?.userId, len: m?.len }))
+        .filter((m) => m.pos >= 0 && m.uid && m.len > 0)
         .map((m) => ({ pos: m.pos, uid: m.uid, len: m.len, type: String(m.uid) === "-1" ? 1 : 0 }));
     const covered = out.reduce((n, m) => n + m.len, 0);
     if (covered > text.length) {
@@ -258,8 +275,9 @@ export function messageMethods(s) {
      * `zsource` when the send is tracked, `msgType`, `clientId`, `msgInfo`.
      */
     async function forward({ threadId, group, ttl, zsource, msgType, clientId, msgInfo }) {
-        const params = group ? { grid: threadId, visibility: 0 } : { toId: threadId, imei: s.ctx.imei };
-        params.ttl = ttl ?? NO_TTL;
+        const own = await settingsForSend(s, threadId, group, ttl);
+        const params = group ? { grid: threadId, visibility: own.visibility } : { toId: threadId, imei: s.ctx.imei };
+        params.ttl = own.ttl;
         if (zsource !== undefined) params.zsource = zsource;
         params.msgType = msgType;
         params.clientId = clientId;
@@ -288,9 +306,9 @@ export function messageMethods(s) {
         const mentions = mentionsOf(group, text, m.mentions);
         const quote = m.quote;
         if (quote && typeof quote.content !== "string") {
-            throw new ZaloApiError("Only a text message can be quoted");
+            throw new ZaloApiError("A quote's content must be a string");
         }
-        const ttl = m.ttl ?? NO_TTL;
+        const { ttl, visibility } = await settingsForSend(s, threadId, group, m.ttl);
         const clientId = s.nextClientId();
         const imei = s.ctx.imei;
         let params;
@@ -310,10 +328,11 @@ export function messageMethods(s) {
                     qmsgType,
                     qmsg: quote.content,
                     qmsgTs: quote.ts,
-                    visibility: 0,
+                    visibility,
                 };
                 addTextExtras(params, m);
-                if (quote.propertyExt !== undefined) params.qmsgAttach = JSON.stringify(quote.propertyExt);
+                const attach = quote.attach ?? quote.propertyExt;
+                if (attach !== undefined) params.qmsgAttach = JSON.stringify(attach);
                 if (mentions.length) params.mentionInfo = JSON.stringify(mentions);
                 def = ENDPOINTS.groupQuote;
             } else {
@@ -330,6 +349,8 @@ export function messageMethods(s) {
                     imei,
                 };
                 addTextExtras(params, m);
+                // A quoted text carries nothing more in a 1-1 conversation; a picture is its attach.
+                if (quote.attach !== undefined) params.qmsgAttach = JSON.stringify(quote.attach);
                 def = ENDPOINTS.quote;
             }
             params.qmsgTTL = quote.ttl ?? NO_TTL;
@@ -341,7 +362,7 @@ export function messageMethods(s) {
                 clientId,
                 mentionInfo: JSON.stringify(mentions),
                 language: languageOf(s.ctx),
-                visibility: 0,
+                visibility,
             };
             addTextExtras(params, m);
             params.ttl = ttl;
@@ -351,7 +372,7 @@ export function messageMethods(s) {
             addTextExtras(params, m);
             params.ttl = ttl;
             if (group) {
-                params.visibility = 0;
+                params.visibility = visibility;
                 params.grid = threadId;
             } else {
                 params.toid = threadId;
@@ -402,6 +423,7 @@ export function messageMethods(s) {
         if (sticker.cateId === undefined || sticker.cateId === null) throw new ZaloApiError("Missing sticker cateId");
         if (!sticker.type) throw new ZaloApiError("Missing sticker type");
         const group = isGroupType(type);
+        const { ttl } = await settingsForSend(s, threadId, group);
         const clientId = s.nextClientId();
         const params = {
             stickerId: sticker.id,
@@ -410,7 +432,7 @@ export function messageMethods(s) {
             clientId,
             imei: s.ctx.imei,
             zsource: ZSOURCE.STICKER_SUGGESTION,
-            ttl: NO_TTL,
+            ttl,
         };
         if (group) params.grid = threadId;
         else params.toid = threadId;
@@ -497,6 +519,7 @@ export function messageMethods(s) {
         const d = preview?.data ?? {};
         const caption = options.msg && options.msg.trim() ? options.msg : "";
         const group = isGroupType(type);
+        const { ttl } = await settingsForSend(s, threadId, group, options.ttl);
         const clientId = s.nextClientId();
         const text = caption ? (caption.includes(link) ? caption : `${caption} ${link}`) : link;
         const mentions = caption ? mentionsOf(group, text, options.mentions) : [];
@@ -510,7 +533,7 @@ export function messageMethods(s) {
             thumb: d.thumb,
             type: 0,
             media: d.media === undefined ? undefined : JSON.stringify(d.media),
-            ttl: options.ttl ?? NO_TTL,
+            ttl,
         };
         if (group) {
             Object.assign(params, {
@@ -649,10 +672,48 @@ export function messageMethods(s) {
     }
 
     /**
+     * Show "is sending a file" instead of "typing...", or take it back.
+     *
+     * @param {string} threadId
+     * @param {number} [type] - 0 a person, 1 a group
+     * @param {{clientId?: string, folder?: boolean, cancel?: boolean}} [file] - `clientId` names the file's message, so
+     *   the indicator goes when that message arrives and `cancel` takes back the same one
+     * @returns {Promise<unknown>}
+     */
+    async function sendFileEvent(threadId, type = THREAD_TYPE.USER, { clientId, folder = false, cancel = false } = {}) {
+        if (!threadId) throw new ZaloApiError("Missing threadId");
+        const fdata = JSON.stringify({
+            act: cancel ? FILE_ACT.CANCEL : FILE_ACT.SEND,
+            clientId: String(clientId ?? s.nextClientId()),
+            fType: folder ? FILE_KIND.FOLDER : FILE_KIND.FILE,
+        });
+        const group = isGroupType(type);
+        const params = group ? { grid: threadId } : { toid: threadId };
+        return s.call(group ? ENDPOINTS.groupTyping : ENDPOINTS.typing, {
+            params: { ...params, type: TYPING_FILE, fdata },
+        });
+    }
+
+    /** A person's report with pictures: one form with the pictures (`img0`, `img1`, ...) and the sealed params. */
+    async function reportWithImages(params, images) {
+        const utils = boundUtils(s.api);
+        const form = new globalThis.FormData();
+        images.forEach((img, i) =>
+            form.append(`img${i}`, new globalThis.Blob([img.bytes], { type: img.type }), img.name),
+        );
+        form.append("params", encodeURIComponent(utils.encodeAES(JSON.stringify(params))));
+        const { host, path } = ENDPOINTS.reportUser;
+        const url = utils.makeURL(`${s.api.zpwServiceMap[host][0]}${path}`);
+        return utils.resolve(await utils.request(url, { method: "POST", body: form }));
+    }
+
+    /**
      * Report a person (`/api/report/abuse-v2`) or a group (`/api/social/profile/reportabuse`) to Zalo.
      *
-     * @param {{reason: number, content?: string}} options - reason 0 other (with `content`), 1 sensitive, 2 annoy,
-     *   3 fraud
+     * @param {{reason: number, content?: string, messages?: Array<{msgId: string, text: string}>,
+     *   images?: Array<{name: string, type: string, bytes: Uint8Array}>}} options - reason 0 other (with `content`),
+     *   1 sensitive, 2 annoy, 3 fraud; `messages` (what the person wrote) and `images`: evidence, for a person only
+     *   (Zalo's group report takes none)
      * @param {string} threadId
      * @param {number} [type] - 0 a person, 1 a group
      * @returns {Promise<{reportId?: string}>}
@@ -672,7 +733,15 @@ export function messageMethods(s) {
         }
         const params = { idTo: threadId, objId: "person.profile", reason: String(options.reason) };
         if (other && options.content !== undefined) params.content = options.content;
-        return s.call(ENDPOINTS.reportUser, { params });
+        const images = options.images ?? [];
+        if (images.length) {
+            params.imgList = JSON.stringify(images.map((i) => ({ filename: i.name, type: i.type })));
+        }
+        const messages = (options.messages ?? []).filter((m) => m?.msgId && m.text);
+        if (messages.length) {
+            params.msgList = JSON.stringify(messages.map((m) => ({ gmi: String(m.msgId), msg: m.text })));
+        }
+        return images.length ? reportWithImages(params, images) : s.call(ENDPOINTS.reportUser, { params });
     }
 
     /**
@@ -697,6 +766,7 @@ export function messageMethods(s) {
         sendVideo,
         sendBankCard,
         sendTypingEvent,
+        sendFileEvent,
         sendReport,
         scanURL,
     };

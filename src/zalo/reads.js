@@ -11,11 +11,12 @@
  * confirmation.
  *
  * `verified` says whether the entry's reply has been seen on a live account. An entry that is not verified has its
- * request shape unconfirmed (for the emoji-status pair, only its path and the presence of `params` are known), so a
+ * request shape unconfirmed, so a
  * failure of it says "not accepted", not "broken".
  */
 import { CallError, CallUsageError, arg, buildCall, list, num, runCall } from "./web-call.js";
 import { errorCodeOf } from "./errors.js";
+import { sealParams } from "./kernel/http.js";
 import { readAllPages } from "./paging.js";
 
 /**
@@ -77,8 +78,76 @@ const NEWEST_PAGE_ID = String(2n ** 63n - 1n);
  *   listener recorded on this machine (`voice-transcript`), or an answer composed from several reads (`account-status`,
  *   which makes its own calls). `host` and `path` are "local" and "-"; the application registers the answer
  *   ({@link registerLocalRead})
+ * @property {string[]} [bigIdKeys] - ids of the reply read as text (./kernel/json-ids.js)
+ * @property {(data: any) => any} [transform] - the reply as this read answers it
  * @property {boolean} verified - whether a live account has answered it
  */
+
+/** The ids of a gallery item, some past 2^53, read as text. */
+const GALLERY_ID_KEYS = ["id", "global_msg_id", "client_msg_id", "owner_id", "group_id", "last_id"];
+
+/** What a gallery lists, by Zalo's name (`media`: photos and videos). */
+const GALLERY_KINDS = Object.freeze({ media: "media", photo: "media", video: "media", file: "file", link: "link" });
+
+/** The kind of a gallery read. @throws {CallUsageError} for another word */
+function galleryKind(v) {
+    const kind = GALLERY_KINDS[String(v ?? "media").toLowerCase()];
+    if (!kind) throw new CallUsageError(`"${v}" is not one of: media, file, link`);
+    return kind;
+}
+
+/**
+ * One item of a gallery (`group-media`, `mydocs-media` and their `-recent` reads), its fields named as a message's.
+ *
+ * @param {object} it - Zalo's item
+ * @returns {{mediaId: string|null, msgId: string|null, cliMsgId: string|null, senderId: string|null,
+ *   kind: "photo"|"video"|"file"|"link", name: string|null, url: string|null, thumbUrl: string|null,
+ *   fileSize: number|null, ext: string|null, width: number|null, height: number|null, duration: number|null,
+ *   timestamp: number|null}} `senderId` is null for one of the account's own in My Documents; `duration` as Zalo sent it
+ */
+export function galleryItem(it) {
+    const id = (v) => (v === undefined || v === null || v === "" || String(v) === "0" ? null : String(v));
+    const n = (...vs) => vs.map(Number).find((v) => v > 0) ?? null;
+    const kind = it?.type === "media" ? (Number(it.sub_type) === 2 ? "video" : "photo") : (it?.type ?? null);
+    return {
+        mediaId: id(it?.id),
+        msgId: id(it?.global_msg_id),
+        cliMsgId: id(it?.client_msg_id),
+        senderId: id(it?.owner_id),
+        kind,
+        name: it?.file_name || it?.title || null,
+        url: it?.src_url || null,
+        thumbUrl: it?.thumb_url || it?.previewThumb || null,
+        fileSize: n(it?.file_size),
+        ext: it?.fileExt || null,
+        width: n(it?.width, it?.tWidth),
+        height: n(it?.height, it?.tHeight),
+        duration: n(it?.duration),
+        timestamp: n(it?.created_time),
+    };
+}
+
+const itemsOf = (data) => (Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : []);
+
+/** One page of a gallery. */
+const galleryPage = (data) => ({
+    items: itemsOf(data).map(galleryItem),
+    hasMore: moreFlag(data?.has_more),
+    lastId: data?.last_id === undefined || data?.last_id === null ? null : String(data.last_id),
+});
+
+const GALLERY_PAGE_ARGS = [
+    arg("kind", "string", "media (photos and videos; the default), file or link"),
+    arg("limit", "number", "items per page (default 50)"),
+    arg("lastId", "string", "the page after this one: `lastId` of the page before (leave out for every page)"),
+];
+
+/** The body of a gallery page. */
+const galleryBody = (a) => ({
+    media_type: galleryKind(a.kind),
+    limit: num(a.limit, 50),
+    ...(a.lastId && { last_id: String(a.lastId) }),
+});
 
 /** @type {Record<string, ReadDef>} */
 export const READS = {
@@ -138,7 +207,7 @@ export const READS = {
         host: "chat",
         path: "/api/preloadconvers/get-last-seen",
         cmd: 12009,
-        what: "Where the other side has read up to, for the given group and one-to-one conversations",
+        what: "How far this account has read the given group and one-to-one conversations, on any of its devices",
         args: [
             arg("group", "json", "group conversations (array)"),
             arg("oneone", "json", "one-to-one conversations (array)"),
@@ -188,7 +257,7 @@ export const READS = {
             arg(
                 "data",
                 "json",
-                "array of `{tId, ids}`: the group id without its `g`, and the message ids (needed)",
+                "array of `{tId, ids}`: the group id without its `g`, and the members' user ids (needed)",
                 true,
             ),
         ],
@@ -375,7 +444,71 @@ export const READS = {
         verified: true,
     },
 
+    // ── the galleries kept at Zalo: a group's, and My Documents' ───────────
+    "group-media": {
+        host: "media_store",
+        path: "/api/mediastore/list",
+        cmd: 11841,
+        what: "A group's gallery at Zalo, newest first: its photos and videos, files or links, also from before this login (a group whose gallery Zalo does not keep answers none)",
+        args: [arg("groupId", "string", "group id", true), ...GALLERY_PAGE_ARGS],
+        body: (a, ctx) => ({ ...galleryBody(a), group_id: String(a.groupId).replace(/^g/, ""), imei: ctx.imei }),
+        bigIdKeys: GALLERY_ID_KEYS,
+        transform: galleryPage,
+        verified: false,
+    },
+    "group-media-recent": {
+        host: "media_store",
+        path: "/api/mediastore/preview",
+        cmd: 11843,
+        method: "post",
+        what: "The newest items of a group's gallery in one answer, photos, videos, files and links together",
+        args: [arg("groupId", "string", "group id", true), arg("limit", "number", "how many (default 50)")],
+        // The sealed params travel in the query of a POST with no body, as Zalo sends them.
+        extraQuery: (a, ctx) => ({
+            params: sealParams(ctx, {
+                limit: num(a.limit, 50),
+                group_id: String(a.groupId).replace(/^g/, ""),
+                imei: ctx.imei,
+            }),
+        }),
+        bigIdKeys: GALLERY_ID_KEYS,
+        transform: (data) => ({ items: itemsOf(data).map(galleryItem) }),
+        verified: false,
+    },
+    "mydocs-media": {
+        host: "media_store_send2me",
+        path: "/api/media/oneone/list",
+        cmd: 12220,
+        what: "The gallery of My Documents at Zalo, newest first: its photos and videos, files or links",
+        args: GALLERY_PAGE_ARGS,
+        body: galleryBody,
+        bigIdKeys: GALLERY_ID_KEYS,
+        transform: galleryPage,
+        verified: false,
+    },
+    "mydocs-media-recent": {
+        host: "media_store_send2me",
+        path: "/api/media/oneone/preview",
+        cmd: 12221,
+        method: "post",
+        what: "The newest items of My Documents' gallery in one answer, photos, videos, files and links together",
+        args: [arg("limit", "number", "how many (default 50)")],
+        extraQuery: (a, ctx) => ({ params: sealParams(ctx, { limit: num(a.limit, 50) }) }),
+        bigIdKeys: GALLERY_ID_KEYS,
+        transform: (data) => ({ items: itemsOf(data).map(galleryItem) }),
+        verified: false,
+    },
+
     // ── stickers and GIFs (S4 reads) ───────────────────────────────────────
+    "sticker-categories": {
+        host: "sticker",
+        path: "/api/message/sticker/category/list/v2",
+        cmd: 12020,
+        what: "The sticker packs the account can use: `dataUrl` is a file with the full list, `data` the list to use when that file cannot be read, `exCateIds` the packs to leave out (one pack's stickers: `sticker-category`)",
+        args: [],
+        body: () => "",
+        verified: false,
+    },
     "sticker-category": {
         host: "sticker",
         path: "/api/message/sticker/category/detail",
@@ -398,7 +531,7 @@ export const READS = {
         host: "sticker",
         path: "/api/message/sticker/personalized/list",
         cmd: 11745,
-        what: "The stickers the account uses most",
+        what: "The account's sticker packs in its order (`sticker_cates`), with the list's `version`",
         args: [],
         body: (_a, ctx) => ({ imei: ctx.imei }),
         verified: true,
@@ -438,6 +571,24 @@ export const READS = {
         args: [arg("effectIds", "json", "effect ids (array of numbers)", true)],
         body: (a) => ({ effect_ids: list(a.effectIds).map(Number) }),
         verified: true,
+    },
+    "sticker-effect": {
+        host: "sticker",
+        path: "/api/message/effect/get",
+        cmd: 11743,
+        what: "One sticker effect by its id",
+        args: [arg("id", "number", "effect id", true)],
+        body: (a) => ({ id: num(a.id), size: 130 }),
+        verified: false,
+    },
+    "sticker-ai": {
+        host: "sticker",
+        path: "/api/message/sticker/ai/list",
+        cmd: 12190,
+        what: "The AI stickers of the account",
+        args: [],
+        body: (_a, ctx) => ({ imei: ctx.imei }),
+        verified: false,
     },
     "gif-categories": {
         host: "sticker",
@@ -504,17 +655,29 @@ export const READS = {
         path: "/api/v1/emoji-status/friends",
         cmd: 16301,
         what: "The emoji statuses friends have set",
-        args: [],
-        body: (_a, ctx) => ({ imei: ctx.imei }),
-        verified: true,
+        args: [
+            arg("version", "number", "the `version` of an earlier reply (0 for all)"),
+            arg("maxEmojiStatusId", "number", "the `maxEmojiStatusId` of an earlier reply"),
+            arg("fromUid", "string", "the `lastUid` of the page before"),
+            arg("page", "number", "only this page, from 0"),
+        ],
+        body: (a) => ({
+            version: a.version ?? 0,
+            fromUid: a.fromUid ?? "",
+            maxEmojiStatusId: a.maxEmojiStatusId ?? 0,
+            page: a.page ?? 0,
+        }),
+        // An earlier request was answered by a live account; this one, with its paging fields, not yet.
+        verified: false,
     },
     "emoji-status-config": {
         host: "emoji_stt",
         path: "/api/v1/emoji-status/resource-config",
         cmd: 16300,
         what: "The emoji status resources the client may offer",
-        args: [],
-        body: (_a, ctx) => ({ imei: ctx.imei }),
+        args: [arg("version", "number", "the resource version wanted (Zalo's settings name the current one)")],
+        // With no version, the request a live account has answered.
+        body: (a, ctx) => (a.version === undefined ? { imei: ctx.imei } : { version: a.version }),
         verified: true,
     },
 };
@@ -579,6 +742,18 @@ function msgIdOf(v) {
     }
 }
 
+/** A whole gallery, page after page. @param {(extra: object) => Promise<{items: object[], hasMore: boolean, lastId: string|null}>} call */
+async function walkGallery(call) {
+    const r = await readAllPages({
+        fetch: (_page, lastId) => call({ limit: 50, lastId }),
+        items: (reply) => reply?.items ?? [],
+        more: (reply) => Boolean(reply?.hasMore),
+        next: (reply) => reply?.lastId,
+        key: (it) => it.mediaId ?? it.msgId ?? JSON.stringify(it),
+    });
+    return { data: { items: r.items, hasMore: !r.complete, lastId: r.last?.lastId ?? null }, paging: r };
+}
+
 /**
  * The reads that come in pages, and how to read every page of one (src/zalo/paging.js) when the caller asked for
  * no page: `asked` names the arguments that choose a page (any of them given = that one page, as before); `walk`
@@ -590,6 +765,9 @@ function msgIdOf(v) {
  *   paging: object}>}>}
  */
 export const READ_PAGERS = {
+    // The two galleries: on from the `lastId` of the page before while Zalo says there is more.
+    "group-media": { asked: ["lastId", "limit"], walk: walkGallery },
+    "mydocs-media": { asked: ["lastId", "limit"], walk: walkGallery },
     // The blocked-friend list: page after page while `has_more`, 50 a page.
     blocklist: {
         asked: ["page", "count"],
@@ -628,6 +806,29 @@ export const READ_PAGERS = {
             });
             const data = r.first ? { ...r.first, items: r.items } : null;
             if (data && Object.hasOwn(data, "hasMore")) data.hasMore = !r.complete;
+            return { data, paging: r };
+        },
+    },
+    // On while `loadMore`, each page after the first naming the last person of the page before. A page that adds to the
+    // list (type 4) keeps the version asked with; any other kind says the version to go on with.
+    "emoji-status-friends": {
+        asked: ["page", "fromUid", "version", "maxEmojiStatusId"],
+        walk: async (call) => {
+            const PAGING = 4;
+            const r = await readAllPages({
+                fetch: (page, held) => call({ ...held, page }),
+                items: (reply) => (Array.isArray(reply?.emojiStatuses) ? reply.emojiStatuses : []),
+                more: (reply) => moreFlag(reply?.loadMore),
+                next: (reply, _got, held) => ({
+                    ...(Number(reply.type) === PAGING
+                        ? held
+                        : { version: reply.version, maxEmojiStatusId: reply.maxEmojiStatusId }),
+                    fromUid: String(reply.lastUid ?? ""),
+                }),
+                firstPage: 0,
+                firstCursor: { version: 0, maxEmojiStatusId: 0, fromUid: "" },
+            });
+            const data = r.first ? { ...r.first, emojiStatuses: r.items, loadMore: !r.complete } : null;
             return { data, paging: r };
         },
     },

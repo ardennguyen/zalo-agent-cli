@@ -43,8 +43,13 @@ import { awaitSearchIndex } from "../core/search-index.js";
 import { parsePeriod } from "../utils/date-range.js";
 import { hasCloudKey } from "../core/cloud-key-store.js";
 import { lookupCloudBackup, messageZKey } from "../core/sync-v2/zcloud.js";
-import { downloadSyncedMedia, DOWNLOADABLE_KINDS, fetchJpegTwin, messageAttachment } from "../core/sync-v2/media.js";
-import { mediaPlainSize } from "../core/keystore/media-seal.js";
+import {
+    downloadSyncedMedia,
+    DOWNLOADABLE_KINDS,
+    fetchJpegTwin,
+    fetchThumb,
+    messageAttachment,
+} from "../core/sync-v2/media.js";
 import { scopeOfDir } from "../core/keystore/keyring.js";
 import { getAccountDir } from "../core/credentials.js";
 import {
@@ -60,11 +65,9 @@ import { SNIFF_HEAD_BYTES, sniffMediaType } from "../core/media-type.js";
 import { describeZaloError } from "../core/sync-v2/board.js";
 import { boardPage, groupReminderPage } from "../zalo/api/boards.js";
 import { allAliases, allBoardItems, allReminders } from "../core/list-all.js";
-import { fetchAndCacheHistory } from "../core/history-fetch.js";
+import { AROUND_LIMIT, cachedAround, fetchAndCacheHistory } from "../core/history-fetch.js";
 import {
     cachedCliMsgId,
-    cachedText,
-    resolveSenderUid,
     cachedMessageById,
     reactionCliMsgId,
     recallCliMsgId,
@@ -72,41 +75,57 @@ import {
     cachedReplyTo,
     resolveReplyTo,
 } from "../core/cached-message.js";
-import { messageExtras, stickerOfRow, withReactions } from "../core/message-extras.js";
+import {
+    addDetails,
+    messageDetails,
+    messageExtras,
+    stickerOfRow,
+    withDetails,
+    withReactions,
+} from "../core/message-extras.js";
+import { withReceipts } from "../core/message-receipts.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
-import {
-    buildForwardReference,
-    sendForward,
-    LOG_SRC_TYPE,
-    videoResendOptions,
-    voiceResendOptions,
-} from "../zalo/custom/forward.js";
+import { forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
-import { pinMessage, unpinMessage, textPinParams } from "../zalo/custom/pin.js";
+import { pinOfRow } from "../core/message-pin.js";
+import { createPoll, pollOptionsError, pollVoters } from "../core/polls.js";
+import {
+    PIN_ITEM_KINDS,
+    listPins,
+    pinBoardItem,
+    pinMessage,
+    unpinBoardItem,
+    unpinMessage,
+} from "../zalo/custom/pin.js";
 import { coverageReport } from "../core/coverage.js";
-import { groupMemberUids, fetchMemberNames } from "../core/group-members.js";
+import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
 import { mutualGroupsOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
-import { conversationDetails } from "../core/conversation-list.js";
+import { conversationDetails, listMarks } from "../core/conversation-list.js";
+import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
 import "../core/local-reads.js";
-import { buildWrite, callWrite, describeWrites, WRITE_NAMES, WRITES } from "../zalo/writes.js";
+import { REPEAT_MODES, WEEKDAYS, repeatFields, repeatOf } from "../zalo/repeat-rule.js";
+import { ENUMS, buildWrite, callWrite, describeWrites, WRITE_NAMES, WRITES } from "../zalo/writes.js";
 import { describeReadState, readOnZalo } from "../core/read-state.js";
-import { extractMessageText } from "../zalo/format/extract-message-text.js";
 import { expandMentions, shiftStyles, ALL_MENTION_UID } from "../zalo/format/mentions.js";
 import { resolveSelfThread } from "../utils/my-documents.js";
 import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
 import { urgencyLevel } from "../zalo/format/urgency.js";
 import { splitMessage, sendParts } from "../zalo/format/split-message.js";
+import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
+import { findNonMembers } from "../core/known-ids.js";
 import { hasLiteralNewline, LITERAL_NEWLINE_WARNING } from "../utils/literal-newline.js";
 import { markdownToZalo, resolveSendFormat } from "../zalo/format/markdown.js";
 import { MAX_SETTLE_MS, batchParams, waitResult } from "./wait-result.js";
 import { SYNC_STAGES } from "./sync-jobs.js";
 import {
     describeFriendAddError,
+    requestSourceOf,
+    sendRequest,
     describeFriendUndoError,
     extractErrorCode,
     friendStatusFrom,
@@ -114,8 +133,10 @@ import {
     readSentRequests,
     receivedRequestsFrom,
     sentRequestsFrom,
+    suggestionsFrom,
 } from "../core/friend-requests.js";
 import { errorCodeOf } from "../zalo/errors.js";
+import { watchUploads } from "../zalo/upload-watch.js";
 import {
     NOT_A_MEMBER_CODES,
     REMOVE_NOT_IN_GROUP,
@@ -125,7 +146,7 @@ import {
 } from "../core/group-admin.js";
 import { NO_WORK_MESSAGE, NO_WORK_POWER, modeUnderPowers, powersInEffect } from "../core/agent-powers.js";
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
-import { createLabel, deleteLabel, renameLabel } from "../core/label-edit.js";
+import { createLabel, deleteLabel, renameLabel, setLabelConversations } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
@@ -210,9 +231,8 @@ import {
     GROUP_EXTRA_INPUTS,
 } from "./actions-social.js";
 
-/** Repeat mode codes matching Zalo's reminder repeat modes and src/commands/reminder.js. */
-const REMINDER_REPEAT_MODES = { none: 0, daily: 1, weekly: 2, monthly: 3 };
-const REMINDER_REPEAT_LABELS = { 0: "none", 1: "daily", 2: "weekly", 3: "monthly" };
+/** The fields of `o` that were given. */
+const given = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
 /**
  * Parse a reminder time value (epoch-ms number, "YYYY-MM-DD HH:mm", or ISO string) into epoch ms.
@@ -234,55 +254,6 @@ function parseReminderTime(val) {
     }
     const ts = Date.parse(str);
     return Number.isNaN(ts) ? null : ts;
-}
-
-/**
- * Build the source descriptor `buildForwardReference` expects from a cached message row.
- *
- * @param {object} api - logged-in session
- * @param {object} row - cached message row from zalo.db
- * @returns {Promise<object>}
- */
-async function forwardSourceForMcp(api, row) {
-    const cliMsgId = cachedCliMsgId(row);
-    if (!cliMsgId) {
-        return {
-            error:
-                "its cliMsgId was never cached, and the forward reference is derived from it " +
-                "(`listen`/`mcp` caches messages as they arrive, `sync` restores older ones)",
-        };
-    }
-    const threadId = String(row.threadId || "");
-    let send2meId = null;
-    try {
-        send2meId = api.getContext?.()?.loginInfo?.send2me_id ? String(api.getContext().loginInfo.send2me_id) : null;
-    } catch {
-        /* ignore */
-    }
-    const isMyDocuments = Boolean(threadId) && threadId === send2meId;
-    let kind = null;
-    try {
-        kind = threadId ? getThreadType(threadId) : null;
-    } catch {
-        /* reported below */
-    }
-    if (!kind && !isMyDocuments) {
-        return {
-            error:
-                `the local cache does not say whether its conversation (${threadId || "unknown"}) is a group ` +
-                "or a 1-1, and the forward reference depends on it",
-        };
-    }
-    const sender = await resolveSenderUid(api, row.senderId, ownIdOf(api));
-    if (sender.error) return { error: sender.error };
-    return {
-        cliMsgId,
-        senderUid: sender.uid,
-        threadId,
-        isGroup: kind === "group" && !isMyDocuments,
-        ts: Number(row.timestamp) || Number(cliMsgId),
-        ...(isMyDocuments && { logSrcType: LOG_SRC_TYPE.MY_CLOUD }),
-    };
 }
 
 /**
@@ -340,13 +311,6 @@ const THREAD_GROUP = 1;
 /** What a reply calls a thread type: the same words an input takes. */
 const threadTypeName = (type) => (Number(type) === THREAD_GROUP ? "group" : "dm");
 
-/**
- * How many member ids `zalo_get_group_members` asks Zalo to name per request.
- * The session puts them in the request URL, and Zalo asks in bounded batches
- * too; 50 is the batch the group commands already use for `getGroupInfo`.
- */
-const MEMBER_NAME_BATCH = 50;
-
 /** The kinds of content zalo_send_message sends besides text; one per call. */
 const SEND_MODES = [
     "filePath/files",
@@ -360,6 +324,19 @@ const SEND_MODES = [
     "bankCard",
     "qrTransfer",
 ];
+
+/**
+ * Whether a call has a text that can carry a reply or an urgency: a text message, or the caption of files, which then
+ * goes out as a text of its own before them.
+ *
+ * @param {object} val - the call's input
+ * @returns {boolean}
+ */
+const quotable = (val) => Boolean(val.text) && ["files", undefined].includes(sendModes(val)[0]);
+
+/** Why {@link quotable} refuses, after the input's name. */
+const TEXT_ONLY =
+    "goes with a text: a message, or the `text` of files (sent before them). Send the reply or the urgent text first, then this content";
 
 /** The audio files `voice` sends as a voice message (Zalo's own voice notes are AAC). */
 const VOICE_EXTS = new Set(["aac", "m4a"]);
@@ -707,10 +684,11 @@ export function withCallInput(name, meta) {
  * One cached message as zalo_get_history returns it.
  * @param {object} m - a `messages` row
  * @param {string|null} [cloudOwnId] - the account's own id when its files can come from zCloud ({@link cloudOwner})
+ * @param {boolean} [details] - with what only a screen draws (src/core/message-extras.js messageDetails)
  * @returns {object}
  */
-function cachedHistoryRow(m, cloudOwnId = null) {
-    return {
+function cachedHistoryRow(m, cloudOwnId = null, details = false) {
+    const row = {
         msgId: m.msgId,
         cliMsgId: cachedCliMsgId(m) ?? undefined,
         threadId: m.threadId,
@@ -729,6 +707,7 @@ function cachedHistoryRow(m, cloudOwnId = null) {
         ...(m.type === "deleted" && { removed: removedAsOf(m) }),
         ...messageExtras(m),
     };
+    return details ? addDetails(row, m) : row;
 }
 
 /**
@@ -832,13 +811,14 @@ export async function stickerPicture(api, row, buffered, fetchImpl = (...a) => f
  * @param {string|null} [ownId] - the account's own id
  * @returns {object} tool payload
  */
-function cacheHistoryRange(threadId, { since, until, limit }, nameCache, ownId = null) {
+function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache, ownId = null) {
     let rows;
     let nextSince = null;
     if (Number.isFinite(limit)) ({ rows, nextSince } = getMessagesInRange(String(threadId), { since, until, limit }));
     else rows = getAllMessagesInRange(String(threadId), { since, until }).rows;
     const cloudOwnId = cloudOwner(ownId);
-    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId)));
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details)));
+    withReceipts(messages, { threadId, ownId, details });
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
     return {
@@ -870,9 +850,10 @@ function cacheHistoryRange(threadId, { since, until, limit }, nameCache, ownId =
  * @param {number} [before] - epoch ms; return messages older than this
  * @param {object} [nameCache]
  * @param {string|null} [ownId] - the account's own id
+ * @param {boolean} [details] - {@link cachedHistoryRow}
  * @returns {object|null} tool payload, or null when the cache is empty/unopened
  */
-function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
+function cacheHistory(threadId, limit, before, nameCache, ownId = null, details = false) {
     let rows;
     try {
         rows = getMessages(String(threadId), Number.isFinite(limit) ? limit : -1, before);
@@ -882,9 +863,10 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
     if (!rows || rows.length === 0) return null;
 
     const cloudOwnId = cloudOwner(ownId);
-    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId))).sort(
+    const messages = withReactions(rows.map((m) => cachedHistoryRow(m, cloudOwnId, details))).sort(
         (a, b) => (a.timestamp || 0) - (b.timestamp || 0),
     );
+    withReceipts(messages, { threadId, ownId, details });
 
     const info = nameCache?.get(String(threadId));
     if (info) for (const m of messages) m.threadName = info.name;
@@ -900,10 +882,13 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
     };
 }
 
+/** The `details` input of the tools that return messages. */
+const detailsInput = () => z.boolean().optional().describe("Add `media`, `file`, `link`, `contact`, `location`");
+
 /** What zalo_get_messages and zalo_wait_for_message say about the system events in their list. */
 const SYSTEM_EVENTS_NOTE =
     "System events (`system: true`, `msgId` null; only when no `threadId` is given) carry `type` and a `text` to show: " +
-    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction`, `read_state` and `coverage`. ";
+    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction`, `receipt`, `friend`, `board` ... ";
 
 /**
  * The progress reporter of a call whose client gave a progress token, else null: `(progress, total, message)` sends
@@ -929,6 +914,35 @@ function progressOf(ctx) {
                 },
             })
             .catch(() => null);
+    };
+}
+
+/**
+ * The uploads of a send, watched for its caller: `notifications/progress` in bytes when the call gave a progress token,
+ * and a cancelled call stops the upload, so nothing is sent.
+ *
+ * @returns {{id: string, wrap: (name: string, handler: Function) => Function}}
+ */
+function uploadWatchMiddleware() {
+    return {
+        id: "upload-watch",
+        wrap: (name, handler) =>
+            name !== "zalo_send_message"
+                ? handler
+                : (args, ctx, ...rest) => {
+                      const report = progressOf(ctx);
+                      const signal = ctx?.mcpReq?.signal;
+                      if (!report && !signal) return handler(args, ctx, ...rest);
+                      let told = 0;
+                      const onProgress = ({ fileName, sent, total }) => {
+                          // Progress only grows, and a large file has thousands of parts: about a hundred are told.
+                          if (sent < total && sent - told < total / 100) return;
+                          if (sent <= told) return;
+                          told = sent;
+                          report(sent, total, fileName);
+                      };
+                      return watchUploads({ signal, ...(report && { onProgress }) }, () => handler(args, ctx, ...rest));
+                  },
     };
 }
 
@@ -1357,11 +1371,13 @@ export function registerTools(
                                                 !m?.threadId ||
                                                 (name === "zalo_search_messages" ? mayRead : mayList)(m.threadId),
                                         )
-                                        // A list shows names; a message's words only to a caller who may read them.
+                                        // A list shows names; a message's words and what the account set on the
+                                        // conversation (labels, mute, ...) only to a caller who may read it.
                                         .map((m) => {
-                                            if (!m?.lastMessage || !m.threadId || mayRead(m.threadId)) return m;
+                                            if (name !== "zalo_list_conversations" && !m?.lastMessage) return m;
+                                            if (!m?.threadId || mayRead(m.threadId)) return m;
                                             const named = { ...m };
-                                            delete named.lastMessage;
+                                            for (const k of ["lastMessage", ...STATE_FIELDS]) delete named[k];
                                             return named;
                                         }),
                                 );
@@ -1524,6 +1540,7 @@ export function registerTools(
         presenceMiddleware(extras?.presence ?? null),
         callAccess,
         knownIds,
+        uploadWatchMiddleware(),
     ]);
 
     // --- zalo_get_messages ---
@@ -1532,7 +1549,7 @@ export function registerTools(
         {
             title: "Get Zalo Messages",
             description:
-                "Read new incoming messages (DMs and groups) from the live buffer, oldest first, that this consumer has not marked read; call zalo_mark_read with the reply's `cursor` once handled (or pass it as `since`). To block until one arrives use zalo_wait_for_message. " +
+                "Read new incoming messages (DMs and groups) from the live buffer, oldest first, that this consumer has not marked read; call zalo_mark_read with the reply's `cursor` once handled (or pass it as `since`). To block: zalo_wait_for_message. " +
                 'Each message: `msgId` (pass it as `msgId` or `quoteMsgId` to other tools), `threadId`, `threadType`, `senderId`, `senderName`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp` (ms), `type`, `readOnZalo`. A recall is `type` "undo" naming the recalled `msgId`. ' +
                 SYSTEM_EVENTS_NOTE +
                 "Returns `{ messages, cursor, hasMore }`.",
@@ -1546,11 +1563,12 @@ export function registerTools(
                     .default(0)
                     .describe("Previous reply's `cursor` (default: after your mark_read)"),
                 limit: z.number().int().min(1).optional().describe("Max messages per call (omit for all)"),
+                details: detailsInput(),
                 consumer: consumerSchema,
                 view: viewSchema,
             }),
         },
-        async ({ threadId, since, limit, consumer }) => {
+        async ({ threadId, since, limit, details, consumer }) => {
             try {
                 if (isHiddenThread(threadId)) return err(HIDDEN_THREAD);
                 // An explicit cursor is honored as given; 0 starts after what this consumer marked read.
@@ -1599,6 +1617,7 @@ export function registerTools(
                     result.messages = order.map((m) => system.get(m._cursor) ?? byCursor.get(m._cursor));
                 }
                 result.messages = eventsView(result.messages);
+                if (details) result.messages = withDetails(result.messages);
                 return ok(result);
             } catch (e) {
                 console.error("[mcp-tools] zalo_get_messages error:", e.message);
@@ -1613,7 +1632,7 @@ export function registerTools(
         {
             title: "Send Zalo Message",
             description:
-                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). Reply: `quoteMsgId` (cached text messages only). `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
+                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). `styles` and `mentions` give an editor text as ranges. Reply: `quoteMsgId`. `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -1623,15 +1642,13 @@ export function registerTools(
                         .min(1)
                         .optional()
                         .describe(
-                            "Message text. Real line breaks only (never backslash-n). Caption when other content is given; `@[userId]` mentions",
+                            "Real line breaks only. The caption when other content is given; `@[userId]` mentions",
                         ),
                     filePath: z
                         .string()
                         .min(1)
                         .optional()
-                        .describe(
-                            "One file path on this server's machine (local callers only; remote callers use `files`)",
-                        ),
+                        .describe("A path on this server's machine (remote callers use `files`)"),
                     files: z
                         .array(fileItemSchema())
                         .min(1)
@@ -1654,17 +1671,15 @@ export function registerTools(
                         .optional()
                         .describe("One exact sticker, e.g. `sticker.stickerId` of a received one"),
                     voiceUrl: z.string().url().optional().describe("Audio URL sent as a voice message"),
-                    voice: fileItemSchema()
-                        .optional()
-                        .describe("AAC/M4A file sent as a voice message: local path, {fileId}, {url} or {data, name}"),
+                    voice: fileItemSchema().optional().describe("AAC/M4A file sent as a voice message"),
                     video: z
                         .object({
                             source: z
                                 .union([z.string().min(1), fileSourceSchema()])
-                                .describe("Video: URL, local path, {fileId}, {url} or {data, name} (mp4)"),
+                                .describe("mp4: a URL, or as in `files`"),
                             thumbnail: z
                                 .union([z.string().min(1), fileSourceSchema()])
-                                .describe("Thumbnail image: URL, local path, {fileId}, {url} or {data, name}"),
+                                .describe("Its picture, likewise"),
                             durationMs: z.number().int().min(0).optional().describe("Length in ms"),
                             width: z.number().int().min(1).optional().describe("Width in px (default 1280)"),
                             height: z.number().int().min(1).optional().describe("Height in px (default 720)"),
@@ -1684,7 +1699,7 @@ export function registerTools(
                     qrTransfer: z
                         .object({
                             bank: z.string().min(1).describe("Bank short name (vcb, ocb, bidv) or BIN"),
-                            accountNumber: z.string().min(1).max(40).describe("Account number to pay into"),
+                            accountNumber: z.string().min(1).max(40).describe("Account number"),
                             amount: z.number().int().min(1).optional().describe("Amount in VND"),
                             content: z.string().max(50).optional().describe("Transfer note, max 50 chars"),
                             template: z
@@ -1696,15 +1711,45 @@ export function registerTools(
                         .optional()
                         .describe("VietQR transfer image; `text` replaces its caption"),
                     threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
-                    quoteMsgId: z.string().optional().describe("msgId of a cached text message to quote"),
+                    quoteMsgId: z.string().optional().describe("msgId of a cached message to quote (needs `text`)"),
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()
-                        .describe("markdown (default: converted to Zalo formatting) or plain (sent as written)"),
+                        .describe("markdown (default) or plain (sent as written)"),
+                    styles: z
+                        .array(
+                            z
+                                .object({
+                                    start: z.number().int().min(0),
+                                    len: z.number().int().min(0),
+                                    st: z.string().min(1).max(100),
+                                })
+                                .strict(),
+                        )
+                        .max(2000)
+                        .optional()
+                        .describe(
+                            "Styles of `text` as zalo_get_history returns them (UTF-16 offsets; implies plain). st, comma-joined: b i u s, c_db342e red, c_f27806 orange, c_f7b503 yellow, c_15a85f green, f_13 small, f_18 large, f_20 very large; whole lines, one range per item: lst_1 bullet, lst_2 numbered, ind_10 to ind_50 indent",
+                        ),
+                    mentions: z
+                        .array(
+                            z
+                                .object({
+                                    start: z.number().int().min(0),
+                                    len: z.number().int().min(1),
+                                    userId: z.string().regex(/^(-1|\d{1,20})$/),
+                                })
+                                .strict(),
+                        )
+                        .max(500)
+                        .optional()
+                        .describe(
+                            'Who `text` tags in a group: each range covers "@Name"; userId -1 is @All (implies plain)',
+                        ),
                     urgency: z
                         .enum(["normal", "important", "urgent"])
                         .optional()
-                        .describe("Important or urgent; omit for normal"),
+                        .describe("Needs `text`; omit for normal"),
                 })
                 .strict()
                 .refine(
@@ -1722,6 +1767,34 @@ export function registerTools(
                             ["sticker", "stickerId", "voiceUrl", "voice", "bankCard"].includes(sendModes(val)[0])
                         ),
                     "A sticker, a voice message or a bank card carries no text: send the text as its own message",
+                )
+                .refine((val) => !val.quoteMsgId || quotable(val), `\`quoteMsgId\` ${TEXT_ONLY}`)
+                .refine(
+                    (val) => !["important", "urgent"].includes(val.urgency) || quotable(val),
+                    `\`urgency\` ${TEXT_ONLY}`,
+                )
+                .refine(
+                    (val) => !(val.text && val.cardUserId),
+                    "A contact card carries no text: send the text as its own message",
+                )
+                .refine(
+                    (val) =>
+                        !(val.format === "markdown" && val.text && ["link", "qrTransfer"].includes(sendModes(val)[0])),
+                    'The caption of a link or a transfer QR has no formatting: leave out format "markdown", or send the text as its own message',
+                )
+                .refine(
+                    (val) => !(val.format === "markdown" && (val.styles || val.mentions)),
+                    '`styles` and `mentions` are ranges of the text as written: leave out format "markdown"',
+                )
+                .refine(
+                    (val) =>
+                        !(val.styles?.length || val.mentions?.length) ||
+                        (val.text && ["files", "video", "link", undefined].includes(sendModes(val)[0])),
+                    "`styles` and `mentions` need `text`: a message, or the caption of files, a video or a link",
+                )
+                .refine(
+                    (val) => !(val.styles?.length && val.link),
+                    "A link's caption has no styles at Zalo: send the styled text as its own message",
                 ),
         },
         // Tracked: with ownMyDocuments on, the echo of this send in My Documents is not handed back to the agent.
@@ -1745,6 +1818,9 @@ export function registerTools(
                     quoteMsgId,
                     urgency: urgencyIn,
                     format: formatIn,
+                    styles: stylesIn,
+                    mentions: mentionsIn,
+                    allowUnknown = false,
                     forMsgId = null,
                     callId = null,
                 },
@@ -1759,6 +1835,10 @@ export function registerTools(
                     return err(thread.error);
                 }
                 const { threadId, threadType } = thread;
+                // Styles and mentions given as ranges (a chat client's editor): the text goes as it is, never converted.
+                const given =
+                    stylesIn || mentionsIn ? checkRanges(text, { styles: stylesIn, mentions: mentionsIn }) : null;
+                if (given?.error) return err(`${given.error} Nothing was sent.`);
                 // The caller's agent mark (src/mcp/agents.js), in front of every text and caption it sends here.
                 const mark = who ? markOf(who, threadId, { forMsgId, callId }) : "";
                 const marked = (t) => (mark ? putMark({ text: t || "" }, mark).text : t);
@@ -1766,6 +1846,7 @@ export function registerTools(
                 // media message (photo, link), or with the caption sent beside it, so every device, the phones
                 // included, shows them. Mentions exist in groups only.
                 const captionOf = (t, { markdown = false } = {}) => {
+                    if (given) return putMark({ text: t || "", styles: given.styles, mentions: given.mentions }, mark);
                     const converted = markdown && t ? markdownToZalo(t) : { text: t || "", styles: [] };
                     const expanded = expandMentions(converted.text, (uid) => cachedDisplayName(uid));
                     return putMark(
@@ -1780,6 +1861,16 @@ export function registerTools(
                 // A group this account left or lost (src/core/group-exit.js): refused here, not at the server.
                 const goneRefusal = sendRefusal(threadId);
                 if (goneRefusal) return err(goneRefusal);
+                if (given?.mentions.length) {
+                    if (Number(threadType) !== THREAD_GROUP)
+                        return err("`mentions` only work in a group: Zalo tags nobody in a DM. Nothing was sent.");
+                    const uids = given.mentions.map((m) => m.uid);
+                    const out = allowUnknown ? [] : await findNonMembers(api, ownIdOf(api), threadId, uids);
+                    if (out.length)
+                        return err(
+                            `Not in this group: ${out.join(", ")} (\`mentions\`). zalo_get_group_members lists who is. Nothing was sent.`,
+                        );
+                }
                 // The reply every non-text send shares: the new message's ids, as a text send reports them.
                 const sentReply = (kind, result, more = {}) => {
                     const msgId = result?.msgId ?? result?.message?.msgId ?? null;
@@ -1794,6 +1885,39 @@ export function registerTools(
                         ...(thread.notice && { threadId, notice: thread.notice }),
                     });
                 };
+                // 1 (important) or 2 (urgent), mapped exactly as `msg send --urgency` maps it; the session turns it into
+                // the `metaData: {urgency}` Zalo sends. "normal" is no urgency at all.
+                const urgency = urgencyIn ? urgencyLevel(urgencyIn) : null;
+                // The quote `quoteMsgId` names, or why it cannot be one. Reported as this tool's own error rather than
+                // Zalo's: "this kind can't be quoted" and "not cached, fetch the thread" are different problems, and an
+                // agent can act on both.
+                const quoteOf = async (warnings) => {
+                    if (!quoteMsgId) return {};
+                    const fail = (error) => {
+                        console.error("[mcp-tools] zalo_send_message quote error:", error);
+                        return { error };
+                    };
+                    // buildQuote needs `cliMsgId` and the `property` blob, which live only in the cached row's raw_data.
+                    // A db that is not open reads as "not cached", whose message names the fix.
+                    let row = null;
+                    try {
+                        row = getMessageForAction(quoteMsgId);
+                    } catch (e) {
+                        if (e?.code === "ROW_MAC") return fail(e.message);
+                        console.error("[mcp-tools] cache unavailable for quote:", e.message);
+                    }
+                    const built = buildQuote(row, { msgId: quoteMsgId, threadId });
+                    if (built.error) return fail(built.error);
+                    if (built.warning) warnings.push(built.warning);
+                    // A sync-restored row's sender is a noised id that Zalo rejects with code 114, so resolve it rather
+                    // than hand the caller a send that cannot land.
+                    if (built.opaqueSender) {
+                        const fixed = await resolveQuoteSender(built.quote, api);
+                        if (fixed.error) return fail(fixed.error);
+                        if (fixed.resolved) warnings.push(`Resolved the quoted message's sender: ${fixed.resolved}`);
+                    }
+                    return { quote: built.quote };
+                };
                 try {
                     // The kinds `msg sticker`, `send-voice`, `send-video`, `send-bank` and `send-qr-transfer` send,
                     // through the same session calls.
@@ -1807,10 +1931,7 @@ export function registerTools(
                         });
                     }
                     if (voiceUrl) {
-                        return sentReply(
-                            "voice",
-                            await api.sendVoice({ voiceUrl, ttl: 0 }, threadId, Number(threadType)),
-                        );
+                        return sentReply("voice", await api.sendVoice({ voiceUrl }, threadId, Number(threadType)));
                     }
                     if (voice) {
                         // A local voice file: uploaded as a file (Zalo gives its address back),
@@ -1821,11 +1942,7 @@ export function registerTools(
                             }
                             const up = (await api.uploadAttachment([file.path], threadId, Number(threadType)))?.[0];
                             if (!up?.fileUrl) return err("Zalo gave no address for the voice file; nothing was sent.");
-                            const result = await api.sendVoice(
-                                { voiceUrl: up.fileUrl, ttl: 0 },
-                                threadId,
-                                Number(threadType),
-                            );
+                            const result = await api.sendVoice({ voiceUrl: up.fileUrl }, threadId, Number(threadType));
                             const msgId = result?.msgId ?? result?.message?.msgId ?? null;
                             toolCtx.files.consume([file], { msgIds: msgId ? [String(msgId)] : [], threadId });
                             return sentReply("voice", result);
@@ -1842,13 +1959,17 @@ export function registerTools(
                             height: video.height ?? 720,
                         };
                         // A video's caption (its title) carries no mentions at Zalo: a caption that tags someone goes
-                        // first as its own text, with the tags, and the video follows without one.
-                        const videoCaption = captionOf(text ?? "");
-                        const captionApart = videoCaption.mentions.length > 0;
+                        // first as its own text, with the tags, and the video follows without one. So does a styled one.
+                        const videoCaption = captionOf(text ?? "", { markdown: formatIn === "markdown" });
+                        const captionApart = videoCaption.mentions.length > 0 || videoCaption.styles.length > 0;
                         const sendCaptionApart = async () => {
                             if (captionApart) {
                                 await api.sendMessage(
-                                    { msg: videoCaption.text, mentions: videoCaption.mentions },
+                                    {
+                                        msg: videoCaption.text,
+                                        mentions: videoCaption.mentions,
+                                        ...(videoCaption.styles.length > 0 && { styles: videoCaption.styles }),
+                                    },
                                     threadId,
                                     Number(threadType),
                                 );
@@ -1922,11 +2043,15 @@ export function registerTools(
                         );
                         if (!qrPath) return err("Could not generate the VietQR image; nothing was sent.");
                         try {
-                            const caption = marked(
-                                text || qrTransferCaption(bin, { ...qrTransfer, bankName: bankName(bin) }),
-                            );
+                            const caption = text
+                                ? captionOf(text)
+                                : { text: marked(qrTransferCaption(bin, { ...qrTransfer, bankName: bankName(bin) })) };
                             const result = await api.sendMessage(
-                                { msg: caption, attachments: [qrPath] },
+                                {
+                                    msg: caption.text,
+                                    attachments: [qrPath],
+                                    ...(caption.mentions?.length > 0 && { mentions: caption.mentions }),
+                                },
                                 threadId,
                                 Number(threadType),
                             );
@@ -1983,6 +2108,11 @@ export function registerTools(
                     }
 
                     const rawFiles = [...(filePath ? [filePath] : []), ...(Array.isArray(files) ? files : [])];
+                    // A reply or an urgency with files: a quote is a text of its own at Zalo, so the caption carries
+                    // them as a text before the files. Built before anything is uploaded.
+                    const fileWarnings = [];
+                    const fileQuote = rawFiles.length > 0 ? await quoteOf(fileWarnings) : {};
+                    if (fileQuote.error) return err(fileQuote.error);
                     const sendFiles = async (got) => {
                         const absPaths = got.map((f) => f.path);
                         // A caption is text too: Markdown in it is converted the same way.
@@ -2010,6 +2140,10 @@ export function registerTools(
                                     attachments: absPaths,
                                     ...(caption.styles.length > 0 && { styles: caption.styles }),
                                     ...(caption.mentions.length > 0 && { mentions: caption.mentions }),
+                                    // One photo's own caption has no styles at Zalo: a styled one goes as a text first.
+                                    ...((given?.styles.length > 0 || urgency) && { captionApart: true }),
+                                    ...(fileQuote.quote && { quote: fileQuote.quote }),
+                                    ...(urgency && { urgency }),
                                 },
                                 threadId,
                                 Number(threadType),
@@ -2049,6 +2183,7 @@ export function registerTools(
                             ...(cliMsgId !== null && { cliMsgId: String(cliMsgId) }),
                             threadType: threadTypeName(threadType),
                             ...(thread.notice && { threadId, notice: thread.notice }),
+                            ...(fileWarnings.length > 0 && { warnings: fileWarnings }),
                         });
                     };
                     if (rawFiles.length > 0) {
@@ -2067,23 +2202,22 @@ export function registerTools(
                     const warnings = [];
 
                     // `@[uid]` -> `@Display Name`, with the mention offsets measured
-                    // on the string that comes out. The CLI runs this last, after
-                    // markdown, because a display name may itself contain `*` or `_`;
-                    // there is no markdown or style pass here, so there is nothing to
-                    // order against and nothing to move — if styles are ever added to
-                    // this tool, they must be run through `shiftStyles(styles,
-                    // expanded.edits)` the way `msg send` does.
+                    // on the string that comes out. A text given with its ranges has neither
+                    // step: its tokens stay as typed.
                     // Markdown first, then mentions: a display name may itself contain `*` or `_`, whereas an
                     // `@[uid]` token contains no Markdown (the converter passes it through). The style ranges
                     // are counted before the names go in, so they move across the substitutions (`shiftStyles`).
                     const format = resolveSendFormat({ explicit: formatIn, fallback: "markdown" });
-                    const converted = format === "markdown" ? markdownToZalo(text) : { text, styles: [] };
+                    const converted =
+                        !given && format === "markdown" ? markdownToZalo(text) : { text, styles: given?.styles ?? [] };
                     const unresolved = [];
-                    const expanded = expandMentions(converted.text, (uid) => {
-                        const name = cachedDisplayName(uid);
-                        if (!name && uid !== ALL_MENTION_UID) unresolved.push(uid);
-                        return name;
-                    });
+                    const expanded = given
+                        ? { text, mentions: given.mentions, edits: [] }
+                        : expandMentions(converted.text, (uid) => {
+                              const name = cachedDisplayName(uid);
+                              if (!name && uid !== ALL_MENTION_UID) unresolved.push(uid);
+                              return name;
+                          });
                     const markedText = putMark(
                         {
                             text: expanded.text,
@@ -2104,50 +2238,11 @@ export function registerTools(
                         );
                     }
 
-                    let quote;
-                    if (quoteMsgId) {
-                        // buildQuote needs `cliMsgId` and the `property` blob, which
-                        // live only in the cached row's raw_data. A db that is not
-                        // open reads as "not cached", whose message names the fix.
-                        let row = null;
-                        try {
-                            row = getMessageForAction(quoteMsgId);
-                        } catch (e) {
-                            if (e?.code === "ROW_MAC") return err(e.message);
-                            console.error("[mcp-tools] cache unavailable for quote:", e.message);
-                        }
-                        const built = buildQuote(row, { msgId: quoteMsgId, threadId });
-                        // Reported through err() rather than letting the session raise a
-                        // raw ZaloApiError: "stickers can't be quoted" and "not
-                        // cached, fetch the thread" are different problems and the
-                        // agent can act on both.
-                        if (built.error) {
-                            console.error("[mcp-tools] zalo_send_message quote error:", built.error);
-                            return err(built.error);
-                        }
-                        if (built.warning) warnings.push(built.warning);
-                        quote = built.quote;
-                        // A sync-restored row's sender is a noised id that Zalo
-                        // rejects with code 114, so resolve it rather than hand the
-                        // caller a send that cannot land.
-                        if (built.opaqueSender) {
-                            const fixed = await resolveQuoteSender(quote, api);
-                            if (fixed.error) {
-                                console.error("[mcp-tools] zalo_send_message quote sender:", fixed.error);
-                                return err(fixed.error);
-                            }
-                            if (fixed.resolved)
-                                warnings.push(`Resolved the quoted message's sender: ${fixed.resolved}`);
-                        }
-                    }
+                    const { quote, error: quoteError } = await quoteOf(warnings);
+                    if (quoteError) return err(quoteError);
 
                     // Never changes the text: it only tells the agent, in this reply, what it sent.
                     if (hasLiteralNewline(text)) warnings.push(LITERAL_NEWLINE_WARNING);
-
-                    // 1 (important) or 2 (urgent), mapped exactly as `msg send
-                    // --urgency` maps it; the session turns it into the `metaData:
-                    // {urgency}` Zalo sends. "normal" is no urgency at all.
-                    const urgency = urgencyIn ? urgencyLevel(urgencyIn) : null;
 
                     // Zalo refuses one oversized message (114 plain, 112 styled), so a long text goes out as Zalo sends
                     // it: split at 3000 bytes of text plus styles, in order, 300 ms apart. The quote and the urgency
@@ -2155,6 +2250,11 @@ export function registerTools(
                     const parts = splitMessage({ text: markedText.text, styles, mentions }, undefined, {
                         later: laterMark(who),
                     });
+                    if (numberingRestarts(parts))
+                        warnings.push(
+                            "The text was split inside a numbered list: Zalo numbers each message from 1, so the numbers " +
+                                "start again in the next part.",
+                        );
                     const contentOf = (part, index) => {
                         const first = index === 0;
                         const extras =
@@ -2223,7 +2323,7 @@ export function registerTools(
         {
             title: "List Zalo Threads",
             description:
-                "List conversations with messages since this server started (the live buffer), each with this consumer's `unread` count and `readState`. Older ones: zalo_list_conversations; by name: zalo_search_threads.",
+                "Conversations with messages since this server started (the live buffer), with this consumer's `unread` count and `readState`. All: zalo_list_conversations; by name: zalo_search_threads.",
             inputSchema: z.object({
                 type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 consumer: consumerSchema,
@@ -2341,7 +2441,7 @@ export function registerTools(
         {
             title: "Get Zalo Message History",
             description:
-                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles`. Text search: zalo_search_messages.",
+                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles`, `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
@@ -2352,12 +2452,8 @@ export function registerTools(
                     .int()
                     .min(1)
                     .optional()
-                    .describe("Server path, empty cache: scan the socket's old messages (max raw count)"),
-                lastMsgId: z
-                    .string()
-                    .optional()
-                    .nullable()
-                    .describe("Server path: previous reply's `cursor`, to page back"),
+                    .describe("Server path, empty cache: how many old socket messages to scan"),
+                lastMsgId: z.string().optional().nullable().describe("Server path: previous `cursor`"),
                 before: z
                     .number()
                     .int()
@@ -2372,6 +2468,8 @@ export function registerTools(
                     .describe("At or after this epoch ms (or previous `nextSince`)"),
                 until: z.number().int().positive().optional().describe("At or before this epoch ms"),
                 last: z.string().optional().describe("Period ending now: 12h, 7d, 2w, 3m, 1y"),
+                around: z.string().optional().describe("Messages on both sides of this msgId (`limit` in all, 50)"),
+                details: detailsInput(),
             }),
         },
         async (
@@ -2385,6 +2483,8 @@ export function registerTools(
                 since,
                 until,
                 last,
+                around,
+                details = false,
             },
             ctx,
         ) => {
@@ -2397,6 +2497,56 @@ export function registerTools(
             const threadType = resolveThreadType(threadId, threadTypeIn);
             // No limit: every message. A limit is a page.
             const limit = limitIn ?? Infinity;
+            if (around !== undefined) {
+                if ([since, until, last, before].some((v) => v !== undefined) || lastMsgId || scan) {
+                    return err("`around` goes with `limit` and `details` only.");
+                }
+                const count = limitIn ?? AROUND_LIMIT;
+                // Zalo's store first, as Zalo jumps to an old message: the cache may hold that message and not its
+                // neighbors. What the store does not serve is still answered from the cache.
+                let failed = null;
+                const release = stageLock ? stageLock.tryAcquire("history") : () => {};
+                if (release) {
+                    try {
+                        await fetchAndCacheHistory(api, threadId, threadType, { limit: count, aroundMsgId: around });
+                    } catch (e) {
+                        failed = e.message;
+                    } finally {
+                        release();
+                    }
+                }
+                try {
+                    const page = cachedAround(threadId, around, count);
+                    if (!page) {
+                        return err(
+                            `Message ${around} of this conversation is not cached${failed ? ` (${failed})` : ""}, and ` +
+                                "Zalo did not return it. `zalo-agent sync` restores older ones from the owner's phone.",
+                        );
+                    }
+                    const cloudOwnId = cloudOwner(ownIdOf(api));
+                    const messages = withReactions(page.rows.map((m) => cachedHistoryRow(m, cloudOwnId, details)));
+                    withReceipts(messages, { threadId, ownId: ownIdOf(api), details });
+                    const info = nameCache?.get(String(threadId));
+                    if (info) for (const m of messages) m.threadName = info.name;
+                    return ok({
+                        threadId: String(threadId),
+                        threadType: threadTypeName(threadType),
+                        source: "cache",
+                        around: String(around),
+                        count: messages.length,
+                        messages: await withCurrentSenderNames(
+                            api,
+                            messages,
+                            threadType === THREAD_USER ? [threadId] : [],
+                        ),
+                        // Older ones: `before` with the first timestamp; newer ones: `since` with the last.
+                        hasMore: page.hasOlder,
+                        hasNewer: page.hasNewer,
+                    });
+                } catch (e) {
+                    return err(`The local cache could not be read: ${e.message}`);
+                }
+            }
             if (since !== undefined || until !== undefined || last !== undefined) {
                 if (before !== undefined || lastMsgId) {
                     return err("Use either a period (`since`, `until`, `last`) or `before`/`lastMsgId`, not both.");
@@ -2412,7 +2562,7 @@ export function registerTools(
                 try {
                     const page = cacheHistoryRange(
                         threadId,
-                        { since: from, until: to, limit },
+                        { since: from, until: to, limit, details },
                         nameCache,
                         ownIdOf(api),
                     );
@@ -2432,7 +2582,7 @@ export function registerTools(
                 // answers: Zalo returns an empty set for the socket history
                 // request on current accounts, while the cache holds whatever
                 // the listener saw and whatever a transfer sync restored.
-                const cached = cacheHistory(threadId, limit, before, nameCache, ownIdOf(api));
+                const cached = cacheHistory(threadId, limit, before, nameCache, ownIdOf(api), details);
                 if (cached) {
                     cached.messages = await withCurrentSenderNames(
                         api,
@@ -2475,24 +2625,25 @@ export function registerTools(
 
                 const allMessages = fetched.frames.map((f) => {
                     const d = f.data || {};
-                    const rawContent = d.content;
-                    const isText = typeof rawContent === "string";
-                    const text = isText ? rawContent : extractMessageText(rawContent, d.msgType);
+                    // The text and the type a cached row of the same message has.
                     const info = classifyLiveMessage(d);
-                    return {
+                    const timestamp = d.ts ? Number(d.ts) : null;
+                    const row = { type: info.type, text: info.text, timestamp, raw_data: info.raw };
+                    const shown = {
                         msgId: d.msgId,
                         cliMsgId: d.cliMsgId ? String(d.cliMsgId) : undefined,
                         threadId: f.threadId,
                         senderId: d.uidFrom || null,
                         ...senderNameFields(d.uidFrom, d.dName),
-                        text,
-                        timestamp: d.ts ? Number(d.ts) : null,
-                        type: isText ? "text" : d.msgType || "attachment",
+                        text: info.text,
+                        timestamp,
+                        type: info.type,
                         replyTo: resolveReplyTo(quotedReply(d.quote), f.threadId),
-                        ...messageExtras({ type: info.type, text, raw_data: info.raw }),
+                        ...messageExtras(row),
                     };
+                    return details ? addDetails(shown, row) : shown;
                 });
-                withReactions(allMessages);
+                withReceipts(withReactions(allMessages), { threadId, ownId: ownIdOf(api), details });
 
                 // Sort oldest first; the oldest message is where the next page starts.
                 allMessages.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
@@ -2553,7 +2704,7 @@ export function registerTools(
         {
             title: "View Zalo Media",
             description:
-                "Get a received photo, sticker, voice message, video or file by `msgId` (downloaded first if needed). `deliver`: inline (image/audio content, about 5 MB max), link (`url`, 10 minutes, may need this server's Authorization) or tempfile (`path`, only for a client on this server's machine); default per server config.",
+                "Get a received photo, sticker, voice message, video or file (downloaded first if needed). `deliver`: inline (image/audio content, about 5 MB max), link (`url`, 10 minutes, may need this server's Authorization) or tempfile (`path`, only for a client on this server's machine); default per server config.",
             inputSchema: z.object({
                 msgId: z.string().describe("msgId of a media message (from zalo_get_messages or zalo_get_history)"),
                 threadId: z.string().optional().describe("Only this conversation (omit for all)"),
@@ -2562,10 +2713,11 @@ export function registerTools(
                     .enum(["inline", "link", "tempfile"])
                     .optional()
                     .describe("inline, link or tempfile (omit for the server default)"),
+                size: z.enum(["thumb"]).optional().describe("Only the small picture"),
                 open: z.boolean().optional().describe("Also open it in this machine's viewer (local stdio only)"),
             }),
         },
-        async ({ msgId, threadId, deliver, open }) => {
+        async ({ msgId, threadId, deliver, size, open }) => {
             try {
                 // The cached row is authoritative: it records where a fetched
                 // file actually landed, so a message that arrived before this
@@ -2633,6 +2785,31 @@ export function registerTools(
 
                 if (row && !row.has_attachment && !buffered?.attachment?.url) {
                     return err(`Message ${msgId} has no media attachment`);
+                }
+
+                // The small picture Zalo serves beside a photo, video or file: fetched now, not kept, the media itself
+                // left where it is.
+                if (size === "thumb") {
+                    const thumb = await fetchThumb(messageAttachment(row, buffered), {
+                        api,
+                        maxBytes: policy.inlineMaxBytes,
+                    });
+                    if (thumb.error) return err(thumb.error);
+                    const reply = {
+                        success: true,
+                        msgId,
+                        mediaType: kind || null,
+                        delivery: "inline",
+                        mimeType: thumb.mime,
+                        size: thumb.bytes.length,
+                        thumb: true,
+                    };
+                    return {
+                        content: [
+                            { type: "text", text: JSON.stringify(reply) },
+                            inlineContent(thumb.bytes, "photo", thumb.mime),
+                        ],
+                    };
                 }
 
                 let localPath = row?.localPath || null;
@@ -2783,20 +2960,30 @@ export function registerTools(
         {
             title: "React to a Zalo Message",
             description:
-                "React to a message (`msgId`) with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. Needs the message's `cliMsgId` (from the cache or the send reply), else nothing is sent.",
-            inputSchema: z.object({
-                allowUnknown: allowUnknownInput(),
-                msgId: z
-                    .string()
-                    .min(1)
-                    .describe("msgId of the message (from zalo_get_messages, zalo_get_history or zalo_send_message)"),
-                threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
-                reaction: z.string().min(1).describe("Reaction code (see the tool description), not an emoji"),
-                threadType: threadTypeSchema,
-                cliMsgId: cliMsgIdSchema,
-            }),
+                "React to a message (`msgId`) with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. Or `remove`: takes your own back. Needs the message's `cliMsgId` (from the cache or the send reply), else nothing is sent.",
+            inputSchema: z
+                .object({
+                    allowUnknown: allowUnknownInput(),
+                    msgId: z
+                        .string()
+                        .min(1)
+                        .describe(
+                            "msgId of the message (from zalo_get_messages, zalo_get_history or zalo_send_message)",
+                        ),
+                    threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
+                    reaction: z.string().min(1).optional().describe("Reaction code, not an emoji"),
+                    remove: z
+                        .boolean()
+                        .optional()
+                        .describe("true: take back your reactions on it, instead of `reaction`"),
+                    threadType: threadTypeSchema,
+                    cliMsgId: cliMsgIdSchema,
+                })
+                .refine((v) => Boolean(v.reaction) !== (v.remove === true), "Give either `reaction` or `remove: true`"),
         },
-        async ({ msgId, threadId: threadIdIn, reaction, threadType: threadTypeIn, cliMsgId }) => {
+        async ({ msgId, threadId: threadIdIn, reaction, remove, threadType: threadTypeIn, cliMsgId }) => {
+            if (Boolean(reaction) === (remove === true))
+                return err("Give either `reaction` or `remove: true`. Nothing was sent.");
             const thread = actionThread(api, threadIdIn, threadTypeIn);
             if (thread.error) {
                 console.error("[mcp-tools] zalo_react refused:", thread.error);
@@ -2812,11 +2999,16 @@ export function registerTools(
                     console.error("[mcp-tools] zalo_react refused:", target.error);
                     return err(target.error);
                 }
-                const dest = { data: { msgId, cliMsgId: target.cliMsgId }, threadId, type: Number(threadType) };
-                await api.addReaction(reaction, dest);
+                const dest = {
+                    data: { msgId, cliMsgId: target.cliMsgId, msgType: target.msgType },
+                    threadId,
+                    type: Number(threadType),
+                };
+                // An empty icon is how Zalo takes the account's own reactions back.
+                await api.addReaction(remove ? "" : reaction, dest);
                 return ok({
                     success: true,
-                    reaction,
+                    ...(remove ? { removed: true } : { reaction }),
                     msgId,
                     cliMsgId: target.cliMsgId,
                     threadId,
@@ -2904,9 +3096,10 @@ export function registerTools(
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 groupId: z.string().min(1).describe("The group's threadId"),
+                details: z.boolean().optional().describe("Add `avatar` and `role`"),
             }),
         },
-        async ({ groupId }) => {
+        async ({ groupId, details }) => {
             try {
                 const group = await groupMemberUids(api, groupId);
                 if (!group.found) {
@@ -2928,14 +3121,21 @@ export function registerTools(
                     else if (!preferredNameFor(uid)) unnamed.push(uid);
                 }
                 const warnings = [];
-                if (unnamed.length > 0) {
-                    const fetched = await fetchMemberNames(api, unnamed, { batchSize: MEMBER_NAME_BATCH });
+                let avatars = new Map();
+                // The cache holds no pictures, so `details` asks for every member's profile.
+                const asked = details ? group.uids : unnamed;
+                if (asked.length > 0) {
+                    const fetched = await fetchMemberNames(api, asked, { batchSize: MEMBER_BATCH });
+                    avatars = fetched.avatars;
                     // The member's own name; the lookup also taught the contact book the name this account knows
                     // them by (src/core/group-members.js).
                     for (const [uid, name] of fetched.zaloNames) names.set(uid, name);
                     const still = unnamed.filter((uid) => !names.has(uid)).length;
                     if (fetched.errors.length > 0 && still > 0) {
                         warnings.push(`Zalo did not name ${still} member(s): ${fetched.errors[0]}`);
+                    }
+                    if (details && fetched.errors.length > 0) {
+                        warnings.push(`Some members' pictures could not be read: ${fetched.errors[0]}`);
                     }
                 }
                 for (const w of warnings) console.error("[mcp-tools] zalo_get_group_members warning:", w);
@@ -2944,7 +3144,11 @@ export function registerTools(
                 // src/core/contact-names.js); `alias` and `zaloName` beside it.
                 const members = group.uids.map((uid) => {
                     const zaloName = names.get(uid) ?? null;
-                    return { userId: uid, ...personNameFields(uid, { zaloName }) };
+                    return {
+                        userId: uid,
+                        ...personNameFields(uid, { zaloName }),
+                        ...(details && { avatar: avatars.get(uid) ?? null, role: memberRole(group, uid) }),
+                    };
                 });
                 return ok({
                     groupId,
@@ -2967,13 +3171,17 @@ export function registerTools(
         {
             title: "List Recent Zalo Conversations",
             description:
-                "Conversations of this account as Zalo lists them, pinned first, then newest, from the cache (not limited to this server's uptime): `threadId`, `threadType`, `name`, last activity, `readState`, and where known `lastMessage`, `unreadCount`, `mentioned`, `pinned`, `avatarUrl`, `memberCount`; a left group carries `gone`. `limit` is per type.",
+                "This account's conversations as Zalo lists them, pinned first, then newest, from the cache: `threadId`, `threadType`, `name`, last activity, `readState`, and where known `lastMessage`, `unreadCount`, `mentioned`, `pinned`, `avatarUrl`, `memberCount`; a left group carries `gone`.",
             inputSchema: z.object({
                 type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 limit: z.number().int().min(1).optional().describe("Max per type (omit for all)"),
+                include: z
+                    .array(z.enum(["state"]))
+                    .optional()
+                    .describe("Adds archived, mutedUntil, labels, markedUnread, autoDeleteTtl, isFriend, mention"),
             }),
         },
-        async ({ type, limit }) => {
+        async ({ type, limit, include }) => {
             try {
                 const threads = recentConversations(limit, type, { excludeThreadIds: hiddenIds() });
                 // A Zalo Bot conversation (`zb:`) keeps its stored name: its person's id is the bot's, never looked up.
@@ -2985,6 +3193,7 @@ export function registerTools(
                     api,
                     threads.map((t) => String(t.threadId)),
                 );
+                const stateOf = include?.includes("state") ? conversationStateReader() : null;
                 const conversations = threads.map((t) => {
                     const isGroup = t.type === "group";
                     const ts = Number(t.lastUpdate) || null;
@@ -3007,6 +3216,8 @@ export function registerTools(
                         lastActivityAt: ts ? new Date(ts).toISOString() : null,
                         readState: describeReadState(reads.get(id)),
                         ...conversationDetails(t, { ownId: ownIdOf(api), read: reads.get(id) }),
+                        ...stateOf?.(id),
+                        ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id) })),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
@@ -3041,7 +3252,7 @@ export function registerTools(
         {
             title: "Zalo Cache Coverage",
             description:
-                "How complete the local message cache is: pending gaps (windows the connection was down), resolved count, and the `zalo-agent sync --from <date>` that restores them (it taps the owner's phone: call zalo_sync only when the owner asks). Read-only.",
+                "How complete the local message cache is: pending gaps (times the connection was down), resolved count, and the `zalo-agent sync --from <date>` that restores them (it taps the owner's phone: only when the owner asks).",
             inputSchema: z.object({}),
         },
         async () => {
@@ -3196,9 +3407,9 @@ export function registerTools(
         {
             title: "Search Zalo Messages",
             description:
-                "Search cached message text in all conversations or one (no network). Ignores accents and case ('duoc' finds 'được'). Filter by `threadId`, `senderId`, `since`/`until`/`last`, `types`. Newest first; with `limit`, page with `nextCursor`. Hits carry a `snippet`; `context` adds surrounding messages; `coverage` says how far back the cache reaches.",
+                "Search cached message text (no network), ignoring accents and case ('duoc' finds 'được'). `types` without `query` lists a chat's photos, files or links. Newest first; with `limit`, page with `nextCursor`. Hits carry a `snippet`; `coverage` says how far back the cache reaches.",
             inputSchema: z.object({
-                query: z.string().min(1).describe("Text to find (max 100 chars)"),
+                query: z.string().min(1).optional().describe("Text to find (max 100 chars)"),
                 threadId: z.string().min(1).optional().describe("Only this conversation"),
                 senderId: z.string().min(1).optional().describe("Only from this user (`senderId`)"),
                 allowUnknown: allowUnknownInput(),
@@ -3218,10 +3429,11 @@ export function registerTools(
                 limit: z.number().int().min(1).optional().describe("Hits per page (omit for all)"),
                 cursor: z.string().min(1).optional().describe("Previous page's nextCursor"),
                 context: z.number().int().min(0).max(10).default(0).describe("Messages around each hit (0-10)"),
+                counts: z.boolean().optional().describe("Matches per type (default: first page only; false is faster)"),
             }),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         },
-        async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context }) => {
+        async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context, counts }) => {
             try {
                 // A daemon builds its search index beside it: a search that comes meanwhile waits for it, never
                 // building it inline (src/core/search-index.js).
@@ -3237,6 +3449,7 @@ export function registerTools(
                     limit,
                     cursor,
                     context,
+                    counts,
                     excludeThreadIds: hiddenIds(),
                 });
                 const threadNames = getThreadNames();
@@ -3271,6 +3484,8 @@ export function registerTools(
                         hasAttachment: Boolean(r.has_attachment),
                         mediaCached: Boolean(r.localPath),
                         replyTo: cachedReplyTo(r),
+                        // A list without a word is a gallery: what a screen shows of each item.
+                        ...(!page.query && { ...messageExtras(r), ...messageDetails(r) }),
                         ...(around && { context: { before: around.before.map(lite), after: around.after.map(lite) } }),
                     };
                 });
@@ -3401,7 +3616,7 @@ export function registerTools(
         {
             title: "Forward Zalo Message",
             description:
-                "Forward a cached message (`msgId`) to another conversation (`threadId`). Text keeps Zalo's 'forwarded' badge; cards, stickers, links, videos, voice and downloaded media are re-sent as their own kind.",
+                "Forward a cached message (`msgId`) to another conversation (`threadId`), shown as forwarded; media need not be downloaded first.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 msgId: z.string().min(1).describe("msgId of a cached message"),
@@ -3429,21 +3644,8 @@ export function registerTools(
                     );
                 }
 
-                let raw = {};
-                try {
-                    raw = JSON.parse(row.raw_data || "{}");
-                } catch {
-                    /* fall back to text forward */
-                }
-                const c = raw.content && typeof raw.content === "object" ? raw.content : null;
-
+                // Sealed on disk: the upload gets a private decrypted copy for the send only (media-deliver.js).
                 const resendLocal = async () => {
-                    if (!row.localPath || !existsSync(row.localPath)) {
-                        throw new Error(
-                            `Message ${msgId} is "${row.type}" but its media is not downloaded locally. Call zalo_view_media with msgId="${msgId}" first.`,
-                        );
-                    }
-                    // Sealed on disk: the upload gets a private decrypted copy for the send only (media-deliver.js).
                     const copy = decryptToTempfile(resolve(row.localPath), mediaScope(), {
                         msgId: row.msgId,
                         ttlMs: 0,
@@ -3458,81 +3660,20 @@ export function registerTools(
                         removeMediaTemp(copy);
                     }
                 };
-
-                const forwarders = {
-                    card: async () =>
-                        api.sendCard({ userId: String(c?.params ?? "").trim() }, threadId, Number(threadType)),
-                    // The sticker's own category and type; what the message does not say, Zalo's record of it does.
-                    sticker: async () => {
-                        const s = stickerOfRow(row);
-                        const sticker = await fullSticker(api, { id: s?.stickerId, cateId: s?.catId, type: s?.type });
-                        return api.sendSticker(sticker, threadId, Number(threadType));
-                    },
-                    link: async () => api.sendLink({ link: c?.href }, threadId, Number(threadType)),
-                    // As `msg forward`: a size the cache knows spares the HEAD, and one still needed is bounded.
-                    video: async () =>
-                        api.sendVideo(
-                            videoResendOptions(c, mediaPlainSize(row.localPath)),
-                            threadId,
-                            Number(threadType),
-                        ),
-                    voice: async () => api.sendVoice(voiceResendOptions(c), threadId, Number(threadType)),
-                    photo: resendLocal,
-                    file: resendLocal,
-                    gif: resendLocal,
-                    doodle: resendLocal,
-                };
-
-                const kind = c?.action === "recommened.user" ? "card" : row.type;
-                if (kind !== "text") {
-                    const send = forwarders[kind];
-                    if (!send) {
-                        return err(`Cannot forward a "${row.type}" message — no send path reproduces it.`);
-                    }
-                    const res = await send();
-                    return ok({
-                        success: true,
-                        kind,
-                        threadId,
-                        threadType: threadTypeName(threadType),
-                        ...(thread.notice && { notice: thread.notice }),
-                        result: res,
-                    });
-                }
-
-                const text = cachedText(row);
-                if (!text) {
-                    return err(`Message ${msgId} has no text to forward.`);
-                }
-                const source = await forwardSourceForMcp(api, row);
-                if (source.error) {
-                    return err(`Cannot forward message ${msgId}: ${source.error}.`);
-                }
-                const { reference, decorLog } = buildForwardReference(source);
-                const result = await sendForward(
-                    api,
-                    { message: text, reference, decorLog },
-                    [threadId],
-                    Number(threadType),
-                );
-                const rejected = result?.failed ?? result?.fail ?? [];
-                if (rejected.length > 0) {
-                    return err(`Forward rejected for ${rejected.length} target(s): ${JSON.stringify(rejected)}`);
-                }
-                const shared = (result?.cliMsgId ?? null) === null ? null : String(result.cliMsgId);
-                const sent = (Array.isArray(result?.success) ? result.success : [])
-                    .filter((x) => (x?.msgId ?? null) !== null)
-                    .map((x) => ({
-                        msgId: String(x.msgId),
-                        cliMsgId: (x.clientId ?? shared ?? null) === null ? null : String(x.clientId ?? shared),
-                    }));
+                const { kind, sent, uploaded } = await forwardCached(api, row, {
+                    threadId,
+                    type: Number(threadType),
+                    ownId: ownIdOf(api),
+                    resendLocal: row.localPath && existsSync(row.localPath) ? resendLocal : null,
+                });
                 return ok({
                     success: true,
-                    kind: "text",
+                    kind,
                     threadId,
                     threadType: threadTypeName(threadType),
                     ...(thread.notice && { notice: thread.notice }),
                     sent,
+                    ...(uploaded && { uploaded }),
                 });
             } catch (e) {
                 console.error("[mcp-tools] zalo_forward_message error:", e.message);
@@ -3629,27 +3770,27 @@ export function registerTools(
     tools.registerTool(
         "zalo_reminder",
         {
-            title: "Manage Zalo Reminders",
+            title: "Zalo Reminders",
             description:
-                "Reminders in a DM or group. Actions: create (threadId, title), list (threadId), info and responses (reminderId; groups only), edit (reminderId, threadId, title), remove (reminderId, threadId; guarded). Read-only: list, info, responses.",
+                "Reminders in a DM or group; info, responses and answer (everyone sees it) for groups only. remove is guarded. Read-only: list, info, responses.",
             inputSchema: z.object({
                 action: z
-                    .enum(["create", "list", "info", "responses", "edit", "remove"])
-                    .describe("Reminder operation"),
-                threadId: z.string().min(1).optional().describe("For create, list, edit, remove"),
-                threadType: z.enum(["dm", "group"]).optional().describe("dm or group (omit to infer)"),
-                reminderId: z.string().min(1).optional().describe("For info, responses, edit, remove"),
-                title: z.string().min(1).optional().describe("For create and edit"),
+                    .enum(["create", "list", "info", "responses", "answer", "edit", "remove"])
+                    .describe("What to do"),
+                threadId: z.string().min(1).optional().describe("Not for info, responses"),
+                threadType: z.enum(["dm", "group"]).optional().describe("Omit to infer"),
+                reminderId: z.string().min(1).optional().describe("Its id, from list"),
+                title: z.string().min(1).optional().describe("create, edit"),
                 time: z
                     .union([z.number().int().positive(), z.string().min(1)])
                     .optional()
                     .describe("Start: epoch ms, 'YYYY-MM-DD HH:mm' or ISO (default now)"),
-                emoji: z.string().min(1).optional().describe("Icon emoji (default ⏰)"),
-                repeat: z
-                    .enum(["none", "daily", "weekly", "monthly"])
-                    .optional()
-                    .describe("none, daily, weekly or monthly"),
-                page: z.number().int().min(1).optional().describe("list: this page only"),
+                emoji: z.string().min(1).optional().describe("Icon (default ⏰)"),
+                repeat: z.enum(Object.keys(REPEAT_MODES)).optional().describe("How often it comes back"),
+                days: z.array(z.enum(WEEKDAYS)).min(1).optional().describe("Days of a weekly repeat"),
+                onlyMe: z.boolean().optional().describe("Remind only this account"),
+                answer: z.enum(Object.keys(ENUMS.rsvp)).optional().describe("none takes it back"),
+                page: z.number().int().min(1).max(9999).optional().describe("list: this page only"),
                 count: z.number().int().min(1).max(100).optional().describe("list: per page (20)"),
                 confirm: confirmInput("'remove'"),
                 ticket: ticketInput(),
@@ -3666,6 +3807,9 @@ export function registerTools(
                 time,
                 emoji,
                 repeat,
+                days,
+                onlyMe,
+                answer,
                 page,
                 count,
                 confirm,
@@ -3694,13 +3838,14 @@ export function registerTools(
 
                 if (action === "create") {
                     if (!title) return err("title is required for action='create'.");
-                    const repeatMode = REMINDER_REPEAT_MODES[repeat ?? "none"];
+                    const repeats = { repeat: REPEAT_MODES[repeat], days, onlyMe };
+                    const repeatMode = repeatOf(repeatFields(repeats)).mode;
                     const startTime = time !== undefined ? parseReminderTime(time) : Date.now();
                     if (!startTime) {
                         return err(`Invalid time format: "${time}". Use epoch-ms, "YYYY-MM-DD HH:mm", or ISO-8601.`);
                     }
                     const result = await api.createReminder(
-                        { title, emoji: emoji || "⏰", startTime, repeat: repeatMode },
+                        { title, emoji: emoji || "⏰", startTime, ...given(repeats) },
                         threadId,
                         Number(threadType),
                     );
@@ -3711,7 +3856,7 @@ export function registerTools(
                         threadType: threadTypeName(threadType),
                         reminderId: result?.reminderId ?? result?.id ?? null,
                         startTime,
-                        repeat: REMINDER_REPEAT_LABELS[repeatMode],
+                        repeat: repeatMode,
                         result,
                     });
                 }
@@ -3719,26 +3864,22 @@ export function registerTools(
                 if (action === "list") {
                     let result = null;
                     let note = null;
-                    try {
-                        if (page === undefined && count === undefined) {
-                            // No page asked: every page, one request at a time (src/core/list-all.js).
-                            const all = await allReminders(api, threadId, Number(threadType));
-                            result = all.reminders;
-                            note = all.paging.note;
-                        } else {
-                            // A group's page 2 and later carry the cursor of the page before, as Zalo pages them;
-                            // a DM's have none (Zalo always sends 0 there) and go by page number.
-                            result =
-                                Number(threadType) === THREAD_GROUP
-                                    ? await groupReminderPage(api, threadId, page ?? 1, count ?? 20)
-                                    : await api.getListReminder(
-                                          { page: page ?? 1, count: count ?? 20 },
-                                          threadId,
-                                          Number(threadType),
-                                      );
-                        }
-                    } catch {
-                        result = null;
+                    if (page === undefined && count === undefined) {
+                        // No page asked: every page, one request at a time (src/core/list-all.js).
+                        const all = await allReminders(api, threadId, Number(threadType));
+                        result = all.reminders;
+                        note = all.paging.note;
+                    } else {
+                        // A group's page 2 and later carry the cursor of the page before, as Zalo pages them;
+                        // a DM's have none (Zalo always sends 0 there) and go by page number.
+                        result =
+                            Number(threadType) === THREAD_GROUP
+                                ? await groupReminderPage(api, threadId, page ?? 1, count ?? 20)
+                                : await api.getListReminder(
+                                      { page: page ?? 1, count: count ?? 20 },
+                                      threadId,
+                                      Number(threadType),
+                                  );
                     }
                     const reminders = Array.isArray(result) ? result : [];
                     return ok({
@@ -3749,6 +3890,14 @@ export function registerTools(
                         reminders,
                         ...(note && { note }),
                     });
+                }
+
+                if (action === "answer") {
+                    if (!reminderId) return err("reminderId is required for action='answer'.");
+                    if (!answer) return err("answer is required for action='answer'.");
+                    if (Number(threadType) !== THREAD_GROUP) return err("Only a group's reminder takes an answer.");
+                    await callWrite(api, "topic-response", { groupId: threadId, eventId: reminderId, type: answer });
+                    return ok({ action, success: true, reminderId, threadId, answer });
                 }
 
                 if (action === "edit") {
@@ -3765,9 +3914,7 @@ export function registerTools(
                         }
                         editOpts.startTime = ts;
                     }
-                    if (repeat !== undefined) {
-                        editOpts.repeat = REMINDER_REPEAT_MODES[repeat];
-                    }
+                    Object.assign(editOpts, given({ repeat: REPEAT_MODES[repeat], days, onlyMe }));
                     const result = await api.editReminder(editOpts, threadId, Number(threadType));
                     return ok({
                         action,
@@ -3802,7 +3949,7 @@ export function registerTools(
                 return err(`Unsupported reminder action: ${action}`);
             } catch (e) {
                 console.error("[mcp-tools] zalo_reminder error:", e.message);
-                return err(e.message);
+                return err(describeZaloError(e));
             }
         },
     );
@@ -3811,36 +3958,56 @@ export function registerTools(
     tools.registerTool(
         "zalo_note",
         {
-            title: "Manage Zalo Group Notes & Pins",
+            title: "Zalo Notes & Pins",
             description:
-                "Group notes and pins. Actions: create (groupId, title), edit (groupId, noteId, title), list (groupId; notes, pins, polls), pin_message and unpin_message (msgId of a cached text message, any conversation). Read-only: list.",
+                "Notes and pins. remove is guarded; list gives a group's notes, pins and polls or a DM's pins; pin_item and unpin_item take a note, poll or reminder of a group, pin_message and unpin_message a cached message of any conversation. Read-only: list.",
             inputSchema: z.object({
                 action: z
-                    .enum(["create", "edit", "list", "pin_message", "unpin_message"])
-                    .describe("Note or pin operation"),
-                groupId: z.string().min(1).optional().describe("Group id (create, edit, list)"),
-                threadId: z.string().min(1).optional().describe("pin/unpin: conversation (default: the message's)"),
-                threadType: z.enum(["dm", "group"]).optional().describe("pin/unpin: dm or group (omit to infer)"),
-                noteId: z.string().min(1).optional().describe("The note's topicId from list (edit)"),
-                title: z.string().min(1).optional().describe("Note text (create, edit)"),
-                pin: z.boolean().default(false).describe("Pin the note to the board"),
-                msgId: z.string().min(1).optional().describe("Cached text message to pin or unpin"),
-                page: z.number().int().min(1).optional().describe("list: this page only"),
+                    .enum([
+                        "create",
+                        "edit",
+                        "remove",
+                        "list",
+                        "pin_item",
+                        "unpin_item",
+                        "pin_message",
+                        "unpin_message",
+                    ])
+                    .describe("What to do"),
+                groupId: z.string().min(1).optional().describe("Not for messages"),
+                threadId: z.string().min(1).optional().describe("Default: the message's"),
+                threadType: z.enum(["dm", "group"]).optional().describe("Omit to infer"),
+                noteId: z.string().min(1).optional().describe("Its id, from list"),
+                kind: z.enum(Object.keys(PIN_ITEM_KINDS)).optional().describe("pin_item, unpin_item (note)"),
+                title: z.string().min(1).optional().describe("create, edit"),
+                pin: z.boolean().default(false).describe("create, edit: pin the note"),
+                msgId: z.string().min(1).optional().describe("For pin_message, unpin_message"),
+                page: z.number().int().min(1).max(9999).optional().describe("list: this page only"),
                 count: z.number().int().min(1).max(100).optional().describe("list: per page (20)"),
+                confirm: confirmInput("'remove'"),
+                ticket: ticketInput(),
+                dryRun: dryRunInput("'remove'"),
             }),
         },
-        async ({
-            action,
-            groupId,
-            threadId: threadIdIn,
-            threadType: threadTypeIn,
-            noteId,
-            title,
-            pin,
-            msgId,
-            page,
-            count,
-        }) => {
+        async (
+            {
+                action,
+                groupId,
+                threadId: threadIdIn,
+                threadType: threadTypeIn,
+                noteId,
+                kind,
+                title,
+                pin,
+                msgId,
+                page,
+                count,
+                confirm,
+                dryRun,
+                ticket,
+            },
+            extra,
+        ) => {
             try {
                 if (action === "create") {
                     if (!groupId) return err("groupId is required for action='create'.");
@@ -3858,6 +4025,32 @@ export function registerTools(
                     const topicId = noteId;
                     const result = await api.editNote({ title, topicId, pinAct }, groupId);
                     return ok({ action, success: true, groupId, noteId, pinned: pinAct, result });
+                }
+
+                if (["remove", "pin_item", "unpin_item"].includes(action)) {
+                    if (!groupId) return err(`groupId is required for action='${action}'.`);
+                    if (!noteId) return err(`noteId is required for action='${action}'.`);
+                    if (action === "remove") {
+                        const asked = { confirm, dryRun, ticket };
+                        const held = await gate("group.removeNote", { groupId, noteId }, asked, extra);
+                        if (held) return held;
+                        await api.removeNote(noteId, groupId);
+                        return ok({ action, success: true, groupId, noteId });
+                    }
+                    const item = { groupId, itemId: noteId, kind };
+                    if (action === "pin_item") await pinBoardItem(api, item);
+                    else if ((await unpinBoardItem(api, item)).notPinned)
+                        return err(`The ${kind ?? "note"} ${noteId} is not pinned in ${groupId}.`);
+                    return ok({ action, success: true, groupId, noteId, kind: kind ?? "note" });
+                }
+
+                if (action === "list" && !groupId && threadIdIn) {
+                    if (Number(resolveThreadType(threadIdIn, threadTypeIn)) !== THREAD_GROUP) {
+                        const pins = await listPins(api, { threadId: threadIdIn, isGroup: false });
+                        const items = pins.map((data) => ({ boardType: Number(data.type) === 2 ? 2 : 1, data }));
+                        return ok({ action, threadId: threadIdIn, items, count: items.length });
+                    }
+                    groupId = threadIdIn;
                 }
 
                 if (action === "list") {
@@ -3901,28 +4094,12 @@ export function registerTools(
                     if (targetThread && row.threadId && String(row.threadId) !== String(targetThread)) {
                         return err(`Message ${msgId} belongs to thread ${row.threadId}, not ${targetThread}.`);
                     }
-                    if (row.type !== "text") {
-                        return err(`Only text messages can be pinned; message ${msgId} is "${row.type || "unknown"}".`);
-                    }
-                    const cliMsgId = cachedCliMsgId(row);
-                    if (!cliMsgId) {
-                        return err(`Message ${msgId}'s cliMsgId was never cached, and a pin must name it.`);
-                    }
                     const conversation = String(targetThread || row.threadId);
                     const resolvedType = resolveThreadType(conversation, threadTypeIn);
                     const isGroup = Number(resolvedType) === THREAD_GROUP;
-                    const sender = await resolveSenderUid(api, row.senderId, ownIdOf(api));
-                    if (sender.error) {
-                        return err(`Cannot pin message ${msgId}: ${sender.error}.`);
-                    }
-                    const params = textPinParams({
-                        cliMsgId,
-                        msgId,
-                        senderUid: sender.uid,
-                        senderName: row.senderName,
-                        text: cachedText(row),
-                    });
-                    const result = await pinMessage(api, { threadId: conversation, isGroup, params });
+                    const pinned = await pinOfRow(api, row, ownIdOf(api));
+                    if (pinned.error) return err(pinned.error);
+                    const result = await pinMessage(api, { threadId: conversation, isGroup, ...pinned });
                     return ok({ action, success: true, msgId, threadId: conversation, isGroup, result });
                 }
 
@@ -3966,26 +4143,34 @@ export function registerTools(
     tools.registerTool(
         "zalo_poll",
         {
-            title: "Manage Zalo Group Polls",
+            title: "Zalo Polls",
             description:
-                "Polls in a group. Actions: create (groupId, question, 2+ options), info, vote (optionIds), unvote, add_options (options), lock (guarded: closes it for good), share; all but create take pollId. Read-only: info.",
+                "Polls in a group. create takes 2 to 30 options; lock (guarded) closes a poll for good. Read-only: info.",
             inputSchema: z.object({
                 action: z
                     .enum(["create", "info", "vote", "unvote", "add_options", "lock", "share"])
-                    .describe("Poll operation"),
-                groupId: z.string().min(1).optional().describe("Group id (create)"),
+                    .describe("What to do"),
+                groupId: z.string().min(1).optional().describe("create: the group"),
                 pollId: z
                     .union([z.number().int().positive(), z.string().regex(/^\d+$/)])
                     .optional()
                     .describe("Poll id (all but create)"),
-                question: z.string().min(1).optional().describe("Question (create)"),
-                options: z.array(z.string().min(1)).optional().describe("Option texts (2+ for create)"),
+                question: z.string().min(1).optional().describe("create: its text"),
+                options: z.array(z.string().min(1)).optional().describe("create, add_options"),
                 optionIds: z.array(z.number().int()).optional().describe("Option ids to vote for (from info)"),
                 multi: z.boolean().default(false).describe("create: allow several picks"),
                 allowAddOptions: z.boolean().default(false).describe("create: members may add options"),
                 anonymous: z.boolean().default(false).describe("create: hide who voted"),
                 hidePreview: z.boolean().default(false).describe("create: hide counts until voted"),
-                expireMinutes: z.number().int().positive().optional().describe("create: close after N minutes"),
+                pin: z.boolean().optional().describe("create: pin it"),
+                details: z.boolean().optional().describe("info: name the voters"),
+                expireMinutes: z
+                    .number()
+                    .int()
+                    .positive()
+                    .max(9999999)
+                    .optional()
+                    .describe("create: close after N minutes"),
                 voteNewOptions: z.boolean().default(false).describe("add_options: also vote for them"),
                 confirm: confirmInput("'lock'"),
                 ticket: ticketInput(),
@@ -4004,6 +4189,8 @@ export function registerTools(
                 allowAddOptions,
                 anonymous,
                 hidePreview,
+                pin,
+                details,
                 expireMinutes,
                 voteNewOptions,
                 confirm,
@@ -4016,9 +4203,8 @@ export function registerTools(
                 if (action === "create") {
                     if (!groupId) return err("groupId is required for action='create'.");
                     if (!question) return err("question is required for action='create'.");
-                    if (!Array.isArray(options) || options.length < 2) {
-                        return err("A poll requires at least 2 options in `options`.");
-                    }
+                    const refused = pollOptionsError(options);
+                    if (refused) return err(refused);
                     const expiredTime = expireMinutes ? Date.now() + expireMinutes * 60 * 1000 : 0;
                     const pollOpts = {
                         question,
@@ -4027,15 +4213,17 @@ export function registerTools(
                         allowAddNewOption: Boolean(allowAddOptions),
                         isAnonymous: Boolean(anonymous),
                         hideVotePreview: Boolean(hidePreview),
+                        ...(pin && { pin }),
                         expiredTime,
                     };
-                    const result = await api.createPoll(pollOpts, groupId);
+                    const { poll: result, pinError } = await createPoll(api, pollOpts, groupId);
                     return ok({
                         action,
                         success: true,
                         groupId,
                         pollId: result?.poll_id ?? null,
                         result,
+                        ...(pinError && { pinError }),
                     });
                 }
 
@@ -4046,7 +4234,8 @@ export function registerTools(
 
                 if (action === "info") {
                     const result = await api.getPollDetail(numericPollId);
-                    return ok({ action, pollId: numericPollId, poll: result });
+                    const voters = details ? await pollVoters(api, result) : undefined;
+                    return ok({ action, pollId: numericPollId, poll: result, ...(voters && { voters }) });
                 }
 
                 if (action === "vote") {
@@ -4109,19 +4298,8 @@ export function registerTools(
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().min(1).optional().describe("Only this conversation (omit for all)"),
-                since: z
-                    .number()
-                    .int()
-                    .min(0)
-                    .optional()
-                    .describe("Buffer cursor; returns at once if newer messages wait"),
-                timeoutSec: z
-                    .number()
-                    .int()
-                    .min(1)
-                    .max(300)
-                    .default(55)
-                    .describe("Max wait in seconds (default 55, max 300)"),
+                since: z.number().int().min(0).optional().describe("Buffer cursor"),
+                timeoutSec: z.number().int().min(1).max(300).default(55).describe("Max wait in seconds"),
                 limit: z.number().int().min(1).optional().describe("Max messages per call (omit for all waiting)"),
                 settleMs: z
                     .number()
@@ -4130,11 +4308,12 @@ export function registerTools(
                     .max(MAX_SETTLE_MS)
                     .default(0)
                     .describe(`Wait this long after the first message for a burst (ms, max ${MAX_SETTLE_MS})`),
+                details: detailsInput(),
                 consumer: consumerSchema,
                 view: viewSchema,
             }),
         },
-        async ({ threadId, since, timeoutSec = 55, limit, settleMs = 0, consumer }, ctx) => {
+        async ({ threadId, since, timeoutSec = 55, limit, settleMs = 0, details, consumer }, ctx) => {
             // A client that gave a progress token hears from the wait every 20 s, so its own timeout can reset.
             const progress = progressOf(ctx);
             const beat = progress ? setInterval(() => progress(null, null, "waiting for a message"), 20_000) : null;
@@ -4165,7 +4344,7 @@ export function registerTools(
                     clientEvents: readsClientEvents(consumer),
                     ...batch,
                 });
-                const messages = eventsView(waited.messages);
+                const messages = details ? withDetails(eventsView(waited.messages)) : eventsView(waited.messages);
                 const hasMore = waited.hasMore;
                 return ok(
                     waitResult({
@@ -4219,8 +4398,8 @@ export function registerTools(
                     .optional()
                     .describe("Label name: the new one for create, or the one to act on"),
                 newText: z.string().min(1).optional().describe("rename: new name (1-30 chars)"),
-                color: z.string().min(1).optional().describe("create: hex color, e.g. #0068FF"),
-                emoji: z.string().min(1).optional().describe("create: an emoji"),
+                color: z.string().min(1).optional().describe("create/rename: hex, e.g. #0068FF"),
+                emoji: z.string().min(1).optional().describe("create/rename"),
                 threadId: z.string().min(1).optional().describe("A conversation to assign or unassign"),
                 threadIds: z
                     .array(z.string().min(1))
@@ -4281,8 +4460,10 @@ export function registerTools(
                         return err(`labelId or labelText is required for action='${action}'.`);
                     }
                     if (action === "rename") {
-                        if (!newText || !newText.trim()) return err("newText is required for action='rename'.");
-                        const renamed = await renameLabel(api, ref, newText);
+                        if (!newText?.trim() && color === undefined && emoji === undefined) {
+                            return err("newText, color or emoji is required for action='rename'.");
+                        }
+                        const renamed = await renameLabel(api, ref, newText, { color, emoji });
                         return ok({ action: "rename", success: true, ...renamed });
                     }
                     const done = await deleteLabel(api, ref, {
@@ -4341,63 +4522,23 @@ export function registerTools(
                         return err(`labelId or labelText is required for action='${action}'.`);
                     }
 
-                    const current = await api.getLabels();
-                    const list = Array.isArray(current?.labelData) ? current.labelData : [];
-                    const needle = labelText ? labelText.trim().toLowerCase() : null;
-                    const matched =
-                        labelId !== undefined
-                            ? list.find((l) => Number(l.id) === Number(labelId))
-                            : list.find(
-                                  (l) =>
-                                      String(l.text ?? "")
-                                          .trim()
-                                          .toLowerCase() === needle ||
-                                      String(l.textKey ?? "")
-                                          .trim()
-                                          .toLowerCase() === needle,
-                              );
-                    if (!matched) {
-                        const available = list.map((l) => `${l.id}:${l.text}`).join(", ") || "none";
-                        return err(
-                            `Label not found (${labelId !== undefined ? `labelId=${labelId}` : `labelText="${labelText}"`}). Available labels: ${available}`,
-                        );
-                    }
-
                     // A label names a group as "g<groupId>" and a user by the bare id (spec-actions 9): a bare
-                    // group id would be stored as a user conversation. Unassign drops both forms, so it also
-                    // clears a bare group id an earlier version stored (a user id is never a group's).
-                    const convIds = targets.map((t) => labelConversationId(t, threadTypeIn));
-                    const dropped = new Set(
-                        convIds.flatMap((c) => {
-                            const bare = LABEL_GROUP_ID.test(c) ? c.slice(1) : c;
-                            return [bare, `g${bare}`];
-                        }),
+                    // group id would be stored as a user conversation.
+                    const done = await setLabelConversations(
+                        api,
+                        labelId !== undefined ? labelId : labelText,
+                        targets.map((t) => labelConversationId(t, threadTypeIn)),
+                        action === "assign",
                     );
-                    let updatedConvList = [];
-                    const nextLabelData = list.map((lbl) => {
-                        if (Number(lbl.id) !== Number(matched.id)) return lbl;
-                        const existing = Array.isArray(lbl.conversations) ? lbl.conversations.map(String) : [];
-                        const nextConvs =
-                            action === "assign"
-                                ? [...new Set([...existing, ...convIds])]
-                                : existing.filter((c) => !dropped.has(String(c)));
-                        updatedConvList = nextConvs;
-                        return { ...lbl, conversations: nextConvs };
-                    });
-                    const nextVersion = Number(current?.version ?? 0);
-                    const updated = await api.updateLabels({
-                        labelData: nextLabelData,
-                        version: nextVersion,
-                    });
                     return ok({
                         action,
                         success: true,
-                        labelId: matched.id,
-                        labelText: matched.text,
+                        labelId: done.label.id,
+                        labelText: done.label.text,
                         threadIds: targets,
-                        conversations: updatedConvList,
-                        version: updated?.version ?? nextVersion,
-                        result: updated,
+                        conversations: done.label.conversations,
+                        version: done.version,
+                        result: done.updated,
                     });
                 }
 
@@ -4405,6 +4546,9 @@ export function registerTools(
             } catch (e) {
                 console.error("[mcp-tools] zalo_label error:", e.message);
                 return err(e.message);
+            } finally {
+                // The stored labels of the conversations (zalo_list_conversations `include: ["state"]`) follow the change.
+                if (action !== "list" && !dryRun) rereadConversationState("labels");
             }
         },
     );
@@ -4413,9 +4557,9 @@ export function registerTools(
     tools.registerTool(
         "zalo_friend",
         {
-            title: "Manage Zalo Friends and Friend Requests",
+            title: "Zalo Friends",
             description:
-                "Friends and friend requests. Read-only: status, sent_requests, received_requests, list, alias_list, online, close, last_online, find_phones, qr, common_groups, biz. Changing: send, accept, alias, unblock, block_feed. Guarded (`dryRun`, `confirm`): reject, undo, remove, block. userId is the numeric id (zalo_lookup_user finds it). Send requests sparingly: Zalo restricts heavy senders.",
+                "Friends and friend requests. Read-only: status, sent_requests, received_requests, suggestions, list, alias_list, blocked, online, close, last_online, find_phones, qr, common_groups, biz. The others change something (block_feed stops userId seeing your posts); guarded (`dryRun`, `confirm`): reject, undo, remove, block. Send requests sparingly: Zalo restricts heavy senders.",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -4424,6 +4568,7 @@ export function registerTools(
                             "status",
                             "sent_requests",
                             "received_requests",
+                            "suggestions",
                             "send",
                             "accept",
                             "reject",
@@ -4433,13 +4578,14 @@ export function registerTools(
                             "alias_list",
                             ...Object.keys(FRIEND_EXTRA_ACTIONS),
                         ])
-                        .describe("Friend operation"),
-                    userId: z.string().min(1).optional().describe("Numeric user id (most actions)"),
-                    message: z.string().optional().describe("send: request message"),
+                        .describe("What to do"),
+                    userId: z.string().min(1).optional().describe("Numeric id (zalo_lookup_user finds it)"),
+                    message: z.string().optional().describe("send: its text"),
                     alias: z.string().max(200).optional().describe("alias: nickname ('' removes it)"),
-                    limit: z.number().int().min(1).optional().describe("list, alias_list: max entries"),
+                    limit: z.number().int().min(1).optional().describe("list, alias_list, suggestions: max entries"),
+                    details: z.boolean().optional().describe("Lists: add avatar, marks, birthday, request source"),
                     ...FRIEND_EXTRA_INPUTS,
-                    confirm: confirmInput("'reject', 'undo', 'remove' and 'block'"),
+                    confirm: confirmInput("a guarded action"),
                     ticket: ticketInput(),
                     dryRun: dryRunInput("'reject', 'undo', 'remove' and 'block'"),
                 })
@@ -4448,7 +4594,7 @@ export function registerTools(
         async (args, extra) => {
             // The actions added with the action tools run through the shared runner (src/mcp/action-tool.js).
             if (Object.hasOwn(FRIEND_EXTRA_ACTIONS, args.action)) return friendExtra(args, extra);
-            const { action, userId, message, limit, alias, confirm, dryRun, ticket } = args;
+            const { action, userId, message, limit, alias, details, confirm, dryRun, ticket } = args;
             const needsUser = ["status", "send", "accept", "reject", "undo", "alias"].includes(action);
             const target = userId === undefined ? "" : String(userId).trim();
             if (needsUser) {
@@ -4467,19 +4613,30 @@ export function registerTools(
             try {
                 switch (action) {
                     case "status":
-                        return ok({ action, ...friendStatusFrom(await api.getFriendRequestStatus(target), target) });
+                        return ok({
+                            action,
+                            ...friendStatusFrom(await api.getFriendRequestStatus(target), target, { details }),
+                        });
                     case "sent_requests": {
                         // Zalo's "none sent" (112) is an empty list, not a failure.
-                        const requests = sentRequestsFrom(await readSentRequests(api));
+                        const requests = sentRequestsFrom(await readSentRequests(api), { details });
                         return ok({ action, count: requests.length, requests });
                     }
                     case "received_requests": {
-                        const requests = receivedRequestsFrom(await api.getFriendRecommendations());
+                        const requests = receivedRequestsFrom(await api.getFriendRecommendations(), { details });
                         return ok({ action, count: requests.length, requests });
                     }
-                    case "send":
-                        await api.sendFriendRequest(message ?? "", target);
-                        return ok({ action, success: true, userId: target });
+                    case "suggestions": {
+                        const feed = await api.getFriendRecommendations();
+                        const { total, suggestions } = suggestionsFrom(feed, { details, limit });
+                        const count = suggestions.length;
+                        return ok({ action, total, count, truncated: count < total, suggestions });
+                    }
+                    case "send": {
+                        const source = requestSourceOf(args.source, { userId: target, groupId: args.groupId });
+                        const { nowFriends } = await sendRequest(api, target, message ?? "", source);
+                        return ok({ action, success: true, userId: target, ...(nowFriends && { nowFriends }) });
+                    }
                     case "accept":
                         await api.acceptFriendRequest(target);
                         return ok({ action, success: true, userId: target });
@@ -4492,7 +4649,7 @@ export function registerTools(
                     case "list": {
                         const all = await api.getAllFriends();
                         if (Array.isArray(all)) noteProfiles(all);
-                        const { total, friends } = friendsFrom(all, limit);
+                        const { total, friends } = friendsFrom(all, limit, { details });
                         return ok({ action, total, count: friends.length, truncated: friends.length < total, friends });
                     }
                     case "alias": {
@@ -4562,9 +4719,9 @@ export function registerTools(
     tools.registerTool(
         "zalo_group",
         {
-            title: "Manage Zalo Groups",
+            title: "Zalo Groups",
             description:
-                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. Changing: create, add_members, rename, avatar, add_admin, unblock_member, upgrade_community, approve, reject_member, enable_link, join, join_invite, delete_invite, invite_to. Guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaving a group with members gives `newOwner` or `randomOwner`.",
+                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaves with `newOwner` or `randomOwner`.",
             inputSchema: z
                 .object({
                     action: z
@@ -4577,9 +4734,9 @@ export function registerTools(
                             "rename",
                             ...Object.keys(GROUP_EXTRA_ACTIONS),
                         ])
-                        .describe("Group operation"),
-                    groupId: z.string().min(1).optional().describe("Group id (most actions)"),
-                    name: z.string().optional().describe("create: name; rename: new name"),
+                        .describe("What to do"),
+                    groupId: z.string().min(1).optional().describe("The group (not for links, lists)"),
+                    name: z.string().optional().describe("create, rename"),
                     userIds: z
                         .array(z.string().min(1))
                         .min(1)
@@ -4588,11 +4745,11 @@ export function registerTools(
                         .describe("User ids (create, add_members, admins, block, approve, members_info)"),
                     userId: z.string().min(1).optional().describe("User id (remove_member, transfer_owner, invite_to)"),
                     silent: z.boolean().optional().describe("leave: hide the notice from members"),
-                    newOwner: z.string().min(1).optional().describe("leave as owner: next owner's user id"),
+                    newOwner: z.string().min(1).optional().describe("leave as owner: user id of the next owner"),
                     randomOwner: z.boolean().optional().describe("leave as owner: Zalo picks the next owner"),
                     ...GROUP_EXTRA_INPUTS,
                     allowUnknown: allowUnknownInput(),
-                    confirm: confirmInput("the actions asked about first (listed above)"),
+                    confirm: confirmInput("a guarded action"),
                     ticket: ticketInput(),
                     dryRun: dryRunInput("the actions asked about first (listed above)"),
                 })
@@ -4681,6 +4838,7 @@ export function registerTools(
                         const info = groupInfoFrom(
                             await getGroupInfoWatched(api, ownIdOf(api) || null, [String(gid)]),
                             gid,
+                            { details: args.details },
                         );
                         if (!info) {
                             return err(
@@ -4700,13 +4858,15 @@ export function registerTools(
                             name: groupName,
                             added: made.added,
                             failed: made.failed,
+                            ...(made.reasons && { reasons: made.reasons }),
                         });
                     }
                     case "add_members": {
                         const change = memberChangeFrom(await api.addUserToGroup(members, gid), members);
                         if (change.done.length === 0) {
                             const why = change.errorData
-                                ? ` (Zalo's error codes: ${JSON.stringify(change.errorData)})`
+                                ? ` (Zalo's error codes: ${JSON.stringify(change.errorData)}` +
+                                  `${change.reasons ? `; ${JSON.stringify(change.reasons)}` : ""})`
                                 : "";
                             return err(
                                 `Zalo did not add any of the ${members.length} member(s) to group ${gid}${why}.`,
@@ -4718,6 +4878,7 @@ export function registerTools(
                             added: change.done,
                             failed: change.failed,
                             ...(change.errorData && { errorData: change.errorData }),
+                            ...(change.reasons && { reasons: change.reasons }),
                         });
                     }
                     case "remove_member": {
@@ -4815,7 +4976,7 @@ export function registerTools(
         {
             title: "Read From Zalo's API",
             description:
-                "Run one of Zalo's read-only endpoints no other tool covers (sticker and GIF catalogs, profile rank, block list, nickname list, search history, delivery and seen status, group quota and role, and more). Omit `name` to list them with their arguments. Nothing is changed.",
+                "Run one of Zalo's read-only endpoints no other tool covers (media galleries, sticker and GIF catalogs, profile rank, block list, search history, delivery and seen status, group quota and role, and more). Omit `name` to list them with their arguments.",
             inputSchema: z.object({
                 name: z.enum(READ_NAMES).optional().describe("The read (omit to list all)"),
                 args: z.record(z.string(), z.any()).optional().describe("Its arguments by name, ids as strings"),

@@ -49,6 +49,7 @@ import {
     encodeFrame,
     idKeysForCmd,
     readAuthFrame,
+    isReplayed,
     readHeader,
 } from "./frames.js";
 import { dispatchFrame, isDispatched } from "./dispatch.js";
@@ -298,6 +299,7 @@ export class Listener extends EventEmitter {
         const buf = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
         const head = readHeader(buf);
         if (!head) return;
+        if (isReplayed(buf)) head.replayed = true;
         const { version, cmd, subCmd } = head;
 
         // Any echo of a ping clears the guard, a bare header included: it needs no body to say the server answered.
@@ -403,7 +405,10 @@ export class Listener extends EventEmitter {
             try {
                 if (step.error) this.#report(step.error);
                 else if (step.settle) this.#settle(step.settle);
-                else this.emit(step.emit, ...step.args);
+                else {
+                    if (head.replayed) for (const arg of step.args) if (isObject(arg)) arg.catchUp = true;
+                    this.emit(step.emit, ...step.args);
+                }
             } catch (e) {
                 this.#report(e);
             }
@@ -454,6 +459,11 @@ export class Listener extends EventEmitter {
         }, every);
         this.pingInterval.unref?.();
     }
+}
+
+/** Whether an event's argument can carry `catchUp`. */
+function isObject(v) {
+    return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
 /**

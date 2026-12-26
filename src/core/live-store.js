@@ -16,6 +16,7 @@ import fs from "node:fs";
 import {
     insertMessage,
     insertMessageIfAbsent,
+    lastSenderNameIn,
     getThreadDeleteMarker,
     getThreadType,
     runInTransaction,
@@ -29,6 +30,8 @@ import {
     clearSyncState,
     setSyncState,
     setMessageStatus,
+    raiseOwnStatusUpTo,
+    recordReceipt,
     findMessageByClientId,
     getMessageById,
     clearThreadUpTo,
@@ -39,10 +42,11 @@ import {
     LIVE_GROUP_EVENT_PREFIX,
 } from "./db.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
+import { isPinEvent } from "../zalo/listener/friend-events.js";
 import { stepPause } from "./sync-v2/slices.js";
 import { emitConversationGone } from "./conversation-gone.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
-import { aliasSnapshot } from "./contact-names.js";
+import { aliasSnapshot, nameFor } from "./contact-names.js";
 import { exitReasonOf } from "./group-exit.js";
 import { recordGroupEventMembers } from "./known-ids.js";
 
@@ -518,7 +522,8 @@ export function storeLiveUndo(undo) {
  * the tombstone's `removedAs`.
  *
  * @param {object} msg - the listener's message event with msgType "chat.delete"
- * @returns {{stored: boolean, msgId?: string, reason?: string, mediaRemoved?: boolean}}
+ * @returns {{stored: boolean, msgId?: string, reason?: string, mediaRemoved?: boolean, applied?: object[]}} the first
+ *   entry that was applied (else the first), with every applied one under `applied`
  */
 export function storeLiveDelete(msg) {
     const d = msg?.data || {};
@@ -528,6 +533,7 @@ export function storeLiveDelete(msg) {
     // The account's own id, when the frame is its own (its uidFrom): a DM entry names the other side in uidTo.
     const ownId = msg?.isSelf && d.uidFrom ? String(d.uidFrom) : null;
     let first = null;
+    const applied = [];
     for (const entry of entries) {
         let r;
         try {
@@ -537,9 +543,10 @@ export function storeLiveDelete(msg) {
         } catch (e) {
             r = { stored: false, reason: e.message };
         }
+        if (r.stored) applied.push(r);
         if (!first || (r.stored && !first.stored)) first = r;
     }
-    return first;
+    return applied.length ? { ...first, applied } : first;
 }
 
 /**
@@ -896,6 +903,55 @@ const SYSTEM_LINE_EVENTS = new Set([
     "unpin_topic",
 ]);
 
+/** The system lines that say something happened to members. */
+const MEMBERSHIP_EVENTS = new Set(["join", "leave", "remove_member", "block_member", "add_admin", "remove_admin"]);
+
+/** From this many people on, a system line names the first three and counts the rest, as Zalo does. */
+const NAMES_COUNTED_FROM = 5;
+
+/**
+ * The sentence for a live membership event, in Zalo's own words ("A được B thêm vào nhóm"), or null when Zalo shows
+ * none or the event does not say who it is about: no people in it (someone who left quietly), a group's creator joining
+ * it, the owner in a list of deputies. The people come from `updateMembers[]`, our own account first; the event names
+ * who did it by uid only, and one whose name is not known is left out.
+ *
+ * @param {string} type - the event type, lower case
+ * @param {object} data - the event's data
+ * @param {{threadId: string, ownId?: string|null}} ctx
+ * @returns {string|null}
+ */
+export function groupEventSentence(type, data, { threadId, ownId = null }) {
+    if (!MEMBERSHIP_EVENTS.has(type)) return null;
+    const own = (id) => ownId !== null && String(id) === String(ownId);
+    const creator = data?.creatorId ? String(data.creatorId) : "";
+    const people = (Array.isArray(data?.updateMembers) ? data.updateMembers : [])
+        .filter((m) => m?.id && !(type === "add_admin" && String(m.id) === creator))
+        .sort((a, b) => Number(own(b.id)) - Number(own(a.id)));
+    const names = people.map((m) => (own(m.id) ? "bạn" : nameFor(m.id, m.dName)));
+    // Someone unnamed among them: the sentence would say it was only the others.
+    if (!names.length || names.some((n) => !n)) return null;
+    const by = data?.sourceId ? String(data.sourceId) : "";
+    const alone = people.length === 1 && String(people[0].id) === by;
+    if (type === "join" && alone && by === creator) return null;
+    const rest = names.length - 3;
+    const who =
+        names.length < NAMES_COUNTED_FROM ? names.join(", ") : `${names.slice(0, 3).join(", ")}, và ${rest} người nữa`;
+    const actor = !by || alone ? null : own(by) ? "bạn" : (nameFor(by) ?? lastSenderNameIn(threadId, by));
+    const did = actor ? `${actor} ` : "";
+    const line = {
+        join: () =>
+            by && !alone ? `được ${did}thêm vào nhóm` : own(people[0].id) ? "vừa tham gia nhóm" : "đã tham gia nhóm",
+        leave: () => "đã rời khỏi nhóm",
+        remove_member: () => `được ${did}xóa khỏi nhóm`,
+        block_member: () => `bị ${did}chặn khỏi nhóm này`,
+        add_admin: () =>
+            names.length === 1 && own(people[0].id) ? "đã trở thành phó nhóm" : "đã được bổ nhiệm thành phó nhóm",
+        remove_admin: () => "đã không còn là phó nhóm",
+    }[type]();
+    // Only our own "bạn" starts with a capital here: a person's name stays as they write it.
+    return `${own(people[0].id) ? `B${who.slice(1)}` : who} ${line}`;
+}
+
 /**
  * Store a live group event as the `group_event` row a sync would store.
  *
@@ -905,9 +961,10 @@ const SYSTEM_LINE_EVENTS = new Set([
  * socket delivered is thrown away.
  *
  * @param {object} event - the listener's group event
+ * @param {{ownId?: string|null}} [opts] - our uid, named "bạn" in the sentence as Zalo does
  * @returns {{stored: boolean, msgId?: string, reason?: string}}
  */
-export function storeGroupEventRow(event) {
+export function storeGroupEventRow(event, { ownId = null } = {}) {
     const type = String(event?.type || "").toLowerCase();
     if (!SYSTEM_LINE_EVENTS.has(type)) return { stored: false, reason: "not a system-line event" };
     const threadId = event?.threadId;
@@ -933,8 +990,12 @@ export function storeGroupEventRow(event) {
             senderId: String(d.sourceId || d.actorId || d.creatorId || ""),
             senderName: "",
             // The sync's text is the phone's localized sentence, which the event
-            // does not carry. Say what happened rather than invent the wording.
-            text: type === "update" && d.groupName ? `[group_event update: ${d.groupName}]` : `[group_event ${type}]`,
+            // does not carry. A membership change names its people, so say who;
+            // for the rest say what happened rather than invent the wording.
+            text:
+                type === "update" && d.groupName
+                    ? `[group_event update: ${d.groupName}]`
+                    : (groupEventSentence(type, d, { threadId: String(threadId), ownId }) ?? `[group_event ${type}]`),
             timestamp: ts,
             type: "group_event",
             raw_data: {
@@ -971,19 +1032,60 @@ const BOARD_EVENTS = new Set([
     "remind_topic",
     "accept_remind",
     "reject_remind",
+    // The server asks for the board to be read again.
+    "force_sync",
 ]);
 
 /**
- * Note that a conversation's board changed.
+ * Note that a conversation's board changed: a group's pins, notes, polls and reminders, or a 1-1 conversation's pins,
+ * which come as friend events (src/zalo/listener/friend-events.js).
  *
- * @param {object} event - the listener's group event
+ * @param {object} event - the listener's group event or friend event
  * @returns {{stale: boolean, threadId?: string}}
  */
 export function noteBoardChange(event) {
-    const type = String(event?.type || "").toLowerCase();
-    if (!BOARD_EVENTS.has(type)) return { stale: false };
-    const threadId = event?.threadId;
-    if (threadId === undefined || threadId === null) return { stale: false };
+    const type = String(event?.type ?? "").toLowerCase();
+    if (!BOARD_EVENTS.has(type) && !isPinEvent(event)) return { stale: false };
+    return markBoardStale(event?.threadId);
+}
+
+/** The message a poll's news come as in its group: created, voted, locked. */
+const POLL_MSG_TYPE = "group.poll";
+
+/**
+ * Note that a poll changed, from the message that says so. Polls are on the group's board, and no board event names them.
+ *
+ * @param {object} msg - the listener's message event
+ * @returns {{stale: boolean, threadId?: string, action?: string|null, itemId?: string|null, title?: string|null}}
+ */
+export function notePollMessage(msg) {
+    if (msg?.data?.msgType !== POLL_MSG_TYPE) return { stale: false };
+    const c = msg.data.content;
+    let params = c?.params;
+    if (typeof params === "string") {
+        try {
+            params = JSON.parse(params);
+        } catch {
+            params = null;
+        }
+    }
+    const text = (v) => (v === undefined || v === null || v === "" ? null : String(v));
+    return {
+        ...markBoardStale(msg.threadId),
+        action: text(c?.action),
+        itemId: text(params?.pollId ?? params?.poll_id ?? params?.id),
+        title: text(params?.question ?? params?.title ?? c?.title),
+    };
+}
+
+/**
+ * Flag a conversation's board for the next `sync-boards`.
+ *
+ * @param {string|null|undefined} threadId
+ * @returns {{stale: boolean, threadId?: string}}
+ */
+export function markBoardStale(threadId) {
+    if (threadId === undefined || threadId === null || threadId === "") return { stale: false };
     try {
         // A key per thread, so `sync-boards` can refresh only what moved rather
         // than walking every conversation again.
@@ -1002,32 +1104,79 @@ export function noteBoardChange(event) {
  * receipts that arrive afterwards. These events are the live half of the same
  * field, not UI noise.
  *
+ * A receipt covers every message up to the one it names, so with `ownId` the account's own messages before it are raised
+ * too, as Zalo shows them, and how far each person has read is kept (src/core/db.js `recordReceipt`).
+ *
  * @param {Array<object>|object} payload - listener seen/delivered event
  * @param {number} status - Sync2 MessageStatus (4 received, 5 seen)
- * @returns {{updated: number}}
+ * @param {{ownId?: string|null}} [opts]
+ * @returns {{updated: number, moved: Array<{threadId: string, isGroup: boolean, userId: string, msgId: string,
+ *   status: "delivered"|"seen"}>}} `moved`: who read, or was sent, further than was known (needs `ownId`)
  */
-export function storeReceipts(payload, status) {
+export function storeReceipts(payload, status, { ownId = null } = {}) {
     const list = Array.isArray(payload) ? payload : payload ? [payload] : [];
+    const seen = Number(status) >= 5;
+    const moved = [];
     const each = () => {
         let updated = 0;
+        moved.length = 0;
+        // The newest message a receipt names, per conversation: the older ones follow from it once.
+        const upTo = new Map();
         for (const entry of list) {
             const d = entry?.data || entry || {};
             const msgId = d.msgId ?? d.globalMsgId;
             if (msgId === undefined || msgId === null) continue;
             try {
                 updated += setMessageStatus(String(msgId), status).changes || 0;
+                if (!ownId || !/^\d+$/.test(String(msgId)) || !entry?.threadId) continue;
+                const threadId = String(entry.threadId);
+                const users = receiptUsers(d, seen, threadId).filter((u) => u !== String(ownId));
+                if (!users.length) continue;
+                const before = upTo.get(threadId);
+                if (!before || BigInt(msgId) > BigInt(before)) upTo.set(threadId, String(msgId));
+                for (const userId of users) {
+                    if (recordReceipt({ threadId, userId, msgId: String(msgId), seen }))
+                        moved.push({
+                            threadId,
+                            isGroup: entry.type === 1,
+                            userId,
+                            msgId: String(msgId),
+                            status: seen ? "seen" : "delivered",
+                        });
+                }
             } catch {
                 /* one bad receipt must not stop the rest */
+            }
+        }
+        for (const [threadId, msgId] of upTo) {
+            try {
+                updated += raiseOwnStatusUpTo({ threadId, ownId, msgId, status });
+            } catch {
+                /* the named rows are raised already */
             }
         }
         return updated;
     };
     // A burst of receipts (hundreds after a reconnect) in one commit, not one each: every commit is a synced write.
     // Raising a status is idempotent, so a transaction that could not be had is simply done receipt by receipt.
-    if (list.length < 2) return { updated: each() };
+    if (list.length < 2 && !ownId) return { updated: each(), moved };
     try {
-        return { updated: runInTransaction(each) };
+        return { updated: runInTransaction(each), moved };
     } catch {
-        return { updated: each() };
+        return { updated: each(), moved };
     }
+}
+
+/**
+ * Who a receipt is of: the people it lists, else, in a 1-1 conversation, the other person.
+ *
+ * @param {object} d - the receipt's data
+ * @param {boolean} seen
+ * @param {string} threadId
+ * @returns {string[]}
+ */
+function receiptUsers(d, seen, threadId) {
+    const named = seen && d.seenUids?.length ? d.seenUids : (d.deliveredUids ?? d.seenUids);
+    if (Array.isArray(named) && named.length) return [...new Set(named.map(String))].filter((u) => /^\d+$/.test(u));
+    return d.groupId === undefined ? [threadId] : [];
 }

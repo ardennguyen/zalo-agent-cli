@@ -1134,15 +1134,14 @@ describe("zalo_send_message composes mentions and quotes", () => {
         assert.equal(api.calls.length, 0, "a half-built quote must not go out as a plain message");
     });
 
-    it("refuses to quote a non-text message instead of raising a ZaloApiError", async () => {
-        // A sync-restored photo caches the placeholder "[Hình ảnh]" as its text,
-        // so the guard has to be the row's type, not the shape of its content.
-        cacheMsg({ msgId: "m1", type: "photo", text: "[Hình ảnh]" });
+    it("refuses to quote a kind it cannot rebuild instead of raising a ZaloApiError", async () => {
+        // The guard is the row's type, not the shape of its content: a poll caches a sentence as its text.
+        cacheMsg({ msgId: "m1", type: "poll", text: "[Poll] lunch" });
         const api = recordingApi();
         const r = await send({ threadId: "g1", text: "đẹp quá", quoteMsgId: "m1" }, api);
 
         assert.equal(r.isError, true);
-        assert.match(r.content[0].text, /only supports quote-replies to text messages/i);
+        assert.match(r.content[0].text, /this kind of message cannot be quoted/i);
         assert.equal(api.calls.length, 0);
     });
 
@@ -1393,6 +1392,12 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         assert.equal(next.nextCursor, null);
         assert.equal(next.counts, undefined, "the tabs' numbers come with the first page only");
 
+        const uncounted = payloadOf(
+            await server.call("zalo_search_messages", { query: "duoc", limit: 2, counts: false }),
+        );
+        assert.equal("counts" in uncounted, false, "not counted when told not to");
+        assert.equal(uncounted.count, 2);
+
         const exact = payloadOf(await server.call("zalo_search_messages", { query: "duoc", accents: "exact" }));
         assert.deepEqual(
             exact.messages.map((m) => m.msgId),
@@ -1537,36 +1542,33 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         });
     });
 
-    it("zalo_forward_message forwards a cached link or card to the target thread", async () => {
+    it("zalo_forward_message forwards a shared contact as a new card, with its ids", async () => {
         insertMessage({
-            msgId: "m_link",
+            msgId: "m_card",
             threadId: "g1",
             senderId: "u2",
             senderName: "Anh Minh",
-            text: "https://example.com",
+            text: "",
             timestamp: 1600,
             type: "link",
-            raw_data: JSON.stringify({ cliMsgId: "cli_l", content: { href: "https://example.com" } }),
+            raw_data: JSON.stringify({ cliMsgId: "cli_l", content: { action: "recommened.user", params: "u9" } }),
         });
 
         let seen;
         const { server } = register({
             api: {
-                sendLink: async (opts, tid, type) => {
+                sendCard: async (opts, tid, type) => {
                     seen = { opts, tid, type };
-                    return { msgId: "fwd_1" };
+                    return { msgId: "fwd_1", cliMsgId: "cli_f" };
                 },
             },
         });
 
-        const out = payloadOf(await server.call("zalo_forward_message", { msgId: "m_link", threadId: "u2" }));
+        const out = payloadOf(await server.call("zalo_forward_message", { msgId: "m_card", threadId: "u2" }));
         assert.equal(out.success, true);
-        assert.equal(out.kind, "link");
-        assert.deepEqual(seen, {
-            opts: { link: "https://example.com" },
-            tid: "u2",
-            type: 0,
-        });
+        assert.equal(out.kind, "card");
+        assert.deepEqual(out.sent, [{ msgId: "fwd_1", cliMsgId: "cli_f" }]);
+        assert.deepEqual(seen, { opts: { userId: "u9" }, tid: "u2", type: 0 });
     });
 
     it("zalo_reminder dispatches create, list, info, responses, edit, and remove", async () => {
@@ -1633,6 +1635,41 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
             await server.call("zalo_reminder", { action: "remove", reminderId: "r1", threadId: "g1", confirm: true }),
         );
         assert.equal(removed.success, true);
+    });
+
+    it("zalo_reminder takes days, yearly and only me, and hands on just what was given", async () => {
+        const calls = [];
+        const record = (name) => async (opts) => {
+            calls.push([name, opts]);
+            return { id: "r1" };
+        };
+        const { server } = register({
+            api: { createReminder: record("create"), editReminder: record("edit") },
+        });
+        const base = { threadId: "g1", threadType: "group", title: "T", time: 1800000000000 };
+        const weekly = payloadOf(await server.call("zalo_reminder", { action: "create", ...base, days: ["MO"] }));
+        assert.equal(weekly.repeat, "weekly", "days alone mean weekly");
+        const yearly = { action: "create", ...base, repeat: "yearly", onlyMe: true };
+        assert.equal(payloadOf(await server.call("zalo_reminder", yearly)).repeat, "yearly");
+        await server.call("zalo_reminder", { action: "edit", reminderId: "r1", ...base });
+        const at = { title: "T", startTime: 1800000000000 };
+        assert.deepEqual(calls, [
+            ["create", { ...at, emoji: "⏰", days: ["MO"] }],
+            ["create", { ...at, emoji: "⏰", repeat: 4, onlyMe: true }],
+            // Red if an edit named a repeat nobody asked for: it would reset the reminder's own.
+            ["edit", { ...at, topicId: "r1" }],
+        ]);
+        const bad = await server.call("zalo_reminder", { action: "create", ...base, repeat: "daily", days: ["MO"] });
+        assert.match(bad.content[0].text, /weekly repeat only/);
+        assert.equal(calls.length, 3, "nothing was sent");
+    });
+
+    it("zalo_reminder answer is a group's only and needs an answer", async () => {
+        const { server } = register({ api: {} });
+        const ask = async (args) =>
+            (await server.call("zalo_reminder", { action: "answer", reminderId: "r1", ...args })).content[0].text;
+        assert.match(await ask({ threadId: "u1", threadType: "dm", answer: "accept" }), /Only a group/);
+        assert.match(await ask({ threadId: "g1", threadType: "group" }), /answer is required/);
     });
 
     it("zalo_note dispatches create, edit, and list", async () => {
@@ -1753,6 +1790,79 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         calls.length = 0;
         await server.call("zalo_reminder", { action: "list", threadId: "u1", threadType: "dm", page: 2, count: 2 });
         assert.deepEqual(calls, [[{ page: 2, count: 2 }, "u1", 0]]);
+    });
+
+    it("zalo_reminder list says why it could not read, instead of an empty list", async () => {
+        const refuse = async () => {
+            throw new Error("Not a member");
+        };
+        const { server } = register({ api: { getListReminder: refuse } });
+        for (const paging of [{}, { page: 1 }]) {
+            const r = await server.call("zalo_reminder", {
+                action: "list",
+                threadId: "g1",
+                threadType: "group",
+                ...paging,
+            });
+            assert.equal(r.isError, true);
+            assert.match(r.content[0].text, /Not a member/);
+        }
+    });
+
+    it("zalo_note removes a note only when confirmed, and lists a DM's pins", async () => {
+        const removed = [];
+        const { server } = register({
+            api: {
+                removeNote: async (...args) => removed.push(args),
+                getFriendBoardList: async () => ({ data: [{ id: "7", type: 2, params: '{"title":"hi"}' }] }),
+            },
+        });
+        const remove = { action: "remove", groupId: "g1", noteId: "41" };
+        const held = await server.call("zalo_note", remove);
+        assert.equal(held.isError, true);
+        assert.deepEqual(removed, []);
+        assert.equal(payloadOf(await server.call("zalo_note", { ...remove, confirm: true })).success, true);
+        assert.deepEqual(removed, [["41", "g1"]]);
+        const pins = payloadOf(await server.call("zalo_note", { action: "list", threadId: "u1", threadType: "dm" }));
+        assert.deepEqual(pins.items, [{ boardType: 2, data: { id: "7", type: 2, params: { title: "hi" } } }]);
+    });
+
+    it("zalo_poll takes 2 to 30 options, pins on request, and names the voters with details", async () => {
+        const sent = [];
+        const { server } = register({
+            api: {
+                createPoll: async (opts) => {
+                    sent.push(opts);
+                    return { poll_id: 1 };
+                },
+                getPollDetail: async () => ({ poll_id: 1, options: [{ voters: ["u8", "u9"] }, { voters: ["u8"] }] }),
+                zpwServiceMap: {},
+                getGroupMembersInfo: async () => ({ profiles: { u8_0: { zaloName: "Lan" } } }),
+            },
+        });
+        const create = (n, more) => {
+            const options = Array.from({ length: n }, (_, i) => `o${i}`);
+            return server.call("zalo_poll", { action: "create", groupId: "g1", question: "Q", options, ...more });
+        };
+        assert.equal((await create(1)).isError, true);
+        assert.match((await create(31)).content[0].text, /at most 30/);
+        // The poll exists by then: a pin that fails (no board host here) is said, not thrown.
+        const pinned = payloadOf(await create(30, { pin: true }));
+        assert.deepEqual([pinned.success, typeof pinned.pinError], [true, "string"]);
+        assert.equal("pinError" in payloadOf(await create(2)), false);
+        assert.deepEqual(
+            sent.map((o) => o.pin),
+            [true, undefined],
+        );
+        const info = payloadOf(await server.call("zalo_poll", { action: "info", pollId: 1, details: true }));
+        assert.deepEqual(
+            info.voters.map((v) => [v.userId, v.zaloName]),
+            [
+                ["u8", "Lan"],
+                ["u9", null],
+            ],
+        );
+        assert.equal("voters" in payloadOf(await server.call("zalo_poll", { action: "info", pollId: 1 })), false);
     });
 
     it("zalo_poll dispatches create, info, vote, unvote, add_options, lock, and share", async () => {
@@ -2130,6 +2240,37 @@ describe("zalo_friend", () => {
         assert.deepEqual([all.count, all.truncated], [3, false]);
     });
 
+    it("suggestions lists the people Zalo suggests, not the requests, and details reaches every list", async () => {
+        const pic = "https://pic.example/a.jpg";
+        const person = { avatar: pic, zaloName: "N" };
+        const fa = friendApi({
+            getFriendRecommendations: {
+                recommItems: [
+                    { dataInfo: { ...person, userId: "1", recommType: 1, recommSrc: 1 } },
+                    { dataInfo: { ...person, userId: "2", recommType: 2, recommInfo: { source: 31 } } },
+                    { dataInfo: { ...person, userId: "3", recommType: 1 } },
+                ],
+            },
+            getSentFriendRequest: { [U]: { ...person, userId: U, fReqInfo: { src: 32 } } },
+            getAllFriends: [{ ...person, userId: "4", sdob: "02/01/1990" }],
+        });
+        const plain = payloadOf(await call(fa, { action: "suggestions", limit: 1 }));
+        assert.deepEqual(plain, {
+            action: "suggestions",
+            total: 2,
+            count: 1,
+            truncated: true,
+            suggestions: [{ userId: "1", displayName: "N", alias: null, zaloName: "N" }],
+        });
+        const detailed = async (action) => payloadOf(await call(fa, { action, details: true }));
+        // Red if `details` is dropped on the way to any of the lists.
+        assert.equal((await detailed("suggestions")).suggestions[1].avatar, pic);
+        const received = (await detailed("received_requests")).requests;
+        assert.deepEqual([received.length, received[0].avatar, received[0].source], [1, pic, "group"]);
+        assert.equal((await detailed("sent_requests")).requests[0].source, "card");
+        assert.equal((await detailed("list")).friends[0].birthday, "02/01/1990");
+    });
+
     it("list with no limit returns every friend, past the old default of 200", async () => {
         const many = Array.from({ length: 250 }, (_, i) => ({ userId: String(i + 1), lastActionTime: i }));
         const all = payloadOf(await call(friendApi({ getAllFriends: many }), { action: "list" }));
@@ -2497,6 +2638,12 @@ describe("zalo_group", () => {
             failed: [U2],
             errorData: { 270: [U2] },
         });
+        // A code whose meaning is known is also said in words.
+        const waiting = groupApi({ addUserToGroup: { errorMembers: [U2], error_data: { 240: [U2] } } });
+        assert.deepEqual(
+            payloadOf(await call(waiting, { action: "add_members", groupId: G, userIds: [U1, U2] })).reasons,
+            { 240: "waiting for an admin's approval" },
+        );
         // Zalo's reply is a success even when it took nobody; the tool must not say so.
         const all = await call(groupApi({ addUserToGroup: { errorMembers: [U1], error_data: { 270: [U1] } } }), {
             action: "add_members",

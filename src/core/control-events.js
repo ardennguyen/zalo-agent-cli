@@ -15,6 +15,17 @@
  *   `toUid`, `editorUid`, `emoji`, `params` with the title, `startTime`, `duration`, `repeat`, `color`, `createTime`,
  *   `editTime`). This writes the row `sync-boards` would write (under the other end of the DM, type `dm`) and reports
  *   it. Not verified against a live payload: the field names are Zalo's.
+ * - **`oneone` / `remind_reminder11`** (`{user_id, remindType, msg}`). A reminder of a 1-1 conversation falls due: `remindType`
+ *   0 is 30 minutes before, 2 a day before, anything else now. Reports a `reminder_due` event. A group's comes as the group
+ *   event `remind_topic`, with the same three times ({@link reminderDueOf} reads both).
+ * - **`auto_reply`**. The auto-reply rules changed. Reports an `auto_reply_changed` event; `auto-reply list` reads them.
+ * - **`transfer`** (`create`, `update`, `delete`): the account's saved bank accounts changed: `bank_accounts_changed`.
+ * - **`oa` / `block`, `unblock`** (`{uids}`): official accounts blocked or unblocked: `oa_block_changed`.
+ * - **`sticker` / `sync`** (`{version, stickerCates}`): the account's sticker packs changed: `stickers_changed`.
+ * - **`poll`**: a poll of the group `idTo` changed: the group's stored board is marked stale, and `poll_changed` reported.
+ * - **`conv_settings` / `update_block_sharing`** (`{threadId, isGroup, isEnabled, fromId, ts}`): copying and forwarding a
+ *   conversation's content was blocked or allowed: `block_sharing_changed`; nothing is stored.
+ *   None of these five was seen live: the field names are Zalo's.
  * - **`my_settings` / `update`**. Zalo merges the changed settings into its store. This reports them as a
  *   `settings_changed` event (`listen --events settings`); nothing is stored.
  * - **`user_devices` / `update_user_devices`**. A trusted device checks the new, signed device list it
@@ -43,11 +54,14 @@
  * (`encIdentity`, `encAccSign`) is removed from it first, as `account devices` never prints it.
  *
  * A control can come twice (live, then again in a replayed `603` page): one already seen (by its action id) is skipped.
+ * The events of a replayed page carry `catchUp: true`: they happened while the client was away.
  * `listen` and `mcp start` both build one (AGENTS.md §13); only `listen` prints the events.
  */
 import { removeReminder, upsertReminder } from "./db.js";
+import { markBoardStale } from "./live-store.js";
 import { describeSettingChanges } from "./profile-settings.js";
 import { readControls } from "../zalo/queues/control-queue.js";
+import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
 
 /** The control push that carries them. */
 export const CMD_PUSH_CONTROLS = 601;
@@ -187,6 +201,36 @@ export function reminderRowOf(d, threadId) {
     };
 }
 
+/** When a reminder falls due, by Zalo's `remindType`; any other value is "now". */
+const DUE_WHEN = Object.freeze({ 0: "in_30_minutes", 2: "in_1_day" });
+
+/**
+ * A reminder that falls due, as the `reminder_due` event: a 1-1 control's data, or a group's `remind_topic` data.
+ *
+ * @param {object|null} data
+ * @param {{threadId: string|null, threadType: "dm"|"group", ts?: number|null}} where
+ * @returns {{event: "reminder_due", threadId: string|null, threadType: string, reminderId: string|null,
+ *   when: "now"|"in_30_minutes"|"in_1_day", title: string|null, emoji: string|null, startTime: number|null, ts: number|null}}
+ */
+export function reminderDueOf(data, { threadId, threadType, ts = null }) {
+    const topic = data?.groupTopic ?? data?.topic ?? {};
+    const d = { ...topic, ...(data ?? {}) };
+    const msg = str(d.msg)
+        ?.trim()
+        .replace(/^"(.*)"$/s, "$1");
+    return {
+        event: "reminder_due",
+        threadId,
+        threadType,
+        reminderId: str(d.reminderId ?? d.topicId ?? d.id),
+        when: DUE_WHEN[num(d.remindType)] ?? "now",
+        title: msg || str(paramsOf(d)?.title),
+        emoji: str(d.emoji),
+        startTime: num(d.startTime) || null,
+        ts: ts ?? num(d.time),
+    };
+}
+
 /** A number, or null for anything that is not one. */
 const num = (v) => (v === undefined || v === null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 
@@ -295,6 +339,25 @@ export function autoDeleteEvent(c) {
 }
 
 /**
+ * A `conv_settings/update_block_sharing` control as an event.
+ *
+ * @param {{data: object|null, ts: number|null}} c
+ * @returns {object}
+ */
+export function blockSharingEvent(c) {
+    const d = c.data || {};
+    return {
+        event: "block_sharing_changed",
+        threadId: str(d.threadId),
+        threadType: threadTypeOf(num(d.isGroup) === 1),
+        blocked: num(d.isEnabled) === 1,
+        by: str(d.fromId),
+        ts: num(d.ts) ?? c.ts,
+        control: c.data,
+    };
+}
+
+/**
  * Apply and report the controls of one `601` frame.
  *
  * @param {object} args
@@ -303,8 +366,10 @@ export function autoDeleteEvent(c) {
  * @param {Set<string>} [args.seen] - action ids already handled (updated)
  * @param {typeof removeReminder} [args.remove]
  * @param {typeof upsertReminder} [args.upsert]
+ * @param {(threadId: string) => object} [args.stale] - marks a conversation's stored board stale
  * @param {(line: string) => void} [args.say]
  * @param {() => number} [args.now] - to tell a mute that has already run out
+ * @param {boolean} [args.catchUp] - the frame is a replayed page: each event says so
  * @returns {object[]} the events, in the frame's order (a frame's mute changes come last, one per conversation)
  */
 export function applyControlEvents({
@@ -313,8 +378,10 @@ export function applyControlEvents({
     seen = new Set(),
     remove = removeReminder,
     upsert = upsertReminder,
+    stale = markBoardStale,
     say = () => {},
     now = Date.now,
+    catchUp = false,
 }) {
     const out = [];
     // A frame's mute controls are read together: the last one per conversation wins.
@@ -348,6 +415,36 @@ export function applyControlEvents({
             deviceChanges++;
             lastDevices = ev;
             out.push(ev);
+        } else if (c.kind === "auto-reply") {
+            out.push({ event: "auto_reply_changed", act: c.act, ts: c.ts });
+        } else if (c.kind === "bank-accounts") {
+            out.push({ event: "bank_accounts_changed", act: c.act, ts: c.ts });
+        } else if (c.kind === "oa-block") {
+            const uids = Array.isArray(c.data?.uids) ? c.data.uids : [];
+            out.push({
+                event: "oa_block_changed",
+                blocked: c.act === "block",
+                userIds: uids.map(str).filter(Boolean),
+                ts: c.ts,
+            });
+        } else if (c.kind === "stickers") {
+            out.push({ event: "stickers_changed", version: num(c.data?.version), ts: c.ts });
+        } else if (c.kind === "poll") {
+            if (!c.idTo) continue;
+            stale(c.idTo);
+            out.push({
+                event: "poll_changed",
+                threadId: c.idTo,
+                threadType: "group",
+                act: c.act || null,
+                by: c.uidFrom,
+                ts: c.ts,
+            });
+        } else if (c.kind === "block-sharing") {
+            if (str(c.data?.threadId)) out.push(blockSharingEvent(c));
+        } else if (c.act === "remind_reminder11") {
+            const threadId = str(c.data?.user_id);
+            out.push({ ...reminderDueOf(c.data, { threadId, threadType: "dm", ts: c.ts }), control: c.data });
         } else if (c.kind === "reminder" && c.act !== "remove_reminder11") {
             const d = c.data || {};
             const threadId = reminderThreadOf(d, ownId);
@@ -403,6 +500,7 @@ export function applyControlEvents({
         }
     }
     if (mutes.length) out.push(...muteEvents(mutes, now()));
+    if (catchUp) for (const ev of out) ev.catchUp = true;
     if (deviceChanges) {
         say(
             "the account's device list changed" +
@@ -421,12 +519,19 @@ export const CONTROL_EVENT_KINDS = Object.freeze({
     reminder_created: "reminder",
     reminder_updated: "reminder",
     reminder_removed: "reminder",
+    reminder_due: "reminder",
+    auto_reply_changed: "auto-reply",
     devices_changed: "devices",
     settings_changed: "settings",
     mute_changed: "conversation",
     labels_changed: "conversation",
     archived_changed: "conversation",
     auto_delete_changed: "conversation",
+    block_sharing_changed: "conversation",
+    poll_changed: "conversation",
+    bank_accounts_changed: "settings",
+    oa_block_changed: "settings",
+    stickers_changed: "settings",
     quick_messages_changed: "quick-message",
 });
 
@@ -453,6 +558,22 @@ export function describeControlEvent(ev) {
             return `Reminder edited: ${ev.title ?? ev.reminderId ?? "?"} in ${ev.threadId ?? "?"}`;
         case "reminder_removed":
             return `Reminder removed: ${ev.reminderId ?? "?"} in ${ev.threadId ?? "?"}`;
+        case "reminder_due":
+            return `Reminder ${{ now: "due now", in_30_minutes: "due in 30 minutes", in_1_day: "due in a day" }[ev.when]}: ${
+                ev.title ?? ev.reminderId ?? "?"
+            } in ${ev.threadId ?? "?"}`;
+        case "auto_reply_changed":
+            return "Auto-reply rules changed on another device — see `zalo-agent auto-reply list`";
+        case "bank_accounts_changed":
+            return "The account's saved bank accounts changed on another device — see `zalo-agent bank list`";
+        case "oa_block_changed":
+            return `Official account ${ev.blocked ? "blocked" : "unblocked"}: ${ev.userIds.join(", ") || "?"}`;
+        case "stickers_changed":
+            return "The account's sticker packs changed on another device";
+        case "poll_changed":
+            return `Poll changed in ${ev.threadId} — run sync-boards to refresh`;
+        case "block_sharing_changed":
+            return `Copying and forwarding ${ev.blocked ? "blocked" : "allowed"} in ${ev.threadId}`;
         case "devices_changed":
             return "The account's device list changed — see `zalo-agent account devices`";
         case "settings_changed":
@@ -478,6 +599,13 @@ export function describeControlEvent(ev) {
     }
 }
 
+/** Whether a control frame says Zalo dropped or reset a control queue, so a change may never arrive. */
+function queueLost(data) {
+    const reset = data?.resetLastActionId;
+    if (reset && String(reset) !== "0") return true;
+    return Object.values(data?.queueStatus ?? {}).some((q) => Number(q?.evict) === 1);
+}
+
 /**
  * Handle these controls from a socket tap, for one account.
  *
@@ -497,6 +625,7 @@ export function attachControlEvents({
     log = (line) => console.error(line),
     remove = removeReminder,
     upsert = upsertReminder,
+    getApi = () => null,
 }) {
     const say = (line) => {
         try {
@@ -506,14 +635,40 @@ export function attachControlEvents({
         }
     };
     const seen = new Set();
+    /** Changes may have been missed: the auto-delete times are read again (src/zalo/custom/send-settings.js). */
+    const forgetTimes = () => {
+        try {
+            getApi()?.sendSettings?.forget();
+        } catch (e) {
+            say(`could not forget the auto-delete times: ${e?.message || e}`);
+        }
+    };
+    const offConnect = tap.on(CMD_AUTHEN, forgetTimes);
     const off = tap.on(CMD_PUSH_CONTROLS, (frame) => {
+        if (queueLost(frame?.data)) forgetTimes();
         let events = [];
         try {
-            events = applyControlEvents({ data: frame?.data, ownId, seen, remove, upsert, say });
+            events = applyControlEvents({
+                data: frame?.data,
+                ownId,
+                seen,
+                remove,
+                upsert,
+                say,
+                catchUp: Boolean(frame?.catchUp),
+            });
         } catch (e) {
             say(`could not read a control frame: ${e?.message || e}`);
         }
         for (const ev of events) {
+            if (ev.event === "auto_delete_changed") {
+                // The next message here carries the new time (src/zalo/custom/send-settings.js).
+                try {
+                    getApi()?.sendSettings?.setTtl(ev.threadId, ev.threadType === "group", ev.ttl);
+                } catch (e) {
+                    say(`could not note an auto-delete change: ${e?.message || e}`);
+                }
+            }
             try {
                 onEvent(ev);
             } catch (e) {
@@ -521,5 +676,10 @@ export function attachControlEvents({
             }
         }
     });
-    return { stop: off };
+    return {
+        stop() {
+            off();
+            offConnect();
+        },
+    };
 }

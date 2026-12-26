@@ -168,7 +168,7 @@ const COMMAND_SURFACE = {
     reminder: ["create", "list", "info", "responses", "edit", "remove"],
     "auto-reply": ["list", "create", "update", "delete"],
     "quick-msg": ["list", "add", "update", "remove"],
-    label: ["list", "create", "rename", "delete", "update"],
+    label: ["list", "create", "rename", "assign", "unassign", "reorder", "delete", "update"],
     cloud: ["ls", "plan", "apply", "get", "key"],
     bank: ["list", "accounts", "add", "update", "remove"],
     file: ["put", "list", "info", "delete"],
@@ -370,8 +370,8 @@ const FLAG_CONTRACT = {
     "sync-reactions": ["--wait", "--pages", "--no-removals"],
     "sync-boards": ["--thread", "--limit", "--concurrency", "--no-reminders", "--no-boards"],
     "sync-cloud": ["--pages", "--page-size", "--resume", "--full", "--dry-run"],
-    "msg send": ["--type", "--mention", "--quote", "--style", "--md", "--react", "--urgency"],
-    "msg react": ["--cli-msg-id", "--type"],
+    "msg send": ["--type", "--mention", "--quote", "--style", "--styles", "--mentions", "--md", "--react", "--urgency"],
+    "msg react": ["--cli-msg-id", "--type", "--remove"],
     "msg pin": ["--type"],
     "msg unpin": ["--type"],
     "msg send-qr-transfer": ["--bank", "--amount", "--content", "--template", "--type"],
@@ -403,7 +403,8 @@ const FLAG_CONTRACT = {
     "bank accounts": ["--page", "--limit"],
     "bank add": ["--bank", "--name"],
     "bank update": ["--bank", "--name"],
-    "conv recent": ["--limit", "--friends-only", "--groups-only"],
+    "conv recent": ["--limit", "--friends-only", "--groups-only", "--state"],
+    "msg sticker-list": ["--details"],
     // --type picks the payload: seenv2 and the conversation ids differ for a
     // group ("g<id>", type 1) and a DM ("u<id>", type 0).
     // --read: a read mark on Zalo is asked for, never a side effect (without it nothing is sent).

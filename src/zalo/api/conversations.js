@@ -308,11 +308,20 @@ export function conversationMethods(s) {
     const updateAutoDeleteChat = async (ttl, threadId, threadType = THREAD_TYPE.USER) => {
         const type = threadTypeOf(threadType);
         const group = type === THREAD_TYPE.GROUP;
-        return s.call(AUTO_DELETE_SET, {
-            threadId: group ? bareGroupId(threadId) : String(threadId),
-            isGroup: group ? 1 : 0,
-            ttl,
-        });
+        const settings = s.api?.sendSettings;
+        try {
+            const answer = await s.call(AUTO_DELETE_SET, {
+                threadId: group ? bareGroupId(threadId) : String(threadId),
+                isGroup: group ? 1 : 0,
+                ttl,
+            });
+            // The next message here carries the new time (custom/send-settings.js).
+            settings?.setTtl(threadId, group, ttl);
+            return answer;
+        } catch (e) {
+            settings?.forget(); // without an answer the change may have been made all the same
+            throw e;
+        }
     };
 
     return {

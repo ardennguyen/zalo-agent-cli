@@ -1,5 +1,5 @@
 /**
- * A forwarded voice or video is re-sent by its hosted URL (`sendVoice` / `sendVideo`). A voice goes out as Zalo
+ * A forwarded voice or video is re-sent by its hosted URL (`forwardMedia`). A voice goes out as Zalo
  * forwards one: its URL and the m4a URL from `params.m4a`, no size and no HEAD to the file's host. A video still
  * needs a size, which the engine asks the host for with a HEAD unless it is given one; a cached message often knows
  * it already (its params, or the copy the media downloader saved), so `msg forward` and `zalo_forward_message` hand
@@ -137,33 +137,84 @@ describe("msg forward of a cached voice or video", () => {
                 assert.deepEqual(HEADS(r.requests), [], r.all);
                 const sends = requestsTo(r.requests, "/api/message/forward");
                 assert.equal(sends.length, 1, r.all);
-                assert.deepEqual(JSON.parse(sends[0].params.msgInfo), { voiceUrl: VOICE_URL, m4aUrl });
+                const { reference, ...info } = JSON.parse(sends[0].params.msgInfo);
+                assert.deepEqual(info, { voiceUrl: VOICE_URL, m4aUrl });
+                assert.equal(JSON.parse(reference).type, 3, "it names the message it came from");
             });
         });
     }
 
     it("a video with no geometry goes out as 1280x720, with its cached size and no HEAD", async () => {
-        await checkOffline(["msg", "forward", VIDEO_NO_GEOMETRY, PEER, "-t", "0"], {}, (r) => {
+        const responses = { "/api/message/renewlink": { fileUrl: `${VIDEO_URL}?new=1` } };
+        await checkOffline(["msg", "forward", VIDEO_NO_GEOMETRY, PEER, "-t", "0"], { responses }, (r) => {
             assert.deepEqual(HEADS(r.requests), [], r.all);
             const sends = requestsTo(r.requests, "/api/message/forward");
             assert.equal(sends.length, 1, r.all);
             const info = JSON.parse(sends[0].params.msgInfo);
             assert.deepEqual([info.width, info.height, info.fileSize, info.duration], [1280, 720, 9000, 4000]);
+            assert.equal(info.videoUrl, `${VIDEO_URL}?new=1`, "the renewed address is what goes out");
         });
     });
 });
 
+describe("msg forward of a cached link", () => {
+    it("goes through mforward with the preview it already has: no page is read again", async () => {
+        seedAccount();
+        seedThread(PEER, "dm");
+        seedThread(SOURCE, "dm");
+        const content = { href: "https://shop.example/a", title: "look", description: "D", thumb: THUMB_URL };
+        seedMedia("7100000000087", "link", { ...content, params: J({ src: "shop.example" }) });
+        await checkOffline(["msg", "forward", "7100000000087", PEER, "-t", "0"], {}, (r) => {
+            assert.equal(requestsTo(r.requests, "/api/message/parselink").length, 0, r.all);
+            const [send] = requestsTo(r.requests, "/api/message/mforward");
+            assert.ok(send, r.all);
+            assert.equal(String(send.params.msgType), "3");
+            const info = JSON.parse(send.params.msgInfo);
+            assert.deepEqual(
+                [info.link, info.linkDesc, info.linkThumb, info.message],
+                [content.href, "D", THUMB_URL, "look"],
+            );
+        });
+    });
+});
+
+describe("msg forward --json", () => {
+    const FORWARD = ["--json", "msg", "forward", "7100000000088", PEER, "-t", "0"];
+    before(() => {
+        seedAccount();
+        seedThread(PEER, "dm");
+        seedThread(SOURCE, "dm");
+        seedMedia("7100000000088", "link", { href: "https://shop.example/b", title: "look" });
+    });
+
+    it("pairs each sent msgId with the clientId that went out, which `msg undo` needs", async () => {
+        await checkOffline(FORWARD, {}, (r) => {
+            const [send] = requestsTo(r.requests, "/api/message/mforward");
+            const { sent } = JSON.parse(r.stdout);
+            assert.equal(sent.length, 1);
+            assert.match(sent[0].msgId, /^\d+$/);
+            assert.equal(sent[0].cliMsgId, String(send.params.toIds[0].clientId));
+        });
+    });
+
+    it("a target Zalo lists under `failed` is a failure, not a success", async () => {
+        const responses = { "/api/message/mforward": { success: [], failed: [{ clientId: "1", error_code: 114 }] } };
+        await checkOffline(FORWARD, { responses }, (r) => assert.match(r.all, /Forward rejected for 1 target/));
+    });
+});
+
 describe("zalo_forward_message of a cached voice", () => {
-    it("hands sendVoice the URL and the m4a URL only", async () => {
+    it("hands forwardMedia the URL and the m4a URL, with the source", async () => {
         initDb(join(DIR, "mcp.sqlite"));
         upsertThread({ threadId: PEER, type: "dm", name: "Peer", lastUpdate: 1700000000000 });
+        upsertThread({ threadId: SOURCE, type: "dm", name: "Source", lastUpdate: 1700000000000 });
         seedMedia(VOICE_LOCAL, "voice", { href: VOICE_URL, params: J({ m4a: M4A_URL, duration: 3000 }) }, LOCAL_VOICE);
         const calls = [];
         const api = {
             getOwnId: () => "100000000000000081",
             getContext: () => ({ loginInfo: {} }),
-            sendVoice: async (options, threadId, type) => {
-                calls.push({ options, threadId, type });
+            forwardMedia: async (media, threadId, type) => {
+                calls.push({ msgType: media.msgType, info: media.info, zsource: media.zsource, threadId, type });
                 return { msgId: "7100000000900", cliMsgId: "1700000000900" };
             },
         };
@@ -176,7 +227,9 @@ describe("zalo_forward_message of a cached voice", () => {
         // Red when the tool drops the m4a URL (a forward carries params.m4a) or passes size/timeout plumbing again.
         assert.deepEqual(calls, [
             {
-                options: { voiceUrl: VOICE_URL, m4aUrl: M4A_URL },
+                msgType: 3,
+                info: { voiceUrl: VOICE_URL, m4aUrl: M4A_URL },
+                zsource: 703,
                 threadId: PEER,
                 type: 0,
             },
@@ -200,6 +253,7 @@ describe("zalo_forward_message of a cached file sealed at rest", () => {
 
     it("uploads a decrypted private copy, never the sealed file, and removes the copy afterwards", async () => {
         initDb(join(DIR, "mcp-sealed.sqlite"));
+        upsertThread({ threadId: SOURCE, type: "dm", name: "Source", lastUpdate: 1700000000000 });
         upsertThread({ threadId: PEER, type: "dm", name: "Peer", lastUpdate: 1700000000000 });
         const plain = Buffer.from("PHOTO-PLAINTEXT-".repeat(5000));
         const sealed = join(getAccountDir(OWN), "media", SOURCE, "photo.jpg");
@@ -209,6 +263,9 @@ describe("zalo_forward_message of a cached file sealed at rest", () => {
         const tools = harness({
             getOwnId: () => OWN,
             getContext: () => ({ loginInfo: {} }),
+            forwardMedia: async () => {
+                throw Object.assign(new Error("the address is gone"), { nothingSent: true });
+            },
             sendMessage: async (msg) => {
                 const [path] = msg.attachments;
                 seen.push({ path, bytes: readFileSync(path) });
@@ -227,6 +284,7 @@ describe("zalo_forward_message of a cached file sealed at rest", () => {
 
     it("a video's size comes from the sealed header (the plaintext size), with no HEAD", async () => {
         initDb(join(DIR, "mcp-sealed-video.sqlite"));
+        upsertThread({ threadId: SOURCE, type: "dm", name: "Source", lastUpdate: 1700000000000 });
         upsertThread({ threadId: PEER, type: "dm", name: "Peer", lastUpdate: 1700000000000 });
         const plain = Buffer.alloc(70_000, 3);
         const sealed = join(getAccountDir(OWN), "media", SOURCE, "clip.mp4");
@@ -236,8 +294,8 @@ describe("zalo_forward_message of a cached file sealed at rest", () => {
         const tools = harness({
             getOwnId: () => OWN,
             getContext: () => ({ loginInfo: {} }),
-            sendVideo: async (options) => {
-                calls.push(options);
+            forwardMedia: async ({ info }) => {
+                calls.push(info);
                 return { msgId: "7100000000902" };
             },
         });

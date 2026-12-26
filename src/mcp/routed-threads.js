@@ -190,6 +190,7 @@ const READ_ACTIONS = new Set([
     "find_phones",
     "requests",
     "sent",
+    "suggestions",
 ]);
 /** The actions that are answering in a conversation (`reply`): showing as typing, marking it read. */
 const REPLY_ACTIONS = new Set(["typing", "read", "seen"]);
@@ -219,9 +220,9 @@ const TOOL_NEEDS = {
 /**
  * A conversation's board (reminders, notes, polls), action by action (owner, 2026-12-18: "Read and reply" includes
  * notes, polls and reminders; the actions that change or delete need more): reading it is `read`; adding to it as
- * people in the conversation do (a reminder, a note, a poll, a vote, an option, sharing a poll) is `reply`; changing or
+ * people in the conversation do (a reminder, an answer to one, a note, a poll, a vote, an option, sharing a poll) is `reply`; changing or
  * removing what is there (edit, remove, lock, pinning a message) is `full`, and the ones Zalo asks about first stay
- * guarded (src/core/confirm-guard.js: `reminder remove`, `poll lock`). An action not listed needs `full`.
+ * guarded (src/core/confirm-guard.js: `reminder remove`, `group note-remove`, `poll lock`). An action not listed needs `full`.
  * Reminders live in DMs and groups alike (their DM requests are the `oneone` ones, src/zalo/api/boards.js); notes and
  * polls are a group's only (their requests name a `group_id`).
  */
@@ -231,6 +232,7 @@ export const BOARD_ACTION_NEEDS = Object.freeze({
         info: "read",
         responses: "read",
         create: "reply",
+        answer: "reply",
         edit: "full",
         remove: "full",
     }),
@@ -238,6 +240,9 @@ export const BOARD_ACTION_NEEDS = Object.freeze({
         list: "read",
         create: "reply",
         edit: "full",
+        remove: "full",
+        pin_item: "full",
+        unpin_item: "full",
         pin_message: "full",
         unpin_message: "full",
     }),
@@ -286,7 +291,8 @@ const WORK_ONLY = {
     zalo_read: (a) => Boolean(a.name) && !/^(sticker|gif)-/.test(a.name),
     zalo_conversation: (a) => a.action === "auto_delete_status" || a.action === "hidden",
     // Who the owner's contacts are and when they are there, the groups shared with them, the owner's own devices.
-    zalo_friend: (a) => ["list", "online", "last_online", "common_groups", "close"].includes(a.action),
+    zalo_friend: (a) =>
+        ["list", "online", "last_online", "common_groups", "close", "suggestions", "blocked"].includes(a.action),
     zalo_group: (a) => a.action === "invite_boxes",
     zalo_auto_reply: () => true,
     zalo_profile: (a) => !/avatar/.test(String(a.action)),
@@ -391,7 +397,7 @@ export function routedLabels(body, mayUse) {
 
 /**
  * A zalo_conversation list reply (pinned, archived, muted, hidden) with only the conversations the caller may use:
- * `conversations` (ids or `{threadId}`), `threads` (`{threadId}`) or `data.items` (`{id}`); `count` follows.
+ * `conversations` (ids or `{threadId}`), `otherTab` (ids), `threads` (`{threadId}`) or `data.items` (`{id}`); `count` follows.
  *
  * @param {object} body
  * @param {(threadId: string) => boolean} mayUse
@@ -403,7 +409,9 @@ export function routedConversationList(body, mayUse) {
         return t === null || t === undefined || mayUse(String(t));
     };
     const out = { ...body };
-    for (const k of ["conversations", "threads"]) if (Array.isArray(out[k])) out[k] = out[k].filter(keep);
+    for (const k of ["conversations", "threads", "otherTab"]) {
+        if (Array.isArray(out[k])) out[k] = out[k].filter(keep);
+    }
     if (Array.isArray(out.data?.items)) out.data = { ...out.data, items: out.data.items.filter(keep) };
     if (typeof out.count === "number") {
         const listed = out.conversations ?? out.threads ?? out.data?.items;

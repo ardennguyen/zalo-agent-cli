@@ -17,6 +17,7 @@ import { secChUaFor } from "../zalo/headers.js";
 import { API_VERSION_INVALID, resolveQrFlow } from "../zalo/profile.js";
 import { createTrustStore } from "../zalo/trust-store.js";
 import { createDrStore, stopUpkeep } from "../zalo/login.js";
+import { createSendSettings } from "../zalo/custom/send-settings.js";
 import { buildSessionOptions, openQrSession, openSession } from "../zalo/client.js";
 
 let _api = null;
@@ -117,6 +118,8 @@ function leaseGate(ownId) {
 
 /** Set the active API + ownId (used after login). */
 function setSession(api, ownId) {
+    // What a send takes from its conversation (its auto-delete time, the group's visibility).
+    if (api && !api.sendSettings) api.sendSettings = createSendSettings(api);
     _api = api;
     _ownId = ownId;
 }

@@ -143,9 +143,11 @@ describe("api surface: what the engine calls", () => {
             "sendVideoFile",
             "sendVoiceFile",
             "sendBankCard",
+            "forwardMedia",
         ];
         const NOT_A_MESSAGE = {
             sendTypingEvent: "a typing indicator is ephemeral and is never recalled",
+            sendFileEvent: "an indicator, like typing",
             sendReport: "a report is not a message",
             sendFriendRequest: "a friend request is not a message and has no cliMsgId",
             uploadAttachment: "an upload step; sendAttachments reports the message",

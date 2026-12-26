@@ -37,6 +37,7 @@ import { checkRouting, markName } from "../core/message-router.js";
 import { NO_GUIDELINES, checkGuidelines, guidelinesInstructions } from "../core/agent-guidelines.js";
 import { checkAssistant } from "../core/assistant-policy.js";
 import { checkAccess } from "../core/access.js";
+import { shiftRight } from "../zalo/format/ranges.js";
 import { LEAST_POWERS, checkPowers, powersInEffect, powersLine } from "../core/agent-powers.js";
 
 /** The routing keys besides agents, marks and presenceWindow (src/core/message-router.js checkRouting). */
@@ -376,7 +377,8 @@ export function prefixMark({ text, styles = [], mentions = [] }, mark, { separat
     const n = head.length;
     return {
         text: head + text,
-        styles: styles.map((s) => ({ ...s, start: s.start + n })),
+        // On the mark's line, a list item or an indent covers the mark too (src/zalo/format/ranges.js).
+        styles: shiftRight(styles, n, { sameLine: !readsAsName }),
         mentions: mentions.map((m) => ({ ...m, pos: m.pos + n })),
     };
 }

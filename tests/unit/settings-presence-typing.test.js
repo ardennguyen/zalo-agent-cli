@@ -31,6 +31,7 @@ import {
     attachLastOnline,
     cachedLastOnline,
     clearLastOnlineMemory,
+    createOnlineGate,
     lastOnlineStatus,
 } from "../../src/core/last-online.js";
 import { rememberFriends, sendTyping } from "../../src/core/typing.js";
@@ -409,4 +410,24 @@ describe("`listen` and `mcp start` both keep the presence cache", () => {
             assert.equal(calls.length, 1, `${file} must attach the presence cache once`);
         });
     }
+});
+
+describe("createOnlineGate: nobody's online time is told to an account that hides its own", () => {
+    it("says no until the setting is known, asks once, and follows a change", async () => {
+        let asked = 0;
+        const gate = createOnlineGate({
+            getSettings: async () => {
+                asked++;
+                return { show_online_status: 1 };
+            },
+        });
+        assert.deepEqual([gate(), gate()], [false, false]);
+        await new Promise((r) => setImmediate(r));
+        assert.equal(gate(), true);
+        assert.equal(asked, 1);
+        gate.note({ show_online_status: 0 });
+        assert.equal(gate(), false);
+        gate.note({ another: 1 });
+        assert.equal(gate(), false, "a change of another setting says nothing about this one");
+    });
 });

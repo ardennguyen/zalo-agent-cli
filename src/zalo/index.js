@@ -46,6 +46,7 @@ export {
     zaloPost,
 } from "./receipts.js";
 export { keySessionLogout, serverLogout } from "./logout.js";
+export { watchUploads } from "./upload-watch.js";
 export { officialLogout } from "./official-logout.js";
 export * as pin from "./custom/pin.js";
 export * as forward from "./custom/forward.js";
@@ -54,7 +55,6 @@ export * as groupInvite from "./custom/group-invite.js";
 export * as groupSettings from "./custom/group-settings.js";
 export * as groupVisibility from "./custom/group-visibility.js";
 export * as gid from "./custom/gid.js";
-export * as renewLink from "./custom/renewlink.js";
 export * as userInfo from "./custom/user-info.js";
 export * as zcloud from "./zcloud.js";
 export * as zcloudE2ee from "./zcloud-e2ee.js";
@@ -62,6 +62,7 @@ export * as zcloudE2ee from "./zcloud-e2ee.js";
 // ── message text ───────────────────────────────────────────────────────────
 export { looksLikeMarkdown, markdownToZalo } from "./format/markdown.js";
 export { expandMentions, parseMentionSpecs } from "./format/mentions.js";
+export { checkRanges } from "./format/ranges.js";
 export { MESSAGE_BYTE_LIMIT, sendParts, splitMessage } from "./format/split-message.js";
 export { urgencyLevel } from "./format/urgency.js";
 export { extractMessageText } from "./format/extract-message-text.js";

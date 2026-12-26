@@ -60,6 +60,14 @@ const QUOTE = Object.freeze({
     ttl: 0,
 });
 
+/** A quoted photo, as `buildQuote` makes it: no text, the picture in `attach`. */
+const PICTURE_QUOTE = Object.freeze({
+    ...QUOTE,
+    content: "",
+    msgType: "chat.photo",
+    attach: { title: "", href: "https://photo.example/full.jpg", thumb: "https://photo.example/thumb.jpg", params: "" },
+});
+
 /** Bold, an indent of 2 (the engine's `ind_$`), a bullet list: what src/zalo/format/markdown.js produces. */
 const STYLES = [
     { start: 0, len: 5, st: "b" },
@@ -226,6 +234,32 @@ const CASES = [
             assert.equal(own.requests[0].path, "/api/group/quote");
             assert.deepEqual(JSON.parse(p.qmsgAttach), QUOTE.propertyExt);
             reportsWireId(own, (r) => r.message.cliMsgId);
+        },
+    },
+    {
+        name: "sendMessage/quote-picture-dm",
+        method: "sendMessage",
+        args: [{ msg: "a reply", quote: PICTURE_QUOTE }, USER, 0],
+        fixture: sent,
+        check(own) {
+            const p = own.requests[0].params;
+            assert.equal(own.requests[0].path, "/api/message/quote");
+            assert.equal(p.qmsg, "");
+            assert.equal(p.qmsgType, 32, "a photo is client type 32");
+            assert.deepEqual(JSON.parse(p.qmsgAttach), PICTURE_QUOTE.attach, "the picture goes in a 1-1 quote too");
+        },
+    },
+    {
+        name: "sendMessage/quote-picture-group",
+        method: "sendMessage",
+        args: [{ msg: "a reply", quote: PICTURE_QUOTE }, GROUP, 1],
+        fixture: sent,
+        check(own) {
+            const p = own.requests[0].params;
+            assert.equal(own.requests[0].path, "/api/group/quote");
+            assert.equal(p.qmsg, "");
+            assert.equal(p.qmsgType, 32);
+            assert.deepEqual(JSON.parse(p.qmsgAttach), PICTURE_QUOTE.attach, "the picture, not propertyExt");
         },
     },
     {
@@ -589,6 +623,65 @@ const CASES = [
         },
     },
     {
+        name: "sendFileEvent/dm",
+        method: "sendFileEvent",
+        args: [USER, 0, { clientId: "1700000000123" }],
+        fixture: { reply: "" },
+        check(own) {
+            assert.equal(own.requests[0].path, "/api/message/typing");
+            assert.deepEqual(own.requests[0].params, {
+                toid: USER,
+                type: 2,
+                fdata: '{"act":1,"clientId":"1700000000123","fType":1}',
+            });
+        },
+    },
+    {
+        name: "sendFileEvent/group-folder-cancel",
+        method: "sendFileEvent",
+        args: [GROUP, 1, { clientId: "1700000000123", folder: true, cancel: true }],
+        fixture: { reply: "" },
+        check(own) {
+            assert.deepEqual(own.requests[0].params, {
+                grid: GROUP,
+                type: 2,
+                fdata: '{"act":2,"clientId":"1700000000123","fType":2}',
+            });
+        },
+    },
+    {
+        name: "sendReport/dm-messages",
+        method: "sendReport",
+        args: [{ reason: 3, messages: [{ msgId: "7100000000001", text: "send me the code" }] }, USER, 0],
+        fixture: { reply: { reportId: "77" } },
+        check(own) {
+            assert.deepEqual(own.requests[0].params, {
+                idTo: USER,
+                objId: "person.profile",
+                reason: "3",
+                msgList: '[{"gmi":"7100000000001","msg":"send me the code"}]',
+            });
+        },
+    },
+    {
+        name: "sendReport/dm-pictures",
+        method: "sendReport",
+        args: [{ reason: 3, images: [{ name: "a.png", type: "image/png", bytes: Buffer.from("PNG") }] }, USER, 0],
+        fixture: { reply: { reportId: "77" } },
+        check(own) {
+            const [req] = own.requests;
+            assert.equal(req.path, "/api/report/abuse-v2");
+            // The pictures and the sealed params travel in one form.
+            assert.deepEqual(
+                req.parts.map((p) => [p.name, p.filename ?? null]),
+                [
+                    ["img0", "a.png"],
+                    ["params", null],
+                ],
+            );
+        },
+    },
+    {
         name: "sendReport/dm",
         method: "sendReport",
         args: [{ reason: 1 }, USER, 0],
@@ -655,6 +748,7 @@ const ERROR_CALLS = [
     ["sendVideo", [VIDEO, USER, 0]],
     ["sendBankCard", [{ binBank: 970448, numAccBank: "0123456789" }, USER, 0]],
     ["sendTypingEvent", [USER, 0]],
+    ["sendFileEvent", [USER, 0]],
     ["sendReport", [{ reason: 1 }, USER, 0]],
     ["scanURL", ["https://example.invalid/page"]],
 ];

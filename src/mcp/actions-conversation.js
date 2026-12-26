@@ -9,12 +9,15 @@ import { MUTE_ACTION } from "../zalo/enums.js";
 import { getMessages, getOrphanThreads, markThreadGone } from "../core/db.js";
 import { emitConversationGone } from "../core/conversation-gone.js";
 import { markConversationRead, seenMessages, unreadMarkAnchor } from "../core/receipts.js";
+import { reportMessages } from "../core/report-evidence.js";
 import { sendTyping } from "../core/typing.js";
 import { setBlockSharing } from "../core/block-sharing.js";
-import { pinnedConversations } from "../core/sync-v2/conv-state.js";
+import { pinnedEntries } from "../core/sync-v2/conv-state.js";
+import { muteDetails, muteUntil, noteConversationState } from "../core/conversation-state.js";
 import { parseReportReason, REPORT_REASONS } from "../utils/cli-args.js";
 import {
     AUTO_DELETE_TTLS,
+    setAutoDelete,
     SEEN_ANCHOR_SCAN_DEPTH,
     forgetConversation,
     newestMessageAnchor,
@@ -164,11 +167,17 @@ async function visible(ctx, list, idOf) {
 /** The action table; see src/mcp/action-tool.js for what a row holds. */
 export const CONVERSATION_ACTIONS = {
     pinned: {
-        async run(_a, { api }) {
-            const res = await api.getPinConversations();
-            // Zalo's `m1` entry is not a conversation; Zalo skips it (spec-actions 7.3), as the pin sync does.
-            const conversations = pinnedConversations(res?.conversations).map(String);
-            return { count: conversations.length, conversations };
+        async run(_a, ctx) {
+            // Both tabs' pins, the top one of each tab first; Zalo's `m1` entry is not a conversation. A hidden chat is
+            // left out, as `conv pinned` does.
+            const all = pinnedEntries(await ctx.api.getPinConversations());
+            const pins = await visible(ctx, all, (p) => p.threadId);
+            const other = pins.filter((p) => p.tab === "other").map((p) => p.raw);
+            return {
+                count: pins.length,
+                conversations: pins.map((p) => p.raw),
+                ...(other.length > 0 && { otherTab: other }),
+            };
         },
     },
     pin: {
@@ -176,6 +185,7 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
             await setConversationPinned(ctx.api, { threadId: a.threadId, type, pinned: true });
+            noteConversationState({ threadId: a.threadId, threadType: ctx.threadTypeName(type), pinned: true });
             return { success: true, threadId: a.threadId, threadType: ctx.threadTypeName(type), pinned: true };
         },
     },
@@ -184,6 +194,7 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
             await setConversationPinned(ctx.api, { threadId: a.threadId, type, pinned: false });
+            noteConversationState({ threadId: a.threadId, threadType: ctx.threadTypeName(type), pinned: false });
             return { success: true, threadId: a.threadId, threadType: ctx.threadTypeName(type), pinned: false };
         },
     },
@@ -200,12 +211,17 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
             const r = await setConversationArchived(ctx.api, { threadId: a.threadId, type, archived: true });
+            noteConversationState({
+                threadId: a.threadId,
+                threadType: ctx.threadTypeName(type),
+                archived: r.archived,
+            });
             return {
                 success: true,
                 threadId: a.threadId,
                 threadType: ctx.threadTypeName(type),
-                archived: true,
-                needResync: r.needResync,
+                archived: r.archived,
+                needSync: r.needSync,
             };
         },
     },
@@ -214,12 +230,17 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
             const r = await setConversationArchived(ctx.api, { threadId: a.threadId, type, archived: false });
+            noteConversationState({
+                threadId: a.threadId,
+                threadType: ctx.threadTypeName(type),
+                archived: r.archived,
+            });
             return {
                 success: true,
                 threadId: a.threadId,
                 threadType: ctx.threadTypeName(type),
-                archived: false,
-                needResync: r.needResync,
+                archived: r.archived,
+                needSync: r.needSync,
             };
         },
     },
@@ -232,6 +253,7 @@ export const CONVERSATION_ACTIONS = {
                     threadType,
                     muteMode: m.muteMode ?? null,
                     duration: m.duration ?? null,
+                    ...muteDetails(m),
                 }));
             const all = [...entries(res?.chatEntries, "dm"), ...entries(res?.groupChatEntries, "group")];
             return { conversations: await visible(ctx, all, (m) => m.threadId) };
@@ -244,6 +266,8 @@ export const CONVERSATION_ACTIONS = {
             const duration = a.durationSeconds ?? -1;
             // setMute takes the options FIRST (see `conv mute`).
             await ctx.api.setMute({ duration, action: MUTE_ACTION.MUTE }, a.threadId, type);
+            const mutedUntil = muteUntil({ duration, systemTime: Math.round(Date.now() / 1000) });
+            noteConversationState({ threadId: a.threadId, threadType: ctx.threadTypeName(type), mutedUntil });
             return {
                 success: true,
                 threadId: a.threadId,
@@ -257,6 +281,7 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
             await ctx.api.setMute({ action: MUTE_ACTION.UNMUTE }, a.threadId, type);
+            noteConversationState({ threadId: a.threadId, threadType: ctx.threadTypeName(type), mutedUntil: null });
             return { success: true, threadId: a.threadId, threadType: ctx.threadTypeName(type) };
         },
     },
@@ -447,7 +472,12 @@ export const CONVERSATION_ACTIONS = {
         needs: ["threadId", "ttl"],
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
-            await ctx.api.updateAutoDeleteChat(AUTO_DELETE_TTLS[a.ttl], a.threadId, type);
+            await setAutoDelete(ctx.api, { ttl: AUTO_DELETE_TTLS[a.ttl], threadId: a.threadId, type });
+            noteConversationState({
+                threadId: a.threadId,
+                threadType: ctx.threadTypeName(type),
+                autoDeleteTtl: AUTO_DELETE_TTLS[a.ttl],
+            });
             return { success: true, threadId: a.threadId, threadType: ctx.threadTypeName(type), ttl: a.ttl };
         },
     },
@@ -535,7 +565,8 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
             // The same reply as `msg typing` (src/core/typing.js): refused for a stranger in a DM.
-            return sendTyping(ctx.api, { threadId: a.threadId, type, ownId: ctx.ownId() });
+            const file = a.file ? {} : null;
+            return sendTyping(ctx.api, { threadId: a.threadId, type, ownId: ctx.ownId(), file });
         },
     },
     report: {
@@ -550,7 +581,12 @@ export const CONVERSATION_ACTIONS = {
         },
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
-            const res = await ctx.api.sendReport(parseReportReason(a.reason, a.content), a.threadId, type);
+            const options = parseReportReason(a.reason, a.content);
+            if (a.msgIds && ctx.threadTypeName(type) === "group") {
+                throw new Error("msgIds are evidence for a person's report, not a group's.");
+            }
+            if (a.msgIds) options.messages = reportMessages(a.threadId, a.msgIds, ctx.ownId());
+            const res = await ctx.api.sendReport(options, a.threadId, type);
             return {
                 success: true,
                 threadId: a.threadId,
@@ -576,7 +612,7 @@ function forgetTargets(a) {
 export const CONVERSATION_META = {
     title: "Manage Zalo Conversations",
     description:
-        "How a conversation sits in this account's list. Read-only: pinned, archived, muted, hidden, auto_delete_status. Changing: pin, unpin, archive, unarchive, mute (durationSeconds), unmute, unread, block_sharing, hide, hidden_pin, auto_delete (ttl), typing, report; read and seen mark the chat read for the owner on every device: only when asked. Guarded: unhide, hidden_pin_reset (deletes every hidden chat), delete, forget (this machine's copy). Never ask for the hidden-chat PIN: the reply gives a one-time secureUrl, then repeat with `ticket`.",
+        "How a conversation sits in this account's list. Read-only: pinned, archived, muted, hidden, auto_delete_status. Changing: pin, unpin, archive, unarchive, mute (durationSeconds), unmute, unread, block_sharing, hide, hidden_pin, auto_delete (ttl), typing, report; read and seen (they mark the chat read on every device: only when asked). Guarded: unhide, hidden_pin_reset (deletes every hidden chat), delete, forget (this machine's copy). Never ask for the hidden-chat PIN: the reply gives a one-time secureUrl, then repeat with `ticket`.",
     inputSchema: z
         .object({
             action: z.enum(Object.keys(CONVERSATION_ACTIONS)).describe("Conversation operation"),
@@ -586,26 +622,27 @@ export const CONVERSATION_META = {
                 .min(1)
                 .max(100)
                 .optional()
-                .describe("Several conversations, all DMs or all groups (hide, unhide)"),
+                .describe("hide, unhide: all DMs or all groups"),
             threadType: z.enum(["dm", "group"]).optional().describe("dm or group (omit to infer)"),
             allowUnknown: allowUnknownInput(),
             durationSeconds: z.number().int().min(-1).optional().describe("mute: seconds (-1 = until unmuted)"),
-            ttl: z.enum(Object.keys(AUTO_DELETE_TTLS)).optional().describe("auto_delete: 1d, 7d, 14d or off"),
+            ttl: z.enum(Object.keys(AUTO_DELETE_TTLS)).optional().describe("auto_delete: how long"),
             pin: z.string().optional().describe("Refused unless allowPinArgument; use the secureUrl"),
             newPin: z.string().optional().describe("Refused unless allowPinArgument"),
             orphans: z.boolean().optional().describe("forget: every conversation no longer the account's"),
-            senderId: z.string().optional().describe("delete: sender of the newest message to delete from"),
+            senderId: z.string().optional().describe("delete: sender of the newest message"),
             cliMsgId: z.string().optional().describe("delete: that message's cliMsgId"),
             msgId: z.string().optional().describe("delete: that message's msgId"),
             reason: z.enum(Object.keys(REPORT_REASONS)).optional().describe("report: sensitive, annoy, fraud or other"),
             content: z.string().optional().describe("report: details (with reason other)"),
+            file: z.boolean().optional().describe("typing: show 'sending a file'"),
             markOnly: z.boolean().optional().describe("read: only remove the unread mark"),
             msgIds: z
                 .array(z.string().min(1))
                 .min(1)
                 .max(50)
                 .optional()
-                .describe("seen: cached messages (default: newest)"),
+                .describe("seen: cached messages (default: newest); report: theirs, as evidence"),
             enabled: z.boolean().optional().describe("block_sharing: on or off"),
             confirm: confirmInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),
             dryRun: dryRunInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),

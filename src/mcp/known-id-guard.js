@@ -115,6 +115,10 @@ export const ID_GUARDS = {
         thread(a.threadId, a.threadType),
         ...(a.cardUserId ? [user(a.cardUserId, "cardUserId")] : []),
         ...mentionUids(a.text).map((u) => user(u, "text @[userId]")),
+        ...(Array.isArray(a.mentions) ? a.mentions : []).map((m) => ({
+            ...user(m?.userId, "mentions"),
+            ...(a.threadType !== "dm" && { group: String(a.threadId) }),
+        })),
     ],
     zalo_forward_message: (a) => [thread(a.threadId, a.threadType)],
     zalo_react: (a) => [thread(a.threadId, a.threadType)],
@@ -141,6 +145,7 @@ export const ID_GUARDS = {
             ? [
                   ...(a.userId ? [user(a.userId)] : []),
                   ...(Array.isArray(a.userIds) ? a.userIds.map((u) => user(u, "userIds")) : []),
+                  ...(a.action === "send" && a.groupId ? [{ id: a.groupId, as: "group", field: "groupId" }] : []),
               ]
             : [],
 };
@@ -152,10 +157,14 @@ export const ID_RECORDS = {
     zalo_lookup_user: (a, r) => (a.phone || a.username ? [r?.userId] : []),
     zalo_get_group_members: (_a, r) => idsOf(r?.members),
     zalo_friend: (a, r) => {
-        if (a.action === "find_phones") return idsOf(r?.users);
+        if (a.action === "find_phones" || a.action === "blocked") return idsOf(r?.users);
         if (a.action === "received_requests" || a.action === "sent_requests") return idsOf(r?.requests);
+        if (a.action === "suggestions") return idsOf(r?.suggestions);
         return [];
     },
+    // Who invited, given with `details`.
+    zalo_group: (a, r) =>
+        a.action === "invite_boxes" && Array.isArray(r?.invitations) ? r.invitations.map((i) => i?.inviterId) : [],
 };
 
 /** The JSON reply of a tool result, or null. */

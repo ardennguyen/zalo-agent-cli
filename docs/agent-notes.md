@@ -25,7 +25,7 @@ src/
 ├── zalo/                 # The protocol layer, a library the app uses: imports nothing from core/utils/commands/mcp
 │   ├── index.js          # Its public entry (src/zalo/README.md says what the caller must inject)
 │   ├── kernel/ api/ listener/  login, client (session making), socket (see below)
-│   ├── custom/           # Hand-built calls: pin, forward, group history/invite/settings/visibility, gid, renewlink
+│   ├── custom/           # Hand-built calls: pin, forward, group history/invite/settings/visibility, gid
 │   ├── transfer-sync/    # cmd 590/591 transfer sync: transfer rules, channel, downloads, assets, message types
 │   ├── queues/           # Offline queue, 601 control queue, 532 queue acks
 │   └── format/           # Message text: markdown, mentions, urgency, long-text split, text extraction
@@ -116,7 +116,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 
 | Invariant | Current | Source of truth | How to check |
 |---|---|---|---|
-| CLI commands | **349** invokable leaves (240 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
+| CLI commands | **358** invokable leaves (249 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
@@ -1068,6 +1068,9 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
 | the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
+| a phone call in a chat | `phoneCall` | `{missed, reason, video, duration}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
+| what a message shows | `media`, `file`, `link`, `contact`, `location`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
+| a message's marks | `forwarded`, `urgency`, `countUnread`, `expiresAt` | on a history row and a live message, only when set |
 | an open call (3.9 to 3.10, gone in 3.11) | `callId` | accepted and ignored one release (mapped to its message when a daemon still holds a 3.10 state's call); `call.id` is null; no longer an input of the tools in 4.0 (`zalo_inbox` still reads it) |
 | a sync job (4.0) | `jobId`, `cancelJobId` | `jobId` from zalo_sync, read with zalo_sync_status; `cancelJobId` is a jobId given to zalo_sync to cancel that job |
 
@@ -1155,6 +1158,11 @@ bullets or headings, and the tool had no pass at all.
   numbers as typed, as Zalo does, instead of relying on `lst_2` numbering; links become
   `text (url)` because Zalo links a bare URL itself. An `@[uid]` mention token passes through whole, so
   `@[123](x)` is not read as a link.
+- **`src/zalo/format/ranges.js` is the other way in** (2026-12-26): `styles` and `mentions` as ranges, in the shape the
+  history returns, for a client with its own editor. No conversion runs. A list item or an indent counts only for a line
+  it wholly covers, so the assistant's mark on the first line grows that range instead of moving it (`shiftRight`); a
+  numbered list has no start number on the wire, so its numbers start again in the next part of a split text. One photo's
+  or a video's caption and a link carry no styles at Zalo: a styled photo or video caption goes first as its own text.
 - **Order: Markdown, then mentions, then `shiftStyles`.** The ranges are counted before `@[uid]` expands
   to a longer name, and `shiftStyles` (already used by `--md`) moves them across; a range spanning a
   mention grows with it.
@@ -1828,6 +1836,10 @@ a phone restore has finished, the pending gaps and the `sync --from` command). `
 thin around it. `msg search` is marked local-only, so the program's pre-action login is skipped: it reads `zalo.db` and
 nothing else.
 
+**A page of a common keyword** (over 5,000 matches) reads the newest 4,000 messages directly, then asks the index for what is
+older. Without that bound, a word common only years ago made the page read every newer message first: ten times slower
+than the plain search on 80,000 made-up messages, and worse with every message added.
+
 **The index, and why it is built the way it is.** Measured on a copy of the 421,000-message test account while the machine
 was at 100% CPU for other reasons: a scan of `text_norm` costs 0.8 to 2 s, and 6 s for a keyword nobody wrote. An FTS5
 trigram index of `text_norm` (+53 MB on 384 MB, 17 s to build) answers a rare keyword in 3 ms and the tab counts of a
@@ -1931,7 +1943,7 @@ its sessions with the phone and needs no new registration. The store accepts eve
 
 ## Reads: Zalo's read-only endpoints (v3.0, 2026-10-26)
 
-**What it is.** `src/zalo/reads.js` is a table of 41 reads (42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
+**What it is.** `src/zalo/reads.js` is a table of 48 reads (41 until 2026-12-26, when the galleries, the sticker packs, one effect and the AI stickers were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
 command id and the body it encrypts into `params`. They all use the session cipher (a GET with `params` in the query, or a POST with `params` in the form
 body); the two login-host reads (`check-update`, `server-settings`) have plain replies, with `data` unencrypted.
 `callRead` sends one; `buildRead` shows the request without sending it. Surfaces: `read list` and `read run`
@@ -1960,7 +1972,7 @@ not yet studied. The emoji-status pair carries `{imei}` as its body, which the l
 
 ## Writes: Zalo's state-changing endpoints (v3.0, 2026-10-26)
 
-**What it is.** `src/zalo/writes.js` is a table of 27 writes (33 until the todo writes were removed on 2026-10-28; 24 after P7a; the closing sweep added nine) on the same request path as the reads (`src/zalo/web-call.js`, which `reads.js` and `writes.js` share), each with its host, path, command id and body. Surfaces: `write list` and `write run` (`src/commands/write.js`) and the MCP tool `zalo_write`. The owner approved building all four groups of plan 6.2; the first version was written and tested offline, and P7a (2026-10-27) then ran them on a disposable group ("Việc riêng - AI test", whose members are the owner's accounts) and on the owner's companion account. **14 of the 24 were seen to work; 10 were not, for reasons recorded in each entry's `note`.** Two more (`profile/mode`, `closefr/update`) answered 404 and were removed. Guards: each entry has a `risk` (`private`, `visible`, `destructive`); `callWrite` takes `dryRun` and then sends nothing and returns the request with its body decrypted; `write run` refuses without `--yes` (or `--dry-run`) and `zalo_write` without `confirm: true` (or `dryRun: true`); tests keep the `verified` set exact and keep the table's endpoints and names disjoint from the reads, which a test holds to reads only.
+**What it is.** `src/zalo/writes.js` is a table of 28 writes (27 until `sticker-sets-update`, 2026-12-26; 33 until the todo writes were removed on 2026-10-28; 24 after P7a; the closing sweep added nine) on the same request path as the reads (`src/zalo/web-call.js`, which `reads.js` and `writes.js` share), each with its host, path, command id and body. Surfaces: `write list` and `write run` (`src/commands/write.js`) and the MCP tool `zalo_write`. The owner approved building all four groups of plan 6.2; the first version was written and tested offline, and P7a (2026-10-27) then ran them on a disposable group ("Việc riêng - AI test", whose members are the owner's accounts) and on the owner's companion account. **14 of the 24 were seen to work; 10 were not, for reasons recorded in each entry's `note`.** Two more (`profile/mode`, `closefr/update`) answered 404 and were removed. Guards: each entry has a `risk` (`private`, `visible`, `destructive`); `callWrite` takes `dryRun` and then sends nothing and returns the request with its body decrypted; `write run` refuses without `--yes` (or `--dry-run`) and `zalo_write` without `confirm: true` (or `dryRun: true`); tests keep the `verified` set exact and keep the table's endpoints and names disjoint from the reads, which a test holds to reads only.
 
 **Built, with what the body is.** The multi-recall (`multi_undo`, `multi_undomsg`) sends, per message, a fresh client id,
 the original's client id (`cliMsgIdUndo`) and its global id. The group note and reminder writes (`topic/createv2`,
@@ -2508,7 +2520,7 @@ dir, so nothing here opened a second socket on it: every call was a plain HTTP o
 
 The three todo reads (`todo-get`, `todo-list`, `todo-verify`) and the six todo writes (`todo-create`, `todo-update`,
 `todo-status`, `todo-ding`, `todo-ding-ack`, `todo-delete`) are gone, with the todo status enum, their tests and their
-lines in the docs. There are 41 reads and 27 writes now, and 26 of the 27 writes have been seen working.
+lines in the docs. There are 48 reads and 28 writes now, and 26 of the 28 writes have been seen working.
 
 **Why.** The owner reported that Zalo's To-Do mini app (`task.chat.zalo.me`) still opens but picking people no longer
 works, and that the page does not load in a plain browser (which proves nothing alone: it is a mini app that loads
@@ -2619,6 +2631,10 @@ was done (items are the audit's ZP numbers):
 - **Read-only rechecks (2026-10-28):** `friend-active-pcweb` 404, the media-store lists (`mediastore/list`,
   `media/oneone/list`) error 114 for every body tried, `group/getlg/e2ee` "Stop retry", `friend online` 404 (unknown:
   its answer was never seen), `friend close` retired by Zalo.
+- **The media-store lists again (2026-12-26).** They are back as `group-media` and `mydocs-media` with another body: the
+  kind is the word `media`, `file` or `link` (the refused tries sent numbers), the list of My Documents has its own
+  host, and a 1-1 conversation has no such list. No live account has answered them yet, so they are `verified: false`;
+  Zalo switches the group gallery on by server setting. Owed: one run of each on the test account.
 
 ## Controls with no handler: handled, or known to need nothing (v3.0, 2026-11-10)
 
@@ -2633,14 +2649,13 @@ each one means:
   `reset_cloud` answered by the forced walk rather than by emptying the index from one entry.
 - **Known, nothing to do**, with the reason in the map (`ignored` in src/zalo/queues/control-queue.js,
   `IGNORED_ACTIONS` and `IGNORED_COMMANDS` in src/core/unknown-acts.js): `media_send2me` (the My Cloud media panel; the
-  zCloud index follows cmd 620/621, not this), `photo`/`file`/`video` `renew_link` (the late answer to a link renewal
-  made while forwarding, matched by `originalUrl` to a waiting callback), `emoji_status`, `contact_tab`,
+  zCloud index follows cmd 620/621, not this), `emoji_status`, `contact_tab`,
   `transfer_msg/transfer_after_login` (read by `login`'s auto sync; a daemon never starts a phone-backed restore, and
   its `temp_key` is never logged or stored), 602 `recent_search`, cmd 530 (the download marks of
   shared files).
 
 The map is matched by `act_type/act` first, then `act_type`, then `act`, so a pair entry (`conv_settings/update_ttl`)
-leaves its siblings (`conv_settings/update_block_sharing`) reported as unhandled until someone decides them.
+leaves its siblings reported as unhandled until someone decides them.
 
 ## Engine pools: leased mode and the SQLite journal on NFS (v3.4, 2026-11-22)
 
@@ -2809,11 +2824,22 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   asks (`read`/`waitForMessages` `clientEvents: true`): filtering after the read would still have woken a waiting agent,
   used up its `limit` and pushed messages out of the ring. `deliverOwn` runs the responders' path first and adds the entry
   only when that path did not buffer the message, so `ownMyDocuments` and an owner's call are never doubled. The noise
-  filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent. The account's own
-  recalls are not in it.
+  filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent.
+- **`typing`** (`clientEvents`) is a moment, not a record: `pushMoment` keeps the latest per person and conversation and
+  stops returning it after the time Zalo shows it (10 s, 20 s for a file), so a client that polls late sees nobody typing.
 - **`coverage`** (`clientEvents`, #86) carries counts and times only: the client reads the messages from the history. It
   comes when something came back or the set of pending gaps changed, not after every catch-up; `idle` windows are planned
   and not counted, hidden and unwatched chats' messages neither.
+- **The other client events** are pure views (`src/mcp/client-event-views.js`) of what `listen` prints, one shape for
+  all. A page of a control queue replayed on connect is marked at the frame (`markReplayed`, `src/zalo/listener/frames.js`),
+  so every event made from it says `catchUp: true`, whichever handler makes it. A receipt covers every message before the
+  one it names: the `receipts` table keeps one row per person and conversation, and the account's own earlier messages are
+  raised with it (the newest 500; Zalo names only the last one). A delivery with `seen: 1` is a read.
+- **After a queue loss** (`src/core/state-refresh.js`) the read state and the receipts are asked again: `last-seen` answers
+  how far *this account* read (not the other side), `message-status` who was sent and who read. Zalo also has socket
+  commands for the three (575, 576, 578); the HTTP reads answer the same and need no open socket.
+- **Error reasons** (`errorReason`, `src/zalo/errors.js`) are words of our own, stable whatever Zalo's text says. The
+  message carries the word and the number, so an MCP caller, which sees only text, can act on it.
 - **`media.onOpen`** is checked in the one downloader. A run that names messages (`msgIds`) is somebody opening them and
   fetches; every other run skips the rows and reads whole pages, or a small `limit` would find only waiting rows. The
   upload reaper counts such a message as recorded, or a sent video's upload would stay until `uploads.recordWait`.
@@ -2843,3 +2869,36 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   owner's own connection. `resolveRouting` gives that one agent the least powers and says so. The live policy refuses it
   on write.
 - **The CLI's guard takes no powers**: `gateMcp` alone does.
+
+## Conversation state: pins, archive, mute, labels, auto-delete (2026-12-26)
+
+`src/core/conversation-state.js` keeps what the account set on its conversations. Before it, pins were stored only by a
+phone sync and the rest was not stored at all, so a list on screen went stale after every reconnect.
+
+- **Where.** `conv_state` has the columns `archived`, `mutedUntil` and `autoDeleteTtl` (added with `ALTER TABLE`, NULL =
+  never read); the labels are one JSON value in `sync_state` (`convStateLabels`). `convStateRead:<facet>` in `sync_state`
+  says when a list was last read whole: until then a conversation's field is left out, never guessed.
+- **When.** `listen` and `mcp start` read the lists after a handshake, at most every 10 minutes, one request at a time.
+  A pushed control for a mute or an auto-delete time is stored directly; a label or archive change carries no usable
+  state, so that list is read again. A control older than the last read is a replay and says nothing. A change that
+  arrives while a list is being read makes it be read once more.
+- **Order of pins.** Zalo's list has the top pin first. An earlier version stored the times the other way round, so the
+  list showed upside down; the first read after a connect compares the order and rewrites it. No phone sync is needed.
+- **The two tabs.** Archived conversations have pins of their own (`tab` 1). A pin of an archived conversation sent
+  with `tab` 0 would go to the wrong list, so the engine looks up whether it is archived first. Owed live: pin and
+  unpin an archived conversation and look at the phone.
+- **`needSync`.** Zalo's reply to an archive change may say the list moved on meanwhile; the list is then read again and
+  the result says what it holds.
+
+## Watching and stopping an upload (2026-12-26)
+
+`src/zalo/upload-watch.js`: `watchUploads({onProgress, signal}, fn)` runs a send, and the upload code finds the watcher
+through an `AsyncLocalStorage`, so no send option and no tool input had to be added. `zalo_send_message` uses what MCP
+already has: the call's progress token (`notifications/progress`, in bytes, about a hundred per upload) and its
+cancellation. A stop counts until the first message goes out; what was sent stays sent. `msg send-*` shows a percentage
+on a terminal and stops the upload at `--upload-timeout`, so a send reported as failed cannot go out afterwards. A
+sender that hands its file to a running daemon hears no progress: that channel answers once, at the end.
+
+`custom/renewlink.js` was removed the same day: nothing called it, its request differed from the one Zalo expects, and
+a media address that ran out is never renewed for the reader anyway. A video forward has its own renewal in
+`api/upload.js`.

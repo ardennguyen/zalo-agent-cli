@@ -9,6 +9,215 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.3.0] — 2026-12-26
+
+#105 to #109 came from [@kenshei](https://github.com/kenshei).
+
+#### Added
+
+- **Styles and mentions can be sent as ranges**, for a chat client with its own editor. `zalo_send_message` takes
+  `styles` (`[{start, len, st}]`) and `mentions` (`[{start, len, userId}]`), `msg send` takes `--styles` and
+  `--mentions`, in the shape the history returns, so a message can be read and sent again unchanged: bold, italic,
+  underline, strike, four colors, small, large and very large, bullet and numbered lists, indents. The text goes exactly
+  as written; a range that does not fit it is refused with the reason and nothing is sent. The library exports
+  `checkRanges`.
+- **Messages say whom they tag, and pictures which album they belong to.** `zalo_get_history` and `msg history --json`
+  carry `mentions` (also on live messages) and `album` (`{id, index, count}`).
+- **Contacts can be shown as Zalo shows them.** `details: true` (off by default, so an agent's replies do not grow) adds:
+  - `zalo_friend` `list`: `avatar`, `birthday`, `business`, `official`; `received_requests` and `sent_requests`:
+    `avatar`, `business` and `source`, where the request came from (`phone`, `group`, `card`, `qr`, `username`, ...; a
+    number with no word yet is `other` with `sourceCode`).
+  - `zalo_get_group_members`: `avatar` and `role` (`owner`, `admin`, `member`).
+  - `zalo_group` `invite_boxes`: `avatar`, `totalMember`, `inviterId`, `inviterAvatar`, `expiresAt`; `pending`: `avatar` and
+    `addedBy`.
+
+  `group members --details` gives the same as the tool, and `friend recommendations` and `friend sent-requests` with
+  `--json` carry `source` beside the fields they already had.
+- **Messages carry what a chat screen draws**, the same in `zalo_get_history`, `zalo_get_messages`,
+  `zalo_wait_for_message`, the webhook and `msg history --json`:
+  - always, only when set: `forwarded` (`true`), `urgency` (`important`, `urgent`), `countUnread` (`false` when Zalo does
+    not count the message as unread; the unread counts leave it out too), `expiresAt` (epoch ms, for a message with an
+    auto-delete time; the cache still keeps it), and in `replyTo` the quoted message's `type` and the quoted `part`.
+  - with `details: true` (`msg history --details`): `media` (address, small picture, width, height, a video's duration),
+    `file` (`name` with its extension, `ext`, `folder`), `link` (`url`, `title`, `description`, `thumb`, `site`,
+    `caption`), `contact` (`userId`, `name`, `phone`, `avatar`), `location` (`lat`, `lng`, `title`, `address`) and
+    `replyTo.thumb`; and on this account's own messages `seenBy` and `deliveredTo` (user ids; someone who read a message
+    is only in `seenBy`), kept from the receipts the listener saw.
+- **Live messages say as much as the history**: `voice`, `fileSize`, `sticker`, `styles` and `album` too.
+  `msg history --json` carries `cliMsgId`, `msgStatus`, `replyTo` and `hasAttachment`, as the tool.
+- **`zalo_friend` `suggestions`** lists the people Zalo suggests as friends (`limit`, `details`).
+- **`clientEvents` also tells who is typing**: a `typing` event (`threadId`, `userId`, `action` `typing` or `fsending`),
+  gone after the time Zalo shows it. Off by default, as the others.
+- **`clientEvents` tells a chat client what changed elsewhere**, off by default as before: `receipt` (delivered or seen,
+  up to which message), `recall` (the account's own), `message_deleted`, `conversation_deleted`, `friend`, `group`,
+  `board` (pins, notes, polls, reminders), `reminder_due`, `conversation_state`, `account_state_changed`, `presence` and
+  `resync`. `reaction` gains `icon` and `count`. One shape for all, in docs/configuration.md under "Client events". Never
+  for a hidden chat, unless `hiddenChats` is `include`.
+- **An event that happened while the client was away says so**: `catchUp: true` on friend, group and control events read
+  back on connect, in `listen` and in `clientEvents`.
+- **`listen --events receipt`** and **`auto-reply`**, and `reminder_due` under `reminder`: a reminder now, in 30 minutes
+  or in a day. Friend and group events carry `act`, Zalo's own name of the change.
+- **More changes made elsewhere have a name**: `bank_accounts_changed`, `oa_block_changed` and `stickers_changed`
+  (`listen --events settings`), `block_sharing_changed` and `poll_changed` (`--events conversation`); in `clientEvents`
+  they are `account_state_changed`, `conversation_state` (`blockSharing`) and `board`.
+- **A refusal says why in one word**: `blocked`, `you_blocked_them`, `strangers_refused`, `not_allowed`,
+  `account_deactivated`, `rate_limited`, `spam_flagged`, `banned`, `file_too_large`, `file_too_small`, `image_too_small`,
+  `auto_reply_limit`, `active_auto_reply_limit`, `duplicate_keyword` or `size_not_supported`, in the error text with Zalo's number and on the
+  library error's `reason`. On `spam_flagged` and `banned`, stop sending. Zalo's own words come in the session's language
+  when it sends them so.
+- **A quick message can have a picture**: `quick-msg add|update --photo <path>`, and `file` or `filePath` in
+  `zalo_quick_message`.
+- **Reactions received are acknowledged as delivered** every half hour, as Zalo does; `--no-delivered-receipts` turns it
+  off with the others, and a refusal from Zalo ends it until the next start.
+- **A reaction can be taken back**: `zalo_react` `remove: true`, `msg react <msgId> <threadId> --remove`.
+- **A picture can be quoted** (#107). `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or
+  doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture.
+- **Every other kind Zalo quotes can be quoted too**: voice messages, videos, files, stickers, links, contact cards and
+  locations.
+- **Jump to an old message**: `zalo_get_history` `around` and `msg history --around <msgId>` give the messages on both
+  sides of one, with `hasMore` and `hasNewer`. For a group and My Documents Zalo is asked for them, so the message need not
+  be in the cache.
+- **"Sending a file" can be shown** like typing: `msg typing --file` or `--folder` (`--client-id`, `--cancel`),
+  `zalo_conversation` `typing` with `file: true`.
+- **A report of a person can carry evidence**: their messages (`msg report --msg-id`, `zalo_conversation` `report`
+  `msgIds`) and pictures (`--image`).
+- **A phone call says whether it was missed** (#109). Its text is "Cuộc gọi" either way. `zalo_get_history`,
+  `msg history --json` and the live messages (`zalo_get_messages`, `zalo_wait_for_message`, the webhook) now carry
+  `phoneCall`: `{missed, reason, video, duration}`. `missed` means nobody took the call and `reason` says why
+  (`busy`, `no_answer`, `rejected`, `canceled`, else `null`); `duration` is in seconds, `null` for a missed call. Only
+  one-to-one calls have it.
+- **`zalo_search_messages` takes `counts`** (#106): `false` leaves out the matches per type, the slow part of a search
+  for a common word (the reply then has no `counts`). The default does not change.
+- **The conversation list can say what the account set on each conversation.** `zalo_list_conversations`
+  `include: ["state"]` and `conv recent --state` add `archived`, `mutedUntil`, `labels`, `markedUnread` and
+  `autoDeleteTtl`. A running `listen` or `mcp start` reads them after it connects and follows changes made on other
+  devices, so the list stays right after a reconnect. `zalo.db` gets three columns by itself.
+- **A chat's photos, files and links without a search word.** `zalo_search_messages` with `types` and no `query`, or
+  `msg search --type media`, pages them newest first, with the sender and date filters, each with its size, album and the
+  `media`, `file` or `link` that `details` gives in the history.
+- **Zalo's own galleries of a group and of My Documents** as the reads `group-media`, `group-media-recent`,
+  `mydocs-media` and `mydocs-media-recent`, and the sticker packs as `sticker-categories` (`read run`, `zalo_read`).
+  Not yet seen answering on a live account, and marked so.
+- **Only the small picture**: `zalo_view_media` `size: "thumb"`, without downloading the media.
+- **A sticker search with what a picker needs**: `zalo_sticker` `search` `details: true`, `msg sticker-list --details`
+  (category, type, picture).
+- **How far an upload is, and stopping it.** A `zalo_send_message` call with a progress token hears
+  `notifications/progress` in bytes while its files go up; cancelling the call stops the upload and nothing is sent. On a
+  terminal `msg send-file` and its kin show a percentage. The library exports `watchUploads`.
+- **A row's state also says `isFriend` and which unread message names the account** (`mention: {msgId, kind}`, `me` or
+  `all`), so a client can jump to it.
+- **Labels**: `zalo_label` `rename` and `label rename` also change the color and emoji; new `label assign`,
+  `label unassign` and `label reorder`.
+- **Auto-delete after 1 hour** (`1h`), as Zalo offers. A refusal because the other person's Zalo is too old says so.
+- Reads `sticker-effect` and `sticker-ai`, write `sticker-sets-update`; not yet run on a live account.
+- **`conv mute -d` takes `1h`, `4h` and `8am`**, the times Zalo offers. `conv muted` and `zalo_conversation` `muted` say
+  `mutedUntil` and whether mentions and reminders are silent too.
+- **Friends**: `friend blocked` and `zalo_friend` `blocked` list the people you blocked. A request can say where you know
+  the person from (`friend add --source`, `--group`; `zalo_friend` `send` `source`, `groupId`). With `details: true`,
+  `list` adds `status`, `gender`, `phoneNumber`, `globalId`, `isBlocked`, `closed`; `status` adds `requestSeen` and
+  `addFriendPrivacy`; `received_requests` adds `expired`; `find_phones` adds `avatar` and `isFriend`.
+- **Reminders can repeat on chosen weekdays or every year, remind only you, and be answered**: `reminder create` and
+  `edit` take `--days`, `--repeat yearly` and `--only-me`, and `reminder answer` accepts, rejects or takes the answer
+  back; `zalo_reminder` has `days`, `onlyMe`, `repeat: "yearly"` and the action `answer` (groups only).
+- **Pins of every common kind.** `msg pin` and `zalo_note` `pin_message` take photos, GIFs, doodles, videos, files and
+  links as well as texts. `group pin-item` / `unpin-item` and `zalo_note` `pin_item` / `unpin_item` (`kind`) do a
+  group's notes, polls and reminders. `msg pins` lists what is pinned, and `zalo_note` `list` takes a DM's `threadId`.
+- **A group note can be removed**: `group note-remove`, `zalo_note` `remove`. It is asked about first, as every removal.
+- **Polls**: `--pin` / `pin` pins a new poll (`pinError` says so when it was created but not pinned); `poll info --details` and
+  `zalo_poll` `info` `details` name the voters.
+- **Groups**: `zalo_group` `info` with `details` adds `approvalOn`, `globalId`, `subType`, `status`, `version` and
+  `e2ee`; `blocked` adds `avatar`.
+
+#### Changed
+
+- **Forwards go out as Zalo sends them.** Photos, files, GIFs, voice messages, videos, locations, stickers and links are
+  now shown as forwarded, keep their first source and go by the address they already have: nothing is uploaded, and a
+  photo or file no longer has to be downloaded first. The downloaded copy is uploaded only when Zalo no longer renews the
+  address (`uploaded: true`). The reply lists `sent` (`[{msgId, cliMsgId}]`).
+- **A message sent to a conversation with auto-delete on disappears like the ones sent from the phone.** Every send
+  carries the conversation's auto-delete time (`msg send-voice --ttl` still overrides it, 0 for none) and the group's
+  visibility.
+- **Photos carry their sizes and an album its layout**, so the receiver sees the album in shape while it loads.
+- **A friend request event names the other person.** In `listen`, `threadId` of `friend_request`, `undo_request` and
+  `reject_request` is now whoever is on the other side; a received request named the account itself. `isSelf` says who
+  acted. **A script that read `threadId` there must use it as the other person.**
+- **More group events have a name in `listen`** instead of `group_unknown`: `group_join_accept`, `group_invite_multi`,
+  `group_remove_multi`, `group_group_type`, `group_update_status`, `group_new_group_invitation`,
+  `group_update_group_invitation`, `group_remove_group_invitation`, `group_add_media`, `group_remove_media`,
+  `group_suggest_groupboard`, `group_force_sync`. **A script that read them as `group_unknown` must read the new name.**
+- **More friend events have a name in `listen`** instead of `friend_unknown`: `call_blocked`, `call_unblocked`, `pinned`,
+  `unpinned`, `close_friend_added`, `close_friend_removed`, `request_sent`, `friend_list_changed`, `pins_reordered`,
+  `pins_changed`, `phone_number_searched`, `phone_number_search_reminder`.
+- **`friend add` to someone who had already asked you** reads the status again and answers `nowFriends: true` when you
+  are friends by now; when that is not confirmed it is still an error, in clearer words.
+- **`group invite-boxes` and `zalo_group` `invite_boxes` read every page** instead of the first; `page` picks one.
+- **`group add-member`, `group create` and their actions say why someone was not added.** The tool's reply adds
+  `reasons` beside `errorData`, only when a code's meaning is known.
+- **`reminder list` and `zalo_reminder` `list` report a refusal from Zalo as an error** instead of an empty list.
+- **`read run emoji-status-friends` reads every page** and takes `version`, `maxEmojiStatusId`, `fromUid` and `page`;
+  `emoji-status-config` takes `version`. The whole avatar gallery is paged by the photo the page before ended at.
+- A poll with more than 30 options and a report text over 1000 characters are refused before anything is sent.
+- **A page of a search for a common word comes back in milliseconds** (#106). With a `limit`, the newest messages are read
+  first instead of collecting and sorting every match; a word common only long ago still comes from the index. The
+  results and their order are the same.
+- **`conv pinned` and `zalo_conversation` `pinned` list the pins of both tabs**; those of archived conversations are also
+  named apart (`otherTabConvs`, `otherTab`).
+- **`conv archive --json` says `needSync`** instead of `needResync`, which looked for a field Zalo does not send; the
+  list is then read again, and `archived` is what it says.
+
+#### Removed
+
+- The library export `renewLink`: nothing used it, and the request it made was not the one Zalo expects.
+
+#### Fixed
+
+- **A reaction to a photo, sticker, file or other media names its kind**; it was always sent as one to a text.
+- **What was read while Zalo dropped part of a queue is asked again**, so chats read on the phone do not stay unread here.
+- **A message the other side read shows as read.** A delivery that also says "seen" was stored as delivered only, and a
+  receipt changed only the message it names, not the account's earlier ones. One that only the account's own devices sent
+  no longer counts as delivered.
+- **A 1-1 pin, a poll and a forced board refresh mark the stored board stale**, so the next `sync-boards` reads it again.
+- **Editing a reminder keeps what you did not name.** The days of a weekly reminder and "only me" are read first and sent
+  back, where an edit left them out before.
+- **A pin too many is refused before it is sent**, with the number Zalo keeps in that tab.
+- **An upload that ran into `--upload-timeout` stops**, so a send reported as failed no longer goes out later.
+- **Pinned conversations in Zalo's order.** A list an earlier version stored upside down is put right by itself after the
+  next connect, and several conversations pinned at once keep their order.
+- **Pinning an archived conversation** pins it in the Other tab, where it is.
+- **`zalo_send_message` no longer drops an option without a word.** `quoteMsgId` and `urgency` now also work with the
+  `text` of files (it goes out as its own message before them); with a sticker, voice message, video, link, card or QR,
+  and with files that have no `text`, the call is refused and nothing is sent. So are a `text` with `cardUserId`, and
+  `format: "markdown"` for the caption of a link or a QR. Mentions in a QR's caption are sent as mentions.
+- **A forwarded text keeps its styles**, and a message that was itself forwarded keeps its first source, as Zalo does.
+- **`zalo_get_history` names a message's kind the same way whether it comes from the cache or from Zalo** (`photo`, not
+  `chat.photo`).
+- **An auto-reply for friends no longer answers strangers.** `zalo_auto_reply` `scope: "friends"` sent Zalo's code for
+  strangers, and `"strangers"` the code for chosen friends with nobody chosen. The words now send what they say:
+  `friends` is every friend, `strangers` only people who are not friends, and the new `friends_include` and
+  `friends_except` take `userIds`. `auto-reply --scope` takes the same words. **Its numbers mean what Zalo means by
+  them: 0 everyone, 1 strangers, 2 chosen friends, 3 friends except the chosen** (the help said 1 friends, 2
+  strangers; the number sent has not changed). User ids with no scope make a rule for those friends only, not for
+  everyone; an audience that does not hold together is refused. The list names each rule's `audience`. **Check rules
+  made for friends or strangers with an earlier version.**
+- **Changing one thing no longer resets the rest.** Zalo's updates replace the whole item, so each is now read first, what
+  is not given is sent back as it was, and nothing is changed when it cannot be read:
+  - an auto-reply rule keeps its text, window, days, audience and on or off state (an update used to turn a disabled rule
+    on, for everyone, for a year);
+  - a quick message keeps its picture (`--remove-photo`, `removePhoto` take it away);
+  - a product keeps its photos, creation time and other fields (`--no-photos`, `photoUrls: []` take the photos away);
+  - a renamed catalog keeps its cover.
+
+  In these updates every field is now optional.
+- **`profile update` never makes up a birthday or a gender.** With none in the profile it sent 2000-01-01 and male; it is
+  now refused and says what to give. A business account's description, category, address, website and email are sent back
+  with the change instead of being left empty.
+- **A live group event names its people** (#105). Someone joining, being added, leaving, being removed or blocked, or
+  becoming or ceasing to be a deputy is stored as the sentence Zalo shows ("A được B thêm vào nhóm") instead of
+  `[group_event join]`. Where Zalo shows no line (someone left quietly) or a name is missing, the marker stays.
+- **`friend block-feed` and `zalo_friend` `block_feed` say what they do** (#108). They were described as hiding a user's
+  posts from your feed. Zalo's call does the reverse: it stops that user from seeing your posts ("Chặn người này xem nhật
+  ký của tôi"). Only the descriptions and the CLI's success line change; the call, its inputs and its reply are the same.
+
 ## [4.2.0] — 2026-12-25
 
 **4.2 lets the owner say what each agent may do on its own, and goes back for messages an older engine missed.**
@@ -1710,7 +1919,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.2.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.3.0...v3.0-dev
+[4.3.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.3.0
 [4.2.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.2.0
 [4.1.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.1.0
 [4.0.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.0.0

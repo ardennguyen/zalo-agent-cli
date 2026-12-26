@@ -10,7 +10,7 @@ description: Find Zalo conversations and people, read older messages and search 
 | You have | Tool | Gives |
 |---|---|---|
 | a name (person or group) | `zalo_search_threads` `{query, type?}` | fuzzy matches, case and Vietnamese accents ignored, each with its `threadId` |
-| nothing yet, "recent chats" | `zalo_list_conversations` `{type?, limit?}` | newest first from the cache, with `readState` (how far the owner has read on Zalo) and `gone` for a group the account left |
+| nothing yet, "recent chats" | `zalo_list_conversations` `{type?, limit?}` | newest first from the cache, with `readState` (how far the owner has read on Zalo); `include: ["state"]` adds `archived`, `mutedUntil`, `labels`, `markedUnread`, `autoDeleteTtl`; and `gone` for a group the account left |
 | "what is active right now" | `zalo_list_threads` | chats that got a message since the server started, with your own `unread` count |
 | a phone number or username | `zalo_lookup_user` `{phone}` or `{username}` | the `userId`, which is also the DM `threadId`; `mutualGroups` |
 | a user id | `zalo_lookup_user` `{userId}` | that user's profile |
@@ -34,8 +34,9 @@ Names are alias first: the owner's alias, else the name his contacts show, else 
 
 - `{query}` (up to 100 characters) over the cache, all chats or one (`threadId`), no network call. Accents and case are ignored (`duoc` finds `được`); `accents: "exact"` requires them.
 - Narrow with `senderId`, `since`/`until` or `last`, and `types` (`text`, `photo`, `video`, `file`, `link`, `sticker`, …; `media` is photo and video; files and links match on their titles).
+- To list a chat's photos, files or links, give `types` and no `query`.
 - Newest first, every hit unless `limit`; page with the reply's `nextCursor` as `cursor`. `context` (up to 10) adds messages around each hit.
-- Each hit has a `snippet`; `counts` gives matches by type; `coverage` says how far back the cache reaches.
+- Each hit has a `snippet`; `counts` gives matches by type (pass `counts: false` when you do not need them: much faster for a common word); `coverage` says how far back the cache reaches.
 
 ## Before you say "there is no such message"
 

@@ -118,6 +118,7 @@ function fakeApi(answers = {}) {
             chat: host("chat"),
             group: host("group"),
             group_cloud_message: host("gcm"),
+            friend: host("friend"),
         },
     };
     const api = new Proxy(base, {
@@ -208,7 +209,12 @@ const HAPPY = {
     zalo_profile: [
         ["avatar", { filePath: IMAGE }, "changeAccountAvatar"],
         ["bio", {}, "fetchAccountInfo", { fetchAccountInfo: { profile: { status: "hi" } } }],
-        ["update", { name: "Lan" }, "updateProfile", { fetchAccountInfo: { profile: { sdob: "01/02/2000" } } }],
+        [
+            "update",
+            { name: "Lan" },
+            "updateProfile",
+            { fetchAccountInfo: { profile: { displayName: "Lan", sdob: "01/02/2000", gender: 1 } } },
+        ],
         ["settings", {}, "getSettings", { getSettings: { show_online_status: true } }],
         ["set", { setting: "online-status", value: 0 }, "updateSettings"],
         ["avatars", {}, "getAvatarList"],
@@ -225,13 +231,29 @@ const HAPPY = {
     zalo_auto_reply: [
         ["list", {}, "getAutoReplyList"],
         ["create", { content: "Away" }, "createAutoReply"],
-        ["update", { autoReplyId: "5", content: "Back" }, "updateAutoReply"],
+        [
+            "update",
+            { autoReplyId: "5", content: "Back" },
+            "updateAutoReply",
+            {
+                getAutoReplyList: {
+                    item: [
+                        { id: 5, enable: true, content: "Away", startTime: 1000, endTime: 2000, scope: 0, uids: [] },
+                    ],
+                },
+            },
+        ],
         ["delete", { autoReplyId: "5", confirm: true }, "deleteAutoReply"],
     ],
     zalo_quick_message: [
         ["list", {}, "getQuickMessageList"],
         ["add", { keyword: "hi", title: "Xin chào" }, "addQuickMessage"],
-        ["update", { quickMessageId: "3", keyword: "hi", title: "Chào" }, "updateQuickMessage"],
+        [
+            "update",
+            { quickMessageId: "3", keyword: "hi", title: "Chào" },
+            "updateQuickMessage",
+            { getQuickMessageList: { items: [{ id: 3, keyword: "hi", type: 0, message: { title: "Xin chào" } }] } },
+        ],
         ["remove", { quickMessageIds: ["3"], confirm: true }, "removeQuickMessage"],
         ["enable", {}, "updateSettings"],
         ["disable", {}, "updateSettings"],
@@ -239,7 +261,12 @@ const HAPPY = {
     zalo_catalog: [
         ["list", {}, "getCatalogList"],
         ["create", { name: "Áo" }, "createCatalog"],
-        ["rename", { catalogId: "c1", name: "Quần" }, "updateCatalog"],
+        [
+            "rename",
+            { catalogId: "c1", name: "Quần" },
+            "updateCatalog",
+            { getCatalogList: { items: [{ id: "c1", name: "Áo", catalog_photo: "" }], has_more: 0 } },
+        ],
         ["delete", { catalogId: "c1", confirm: true }, "deleteCatalog"],
         ["products", { catalogId: "c1" }, "getProductCatalogList"],
         ["product", { productId: "p1" }, "getProductInfo"],
@@ -252,6 +279,7 @@ const HAPPY = {
             "update_product",
             { catalogId: "c1", productId: "p1", name: "Áo", price: "1", description: "x" },
             "updateProductCatalog",
+            { getProductInfo: { product_id: "p1", product_name: "Áo", product_photos: [], create_time: 1 } },
         ],
         ["delete_product", { catalogId: "c1", productIds: ["p1"], confirm: true }, "deleteProductCatalog"],
         ["upload_photo", { filePath: IMAGE }, "uploadProductPhoto"],
@@ -281,6 +309,12 @@ const HAPPY = {
     ],
     zalo_sticker: [
         ["search", { keyword: "mèo" }, "getStickers", { getStickers: [1, 2] }],
+        [
+            "search",
+            { keyword: "mèo", details: true },
+            "searchSticker",
+            { searchSticker: [{ sticker_id: 7, cate_id: 8, type: 1 }] },
+        ],
         ["detail", { stickerIds: ["1"] }, "getStickersDetail"],
     ],
     zalo_link: [
@@ -291,6 +325,7 @@ const HAPPY = {
         ["online", {}, "getFriendOnlines"],
         ["remove", { userId: PEER, confirm: true }, "removeFriend"],
         ["block", { userId: PEER, confirm: true }, "blockUser"],
+        ["blocked", {}, "http"],
         ["unblock", { userId: PEER }, "unblockUser"],
         ["last_online", { userId: PEER }, "lastOnline"],
         ["close", {}, "getCloseFriends", { getCloseFriends: [{ userId: PEER, displayName: "Lan" }] }],
@@ -857,5 +892,67 @@ describe("the MCP-run sync stages", () => {
         const stats = await runners.media({ limit: 1 });
         assert.equal(typeof stats.downloaded, "number");
         assert.equal(existsSync(join(ROOT, "media")) || stats.downloaded === 0, true);
+    });
+});
+
+describe("zalo_group details", () => {
+    const answers = {
+        getGroupInviteBoxList: {
+            total: 1,
+            invitations: [
+                {
+                    groupInfo: { groupId: GROUP, name: "G", avt: "https://pic.example/g.jpg", totalMember: 12 },
+                    inviterInfo: { id: PEER, dName: "Peer", avatar: "https://pic.example/p.jpg" },
+                    expiredTs: 1_790_000_000_000,
+                },
+            ],
+        },
+        getPendingGroupMembers: {
+            users: [
+                { uid: "31", dpn: "A", avatar: "https://pic.example/1.jpg", user_submit: { uid: "32", dpn: "B" } },
+                { uid: "33", dpn: "C" },
+            ],
+        },
+    };
+    const call = async (args) => (await tools({ api: fakeApi(answers).api }).call("zalo_group", args)).body;
+
+    it("invite_boxes adds the group's picture and size, the inviter and the expiry, only when asked", async () => {
+        const plain = await call({ action: "invite_boxes" });
+        assert.deepEqual(Object.keys(plain.invitations[0]), ["groupId", "name", "inviterName"]);
+        const { invitations } = await call({ action: "invite_boxes", details: true });
+        assert.deepEqual(invitations[0], {
+            ...plain.invitations[0],
+            avatar: "https://pic.example/g.jpg",
+            totalMember: 12,
+            inviterId: PEER,
+            inviterAvatar: "https://pic.example/p.jpg",
+            expiresAt: "2026-09-21T14:13:20.000Z",
+        });
+    });
+
+    it("blocked adds the picture, and info the ids and flags Zalo keeps", async () => {
+        const more = {
+            getGroupBlockedMember: { blocked_members: [{ id: PEER, dName: "P", avatar: "https://pic.example/p.jpg" }] },
+            getGroupInfo: {
+                gridInfoMap: { [GROUP]: { groupId: GROUP, subType: 2, e2ee: 0, setting: { addMemberOnly: 1 } } },
+            },
+        };
+        const ask = async (args) => (await tools({ api: fakeApi(more).api }).call("zalo_group", args)).body;
+        const blocked = { action: "blocked", groupId: GROUP };
+        assert.equal("avatar" in (await ask(blocked)).members[0], false);
+        assert.equal((await ask({ ...blocked, details: true })).members[0].avatar, "https://pic.example/p.jpg");
+        const info = { action: "info", groupId: GROUP };
+        assert.equal("subType" in (await ask(info)), false);
+        const { globalId, subType, status, version, e2ee, approvalOn } = await ask({ ...info, details: true });
+        assert.deepEqual([globalId, subType, status, version, e2ee, approvalOn], [null, 2, null, null, 0, true]);
+    });
+
+    it("pending adds the picture and who added the person, null when they asked themselves", async () => {
+        const plain = await call({ action: "pending", groupId: GROUP });
+        assert.equal("addedBy" in plain.users[0], false);
+        const { users } = await call({ action: "pending", groupId: GROUP, details: true });
+        assert.equal(users[0].avatar, "https://pic.example/1.jpg");
+        assert.deepEqual(users[0].addedBy, { userId: "32", displayName: "B", alias: null, zaloName: "B" });
+        assert.deepEqual([users[1].avatar, users[1].addedBy], [null, null]);
     });
 });

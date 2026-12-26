@@ -8,6 +8,9 @@ import { zaloPost } from "../zalo/receipts.js";
 import { getMessages, forgetThread } from "./db.js";
 import { removeConversationMedia } from "./forget-media.js";
 import { getActive } from "./accounts.js";
+import { isArchived, rereadConversationState } from "./conversation-state.js";
+import { pinnedEntries } from "./sync-v2/conv-state.js";
+import { errorCodeOf } from "../zalo/errors.js";
 
 /**
  * How many cached rows to inspect before giving up on finding an anchor.
@@ -34,7 +37,29 @@ export function hiddenConversationsView(raw) {
 }
 
 /** `conv auto-delete`'s periods, in milliseconds, as Zalo offers them. */
-export const AUTO_DELETE_TTLS = Object.freeze({ off: 0, "1d": 86400000, "7d": 604800000, "14d": 1209600000 });
+export const AUTO_DELETE_TTLS = Object.freeze({
+    off: 0,
+    "1h": 3600000,
+    "1d": 86400000,
+    "7d": 604800000,
+    "14d": 1209600000,
+});
+
+/** The mute times Zalo offers besides "until unmuted", as `setMute` takes them (seconds, or until 8 AM). */
+export const MUTE_TIMES = Object.freeze({ "1h": 3600, "4h": 14400, "8am": "until8AM" });
+
+/**
+ * A mute time as a caller writes it: seconds, or a name of {@link MUTE_TIMES}.
+ *
+ * @param {string|number|undefined|null} value - none: until unmuted
+ * @returns {number|string|null} what `setMute` takes as `duration`, or null for anything else
+ */
+export function muteDuration(value) {
+    if (value === undefined || value === null || value === "") return -1;
+    if (Object.hasOwn(MUTE_TIMES, String(value).toLowerCase())) return MUTE_TIMES[String(value).toLowerCase()];
+    const n = Number(value);
+    return Number.isInteger(n) && (n === -1 || n > 0) ? n : null;
+}
 
 /** Build the deleteChat anchor triple, or null when any part is missing. */
 function toAnchor(ownerId, cliMsgId, globalMsgId) {
@@ -113,13 +138,72 @@ export async function newestMessageAnchor(api, threadId, type) {
     }
 }
 
+/** Codes with which Zalo asks for a pause before an auto-delete change is sent again. */
+const AUTO_DELETE_BUSY = new Set([112, 272]);
+
+/**
+ * Set how long new messages of a conversation stay, as Zalo does it: sent once more after a pause when Zalo is busy, and
+ * a person whose Zalo is too old for it is named as the reason.
+ *
+ * @param {object} api - logged-in session
+ * @param {{ttl: number, threadId: string, type: 0|1, pauseMs?: number}} opts - `ttl` in ms, 0 off
+ * @returns {Promise<unknown>} Zalo's answer
+ */
+export async function setAutoDelete(api, { ttl, threadId, type, pauseMs = 3000 }) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await api.updateAutoDeleteChat(ttl, threadId, type);
+        } catch (e) {
+            const code = Number(errorCodeOf(e));
+            if (code === 276 && type !== 1) {
+                throw new Error("The other person's Zalo is too old for auto-delete, so nothing was changed.", {
+                    cause: e,
+                });
+            }
+            if (attempt > 0 || !AUTO_DELETE_BUSY.has(code)) throw e;
+            await new Promise((r) => setTimeout(r, pauseMs));
+        }
+    }
+}
+
+/** How many conversations each tab keeps pinned when the login's settings do not say. */
+const DEFAULT_PIN_LIMIT = 5;
+
+/** Zalo's answer when its pinned list is not the one the change was made on. */
+const PIN_LIST_CHANGED = 160;
+
+/**
+ * Refuse a pin its tab has no room for: Zalo leaves that check to the client.
+ *
+ * @param {object} api - logged-in session
+ * @param {string} threadId
+ * @param {0|1} tab
+ */
+async function checkPinRoom(api, threadId, tab) {
+    const settings = api.getContext?.()?.settings;
+    const limit =
+        Number(tab ? settings?.features?.pin_setting?.maxPinOther : settings?.common?.limit_pin_messages) ||
+        DEFAULT_PIN_LIMIT;
+    let pinned;
+    try {
+        pinned = pinnedEntries(await api.getPinConversations());
+    } catch {
+        return; // the pin itself will say what is wrong
+    }
+    if (pinned.some((p) => p.threadId === String(threadId))) return;
+    if (pinned.filter((p) => p.tab === (tab ? "other" : "main")).length < limit) return;
+    throw new Error(`Zalo keeps at most ${limit} pinned conversations in this tab; unpin one first.`);
+}
+
 /**
  * Pin or unpin one conversation.
  *
  * `POST {conversation}/api/pinconvers/updatev2` with
- * `{actionType: 1 pin | 2 unpin, conversations: ["g<id>" | "u<id>"], tab: 0}`
- * -- captured for a group and a DM, both directions. The previous engine's
+ * `{actionType: 1 pin | 2 unpin, conversations: ["g<id>" | "u<id>"], tab: 0 | 1}`
+ * -- captured for a group and a DM, both directions, with tab 0. The previous engine's
  * setPinnedConversations sent the same minus `tab`, so it is not used.
+ *
+ * `tab` is the tab the conversation sits in: 1 for an archived one (Zalo's Other tab keeps its own pins), else 0.
  *
  * @param {object} api - logged-in session
  * @param {{threadId: string, type: 0|1, pinned: boolean}} opts
@@ -127,11 +211,19 @@ export async function newestMessageAnchor(api, threadId, type) {
  */
 export async function setConversationPinned(api, { threadId, type, pinned }) {
     const conversation = `${type === 1 ? "g" : "u"}${threadId}`;
-    const response = await zaloPost(api, {
-        url: `${api.zpwServiceMap.conversation[0]}/api/pinconvers/updatev2`,
-        params: () => ({ actionType: pinned ? 1 : 2, conversations: [conversation], tab: 0 }),
-    });
-    return { threadId: String(threadId), type, pinned, conversation, response };
+    const tab = (await isArchived(api, threadId)) ? 1 : 0;
+    if (pinned) await checkPinRoom(api, threadId, tab);
+    let response;
+    try {
+        response = await zaloPost(api, {
+            url: `${api.zpwServiceMap.conversation[0]}/api/pinconvers/updatev2`,
+            params: () => ({ actionType: pinned ? 1 : 2, conversations: [conversation], tab }),
+        });
+    } catch (e) {
+        if (Number(errorCodeOf(e)) === PIN_LIST_CHANGED) rereadConversationState("pins");
+        throw e;
+    }
+    return { threadId: String(threadId), type, pinned, conversation, tab: tab ? "other" : "main", response };
 }
 
 /**
@@ -146,7 +238,7 @@ export async function setConversationPinned(api, { threadId, type, pinned }) {
  * carries the version stored from the server, which can be weeks older than the
  * clock. A client keeps that value, refreshes it from `archivedchat/list` at
  * start-up and from every update response, and reads the list again when an
- * answer flags it stale. A CLI run is a fresh client every time, so it does the
+ * answer flags it stale (`needSync`), as this does. A CLI run is a fresh client every time, so it does the
  * start-up step: read the list (getArchivedChatList) and send the version found
  * there. With no version, nothing
  * is sent.
@@ -178,13 +270,25 @@ export async function setConversationArchived(api, { threadId, type, archived })
             imei: ctx.imei,
         }),
     });
+    // `needSync`: other changes were made since the version that was sent. Zalo then reads the whole list again.
+    const needSync = Boolean(response?.needSync);
+    let items = null;
+    if (needSync) {
+        try {
+            const again = await api.getArchivedChatList();
+            if (Array.isArray(again?.items)) items = again.items;
+        } catch {
+            /* the change itself went through; the next read shows the list */
+        }
+    }
     return {
         threadId: String(threadId),
         type,
-        archived,
+        // What the list says after all, when it was read again.
+        archived: items ? items.some((i) => String(i?.id) === String(threadId)) : archived,
         previousVersion: version,
         version: response?.version ?? null,
-        needResync: Boolean(response?.needResync),
+        needSync,
         response,
     };
 }

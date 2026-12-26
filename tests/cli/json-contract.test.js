@@ -119,6 +119,8 @@ export const FAILS_OFFLINE = {
     "presence park": "asks a running daemon's channel",
     "presence resume": "asks a running daemon's channel",
     "session renew": "asks a running daemon's channel",
+    "group unpin-item":
+        "needs the item among the group's pins, a raw request the fake replies do not cover (tests/unit/msg-pin.test.js)",
     "sync-cloud": "needs the account's zCloud viewer key, which only a real zCloud subscription hands out",
     "conv unhide": "needs the hidden-chat PIN typed by a person (no terminal and no --pin-stdin here: exit 2)",
     "conv hidden-pin": "needs the hidden-chat PINs typed by a person (no terminal and no --pin-stdin here: exit 2)",
@@ -192,6 +194,8 @@ const argvTable = () => ({
     // A file argument is optional where --url / --file-id can stand for it: name one.
     "msg send-image": [FAKE_PEER_ID, files.image],
     "msg send-file": [FAKE_PEER_ID, files.text],
+    // The query is optional where --type can stand for it.
+    "msg search": ["xin chao"],
     // The keyword is optional where --id can stand for it.
     "msg sticker": [FAKE_PEER_ID, "fake"],
     // A voice is a local .aac/.m4a or an http(s) address: the address keeps the walk off the upload path.
@@ -236,6 +240,7 @@ const argvTable = () => ({
     "profile lang": ["vi"],
     "poll create": [FAKE_GROUP_ID, "Fake question", "A", "B"],
     "reminder create": [FAKE_PEER_ID, "Fake reminder", "--time", "2099-01-01 09:00"],
+    "reminder answer": ["1", FAKE_GROUP_ID, "accept"],
     "reminder edit": ["1", FAKE_PEER_ID, "Fake reminder", "--time", "2099-01-01 09:00"],
     "auto-reply create": ["Fake reply"],
     "auto-reply update": ["1", "Fake reply"],
@@ -249,6 +254,7 @@ const argvTable = () => ({
         "--args",
         JSON.stringify({ threadId: FAKE_PEER_ID, isGroup: false, enabled: true }),
     ],
+    "quick-msg update": ["1", "fake", "Fake text"],
     "catalog add-product": ["1", "Fake product", "1000", "Fake description"],
     "catalog update-product": ["1", "1", "Fake product", "1000", "Fake description"],
     "bank add": ["0123456789", "--bank", "vcb", "--name", "FAKE NAME"],
@@ -272,6 +278,9 @@ const repliesTable = () => ({
     "conv hidden": { getHiddenConversations: { threads: [], pin: "" } },
     // A label to rename or delete: they find it in the list before they change it (src/core/label-edit.js).
     "label rename": { getLabels: FAKE_LABELS },
+    "label assign": { getLabels: FAKE_LABELS },
+    "label unassign": { getLabels: FAKE_LABELS },
+    "label reorder": { getLabels: FAKE_LABELS },
     "label delete": { getLabels: FAKE_LABELS },
     // The conversation's pin list holds the message, so there is a pin to take off.
     "msg unpin": {

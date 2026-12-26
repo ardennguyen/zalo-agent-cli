@@ -7,11 +7,15 @@
 import { nameFor, personNameFields } from "../core/contact-names.js";
 import { z } from "zod";
 import { getInviteBoxInfo } from "../zalo/custom/group-invite.js";
-import { allGroupBlocked, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
+import { groupAdminError } from "../core/group-admin.js";
+import { allGroupBlocked, allInviteBoxes, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
 import { applyGroupSettingChanges } from "../zalo/custom/group-settings.js";
 import { SETTING_FLAGS } from "../core/group-settings.js";
 import { lastOnlineStatus } from "../core/last-online.js";
 import { recordOwnExit } from "../core/group-exit.js";
+import { SEND_SOURCE_NAMES, blockedFrom, toIso } from "../core/friend-requests.js";
+import { callReadAll } from "../zalo/reads.js";
+import { avatarOf } from "../core/people-details.js";
 import { planDisperse, runDisperse } from "../core/group-departure.js";
 import { groupNames } from "../core/mutual-groups.js";
 import { fileInput, singleFileCheck, withSingleFile } from "./file-input.js";
@@ -69,6 +73,14 @@ export const FRIEND_EXTRA_ACTIONS = {
             return { success: true, userId: a.userId };
         },
     },
+    blocked: {
+        async run(a, { api }) {
+            const { data, paging } = await callReadAll(api, "blocklist");
+            const { total, users } = blockedFrom(data, a);
+            const count = users.length;
+            return { total, count, truncated: count < total, users, ...(paging?.note && { note: paging.note }) };
+        },
+    },
     last_online: {
         needs: ["userId"],
         async run(a, { api }) {
@@ -99,6 +111,7 @@ export const FRIEND_EXTRA_ACTIONS = {
                 phone,
                 userId: u?.uid ? String(u.uid) : null,
                 ...personNameFields(u?.uid, u),
+                ...(a.details && { avatar: avatarOf(u), isFriend: u?.isFr === undefined ? null : Boolean(u.isFr) }),
             }));
             return { count: users.length, users };
         },
@@ -140,6 +153,7 @@ export const FRIEND_EXTRA_ACTIONS = {
             return { userId: a.userId, data: (await api.getBizAccount(a.userId)) ?? null };
         },
     },
+    // Hides this account's posts from the user, not the user's posts from this account.
     block_feed: {
         needs: ["userId"],
         async run(a, { api }) {
@@ -152,9 +166,11 @@ export const FRIEND_EXTRA_ACTIONS = {
 
 /** zalo_friend's inputs for the actions above. */
 export const FRIEND_EXTRA_INPUTS = {
+    source: z.enum(SEND_SOURCE_NAMES).optional().describe("send: where you know them from (chat)"),
+    groupId: z.string().min(1).optional().describe("send: the group, for source group"),
     userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("User ids (qr, common_groups)"),
-    phones: z.array(z.string().min(3)).min(1).max(50).optional().describe("find_phones: phone numbers"),
-    unblock: z.boolean().optional().describe("block_feed: show posts again"),
+    phones: z.array(z.string().min(3)).min(1).max(50).optional().describe("For find_phones"),
+    unblock: z.boolean().optional().describe("block_feed: let the user see your posts again"),
     askAnyway: z.boolean().optional().describe("last_online: ask even if your status is hidden"),
     cached: z.boolean().optional().describe("last_online: from the presence cache"),
     isOA: z.boolean().optional().describe("last_online: the user is an OA"),
@@ -169,6 +185,23 @@ function settingChanges(settings) {
         if (settings?.[key] !== undefined) changes[key] = settings[key] ? 1 : 0;
     }
     return changes;
+}
+
+/** Who put a person on a group's waiting list (`{uid, dpn}`), or null when they asked to join themselves. */
+const addedBy = (u) => (u?.uid ? { userId: String(u.uid), ...personNameFields(u.uid, u) } : null);
+
+/** What `details` adds to an invitation: the group's picture and size, who invited, and when it runs out. */
+function invitationDetails(inv) {
+    const group = inv.groupInfo ?? {};
+    const inviter = inv.inviterInfo ?? {};
+    const inviterId = inviter.id ?? inviter.uid;
+    return {
+        avatar: group.fullAvt || group.avt || null,
+        totalMember: group.totalMember ?? null,
+        inviterId: inviterId ? String(inviterId) : null,
+        inviterAvatar: avatarOf(inviter),
+        expiresAt: toIso(inv.expiredTs),
+    };
 }
 
 /** zalo_group's further actions. */
@@ -187,6 +220,7 @@ export const GROUP_EXTRA_ACTIONS = {
             await api.addGroupDeputy(a.userIds, a.groupId);
             return { success: true, groupId: a.groupId, userIds: a.userIds };
         },
+        fail: groupAdminError,
     },
     remove_admin: {
         needs: ["groupId", "userIds"],
@@ -203,6 +237,7 @@ export const GROUP_EXTRA_ACTIONS = {
             await api.changeGroupOwner(a.userId, a.groupId);
             return { success: true, groupId: a.groupId, userId: a.userId };
         },
+        fail: groupAdminError,
     },
     block_member: {
         needs: ["groupId", "userIds"],
@@ -230,6 +265,7 @@ export const GROUP_EXTRA_ACTIONS = {
             const members = (res?.blocked_members ?? []).map((m) => ({
                 userId: String(m.id),
                 ...personNameFields(m.id, m),
+                ...(a.details && { avatar: avatarOf(m) }),
             }));
             return {
                 groupId: a.groupId,
@@ -246,6 +282,7 @@ export const GROUP_EXTRA_ACTIONS = {
             await api.upgradeGroupToCommunity(a.groupId);
             return { success: true, groupId: a.groupId };
         },
+        fail: groupAdminError,
     },
     settings: {
         needs: ["groupId", "settings"],
@@ -287,7 +324,11 @@ export const GROUP_EXTRA_ACTIONS = {
         needs: ["groupId"],
         async run(a, { api }) {
             const res = await api.getPendingGroupMembers(a.groupId);
-            const users = (res?.users ?? []).map((u) => ({ userId: String(u.uid), ...personNameFields(u.uid, u) }));
+            const users = (res?.users ?? []).map((u) => ({
+                userId: String(u.uid),
+                ...personNameFields(u.uid, u),
+                ...(a.details && { avatar: avatarOf(u), addedBy: addedBy(u.user_submit) }),
+            }));
             return { groupId: a.groupId, count: users.length, users };
         },
     },
@@ -357,15 +398,26 @@ export const GROUP_EXTRA_ACTIONS = {
         },
     },
     invite_boxes: {
-        async run(_a, { api }) {
-            const res = await api.getGroupInviteBoxList();
+        async run(a, { api }) {
+            // No page asked: every page (src/core/list-all.js). Zalo counts these pages from 0.
+            const res =
+                a.page === undefined
+                    ? await allInviteBoxes(api)
+                    : await api.getGroupInviteBoxList({ page: a.page - 1 });
             const invitations = (res?.invitations ?? []).map((inv) => ({
                 groupId: inv.groupInfo?.groupId ? String(inv.groupInfo.groupId) : null,
                 name: inv.groupInfo?.name ?? null,
                 // Alias first, as Zalo shows the inviter (src/core/contact-names.js).
                 inviterName: nameFor(inv.inviterInfo?.id ?? inv.inviterInfo?.uid, inv.inviterInfo?.dName),
+                ...(a.details && invitationDetails(inv)),
             }));
-            return { count: invitations.length, total: res?.total ?? invitations.length, invitations };
+            return {
+                count: invitations.length,
+                total: res?.total ?? invitations.length,
+                invitations,
+                ...(res?.hasMore && { hasMore: true }),
+                ...(res?.paging?.note && { note: res.paging.note }),
+            };
         },
     },
     invite_info: {
@@ -431,17 +483,12 @@ export const GROUP_EXTRA_INPUTS = {
     file: fileInput("'avatar'"),
     link: z.string().url().optional().describe("Invite link https://zalo.me/g/... (join, link_preview)"),
     settings: z
-        .object(
-            Object.fromEntries(
-                Object.entries(SETTING_FLAGS).map(([, key]) => [key, z.boolean().optional().describe("true or false")]),
-            ),
-        )
+        .object(Object.fromEntries(Object.entries(SETTING_FLAGS).map(([, key]) => [key, z.boolean().optional()])))
         .strict()
         .optional()
-        .describe(
-            "settings: flags to change (true or false), the rest kept: blockName, signAdminMsg, enableMsgHistory, joinAppr (off is guarded), lockCreatePost, lockCreatePoll, lockSendMsg, lockViewMember, setTopicOnly",
-        ),
-    page: z.number().int().min(1).optional().describe("This page only (blocked, link_preview, invite_info)"),
+        .describe("settings: flags to change, the rest kept (joinAppr off is guarded)"),
+    page: z.number().int().min(1).max(9999).optional().describe("This page only (lists)"),
     limit: z.number().int().min(1).max(200).optional().describe("Page size (blocked 50, invite_info 10)"),
+    details: z.boolean().optional().describe("info, blocked, invite_boxes, pending: more fields"),
     blockFutureInvites: z.boolean().optional().describe("delete_invite: refuse future invites"),
 };

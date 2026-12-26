@@ -79,6 +79,10 @@ export class MessageBuffer {
         this._globalCursor = startCursor;
         /** @type {Map<string, { cursor: number, at: number }>} */
         this._readCursors = new Map();
+        /** Entries that hold only for a moment: until when, and the latest of each kind. */
+        this._until = new WeakMap();
+        /** @type {Map<string, object>} */
+        this._latest = new Map();
         /** @type {Set<{ threadId: string|null, resolve: Function, timer: NodeJS.Timeout }>} */
         this._waiters = new Set();
     }
@@ -147,6 +151,29 @@ export class MessageBuffer {
      */
     pushSystem(event) {
         this.push(SYSTEM_EVENTS, { threadId: null, msgId: null, timestamp: Date.now(), ...event, system: true });
+    }
+
+    /**
+     * Add a system event that holds only for `ttlMs` (someone is typing). It replaces the one before it with the same
+     * `key`, and once its time is over no read returns it.
+     * @param {string} key
+     * @param {object} event - `{type, ...}`
+     * @param {number} ttlMs
+     */
+    pushMoment(key, event, ttlMs) {
+        const now = Date.now();
+        const thread = this._threads.get(SYSTEM_EVENTS);
+        const over = new Set();
+        for (const [k, e] of this._latest) {
+            if (k !== key && this._until.get(e) > now) continue;
+            over.add(e);
+            this._latest.delete(k);
+        }
+        if (thread && over.size) thread.messages = thread.messages.filter((m) => !over.has(m));
+        const entry = { threadId: null, msgId: null, timestamp: now, ...event, system: true };
+        this._until.set(entry, now + ttlMs);
+        this._latest.set(key, entry);
+        this.push(SYSTEM_EVENTS, entry);
     }
 
     /**
@@ -268,10 +295,13 @@ export class MessageBuffer {
         const sources = threadId ? [this._threads.get(threadId)].filter(Boolean) : Array.from(this._threads.values());
 
         // Collect all messages after cursor, sorted by cursor
+        const now = Date.now();
         const all = [];
         for (const thread of sources) {
             for (const msg of thread.messages) {
-                if (msg._cursor > since && (clientEvents || !msg.forClient)) all.push(msg);
+                if (msg._cursor <= since || (msg.forClient && !clientEvents)) continue;
+                if (this._until.get(msg) <= now) continue; // over
+                all.push(msg);
             }
         }
         all.sort((a, b) => a._cursor - b._cursor);

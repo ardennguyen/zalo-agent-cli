@@ -411,9 +411,10 @@ export function hiddenEventView(event, set, mode, { name, idOf = (e) => e?.threa
  * @param {HiddenChats} opts.set
  * @param {() => object} opts.getApi
  * @param {(frameData: object) => object[]} opts.readControls - src/zalo/queues/control-queue.js readControls
+ * @param {() => void} [opts.onChange] - the set was read again after such a control
  * @returns {() => void} unsubscribe (when the tap offers one)
  */
-export function attachHiddenChatControls({ tap, set, getApi, readControls }) {
+export function attachHiddenChatControls({ tap, set, getApi, readControls, onChange = () => {} }) {
     const off = tap.on(601, (frame) => {
         let controls = [];
         try {
@@ -428,6 +429,7 @@ export function attachHiddenChatControls({ tap, set, getApi, readControls }) {
             if (c.act === "add_remove" || c.act === "change_pin" || c.act === "reset") {
                 Promise.resolve()
                     .then(() => set.refresh(getApi()))
+                    .then(() => onChange())
                     .catch((e) => console.error(`[hidden-chats] refresh after ${c.act} failed: ${e.message}`));
             }
         }

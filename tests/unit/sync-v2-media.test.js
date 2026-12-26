@@ -36,9 +36,9 @@ import {
     sniffImageExt,
     jpegTwinUrl,
     fetchJpegTwin,
+    fetchThumb,
     messageAttachment,
 } from "../../src/core/sync-v2/media.js";
-import { extractRenewedUrls } from "../../src/zalo/custom/renewlink.js";
 import { CONFIG_DIR, getAccountDir } from "../../src/core/credentials.js";
 import { fileState, readSealedJson } from "../../src/core/keystore/index.js";
 import { DEAD_LINKS_FILE, deadLinkKey, openDeadLinks } from "../../src/core/sync-v2/dead-links.js";
@@ -747,32 +747,6 @@ describe("downloadSyncedMedia — robustness", () => {
         assert.equal(countPendingAttachments(), 2);
         await downloadSyncedMedia({ accountDir: dir });
         assert.equal(countPendingAttachments(), 1, "only the successful one should clear");
-    });
-});
-
-describe("extractRenewedUrls", () => {
-    it("reads urls at the top level", () => {
-        assert.deepEqual(extractRenewedUrls({ normalUrl: "https://a/b.jpg" }), { normalUrl: "https://a/b.jpg" });
-    });
-
-    it("reads urls under data", () => {
-        const r = extractRenewedUrls({ data: { hdUrl: "https://a/hd.jpg", thumbUrl: "https://a/t.jpg" } });
-        assert.equal(r.hdUrl, "https://a/hd.jpg");
-        assert.equal(r.thumbUrl, "https://a/t.jpg");
-    });
-
-    it("parses a JSON-string data field", () => {
-        assert.equal(extractRenewedUrls({ data: '{"normalUrl":"https://a/b.jpg"}' }).normalUrl, "https://a/b.jpg");
-    });
-
-    it("promotes url/href to normalUrl", () => {
-        assert.equal(extractRenewedUrls({ data: { url: "https://a/b.jpg" } }).normalUrl, "https://a/b.jpg");
-    });
-
-    it("returns null rather than guessing", () => {
-        assert.equal(extractRenewedUrls({ error_code: 0, data: {} }), null);
-        assert.equal(extractRenewedUrls(null), null);
-        assert.equal(extractRenewedUrls({ data: { normalUrl: "not-a-url" } }), null);
     });
 });
 
@@ -1691,6 +1665,17 @@ describe("the JPEG copy Zalo serves of a JPEG XL picture", () => {
         assert.match((await fetchJpegTwin(att, { fetchImpl: reply(JXL_BYTES) })).error, /not a JPEG/);
         assert.match((await fetchJpegTwin(att, { fetchImpl: reply(jpeg), maxBytes: 10 })).error, /44 bytes/);
         assert.match((await fetchJpegTwin({ url: "https://cdn.example/a.jpg" })).error, /no JPEG copy/);
+    });
+
+    it("fetchThumb gives the small picture, and says why when there is none to show", async () => {
+        const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40)]);
+        const reply = (body, status = 200) => ({ fetchImpl: async () => new Response(body, { status }) });
+        const att = { url: "https://cdn.example/a.mp4", thumbUrl: "https://cdn.example/a-small.jpg" };
+        assert.deepEqual(await fetchThumb(att, reply(jpeg)), { bytes: jpeg, mime: "image/jpeg" });
+        assert.match((await fetchThumb({ url: att.url }, reply(jpeg))).error, /no small picture/);
+        assert.match((await fetchThumb(att, reply("<html>a page, not a picture</html>"))).error, /not a picture/);
+        assert.match((await fetchThumb(att, reply("", 404))).error, /could not be fetched/);
+        assert.match((await fetchThumb(att, { ...reply(jpeg), maxBytes: 10 })).error, /44 bytes/);
     });
 
     it("messageAttachment reads the cached row first, then the live message", () => {

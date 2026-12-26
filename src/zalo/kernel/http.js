@@ -24,7 +24,7 @@
  * tracker and every test fake sit behind it). Nothing here writes to stdout or logs a cookie, key or id.
  */
 import { Blob } from "node:buffer";
-import { ZaloApiError } from "../errors.js";
+import { ZaloApiError, errorFromEnvelope } from "../errors.js";
 import { openSession, sealSession } from "./cipher.js";
 import { cookieHeader, newJar, storeSetCookies } from "./cookies.js";
 import { ACCEPT_LANGUAGE } from "../profile.js";
@@ -329,11 +329,7 @@ export async function decodeReply(ctx, response, opts = {}) {
             return { value: answer(structuredClone(emptyOn[String(n)]), n, message) };
         }
         if (okCodes.includes(n)) return { value: answer(env?.data ?? null, n, message) };
-        throw new ZaloApiError(
-            env?.error_message ?? `Zalo answered error ${code}`,
-            Number.isFinite(n) ? n : null,
-            env?.data ?? undefined,
-        );
+        throw errorFromEnvelope(env, ctx?.language);
     };
 
     let outer;

@@ -481,6 +481,13 @@ export function initDb(dbPath) {
     try {
         db.exec("ALTER TABLE conv_state ADD COLUMN reactSeenId TEXT");
     } catch {}
+    // Archived ("Other"), muted until (epoch ms, -1 until unmuted, 0 not muted) and the auto-delete time (ms, 0 off), as
+    // the account's own lists say (./conversation-state.js). Nullable: a row without one was in no list that was read.
+    for (const column of CONV_FACETS) {
+        try {
+            db.exec(`ALTER TABLE conv_state ADD COLUMN ${column} INTEGER`);
+        } catch {}
+    }
     // Repeated taps of one icon by one person count, as in Zalo; a row from before counts as one tap (upsertReaction).
     try {
         db.exec("ALTER TABLE reactions ADD COLUMN count INTEGER NOT NULL DEFAULT 1");
@@ -498,6 +505,12 @@ export function initDb(dbPath) {
     // `friend last-online --cached` and zalo_friend `last_online` with `cached`, without a request.
     db.exec(
         "CREATE TABLE IF NOT EXISTS last_online (userId TEXT PRIMARY KEY, lastOnline INTEGER, updatedAt INTEGER, source TEXT)",
+    );
+    // How far each person has read, and been sent, a conversation: the newest message a receipt named for them. One row
+    // per person and conversation, not per message: a receipt covers every message up to the one it names.
+    db.exec(
+        `CREATE TABLE IF NOT EXISTS receipts (threadId TEXT NOT NULL, userId TEXT NOT NULL, seenMsgId TEXT,
+           deliveredMsgId TEXT, updatedAt INTEGER, PRIMARY KEY (threadId, userId))`,
     );
     // The account owner's aliases for other users, as the last complete alias-list read gave them
     // (./contact-names.js). A snapshot: a row absent from it means no alias. Read by every command that names a person.
@@ -1537,18 +1550,46 @@ function foldTodoCount() {
     return db.prepare("SELECT COUNT(*) AS n FROM messages WHERE text_norm IS NULL AND text IS NOT NULL").get().n;
 }
 
-/** The WHERE of a search: what a message must be to be a hit, apart from where the page starts. */
-function searchWhere({ norm, threadId, senderId, since, until, types }) {
+/** A keyword in more messages than this is "common": see {@link isCommonKeyword}. */
+const COMMON_KEYWORD_ROWS = 5000;
+/** The most messages a page of a common keyword reads newest first before it asks the index for the older ones. */
+const WALK_ROWS = 4000;
+
+/** The keyword as the trigram index takes it: one phrase. */
+const ftsPhrase = (text) => `"${text.replace(/"/g, '""')}"`;
+
+/**
+ * Whether so many messages hold the keyword that a page is found sooner by walking the messages newest first than by
+ * collecting every match and sorting them. The index answers it, reading no more than the threshold.
+ *
+ * @param {string} text - the folded keyword
+ * @returns {boolean}
+ */
+function isCommonKeyword(text) {
+    if (!searchReady || [...text].length < 3) return false;
+    const { n } = db
+        .prepare("SELECT COUNT(*) AS n FROM (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)")
+        .get(ftsPhrase(text), COMMON_KEYWORD_ROWS + 1);
+    return n > COMMON_KEYWORD_ROWS;
+}
+
+/**
+ * The WHERE of a search: what a message must be to be a hit, apart from where the page starts. `walk` leaves the
+ * trigram index out, for a page read newest first until it is full.
+ */
+function searchWhere({ norm, threadId, senderId, since, until, types, walk = false }) {
     const text = String(norm ?? "");
     const like = `%${text.replace(/[\\%_]/g, "\\$&")}%`;
     const where = ["COALESCE(type, '') != 'deleted'"];
     const params = [];
-    if (searchReady) {
+    if (!text) {
+        // No word: the messages of a type, whatever they say (a photo has no text at all).
+    } else if (searchReady) {
         // The trigram index narrows to the rows holding the keyword (it needs three characters); the LIKE then makes
         // the match exact, so the index can only ever make a search faster, never change what it finds.
-        if ([...text].length >= 3) {
+        if (!walk && [...text].length >= 3) {
             where.push("rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
-            params.push(`"${text.replace(/"/g, '""')}"`);
+            params.push(ftsPhrase(text));
         }
         where.push("text_norm LIKE ? ESCAPE '\\'");
         params.push(like);
@@ -1596,12 +1637,26 @@ function prepareSearch() {
 }
 
 /** The statement of one page of a search, and its parameters. */
-function searchStatement(spec) {
-    prepareSearch();
-    const { where, params } = searchWhere(spec);
+function searchStatement(spec, { walk = false, from = null, before = null } = {}) {
+    const { where, params } = searchWhere({ ...spec, walk });
     if (spec.after) {
+        const ts = Number(spec.after.timestamp);
         where.push("(timestamp < ? OR (timestamp = ? AND msgId < ?))");
-        params.push(Number(spec.after.timestamp), Number(spec.after.timestamp), String(spec.after.msgId));
+        params.push(ts, ts, String(spec.after.msgId));
+        if (walk) {
+            // Says nothing new, but the walk can start at it: a pair cannot be looked up in the index.
+            where.push("timestamp <= ?");
+            params.push(ts);
+        }
+    }
+    if (from !== null) {
+        where.push("timestamp >= ?");
+        params.push(from);
+    }
+    if (before !== null) {
+        // The `+` keeps this a check on the matches found, not a reason to walk the older messages one by one.
+        where.push("(+timestamp < ? OR timestamp IS NULL)");
+        params.push(before);
     }
     params.push(Number.isFinite(spec.limit) ? spec.limit : -1);
     return {
@@ -1613,6 +1668,58 @@ function searchStatement(spec) {
 }
 
 /**
+ * How far back a walk of {@link WALK_ROWS} messages reaches from where a page starts: the timestamp of the last one, or
+ * null when there are not that many. Answered by the index alone, without reading a message.
+ *
+ * @param {object} spec - as {@link searchMessageRows}
+ * @returns {number|null}
+ */
+function walkEnd({ threadId, until, after }) {
+    const where = ["timestamp <= ?"];
+    const params = [Math.min(...[until, after?.timestamp].filter(Number.isFinite), Number.MAX_SAFE_INTEGER)];
+    if (threadId) {
+        where.push("threadId = ?");
+        params.push(String(threadId));
+    }
+    const row = db
+        .prepare(
+            `SELECT timestamp AS ts FROM messages WHERE ${where.join(" AND ")} ORDER BY timestamp DESC LIMIT 1 OFFSET ?`,
+        )
+        .get(...params, WALK_ROWS - 1);
+    return row?.ts ?? null;
+}
+
+/**
+ * The rows of a search, newest first, one at a time. For a page of a common keyword the newest messages are read
+ * directly, which usually fills it at once; when they do not (the word was common long ago, or in other
+ * conversations), the index gives the older ones, so a page never costs more than that bounded walk on top of a plain
+ * search.
+ *
+ * @param {object} spec - as {@link iterateSearchRows}
+ */
+function* searchRows(spec) {
+    if (spec.norm) prepareSearch();
+    // A filter by sender or type can leave few hits however common the word is, so those go straight to the index.
+    const walk =
+        spec.paged && spec.norm && !spec.senderId && !spec.types?.length && isCommonKeyword(String(spec.norm ?? ""));
+    if (!walk) {
+        const { stmt, params } = searchStatement(spec);
+        yield* stmt.iterate(...params);
+        return;
+    }
+    const from = walkEnd(spec);
+    const near = searchStatement(spec, { walk: true, from });
+    let left = Number.isFinite(spec.limit) ? spec.limit : Infinity;
+    for (const row of near.stmt.iterate(...near.params)) {
+        left -= 1;
+        yield row;
+    }
+    if (from === null || left <= 0) return;
+    const older = searchStatement({ ...spec, limit: Number.isFinite(left) ? left : undefined }, { before: from });
+    yield* older.stmt.iterate(...older.params);
+}
+
+/**
  * The rows of one page of a search, newest first, by the folded text.
  *
  * Purely local SQLite: it never touches the Zalo network. Recalled and deleted tombstones are left out. A match is a
@@ -1620,7 +1727,7 @@ function searchStatement(spec) {
  * adds. Pages are keyed on `(timestamp, msgId)`, so a new message arriving between two pages cannot shift one.
  *
  * @param {object} spec
- * @param {string} spec.norm - the folded keyword
+ * @param {string} [spec.norm] - the folded keyword; without one, every message the other filters leave
  * @param {string} [spec.threadId]
  * @param {string} [spec.senderId]
  * @param {number} [spec.since] - epoch ms, inclusive
@@ -1632,8 +1739,8 @@ function searchStatement(spec) {
  */
 export function searchMessageRows(spec = {}) {
     if (!db) throw new Error("Database not initialized");
-    const { stmt, params } = searchStatement({ ...spec, limit: Number.isFinite(spec.limit) ? spec.limit : 50 });
-    return stmt.all(...params);
+    const limit = Number.isFinite(spec.limit) ? spec.limit : 50;
+    return [...searchRows({ ...spec, limit, paged: limit > 0 })];
 }
 
 /**
@@ -1641,12 +1748,12 @@ export function searchMessageRows(spec = {}) {
  * and stops when it has enough, which a fixed-size page cannot do without asking again from the start.
  *
  * @param {object} spec - as {@link searchMessageRows}, without `limit`
+ * @param {boolean} [spec.paged=false] - the caller stops at a page, so a common keyword is read newest first
  * @returns {IterableIterator<object>}
  */
 export function* iterateSearchRows(spec = {}) {
     if (!db) throw new Error("Database not initialized");
-    const { stmt, params } = searchStatement({ ...spec, limit: undefined });
-    yield* stmt.iterate(...params);
+    yield* searchRows({ ...spec, limit: undefined });
 }
 
 /**
@@ -1658,7 +1765,7 @@ export function* iterateSearchRows(spec = {}) {
  */
 export function countSearchMatchesByType(spec = {}) {
     if (!db) throw new Error("Database not initialized");
-    prepareSearch();
+    if (spec.norm) prepareSearch();
     const { where, params } = searchWhere({ ...spec, types: undefined });
     const rows = db
         .prepare(
@@ -2226,6 +2333,25 @@ export function replaceLiveGroupEventPlaceholder(threadId, timestamp, windowMs =
 }
 
 /**
+ * The name a member last wrote under in this conversation, or null.
+ *
+ * @param {string} threadId
+ * @param {string} senderId
+ * @returns {string|null}
+ */
+export function lastSenderNameIn(threadId, senderId) {
+    if (!db) throw new Error("Database not initialized");
+    return (
+        db
+            .prepare(
+                "SELECT senderName FROM messages WHERE threadId = ? AND senderId = ? AND COALESCE(senderName, '') <> '' " +
+                    "ORDER BY timestamp DESC LIMIT 1",
+            )
+            .get(String(threadId), String(senderId))?.senderName ?? null
+    );
+}
+
+/**
  * Whether a sync has already stored the system line for an event at this time.
  *
  * @param {string} threadId
@@ -2525,6 +2651,7 @@ export function purgeThreadSideRows(threadId) {
             .all(id)
             .map((r) => r.localPath);
         const run = (sql) => db.prepare(sql).run(id).changes;
+        run("DELETE FROM receipts WHERE threadId = ?");
         return {
             reactions: run("DELETE FROM reactions WHERE threadId = ?"),
             boardItems: run("DELETE FROM board_items WHERE threadId = ?"),
@@ -2613,6 +2740,7 @@ export function forgetThread(threadId) {
         run("reminders", "DELETE FROM reminders WHERE threadId = ?");
         run("cloudItems", "DELETE FROM cloud_items WHERE threadId = ?");
         run("convState", "DELETE FROM conv_state WHERE threadId = ?");
+        db.prepare("DELETE FROM receipts WHERE threadId = ?").run(id);
         run("threads", "DELETE FROM threads WHERE threadId = ?");
     })();
     return counts;
@@ -3017,6 +3145,76 @@ export function setMessageStatus(msgId, status) {
         .run(Number(status) || 0, String(msgId));
 }
 
+/** How many of a conversation's newest own messages a receipt looks back over. */
+const RECEIPT_REACH = 500;
+
+/**
+ * Advance the delivery state of the account's own messages of one conversation up to and including one message: whoever
+ * read a message has read every one before it. Only forwards, as {@link setMessageStatus}, and over the newest 500 of
+ * them (a restore gives older ones their state).
+ *
+ * @param {{threadId: string, ownId: string, msgId: string, status: number}} receipt
+ * @returns {number} how many messages changed
+ */
+export function raiseOwnStatusUpTo({ threadId, ownId, msgId, status }) {
+    if (!db) throw new Error("Database not initialized");
+    if (!/^\d{1,19}$/.test(String(msgId)) || BigInt(msgId) >= 1n << 63n) return 0;
+    const ids = db
+        .prepare(
+            `SELECT msgId FROM (SELECT msgId, msgStatus, type FROM messages WHERE threadId = ? AND senderId = ?
+       ORDER BY timestamp DESC LIMIT ${RECEIPT_REACH})
+     WHERE COALESCE(msgStatus, 0) < ? AND COALESCE(type, '') != 'deleted'
+       AND msgId NOT GLOB '*[^0-9]*' AND msgId != '' AND CAST(msgId AS INTEGER) <= CAST(? AS INTEGER)`,
+        )
+        .all(String(threadId), String(ownId), Number(status), String(msgId));
+    let changed = 0;
+    for (const row of ids) changed += Number(setMessageStatus(row.msgId, status).changes) || 0;
+    return changed;
+}
+
+/** Whether message id `a` is newer than `b` (ids grow; they pass 2^53, so they are compared as big integers). */
+function newerId(a, b) {
+    if (!/^\d+$/.test(String(a ?? ""))) return false;
+    return !/^\d+$/.test(String(b ?? "")) || BigInt(a) > BigInt(b);
+}
+
+/**
+ * Keep how far a person has read, or been sent, a conversation; never backwards. Whoever read a message received it.
+ *
+ * @param {{threadId: string, userId: string, msgId: string, seen: boolean}} receipt
+ * @returns {boolean} whether it moved
+ */
+export function recordReceipt({ threadId, userId, msgId, seen }) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db
+        .prepare("SELECT seenMsgId, deliveredMsgId FROM receipts WHERE threadId = ? AND userId = ?")
+        .get(String(threadId), String(userId));
+    const seenMsgId = seen && newerId(msgId, row?.seenMsgId) ? String(msgId) : (row?.seenMsgId ?? null);
+    const deliveredMsgId = newerId(msgId, row?.deliveredMsgId) ? String(msgId) : (row?.deliveredMsgId ?? null);
+    if (row && seenMsgId === row.seenMsgId && deliveredMsgId === row.deliveredMsgId) return false;
+    if (!row && !seenMsgId && !deliveredMsgId) return false;
+    db.prepare(
+        `INSERT INTO receipts (threadId, userId, seenMsgId, deliveredMsgId, updatedAt) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(threadId, userId) DO UPDATE SET seenMsgId = excluded.seenMsgId,
+       deliveredMsgId = excluded.deliveredMsgId, updatedAt = excluded.updatedAt`,
+    ).run(String(threadId), String(userId), seenMsgId, deliveredMsgId, Date.now());
+    // A "seen" moved, or a delivery did: a seen that only confirms an older message moved nothing.
+    return seen ? seenMsgId !== (row?.seenMsgId ?? null) : deliveredMsgId !== (row?.deliveredMsgId ?? null);
+}
+
+/**
+ * How far each person has read and been sent a conversation, as {@link recordReceipt} kept it.
+ *
+ * @param {string} threadId
+ * @returns {Array<{userId: string, seenMsgId: string|null, deliveredMsgId: string|null, updatedAt: number}>}
+ */
+export function getReceipts(threadId) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare("SELECT userId, seenMsgId, deliveredMsgId, updatedAt FROM receipts WHERE threadId = ?")
+        .all(String(threadId));
+}
+
 /** Sync2.Message.MessageStatus: delivery and read state. */
 export const MESSAGE_STATUS = {
     0: "unspecified",
@@ -3311,6 +3509,9 @@ export function findMessageByClientId(cliMsgId, threadId = null) {
 /** Prepared client-id lookups, one set per open database (a new initDb makes a new connection). */
 const cliLookups = new WeakMap();
 
+/** The `conv_state` columns {@link storeConvFacet} writes. */
+export const CONV_FACETS = Object.freeze(["archived", "mutedUntil", "autoDeleteTtl"]);
+
 /** Pinned / unread-marked state for a conversation. Applies to DMs too. */
 export function upsertConvState(st) {
     if (!db) throw new Error("Database not initialized");
@@ -3333,6 +3534,43 @@ export function upsertConvState(st) {
             unreadMarkedAt: st.unreadMarked === undefined ? null : Number(st.unreadMarkedAt) || Date.now(),
             updatedAt: Date.now(),
         });
+}
+
+/**
+ * Store one facet of the conversations' state (./conversation-state.js): each entry of `values` that differs from what
+ * is stored, and with `whole` 0 for every stored conversation the list no longer has. One transaction.
+ *
+ * @param {"archived"|"mutedUntil"|"autoDeleteTtl"} column
+ * @param {Map<string, number>} values - thread id to value (0: not archived, not muted, off)
+ * @param {{whole?: boolean}} [opts] - `values` is the complete list
+ * @returns {Array<{threadId: string, value: number}>} what changed
+ */
+export function storeConvFacet(column, values, { whole = false } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (!CONV_FACETS.includes(column)) throw new Error(`not a conversation state column: ${column}`);
+    return db.transaction(() => {
+        const stored = new Map(
+            db
+                .prepare(`SELECT threadId, ${column} AS v FROM conv_state WHERE ${column} IS NOT NULL`)
+                .all()
+                .map((r) => [String(r.threadId), Number(r.v)]),
+        );
+        const next = new Map([...values].map(([id, v]) => [String(id), Number(v) || 0]));
+        if (whole) for (const id of stored.keys()) if (!next.has(id)) next.set(id, 0);
+        const write = db.prepare(
+            `INSERT INTO conv_state (threadId, ${column}, updatedAt) VALUES (?, ?, ?)
+             ON CONFLICT(threadId) DO UPDATE SET ${column} = excluded.${column}, updatedAt = excluded.updatedAt`,
+        );
+        const changed = [];
+        for (const [threadId, value] of next) {
+            const before = stored.get(threadId);
+            if (before === value) continue;
+            write.run(threadId, value, Date.now());
+            // Nothing stored read as 0: writing the 0 down is no change.
+            if ((before ?? 0) !== value) changed.push({ threadId, value });
+        }
+        return changed;
+    })();
 }
 
 /**
@@ -3531,7 +3769,8 @@ const READ_SLACK_MS = 86_400_000;
  * after the watermark.
  *
  * `unreadAfter` counts cached messages only -- ids after the watermark that
- * someone other than this account sent, not recalled or deleted -- so it is a
+ * someone other than this account sent, not recalled or deleted, and not marked
+ * by Zalo as not counting (`countUnread` 0 in the row's record) -- so it is a
  * floor, and null when no watermark is known yet ("never told", not "all
  * read"). Own messages are told apart as everywhere else: the listener rewrites an
  * own message's raw sender "0" to this account's uid before it is stored.
@@ -3551,7 +3790,8 @@ export function getReadStates(threadIds, ownId) {
         `SELECT COUNT(*) AS n FROM messages
      WHERE threadId = ? AND timestamp >= ? AND msgId NOT GLOB '*[^0-9]*' AND msgId != ''
        AND CAST(msgId AS INTEGER) > CAST(? AS INTEGER)
-       AND COALESCE(senderId, '') != ? AND COALESCE(type, '') != 'deleted'`,
+       AND COALESCE(senderId, '') != ? AND COALESCE(type, '') != 'deleted'
+       AND instr(COALESCE(raw_data, ''), '"countUnread":0') = 0`,
     );
     const out = new Map();
     for (const threadId of threadIds) {

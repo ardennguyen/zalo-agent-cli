@@ -19,6 +19,7 @@ import { registerConvCommands } from "../../src/commands/conv.js";
 import { registerProfileCommands } from "../../src/commands/profile.js";
 import { registerCatalogCommands } from "../../src/commands/catalog.js";
 import { registerBankCommands } from "../../src/commands/bank.js";
+import { Command } from "commander";
 import { FAKE, installFakeZalo, loginFake, runCommand, serviceHost } from "./fake-zalo-session.js";
 
 const U = "9100000000000000001";
@@ -91,6 +92,24 @@ describe("gap commands over the wire", () => {
             assert.ok(!("toid" in req.params));
         });
 
+        it("typing --file shows a file on its way, and --cancel with its id takes it back", async () => {
+            const route = { "/api/message/typing": () => ({ status: 0 }) };
+            ok(await run(registerMsgCommands, ["msg", "typing", U, "--file", "--client-id", "77"], route));
+            assert.deepEqual(one("/api/message/typing").params, {
+                toid: U,
+                type: 2,
+                fdata: '{"act":1,"clientId":"77","fType":1}',
+            });
+            fake.requests.length = 0;
+            const cancel = ["msg", "typing", U, "--folder", "--client-id", "77", "--cancel"];
+            ok(await run(registerMsgCommands, cancel, route));
+            assert.equal(one("/api/message/typing").params.fdata, '{"act":2,"clientId":"77","fType":2}');
+            fake.requests.length = 0;
+            failed(await run(registerMsgCommands, ["msg", "typing", U, "--cancel"]), /go with --file/);
+            failed(await run(registerMsgCommands, ["msg", "typing", U, "--file", "--cancel"]), /needs the --client-id/);
+            assert.equal(fake.calls("typing").length, 0);
+        });
+
         it("typing refuses a thread type that is not 0 or 1, without a request", async () => {
             const r = await run(registerMsgCommands, ["msg", "typing", U, "-t", "2"]);
             failed(r, /--type must be 0/);
@@ -124,6 +143,20 @@ describe("gap commands over the wire", () => {
             ok(r);
             req = one("/api/social/profile/reportabuse");
             assert.deepEqual(req.params, { uidTo: G, type: 14, reason: 1, content: "", imei: FAKE.imei });
+        });
+
+        it("report refuses evidence for a group, a message it does not have, and a file that is no picture", async () => {
+            for (const [argv, why] of [
+                [
+                    ["msg", "report", G, "-r", "annoy", "-t", "1", "--msg-id", "7100000000001"],
+                    /no evidence for a group/,
+                ],
+                [["msg", "report", U, "-r", "annoy", "--msg-id", "7100000000001"], /not in the local cache/],
+                [["msg", "report", U, "-r", "annoy", "--image", "notes.txt"], /not a jpg, png or webp/],
+            ]) {
+                failed(await run(registerMsgCommands, argv), why, argv.join(" "));
+            }
+            assert.equal(fake.calls("abuse").length + fake.calls("reportabuse").length, 0, "nothing was reported");
         });
 
         it("report refuses a bad reason, 'other' without text, and text with another reason, without a request", async () => {
@@ -206,6 +239,15 @@ describe("gap commands over the wire", () => {
             ok(await run(registerFriendCommands, ["friend", "block-feed", U, "--unblock"], route));
             // Red if the flag is parsed and then ignored: the wire would still say 1.
             assert.equal(one("/api/friend/feed/block").params.isBlockFeed, 0);
+        });
+
+        it("block-feed is described as hiding the account's own posts from the user, as Zalo means it", () => {
+            const program = new Command();
+            registerFriendCommands(program);
+            const cmd = program.commands
+                .find((c) => c.name() === "friend")
+                .commands.find((c) => c.name() === "block-feed");
+            assert.match(cmd.description(), /stop a user from seeing your posts/i);
         });
     });
 

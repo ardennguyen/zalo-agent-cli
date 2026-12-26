@@ -45,11 +45,12 @@ export function isKnownFriend(userId) {
  * in this process, sent anyway) or "group" (not checked).
  *
  * @param {object} api - logged-in session
- * @param {{threadId: string, type: 0|1, ownId?: string, isFriend?: (userId: string) => boolean|null}} opts
+ * @param {{threadId: string, type: 0|1, ownId?: string, file?: {folder?: boolean, clientId?: string,
+ *   cancel?: boolean}|null, isFriend?: (userId: string) => boolean|null}} opts - `file`: "is sending a file" instead
  * @returns {Promise<{success: true, threadId: string, threadType: "dm"|"group", friendCheck: string, note?: string}>}
  * @throws {Error} for a stranger in a 1-1 conversation, before any request
  */
-export async function sendTyping(api, { threadId, type, ownId, isFriend = isKnownFriend }) {
+export async function sendTyping(api, { threadId, type, ownId, file = null, isFriend = isKnownFriend }) {
     const id = String(threadId);
     const group = Number(type) === THREAD_TYPE.GROUP;
     let friendCheck = "group";
@@ -63,7 +64,9 @@ export async function sendTyping(api, { threadId, type, ownId, isFriend = isKnow
         }
         friendCheck = known ? "friend" : "unknown";
     }
-    await api.sendTypingEvent(id, group ? THREAD_TYPE.GROUP : THREAD_TYPE.USER);
+    const threadType = group ? THREAD_TYPE.GROUP : THREAD_TYPE.USER;
+    if (file) await api.sendFileEvent(id, threadType, file);
+    else await api.sendTypingEvent(id, threadType);
     return {
         success: true,
         threadId: id,

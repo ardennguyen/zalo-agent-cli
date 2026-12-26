@@ -97,6 +97,24 @@ describe("msg react takes the cliMsgId from the local cache when -c is omitted",
     });
 });
 
+describe("msg react --remove", () => {
+    it("sends the empty reaction Zalo clears with, for the same message", async () => {
+        await checkOffline(["msg", "react", GROUP_MSG.msgId, GROUP, "--remove", "-t", "1"], {}, (r) => {
+            const reactions = requestsTo(r.requests, "/api/group/reaction");
+            assert.equal(reactedMessage(reactions).cMsgID, Number(GROUP_MSG.cliMsgId), r.all);
+            const sent = JSON.parse(reactions[0].params.react_list[0].message);
+            assert.deepEqual([sent.rIcon, sent.rType], ["", -1]);
+        });
+    });
+
+    it("neither a code nor --remove: refused, nothing sent", async () => {
+        await checkOffline(["msg", "react", GROUP_MSG.msgId, GROUP, "-t", "1"], {}, (r) => {
+            assert.deepEqual(requestsTo(r.requests, "/reaction"), [], r.all);
+            assert.notEqual(r.code, 0);
+        });
+    });
+});
+
 describe("msg react refuses rather than send a reaction that cannot show", () => {
     it("an uncached message without -c: no request at all, and the way out is named", async () => {
         await checkOffline(["msg", "react", UNCACHED_MSG, GROUP, "/-strong", "-t", "1"], {}, (r) => {

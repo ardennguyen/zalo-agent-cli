@@ -5,7 +5,8 @@
 import { getApi } from "../core/zalo-client.js";
 import { success, error, output } from "../utils/output.js";
 import { gateCli, guardSubcommand, removedLabels } from "../core/confirm-guard.js";
-import { createLabel, deleteLabel, renameLabel } from "../core/label-edit.js";
+import { createLabel, deleteLabel, labelOrder, renameLabel, setLabelConversations } from "../core/label-edit.js";
+import { callWrite } from "../zalo/writes.js";
 
 export function registerLabelCommands(program) {
     const label = program.command("label").description("Manage conversation labels");
@@ -41,18 +42,63 @@ export function registerLabelCommands(program) {
         });
 
     label
-        .command("rename <idOrText> <newText>")
-        .description("Rename a label, given its id or its current name")
-        .action(async (idOrText, newText) => {
+        .command("rename <idOrText> [newText]")
+        .description("Change a label's name, color or emoji, given its id or its current name")
+        .option("--color <hex>", "Its new color, a hex such as #0068FF")
+        .option("--emoji <emoji>", "Its new emoji ('' for none)")
+        .action(async (idOrText, newText, opts) => {
             try {
-                const result = await renameLabel(getApi(), idOrText, newText);
+                const result = await renameLabel(getApi(), idOrText, newText, {
+                    color: opts.color,
+                    emoji: opts.emoji,
+                });
                 output({ action: "rename", ...result }, program.opts().json, () =>
                     success(
-                        `Label ${result.label.labelId} renamed from "${result.previousText}" to "${result.label.text}" (version ${result.version})`,
+                        result.previousText === result.label.text
+                            ? `Label ${result.label.labelId} "${result.label.text}" changed (version ${result.version})`
+                            : `Label ${result.label.labelId} renamed from "${result.previousText}" to "${result.label.text}" (version ${result.version})`,
                     ),
                 );
             } catch (e) {
                 error(`Rename label failed: ${e.message}`);
+            }
+        });
+
+    for (const [name, on] of [
+        ["assign", true],
+        ["unassign", false],
+    ]) {
+        label
+            .command(`${name} <idOrText> <threadIds...>`)
+            .description(on ? "Put a label on conversations" : "Take a label off conversations")
+            .option("-t, --type <n>", "Thread type of all of them: 0=User, 1=Group", "0")
+            .action(async (idOrText, threadIds, opts) => {
+                try {
+                    const ids = threadIds.map((id) => (Number(opts.type) === 1 ? `g${id.replace(/^g/, "")}` : id));
+                    const done = await setLabelConversations(getApi(), idOrText, ids, on);
+                    const { id: labelId, text: labelText, conversations } = done.label;
+                    output(
+                        { action: name, labelId, labelText, threadIds, conversations, version: done.version },
+                        program.opts().json,
+                        () => success(`Label "${labelText}" is on ${conversations.length} conversation(s)`),
+                    );
+                } catch (e) {
+                    error(`${on ? "Assign" : "Unassign"} label failed: ${e.message}`);
+                }
+            });
+    }
+
+    label
+        .command("reorder <idsOrTexts...>")
+        .description("Put these labels first, in this order; the others follow as they are")
+        .action(async (refs) => {
+            try {
+                const api = getApi();
+                const order = labelOrder((await api.getLabels())?.labelData ?? [], refs);
+                await callWrite(api, "label-reorder", { order });
+                output({ action: "reorder", order }, program.opts().json, () => success("Labels reordered"));
+            } catch (e) {
+                error(`Reorder labels failed: ${e.message}`);
             }
         });
 

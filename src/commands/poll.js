@@ -3,24 +3,28 @@
  */
 
 import { getApi } from "../core/zalo-client.js";
-import { success, error, info, output } from "../utils/output.js";
+import { success, error, info, warning, output } from "../utils/output.js";
 import { parseIntOption } from "../utils/parse-options.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
+import { ensureAliases } from "../core/contact-names.js";
+import { createPoll, pollOptionsError, pollVoters } from "../core/polls.js";
 
 export function registerPollCommands(program) {
     const poll = program.command("poll").description("Create and manage polls in groups");
 
     poll.command("create <groupId> <question> <options...>")
-        .description("Create a poll in a group (options separated by spaces, quote multi-word options)")
+        .description("Create a poll in a group (2 to 30 options separated by spaces, quote multi-word options)")
         .option("--multi", "Allow multiple choices")
         .option("--add-options", "Allow members to add new options")
         .option("--anonymous", "Hide voter identities")
         .option("--hide-preview", "Hide results until voted")
+        .option("--pin", "Pin the poll to the top of the group")
         .option("--expire <minutes>", "Auto-close after N minutes", parseIntOption)
         .action(async (groupId, question, options, opts) => {
             try {
-                if (options.length < 2) {
-                    error("A poll requires at least 2 options.");
+                const refused = pollOptionsError(options);
+                if (refused) {
+                    error(refused);
                     return;
                 }
                 // Zalo wants an ABSOLUTE epoch-ms deadline, not a duration.
@@ -28,7 +32,8 @@ export function registerPollCommands(program) {
                 // Jan 1 1970 and the whole call was rejected with
                 // "Tham số không hợp lệ". 0 still means "never expires".
                 const expiredTime = opts.expire ? Date.now() + opts.expire * 60 * 1000 : 0;
-                const result = await getApi().createPoll(
+                const { poll: result, pinError } = await createPoll(
+                    getApi(),
                     {
                         question,
                         options,
@@ -36,10 +41,12 @@ export function registerPollCommands(program) {
                         allowAddNewOption: !!opts.addOptions,
                         isAnonymous: !!opts.anonymous,
                         hideVotePreview: !!opts.hidePreview,
+                        pin: !!opts.pin,
                         expiredTime,
                     },
                     groupId,
                 );
+                if (pinError) warning(`The poll was created but not pinned: ${pinError}`);
                 output(result, program.opts().json, () => {
                     success(`Poll created: "${question}"`);
                     info(`Poll ID: ${result.poll_id}`);
@@ -54,9 +61,13 @@ export function registerPollCommands(program) {
 
     poll.command("info <pollId>")
         .description("View poll details and results")
-        .action(async (pollId) => {
+        .option("--details", "Also name everyone who voted")
+        .action(async (pollId, opts) => {
             try {
-                const result = await getApi().getPollDetail(Number(pollId));
+                const poll = await getApi().getPollDetail(Number(pollId));
+                if (opts.details) await ensureAliases(getApi());
+                const voters = opts.details ? await pollVoters(getApi(), poll) : null;
+                const result = voters ? { ...poll, voterNames: voters } : poll;
                 output(result, program.opts().json, () => {
                     info(`Question: ${result.question}`);
                     info(`Poll ID: ${result.poll_id}`);
@@ -76,6 +87,11 @@ export function registerPollCommands(program) {
                         console.log(
                             `  ${String(o.option_id).padEnd(6)} ${String(o.votes).padEnd(6)} ${o.content}${voted}`,
                         );
+                        const names = (o.voters ?? []).map((id) => {
+                            const who = voters?.find((v) => v.userId === String(id));
+                            return who?.displayName ?? String(id);
+                        });
+                        if (voters && names.length) console.log(`         ${names.join(", ")}`);
                     }
                 });
             } catch (e) {

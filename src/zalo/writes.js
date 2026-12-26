@@ -31,6 +31,7 @@
  *   onboarding (plan S10, Z3): not implemented on purpose;
  * - AI translate: dropped until it has its own capture (D5).
  */
+import { REPEAT_CODES, WEEKDAYS, ruleText } from "./repeat-rule.js";
 import { CallUsageError, arg, buildCall, enumNum, list, num, runCall } from "./web-call.js";
 
 /**
@@ -53,10 +54,6 @@ const named = (values) =>
 /** Strip Zalo's `g` prefix from a group conversation id. */
 const bareGroupId = (id) => (String(id).startsWith("g") ? String(id).slice(1) : String(id));
 
-/** The repeat frequencies of a reminder, and the legacy `repeat` code the client sends beside the rule. */
-const REPEAT_CODES = { DAILY: 1, WEEKLY: 2, MONTHLY: 3, YEARLY: 4 };
-const WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
-
 /** The frequency of a repeat rule given as `{freq}` or as a bare frequency name. */
 function repeatFreq(rule) {
     const freq = String(typeof rule === "object" ? rule.freq : rule).toUpperCase();
@@ -74,8 +71,10 @@ function serializeRepeatRule(rule) {
             : [];
     for (const d of days)
         if (!WEEKDAYS.includes(d)) throw new CallUsageError(`weekday "${d}" is not one of: ${WEEKDAYS.join(", ")}`);
-    const ordered = WEEKDAYS.filter((d) => days.includes(d));
-    return JSON.stringify([`RRULE:FREQ=${freq};INTERVAL=1;${ordered.length ? `BYDAY=${ordered.join(",")};` : ""}`]);
+    return ruleText(
+        freq,
+        WEEKDAYS.filter((d) => days.includes(d)),
+    );
 }
 
 /** What a topic (note, reminder) body carries, as Zalo expects it. */
@@ -528,6 +527,21 @@ export const WRITES = {
             remove: list(a.remove).map(String),
         }),
         verified: true,
+    },
+    "sticker-sets-update": {
+        host: "sticker",
+        path: "/api/message/sticker/personalized/update",
+        cmd: 11746,
+        method: "get",
+        risk: "private",
+        what: "Replace the account's list of sticker packs: add, remove or reorder them",
+        args: [
+            arg("stickerCates", "json", "the whole new list, as `sticker-personalized` returns `sticker_cates`", true),
+            arg("version", "number", "the `version` that read returned", true),
+        ],
+        body: (a, ctx) => ({ version: num(a.version), sticker_cates: list(a.stickerCates), imei: ctx.imei }),
+        verified: false,
+        note: "not yet run on a live account: it replaces the whole list, so read it first and send every pack to keep",
     },
     "label-delete": {
         host: "label",

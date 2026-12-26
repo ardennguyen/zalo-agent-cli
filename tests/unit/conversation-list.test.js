@@ -18,7 +18,8 @@ import {
     upsertConvState,
     upsertThread,
 } from "../../src/core/db.js";
-import { PREVIEW_CHARS, conversationDetails, previewOf } from "../../src/core/conversation-list.js";
+import { PREVIEW_CHARS, conversationDetails, listMarks, previewOf } from "../../src/core/conversation-list.js";
+import { noteConversationState } from "../../src/core/conversation-state.js";
 import { recentConversations } from "../../src/core/recent-conversations.js";
 import { syncConvState } from "../../src/core/sync-v2/conv-state.js";
 import { ThreadNameCache } from "../../src/mcp/thread-name-cache.js";
@@ -126,6 +127,21 @@ describe("unread, mentioned, pinned", () => {
         assert.equal("mentioned" in details("dm"), false);
     });
 
+    it("the marks of a row: which unread message names the account, and whether the person is a friend", () => {
+        msg("1");
+        recordReadWatermark({ threadId: "7", msgId: "1", ts: 1 });
+        const marks = (type = "group", over = {}) =>
+            listMarks({ threadId: "7", type }, { ownId: OWN, read: getReadStates(["7"], OWN).get("7"), ...over });
+        msg("2");
+        assert.deepEqual(marks(), {});
+        msg("3", at("-1"));
+        assert.deepEqual(marks(), { mention: { msgId: "3", kind: "all" } });
+        msg("4", at(OWN));
+        assert.deepEqual(marks(), { mention: { msgId: "4", kind: "me" } });
+        assert.deepEqual(marks("dm", { isFriend: () => false }), { isFriend: false });
+        assert.deepEqual(marks("dm", { isFriend: () => null }), {}, "no friend list was read");
+    });
+
     it("pinned is said only where it is known", () => {
         assert.equal(details("dm", { pinned: true }).pinned, true);
         assert.equal(details("dm", { pinned: false }).pinned, false);
@@ -159,7 +175,7 @@ describe("the order of the list", () => {
         );
     });
 
-    it("a sync keeps the time of a pin it already knew, and orders new ones as Zalo's list gives them", async () => {
+    it("a sync puts the pins in the order of Zalo's list, the first on top", async () => {
         seed();
         upsertConvState({ threadId: "1", pinned: true, pinnedAt: 400 });
         const api = {
@@ -168,13 +184,16 @@ describe("the order of the list", () => {
         };
         await syncConvState({ api, now: 1000 });
         const at = Object.fromEntries(getConvState().map((s) => [s.threadId, s.pinnedAt]));
-        assert.deepEqual(at, { 1: 400, 2: 1000, 3: 1001 });
-        assert.deepEqual(ids(), ["3", "2", "1", "4"]);
+        // Red when a later entry of the list gets a later time: the list then shows upside down.
+        assert.deepEqual(at, { 1: 1000, 2: 999, 3: 998 });
+        assert.deepEqual(ids(), ["1", "2", "3", "4"]);
+        await syncConvState({ api, now: 5000 });
+        assert.equal(getConvState("1").pinnedAt, 1000, "the same order keeps its times");
     });
 });
 
 describe("zalo_list_conversations", () => {
-    const list = async ({ nameCache, router } = {}) => {
+    const list = async ({ nameCache, router, args = {} } = {}) => {
         const map = new Map();
         registerTools(
             { registerTool: (name, meta, handler) => map.set(name, { meta, handler }) },
@@ -185,7 +204,7 @@ describe("zalo_list_conversations", () => {
             nameCache ?? { ready: true, get: () => null, search: () => [] },
         );
         const { meta, handler } = map.get("zalo_list_conversations");
-        const res = await handler(meta.inputSchema.parse({}), {});
+        const res = await handler(meta.inputSchema.parse(args), {});
         assert.notEqual(res.isError, true, res.content[0].text);
         return JSON.parse(res.content[0].text).conversations;
     };
@@ -211,6 +230,18 @@ describe("zalo_list_conversations", () => {
             assert.equal(k in h, false, k);
     });
 
+    it("the state of a conversation only when asked for, and only what is known", async () => {
+        upsertThread({ threadId: "7", type: "group", name: "G", lastUpdate: 10 });
+        const [plain] = await list();
+        assert.equal("archived" in plain, false);
+        const [unknown] = await list({ args: { include: ["state"] } });
+        assert.equal("archived" in unknown, false, "the list was never read");
+        noteConversationState({ threadId: "7", threadType: "group", archived: true, mutedUntil: -1 });
+        const [known] = await list({ args: { include: ["state"] } });
+        assert.deepEqual([known.archived, known.mutedUntil, "labels" in known], [true, -1, false]);
+        assert.equal("archived" in (await list())[0], false);
+    });
+
     it("a caller who may only see the name gets no message", async () => {
         upsertThread({ threadId: "7", type: "group", name: "G", lastUpdate: 10 });
         msg("1");
@@ -219,7 +250,9 @@ describe("zalo_list_conversations", () => {
             isOwnerConnection: () => false,
             needsMessage: () => false,
         };
-        const [row] = await list({ router });
+        noteConversationState({ threadId: "7", threadType: "group", archived: true });
+        const [row] = await list({ router, args: { include: ["state"] } });
+        assert.equal("archived" in row, false);
         assert.equal(row.threadId, "7");
         assert.equal("lastMessage" in row, false);
     });

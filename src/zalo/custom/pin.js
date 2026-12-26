@@ -17,10 +17,11 @@
  * create and multi_unpin need). A stale group board version is error 183;
  * Zalo then refetches once and retries, and so does this.
  *
- * Only text messages: text is the kind that has been checked, and every other
- * kind carries its own params blob.
+ * Each kind of message carries its own params ({@link pinParams}). A group's note, poll or reminder is pinned by its
+ * own board id instead ({@link pinBoardItem}, {@link unpinBoardItem}).
  */
 import { customCall, getWithParams, postWithParams } from "../session-call.js";
+import { callWrite } from "../writes.js";
 
 /** A pinned message's board topic type. */
 export const PINNED_MESSAGE_TOPIC = 2;
@@ -34,27 +35,91 @@ const DEFAULT_TOPIC_COLOR = -14540254;
 /** The emoji Zalo gives a pinned text message (`:pushpin:`). */
 const TEXT_PIN_EMOJI = "📌";
 
+/** Zalo's number and icon for the kinds of message a pin can show. */
+const PIN_KINDS = Object.freeze({
+    text: { type: 1, emoji: TEXT_PIN_EMOJI },
+    photo: { type: 32, emoji: "🌄" },
+    doodle: { type: 37, emoji: "🌄" },
+    link: { type: 38, emoji: "🔗" },
+    video: { type: 44, emoji: "🎥" },
+    file: { type: 46, emoji: "📎" },
+    gif: { type: 49, emoji: "🌄" },
+});
+
+/** The first non-empty value, "" when there is none. */
+const orEmpty = (v) => v || "";
+
+/** What a pinned link carries beside its address, picture and title: its `params`, some of them opened. */
+function linkFields({ href, thumb, title, params }) {
+    const text = typeof params === "string" ? params : params ? JSON.stringify(params) : "";
+    let p = {};
+    try {
+        p = JSON.parse(text || "{}") || {};
+    } catch {
+        /* not JSON: nothing to open */
+    }
+    return {
+        href,
+        thumb: orEmpty(thumb),
+        title: title || orEmpty(p.mediaTitle),
+        linkCaption: orEmpty(title),
+        ...(text && {
+            redirect_url: orEmpty(p.redirect_url),
+            streamUrl: orEmpty(p.streamUrl),
+            artist: orEmpty(p.artist),
+            stream_icon: orEmpty(p.stream_icon),
+            type: orEmpty(p.type),
+        }),
+        extra: { action: "recommened.link", ...(text && { params: text }) },
+    };
+}
+
 /**
- * The `params` of a text message's pin topic, in the expected field order.
+ * The `params` and icon of a message's pin topic, the fields of each kind in the expected order.
  *
  * @param {object} m
  * @param {string} m.cliMsgId
  * @param {string} m.msgId
  * @param {string} m.senderUid - the sender's numeric uid
  * @param {string} [m.senderName]
- * @param {string} m.text
- * @returns {string} the JSON string Zalo expects
+ * @param {string} [m.kind] - a key of {@link PIN_KINDS}, text by default
+ * @param {string} [m.title] - the text, the caption or the file's name
+ * @param {string} [m.thumb] - a picture's address, a link's image
+ * @param {boolean} [m.converted] - `thumb` is the JPEG copy of a JPEG XL picture
+ * @param {string} [m.href] - a link's address
+ * @param {unknown} [m.params] - a file's or a link's own `params`
+ * @returns {{params: string, emoji: string}} `params` is the JSON string Zalo expects
  */
-export function textPinParams({ cliMsgId, msgId, senderUid, senderName, text }) {
-    return JSON.stringify({
+export function pinParams({ cliMsgId, msgId, senderUid, senderName, kind = "text", ...m }) {
+    const { type, emoji } = PIN_KINDS[kind];
+    const picture = { ...(m.converted && { convertible: "jxl" }), thumb: m.thumb };
+    const shown = {
+        text: () => ({ title: m.title }),
+        photo: () => ({ ...picture, title: m.title }),
+        doodle: () => ({ ...picture, title: m.title }),
+        video: () => ({ thumb: m.thumb, title: m.title }),
+        gif: () => ({ thumb: m.thumb }),
+        file: () => ({ title: m.title, extra: m.params }),
+        link: () => linkFields(m),
+    }[kind]();
+    const params = JSON.stringify({
         client_msg_id: String(cliMsgId),
         global_msg_id: String(msgId),
         senderUid: String(senderUid),
         senderName: senderName || "",
-        title: text,
-        msg_type: 1,
+        ...shown,
+        msg_type: type,
     });
+    return { params, emoji };
 }
+
+/**
+ * The `params` of a text message's pin topic ({@link pinParams}).
+ *
+ * @param {{cliMsgId: string, msgId: string, senderUid: string, senderName?: string, text: string}} m
+ * @returns {string}
+ */
+export const textPinParams = ({ text, ...m }) => pinParams({ ...m, title: text }).params;
 
 /** The topic color the server config asks for, else the captured one. */
 function topicColor(ctx) {
@@ -89,23 +154,24 @@ export function findPinnedTopic(topics, msgId) {
 }
 
 /**
- * Pin a text message.
+ * Pin a message.
  *
  * @param {object} api - a logged-in session
  * @param {object} target
  * @param {string} target.threadId
  * @param {boolean} target.isGroup
- * @param {string} target.params - from {@link textPinParams}
+ * @param {string} target.params - from {@link pinParams}
+ * @param {string} [target.emoji] - from {@link pinParams}
  * @returns {Promise<unknown>} the created topic, as Zalo returns it
  */
-export async function pinMessage(api, { threadId, isGroup, params }) {
+export async function pinMessage(api, { threadId, isGroup, params, emoji = TEXT_PIN_EMOJI }) {
     if (isGroup) {
         return customCall(api, (ctx, utils) =>
             postWithParams(utils, `${api.zpwServiceMap.group_board[0]}/api/board/topic/createv2`, {
                 grid: String(threadId),
                 type: PINNED_MESSAGE_TOPIC,
                 color: topicColor(ctx),
-                emoji: TEXT_PIN_EMOJI,
+                emoji,
                 startTime: -1,
                 duration: -1,
                 params,
@@ -124,7 +190,7 @@ export async function pinMessage(api, { threadId, isGroup, params }) {
             topic: {
                 color: topicColor(ctx),
                 duration: -1,
-                emoji: TEXT_PIN_EMOJI,
+                emoji,
                 params,
                 repeat: 0,
                 startTime: -1,
@@ -150,30 +216,35 @@ function listGroupPins(api, groupId) {
     );
 }
 
+/** The topics in a group's pin list. */
+const groupTopics = (board) => board?.items ?? board?.topics;
+
 /**
- * Unpin whatever topic pins `msgId` in a group.
+ * Unpin the topic `find` picks from a group's pin list.
  *
  * @param {object} api
  * @param {string} groupId
- * @param {string} msgId
- * @param {boolean} retry - refetch and retry once on a stale board version
+ * @param {(topics: object[]|undefined) => object|null} find
+ * @param {number} topicType
+ * @param {boolean} [retry] - refetch and retry once on a stale board version
  * @returns {Promise<{topicId?: string, notPinned?: boolean}>}
  */
-async function unpinGroupMessage(api, groupId, msgId, retry) {
+async function unpinGroupTopic(api, groupId, find, topicType, retry = true) {
     const board = await listGroupPins(api, groupId);
-    const topic = findPinnedTopic(board?.items ?? board?.topics, msgId);
+    const topic = find(groupTopics(board));
     if (!topic) return { notPinned: true };
     try {
         await customCall(api, (ctx, utils) =>
             getWithParams(utils, `${api.zpwServiceMap.group_board[0]}/api/board/unpinv2`, {
                 grid: String(groupId),
                 imei: ctx.imei,
-                topic: { topicId: String(topic.id), topicType: PINNED_MESSAGE_TOPIC },
+                topic: { topicId: String(topic.id), topicType },
                 boardVersion: board?.boardVersion ?? 0,
             }),
         );
     } catch (e) {
-        if (retry && Number(e?.code) === INVALID_BOARD_VERSION) return unpinGroupMessage(api, groupId, msgId, false);
+        if (retry && Number(e?.code) === INVALID_BOARD_VERSION)
+            return unpinGroupTopic(api, groupId, find, topicType, false);
         throw e;
     }
     return { topicId: String(topic.id) };
@@ -215,6 +286,69 @@ async function unpinOneToOneMessage(api, conversationId, msgId) {
  */
 export async function unpinMessage(api, { threadId, isGroup, msgId }) {
     return isGroup
-        ? unpinGroupMessage(api, String(threadId), String(msgId), true)
+        ? unpinGroupTopic(api, String(threadId), (t) => findPinnedTopic(t, msgId), PINNED_MESSAGE_TOPIC)
         : unpinOneToOneMessage(api, String(threadId), String(msgId));
+}
+
+/** The board items a group can pin by their own id, with Zalo's topic type for each. */
+export const PIN_ITEM_KINDS = Object.freeze({ note: 0, poll: 3, reminder: 4 });
+
+/**
+ * The topic type of a board item kind.
+ *
+ * @param {string} kind
+ * @returns {number}
+ * @throws {Error} for a kind that is not in {@link PIN_ITEM_KINDS}
+ */
+function itemType(kind) {
+    if (!Object.hasOwn(PIN_ITEM_KINDS, kind))
+        throw new Error(`kind "${kind}" is not one of: ${Object.keys(PIN_ITEM_KINDS).join(", ")}`);
+    return PIN_ITEM_KINDS[kind];
+}
+
+/**
+ * Pin a group's note, poll or reminder.
+ *
+ * @param {object} api - a logged-in session
+ * @param {{groupId: string, itemId: string|number, kind?: string}} item
+ * @returns {Promise<unknown>} what Zalo answered
+ */
+export async function pinBoardItem(api, { groupId, itemId, kind = "note" }) {
+    return callWrite(api, "pin", { groupId, topicId: itemId, type: itemType(kind) });
+}
+
+/**
+ * Unpin a group's note, poll or reminder.
+ *
+ * @param {object} api - a logged-in session
+ * @param {{groupId: string, itemId: string|number, kind?: string}} item
+ * @returns {Promise<{topicId?: string, notPinned?: boolean}>} `notPinned` when it is not among the pins
+ */
+export async function unpinBoardItem(api, { groupId, itemId, kind = "note" }) {
+    const type = itemType(kind);
+    // A pinned poll is listed by its poll id, and a reminder as a note that has a start time.
+    const typeOf = (t) => {
+        const n = Number(t?.type ?? (t?.poll_id !== undefined ? PIN_ITEM_KINDS.poll : PIN_ITEM_KINDS.note));
+        return n === PIN_ITEM_KINDS.note && Number(t?.startTime) > 0 ? PIN_ITEM_KINDS.reminder : n;
+    };
+    const find = (topics) => {
+        const list = Array.isArray(topics) ? topics : [];
+        const hit = list.find((t) => typeOf(t) === type && String(t?.id ?? t?.poll_id) === String(itemId));
+        return hit ? { ...hit, id: hit.id ?? hit.poll_id } : null;
+    };
+    return unpinGroupTopic(api, String(groupId), find, type);
+}
+
+/**
+ * What is pinned in a conversation, `params` opened.
+ *
+ * @param {object} api - a logged-in session
+ * @param {{threadId: string, isGroup: boolean}} target
+ * @returns {Promise<object[]>} the pinned topics, in Zalo's order
+ */
+export async function listPins(api, { threadId, isGroup }) {
+    const topics = isGroup
+        ? groupTopics(await listGroupPins(api, threadId))
+        : (await api.getFriendBoardList(String(threadId)))?.data;
+    return (Array.isArray(topics) ? topics : []).map((t) => ({ ...t, params: topicParams(t) }));
 }

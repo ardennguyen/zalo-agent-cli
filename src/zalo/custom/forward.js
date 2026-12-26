@@ -1,5 +1,5 @@
 /**
- * Forward a text message the way Zalo does: as a forward, not a copy.
+ * Forward a message the way Zalo does: as a forward, not a copy.
  *
  * A forward is the source text plus a `reference` that names the source
  * message, and a `decorLog` that repeats it. Without them the copy arrives as
@@ -22,22 +22,27 @@
  * The previous engine's forwardMessage hardcoded `st: 1`, which is right only for a 1-1
  * source; that is why the request is sent from here instead.
  *
- * Only a first-level forward is built (fwLvl 1, rootMsgRef = the source
- * itself). Forwarding something that was itself a forward carries the
- * original root and raises fwLvl; the local cache does not keep a message's
- * own reference, so that cannot be reproduced.
+ * A message that was not itself forwarded gives a first-level forward (fwLvl 1,
+ * rootMsgRef = the source itself). One that was carries the root it came with,
+ * and fwLvl is one more than its own, except for a message of one's own, which
+ * keeps its level.
  *
- * A voice or video message is not forwarded this way: it is re-sent by its
- * hosted URL (`sendVoice` / `sendVideo`). `voiceResendOptions` and
- * `videoResendOptions` read what those need out of the cached message, so a
- * video re-send does not ask the CDN for a size the cache already knows (the
- * HEAD the engine otherwise makes), and a HEAD that is still needed is bounded.
- * A voice re-send makes no HEAD at all.
+ * A styled text goes as its words plus `rtfProps`, the style ranges as Zalo
+ * stored them.
+ *
+ * A text, sticker or link goes through `mforward` (`sendForward`). A file, photo,
+ * voice, GIF, video or location goes through the forward endpoint, one request
+ * per conversation, by the addresses the message already has
+ * (`forwardMedia`, src/zalo/api/upload.js), with the same reference.
+ * `voiceResendOptions` and `videoResendOptions` read a voice's and a video's
+ * addresses and size out of the cached message. src/core/forward.js puts it
+ * together for the CLI and the MCP tool.
  */
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { customCall, postWithParams } from "../session-call.js";
 import { HEAD_TIMEOUT_MS } from "../api/messages.js";
+import { settingsForSend } from "./send-settings.js";
 
 /** A forwarded video with no geometry in its cached params goes out as this (Zalo refuses one without any). */
 export const FORWARD_VIDEO_FALLBACK = Object.freeze({ width: 1280, height: 720 });
@@ -121,11 +126,50 @@ export function videoResendOptions(content, localPath = null) {
     };
 }
 
+/** `mforward`'s `msgType`: the kinds one request sends to several conversations. */
+export const MULTI_FORWARD_TYPE = Object.freeze({ TEXT: "1", STICKER: "2", LINK: "3" });
+
+/** What a forward to My Documents calls the source conversation's kind (`srcType`). */
+const SRC_TYPE = Object.freeze({ USER: 3, GROUP: 6 });
+
+/** A forward's `zsource`, by where the message came from: My Documents, a 1-1 conversation or a group. */
+const FORWARD_ZSOURCE = Object.freeze({ MY_DOCUMENTS: 702, ONE_ONE: 703, GROUP: 704 });
+
+/**
+ * The `zsource` of a forward.
+ *
+ * @param {{isGroup?: boolean, logSrcType?: number}} source - as {@link buildForwardReference} takes it
+ * @returns {number}
+ */
+export function forwardZsource({ isGroup, logSrcType }) {
+    if (logSrcType === LOG_SRC_TYPE.MY_CLOUD) return FORWARD_ZSOURCE.MY_DOCUMENTS;
+    return isGroup ? FORWARD_ZSOURCE.GROUP : FORWARD_ZSOURCE.ONE_ONE;
+}
+
+/**
+ * A reference as a copy in My Documents carries it: with what leads back to the source message there.
+ *
+ * @param {object} reference - from {@link buildForwardReference}
+ * @param {{cliMsgId: string, msgId: string, senderUid: string, threadId: string, isGroup: boolean}} source
+ * @returns {object}
+ */
+export function referenceForMyDocuments(reference, { cliMsgId, msgId, senderUid, threadId, isGroup }) {
+    const id = String(msgId ?? "");
+    return {
+        ...reference,
+        cmi: Number(cliMsgId),
+        gmi: id.includes("_") ? "0" : id,
+        srcId: String(senderUid),
+        tId: String(threadId),
+        srcType: isGroup ? SRC_TYPE.GROUP : SRC_TYPE.USER,
+    };
+}
+
 /** Zalo's source-conversation kinds for a forward (the `logSrcType` values). */
 export const LOG_SRC_TYPE = Object.freeze({ UNKNOWN: 0, ONE_ONE: 1, GROUP: 2, COMMUNITY: 3, OA: 4, MY_CLOUD: 5 });
 
 /**
- * The reference and decorLog of a first-level forward.
+ * The reference and decorLog of a forward.
  *
  * @param {object} source
  * @param {string} source.cliMsgId - the source message's client id
@@ -134,12 +178,40 @@ export const LOG_SRC_TYPE = Object.freeze({ UNKNOWN: 0, ONE_ONE: 1, GROUP: 2, CO
  * @param {boolean} source.isGroup - whether that conversation is a group
  * @param {number} source.ts - the source message's send time (server timestamp)
  * @param {number} [source.logSrcType] - overrides the group/1-1 default (My Documents is 5)
+ * @param {{fwLvl?: number, rootMsgRef?: {id: string, ts: number, logSrcType: number}}|null} [source.previous] - the
+ *   reference the source message came with, when it was itself forwarded
+ * @param {boolean} [source.own] - whether the source message is the account's own
  * @returns {{reference: object, decorLog: object}}
  */
-export function buildForwardReference({ cliMsgId, senderUid, threadId, isGroup, ts, logSrcType }) {
+export function buildForwardReference({
+    cliMsgId,
+    senderUid,
+    threadId,
+    isGroup,
+    ts,
+    logSrcType,
+    previous = null,
+    own = false,
+}) {
     const kind = logSrcType ?? (isGroup ? LOG_SRC_TYPE.GROUP : LOG_SRC_TYPE.ONE_ONE);
     const conversationKey = isGroup ? `g${threadId}` : String(threadId);
     const id = createHash("md5").update(`${cliMsgId}${senderUid}${conversationKey}`).digest("hex");
+    const root = previous?.rootMsgRef;
+    if (root && typeof root === "object" && root.id) {
+        const fwLvl = (Number(previous.fwLvl) || 1) + (own ? 0 : 1);
+        const rootMsgRef = {};
+        for (const k of ["id", "ts", "logSrcType"]) if (root[k]) rootMsgRef[k] = root[k];
+        return {
+            reference: { id, logSrcType: kind, ts, fwLvl, rootMsgRef },
+            decorLog: {
+                fw: {
+                    pmsg: { st: kind, ts, id },
+                    rmsg: { st: rootMsgRef.logSrcType, ts: rootMsgRef.ts, id: rootMsgRef.id },
+                    fwLvl,
+                },
+            },
+        };
+    }
     // Key order is the server's, and it matters: every level is serialized to a
     // JSON string, so the order is part of the bytes Zalo receives.
     const self = { id, ts, logSrcType: kind };
@@ -154,46 +226,61 @@ export function buildForwardReference({ cliMsgId, senderUid, threadId, isGroup, 
  *
  * Same endpoint and parameter layout as the previous engine's forwardMessage:
  * `grids[]` for groups, `toIds[]` plus `imei` for 1-1s, the message
- * info as nested JSON strings. The clientId that went on the wire is stamped
- * onto the result as `cliMsgId`, as every send of the session does, so the caller can report the {msgId, cliMsgId} pair that
- * `msg undo` needs.
+ * info as nested JSON strings. Each target has its own clientId and its conversation's auto-delete time. The first
+ * clientId is stamped onto the result as `cliMsgId`, as every send of the session does, and Zalo repeats each target's
+ * as `clientId`, so the caller can report the {msgId, cliMsgId} pair that `msg undo` needs.
  *
  * @param {object} api - a logged-in session
- * @param {{message: string, reference: object, decorLog: object, ttl?: number}} payload
+ * @param {{message?: string, rtfProps?: string, info?: object, msgType?: string, reference: object, decorLog: object,
+ *   ttl?: number}} payload - a text (`rtfProps`: the styles of a styled one, as JSON text), or another kind of
+ *   {@link MULTI_FORWARD_TYPE} as its `msgType` and `info`
  * @param {string[]} threadIds - the targets, all of one kind
  * @param {number} type - 0 for users, 1 for groups
  * @returns {Promise<object>} Zalo's `{success, failed}` plus `cliMsgId`
  */
-export async function sendForward(api, { message, reference, decorLog, ttl = 0 }, threadIds, type) {
+export async function sendForward(
+    api,
+    { message, rtfProps, info, msgType = MULTI_FORWARD_TYPE.TEXT, reference, decorLog, ttl },
+    threadIds,
+    type,
+) {
     const isGroup = Number(type) === 1;
-    const clientId = String(Date.now());
+    const start = Date.now();
+    const targets = await Promise.all(
+        threadIds.map(async (id, i) => ({
+            id: String(id),
+            clientId: String(start + i),
+            ttl: (await settingsForSend({ api }, String(id), isGroup, ttl)).ttl,
+        })),
+    );
+    const total = ttl ?? 0;
     const msgInfo = JSON.stringify({
-        message,
+        ...(info ?? { message, ...(rtfProps && { rtfProps }) }),
         reference: JSON.stringify({ type: 3, data: JSON.stringify(reference) }),
     });
     const decor = JSON.stringify(decorLog);
     return customCall(api, async (ctx, utils) => {
         const params = isGroup
             ? {
-                  grids: threadIds.map((grid) => ({ clientId, grid: String(grid), ttl })),
-                  ttl,
-                  msgType: "1",
+                  grids: targets.map((t) => ({ clientId: t.clientId, grid: t.id, ttl: t.ttl })),
+                  ttl: total,
+                  msgType,
                   totalIds: threadIds.length,
                   msgInfo,
                   decorLog: decor,
               }
             : {
-                  toIds: threadIds.map((toUid) => ({ clientId, toUid: String(toUid), ttl })),
+                  toIds: targets.map((t) => ({ clientId: t.clientId, toUid: t.id, ttl: t.ttl })),
                   imei: ctx.imei,
-                  ttl,
-                  msgType: "1",
+                  ttl: total,
+                  msgType,
                   totalIds: threadIds.length,
                   msgInfo,
                   decorLog: decor,
               };
         const base = `${api.zpwServiceMap.file[0]}/api/${isGroup ? "group" : "message"}/mforward`;
         const result = await postWithParams(utils, base, params);
-        if (result && typeof result === "object") result.cliMsgId = clientId;
+        if (result && typeof result === "object") result.cliMsgId = targets[0].clientId;
         return result;
     });
 }

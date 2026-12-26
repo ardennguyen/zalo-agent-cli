@@ -1058,7 +1058,7 @@ chủ vắng mặt: hiện ra, đừng báo chuông. Sự kiện của chat ẩn
 |---|---|---|
 | `receipt` | `userId`, `status` (`delivered`, `seen`), `upToMsgId` | Ai đó đã nhận hoặc đã xem cuộc trò chuyện đến tin đó. Chỉ giữ mục mới nhất của mỗi người và trạng thái |
 | `recall` | `msgIds`, `cliMsgId`, `isSelf: true` | Tài khoản thu hồi tin của mình, trên bất kỳ thiết bị nào (tin của người khác đến dạng `undo`, cho mọi bên đọc) |
-| `message_deleted` | `msgIds` | Tin bị xóa chỉ ở phía tài khoản này |
+| `message_deleted` | `msgIds`, `forEveryone`, `removedBy` | Tin bị xóa chỉ ở phía tài khoản này; có `forEveryone: true` là do trưởng nhóm hoặc phó nhóm xóa với mọi người (`removedBy` là user id của người xóa, `null` khi Zalo không cho biết) |
 | `conversation_deleted` | `upToMsgId` | Cuộc trò chuyện bị xóa ở phía tài khoản này, đến tin đó |
 | `friend` | `action`, `userId`, `userIds`, `name`, `message`, `source`, `isSelf` | `action`: `added`, `removed`, `request`, `request_undone`, `request_rejected`, `requests_seen`, `blocked`, `unblocked`, `call_blocked`, `call_unblocked`, `close_added`, `close_removed`, `list_changed`. `isSelf`: chính tài khoản làm |
 | `group` | `action`, `actorId`, `memberIds`, `isSelf`, và `name`, `avatar`, `settings`, `link` hoặc `pending` theo thay đổi | `action`: `joined`, `left`, `removed`, `blocked`, `admin_added`, `admin_removed`, `renamed`, `avatar`, `settings`, `link`, `join_request`, `type`, `invitations` |

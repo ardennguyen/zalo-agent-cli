@@ -11,7 +11,14 @@ import {
     describeAutoReplies,
     updateAutoReplyRule,
 } from "../core/auto-reply.js";
-import { editProduct, editQuickMessage, renameCatalog } from "../core/business-edits.js";
+import {
+    addProduct,
+    addQuickMessage,
+    createCatalog,
+    editProduct,
+    editQuickMessage,
+    renameCatalog,
+} from "../core/business-edits.js";
 import { findBankAccount, filterBanks } from "../core/bank-accounts.js";
 import { setQuickMessageStatus } from "../core/profile-settings.js";
 import { bankName, resolveBank } from "../core/bank-directory.js";
@@ -94,9 +101,8 @@ export const AUTO_REPLY_META = {
             userIds: z
                 .array(z.string().min(1))
                 .min(1)
-                .max(100)
                 .optional()
-                .describe("For friends_include or friends_except"),
+                .describe("For friends_include or friends_except (max 50)"),
             confirm: confirmInput("'delete'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'delete'"),
@@ -127,7 +133,7 @@ export const QUICK_MESSAGE_ACTIONS = {
         async run(a, ctx) {
             const { keyword, title } = a;
             const res = await withPhoto(a, ctx, (media) =>
-                ctx.api.addQuickMessage({ keyword, title, ...(media && { media }) }),
+                addQuickMessage(ctx.api, { keyword, title, ...(media && { media }) }),
             );
             return { success: true, keyword, data: res ?? null };
         },
@@ -174,8 +180,8 @@ export const QUICK_MESSAGE_META = {
             action: z.enum(Object.keys(QUICK_MESSAGE_ACTIONS)).describe("List operation"),
             quickMessageId: z.string().min(1).optional().describe("Id from list"),
             quickMessageIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Ids from list (remove)"),
-            keyword: z.string().min(1).max(50).optional().describe("Shortcut after /"),
-            title: z.string().min(1).max(2000).optional().describe("The saved text"),
+            keyword: z.string().min(1).optional().describe("Shortcut after / (max 20)"),
+            title: z.string().min(1).optional().describe("The text (max 2800)"),
             filePath: z.string().min(1).optional().describe("Picture path (local callers only)"),
             file: fileInput("'add', 'update'"),
             removePhoto: z.boolean().optional().describe("update: take its picture away"),
@@ -204,7 +210,7 @@ export const CATALOG_ACTIONS = {
     create: {
         needs: ["name"],
         async run(a, { api }) {
-            return { success: true, name: a.name, data: (await api.createCatalog(a.name)) ?? null };
+            return { success: true, name: a.name, data: (await createCatalog(api, a.name)) ?? null };
         },
     },
     rename: {
@@ -253,7 +259,7 @@ export const CATALOG_ACTIONS = {
         async run(a, { api }) {
             const payload = { catalogId: a.catalogId, productName: a.name, price: a.price, description: a.description };
             if (a.photoUrls) payload.product_photos = a.photoUrls;
-            return { success: true, catalogId: a.catalogId, data: (await api.createProductCatalog(payload)) ?? null };
+            return { success: true, catalogId: a.catalogId, data: (await addProduct(api, payload)) ?? null };
         },
     },
     update_product: {
@@ -298,9 +304,9 @@ export const CATALOG_META = {
             catalogId: z.string().min(1).optional().describe("Catalog id from list"),
             productId: z.string().min(1).optional().describe("Product id (product, update_product)"),
             productIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Product ids (delete_product)"),
-            name: z.string().min(1).max(200).optional().describe("Catalog or product name"),
-            price: z.string().min(1).max(30).optional().describe("Price as shown, e.g. '150000'"),
-            description: z.string().max(5000).optional().describe("Product description"),
+            name: z.string().min(1).optional().describe("Catalog (max 36) or product name (120)"),
+            price: z.string().min(1).max(30).optional().describe("As shown, e.g. '150000'; 12 digits"),
+            description: z.string().optional().describe("Of the product (max 3000)"),
             photoUrls: z
                 .array(z.string().url())
                 .max(5)

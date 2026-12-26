@@ -29,9 +29,27 @@ The slow download queue was reported and first fixed by [@kenshei](https://githu
 - **Voice to text says whether asking again can help:** `failure` (`{code, canRetry}`) on a transcript with no text, and
   the same on a refused request (`VOICE_RATE_LIMITED` when Zalo was asked too often). `account status` says whether Zalo
   offers it on the account.
+- **What Zalo allows the account, in one place:** `limits` in `account status --json` and `zalo_read` `account-status`:
+  recall time, auto-delete times, quick messages, polls, forwards, files, original photos, pins, invitations and the
+  numbers of the zBusiness package. Each is `{value, source}`: Zalo's own number for this account (`zalo`), or the one
+  Zalo assumes when the login does not carry it (`default`); a number that depends on a plan not known is `null`. It
+  comes from the settings the login already received: no further request.
+- **A message a group's owner or admin deleted for everyone is kept as such.** It stays as a `deleted` placeholder with
+  `removed: "delete-for-everyone"` and `removedBy` (who, when Zalo says) in `zalo_get_history`; before, it left the cache
+  like one deleted for this account only. `listen` reports it as `deleted_for_everyone`.
+- **`join_invite` and `group join-invite` say whether the account joined:** `status` is `joined`, or `waiting_approval`
+  when an admin has to approve first, which was an error before.
 
 #### Changed
 
+- **Limits checked here are now Zalo's, and the account's own when the login carries them.** A quick message takes a
+  shortcut of 20 characters (was 50) and a text of 2,800 (was 2,000); a product a name of 120 (200), a price of 12 digits
+  and a description of 3,000 (5,000); a catalog a name of 36 (200); a poll question 200 characters and an option 120, also
+  when added later (no check before); `find_phones` 30 numbers a call (50); a group 50 new people a call (100); one person
+  10 groups a call (100); an auto-reply rule 50 chosen people (100); a report 10 messages (50). The commands check the
+  same as the tools.
+- **1 hour auto-delete is refused when the account's zBusiness package does not have it**, before anything is changed.
+  When the package is not known, Zalo decides.
 - **Finding the attachments still to download no longer reads every message with one.** The queue has an index of its
   own, built once by a running daemon beside the search index; until then it is read as before. On 300,000 made-up
   messages a page took 40-50 ms and now takes 0.01-3 ms.

@@ -89,7 +89,8 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinOfRow } from "../core/message-pin.js";
-import { createPoll, pollOptionsError, pollVoters } from "../core/polls.js";
+import { assertWithin } from "../core/account-limits.js";
+import { addPollOptions, createPoll, newPollError, pollVoters } from "../core/polls.js";
 import {
     PIN_ITEM_KINDS,
     listPins,
@@ -706,9 +707,9 @@ function cachedHistoryRow(m, cloudOwnId = null, details = false, account = { own
         mediaCloud: cloudPlaceOf(m, account) ?? undefined,
         msgStatus: m.msgStatus ?? undefined,
         replyTo: cachedReplyTo(m),
-        // A removed message: `recall` (withdrawn, as Zalo shows "message recalled") or `delete-for-me` (gone from this
-        // account's view, as Zalo hides it). A reader shows or hides it by this, never the stored "[deleted]".
-        ...(m.type === "deleted" && { removed: removedAsOf(m) }),
+        // A removed message: `recall` (withdrawn, as Zalo shows "message recalled"), `delete-for-everyone` (by a group's
+        // owner or admin, named in `removedBy`) or `delete-for-me` (gone from this account's view, as Zalo hides it). A reader shows or hides it by this, never the stored "[deleted]".
+        ...(m.type === "deleted" && removalOf(m)),
         ...messageExtras(m),
     };
     return details ? addDetails(row, m) : row;
@@ -765,14 +766,21 @@ function inCloudIndex(m, ownId) {
  * How a removed message was removed, from its tombstone (src/core/db.js); `recall` when the record does not say.
  *
  * @param {object} m - a cached row
- * @returns {"recall"|"delete-for-me"}
+ * @returns {{removed: "recall"|"delete-for-me"|"delete-for-everyone", removedBy?: object}}
  */
-function removedAsOf(m) {
+function removalOf(m) {
     try {
         const raw = typeof m.raw_data === "string" ? JSON.parse(m.raw_data) : m.raw_data;
-        return raw?.removedAs === "delete-for-me" ? "delete-for-me" : "recall";
+        if (raw?.removedAs !== "delete-for-everyone") {
+            return { removed: raw?.removedAs === "delete-for-me" ? "delete-for-me" : "recall" };
+        }
+        const userId = raw.removedBy ?? null;
+        return {
+            removed: "delete-for-everyone",
+            removedBy: userId ? { userId, ...personNameFields(userId, null) } : null,
+        };
     } catch {
-        return "recall";
+        return { removed: "recall" };
     }
 }
 
@@ -4180,7 +4188,7 @@ export function registerTools(
                     .optional()
                     .describe("Poll id (all but create)"),
                 question: z.string().min(1).optional().describe("create: its text"),
-                options: z.array(z.string().min(1)).optional().describe("create, add_options"),
+                options: z.array(z.string().min(1)).optional().describe("create, add_options: max 120 each"),
                 optionIds: z.array(z.number().int()).optional().describe("Option ids to vote for (from info)"),
                 multi: z.boolean().default(false).describe("create: allow several picks"),
                 allowAddOptions: z.boolean().default(false).describe("create: members may add options"),
@@ -4227,7 +4235,7 @@ export function registerTools(
                 if (action === "create") {
                     if (!groupId) return err("groupId is required for action='create'.");
                     if (!question) return err("question is required for action='create'.");
-                    const refused = pollOptionsError(options);
+                    const refused = newPollError(api, { question, options });
                     if (refused) return err(refused);
                     const expiredTime = expireMinutes ? Date.now() + expireMinutes * 60 * 1000 : 0;
                     const pollOpts = {
@@ -4279,15 +4287,7 @@ export function registerTools(
                     if (!Array.isArray(options) || options.length === 0) {
                         return err("options (non-empty array of strings) is required for action='add_options'.");
                     }
-                    const newOptions = options.map((content) => ({
-                        content,
-                        voted: Boolean(voteNewOptions),
-                    }));
-                    const result = await api.addPollOptions({
-                        pollId: numericPollId,
-                        options: newOptions,
-                        votedOptionIds: [],
-                    });
+                    const result = await addPollOptions(api, numericPollId, options, voteNewOptions);
                     return ok({ action, success: true, pollId: numericPollId, added: options.length, result });
                 }
 
@@ -4766,7 +4766,7 @@ export function registerTools(
                         .min(1)
                         .max(100)
                         .optional()
-                        .describe("User ids (create, add_members, admins, block, approve, members_info)"),
+                        .describe("User ids (create, add_members: max 50, admins, block, approve, members_info)"),
                     userId: z.string().min(1).optional().describe("User id (remove_member, transfer_owner, invite_to)"),
                     silent: z.boolean().optional().describe("leave: hide the notice from members"),
                     newOwner: z.string().min(1).optional().describe("leave as owner: user id of the next owner"),
@@ -4886,6 +4886,7 @@ export function registerTools(
                         });
                     }
                     case "add_members": {
+                        assertWithin(api, { addPeople: members });
                         const change = memberChangeFrom(await api.addUserToGroup(members, gid), members);
                         if (change.done.length === 0) {
                             const why = change.errorData

@@ -5,7 +5,7 @@ Part of the [zalo-agent command reference](commands.md). Global flags, exit code
 | Command | Description |
 |---------|-------------|
 | `list` | List all auto-reply rules, as Zalo returns them, each with `audience`: whom it answers, in words (below). |
-| `create <content> [--enable/--no-enable] [--start <ms>] [--end <ms>] [--scope <who>] [--uids <ids...>]` | Create a rule. `--enable` defaults true; `--scope` is a word or Zalo's number (below; default `all`, or `friends_include` when `--uids` is given); `--start`/`--end` are epoch-ms window bounds (default: from now until one year later). |
+| `create <content> [--enable/--no-enable] [--start <ms>] [--end <ms>] [--scope <who>] [--uids <ids...>]` | Create a rule. `--enable` defaults true; `--scope` is a word or Zalo's number (below; default `all`, or `friends_include` when `--uids` is given); `--uids` takes at most 50 people; `--start`/`--end` are epoch-ms window bounds (default: from now until one year later). |
 | `update <id> [content] [--enable/--no-enable] [--start <ms>] [--end <ms>] [--scope <who>] [--uids <ids...>]` | Change a rule. The rule is read first and **everything not given is kept**: text, on or off, window, days, audience. A rule that cannot be read is not changed. |
 | `delete <id>` | Delete a rule. |
 

@@ -112,6 +112,20 @@ export function isRemovalMessage(data) {
 }
 
 /**
+ * Who deleted a message for the whole conversation, when a removal frame says so (`actionType` 1: a group's owner or
+ * admin did, the frame's sender); a "delete for me" is no such thing.
+ *
+ * @param {object} data - the event's `data` payload
+ * @returns {{everyone: boolean, removedBy: string|null}}
+ */
+export function deletedForEveryone(data) {
+    const entries = Array.isArray(data?.content) ? data.content : [data?.content];
+    const everyone = entries.some((e) => Number(e?.actionType) === 1);
+    const by = data?.uidFrom && String(data.uidFrom) !== "0" ? String(data.uidFrom) : null;
+    return { everyone, removedBy: everyone ? by : null };
+}
+
+/**
  * Delete a media file a removed message had already pulled down.
  *
  * The file only exists because we fetched it, and the phone strips every CDN
@@ -137,11 +151,12 @@ function dropMediaFile(localPath) {
  * Apply a removal to the message it names, wherever the id came from.
  *
  * @param {object} target - {msgId} or {cliMsgId}; msgId wins when both are given
- * @param {"recall"|"delete-for-me"} reason
+ * @param {"recall"|"delete-for-me"|"delete-for-everyone"} reason
  * @param {number} at - epoch ms
+ * @param {string|null} [removedBy] - who deleted it for everyone
  * @returns {{stored: boolean, msgId?: string, reason?: string, mediaRemoved?: boolean}}
  */
-function applyRemoval(target, reason, at) {
+function applyRemoval(target, reason, at, removedBy = null) {
     let msgId = target.msgId === undefined || target.msgId === null ? null : String(target.msgId);
     // A zero globalMsgId means "not supplied", not "message zero".
     if (msgId === "0" || msgId === "") msgId = null;
@@ -152,13 +167,13 @@ function applyRemoval(target, reason, at) {
     }
     if (!msgId) return { stored: false, reason: "removal names no message we hold" };
 
-    const res = markMessageRecalled(msgId, at, { reason });
-    if (!res.changes) {
+    const res = markMessageRecalled(msgId, at, { reason, removedBy });
+    if (!res.changes && !res.already) {
         // Not an error worth failing on: Zalo can name a message older than
         // anything this cache ever saw.
         return { stored: false, msgId, reason: `no cached message ${msgId}` };
     }
-    return { stored: true, msgId, reason, mediaRemoved: dropMediaFile(res.localPath) };
+    return { stored: true, msgId, reason, ...(removedBy && { removedBy }), mediaRemoved: dropMediaFile(res.localPath) };
 }
 
 /**
@@ -510,7 +525,9 @@ export function storeLiveUndo(undo) {
 }
 
 /**
- * Apply a "delete for me" (Xoa o phia toi) to the message it removes.
+ * Apply a "delete for me" (Xoa o phia toi) to the message it removes, or a deletion for everyone: an entry with
+ * `actionType` 1, made by the frame's sender, is a message a group's owner or admin deleted. Zalo then keeps a
+ * placeholder that names them, and so does the cache.
  *
  * Zalo names the target twice: `globalDelMsgId` when the deleting client knew
  * the server id, and `clientDelMsgId` always. Both shapes were captured live
@@ -532,14 +549,21 @@ export function storeLiveDelete(msg) {
     const at = Number(d.ts) || Date.now();
     // The account's own id, when the frame is its own (its uidFrom): a DM entry names the other side in uidTo.
     const ownId = msg?.isSelf && d.uidFrom ? String(d.uidFrom) : null;
+    const { removedBy } = deletedForEveryone(d);
     let first = null;
     const applied = [];
     for (const entry of entries) {
+        const everyone = Number(entry.actionType) === 1;
         let r;
         try {
             r = CONVERSATION_DELETE_TYPES.has(Number(entry.type))
                 ? applyConversationDelete(entry, { msg, ownId, at })
-                : applyRemoval({ msgId: entry.globalDelMsgId, cliMsgId: entry.clientDelMsgId }, "delete-for-me", at);
+                : applyRemoval(
+                      { msgId: entry.globalDelMsgId, cliMsgId: entry.clientDelMsgId },
+                      everyone ? "delete-for-everyone" : "delete-for-me",
+                      at,
+                      everyone ? removedBy : null,
+                  );
         } catch (e) {
             r = { stored: false, reason: e.message };
         }

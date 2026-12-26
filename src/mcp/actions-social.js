@@ -4,10 +4,11 @@
  * action runner; each row makes the call its CLI command makes.
  */
 
+import { assertWithin } from "../core/account-limits.js";
 import { nameFor, personNameFields } from "../core/contact-names.js";
 import { z } from "zod";
 import { getInviteBoxInfo } from "../zalo/custom/group-invite.js";
-import { groupAdminError } from "../core/group-admin.js";
+import { groupAdminError, joinInvitation } from "../core/group-admin.js";
 import { allGroupBlocked, allInviteBoxes, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
 import { applyGroupSettingChanges } from "../zalo/custom/group-settings.js";
 import { SETTING_FLAGS } from "../core/group-settings.js";
@@ -106,6 +107,7 @@ export const FRIEND_EXTRA_ACTIONS = {
     find_phones: {
         needs: ["phones"],
         async run(a, { api }) {
+            assertWithin(api, { phones: a.phones });
             const res = (await api.getMultiUsersByPhones(a.phones)) || {};
             const users = Object.entries(res).map(([phone, u]) => ({
                 phone,
@@ -169,7 +171,7 @@ export const FRIEND_EXTRA_INPUTS = {
     source: z.enum(SEND_SOURCE_NAMES).optional().describe("send: where you know them from (chat)"),
     groupId: z.string().min(1).optional().describe("send: the group, for source group"),
     userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("User ids (qr, common_groups)"),
-    phones: z.array(z.string().min(3)).min(1).max(50).optional().describe("For find_phones"),
+    phones: z.array(z.string().min(3)).min(1).optional().describe("find_phones: max 30"),
     unblock: z.boolean().optional().describe("block_feed: let the user see your posts again"),
     askAnyway: z.boolean().optional().describe("last_online: ask even if your status is hidden"),
     cached: z.boolean().optional().describe("last_online: from the presence cache"),
@@ -443,8 +445,7 @@ export const GROUP_EXTRA_ACTIONS = {
     join_invite: {
         needs: ["groupId"],
         async run(a, { api }) {
-            await api.joinGroupInviteBox(a.groupId);
-            return { success: true, groupId: a.groupId };
+            return { success: true, ...(await joinInvitation(api, a.groupId)) };
         },
     },
     delete_invite: {
@@ -458,6 +459,7 @@ export const GROUP_EXTRA_ACTIONS = {
     invite_to: {
         needs: ["userId", "groupIds"],
         async run(a, { api }) {
+            assertWithin(api, { inviteGroups: a.groupIds });
             const res = await api.inviteUserToGroups(a.userId, a.groupIds);
             return { success: true, userId: a.userId, groupIds: a.groupIds, data: res ?? null };
         },
@@ -478,7 +480,12 @@ export const GROUP_EXTRA_ACTIONS = {
 
 /** zalo_group's inputs for the actions above. */
 export const GROUP_EXTRA_INPUTS = {
-    groupIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Group ids (delete_invite, invite_to)"),
+    groupIds: z
+        .array(z.string().min(1))
+        .min(1)
+        .max(100)
+        .optional()
+        .describe("Group ids (delete_invite, invite_to: max 10)"),
     filePath: z.string().min(1).optional().describe("avatar: local image path (local callers only)"),
     file: fileInput("'avatar'"),
     link: z.string().url().optional().describe("Invite link https://zalo.me/g/... (join, link_preview)"),

@@ -5,6 +5,7 @@
  * and so do these: they read the item first, put the changes over it, and change nothing when it cannot be read. Shared
  * by `quick-msg` and `catalog` and by `zalo_quick_message` and `zalo_catalog`.
  */
+import { assertWithin } from "./account-limits.js";
 import { allCatalogs } from "./list-all.js";
 
 const ENTITIES = { lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", "#x27": "'", "#x2f": "/", "#47": "/", amp: "&" };
@@ -20,6 +21,45 @@ export function unescapeHtml(text) {
         /&(lt|gt|quot|apos|#39|#x27|#x2f|#47|amp);/gi,
         (_m, name) => ENTITIES[name.toLowerCase()],
     );
+}
+
+/**
+ * Save a new quick message.
+ *
+ * @param {object} api - logged-in session
+ * @param {{keyword: string, title: string, media?: string|object}} item
+ * @returns {Promise<object>} Zalo's answer
+ * @throws {Error} before anything is sent, when the shortcut or the text is too long
+ */
+export async function addQuickMessage(api, item) {
+    assertWithin(api, { quickKeyword: item.keyword, quickText: item.title });
+    return api.addQuickMessage(item);
+}
+
+/**
+ * Create a catalog.
+ *
+ * @param {object} api - logged-in session
+ * @param {string} name
+ * @returns {Promise<object>} Zalo's answer
+ * @throws {Error} before anything is sent, when the name is too long
+ */
+export async function createCatalog(api, name) {
+    assertWithin(api, { catalogName: name });
+    return api.createCatalog(name);
+}
+
+/**
+ * Add a product to a catalog.
+ *
+ * @param {object} api - logged-in session
+ * @param {{catalogId: string, productName: string, price: string, description: string, product_photos?: string[]}} item
+ * @returns {Promise<object>} Zalo's answer
+ * @throws {Error} before anything is sent, when a field is too long
+ */
+export async function addProduct(api, item) {
+    assertWithin(api, { productName: item.productName, priceDigits: item.price, description: item.description });
+    return api.createProductCatalog(item);
 }
 
 /** Read what an update would replace; a failure says that nothing was changed. */
@@ -46,6 +86,7 @@ export async function editQuickMessage(api, id, change) {
         throw new Error("Nothing to change: give the keyword, the text, a photo or the photo's removal.");
     }
     if (change.media && change.removePhoto) throw new Error("Give a new photo or its removal, not both.");
+    assertWithin(api, { quickKeyword: change.keyword, quickText: change.title });
     const list = (await readFirst("The quick message", () => api.getQuickMessageList()))?.items;
     if (!Array.isArray(list)) throw new Error("The quick message could not be read first, so nothing was changed.");
     const item = list.find((q) => String(q?.id) === String(id));
@@ -77,6 +118,7 @@ export async function editProduct(api, change) {
     if ([name, price, description, photoUrls].every((v) => v === undefined)) {
         throw new Error("Nothing to change: give a name, a price, a description or photos.");
     }
+    assertWithin(api, { productName: name, priceDigits: price, description });
     const now = await readFirst("The product", () => api.getProductInfo(productId));
     if (String(now?.product_id ?? "") !== String(productId)) {
         throw new Error("The product could not be read first, so nothing was changed.");
@@ -105,6 +147,7 @@ export async function editProduct(api, change) {
  * @throws {Error} when the catalog cannot be read
  */
 export async function renameCatalog(api, catalogId, name) {
+    assertWithin(api, { catalogName: name });
     const list = (await readFirst("The catalog", () => allCatalogs(api)))?.items ?? [];
     const now = list.find((c) => String(c?.id ?? c?.catalog_id) === String(catalogId));
     if (!now) throw new Error(`No catalog with id ${catalogId}; the list shows them.`);

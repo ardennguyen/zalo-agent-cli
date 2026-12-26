@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { initDb, upsertThread } from "../../src/core/db.js";
 import { forwardCached, forwardMediaInfo } from "../../src/core/forward.js";
+import { ZaloApiError } from "../../src/zalo/errors.js";
 
 const OWN = "100000000000000091";
 const MY_DOCS = "100000000000000092";
@@ -98,13 +99,26 @@ describe("forwardCached", () => {
         const r = await forwardCached(fake({ forwardMedia: gone }), photo(), to({ resendLocal }));
         assert.equal(r.uploaded, true);
         assert.deepEqual(r.sent, [{ msgId: "11", cliMsgId: "12" }]);
-        // A dropped connection may have delivered it: a second copy must not follow.
-        const lost = new Error("socket hang up");
-        const never = async () => assert.fail("sent twice");
-        await assert.rejects(
-            forwardCached(fake({ forwardMedia: lost }), photo(), to({ resendLocal: never })),
-            /socket hang up/,
+        const refused = await forwardCached(
+            fake({ forwardMedia: new ZaloApiError("no", 114) }),
+            photo(),
+            to({ resendLocal }),
         );
+        assert.equal(refused.uploaded, true, "Zalo answered with a refusal");
+        // A lost answer may be one for a message that went out: a second copy must not follow.
+        const never = async () => assert.fail("sent twice");
+        for (const lost of [
+            new Error("socket hang up"),
+            Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+            Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_SOCKET" } }),
+            new globalThis.DOMException("The operation was aborted due to timeout", "TimeoutError"),
+            Object.assign(new Error("errno"), { code: -4077 }),
+            new ZaloApiError("HTTP 502"),
+            new ZaloApiError("connection lost", "ECONNRESET"),
+        ]) {
+            const sending = forwardCached(fake({ forwardMedia: lost }), photo(), to({ resendLocal: never }));
+            await assert.rejects(sending, (e) => e === lost);
+        }
         await assert.rejects(forwardCached(fake({ forwardMedia: gone }), photo(), to()), /not renewed/);
     });
 

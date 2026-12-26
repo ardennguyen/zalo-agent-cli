@@ -525,7 +525,10 @@ export function createSelfHeal({
                 lost.push({ queueName: push.queueName, fromTs: cur.ts });
             }
             const reset = d.resetLastActionId;
-            if (isId(reset) && String(reset) !== "0") {
+            const wasReset = isId(reset) && String(reset) !== "0";
+            // An auto-delete change may be among what was dropped (src/zalo/custom/send-settings.js).
+            if (evicted || wasReset) getApi?.()?.sendSettings?.forget();
+            if (wasReset) {
                 if (cur && recordLoss(cur.ts, now(), `queue-reset:${push.queueName}`)) {
                     lost.push({ queueName: push.queueName, fromTs: cur.ts });
                 }
@@ -899,6 +902,7 @@ export function createSelfHeal({
      * @param {Array<{queueName: string, fromTs: number}>} overflowed
      */
     async function handleOverflow(api, overflowed) {
+        api?.sendSettings?.forget(); // an auto-delete change may be among what was dropped
         const fromTs = Math.min(...overflowed.map((o) => o.fromTs));
         const toTs = now();
         const queues = [...new Set(overflowed.map((o) => o.queueName))];

@@ -13,6 +13,7 @@ import { stickerOfRow } from "./message-extras.js";
 import { fullSticker } from "./stickers.js";
 import { jpegTwinUrl } from "../utils/jpeg-twin.js";
 import { FORWARD_TYPE } from "../zalo/api/messages.js";
+import { ZaloApiError } from "../zalo/errors.js";
 import {
     LOG_SRC_TYPE,
     MULTI_FORWARD_TYPE,
@@ -334,7 +335,8 @@ export async function forwardCached(api, row, { threadId, type, ownId, resendLoc
         return { kind, sent: sentIds(result), result };
     } catch (e) {
         // Only when nothing went out or Zalo said no: after a lost connection the message may be there already.
-        if (!copy || !(e?.nothingSent || e?.code)) throw e;
+        const refused = e instanceof ZaloApiError && typeof e.code === "number";
+        if (!copy || !(e?.nothingSent || refused)) throw e;
         return upload();
     }
 }

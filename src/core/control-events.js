@@ -15,6 +15,10 @@
  *   `toUid`, `editorUid`, `emoji`, `params` with the title, `startTime`, `duration`, `repeat`, `color`, `createTime`,
  *   `editTime`). This writes the row `sync-boards` would write (under the other end of the DM, type `dm`) and reports
  *   it. Not verified against a live payload: the field names are Zalo's.
+ * - **`oneone` / `remind_reminder11`** (`{user_id, remindType, msg}`). A reminder of a 1-1 conversation falls due: `remindType`
+ *   0 is 30 minutes before, 2 a day before, anything else now. Reports a `reminder_due` event. A group's comes as the group
+ *   event `remind_topic`, with the same three times ({@link reminderDueOf} reads both).
+ * - **`auto_reply`**. The auto-reply rules changed. Reports an `auto_reply_changed` event; `auto-reply list` reads them.
  * - **`my_settings` / `update`**. Zalo merges the changed settings into its store. This reports them as a
  *   `settings_changed` event (`listen --events settings`); nothing is stored.
  * - **`user_devices` / `update_user_devices`**. A trusted device checks the new, signed device list it
@@ -43,6 +47,7 @@
  * (`encIdentity`, `encAccSign`) is removed from it first, as `account devices` never prints it.
  *
  * A control can come twice (live, then again in a replayed `603` page): one already seen (by its action id) is skipped.
+ * The events of a replayed page carry `catchUp: true`: they happened while the client was away.
  * `listen` and `mcp start` both build one (AGENTS.md §13); only `listen` prints the events.
  */
 import { removeReminder, upsertReminder } from "./db.js";
@@ -187,6 +192,36 @@ export function reminderRowOf(d, threadId) {
     };
 }
 
+/** When a reminder falls due, by Zalo's `remindType`; any other value is "now". */
+const DUE_WHEN = Object.freeze({ 0: "in_30_minutes", 2: "in_1_day" });
+
+/**
+ * A reminder that falls due, as the `reminder_due` event: a 1-1 control's data, or a group's `remind_topic` data.
+ *
+ * @param {object|null} data
+ * @param {{threadId: string|null, threadType: "dm"|"group", ts?: number|null}} where
+ * @returns {{event: "reminder_due", threadId: string|null, threadType: string, reminderId: string|null,
+ *   when: "now"|"in_30_minutes"|"in_1_day", title: string|null, emoji: string|null, startTime: number|null, ts: number|null}}
+ */
+export function reminderDueOf(data, { threadId, threadType, ts = null }) {
+    const topic = data?.groupTopic ?? data?.topic ?? {};
+    const d = { ...topic, ...(data ?? {}) };
+    const msg = str(d.msg)
+        ?.trim()
+        .replace(/^"(.*)"$/s, "$1");
+    return {
+        event: "reminder_due",
+        threadId,
+        threadType,
+        reminderId: str(d.reminderId ?? d.topicId ?? d.id),
+        when: DUE_WHEN[num(d.remindType)] ?? "now",
+        title: msg || str(paramsOf(d)?.title),
+        emoji: str(d.emoji),
+        startTime: num(d.startTime) || null,
+        ts: ts ?? num(d.time),
+    };
+}
+
 /** A number, or null for anything that is not one. */
 const num = (v) => (v === undefined || v === null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 
@@ -305,6 +340,7 @@ export function autoDeleteEvent(c) {
  * @param {typeof upsertReminder} [args.upsert]
  * @param {(line: string) => void} [args.say]
  * @param {() => number} [args.now] - to tell a mute that has already run out
+ * @param {boolean} [args.catchUp] - the frame is a replayed page: each event says so
  * @returns {object[]} the events, in the frame's order (a frame's mute changes come last, one per conversation)
  */
 export function applyControlEvents({
@@ -315,6 +351,7 @@ export function applyControlEvents({
     upsert = upsertReminder,
     say = () => {},
     now = Date.now,
+    catchUp = false,
 }) {
     const out = [];
     // A frame's mute controls are read together: the last one per conversation wins.
@@ -348,6 +385,11 @@ export function applyControlEvents({
             deviceChanges++;
             lastDevices = ev;
             out.push(ev);
+        } else if (c.kind === "auto-reply") {
+            out.push({ event: "auto_reply_changed", act: c.act, ts: c.ts });
+        } else if (c.act === "remind_reminder11") {
+            const threadId = str(c.data?.user_id);
+            out.push({ ...reminderDueOf(c.data, { threadId, threadType: "dm", ts: c.ts }), control: c.data });
         } else if (c.kind === "reminder" && c.act !== "remove_reminder11") {
             const d = c.data || {};
             const threadId = reminderThreadOf(d, ownId);
@@ -403,6 +445,7 @@ export function applyControlEvents({
         }
     }
     if (mutes.length) out.push(...muteEvents(mutes, now()));
+    if (catchUp) for (const ev of out) ev.catchUp = true;
     if (deviceChanges) {
         say(
             "the account's device list changed" +
@@ -421,6 +464,8 @@ export const CONTROL_EVENT_KINDS = Object.freeze({
     reminder_created: "reminder",
     reminder_updated: "reminder",
     reminder_removed: "reminder",
+    reminder_due: "reminder",
+    auto_reply_changed: "auto-reply",
     devices_changed: "devices",
     settings_changed: "settings",
     mute_changed: "conversation",
@@ -453,6 +498,12 @@ export function describeControlEvent(ev) {
             return `Reminder edited: ${ev.title ?? ev.reminderId ?? "?"} in ${ev.threadId ?? "?"}`;
         case "reminder_removed":
             return `Reminder removed: ${ev.reminderId ?? "?"} in ${ev.threadId ?? "?"}`;
+        case "reminder_due":
+            return `Reminder ${{ now: "due now", in_30_minutes: "due in 30 minutes", in_1_day: "due in a day" }[ev.when]}: ${
+                ev.title ?? ev.reminderId ?? "?"
+            } in ${ev.threadId ?? "?"}`;
+        case "auto_reply_changed":
+            return "Auto-reply rules changed on another device — see `zalo-agent auto-reply list`";
         case "devices_changed":
             return "The account's device list changed — see `zalo-agent account devices`";
         case "settings_changed":
@@ -509,7 +560,15 @@ export function attachControlEvents({
     const off = tap.on(CMD_PUSH_CONTROLS, (frame) => {
         let events = [];
         try {
-            events = applyControlEvents({ data: frame?.data, ownId, seen, remove, upsert, say });
+            events = applyControlEvents({
+                data: frame?.data,
+                ownId,
+                seen,
+                remove,
+                upsert,
+                say,
+                catchUp: Boolean(frame?.catchUp),
+            });
         } catch (e) {
             say(`could not read a control frame: ${e?.message || e}`);
         }

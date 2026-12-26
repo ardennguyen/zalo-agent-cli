@@ -899,7 +899,7 @@ function cacheHistory(threadId, limit, before, nameCache, ownId = null) {
 /** What zalo_get_messages and zalo_wait_for_message say about the system events in their list. */
 const SYSTEM_EVENTS_NOTE =
     "System events (`system: true`, `msgId` null; only when no `threadId` is given) carry `type` and a `text` to show: " +
-    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction`, `read_state`, `typing` and `coverage`. ";
+    "`account_state`, `conversation_gone`, `group_gone`, `queue_overflow`, `session_expiring`, `session_renewed`, `storage_quota`; with `clientEvents` on also `reaction`, `receipt`, `friend`, `board` ... ";
 
 /**
  * The progress reporter of a call whose client gave a progress token, else null: `(progress, total, message)` sends

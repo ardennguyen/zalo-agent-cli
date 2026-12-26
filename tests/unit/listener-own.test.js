@@ -457,6 +457,24 @@ describe("frames read differently from the previous engine", () => {
         ]);
     });
 
+    it("reads a delivery that was also seen as seen, and drops one of our own devices only", async () => {
+        const r = await rig();
+        await startKeyed(r);
+        const base = { cmsgId: "1", msgId: "5000000000000000021", dSts: "1", mSts: "1" };
+        const receipts = [
+            { ...base, seen: 1, deliveredUids: [PEER], seenUids: [PEER] },
+            { ...base, seen: 0, deliveredUids: [OWN], seenUids: [] },
+            { ...base, msgId: "5000000000000000022", seen: 0, deliveredUids: [PEER], seenUids: [] },
+        ];
+        r.sock.push(502, 0, ok({ delivereds: receipts, seens: [] }));
+        await until(() => r.names().includes("delivered_messages"), "the delivery");
+        await until(() => r.names().includes("seen_messages"), "the seen");
+        const ids = (name) =>
+            r.events.filter((e) => e.name === name).flatMap((e) => e.args[0].map((m) => String(m.data.msgId)));
+        assert.deepEqual(ids("seen_messages"), ["5000000000000000021"]);
+        assert.deepEqual(ids("delivered_messages"), ["5000000000000000022"]);
+    });
+
     it("gives a recall its thread type: 0 in a 1-1 conversation, 1 in a group", async () => {
         const r = await rig();
         await startKeyed(r);

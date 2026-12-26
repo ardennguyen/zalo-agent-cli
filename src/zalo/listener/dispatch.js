@@ -149,12 +149,19 @@ export function dispatchChat(uid, cmd, data) {
     // 502 is the 1-1 receipt push and 522 the group one; in a mixed push an entry with a group id is a group's.
     const groupDelivered = (d) => (cmd === 522 ? true : cmd === 502 ? false : d?.groupId !== undefined);
     const delivered = [];
-    for (const d of listOf(data, "delivereds")) {
-        guarded(delivered, `cmd ${cmd} delivereds`, () =>
-            groupDelivered(d) ? new GroupDeliveredMessage(uid, d) : new UserDeliveredMessage(d),
-        );
-    }
     const seen = [];
+    for (const d of listOf(data, "delivereds")) {
+        guarded(delivered, `cmd ${cmd} delivereds`, () => {
+            // Our own devices reporting a message to themselves say nothing about the other side.
+            if (Array.isArray(d?.deliveredUids) && d.deliveredUids.length === 1 && String(d.deliveredUids[0]) === uid)
+                return null;
+            const receipt = groupDelivered(d) ? new GroupDeliveredMessage(uid, d) : new UserDeliveredMessage(d);
+            // A delivery that says it was also read is a "seen", as Zalo reads it.
+            if (Number(d?.seen) !== 1) return receipt;
+            seen.push(receipt);
+            return null;
+        });
+    }
     for (const d of listOf(data, "seens")) guarded(seen, `cmd ${cmd} seens`, () => new UserSeenMessage(d));
     for (const d of listOf(data, "groupSeens")) {
         guarded(seen, `cmd ${cmd} groupSeens`, () => new GroupSeenMessage(uid, d));

@@ -410,6 +410,8 @@ describe("`listen` prints them only when asked", () => {
             archived_changed: "conversation",
             auto_delete_changed: "conversation",
             quick_messages_changed: "quick-message",
+            reminder_due: "reminder",
+            auto_reply_changed: "auto-reply",
         });
     });
 
@@ -417,6 +419,27 @@ describe("`listen` prints them only when asked", () => {
         const help = /"-e, --events <types>",\s*"([^"]+)"/.exec(SRC)?.[1] ?? "";
         assert.match(help, /conversation \(/);
         assert.match(help, /quick-message \(/);
+    });
+});
+
+describe("a reminder falls due, and the auto-reply rules changed", () => {
+    it("reports the 1-1 reminder with its moment, and says so when it is a replay", () => {
+        const events = applyControlEvents({
+            catchUp: true,
+            data: frameData(
+                ["1", "oneone", "remind_reminder11", { user_id: PEER, remindType: 0, reminderId: "7", msg: '"Call"' }],
+                ["2", "oneone", "remind_reminder11", { user_id: PEER, remindType: 1, reminderId: "8" }],
+                ["3", "auto_reply", "update", {}],
+            ),
+        });
+        assert.deepEqual(
+            events.map((e) => [e.event, e.threadId, e.reminderId, e.when, e.title, e.catchUp]),
+            [
+                ["reminder_due", PEER, "7", "in_30_minutes", "Call", true],
+                ["reminder_due", PEER, "8", "now", null, true],
+                ["auto_reply_changed", undefined, undefined, undefined, undefined, true],
+            ],
+        );
     });
 });
 

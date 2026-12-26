@@ -31,6 +31,7 @@ import {
     getRecentThreads,
     getThreadNames,
     replaceLiveGroupEventPlaceholder,
+    getReceipts,
 } from "../../src/core/db.js";
 import {
     storeLiveMessage,
@@ -42,6 +43,7 @@ import {
     attachLiveStore,
     storeGroupEvent,
     noteBoardChange,
+    notePollMessage,
     storeReceipts,
     groupEventSentence,
     storeGroupEventRow,
@@ -367,6 +369,45 @@ describe("board changes and delivery receipts — the rest of the live path", ()
         }
         const r = storeReceipts([{ data: { msgId: "a" } }, { data: { msgId: "b" } }], 5);
         assert.equal(r.updated, 2);
+    });
+
+    it("a seen receipt raises our own earlier messages, and keeps who read how far, only forwards", () => {
+        const add = (msgId, senderId, timestamp) =>
+            insertMessage({
+                msgId,
+                threadId: "77",
+                senderId,
+                senderName: "",
+                text: "x",
+                timestamp,
+                type: "text",
+                msgStatus: 3,
+            });
+        add("101", "1", 1);
+        add("102", "77", 2);
+        add("103", "1", 3);
+        add("104", "1", 4);
+        const seen = (msgId) => ({ type: 0, threadId: "77", data: { msgId } });
+        const r = storeReceipts(seen("103"), 5, { ownId: "1" });
+        assert.deepEqual(r.moved, [{ threadId: "77", isGroup: false, userId: "77", msgId: "103", status: "seen" }]);
+        const status = Object.fromEntries(getMessages("77").map((m) => [m.msgId, m.msgStatus]));
+        assert.deepEqual(status, { 101: 5, 102: 3, 103: 5, 104: 3 });
+        assert.deepEqual(storeReceipts(seen("101"), 5, { ownId: "1" }).moved, [], "an older one moves nothing");
+        const [row] = getReceipts("77");
+        assert.deepEqual([row.userId, row.seenMsgId, row.deliveredMsgId], ["77", "103", "103"]);
+        forgetThread("77");
+        assert.deepEqual(getReceipts("77"), []);
+    });
+
+    it("flags the board stale on a 1-1 pin, a forced sync and a poll", () => {
+        assert.equal(noteBoardChange({ type: 11, act: "pin_create", threadId: "u5" }).stale, true);
+        assert.equal(noteBoardChange({ type: 0, act: "add", threadId: "u6" }).stale, false);
+        assert.equal(noteBoardChange({ type: "unknown", act: "force_sync", threadId: "g5" }).stale, true);
+        const content = { action: "create", params: '{"pollId":9,"question":"Lunch?"}' };
+        const poll = notePollMessage({ threadId: "g6", data: { msgType: "group.poll", content } });
+        assert.deepEqual([poll.stale, poll.action, poll.itemId, poll.title], [true, "create", "9", "Lunch?"]);
+        for (const t of ["u5", "g5", "g6"]) assert.ok(getSyncState(`boardStale:${t}`), t);
+        assert.equal(notePollMessage({ threadId: "g7", data: { msgType: "webchat" } }).stale, false);
     });
 
     it("shrugs off a receipt for a message it does not have", () => {

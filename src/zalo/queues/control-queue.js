@@ -51,6 +51,10 @@ const KNOWN = new Map([
     ["create_reminder11", { kind: "reminder", handler: "control-events" }],
     ["update_reminder11", { kind: "reminder", handler: "control-events" }],
     ["remove_reminder11", { kind: "reminder", handler: "control-events" }],
+    // A 1-1 reminder falls due (now, in 30 minutes or in a day): the `reminder_due` event, src/core/control-events.js.
+    ["remind_reminder11", { kind: "reminder", handler: "control-events" }],
+    // The auto-reply rules changed on another device: an event only (`auto-reply list` reads them).
+    ["auto_reply", { kind: "auto-reply", handler: "control-events" }],
     ["update_user_devices", { kind: "devices", handler: "control-events" }],
     // This account's own settings changed on another device (`act: "update"`, the changed keys in `data`, to merge
     // into the settings): a `settings_changed` event, src/core/control-events.js.

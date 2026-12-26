@@ -499,6 +499,12 @@ export function initDb(dbPath) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS last_online (userId TEXT PRIMARY KEY, lastOnline INTEGER, updatedAt INTEGER, source TEXT)",
     );
+    // How far each person has read, and been sent, a conversation: the newest message a receipt named for them. One row
+    // per person and conversation, not per message: a receipt covers every message up to the one it names.
+    db.exec(
+        `CREATE TABLE IF NOT EXISTS receipts (threadId TEXT NOT NULL, userId TEXT NOT NULL, seenMsgId TEXT,
+           deliveredMsgId TEXT, updatedAt INTEGER, PRIMARY KEY (threadId, userId)) WITHOUT ROWID`,
+    );
     // The account owner's aliases for other users, as the last complete alias-list read gave them
     // (./contact-names.js). A snapshot: a row absent from it means no alias. Read by every command that names a person.
     db.exec(
@@ -2635,6 +2641,7 @@ export function purgeThreadSideRows(threadId) {
             .all(id)
             .map((r) => r.localPath);
         const run = (sql) => db.prepare(sql).run(id).changes;
+        run("DELETE FROM receipts WHERE threadId = ?");
         return {
             reactions: run("DELETE FROM reactions WHERE threadId = ?"),
             boardItems: run("DELETE FROM board_items WHERE threadId = ?"),
@@ -2723,6 +2730,7 @@ export function forgetThread(threadId) {
         run("reminders", "DELETE FROM reminders WHERE threadId = ?");
         run("cloudItems", "DELETE FROM cloud_items WHERE threadId = ?");
         run("convState", "DELETE FROM conv_state WHERE threadId = ?");
+        db.prepare("DELETE FROM receipts WHERE threadId = ?").run(id);
         run("threads", "DELETE FROM threads WHERE threadId = ?");
     })();
     return counts;
@@ -3125,6 +3133,76 @@ export function setMessageStatus(msgId, status) {
     return db
         .prepare("UPDATE messages SET msgStatus = MAX(COALESCE(msgStatus, 0), ?) WHERE msgId = ?")
         .run(Number(status) || 0, String(msgId));
+}
+
+/** How many of a conversation's newest own messages a receipt looks back over. */
+const RECEIPT_REACH = 500;
+
+/**
+ * Advance the delivery state of the account's own messages of one conversation up to and including one message: whoever
+ * read a message has read every one before it. Only forwards, as {@link setMessageStatus}, and over the newest 500 of
+ * them (a restore gives older ones their state).
+ *
+ * @param {{threadId: string, ownId: string, msgId: string, status: number}} receipt
+ * @returns {number} how many messages changed
+ */
+export function raiseOwnStatusUpTo({ threadId, ownId, msgId, status }) {
+    if (!db) throw new Error("Database not initialized");
+    if (!/^\d{1,19}$/.test(String(msgId)) || BigInt(msgId) > 9223372036854775807n) return 0;
+    const ids = db
+        .prepare(
+            `SELECT msgId FROM (SELECT msgId, msgStatus, type FROM messages WHERE threadId = ? AND senderId = ?
+       ORDER BY timestamp DESC LIMIT ${RECEIPT_REACH})
+     WHERE COALESCE(msgStatus, 0) < ? AND COALESCE(type, '') != 'deleted'
+       AND msgId NOT GLOB '*[^0-9]*' AND msgId != '' AND CAST(msgId AS INTEGER) <= CAST(? AS INTEGER)`,
+        )
+        .all(String(threadId), String(ownId), Number(status), String(msgId));
+    let changed = 0;
+    for (const row of ids) changed += Number(setMessageStatus(row.msgId, status).changes) || 0;
+    return changed;
+}
+
+/** Whether message id `a` is newer than `b` (ids grow; they pass 2^53, so they are compared as big integers). */
+function newerId(a, b) {
+    if (!/^\d+$/.test(String(a ?? ""))) return false;
+    return !/^\d+$/.test(String(b ?? "")) || BigInt(a) > BigInt(b);
+}
+
+/**
+ * Keep how far a person has read, or been sent, a conversation; never backwards. Whoever read a message received it.
+ *
+ * @param {{threadId: string, userId: string, msgId: string, seen: boolean}} receipt
+ * @returns {boolean} whether it moved
+ */
+export function recordReceipt({ threadId, userId, msgId, seen }) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db
+        .prepare("SELECT seenMsgId, deliveredMsgId FROM receipts WHERE threadId = ? AND userId = ?")
+        .get(String(threadId), String(userId));
+    const seenMsgId = seen && newerId(msgId, row?.seenMsgId) ? String(msgId) : (row?.seenMsgId ?? null);
+    const deliveredMsgId = newerId(msgId, row?.deliveredMsgId) ? String(msgId) : (row?.deliveredMsgId ?? null);
+    if (row && seenMsgId === row.seenMsgId && deliveredMsgId === row.deliveredMsgId) return false;
+    if (!row && !seenMsgId && !deliveredMsgId) return false;
+    db.prepare(
+        `INSERT INTO receipts (threadId, userId, seenMsgId, deliveredMsgId, updatedAt) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(threadId, userId) DO UPDATE SET seenMsgId = excluded.seenMsgId,
+       deliveredMsgId = excluded.deliveredMsgId, updatedAt = excluded.updatedAt`,
+    ).run(String(threadId), String(userId), seenMsgId, deliveredMsgId, Date.now());
+    // A "seen" moved, or a delivery did: a seen that only confirms an older message moved nothing.
+    return seen ? seenMsgId !== (row?.seenMsgId ?? null) : deliveredMsgId !== (row?.deliveredMsgId ?? null);
+}
+
+/**
+ * How far each person has read and been sent a conversation, as {@link recordReceipt} kept it.
+ *
+ * @param {string} threadId
+ * @returns {Array<{userId: string, seenMsgId: string|null, deliveredMsgId: string|null, updatedAt: number}>}
+ */
+export function getReceipts(threadId) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare("SELECT userId, seenMsgId, deliveredMsgId, updatedAt FROM receipts WHERE threadId = ?")
+        .all(String(threadId));
 }
 
 /** Sync2.Message.MessageStatus: delivery and read state. */

@@ -237,3 +237,37 @@ export function attachLastOnline({
     });
     return { stop: off };
 }
+
+/**
+ * Whether a person's last-online time may be told: only while this account shows its own (`show_online_status`), as Zalo
+ * shows no one's to an account that hides it. The setting is read once, when first needed; until it is known the answer
+ * is no.
+ *
+ * @param {{getSettings: () => Promise<object>}} deps
+ * @returns {(() => boolean) & {note: (settings: object|null|undefined) => void}} `note`: settings changed on another device
+ */
+export function createOnlineGate({ getSettings }) {
+    let shows = null;
+    let asking = false;
+    const take = (settings) => {
+        const v = settingValue(settings?.show_online_status);
+        if (v !== null) shows = v === 1;
+    };
+    const gate = () => {
+        if (shows === null && !asking) {
+            asking = true;
+            Promise.resolve()
+                .then(getSettings)
+                .then(take)
+                // Not readable now: the next push asks again, after a minute.
+                .catch(() => {})
+                .finally(() => {
+                    if (shows !== null) return;
+                    setTimeout(() => (asking = false), 60_000).unref?.();
+                });
+        }
+        return shows === true;
+    };
+    gate.note = take;
+    return gate;
+}

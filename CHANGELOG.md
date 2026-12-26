@@ -34,6 +34,15 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`zalo_friend` `suggestions`** lists the people Zalo suggests as friends (`limit`, `details`).
 - **`clientEvents` also tells who is typing**: a `typing` event (`threadId`, `userId`, `action` `typing` or `fsending`),
   gone after the time Zalo shows it. Off by default, as the others.
+- **`clientEvents` tells a chat client what changed elsewhere**, off by default as before: `receipt` (delivered or seen,
+  up to which message), `recall` (the account's own), `message_deleted`, `conversation_deleted`, `friend`, `group`,
+  `board` (pins, notes, polls, reminders), `reminder_due`, `conversation_state`, `account_state_changed`, `presence` and
+  `resync`. `reaction` gains `icon` and `count`. One shape for all, in docs/configuration.md under "Client events". Never
+  for a hidden chat, unless `hiddenChats` is `include`.
+- **An event that happened while the client was away says so**: `catchUp: true` on friend, group and control events read
+  back on connect, in `listen` and in `clientEvents`.
+- **`listen --events receipt`** and **`auto-reply`**, and `reminder_due` under `reminder`: a reminder now, in 30 minutes
+  or in a day. Friend and group events carry `act`, Zalo's own name of the change.
 - **A reaction can be taken back**: `zalo_react` `remove: true`, `msg react <msgId> <threadId> --remove`.
 - **A picture can be quoted** (#107). `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or
   doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture. Stickers, files, videos
@@ -48,12 +57,22 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Changed
 
+- **A friend request event names the other person.** In `listen`, `threadId` of `friend_request`, `undo_request` and
+  `reject_request` is now whoever is on the other side; a received request named the account itself. `isSelf` says who
+  acted. **A script that read `threadId` there must use it as the other person.**
+- **More friend events have a name in `listen`** instead of `friend_unknown`: `call_blocked`, `call_unblocked`, `pinned`,
+  `unpinned`, `close_friend_added`, `close_friend_removed`, `request_sent`, `friend_list_changed`, `pins_reordered`,
+  `pins_changed`.
 - **A page of a search for a common word comes back in milliseconds** (#106). With a `limit`, the newest messages are read
   first instead of collecting and sorting every match; a word common only long ago still comes from the index. The
   results and their order are the same.
 
 #### Fixed
 
+- **A message the other side read shows as read.** A delivery that also says "seen" was stored as delivered only, and a
+  receipt changed only the message it names, not the account's earlier ones. One that only the account's own devices sent
+  no longer counts as delivered.
+- **A 1-1 pin, a poll and a forced board refresh mark the stored board stale**, so the next `sync-boards` reads it again.
 - **A live group event names its people** (#105). Someone joining, being added, leaving, being removed or blocked, or
   becoming or ceasing to be a deputy is stored as the sentence Zalo shows ("A được B thêm vào nhóm") instead of
   `[group_event join]`. Where Zalo shows no line (someone left quietly) or a name is missing, the marker stays.

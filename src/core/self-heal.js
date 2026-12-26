@@ -103,9 +103,9 @@
  *   the last message stored before the gap came back and the answer reached past its end. Else it stays pending,
  *   asked, and a `sync` is still offered.
  *
- * Out of scope here, on purpose: the 533/570 resend path (the server asking us for ids it says we hold). It
- * repairs a push lost in transit on a live socket; the catch-up above is a cursor pull and does not depend on
- * it.
+ * Out of scope here: 533, where the server names messages it holds for us and Zalo asks for them with 570. It repairs
+ * a push lost in transit on a live socket; the catch-up above is a cursor pull and does not depend on it. How often it
+ * comes is counted, by number only, in unknown-acts.json (./unknown-acts.js).
  */
 import { GroupMessage, UserMessage, Undo } from "../zalo/listener/models.js";
 import {

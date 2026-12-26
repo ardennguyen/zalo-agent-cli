@@ -265,6 +265,12 @@ describe("friend events", () => {
                 PIN_UNPIN: 10,
                 PIN_CREATE: 11,
                 UNKNOWN: 12,
+                ADD_CLOSE: 13,
+                REMOVE_CLOSE: 14,
+                REQUEST_SENT: 15,
+                REFRESH: 16,
+                PIN_REORDER: 17,
+                PIN_FORCE_SYNC: 18,
             },
         );
         const expected = {
@@ -280,6 +286,12 @@ describe("friend events", () => {
             seen_fr_req: 5,
             pin_unpin: 10,
             pin_create: 11,
+            add_closefr: 13,
+            rm_closefr: 14,
+            sent_request: 15,
+            refresh: 16,
+            pin_reorder: 17,
+            pin_force_sync: 18,
             something_new: 12,
             req: 12,
             "": 12,
@@ -299,7 +311,11 @@ describe("friend events", () => {
         const add = friendControlEvent(OWN, { act: "add", data: PEER });
         assert.deepEqual([add.type, add.data, add.threadId, add.isSelf], [FRIEND_EVENT_TYPE.ADD, PEER, PEER, false]);
         const req = friendControlEvent(OWN, { act: "req_v2", data: JSON.stringify({ fromUid: PEER, toUid: OWN }) });
-        assert.deepEqual([req.type, req.threadId, req.isSelf], [FRIEND_EVENT_TYPE.REQUEST, OWN, false]);
+        assert.deepEqual([req.type, req.threadId, req.isSelf], [FRIEND_EVENT_TYPE.REQUEST, PEER, false]);
+        for (const act of ["req_v2", "reject", "undo_req"]) {
+            const mine = friendControlEvent(OWN, { act, data: { fromUid: OWN, toUid: PEER } });
+            assert.deepEqual([mine.act, mine.threadId, mine.isSelf], [act, PEER, true]);
+        }
         const pin = friendControlEvent(OWN, {
             act: "pin_create",
             data: { actorId: OWN, conversationId: PEER, topic: { params: '{"title":"t"}' } },
@@ -314,12 +330,33 @@ describe("friend events", () => {
         assert.equal(toFriendEvent(OWN, "block", PEER).isSelf, true);
         assert.equal(toFriendEvent(OWN, "unblock_call", PEER).isSelf, true);
         assert.equal(toFriendEvent(OWN, "remove", PEER).isSelf, false);
-        assert.deepEqual(toFriendEvent(OWN, "seen_fr_req", {}), { type: 5, data: {}, threadId: OWN, isSelf: true });
+        assert.deepEqual(toFriendEvent(OWN, "seen_fr_req", {}), {
+            type: 5,
+            act: "seen_fr_req",
+            data: {},
+            threadId: OWN,
+            isSelf: true,
+        });
+        assert.deepEqual(friendControlEvent(OWN, { act: "add_closefr", data: JSON.stringify([PEER]) }), {
+            type: 13,
+            act: "add_closefr",
+            data: [PEER],
+            threadId: "",
+            isSelf: true,
+        });
+        assert.deepEqual(friendControlEvent(OWN, { act: "refresh" }), {
+            type: 16,
+            act: "refresh",
+            data: null,
+            threadId: "",
+            isSelf: false,
+        });
     });
 
     it("an unknown act becomes type 12 with the data as JSON text", () => {
         assert.deepEqual(toFriendEvent(OWN, "new_thing", { a: 1 }), {
             type: 12,
+            act: "new_thing",
             data: '{"a":1}',
             threadId: "",
             isSelf: false,

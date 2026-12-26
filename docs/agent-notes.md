@@ -2819,13 +2819,17 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   asks (`read`/`waitForMessages` `clientEvents: true`): filtering after the read would still have woken a waiting agent,
   used up its `limit` and pushed messages out of the ring. `deliverOwn` runs the responders' path first and adds the entry
   only when that path did not buffer the message, so `ownMyDocuments` and an owner's call are never doubled. The noise
-  filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent. The account's own
-  recalls are not in it.
+  filter (stickers, a lone emoji) is not applied: it spares agents, and a client must show what was sent.
 - **`typing`** (`clientEvents`) is a moment, not a record: `pushMoment` keeps the latest per person and conversation and
   stops returning it after the time Zalo shows it (10 s, 20 s for a file), so a client that polls late sees nobody typing.
 - **`coverage`** (`clientEvents`, #86) carries counts and times only: the client reads the messages from the history. It
   comes when something came back or the set of pending gaps changed, not after every catch-up; `idle` windows are planned
   and not counted, hidden and unwatched chats' messages neither.
+- **The other client events** are pure views (`src/mcp/client-event-views.js`) of what `listen` prints, one shape for
+  all. A page of a control queue replayed on connect is marked at the frame (`markReplayed`, `src/zalo/listener/frames.js`),
+  so every event made from it says `catchUp: true`, whichever handler makes it. A receipt covers every message before the
+  one it names: the `receipts` table keeps one row per person and conversation, and the account's own earlier messages are
+  raised with it (the newest 500; Zalo names only the last one). A delivery with `seen: 1` is a read.
 - **`media.onOpen`** is checked in the one downloader. A run that names messages (`msgIds`) is somebody opening them and
   fetches; every other run skips the rows and reads whole pages, or a small `limit` would find only waiting rows. The
   upload reaper counts such a message as recorded, or a sent video's upload would stay until `uploads.recordWait`.

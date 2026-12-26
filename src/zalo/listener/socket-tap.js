@@ -23,7 +23,7 @@
  *
  * It reads and routes; it never writes and never sends. `listen` and `mcp start` both attach it (AGENTS.md §13).
  */
-import { decodeFrame } from "./frames.js";
+import { decodeFrame, isReplayed } from "./frames.js";
 
 /** The handshake: its answer carries the cipher key and the queue lists. */
 export const CMD_AUTHEN = 1;
@@ -169,6 +169,8 @@ export function createSocketTap({ log = (line) => console.error(line) } = {}) {
             if (frame) {
                 // The bytes as they came, for a subscriber that wants to hand a frame on (the control replay).
                 frame.raw = buf;
+                // A page of an offline queue presented as a push: what it says is old.
+                if (isReplayed(buf)) frame.catchUp = true;
                 deliver(frame, listener);
             } else if (subscribers.has(cmd)) {
                 // A frame someone waits for and could not read: the wait would otherwise just run out, unexplained.

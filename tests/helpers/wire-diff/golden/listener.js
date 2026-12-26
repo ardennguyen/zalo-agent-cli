@@ -94,12 +94,13 @@ export default {
                     args: [
                         {
                             type: 2,
+                            act: "req_v2",
                             data: {
                                 fromUid: "2000000000000000002",
                                 toUid: "1234567890123456789",
                                 message: "hi",
                             },
-                            threadId: "1234567890123456789",
+                            threadId: "2000000000000000002",
                             isSelf: false,
                         },
                     ],
@@ -109,6 +110,7 @@ export default {
                     args: [
                         {
                             type: 0,
+                            act: "add",
                             data: "2000000000000000004",
                             threadId: "2000000000000000004",
                             isSelf: false,
@@ -120,6 +122,7 @@ export default {
                     args: [
                         {
                             type: 11,
+                            act: "pin_create",
                             data: {
                                 actorId: "1234567890123456789",
                                 conversationId: "2000000000000000002",
@@ -140,6 +143,7 @@ export default {
                     args: [
                         {
                             type: 12,
+                            act: "some_new_act",
                             data: '{"x":1}',
                             threadId: "",
                             isSelf: false,

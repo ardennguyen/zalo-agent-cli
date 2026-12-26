@@ -99,7 +99,7 @@ describe("zalo_send_message: the other kinds of content", () => {
         });
         assert.deepEqual(fa.calls[0], {
             method: "sendVoice",
-            args: [{ voiceUrl: "https://cdn.test.invalid/a.m4a", ttl: 0 }, "777", 0],
+            args: [{ voiceUrl: "https://cdn.test.invalid/a.m4a" }, "777", 0],
         });
         assert.equal(fa.calls[1].method, "sendVideo");
         assert.equal(fa.calls[1].args[0].msg, "xem nè");
@@ -141,7 +141,7 @@ describe("zalo_send_message: the other kinds of content", () => {
             assert.deepEqual(fa.calls[0], { method: "uploadAttachment", args: [[file], "777", 0] });
             assert.deepEqual(fa.calls[1], {
                 method: "sendVoice",
-                args: [{ voiceUrl: "https://cdn.test.invalid/up.aac", ttl: 0 }, "777", 0],
+                args: [{ voiceUrl: "https://cdn.test.invalid/up.aac" }, "777", 0],
             });
         } finally {
             rmSync(dir, { recursive: true, force: true });

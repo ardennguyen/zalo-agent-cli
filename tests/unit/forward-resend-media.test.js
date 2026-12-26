@@ -178,6 +178,31 @@ describe("msg forward of a cached link", () => {
     });
 });
 
+describe("msg forward --json", () => {
+    const FORWARD = ["--json", "msg", "forward", "7100000000088", PEER, "-t", "0"];
+    before(() => {
+        seedAccount();
+        seedThread(PEER, "dm");
+        seedThread(SOURCE, "dm");
+        seedMedia("7100000000088", "link", { href: "https://shop.example/b", title: "look" });
+    });
+
+    it("pairs each sent msgId with the clientId that went out, which `msg undo` needs", async () => {
+        await checkOffline(FORWARD, {}, (r) => {
+            const [send] = requestsTo(r.requests, "/api/message/mforward");
+            const { sent } = JSON.parse(r.stdout);
+            assert.equal(sent.length, 1);
+            assert.match(sent[0].msgId, /^\d+$/);
+            assert.equal(sent[0].cliMsgId, String(send.params.toIds[0].clientId));
+        });
+    });
+
+    it("a target Zalo lists under `failed` is a failure, not a success", async () => {
+        const responses = { "/api/message/mforward": { success: [], failed: [{ clientId: "1", error_code: 114 }] } };
+        await checkOffline(FORWARD, { responses }, (r) => assert.match(r.all, /Forward rejected for 1 target/));
+    });
+});
+
 describe("zalo_forward_message of a cached voice", () => {
     it("hands forwardMedia the URL and the m4a URL, with the source", async () => {
         initDb(join(DIR, "mcp.sqlite"));

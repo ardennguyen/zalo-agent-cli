@@ -470,7 +470,7 @@ export function startDaemonChannel({
                   )
                 : voice
                   ? await getApi().sendVoiceFile(
-                        { file: paths[0], ttl: Number(voice.ttl) || 0 },
+                        { file: paths[0], ttl: voice.ttl },
                         String(body.threadId),
                         Number(body.type) || 0,
                     )

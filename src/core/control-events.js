@@ -61,6 +61,7 @@ import { removeReminder, upsertReminder } from "./db.js";
 import { markBoardStale } from "./live-store.js";
 import { describeSettingChanges } from "./profile-settings.js";
 import { readControls } from "../zalo/queues/control-queue.js";
+import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
 
 /** The control push that carries them. */
 export const CMD_PUSH_CONTROLS = 601;
@@ -598,6 +599,13 @@ export function describeControlEvent(ev) {
     }
 }
 
+/** Whether a control frame says Zalo dropped or reset a control queue, so a change may never arrive. */
+function queueLost(data) {
+    const reset = data?.resetLastActionId;
+    if (reset && String(reset) !== "0") return true;
+    return Object.values(data?.queueStatus ?? {}).some((q) => Number(q?.evict) === 1);
+}
+
 /**
  * Handle these controls from a socket tap, for one account.
  *
@@ -617,6 +625,7 @@ export function attachControlEvents({
     log = (line) => console.error(line),
     remove = removeReminder,
     upsert = upsertReminder,
+    getApi = () => null,
 }) {
     const say = (line) => {
         try {
@@ -626,7 +635,17 @@ export function attachControlEvents({
         }
     };
     const seen = new Set();
+    /** Changes may have been missed: the auto-delete times are read again (src/zalo/custom/send-settings.js). */
+    const forgetTimes = () => {
+        try {
+            getApi()?.sendSettings?.forget();
+        } catch (e) {
+            say(`could not forget the auto-delete times: ${e?.message || e}`);
+        }
+    };
+    const offConnect = tap.on(CMD_AUTHEN, forgetTimes);
     const off = tap.on(CMD_PUSH_CONTROLS, (frame) => {
+        if (queueLost(frame?.data)) forgetTimes();
         let events = [];
         try {
             events = applyControlEvents({
@@ -642,6 +661,14 @@ export function attachControlEvents({
             say(`could not read a control frame: ${e?.message || e}`);
         }
         for (const ev of events) {
+            if (ev.event === "auto_delete_changed") {
+                // The next message here carries the new time (src/zalo/custom/send-settings.js).
+                try {
+                    getApi()?.sendSettings?.setTtl(ev.threadId, ev.threadType === "group", ev.ttl);
+                } catch (e) {
+                    say(`could not note an auto-delete change: ${e?.message || e}`);
+                }
+            }
             try {
                 onEvent(ev);
             } catch (e) {
@@ -649,5 +676,10 @@ export function attachControlEvents({
             }
         }
     });
-    return { stop: off };
+    return {
+        stop() {
+            off();
+            offConnect();
+        },
+    };
 }

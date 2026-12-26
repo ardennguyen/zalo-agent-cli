@@ -24,6 +24,7 @@ before(() => {
     keepAlive = setInterval(() => {}, 25);
 });
 after(() => clearInterval(keepAlive));
+import { dispatchFrame } from "../../src/zalo/listener/dispatch.js";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -702,7 +703,8 @@ describe("wire: attachments", () => {
         assert.equal(renewed[0].videoUrl, fileUrlOf("clip.mp4"));
         assert.equal(renewed[0].thumbUrl, photoUrlsOf("image-64x48.png").hdUrl, "a user's thumbnail is its HD form");
         for (const r of [renewVideo, renewThumb]) {
-            assert.deepEqual([r.params.toId, r.params.msgType, r.params.isGroup], [USER, 5, 0]);
+            // The fake session's own id is its My Documents, which Zalo's renewal counts as a group.
+            assert.deepEqual([r.params.toId, r.params.msgType, r.params.isGroup], [USER, 5, 1]);
             assert.equal(r.params.clientId, String(T0));
         }
         assert.deepEqual([forward.params.msgType, forward.params.zsource, forward.params.ttl], [5, 704, 0]);
@@ -822,6 +824,73 @@ describe("wire: attachments", () => {
         const info = JSON.parse(forwards[0].params.msgInfo);
         assert.equal(info.videoUrl, pushed);
         assert.equal(info.thumbUrl, "https://photo.zalo.invalid/r/n.jpg");
+    });
+
+    describe("a forwarded file or photo whose address Zalo renews later", () => {
+        const FROM = "https://file-cdn.zalo.invalid/old";
+        const TO = "https://file-cdn.zalo.invalid/new";
+        const FILE = { msgType: 1, info: { url: `${FROM}.pdf`, fileName: "a.pdf" } };
+        const PHOTO = {
+            msgType: 2,
+            info: { oriUrl: `${FROM}.jpg`, hdUrl: `${FROM}-hd.jpg`, thumbUrl: `${FROM}-t.jpg`, title: "cap" },
+        };
+        /** Forward `media`; Zalo answers "later", then its 601 comes through the listener's own reading of it. */
+        const forwarded = (media, actType, item) =>
+            runOwn(wire, "forwardMedia", [media, GROUP, 1], {
+                replies: { ...replies(), "/renewlink": { data: { async: true } } },
+                during: async () => {
+                    await until(
+                        () => currentFake.requests.some((q) => String(q.url ?? q.path ?? "").includes("/renewlink")),
+                        "the renewal to be asked",
+                    );
+                    await sleep(20);
+                    const content = { act_type: actType, act: "renew_link", data: JSON.stringify([item]) };
+                    for (const { settle } of dispatchFrame(
+                        USER,
+                        { cmd: 601, subCmd: 0 },
+                        { controls: [{ content }] },
+                    )) {
+                        reg.settle(settle.fileId, { url: settle.url, kind: settle.kind, data: settle.control });
+                    }
+                },
+            });
+
+        it("a file goes out with the pushed address", async () => {
+            const item = { originalUrl: `${FROM}.pdf`, renewUrl: `${TO}.pdf`, error: 0, destId: GROUP, destType: 1 };
+            const rec = await forwarded(FILE, "file", item);
+            assert.equal(rec.error, null);
+            const [send, ...more] = ofKind(rec.requests, "forward");
+            assert.equal(more.length, 0);
+            assert.equal(JSON.parse(send.params.msgInfo).url, `${TO}.pdf`);
+        });
+
+        it("a photo goes out with all three pushed addresses", async () => {
+            const item = {
+                img: `${FROM}.jpg`,
+                normal: `${TO}.jpg`,
+                hd: `${TO}-hd.jpg`,
+                thumb: `${TO}-t.jpg`,
+                errorCode: 0,
+            };
+            const rec = await forwarded(PHOTO, "photo", item);
+            assert.equal(rec.error, null);
+            const info = JSON.parse(ofKind(rec.requests, "forward")[0].params.msgInfo);
+            assert.deepEqual(
+                [info.oriUrl, info.hdUrl, info.thumbUrl, info.title],
+                [`${TO}.jpg`, `${TO}-hd.jpg`, `${TO}-t.jpg`, "cap"],
+            );
+        });
+
+        it("a refused one is not sent, at once, and says nothing went out", async () => {
+            for (const [media, actType, item] of [
+                [FILE, "file", { originalUrl: `${FROM}.pdf`, renewUrl: "", error: 5 }],
+                [PHOTO, "photo", { img: `${FROM}.jpg`, errorCode: 5 }],
+            ]) {
+                const rec = await forwarded(media, actType, item);
+                assert.match(String(rec.error?.message ?? rec.error), /did not renew the media's address \(5\)/);
+                assert.equal(ofKind(rec.requests, "forward").length, 0);
+            }
+        });
     });
 
     it("a video whose address Zalo will not renew is not sent", async () => {

@@ -155,7 +155,11 @@ describe("zalo_react", () => {
             {
                 fn: "addReaction",
                 icon: "/-heart",
-                dest: { data: { msgId: GROUP_MSG.msgId, cliMsgId: GROUP_MSG.cliMsgId }, threadId: GROUP, type: 1 },
+                dest: {
+                    data: { msgId: GROUP_MSG.msgId, cliMsgId: GROUP_MSG.cliMsgId, msgType: 1 },
+                    threadId: GROUP,
+                    type: 1,
+                },
             },
         ]);
         assert.equal(payloadOf(r).success, true);
@@ -170,7 +174,7 @@ describe("zalo_react", () => {
             api,
         );
         assert.deepEqual(api.calls[0].dest, {
-            data: { msgId: GROUP_MSG.msgId, cliMsgId: "1700000000555" },
+            data: { msgId: GROUP_MSG.msgId, cliMsgId: "1700000000555", msgType: 1 },
             threadId: GROUP,
             type: THREAD_USER,
         });
@@ -203,7 +207,7 @@ describe("zalo_react", () => {
         const r = await call("zalo_react", { msgId: NOTE_MSG.msgId, threadId: "me", reaction: "/-strong" }, api);
         // Red if the literal "me" goes out as the thread id.
         assert.deepEqual(api.calls[0].dest, {
-            data: { msgId: NOTE_MSG.msgId, cliMsgId: NOTE_MSG.cliMsgId },
+            data: { msgId: NOTE_MSG.msgId, cliMsgId: NOTE_MSG.cliMsgId, msgType: 1 },
             threadId: SEND2ME,
             type: THREAD_USER,
         });

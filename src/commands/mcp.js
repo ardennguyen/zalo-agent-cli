@@ -1998,6 +1998,7 @@ export function registerMCPCommands(program) {
             attachControlEvents({
                 tap: socketTap,
                 ownId: activeAcc.ownId,
+                getApi,
                 log: (line) => console.error(`[mcp] ${line}`),
                 onEvent: (ev) => {
                     if (ev.event === "settings_changed") mayShowOnline.note(ev.settings);

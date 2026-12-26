@@ -56,8 +56,10 @@ import path from "node:path";
 import { imageSizeFromFile } from "image-size/fromFile";
 import { THREAD_TYPE } from "../enums.js";
 import { ZaloApiError } from "../errors.js";
-import { mentionsOf } from "./messages.js";
+import { FORWARD_TYPE, mentionsOf } from "./messages.js";
 import { stripImageMetadata } from "../strip-metadata.js";
+import { settingsForSend } from "../custom/send-settings.js";
+import { albumLayout } from "../format/album-layout.js";
 import { uploadWatcher } from "../upload-watch.js";
 
 /** The chunk size when the server names none we can use. */
@@ -444,16 +446,20 @@ function chunkState(route, { data, code }) {
 
 /**
  * Photo URLs from a chunk reply, a replayed chunk's reply, or a `photo_success` control, filling a missing one from
- * the others; null when there is no full set.
+ * the others; null when there is no full set. The sizes Zalo made of it (`thumbSize`, `fileSize`, `hdSize`, bytes) come
+ * along when it says them: the send repeats them.
  *
- * @param {{normalUrl?: string, hdUrl?: string, thumbUrl?: string}} u
- * @returns {{normalUrl: string, hdUrl: string, thumbUrl: string}|null}
+ * @param {{normalUrl?: string, hdUrl?: string, thumbUrl?: string, thumbSize?: unknown, fileSize?: unknown,
+ *   hdSize?: unknown}} u
+ * @returns {{normalUrl: string, hdUrl: string, thumbUrl: string, sizes?: object}|null}
  */
 function photoUrls(u) {
     const normalUrl = u?.normalUrl || u?.hdUrl;
     const thumbUrl = u?.thumbUrl;
     if (!normalUrl || !thumbUrl) return null;
-    return { normalUrl, hdUrl: u.hdUrl || normalUrl, thumbUrl };
+    const sizes = {};
+    for (const key of ["thumbSize", "fileSize", "hdSize"]) if (Number(u[key]) > 0) sizes[key] = Number(u[key]);
+    return { normalUrl, hdUrl: u.hdUrl || normalUrl, thumbUrl, ...(Object.keys(sizes).length && { sizes }) };
 }
 
 /**
@@ -487,7 +493,7 @@ function controlData(settlement) {
  */
 function fromSettlement(route, settlement) {
     const d = controlData(settlement);
-    if (route === "photo") return photoUrls({ normalUrl: d.org, hdUrl: d.hd, thumbUrl: d.thumb });
+    if (route === "photo") return photoUrls({ ...d, normalUrl: d.org, hdUrl: d.hd, thumbUrl: d.thumb });
     const url = settlement?.url ?? (typeof d.url === "string" ? d.url : null);
     return typeof url === "string" && url ? { fileUrl: url } : null;
 }
@@ -812,8 +818,8 @@ const RENEW_LINK = Object.freeze({
     reply: "session",
 });
 
-/** The forward endpoint's `msgType` for a video. */
-const FORWARD_VIDEO = 5;
+/** The kinds whose address is renewed before a forward. */
+const { FILE: FORWARD_FILE, PHOTO: FORWARD_PHOTO, VIDEO: FORWARD_VIDEO } = FORWARD_TYPE;
 
 /** The `zsource` of a forwarded video (the send-source tracker's value). */
 const ZSOURCE_FORWARD_VIDEO = 704;
@@ -854,37 +860,40 @@ export function renewsOnForward(ctx) {
 function renewedOf(d) {
     if (!d || typeof d !== "object") return null;
     if (d.normal) return { oriUrl: d.normal, hdUrl: d.hd || "", thumbUrl: d.thumb || "" };
-    if (typeof d.fileUrl === "string" && d.fileUrl) return { url: d.fileUrl };
-    return null;
+    const url = d.fileUrl || d.renewUrl;
+    return typeof url === "string" && url ? { url } : null;
 }
 
 /**
- * Renew one address of a video forward: `renewlink` with the whole message info plus `renewType`, `isE2EE`,
- * `isOriginal`. An `async` answer waits for the `renew_link` push (matched by the address) and asks again after
- * 30, 60 and 90 s (each give or take up to ten seconds); it gives up once the next delay would reach the wait.
+ * Renew one address of a forward: `renewlink` with the whole message info plus what `extra` adds, `isE2EE` and
+ * `isOriginal`. An `async` answer waits for the `renew_link` push (matched by the address) and asks again after 30, 60
+ * and 90 s (each give or take up to ten seconds); it gives up once the next delay would reach the wait.
  *
  * @param {import("../api.js").Session} s
- * @param {{thread: string, group: boolean, clientId: string, info: object, url: string, renewType: number,
- *   isOriginal: number}} r
+ * @param {{thread: string, group: boolean, clientId: string, msgType: number, info: object, url: string,
+ *   extra?: object, isOriginal?: number, waitMs?: number}} r - `extra`: `{renewType}` for a video, `{url}` for a
+ *   photo; `waitMs`: a shorter wait than Zalo's, for a caller with another way to send
  * @returns {Promise<{url: string}|{oriUrl: string, hdUrl: string, thumbUrl: string}>}
  * @throws {ZaloApiError} when Zalo refuses it or nothing comes in time
  */
-async function renewVideoLink(s, { thread, group, clientId, info, url, renewType, isOriginal }) {
-    const waitMs = Number(s.ctx?.settings?.features?.async_forward?.timeout_wait_ctrl) || RENEW_WAIT_MS;
+async function renewLink(s, { thread, group, clientId, msgType, info, url, extra = {}, isOriginal = 0, waitMs }) {
+    const allowed = Number(s.ctx?.settings?.features?.async_forward?.timeout_wait_ctrl) || RENEW_WAIT_MS;
+    const limit = Math.min(allowed, waitMs ?? allowed);
+    const own = thread === String(s.ctx?.loginInfo?.send2me_id ?? "");
     const params = {
         toId: thread,
-        msgType: FORWARD_VIDEO,
-        msgInfo: JSON.stringify({ ...info, renewType, isE2EE: 0, isOriginal }),
+        msgType,
+        msgInfo: JSON.stringify({ ...info, ...extra, isE2EE: 0, isOriginal }),
         clientId,
         imei: s.ctx.imei,
-        isGroup: group ? 1 : 0,
+        isGroup: group || own ? 1 : 0,
     };
     const stop = new AbortController();
     const pushed = s.uploads.waitFor(renewKey(url), { signal: stop.signal }).then(
         (settlement) => {
             const d = settlement?.data ?? {};
-            if (Number(d.error ?? 0) !== 0) return { failed: Number(d.error) };
-            return typeof d.renewUrl === "string" && d.renewUrl ? { url: d.renewUrl } : { failed: "no address" };
+            const error = Number(d.error ?? d.errorCode ?? 0);
+            return error === 0 ? (renewedOf(d) ?? { failed: "no address" }) : { failed: error };
         },
         () => null,
     );
@@ -895,12 +904,12 @@ async function renewVideoLink(s, { thread, group, clientId, info, url, renewType
             const d = await s.call(RENEW_LINK, { params });
             if (!d?.async) {
                 const got = renewedOf(d);
-                if (!got) throw new ZaloApiError("Zalo did not renew the video's address");
+                if (!got) throw new ZaloApiError("Zalo did not renew the media's address");
                 return got;
             }
             const step = (pre + cur) * RENEW_STEP_MS;
             [pre, cur] = [cur, pre + cur];
-            if (step >= waitMs) throw new ZaloApiError("Zalo did not renew the video's address in time");
+            if (step >= limit) throw new ZaloApiError("Zalo did not renew the media's address in time");
             const delay = step >= RENEW_STEP_MS ? step + 1000 * (Math.floor(20 * Math.random()) - 9) : step;
             const until = s.now() + delay;
             let timer = null;
@@ -911,12 +920,34 @@ async function renewVideoLink(s, { thread, group, clientId, info, url, renewType
             const got = await Promise.race([pushed, due]);
             clearTimeout(timer);
             if (got?.failed !== undefined)
-                throw new ZaloApiError(`Zalo did not renew the video's address (${got.failed})`);
+                throw new ZaloApiError(`Zalo did not renew the media's address (${got.failed})`);
             if (got) return got;
         }
     } finally {
         stop.abort();
     }
+}
+
+/**
+ * A video's info with its two addresses renewed; a thumbnail that is not renewed keeps its own.
+ *
+ * @param {import("../api.js").Session} s
+ * @param {{thread: string, group: boolean, clientId: string}} to
+ * @param {object} info
+ * @returns {Promise<object>}
+ */
+async function renewedVideo(s, to, info) {
+    const renew = (url, renewType, isOriginal) =>
+        renewLink(s, { ...to, msgType: FORWARD_VIDEO, info, url, extra: { renewType }, isOriginal });
+    const [video, thumb] = await Promise.all([
+        renew(info.videoUrl, 1, 0),
+        info.thumbUrl ? renew(info.thumbUrl, 0, 1).catch(() => null) : null,
+    ]);
+    return {
+        ...info,
+        videoUrl: video?.url || info.videoUrl,
+        thumbUrl: thumb?.oriUrl || thumb?.hdUrl || thumb?.thumbUrl || info.thumbUrl,
+    };
 }
 
 /**
@@ -943,6 +974,7 @@ function stamped(reply, clientId) {
  *   uploadAttachment: (sources: string|string[], threadId: string, type?: number) => Promise<object[]>,
  *   sendVideoFile: (options: object, threadId: string, type?: number) => Promise<object>,
  *   sendVoiceFile: (options: {file: string, ttl?: number}, threadId: string, type?: number) => Promise<object>,
+ *   forwardMedia: (media: object, threadId: string, type?: number) => Promise<object>,
  * }}
  */
 export function uploadMethods(s) {
@@ -1029,7 +1061,8 @@ export function uploadMethods(s) {
         }
 
         try {
-            return await sendItems(items, { group, thread, cfg, desc, mentions, responses });
+            const own = await settingsForSend(s, thread, group, message.ttl);
+            return await sendItems(items, { group, thread, cfg, desc, mentions, responses, own });
         } catch (e) {
             // What went out before the failure (`attachment[i]` in send order: files and photos as given, GIFs last),
             // for a caller that keeps track of which file was sent.
@@ -1039,7 +1072,7 @@ export function uploadMethods(s) {
     }
 
     /** Upload the items and send each, filling `responses.attachment` as each goes out. */
-    async function sendItems(items, { group, thread, cfg, desc, mentions = [], responses }) {
+    async function sendItems(items, { group, thread, cfg, desc, mentions = [], responses, own }) {
         const watch = uploadWatcher(sizeOf(items));
         const where = { group, threadId: thread, cfg, watch };
         const uploads = await uploadAll(
@@ -1057,6 +1090,7 @@ export function uploadMethods(s) {
 
         const photos = uploads.filter((u) => u.item.route === "photo");
         const layout = photos.length > 1 ? String(s.now()) : null;
+        const skeletonLayout = layout ? albumLayout(photos.map((p) => p.item)) : null;
         const language = s.ctx.language;
         for (const u of uploads) {
             const { item, clientId, urls } = u;
@@ -1074,15 +1108,17 @@ export function uploadMethods(s) {
                     thumbUrl: urls.thumbUrl,
                     hdUrl: urls.hdUrl,
                     ...(group ? { oriUrl: urls.normalUrl } : { normalUrl: urls.normalUrl }),
+                    ...urls.sizes,
                     ...(layout
                         ? { groupLayoutId: layout, idInGroup: index, isGroupLayout: 1, totalItemInGroup: photos.length }
                         : {}),
                     ...threadParam(thread, group),
                     language,
+                    ...(skeletonLayout ? { skeletonLayout } : {}),
                     ...(layout ? { extMsgProp: JSON.stringify({ groupMediaMsg: { groupLayoutId: layout } }) } : {}),
                     ...(group && mentions.length ? { mentionInfo: JSON.stringify(mentions) } : {}),
                     zsource: -1,
-                    ttl: 0,
+                    ttl: own.ttl,
                     imei: s.ctx.imei,
                 };
                 def = photoSendEndpoint(group);
@@ -1101,7 +1137,7 @@ export function uploadMethods(s) {
                     ...threadParam(thread, group),
                     fileUrl: urls.fileUrl,
                     zsource: -1,
-                    ttl: 0,
+                    ttl: own.ttl,
                     ...(group ? {} : { imei: s.ctx.imei }),
                 };
                 def = fileSendEndpoint(group);
@@ -1117,8 +1153,8 @@ export function uploadMethods(s) {
                 height: g.item.height,
                 msg: desc,
                 type: 1,
-                ttl: 0,
-                ...(group ? { visibility: 0 } : {}),
+                ttl: own.ttl,
+                ...(group ? { visibility: own.visibility } : {}),
                 ...threadParam(thread, group),
                 thumb: g.thumbUrl,
                 checksum: g.checksum,
@@ -1213,26 +1249,68 @@ export function uploadMethods(s) {
         if (Number(s.ctx?.settings?.features?.forward_messages?.enable_forward_video_rotation) === 1) {
             info.videoRotation = 0;
         }
-        if (renewsOnForward(s.ctx)) {
-            const renew = (url, renewType, isOriginal) =>
-                renewVideoLink(s, { thread, group, clientId, info, url, renewType, isOriginal });
-            const [renewedVideo, renewedThumb] = await Promise.all([
-                renew(info.videoUrl, 1, 0),
-                renew(info.thumbUrl, 0, 1).catch(() => null), // a thumbnail that is not renewed keeps its address
-            ]);
-            const thumbAt = renewedThumb?.oriUrl || renewedThumb?.hdUrl || renewedThumb?.thumbUrl;
-            if (thumbAt) info.thumbUrl = thumbAt;
-            if (renewedVideo?.url) info.videoUrl = renewedVideo.url;
-        }
+        if (renewsOnForward(s.ctx)) Object.assign(info, await renewedVideo(s, { thread, group, clientId }, info));
+        const own = await settingsForSend(s, thread, group, options.ttl);
         watch.signal?.throwIfAborted();
-        const params = group ? { grid: thread, visibility: 0 } : { toId: thread, imei: s.ctx.imei };
-        params.ttl = options.ttl ?? 0;
+        const params = group ? { grid: thread, visibility: own.visibility } : { toId: thread, imei: s.ctx.imei };
+        params.ttl = own.ttl;
         params.zsource = ZSOURCE_FORWARD_VIDEO;
         params.msgType = FORWARD_VIDEO;
         params.clientId = clientId;
         params.msgInfo = JSON.stringify(info);
         const sent = stamped(await s.call(forwardEndpoint(group), { params }), clientId);
         return { ...sent, videoUrl: info.videoUrl, thumbnailUrl: info.thumbUrl };
+    }
+
+    /**
+     * Forward a message of a kind that has its own content (a file, photo, voice, GIF, video or location) by the
+     * addresses it already has: nothing is uploaded. A file's, photo's and video's address is first made good for the
+     * new conversation.
+     *
+     * @param {{msgType: number, info: object, reference?: object|null, decorLog?: object|null, zsource?: number,
+     *   ttl?: number, waitMs?: number}} media - `msgType`: {@link FORWARD_TYPE}; `info`: that kind's `msgInfo`;
+     *   `reference` and `decorLog`: src/zalo/custom/forward.js `buildForwardReference`; `waitMs`: at most this long for
+     *   a renewed address
+     * @param {string} threadId
+     * @param {number} [type] - 0 a user, 1 a group
+     * @returns {Promise<{msgId: string, cliMsgId: string}>}
+     * @throws {ZaloApiError} when the address cannot be renewed (`nothingSent` on the error), or Zalo refuses the forward
+     */
+    async function forwardMedia(media, threadId, type = THREAD_TYPE.USER) {
+        if (!threadId) throw new ZaloApiError("Missing threadId");
+        const { msgType, reference, decorLog, waitMs } = media;
+        const group = Number(type) === THREAD_TYPE.GROUP;
+        const thread = String(threadId);
+        const clientId = String(s.nextClientId());
+        const to = { thread, group, clientId, msgType, waitMs };
+        const info = { ...media.info };
+        if (renewsOnForward(s.ctx)) {
+            try {
+                if (msgType === FORWARD_VIDEO) Object.assign(info, await renewedVideo(s, to, info));
+                else if (msgType === FORWARD_FILE) {
+                    info.url = (await renewLink(s, { ...to, info, url: info.url })).url ?? info.url;
+                } else if (msgType === FORWARD_PHOTO) {
+                    const got = await renewLink(s, { ...to, info, url: info.oriUrl, extra: { url: info.oriUrl } });
+                    Object.assign(info, got.oriUrl ? got : { oriUrl: got.url });
+                }
+            } catch (e) {
+                e.nothingSent = true;
+                throw e;
+            }
+        }
+        const own = await settingsForSend(s, thread, group, media.ttl);
+        const params = group ? { grid: thread, visibility: own.visibility } : { toId: thread, imei: s.ctx.imei };
+        if (info.groupLayoutId) {
+            params.extMsgProp = JSON.stringify({ groupMediaMsg: { groupLayoutId: info.groupLayoutId } });
+        }
+        params.ttl = own.ttl;
+        params.zsource = media.zsource ?? -1;
+        if (reference) info.reference = JSON.stringify({ type: 3, data: JSON.stringify(reference) });
+        params.msgType = msgType;
+        params.clientId = clientId;
+        params.msgInfo = JSON.stringify(info);
+        if (decorLog) params.decorLog = JSON.stringify(decorLog);
+        return stamped(await s.call(forwardEndpoint(group), { params }), clientId);
     }
 
     /**
@@ -1252,9 +1330,9 @@ export function uploadMethods(s) {
         }
         const up = (await uploadAttachment([file], threadId, type))?.[0];
         if (!up?.fileUrl) throw new ZaloApiError("Zalo gave no address for the voice file");
-        const sent = await s.api.sendVoice({ voiceUrl: up.fileUrl, ttl: options.ttl ?? 0 }, threadId, type);
+        const sent = await s.api.sendVoice({ voiceUrl: up.fileUrl, ttl: options.ttl }, threadId, type);
         return { ...sent, voiceUrl: up.fileUrl };
     }
 
-    return { sendAttachments, uploadAttachment, sendVideoFile, sendVoiceFile };
+    return { sendAttachments, uploadAttachment, sendVideoFile, sendVoiceFile, forwardMedia };
 }

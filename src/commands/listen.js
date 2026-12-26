@@ -1027,6 +1027,7 @@ export function registerListenCommand(program) {
             attachControlEvents({
                 tap: socketTap,
                 ownId: activeAcc.ownId,
+                getApi,
                 log: (line) => console.error(`[listen] ${line}`),
                 onEvent: (ev) => {
                     const kind = CONTROL_EVENT_KINDS[ev.event];

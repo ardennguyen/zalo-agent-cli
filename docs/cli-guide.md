@@ -76,7 +76,8 @@ zalo-agent msg sticker <ID> --id <stickerId>            # ...one exact sticker (
 zalo-agent msg react <msgId> <ID> ":>"                  # React (cliMsgId from cache; refused if absent)
 zalo-agent msg undo <msgId> <ID>                        # Recall both sides (cliMsgId from cache)
 zalo-agent msg delete <msgId> <ID>                      # Delete self only (--everyone for a group member's)
-zalo-agent msg forward <msgId> <targetId>               # Forward (cached messages only)
+zalo-agent msg forward <msgId> <targetId>               # Forward (cached messages only; media needs no download)
+zalo-agent msg history <threadId> --around <msgId>      # The messages on both sides of one
 zalo-agent msg pin <msgId> [threadId]                   # Pin a cached message (text, photo, GIF, video, file, link)
 zalo-agent msg unpin <msgId> [threadId]                 # Unpin
 zalo-agent msg history <ID>                             # Every cached message (-n N: the N most recent)

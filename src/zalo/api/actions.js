@@ -537,7 +537,13 @@ export function actionMethods(s) {
         const { rIcon, rType, source } = reactionOf(icon);
         const data = target?.data ?? {};
         const message = JSON.stringify({
-            rMsg: [{ gMsgID: String(data.msgId ?? ""), cMsgID: parseInt(data.cliMsgId), msgType: 1 }],
+            rMsg: [
+                {
+                    gMsgID: String(data.msgId ?? ""),
+                    cMsgID: parseInt(data.cliMsgId),
+                    msgType: Number(data.msgType) || 1,
+                },
+            ],
             rIcon,
             rType,
             source,

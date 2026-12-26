@@ -1135,14 +1135,13 @@ describe("zalo_send_message composes mentions and quotes", () => {
     });
 
     it("refuses to quote a kind it cannot rebuild instead of raising a ZaloApiError", async () => {
-        // A sync-restored file caches the placeholder "[File] …" as its text,
-        // so the guard has to be the row's type, not the shape of its content.
-        cacheMsg({ msgId: "m1", type: "file", text: "[File] a.pdf" });
+        // The guard is the row's type, not the shape of its content: a poll caches a sentence as its text.
+        cacheMsg({ msgId: "m1", type: "poll", text: "[Poll] lunch" });
         const api = recordingApi();
         const r = await send({ threadId: "g1", text: "đẹp quá", quoteMsgId: "m1" }, api);
 
         assert.equal(r.isError, true);
-        assert.match(r.content[0].text, /only text and picture messages can be quoted/i);
+        assert.match(r.content[0].text, /this kind of message cannot be quoted/i);
         assert.equal(api.calls.length, 0);
     });
 
@@ -1543,36 +1542,33 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         });
     });
 
-    it("zalo_forward_message forwards a cached link or card to the target thread", async () => {
+    it("zalo_forward_message forwards a shared contact as a new card, with its ids", async () => {
         insertMessage({
-            msgId: "m_link",
+            msgId: "m_card",
             threadId: "g1",
             senderId: "u2",
             senderName: "Anh Minh",
-            text: "https://example.com",
+            text: "",
             timestamp: 1600,
             type: "link",
-            raw_data: JSON.stringify({ cliMsgId: "cli_l", content: { href: "https://example.com" } }),
+            raw_data: JSON.stringify({ cliMsgId: "cli_l", content: { action: "recommened.user", params: "u9" } }),
         });
 
         let seen;
         const { server } = register({
             api: {
-                sendLink: async (opts, tid, type) => {
+                sendCard: async (opts, tid, type) => {
                     seen = { opts, tid, type };
-                    return { msgId: "fwd_1" };
+                    return { msgId: "fwd_1", cliMsgId: "cli_f" };
                 },
             },
         });
 
-        const out = payloadOf(await server.call("zalo_forward_message", { msgId: "m_link", threadId: "u2" }));
+        const out = payloadOf(await server.call("zalo_forward_message", { msgId: "m_card", threadId: "u2" }));
         assert.equal(out.success, true);
-        assert.equal(out.kind, "link");
-        assert.deepEqual(seen, {
-            opts: { link: "https://example.com" },
-            tid: "u2",
-            type: 0,
-        });
+        assert.equal(out.kind, "card");
+        assert.deepEqual(out.sent, [{ msgId: "fwd_1", cliMsgId: "cli_f" }]);
+        assert.deepEqual(seen, { opts: { userId: "u9" }, tid: "u2", type: 0 });
     });
 
     it("zalo_reminder dispatches create, list, info, responses, edit, and remove", async () => {

@@ -69,8 +69,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   off with the others, and a refusal from Zalo ends it until the next start.
 - **A reaction can be taken back**: `zalo_react` `remove: true`, `msg react <msgId> <threadId> --remove`.
 - **A picture can be quoted** (#107). `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or
-  doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture. Stickers, files, videos
-  and links are still refused.
+  doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture.
+- **Every other kind Zalo quotes can be quoted too**: voice messages, videos, files, stickers, links, contact cards and
+  locations.
+- **Jump to an old message**: `zalo_get_history` `around` and `msg history --around <msgId>` give the messages on both
+  sides of one, with `hasMore` and `hasNewer`. For a group and My Documents Zalo is asked for them, so the message need not
+  be in the cache.
+- **"Sending a file" can be shown** like typing: `msg typing --file` or `--folder` (`--client-id`, `--cancel`),
+  `zalo_conversation` `typing` with `file: true`.
+- **A report of a person can carry evidence**: their messages (`msg report --msg-id`, `zalo_conversation` `report`
+  `msgIds`) and pictures (`--image`).
 - **A phone call says whether it was missed** (#109). Its text is "Cuộc gọi" either way. `zalo_get_history`,
   `msg history --json` and the live messages (`zalo_get_messages`, `zalo_wait_for_message`, the webhook) now carry
   `phoneCall`: `{missed, reason, video, duration}`. `missed` means nobody took the call and `reason` says why
@@ -120,6 +128,14 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Changed
 
+- **Forwards go out as Zalo sends them.** Photos, files, GIFs, voice messages, videos, locations, stickers and links are
+  now shown as forwarded, keep their first source and go by the address they already have: nothing is uploaded, and a
+  photo or file no longer has to be downloaded first. The downloaded copy is uploaded only when Zalo no longer renews the
+  address (`uploaded: true`). The reply lists `sent` (`[{msgId, cliMsgId}]`).
+- **A message sent to a conversation with auto-delete on disappears like the ones sent from the phone.** Every send
+  carries the conversation's auto-delete time (`msg send-voice --ttl` still overrides it, 0 for none) and the group's
+  visibility.
+- **Photos carry their sizes and an album its layout**, so the receiver sees the album in shape while it loads.
 - **A friend request event names the other person.** In `listen`, `threadId` of `friend_request`, `undo_request` and
   `reject_request` is now whoever is on the other side; a received request named the account itself. `isSelf` says who
   acted. **A script that read `threadId` there must use it as the other person.**
@@ -153,6 +169,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
+- **A reaction to a photo, sticker, file or other media names its kind**; it was always sent as one to a text.
 - **What was read while Zalo dropped part of a queue is asked again**, so chats read on the phone do not stay unread here.
 - **A message the other side read shows as read.** A delivery that also says "seen" was stored as delivered only, and a
   receipt changed only the message it names, not the account's earlier ones. One that only the account's own devices sent

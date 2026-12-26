@@ -48,6 +48,9 @@ export const CM_PAGE_SIZE = 50;
 /** The cloud-load `src`: opening a conversation, and loading more (scrolling up). */
 const SRC_OPEN = 1;
 const SRC_LOAD_MORE = 3;
+/** The `src` of a jump to a message, and its `msgJump`: the messages on both sides of it. */
+const SRC_JUMP = -1;
+const JUMP_AROUND = 1;
 
 /** Pause between pages. Zalo rate-limits hard (see src/core/sync-v2/board.js). */
 const PAGE_DELAY_MS = 150;
@@ -127,6 +130,72 @@ async function fetchPage(api, host, { groupId, globalMsgId, src, old }) {
     return parsePage(await utils.resolve(resp));
 }
 
+/** The store's address in this session's service map. */
+function storeHost(api) {
+    const host = api?.zpwServiceMap?.group_cloud_message?.[0];
+    if (host) return host;
+    throw new Error(
+        'Zalo did not include the "group_cloud_message" service in this session\'s service map ' +
+            "(zpw_service_map_v3), so group history is unavailable for this login.",
+    );
+}
+
+/** One row of a page as a listener `GroupMessage`. */
+function messageOf(data, ownId) {
+    const msg = new GroupMessage(ownId, data);
+    // Zalo marks our own messages with uidFrom "0"; the store may use the uid itself.
+    if (!msg.isSelf && ownId && String(msg.data.uidFrom) === ownId) msg.isSelf = true;
+    return msg;
+}
+
+/**
+ * The messages around one message of a group, or of My Documents: what Zalo asks for to jump to an old message.
+ *
+ *   GET {group_cloud_message}/api/cm/rgetv2
+ *       params = AES({groupId, globalMsgId, count, msgJump, msgIds, isOA, src})
+ *
+ * @param {object} api - a logged-in session
+ * @param {string} threadId - the group's id, or the My Documents one; a leading "g" is stripped
+ * @param {string} msgId - the message to look around
+ * @param {object} [opts]
+ * @param {number} [opts.count=50] - messages asked for
+ * @param {boolean} [opts.myDocuments=false]
+ * @returns {Promise<{groupMsgs: Array<object>, more: 0|1, filtered: boolean}>} newest first
+ * @throws {Error} when `msgId` is not a message id, the session has no such service, or the store reports an error
+ */
+export async function getStoredMessagesAround(
+    api,
+    threadId,
+    msgId,
+    { count = CM_PAGE_SIZE, myDocuments = false } = {},
+) {
+    if (msgIdOf(msgId) === null) throw new Error(`Not a msgId: ${msgId}`);
+    const params = {
+        groupId: String(threadId).replace(/^g/, ""),
+        globalMsgId: String(msgId),
+        count,
+        msgJump: JUMP_AROUND,
+        msgIds: [],
+        isOA: myDocuments ? 1 : 0,
+        src: SRC_JUMP,
+    };
+    const utils = boundUtils(api);
+    const url = utils.makeURL(`${storeHost(api)}/api/cm/rgetv2`, {
+        nretry: 0,
+        params: utils.encodeAES(JSON.stringify(params)),
+    });
+    const page = parsePage(await utils.resolve(await utils.request(url, { method: "GET" })));
+    const rows = Array.isArray(page.groupMsgs) ? page.groupMsgs : [];
+    if (page.error && !rows.length) throw new Error(`Zalo's group message store answered error ${page.error}`);
+    const ownId = String(api.getContext().uid ?? "");
+    const seen = new Set();
+    const groupMsgs = rows
+        .filter((d) => isMessage(d) && !seen.has(String(d.msgId)) && seen.add(String(d.msgId)))
+        .map((d) => messageOf(d, ownId))
+        .sort(newestFirst);
+    return { groupMsgs, more: Number(page.hasMore) > 0 ? 1 : 0, filtered: Number(page.isFiltered) > 0 };
+}
+
 /**
  * Fetch a group's newest messages from Zalo's cloud-message store.
  *
@@ -161,14 +230,7 @@ export async function getGroupHistory(
     if (count !== Infinity && (!Number.isInteger(count) || count < 1)) {
         throw new Error(`count must be a whole number of at least 1, got ${count}`);
     }
-    const host = api?.zpwServiceMap?.group_cloud_message?.[0];
-    if (!host) {
-        throw new Error(
-            'Zalo did not include the "group_cloud_message" service in this session\'s service map ' +
-                "(zpw_service_map_v3), so group history is unavailable for this login.",
-        );
-    }
-
+    const host = storeHost(api);
     const gid = String(groupId).replace(/^g/, "");
     const ownId = String(api.getContext().uid ?? "");
     // Enough for `count`, plus slack for pages thinned out by dropped events; no cap when everything is asked for.
@@ -205,10 +267,7 @@ export async function getGroupHistory(
             seen.add(byId);
             seen.add(byClient);
 
-            const msg = new GroupMessage(ownId, data);
-            // Zalo marks our own messages with uidFrom "0"; the store may use the uid itself.
-            if (!msg.isSelf && ownId && String(msg.data.uidFrom) === ownId) msg.isSelf = true;
-            kept.push(msg);
+            kept.push(messageOf(data, ownId));
         }
 
         hasMore = Number(page.hasMore) > 0;

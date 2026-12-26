@@ -49,7 +49,7 @@ export const PROFILE_ACTIONS = {
                 : undefined,
         async run(a, ctx) {
             // Zalo takes the three together, so the ones not given come from the current profile.
-            const current = (await ctx.api.fetchAccountInfo())?.profile || {};
+            const current = await ctx.api.fetchAccountInfo();
             const payload = profileUpdatePayload(current, {
                 name: a.name,
                 dob: a.dob,

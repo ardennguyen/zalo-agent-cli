@@ -43,6 +43,26 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
+- **An auto-reply for friends no longer answers strangers.** `zalo_auto_reply` `scope: "friends"` sent Zalo's code for
+  strangers, and `"strangers"` the code for chosen friends with nobody chosen. The words now send what they say:
+  `friends` is every friend, `strangers` only people who are not friends, and the new `friends_include` and
+  `friends_except` take `userIds`. `auto-reply --scope` takes the same words. **Its numbers mean what Zalo means by
+  them: 0 everyone, 1 strangers, 2 chosen friends, 3 friends except the chosen** (the help said 1 friends, 2
+  strangers; the number sent has not changed). User ids with no scope make a rule for those friends only, not for
+  everyone; an audience that does not hold together is refused. The list names each rule's `audience`. **Check rules
+  made for friends or strangers with an earlier version.**
+- **Changing one thing no longer resets the rest.** Zalo's updates replace the whole item, so each is now read first, what
+  is not given is sent back as it was, and nothing is changed when it cannot be read:
+  - an auto-reply rule keeps its text, window, days, audience and on or off state (an update used to turn a disabled rule
+    on, for everyone, for a year);
+  - a quick message keeps its picture (`--remove-photo`, `removePhoto` take it away);
+  - a product keeps its photos, creation time and other fields (`--no-photos`, `photoUrls: []` take the photos away);
+  - a renamed catalog keeps its cover.
+
+  In these updates every field is now optional.
+- **`profile update` never makes up a birthday or a gender.** With none in the profile it sent 2000-01-01 and male; it is
+  now refused and says what to give. A business account's description, category, address, website and email are sent back
+  with the change instead of being left empty.
 - **A live group event names its people** (#105). Someone joining, being added, leaving, being removed or blocked, or
   becoming or ceasing to be a deputy is stored as the sentence Zalo shows ("A được B thêm vào nhóm") instead of
   `[group_event join]`. Where Zalo shows no line (someone left quietly) or a name is missing, the marker stays.

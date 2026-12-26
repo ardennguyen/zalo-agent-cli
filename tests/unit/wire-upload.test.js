@@ -701,7 +701,8 @@ describe("wire: attachments", () => {
         assert.equal(renewed[0].videoUrl, fileUrlOf("clip.mp4"));
         assert.equal(renewed[0].thumbUrl, photoUrlsOf("image-64x48.png").hdUrl, "a user's thumbnail is its HD form");
         for (const r of [renewVideo, renewThumb]) {
-            assert.deepEqual([r.params.toId, r.params.msgType, r.params.isGroup], [USER, 5, 0]);
+            // The fake session's own id is its My Documents, which Zalo's renewal counts as a group.
+            assert.deepEqual([r.params.toId, r.params.msgType, r.params.isGroup], [USER, 5, 1]);
             assert.equal(r.params.clientId, String(T0));
         }
         assert.deepEqual([forward.params.msgType, forward.params.zsource, forward.params.ttl], [5, 704, 0]);

@@ -9,6 +9,7 @@ import { MUTE_ACTION } from "../zalo/enums.js";
 import { getMessages, getOrphanThreads, markThreadGone } from "../core/db.js";
 import { emitConversationGone } from "../core/conversation-gone.js";
 import { markConversationRead, seenMessages, unreadMarkAnchor } from "../core/receipts.js";
+import { reportMessages } from "../core/report-evidence.js";
 import { sendTyping } from "../core/typing.js";
 import { setBlockSharing } from "../core/block-sharing.js";
 import { pinnedConversations } from "../core/sync-v2/conv-state.js";
@@ -535,7 +536,8 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
             // The same reply as `msg typing` (src/core/typing.js): refused for a stranger in a DM.
-            return sendTyping(ctx.api, { threadId: a.threadId, type, ownId: ctx.ownId() });
+            const file = a.file ? {} : null;
+            return sendTyping(ctx.api, { threadId: a.threadId, type, ownId: ctx.ownId(), file });
         },
     },
     report: {
@@ -550,7 +552,12 @@ export const CONVERSATION_ACTIONS = {
         },
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
-            const res = await ctx.api.sendReport(parseReportReason(a.reason, a.content), a.threadId, type);
+            const options = parseReportReason(a.reason, a.content);
+            if (a.msgIds && ctx.threadTypeName(type) === "group") {
+                throw new Error("msgIds are evidence for a person's report, not a group's.");
+            }
+            if (a.msgIds) options.messages = reportMessages(a.threadId, a.msgIds, ctx.ownId());
+            const res = await ctx.api.sendReport(options, a.threadId, type);
             return {
                 success: true,
                 threadId: a.threadId,
@@ -599,13 +606,14 @@ export const CONVERSATION_META = {
             msgId: z.string().optional().describe("delete: that message's msgId"),
             reason: z.enum(Object.keys(REPORT_REASONS)).optional().describe("report: sensitive, annoy, fraud or other"),
             content: z.string().optional().describe("report: details (with reason other)"),
+            file: z.boolean().optional().describe("typing: show 'sending a file'"),
             markOnly: z.boolean().optional().describe("read: only remove the unread mark"),
             msgIds: z
                 .array(z.string().min(1))
                 .min(1)
                 .max(50)
                 .optional()
-                .describe("seen: cached messages (default: newest)"),
+                .describe("seen: cached messages (default: newest); report: theirs, as evidence"),
             enabled: z.boolean().optional().describe("block_sharing: on or off"),
             confirm: confirmInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),
             dryRun: dryRunInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),

@@ -230,7 +230,7 @@ export function resolveReplyTo(replyTo, threadId = null, { find = findMessageByC
  *
  * @param {string} threadId
  * @param {string} msgId
- * @returns {{cliMsgId: string, uidFrom: string|null}|null}
+ * @returns {{cliMsgId: string, uidFrom: string|null, type: string|null}|null}
  */
 export function cachedMessageById(threadId, msgId) {
     try {
@@ -242,7 +242,7 @@ export function cachedMessageById(threadId, msgId) {
         const data = parseRawData(row.raw_data);
         const cliMsgId = cachedCliMsgId(row);
         const uidFrom = row.senderId ?? data.uidFrom;
-        return cliMsgId ? { cliMsgId, uidFrom: uidFrom ? String(uidFrom) : null } : null;
+        return cliMsgId ? { cliMsgId, uidFrom: uidFrom ? String(uidFrom) : null, type: row.type ?? null } : null;
     } catch (e) {
         if (e?.code === "ROW_MAC") throw e;
         return null; // no db open in this process
@@ -262,8 +262,26 @@ function targetCliMsgId({ msgId, threadId, cliMsgId }, lookup) {
     return lookup(threadId, msgId)?.cliMsgId || null;
 }
 
+/** The number a reaction names its message's kind with, by the kind's word; a text's for any other. */
+const REACTION_MSG_TYPE = Object.freeze({
+    text: 1,
+    photo: 2,
+    voice: 3,
+    sticker: 4,
+    doodle: 5,
+    link: 6,
+    gif: 7,
+    location: 17,
+    video: 18,
+    file: 19,
+    card: 25,
+    poll_event: 26,
+    event: 52,
+});
+
 /**
- * The cliMsgId a reaction must carry, or why there is none.
+ * The cliMsgId a reaction must carry, or why there is none, and the `msgType` of the message reacted to when the cache
+ * knows its kind.
  *
  * Zalo keys a reaction on the target's cliMsgId as well as its msgId. Given
  * the msgId in its place, it answers "Successful." and the reaction never
@@ -275,12 +293,14 @@ function targetCliMsgId({ msgId, threadId, cliMsgId }, lookup) {
  * @param {(threadId: string, msgId: string) => ({cliMsgId: string}|null)} [opts.lookup] - the cache
  *   lookup; the CLI passes one that opens the active account's db first
  * @param {string} [opts.passItAs] - how the refusal tells the caller to supply the id themselves
- * @returns {{cliMsgId: string}|{error: string}}
+ * @returns {{cliMsgId: string, msgType?: number}|{error: string}}
  */
 export function reactionCliMsgId(target, { lookup = cachedMessageById, passItAs = "-c <cliMsgId>" } = {}) {
-    const cliMsgId = targetCliMsgId(target, lookup);
-    if (cliMsgId) return { cliMsgId };
     const { msgId, threadId } = target;
+    const cached = lookup(threadId, msgId);
+    const cliMsgId = target.cliMsgId ? String(target.cliMsgId) : cached?.cliMsgId;
+    const msgType = REACTION_MSG_TYPE[cached?.type];
+    if (cliMsgId) return { cliMsgId, ...(msgType && { msgType }) };
     return {
         error:
             `Message ${msgId} is not in the local cache for ${threadId}, so its cliMsgId is unknown — and a ` +

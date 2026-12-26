@@ -95,10 +95,33 @@ describe("buildQuote for a picture", () => {
         assert.equal("thumbUrl" in doodle.attach, false, "a doodle is one picture");
     });
 
+    it("quotes every kind of media by its own content, with no text", () => {
+        const media = { href: HREF, thumb: THUMB, title: "", description: "", params: "{}" };
+        for (const [type, msgType, wire] of [
+            ["voice", "chat.voice", 31],
+            ["video", "chat.video.msg", 44],
+            ["file", "share.file", 46],
+            ["link", "chat.recommended", 38],
+        ]) {
+            const { quote, error } = buildQuote(row({ msgType, content: media }, { type }));
+            assert.equal(error, undefined, type);
+            assert.equal(quote.content, "", type);
+            assert.equal(QUOTE_TYPE[quote.msgType], wire, type);
+            assert.equal(quote.attach.href, HREF, type);
+        }
+    });
+
+    it("carries the quoted message's own auto-delete time", () => {
+        assert.equal(
+            buildQuote(row({ msgType: "webchat", content: "x", ttl: 86400000 }, { type: "text" })).quote.ttl,
+            86400000,
+        );
+    });
+
     it("refuses a photo whose picture was never cached, and other kinds", () => {
         assert.match(buildQuote(row({ content: "[Hình ảnh]" })).error, /no picture was cached/);
-        for (const type of ["sticker", "file", "video", "constructor"])
-            assert.match(buildQuote(row(live, { type })).error, /only text and picture/);
+        for (const type of ["call", "poll", "constructor"])
+            assert.match(buildQuote(row(live, { type })).error, /this kind of message cannot be quoted/);
     });
 
     it("leaves a text quote as it was", () => {

@@ -18,7 +18,7 @@ import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { getGroupHistory, quoteUids } from "../../src/zalo/custom/group-history.js";
+import { getGroupHistory, getStoredMessagesAround, quoteUids } from "../../src/zalo/custom/group-history.js";
 import { FAKE, installFakeZalo, loginFake, serviceHost } from "./fake-zalo-session.js";
 
 const GID = "7000000000000000001";
@@ -92,6 +92,27 @@ describe("getGroupHistory", () => {
             src: 1,
         });
         assert.equal(res.groupMsgs.length, 3);
+    });
+
+    it("asks for the messages around one, as Zalo jumps to an old message", async () => {
+        fake.route("/api/cm/rgetv2", () => page([...rows(0, 3), row(msgIdAt(1))], { hasMore: 1 }));
+        const r = await getStoredMessagesAround(api, `g${GID}`, msgIdAt(1), { count: 20 });
+        assert.equal(fake.requests.length, 1);
+        assert.deepEqual(fake.requests[0].params, {
+            groupId: GID,
+            globalMsgId: msgIdAt(1),
+            count: 20,
+            msgJump: 1,
+            msgIds: [],
+            isOA: 0,
+            src: -1,
+        });
+        assert.deepEqual(
+            r.groupMsgs.map((m) => m.data.msgId),
+            [0, 1, 2].map(msgIdAt),
+        );
+        assert.equal(r.more, 1);
+        await assert.rejects(getStoredMessagesAround(api, GID, "not-an-id"), /Not a msgId/);
     });
 
     it("strips the leading g from a group id", async () => {

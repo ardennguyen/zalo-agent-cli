@@ -1843,6 +1843,224 @@ export default {
             cliMsgId: "1700000000000",
         },
     },
+    "sendFileEvent/dm": {
+        requests: [
+            {
+                method: "POST",
+                service: "chat",
+                path: "/api/message/typing",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "699",
+                    zpw_type: "30",
+                },
+                params: {
+                    toid: "2000000000000000002",
+                    type: 2,
+                    fdata: '{"act":1,"clientId":"1700000000123","fType":1}',
+                },
+                paramsOrder: ["toid", "type", "fdata"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: {},
+                formOrder: ["params"],
+                parts: null,
+                body: null,
+            },
+        ],
+        error: null,
+        result: "",
+    },
+    "sendFileEvent/error-http500": {
+        requests: [
+            {
+                method: "POST",
+                service: "chat",
+                path: "/api/message/typing",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "699",
+                    zpw_type: "30",
+                },
+                params: {
+                    toid: "2000000000000000002",
+                    type: 2,
+                    fdata: '{"act":1,"clientId":"1700000000000","fType":1}',
+                },
+                paramsOrder: ["toid", "type", "fdata"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: {},
+                formOrder: ["params"],
+                parts: null,
+                body: null,
+            },
+        ],
+        error: {
+            message: "HTTP 500",
+            code: null,
+        },
+    },
+    "sendFileEvent/error-inner": {
+        requests: [
+            {
+                method: "POST",
+                service: "chat",
+                path: "/api/message/typing",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "699",
+                    zpw_type: "30",
+                },
+                params: {
+                    toid: "2000000000000000002",
+                    type: 2,
+                    fdata: '{"act":1,"clientId":"1700000000000","fType":1}',
+                },
+                paramsOrder: ["toid", "type", "fdata"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: {},
+                formOrder: ["params"],
+                parts: null,
+                body: null,
+            },
+        ],
+        error: {
+            message: "invalid params",
+            code: 114,
+        },
+    },
+    "sendFileEvent/error-outer": {
+        requests: [
+            {
+                method: "POST",
+                service: "chat",
+                path: "/api/message/typing",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "699",
+                    zpw_type: "30",
+                },
+                params: {
+                    toid: "2000000000000000002",
+                    type: 2,
+                    fdata: '{"act":1,"clientId":"1700000000000","fType":1}',
+                },
+                paramsOrder: ["toid", "type", "fdata"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: {},
+                formOrder: ["params"],
+                parts: null,
+                body: null,
+            },
+        ],
+        error: {
+            message: "session expired",
+            code: 102,
+        },
+    },
+    "sendFileEvent/error-undecryptable": {
+        requests: [
+            {
+                method: "POST",
+                service: "chat",
+                path: "/api/message/typing",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "699",
+                    zpw_type: "30",
+                },
+                params: {
+                    toid: "2000000000000000002",
+                    type: 2,
+                    fdata: '{"act":1,"clientId":"1700000000000","fType":1}',
+                },
+                paramsOrder: ["toid", "type", "fdata"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: {},
+                formOrder: ["params"],
+                parts: null,
+                body: null,
+            },
+        ],
+        error: {
+            message: "Failed to parse response data",
+            code: null,
+        },
+    },
+    "sendFileEvent/group-folder-cancel": {
+        requests: [
+            {
+                method: "POST",
+                service: "group",
+                path: "/api/group/typing",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "699",
+                    zpw_type: "30",
+                },
+                params: {
+                    grid: "3000000000000000003",
+                    type: 2,
+                    fdata: '{"act":2,"clientId":"1700000000123","fType":2}',
+                },
+                paramsOrder: ["grid", "type", "fdata"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: {},
+                formOrder: ["params"],
+                parts: null,
+                body: null,
+            },
+        ],
+        error: null,
+        result: "",
+    },
     "sendLink/dm": {
         requests: [
             {
@@ -3174,6 +3392,44 @@ export default {
             reportId: "77",
         },
     },
+    "sendReport/dm-messages": {
+        requests: [
+            {
+                method: "POST",
+                service: "profile",
+                path: "/api/report/abuse-v2",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "699",
+                    zpw_type: "30",
+                },
+                params: {
+                    idTo: "2000000000000000002",
+                    objId: "person.profile",
+                    reason: "3",
+                    msgList: '[{"gmi":"7100000000001","msg":"send me the code"}]',
+                },
+                paramsOrder: ["idTo", "objId", "reason", "msgList"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: {},
+                formOrder: ["params"],
+                parts: null,
+                body: null,
+            },
+        ],
+        error: null,
+        result: {
+            reportId: "77",
+        },
+    },
     "sendReport/dm-other": {
         requests: [
             {
@@ -3204,6 +3460,54 @@ export default {
                 form: {},
                 formOrder: ["params"],
                 parts: null,
+                body: null,
+            },
+        ],
+        error: null,
+        result: {
+            reportId: "77",
+        },
+    },
+    "sendReport/dm-pictures": {
+        requests: [
+            {
+                method: "POST",
+                service: "profile",
+                path: "/api/report/abuse-v2",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "699",
+                    zpw_type: "30",
+                },
+                params: null,
+                paramsOrder: null,
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "multipart/form-data; boundary=<boundary>",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: null,
+                formOrder: null,
+                parts: [
+                    {
+                        name: "img0",
+                        filename: "a.png",
+                        type: "image/png",
+                        size: 3,
+                        sha256: "796120837694d3f3f29259cfeb25091698c2a0aa87873658d840b4993ee889b3",
+                    },
+                    {
+                        name: "params",
+                        filename: null,
+                        type: null,
+                        size: 204,
+                        sha256: "97062dd42567d90249bbf7a00fe8c2daccb25516929e4ed76fc13dc136b2bcb3",
+                    },
+                ],
                 body: null,
             },
         ],

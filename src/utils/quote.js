@@ -9,9 +9,11 @@
  * live only in `messages.raw_data` in the local SQLite cache, which is why
  * `--quote` is a cache lookup rather than a pure argument transform.
  *
- * **Text** and **picture** messages can be quoted. A picture is quoted as Zalo does
- * it: an empty `qmsg`, the picture's client type (32, 37, 49), and the picture itself
- * as `qmsgAttach`, in a 1-1 conversation as in a group. The other kinds are refused.
+ * **Text**, **pictures**, **voice**, **video**, **files**, **stickers**, **links and
+ * contact cards** and **locations** can be quoted, as Zalo does it: `qmsg` is a
+ * text's words and empty for the others, `qmsgType` the kind, and `qmsgAttach` the
+ * message's own content, in a 1-1 conversation as in a group. Calls, polls and
+ * events are refused.
  *
  * The sync path stores a *placeholder* string ("[Hình ảnh]", "[Sticker]",
  * "[File] …") as the content of an attachment, so the kind is read from the
@@ -21,6 +23,16 @@ import { jpegTwinUrl } from "./jpeg-twin.js";
 
 /** The picture kinds that can be quoted, by the row's `type`, with the `msgType` each goes out as. */
 const PICTURE_MSG_TYPE = { photo: "chat.photo", image: "chat.photo", gif: "chat.gif", doodle: "chat.doodle" };
+
+/** The other kinds that are quoted with their content. */
+const CONTENT_MSG_TYPE = {
+    voice: "chat.voice",
+    video: "chat.video.msg",
+    file: "share.file",
+    sticker: "chat.sticker",
+    link: "chat.recommended",
+    location: "chat.location.new",
+};
 
 /** A picture's url as a quote carries it: the JPEG copy of a JPEG XL one, any other as it is. */
 const quotedUrl = (url) => jpegTwinUrl(url) ?? url;
@@ -73,6 +85,49 @@ function pictureAttach(data, kind) {
         oriUrl: best,
         href: best,
         thumb,
+        ...(properties && { properties, msgBubbleLayoutType: properties.type }),
+    };
+}
+
+/**
+ * A voice, video, file, sticker, link, card or location as Zalo puts it in a quote: the message's own content, its
+ * address and picture under `href` and `thumb`, and the bubble's properties.
+ *
+ * @param {object} data - the row's parsed `raw_data`
+ * @param {string} kind - the row's `type`
+ * @returns {object|null} null when the row keeps none of it
+ */
+function contentAttach(data, kind) {
+    const live = data.content && typeof data.content === "object" ? data.content : null;
+    const kept = Array.isArray(data.attachments) ? data.attachments[0] : null;
+    if (!live && !kept) return null;
+    let content = live;
+    if (!content && kind === "sticker") {
+        if (!kept.stickerId) return null;
+        content = { id: kept.stickerId, catId: kept.catId, type: kept.stickerType };
+    }
+    if (!content) {
+        const params = kept.params ?? "";
+        content = {
+            title: kept.title ?? "",
+            description: kept.description ?? "",
+            href: kept.url ?? "",
+            thumb: kept.thumbUrl ?? "",
+            childnumber: 0,
+            action: kept.action ?? "",
+            params: typeof params === "string" ? params : JSON.stringify(params),
+            type: "",
+        };
+    }
+    const href = content.href || content.oriUrl;
+    const thumb = content.thumb || content.thumbUrl;
+    const description = content.desc || content.description;
+    const properties = data.property && typeof data.property === "object" ? data.property : null;
+    return {
+        ...content,
+        ...(href && { href }),
+        ...(thumb && { thumb }),
+        ...(description && { description }),
         ...(properties && { properties, msgBubbleLayoutType: properties.type }),
     };
 }
@@ -139,19 +194,23 @@ export function buildQuote(row, { msgId = row?.msgId, threadId = null } = {}) {
     // Rows old enough to predate it fall back to the content shape.
     const kind = row.type || (typeof data.content === "string" ? "text" : null);
     const pictureType = Object.hasOwn(PICTURE_MSG_TYPE, kind ?? "") ? PICTURE_MSG_TYPE[kind] : null;
-    if (kind !== "text" && !pictureType) {
+    const contentType = Object.hasOwn(CONTENT_MSG_TYPE, kind ?? "") ? CONTENT_MSG_TYPE[kind] : null;
+    const quotedType = pictureType ?? contentType;
+    if (kind !== "text" && !quotedType) {
         return {
             error:
-                `Cannot quote message ${id}: only text and picture messages can be quoted ` +
-                `(this one is ${kind ? `a ${kind}` : "not text"}). Send a plain reply instead.`,
+                `Cannot quote message ${id}: this kind of message cannot be quoted ` +
+                `(${kind ? `a ${kind}` : "not text"}). Send a plain reply instead.`,
         };
     }
 
-    const attach = pictureType ? pictureAttach(data, kind) : null;
-    if (pictureType && !attach) return { error: `Cannot quote message ${id}: no picture was cached for it.` };
+    const attach = pictureType ? pictureAttach(data, kind) : contentType ? contentAttach(data, kind) : null;
+    if (quotedType && !attach) {
+        return { error: `Cannot quote message ${id}: no ${pictureType ? "picture" : kind} was cached for it.` };
+    }
 
-    const content = pictureType ? "" : typeof data.content === "string" ? data.content : row.text;
-    if (!pictureType && (typeof content !== "string" || content.length === 0)) {
+    const content = quotedType ? "" : typeof data.content === "string" ? data.content : row.text;
+    if (!quotedType && (typeof content !== "string" || content.length === 0)) {
         return { error: `Cannot quote message ${id}: no text was cached for it.` };
     }
 
@@ -198,7 +257,7 @@ export function buildQuote(row, { msgId = row?.msgId, threadId = null } = {}) {
             // Normalized rather than echoed: the live path records "webchat"
             // and the sync path records the numeric 0 for the same text
             // message. The send maps both to client type 1, so say it once.
-            msgType: pictureType ?? "webchat",
+            msgType: quotedType ?? "webchat",
             ...(attach && { attach }),
             // Group quotes go out as `qmsgAttach: JSON.stringify(propertyExt)`.
             // undefined is tolerated (removeUndefinedKeys drops it) but the
@@ -208,7 +267,8 @@ export function buildQuote(row, { msgId = row?.msgId, threadId = null } = {}) {
             msgId: String(row.msgId ?? id),
             cliMsgId: String(cliMsgId),
             ts: String(ts),
-            ttl: 0,
+            // The quoted message's own auto-delete time.
+            ttl: Number(data.ttl) || 0,
         },
     };
 }

@@ -1976,6 +1976,7 @@ export function registerMCPCommands(program) {
             attachControlEvents({
                 tap: socketTap,
                 ownId: activeAcc.ownId,
+                getApi,
                 log: (line) => console.error(`[mcp] ${line}`),
             });
             // Hidden chats hidden, unhidden or their PIN changed or removed on another device (601 `hidden_chat`).

@@ -497,6 +497,7 @@ export function attachControlEvents({
     log = (line) => console.error(line),
     remove = removeReminder,
     upsert = upsertReminder,
+    getApi = () => null,
 }) {
     const say = (line) => {
         try {
@@ -514,6 +515,14 @@ export function attachControlEvents({
             say(`could not read a control frame: ${e?.message || e}`);
         }
         for (const ev of events) {
+            if (ev.event === "auto_delete_changed") {
+                // The next message here carries the new time (src/zalo/custom/send-settings.js).
+                try {
+                    getApi()?.sendSettings?.setTtl(ev.threadId, ev.threadType === "group", ev.ttl);
+                } catch (e) {
+                    say(`could not note an auto-delete change: ${e?.message || e}`);
+                }
+            }
             try {
                 onEvent(ev);
             } catch (e) {

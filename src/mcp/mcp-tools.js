@@ -44,7 +44,6 @@ import { parsePeriod } from "../utils/date-range.js";
 import { hasCloudKey } from "../core/cloud-key-store.js";
 import { lookupCloudBackup, messageZKey } from "../core/sync-v2/zcloud.js";
 import { downloadSyncedMedia, DOWNLOADABLE_KINDS, fetchJpegTwin, messageAttachment } from "../core/sync-v2/media.js";
-import { mediaPlainSize } from "../core/keystore/media-seal.js";
 import { scopeOfDir } from "../core/keystore/keyring.js";
 import { getAccountDir } from "../core/credentials.js";
 import {
@@ -60,11 +59,10 @@ import { SNIFF_HEAD_BYTES, sniffMediaType } from "../core/media-type.js";
 import { describeZaloError } from "../core/sync-v2/board.js";
 import { boardPage, groupReminderPage } from "../zalo/api/boards.js";
 import { allAliases, allBoardItems, allReminders } from "../core/list-all.js";
-import { fetchAndCacheHistory } from "../core/history-fetch.js";
+import { AROUND_LIMIT, cachedAround, fetchAndCacheHistory } from "../core/history-fetch.js";
 import {
     cachedCliMsgId,
     cachedText,
-    forwardContent,
     resolveSenderUid,
     cachedMessageById,
     reactionCliMsgId,
@@ -76,13 +74,7 @@ import {
 import { addDetails, messageExtras, stickerOfRow, withDetails, withReactions } from "../core/message-extras.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
-import {
-    buildForwardReference,
-    sendForward,
-    LOG_SRC_TYPE,
-    videoResendOptions,
-    voiceResendOptions,
-} from "../zalo/custom/forward.js";
+import { forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinMessage, unpinMessage, textPinParams } from "../zalo/custom/pin.js";
 import { coverageReport } from "../core/coverage.js";
@@ -237,56 +229,6 @@ function parseReminderTime(val) {
     }
     const ts = Date.parse(str);
     return Number.isNaN(ts) ? null : ts;
-}
-
-/**
- * Build the source descriptor `buildForwardReference` expects from a cached message row.
- *
- * @param {object} api - logged-in session
- * @param {object} row - cached message row from zalo.db
- * @returns {Promise<object>}
- */
-async function forwardSourceForMcp(api, row) {
-    const cliMsgId = cachedCliMsgId(row);
-    if (!cliMsgId) {
-        return {
-            error:
-                "its cliMsgId was never cached, and the forward reference is derived from it " +
-                "(`listen`/`mcp` caches messages as they arrive, `sync` restores older ones)",
-        };
-    }
-    const threadId = String(row.threadId || "");
-    let send2meId = null;
-    try {
-        send2meId = api.getContext?.()?.loginInfo?.send2me_id ? String(api.getContext().loginInfo.send2me_id) : null;
-    } catch {
-        /* ignore */
-    }
-    const isMyDocuments = Boolean(threadId) && threadId === send2meId;
-    let kind = null;
-    try {
-        kind = threadId ? getThreadType(threadId) : null;
-    } catch {
-        /* reported below */
-    }
-    if (!kind && !isMyDocuments) {
-        return {
-            error:
-                `the local cache does not say whether its conversation (${threadId || "unknown"}) is a group ` +
-                "or a 1-1, and the forward reference depends on it",
-        };
-    }
-    const sender = await resolveSenderUid(api, row.senderId, ownIdOf(api));
-    if (sender.error) return { error: sender.error };
-    return {
-        cliMsgId,
-        senderUid: sender.uid,
-        own: String(sender.uid) === String(ownIdOf(api)),
-        threadId,
-        isGroup: kind === "group" && !isMyDocuments,
-        ts: Number(row.timestamp) || Number(cliMsgId),
-        ...(isMyDocuments && { logSrcType: LOG_SRC_TYPE.MY_CLOUD }),
-    };
 }
 
 /**
@@ -1933,10 +1875,7 @@ export function registerTools(
                         });
                     }
                     if (voiceUrl) {
-                        return sentReply(
-                            "voice",
-                            await api.sendVoice({ voiceUrl, ttl: 0 }, threadId, Number(threadType)),
-                        );
+                        return sentReply("voice", await api.sendVoice({ voiceUrl }, threadId, Number(threadType)));
                     }
                     if (voice) {
                         // A local voice file: uploaded as a file (Zalo gives its address back),
@@ -1947,11 +1886,7 @@ export function registerTools(
                             }
                             const up = (await api.uploadAttachment([file.path], threadId, Number(threadType)))?.[0];
                             if (!up?.fileUrl) return err("Zalo gave no address for the voice file; nothing was sent.");
-                            const result = await api.sendVoice(
-                                { voiceUrl: up.fileUrl, ttl: 0 },
-                                threadId,
-                                Number(threadType),
-                            );
+                            const result = await api.sendVoice({ voiceUrl: up.fileUrl }, threadId, Number(threadType));
                             const msgId = result?.msgId ?? result?.message?.msgId ?? null;
                             toolCtx.files.consume([file], { msgIds: msgId ? [String(msgId)] : [], threadId });
                             return sentReply("voice", result);
@@ -2477,6 +2412,7 @@ export function registerTools(
                     .describe("At or after this epoch ms (or previous `nextSince`)"),
                 until: z.number().int().positive().optional().describe("At or before this epoch ms"),
                 last: z.string().optional().describe("Period ending now: 12h, 7d, 2w, 3m, 1y"),
+                around: z.string().optional().describe("Messages on both sides of this msgId (`limit` in all, 50)"),
                 details: detailsInput(),
             }),
         },
@@ -2491,6 +2427,7 @@ export function registerTools(
                 since,
                 until,
                 last,
+                around,
                 details = false,
             },
             ctx,
@@ -2504,6 +2441,55 @@ export function registerTools(
             const threadType = resolveThreadType(threadId, threadTypeIn);
             // No limit: every message. A limit is a page.
             const limit = limitIn ?? Infinity;
+            if (around !== undefined) {
+                if ([since, until, last, before].some((v) => v !== undefined) || lastMsgId || scan) {
+                    return err("`around` goes with `limit` and `details` only.");
+                }
+                const count = limitIn ?? AROUND_LIMIT;
+                // Zalo's store first, as Zalo jumps to an old message: the cache may hold that message and not its
+                // neighbors. What the store does not serve is still answered from the cache.
+                let failed = null;
+                const release = stageLock ? stageLock.tryAcquire("history") : () => {};
+                if (release) {
+                    try {
+                        await fetchAndCacheHistory(api, threadId, threadType, { limit: count, aroundMsgId: around });
+                    } catch (e) {
+                        failed = e.message;
+                    } finally {
+                        release();
+                    }
+                }
+                try {
+                    const page = cachedAround(threadId, around, count);
+                    if (!page) {
+                        return err(
+                            `Message ${around} of this conversation is not cached${failed ? ` (${failed})` : ""}, and ` +
+                                "Zalo did not return it. `zalo-agent sync` restores older ones from the owner's phone.",
+                        );
+                    }
+                    const cloudOwnId = cloudOwner(ownIdOf(api));
+                    const messages = withReactions(page.rows.map((m) => cachedHistoryRow(m, cloudOwnId, details)));
+                    const info = nameCache?.get(String(threadId));
+                    if (info) for (const m of messages) m.threadName = info.name;
+                    return ok({
+                        threadId: String(threadId),
+                        threadType: threadTypeName(threadType),
+                        source: "cache",
+                        around: String(around),
+                        count: messages.length,
+                        messages: await withCurrentSenderNames(
+                            api,
+                            messages,
+                            threadType === THREAD_USER ? [threadId] : [],
+                        ),
+                        // Older ones: `before` with the first timestamp; newer ones: `since` with the last.
+                        hasMore: page.hasOlder,
+                        hasNewer: page.hasNewer,
+                    });
+                } catch (e) {
+                    return err(`The local cache could not be read: ${e.message}`);
+                }
+            }
             if (since !== undefined || until !== undefined || last !== undefined) {
                 if (before !== undefined || lastMsgId) {
                     return err("Use either a period (`since`, `until`, `last`) or `before`/`lastMsgId`, not both.");
@@ -2930,7 +2916,11 @@ export function registerTools(
                     console.error("[mcp-tools] zalo_react refused:", target.error);
                     return err(target.error);
                 }
-                const dest = { data: { msgId, cliMsgId: target.cliMsgId }, threadId, type: Number(threadType) };
+                const dest = {
+                    data: { msgId, cliMsgId: target.cliMsgId, msgType: target.msgType },
+                    threadId,
+                    type: Number(threadType),
+                };
                 // An empty icon is how Zalo takes the account's own reactions back.
                 await api.addReaction(remove ? "" : reaction, dest);
                 return ok({
@@ -3539,7 +3529,7 @@ export function registerTools(
         {
             title: "Forward Zalo Message",
             description:
-                "Forward a cached message (`msgId`) to another conversation (`threadId`). Text keeps Zalo's 'forwarded' badge; cards, stickers, links, videos, voice and downloaded media are re-sent as their own kind.",
+                "Forward a cached message (`msgId`) to another conversation (`threadId`), shown as forwarded; media need not be downloaded first.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 msgId: z.string().min(1).describe("msgId of a cached message"),
@@ -3567,21 +3557,8 @@ export function registerTools(
                     );
                 }
 
-                let raw = {};
-                try {
-                    raw = JSON.parse(row.raw_data || "{}");
-                } catch {
-                    /* fall back to text forward */
-                }
-                const c = raw.content && typeof raw.content === "object" ? raw.content : null;
-
+                // Sealed on disk: the upload gets a private decrypted copy for the send only (media-deliver.js).
                 const resendLocal = async () => {
-                    if (!row.localPath || !existsSync(row.localPath)) {
-                        throw new Error(
-                            `Message ${msgId} is "${row.type}" but its media is not downloaded locally. Call zalo_view_media with msgId="${msgId}" first.`,
-                        );
-                    }
-                    // Sealed on disk: the upload gets a private decrypted copy for the send only (media-deliver.js).
                     const copy = decryptToTempfile(resolve(row.localPath), mediaScope(), {
                         msgId: row.msgId,
                         ttlMs: 0,
@@ -3596,81 +3573,20 @@ export function registerTools(
                         removeMediaTemp(copy);
                     }
                 };
-
-                const forwarders = {
-                    card: async () =>
-                        api.sendCard({ userId: String(c?.params ?? "").trim() }, threadId, Number(threadType)),
-                    // The sticker's own category and type; what the message does not say, Zalo's record of it does.
-                    sticker: async () => {
-                        const s = stickerOfRow(row);
-                        const sticker = await fullSticker(api, { id: s?.stickerId, cateId: s?.catId, type: s?.type });
-                        return api.sendSticker(sticker, threadId, Number(threadType));
-                    },
-                    link: async () => api.sendLink({ link: c?.href }, threadId, Number(threadType)),
-                    // As `msg forward`: a size the cache knows spares the HEAD, and one still needed is bounded.
-                    video: async () =>
-                        api.sendVideo(
-                            videoResendOptions(c, mediaPlainSize(row.localPath)),
-                            threadId,
-                            Number(threadType),
-                        ),
-                    voice: async () => api.sendVoice(voiceResendOptions(c), threadId, Number(threadType)),
-                    photo: resendLocal,
-                    file: resendLocal,
-                    gif: resendLocal,
-                    doodle: resendLocal,
-                };
-
-                const kind = c?.action === "recommened.user" ? "card" : row.type;
-                if (kind !== "text") {
-                    const send = forwarders[kind];
-                    if (!send) {
-                        return err(`Cannot forward a "${row.type}" message — no send path reproduces it.`);
-                    }
-                    const res = await send();
-                    return ok({
-                        success: true,
-                        kind,
-                        threadId,
-                        threadType: threadTypeName(threadType),
-                        ...(thread.notice && { notice: thread.notice }),
-                        result: res,
-                    });
-                }
-
-                const { message, rtfProps, previous } = forwardContent(row);
-                if (!message) {
-                    return err(`Message ${msgId} has no text to forward.`);
-                }
-                const source = await forwardSourceForMcp(api, row);
-                if (source.error) {
-                    return err(`Cannot forward message ${msgId}: ${source.error}.`);
-                }
-                const { reference, decorLog } = buildForwardReference({ ...source, previous });
-                const result = await sendForward(
-                    api,
-                    { message, rtfProps, reference, decorLog },
-                    [threadId],
-                    Number(threadType),
-                );
-                const rejected = result?.failed ?? result?.fail ?? [];
-                if (rejected.length > 0) {
-                    return err(`Forward rejected for ${rejected.length} target(s): ${JSON.stringify(rejected)}`);
-                }
-                const shared = (result?.cliMsgId ?? null) === null ? null : String(result.cliMsgId);
-                const sent = (Array.isArray(result?.success) ? result.success : [])
-                    .filter((x) => (x?.msgId ?? null) !== null)
-                    .map((x) => ({
-                        msgId: String(x.msgId),
-                        cliMsgId: (x.clientId ?? shared ?? null) === null ? null : String(x.clientId ?? shared),
-                    }));
+                const { kind, sent, uploaded } = await forwardCached(api, row, {
+                    threadId,
+                    type: Number(threadType),
+                    ownId: ownIdOf(api),
+                    resendLocal: row.localPath && existsSync(row.localPath) ? resendLocal : null,
+                });
                 return ok({
                     success: true,
-                    kind: "text",
+                    kind,
                     threadId,
                     threadType: threadTypeName(threadType),
                     ...(thread.notice && { notice: thread.notice }),
                     sent,
+                    ...(uploaded && { uploaded }),
                 });
             } catch (e) {
                 console.error("[mcp-tools] zalo_forward_message error:", e.message);

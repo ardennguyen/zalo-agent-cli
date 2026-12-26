@@ -91,6 +91,10 @@ function rig(credential, routing = ON, bots = null) {
         "updateAutoReply",
     ])
         api[name] = record(name);
+    // Changing a rule reads it first (src/core/auto-reply.js).
+    api.getAutoReplyList = async () => ({
+        item: [{ id: 1, content: "old", enable: true, startTime: 1, endTime: 2, scope: 0, uids: [], recurrence: [] }],
+    });
     api.searchSticker = async () => [{ id: 1, cateId: 2, type: 7 }];
     registerTools(
         { registerTool: (name, _meta, handler) => tools.set(name, handler), caller: { credential } },

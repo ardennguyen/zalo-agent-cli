@@ -217,27 +217,59 @@ export async function setQuickMessageStatus(api, enabled) {
     return { success: true, enabled: Boolean(enabled) };
 }
 
+/** Zalo's birthday (`sdob`, DD/MM/YYYY) as the YYYY-MM-DD an update takes, or null when it is not a whole date. */
+function dobOf(sdob) {
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(sdob ?? "").trim());
+    return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
+}
+
+/** Whether a text is a real date written YYYY-MM-DD. */
+function isDate(text) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+    const d = new Date(`${text}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(text);
+}
+
 /**
- * The `updateProfile` payload: Zalo takes the name, birthday and gender together, so the ones not being changed are
- * filled in from the current profile.
+ * The `updateProfile` payload: Zalo takes the name, birthday and gender together, and a business account's details with
+ * them, so what is not being changed is sent back from the current profile. Nothing is made up: when the profile does
+ * not say one of the three, the change is refused and the message names what to give.
  *
- * @param {object} current - `fetchAccountInfo().profile`
+ * @param {object} current - `fetchAccountInfo()`: `{profile, biz?}`
  * @param {{name?: string, dob?: string, gender?: number|string}} change - dob as YYYY-MM-DD, gender 0 (male) or 1
- * @returns {{profile: {name: string, dob: string, gender: number}}}
+ * @returns {{profile: {name: string, dob: string, gender: number}, biz?: object}}
+ * @throws {Error} when the profile was not read, a value is not valid, or one is neither given nor in the profile
  */
 export function profileUpdatePayload(current, change) {
-    const p = current || {};
-    // Convert sdob (DD/MM/YYYY) to YYYY-MM-DD format required by API
-    let currentDob = "2000-01-01";
-    if (p.sdob) {
-        const parts = p.sdob.split("/");
-        if (parts.length === 3) currentDob = `${parts[2]}-${parts[1]}-${parts[0]}`;
+    const p = current?.profile;
+    if (!p || typeof p !== "object") throw new Error("The current profile could not be read, so nothing was changed.");
+    if (change.dob !== undefined && !isDate(change.dob)) throw new Error("The birthday must be a date, YYYY-MM-DD.");
+    if (change.gender !== undefined && !/^[01]$/.test(String(change.gender))) {
+        throw new Error("The gender must be 0 (male) or 1 (female).");
     }
+    const name = change.name || p.displayName || p.zaloName;
+    const dob = change.dob ?? dobOf(p.sdob);
+    const known = p.gender !== undefined && p.gender !== null && p.gender !== "" && Number.isFinite(Number(p.gender));
+    const gender = change.gender !== undefined ? Number(change.gender) : known ? Number(p.gender) : null;
+    const missing = [!name && "name", !dob && "birthday (dob)", gender === null && "gender"].filter(Boolean);
+    if (missing.length) {
+        throw new Error(
+            `Zalo takes the name, birthday and gender together, and this profile does not say its ${missing.join(" or ")}. ` +
+                "Give it too; nothing was changed.",
+        );
+    }
+    const b = current.biz;
+    const hasBiz = b && typeof b === "object" && ["desc", "cate", "addr", "website", "email"].some((k) => b[k]);
     return {
-        profile: {
-            name: change.name || p.displayName || p.zaloName,
-            dob: change.dob || currentDob,
-            gender: change.gender !== undefined ? Number(change.gender) : (p.gender ?? 0),
-        },
+        profile: { name, dob, gender },
+        ...(hasBiz && {
+            biz: {
+                description: b.desc ?? "",
+                cate: b.cate ?? "",
+                address: b.addr ?? "",
+                website: b.website ?? "",
+                email: b.email ?? "",
+            },
+        }),
     };
 }

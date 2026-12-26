@@ -141,7 +141,7 @@ export const CATALOG_CREATE = catalogCall("/catalog/create", 12073, (a) => ({
 export const CATALOG_UPDATE = catalogCall("/catalog/update", 12078, (a) => ({
     catalog_id: a.catalogId,
     catalog_name: a.catalogName,
-    catalog_photo: "",
+    catalog_photo: a.catalogPhoto ?? "",
 }));
 
 /** deleteCatalog, 12079. */
@@ -255,7 +255,7 @@ export const QUICK_UPDATE = Object.freeze({
         keyword: a.keyword,
         message: { title: a.title, params: "" },
         media: a.media,
-        type: a.media ? 1 : 0,
+        type: a.type ?? (a.media ? 1 : 0),
     }),
     reply: "session",
 });
@@ -308,7 +308,7 @@ const ruleFields = (a) => ({
     content: a.content,
     startTime: a.startTime,
     endTime: a.endTime,
-    recurrence: [...DAILY],
+    recurrence: [...(a.recurrence ?? DAILY)],
     scope: a.scope,
     uids: a.uids,
 });
@@ -484,9 +484,9 @@ export function businessMethods(s) {
         createCatalog: (catalogName) => s.call(CATALOG_CREATE, { catalogName }),
 
         /**
-         * Rename a catalog.
+         * Rename a catalog. Zalo replaces the cover too: give the current one (`catalog_photo` of the list) to keep it.
          *
-         * @param {{catalogId: string, catalogName: string}} payload
+         * @param {{catalogId: string, catalogName: string, catalogPhoto?: string}} payload
          * @returns {Promise<object>}
          */
         updateCatalog: (payload) => s.call(CATALOG_UPDATE, payload),
@@ -598,9 +598,11 @@ export function businessMethods(s) {
             }),
 
         /**
-         * Change a quick message.
+         * Change a quick message. Zalo replaces the whole item: one that has a picture keeps it only when its `media`
+         * and `type`, as the list returned them, are given back (`mediaBlock`, `type`).
          *
-         * @param {{keyword: string, title: string, media?: string|object}} updatePayload
+         * @param {{keyword: string, title: string, media?: string|object, mediaBlock?: object, type?: number}}
+         *   updatePayload - `media`: a new photo, uploaded first
          * @param {number} itemId - the quick message's id
          * @returns {Promise<object>}
          */
@@ -609,7 +611,8 @@ export function businessMethods(s) {
                 itemId,
                 keyword: updatePayload.keyword,
                 title: updatePayload.title,
-                media: updatePayload.media ? await quickMedia(updatePayload.media) : undefined,
+                media: updatePayload.media ? await quickMedia(updatePayload.media) : updatePayload.mediaBlock,
+                type: updatePayload.media ? undefined : updatePayload.type,
             }),
 
         /**
@@ -633,17 +636,18 @@ export function businessMethods(s) {
          * Create an auto-reply rule.
          *
          * @param {{content: string, isEnable: boolean, startTime: number, endTime: number, scope: number,
-         *   uids?: string|string[]}} payload - the reply, whether it is on, its window (ms), who it answers
+         *   uids?: string|string[]}} payload - the reply, whether it is on, its window (ms), who it answers (scope 0
+         *   everyone, 1 strangers, 2 only the friends in `uids`, 3 friends except those in `uids`)
          * @returns {Promise<object>}
          */
         createAutoReply: (payload) =>
             s.call(AUTO_REPLY_CREATE, { ...payload, uids: ruleUids(payload.scope, payload.uids) }),
 
         /**
-         * Change an auto-reply rule.
+         * Change an auto-reply rule. Zalo replaces the whole rule: `recurrence` is every day unless given.
          *
          * @param {{id: number, content: string, isEnable: boolean, startTime: number, endTime: number,
-         *   scope: number, uids?: string|string[]}} payload
+         *   scope: number, uids?: string|string[], recurrence?: string[]}} payload
          * @returns {Promise<object>}
          */
         updateAutoReply: (payload) =>

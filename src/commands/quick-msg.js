@@ -5,6 +5,7 @@
 import { getApi } from "../core/zalo-client.js";
 import { success, error, output } from "../utils/output.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
+import { editQuickMessage } from "../core/business-edits.js";
 import { setQuickMessageStatus } from "../core/profile-settings.js";
 
 export function registerQuickMsgCommands(program) {
@@ -32,11 +33,16 @@ export function registerQuickMsgCommands(program) {
             }
         });
 
-    qm.command("update <itemId> <keyword> <title>")
-        .description("Update a quick message")
-        .action(async (itemId, keyword, title) => {
+    qm.command("update <itemId> [keyword] [title]")
+        .description("Change a quick message; its picture, and what is not given, is kept")
+        .option("--remove-photo", "Take its picture away")
+        .action(async (itemId, keyword, title, opts) => {
             try {
-                const result = await getApi().updateQuickMessage({ keyword, title }, Number(itemId));
+                const result = await editQuickMessage(getApi(), itemId, {
+                    keyword,
+                    title,
+                    removePhoto: opts.removePhoto,
+                });
                 output(result, program.opts().json, () => success(`Quick message ${itemId} updated`));
             } catch (e) {
                 error(`Update quick message failed: ${e.message}`);

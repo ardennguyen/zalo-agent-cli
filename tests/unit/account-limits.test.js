@@ -3,7 +3,8 @@
  * each came from, and the checks before a request that use them. Every number in the settings here is invented, and
  * differs from the default, so a value taken from the wrong place is seen.
  */
-import { describe, it } from "node:test";
+import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
+import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { accountLimits, assertAutoDeleteTime, assertWithin, sessionSettings } from "../../src/core/account-limits.js";
 import { readAccountStatus, describeAccountStatus } from "../../src/core/account-status.js";
@@ -16,10 +17,13 @@ import {
     editQuickMessage,
     renameCatalog,
 } from "../../src/core/business-edits.js";
+import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { AUTO_DELETE_TTLS, setAutoDelete } from "../../src/core/conversation-actions.js";
 import { addPollOptions, newPollError } from "../../src/core/polls.js";
 import { FRIEND_EXTRA_ACTIONS, GROUP_EXTRA_ACTIONS } from "../../src/mcp/actions-social.js";
 import { CONVERSATION_ACTIONS } from "../../src/mcp/actions-conversation.js";
+
+before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;

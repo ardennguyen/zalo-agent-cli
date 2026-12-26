@@ -80,7 +80,8 @@ function stylesOf(raw, text) {
     const content = raw.content && typeof raw.content === "object" ? raw.content : null;
     const params = objectOf(content?.params ?? att?.params);
     if (!Array.isArray(params.styles) || typeof text !== "string" || !text) return [];
-    const title = content?.title ?? att?.title;
+    // A message restored from the phone keeps its text as the record's `content`, and the styles beside it.
+    const title = content?.title ?? att?.title ?? raw.content;
     if (typeof title !== "string" || !title) return [];
     const from = textStart(title, text);
     if (from === null) return [];

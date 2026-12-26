@@ -6,6 +6,7 @@
  *   its `sentFrom`;
  * - a live reaction, as a system event `reaction` (ids only: the counts are in zalo_get_history);
  * - a conversation read or marked unread on another device, as a system event `read_state` (ids only);
+ * - someone typing or sending a file, as a system event `typing` (ids only), which is gone after Zalo's own time;
  * - after a catch-up, how many messages came back and whether some may still be missing, as a system event `coverage`
  *   (counts and times only, #86). A client reads the messages themselves from the history.
  *
@@ -20,6 +21,9 @@
  */
 import { isAlarmingGap } from "../core/listener-lifecycle.js";
 
+/** How long Zalo shows someone as typing, or as sending a file, after the last word of it. */
+export const TYPING_MS = Object.freeze({ typing: 10_000, fsending: 20_000 });
+
 const iso = (ts) => new Date(ts).toISOString();
 
 /**
@@ -31,7 +35,7 @@ const iso = (ts) => new Date(ts).toISOString();
  * @param {() => "exclude"|"contentless"|"include"} o.hiddenMode
  * @param {(threadId: string) => boolean} o.isHidden
  * @returns {{own: (view: object, more?: object) => boolean, reaction: (reaction: object, stored: object) => boolean,
- *   readState: (change: object) => boolean,
+ *   readState: (change: object) => boolean, typing: (event: object) => boolean,
  *   coverage: (told: {messages?: Array<{threadId: string, isGroup: boolean, ts: number}>, pending?: object[]}) => boolean}}
  *   each says whether it added something
  */
@@ -97,6 +101,29 @@ export function createClientEvents({ buffer, enabled, ownId, watches, hiddenMode
                     ? `Read up to message ${change.lastReadMsgId} in ${threadId}`
                     : `${change.marked ? "Marked unread" : "Unread mark cleared"}: ${threadId}`,
             });
+            return true;
+        },
+
+        /** Someone else typing or sending a file (the listener's `typing` event; this account's own never comes). */
+        typing(event) {
+            const threadId = String(event?.threadId ?? "");
+            const userId = String(event?.data?.uid ?? "");
+            const threadType = event?.type === 1 ? "group" : "dm";
+            if (!enabled() || !threadId || !userId || event.isSelf || !shown(threadId, threadType)) return false;
+            const action = event.action === "fsending" ? "fsending" : "typing";
+            buffer.pushMoment(
+                `typing:${threadId}:${userId}`,
+                {
+                    type: "typing",
+                    threadId,
+                    threadType,
+                    userId,
+                    action,
+                    forClient: true,
+                    text: `${action === "fsending" ? "Sending a file" : "Typing"}: ${userId} in ${threadId}`,
+                },
+                TYPING_MS[action],
+            );
             return true;
         },
 

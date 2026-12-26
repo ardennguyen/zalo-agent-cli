@@ -8,6 +8,7 @@
 import { parseRawData } from "./cached-message.js";
 import { getReactionTotals } from "./db.js";
 import { mediaPlainSize } from "./keystore/media-seal.js";
+import { isLineStyle } from "../zalo/format/ranges.js";
 
 /** Kinds whose size a reader wants before it fetches them. */
 const SIZED_KINDS = new Set(["file", "video", "audio"]);
@@ -52,6 +53,17 @@ export function stickerOfRow(row) {
 }
 
 /**
+ * Where the text a reader gets begins in the text Zalo counted its ranges on: below 0 when the reader's text carries
+ * something in front of it, null when neither holds the other.
+ */
+function textStart(sent, text) {
+    const from = sent.indexOf(text);
+    if (from >= 0) return from;
+    const at = text.indexOf(sent);
+    return at < 0 ? null : -at;
+}
+
+/**
  * The style ranges of a cached text as Zalo stores them (`st`: its own style names, comma-joined), counted on the text
  * the row holds. Zalo counts them on the title it sent; where the stored text starts elsewhere in it they are moved, and
  * what lies outside the text is cut off.
@@ -67,13 +79,8 @@ function stylesOf(raw, text) {
     if (!Array.isArray(params.styles) || typeof text !== "string" || !text) return [];
     const title = content?.title ?? att?.title;
     if (typeof title !== "string" || !title) return [];
-    // Where the returned text begins, in the title's own positions (below 0: it carries something in front of it).
-    let from = title.indexOf(text);
-    if (from < 0) {
-        const at = text.indexOf(title);
-        if (at < 0) return [];
-        from = -at;
-    }
+    const from = textStart(title, text);
+    if (from === null) return [];
     const out = [];
     for (const s of params.styles) {
         const start = Number(s?.start);
@@ -81,9 +88,50 @@ function stylesOf(raw, text) {
         if (!Number.isInteger(start) || !Number.isInteger(len) || typeof s.st !== "string" || !s.st) continue;
         const a = Math.max(0, start - from);
         const b = Math.min(text.length, start + len - from);
-        if (b > a) out.push({ start: a, len: b - a, st: s.st });
+        if (b > a || (len === 0 && b === a && isLineStyle(s.st))) out.push({ start: a, len: b - a, st: s.st });
     }
     return out;
+}
+
+/**
+ * The mentions of a cached text (`userId` "-1": @All), as ranges on the text the row holds, moved as the styles are. A
+ * range outside the text is left out. `userId` is null where the record names the person by no readable id.
+ *
+ * @param {object} raw - the row's record
+ * @param {string} text - the text the reader gets
+ * @returns {Array<{start: number, len: number, userId: string|null}>}
+ */
+export function mentionRanges(raw, text) {
+    if (!Array.isArray(raw?.mentions) || typeof text !== "string" || !text) return [];
+    const att = Array.isArray(raw.attachments) ? raw.attachments[0] : null;
+    const sent = typeof raw.content === "string" ? raw.content : (raw.content?.title ?? att?.title);
+    const from = typeof sent === "string" && sent ? textStart(sent, text) : 0;
+    if (from === null) return [];
+    return raw.mentions
+        .map((m) => ({
+            start: Number(m?.pos) - from,
+            len: Number(m?.len),
+            userId: /^(-1|\d+)$/.test(String(m?.uid ?? "")) ? String(m.uid) : null,
+        }))
+        .filter((m) => Number.isInteger(m.start) && Number.isInteger(m.len))
+        .filter((m) => m.start >= 0 && m.len > 0 && m.start + m.len <= text.length);
+}
+
+/**
+ * The album a picture or video was sent in, as Zalo groups them: `id` is the same for all of one album (of one sender),
+ * `index` is the item's place in it from 0, `count` how many were sent. Null when it was sent on its own.
+ *
+ * @param {object} raw - the row's record
+ * @returns {{id: string, index: number|null, count: number}|null}
+ */
+function albumOf(raw) {
+    const att = Array.isArray(raw.attachments) ? raw.attachments[0] : null;
+    const params = objectOf(raw.content?.params ?? att?.params);
+    const count = Number(params.total_item_in_group);
+    const id = params.group_layout_id;
+    if (!Number(params.is_group_layout) || !(count > 1) || !id) return null;
+    const index = Number(params.id_in_group ?? NaN);
+    return { id: String(id), index: Number.isInteger(index) && index >= 0 ? index : null, count };
 }
 
 /** The bubbles of a one-to-one call, by action (Zalo's spelling), and whether each is of a call nobody took. */
@@ -128,11 +176,12 @@ export function callOf(att) {
 
 /**
  * A cached message's extra fields: `voice` (`url`, what `voice-to-text` takes, `duration` and `wave` as Zalo sent them),
- * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles` and
- * `phoneCall`.
+ * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles`,
+ * `mentions`, `album` and `phoneCall`.
  *
  * @param {object} row - a `messages` row
- * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], phoneCall?: object}}
+ * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], mentions?: object[],
+ *   album?: object, phoneCall?: object}}
  */
 export function messageExtras(row) {
     if (!row || row.type === "deleted") return {};
@@ -154,6 +203,10 @@ export function messageExtras(row) {
     if (sticker) out.sticker = sticker;
     const styles = stylesOf(raw, row.text);
     if (styles.length) out.styles = styles;
+    const mentions = mentionRanges(raw, row.text);
+    if (mentions.length) out.mentions = mentions;
+    const album = albumOf(raw);
+    if (album) out.album = album;
     const phoneCall = callOf(att);
     if (phoneCall) out.phoneCall = phoneCall;
     return out;

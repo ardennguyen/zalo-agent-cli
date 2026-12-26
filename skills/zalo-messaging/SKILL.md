@@ -41,6 +41,7 @@ Special entries in the same list:
 `zalo_send_message` with `threadId` and `text`:
 - Real line breaks, never the two characters backslash and n.
 - Markdown becomes Zalo formatting by default: `**bold**`, `*italic*`, `~~strike~~`, `# heading`, `- bullets`, `1. lists`, `> quote`, `` `code` ``, `[text](url)`, `{red:text}`, `{green:text}`, `{big:text}`. `format: "plain"` sends the text as written.
+- `styles` (`[{start, len, st}]`) and `mentions` (`[{start, len, userId}]`) are for a client with its own editor, or to send a message on as `zalo_get_history` returned it: the text then goes as written. Otherwise write Markdown and `@[userId]`.
 - Mention in a group: `@[userId]` where the tag goes (`@[-1]` is @All). Take ids from `senderId` or `zalo_get_group_members`. Ids the cache cannot name come back in `unresolvedMentions`. Mentions work in groups only.
 - Reply: `quoteMsgId` (a text or picture message in the local cache only).
 - `urgency`: `important` or `urgent`, as the apps' option.
@@ -67,7 +68,7 @@ Files from another machine: send `{data: <base64>, name}` for small files (up to
 
 ## Reacting, forwarding, recalling
 
-- `zalo_react` `{msgId, threadId, reaction}` with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. Refused, with nothing sent, when the message's `cliMsgId` is neither given nor cached.
+- `zalo_react` `{msgId, threadId, reaction}` with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. `remove: true` instead of `reaction` takes your own reactions back. Refused, with nothing sent, when the message's `cliMsgId` is neither given nor cached.
 - `zalo_forward_message` `{msgId, threadId}`: text gets Zalo's forwarded badge; cards, stickers, links, video, voice and downloaded media are re-sent as their own kind.
 - `zalo_undo` recalls your own message for everyone (Zalo allows it only for a while); `zalo_delete_message` removes a message from your view, or someone's message for everyone as a group admin. Both are guarded.
 - `zalo_view_media` `{msgId}` gets a received photo, voice, video or file (see the zalo-sync-media skill).

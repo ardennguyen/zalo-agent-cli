@@ -991,14 +991,17 @@ export function uploadMethods(s) {
 
         const caption = typeof message.msg === "string" ? message.msg : "";
         const asDesc = items.length === 1 && items[0].route === "photo";
+        // A photo's own caption has no styles at Zalo: a caller that gives some sends the caption as a text before it.
+        const apart = Boolean(message.quote) || message.captionApart === true;
         const responses = { message: null, attachment: [] };
         let desc = caption;
         // A photo's caption carries its mentions in the photo's own params (`mentionInfo`, groups only), as Zalo
         // sends them: without it the phones show the names as plain text.
-        let mentions = asDesc && !message.quote ? mentionsOf(group, caption, message.mentions) : [];
-        if (caption.length > 0 && (!asDesc || message.quote)) {
+        let mentions = asDesc && !apart ? mentionsOf(group, caption, message.mentions) : [];
+        if (caption.length > 0 && (!asDesc || apart)) {
             const text = { ...message };
             delete text.attachments;
+            delete text.captionApart;
             const sent = await s.api.sendMessage(text, threadId, type);
             responses.message = sent?.message ?? null;
             desc = "";

@@ -185,6 +185,19 @@ describe("zalo_react", () => {
         assert.deepEqual(api.calls, []);
     });
 
+    it("remove: true takes the account's reactions back with an empty icon; both or neither is refused", async () => {
+        const api = recordingApi();
+        const at = { msgId: GROUP_MSG.msgId, threadId: GROUP };
+        const r = await call("zalo_react", { ...at, remove: true }, api);
+        assert.equal(r.isError, undefined, r.content[0].text);
+        assert.equal(api.calls[0].icon, "");
+        assert.equal(api.calls[0].dest.data.cliMsgId, GROUP_MSG.cliMsgId);
+        assert.equal(payloadOf(r).removed, true);
+        for (const args of [at, { ...at, reaction: ":>", remove: true }])
+            assert.equal((await call("zalo_react", args, api)).isError, true);
+        assert.equal(api.calls.length, 1);
+    });
+
     it("`me` reacts in My Documents, as a 1-1", async () => {
         const api = recordingApi();
         const r = await call("zalo_react", { msgId: NOTE_MSG.msgId, threadId: "me", reaction: "/-strong" }, api);

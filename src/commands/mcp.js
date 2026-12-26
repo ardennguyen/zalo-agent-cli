@@ -211,7 +211,7 @@ import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { senderNameFields, startDaemonAliases } from "../core/contact-names.js";
-import { callOf } from "../core/message-extras.js";
+import { callOf, mentionRanges } from "../core/message-extras.js";
 
 // __ZALO_PKG_VERSION__ is substituted by esbuild in the published bundle (scripts/build.mjs); undefined from source.
 const PKG_VERSION =
@@ -242,6 +242,7 @@ export function normalizeMessage(msg, info = null) {
     const cls = info || classifyLiveMessage(data);
     const media = cls.attachments.find((a) => a.url || a.thumbUrl) || null;
     const phoneCall = callOf(cls.attachments[0]);
+    const mentions = mentionRanges(cls.raw, cls.text);
     return {
         // `msgId`, the name every tool takes and every reply uses (3.0 dropped the older `id`).
         msgId: data.msgId,
@@ -269,6 +270,8 @@ export function normalizeMessage(msg, info = null) {
         replyTo: resolveReplyTo(quotedReply(data.quote), msg.threadId),
         // A phone call, answered or missed: its text does not say which. (`call` is the sender's rule, set per agent.)
         ...(phoneCall && { phoneCall }),
+        // Who the text tags and where, as in zalo_get_history.
+        ...(mentions.length > 0 && { mentions }),
     };
 }
 
@@ -2272,6 +2275,9 @@ export function registerMCPCommands(program) {
                     if (!r.stored && r.reason) console.error(`[mcp] reaction not stored: ${r.reason}`);
                     clientEvents.reaction(reaction, r);
                 });
+
+                // Never stored; only a chat client hears of it (`clientEvents`).
+                api.listener.on("typing", (t) => clientEvents.typing(t));
 
                 api.listener.on("undo", (u) => {
                     const r = storeLiveUndo(u);

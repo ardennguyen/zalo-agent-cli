@@ -20,6 +20,7 @@ import {
 } from "../core/known-ids.js";
 import { getApi } from "../core/zalo-client.js";
 import { error } from "../utils/output.js";
+import { readJsonInput } from "../utils/json-input.js";
 
 /** What a conversation id is by the command's `--type`: a group with 1, either when the type was not given. */
 function threadAs(cmd) {
@@ -40,6 +41,17 @@ const person = (i, field) => (_cmd, args) =>
 /** The users a `--mention pos:userId:len` names. */
 const mentionSpecUids = (specs) =>
     (Array.isArray(specs) ? specs : []).map((s) => String(s).split(":")[1]).filter((u) => u && u !== "-1");
+
+/** The users a `--mentions` list tags. The command itself says what is wrong with one that cannot be read. */
+function mentionRangeUids(json) {
+    if (!json) return [];
+    try {
+        const list = readJsonInput(json, "--mentions");
+        return (Array.isArray(list) ? list : []).map((m) => String(m?.userId ?? "")).filter((u) => u && u !== "-1");
+    } catch {
+        return [];
+    }
+}
 
 /** Every conversation of a variadic argument, as the command's `--type` says. */
 const threadsAt = (i, field) => (cmd, args) =>
@@ -114,7 +126,11 @@ export const CLI_ID_GUARDS = {
     "group members-info": person(0, "userIds"),
     "msg send": (cmd, args) => [
         ...at(0, "threadId")(cmd, args),
-        ...[...mentionUids(args[1]), ...mentionSpecUids(cmd.opts().mention)].map((id) => ({
+        ...[
+            ...mentionUids(args[1]),
+            ...mentionSpecUids(cmd.opts().mention),
+            ...mentionRangeUids(cmd.opts().mentions),
+        ].map((id) => ({
             id,
             as: "user",
             field: "mention",

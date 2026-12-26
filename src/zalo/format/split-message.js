@@ -43,13 +43,13 @@ function snapToGrapheme(text, pos, cut) {
     return best > pos ? best : cut;
 }
 
-/** Style ranges clipped to `[from, to)` and re-based to `from`. */
+/** Style ranges clipped to `[from, to)` and re-based to `from`; an empty list item (length 0) keeps its place. */
 function clipStyles(styles, from, to) {
     const out = [];
     for (const s of styles) {
         const a = Math.max(s.start, from);
         const b = Math.min(s.start + s.len, to);
-        if (b > a) out.push({ ...s, start: a - from, len: b - a });
+        if (b > a || (s.len === 0 && b === a)) out.push({ ...s, start: a - from, len: b - a });
     }
     return out;
 }

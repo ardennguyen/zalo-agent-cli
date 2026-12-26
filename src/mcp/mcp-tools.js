@@ -104,7 +104,7 @@ import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefus
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
 import { mutualGroupsOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
-import { conversationDetails } from "../core/conversation-list.js";
+import { conversationDetails, listMarks } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
 import "../core/local-reads.js";
@@ -133,6 +133,7 @@ import {
     suggestionsFrom,
 } from "../core/friend-requests.js";
 import { errorCodeOf } from "../zalo/errors.js";
+import { watchUploads } from "../zalo/upload-watch.js";
 import {
     NOT_A_MEMBER_CODES,
     REMOVE_NOT_IN_GROUP,
@@ -142,7 +143,7 @@ import {
 } from "../core/group-admin.js";
 import { NO_WORK_MESSAGE, NO_WORK_POWER, modeUnderPowers, powersInEffect } from "../core/agent-powers.js";
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
-import { createLabel, deleteLabel, renameLabel } from "../core/label-edit.js";
+import { createLabel, deleteLabel, renameLabel, setLabelConversations } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
@@ -963,6 +964,35 @@ function progressOf(ctx) {
 }
 
 /**
+ * The uploads of a send, watched for its caller: `notifications/progress` in bytes when the call gave a progress token,
+ * and a cancelled call stops the upload, so nothing is sent.
+ *
+ * @returns {{id: string, wrap: (name: string, handler: Function) => Function}}
+ */
+function uploadWatchMiddleware() {
+    return {
+        id: "upload-watch",
+        wrap: (name, handler) =>
+            name !== "zalo_send_message"
+                ? handler
+                : (args, ctx, ...rest) => {
+                      const report = progressOf(ctx);
+                      const signal = ctx?.mcpReq?.signal;
+                      if (!report && !signal) return handler(args, ctx, ...rest);
+                      let told = 0;
+                      const onProgress = ({ fileName, sent, total }) => {
+                          // Progress only grows, and a large file has thousands of parts: about a hundred are told.
+                          if (sent < total && sent - told < total / 100) return;
+                          if (sent <= told) return;
+                          told = sent;
+                          report(sent, total, fileName);
+                      };
+                      return watchUploads({ signal, ...(report && { onProgress }) }, () => handler(args, ctx, ...rest));
+                  },
+    };
+}
+
+/**
  * A sync job as an MCP task (io.modelcontextprotocol/tasks): the task follows the job (its `statusMessage` is the job's
  * latest progress line, its result the job as zalo_sync_status returns it), and `tasks/cancel` cancels the job.
  *
@@ -1556,6 +1586,7 @@ export function registerTools(
         presenceMiddleware(extras?.presence ?? null),
         callAccess,
         knownIds,
+        uploadWatchMiddleware(),
     ]);
 
     // --- zalo_get_messages ---
@@ -3147,7 +3178,7 @@ export function registerTools(
                 include: z
                     .array(z.enum(["state"]))
                     .optional()
-                    .describe("Adds archived, mutedUntil, labels, markedUnread, autoDeleteTtl"),
+                    .describe("Adds archived, mutedUntil, labels, markedUnread, autoDeleteTtl, isFriend, mention"),
             }),
         },
         async ({ type, limit, include }) => {
@@ -3186,6 +3217,7 @@ export function registerTools(
                         readState: describeReadState(reads.get(id)),
                         ...conversationDetails(t, { ownId: ownIdOf(api), read: reads.get(id) }),
                         ...stateOf?.(id),
+                        ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id) })),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
@@ -4392,8 +4424,8 @@ export function registerTools(
                     .optional()
                     .describe("Label name: the new one for create, or the one to act on"),
                 newText: z.string().min(1).optional().describe("rename: new name (1-30 chars)"),
-                color: z.string().min(1).optional().describe("create: hex color, e.g. #0068FF"),
-                emoji: z.string().min(1).optional().describe("create: an emoji"),
+                color: z.string().min(1).optional().describe("create/rename: hex, e.g. #0068FF"),
+                emoji: z.string().min(1).optional().describe("create/rename"),
                 threadId: z.string().min(1).optional().describe("A conversation to assign or unassign"),
                 threadIds: z
                     .array(z.string().min(1))
@@ -4454,8 +4486,10 @@ export function registerTools(
                         return err(`labelId or labelText is required for action='${action}'.`);
                     }
                     if (action === "rename") {
-                        if (!newText || !newText.trim()) return err("newText is required for action='rename'.");
-                        const renamed = await renameLabel(api, ref, newText);
+                        if (!newText?.trim() && color === undefined && emoji === undefined) {
+                            return err("newText, color or emoji is required for action='rename'.");
+                        }
+                        const renamed = await renameLabel(api, ref, newText, { color, emoji });
                         return ok({ action: "rename", success: true, ...renamed });
                     }
                     const done = await deleteLabel(api, ref, {
@@ -4514,63 +4548,23 @@ export function registerTools(
                         return err(`labelId or labelText is required for action='${action}'.`);
                     }
 
-                    const current = await api.getLabels();
-                    const list = Array.isArray(current?.labelData) ? current.labelData : [];
-                    const needle = labelText ? labelText.trim().toLowerCase() : null;
-                    const matched =
-                        labelId !== undefined
-                            ? list.find((l) => Number(l.id) === Number(labelId))
-                            : list.find(
-                                  (l) =>
-                                      String(l.text ?? "")
-                                          .trim()
-                                          .toLowerCase() === needle ||
-                                      String(l.textKey ?? "")
-                                          .trim()
-                                          .toLowerCase() === needle,
-                              );
-                    if (!matched) {
-                        const available = list.map((l) => `${l.id}:${l.text}`).join(", ") || "none";
-                        return err(
-                            `Label not found (${labelId !== undefined ? `labelId=${labelId}` : `labelText="${labelText}"`}). Available labels: ${available}`,
-                        );
-                    }
-
                     // A label names a group as "g<groupId>" and a user by the bare id (spec-actions 9): a bare
-                    // group id would be stored as a user conversation. Unassign drops both forms, so it also
-                    // clears a bare group id an earlier version stored (a user id is never a group's).
-                    const convIds = targets.map((t) => labelConversationId(t, threadTypeIn));
-                    const dropped = new Set(
-                        convIds.flatMap((c) => {
-                            const bare = LABEL_GROUP_ID.test(c) ? c.slice(1) : c;
-                            return [bare, `g${bare}`];
-                        }),
+                    // group id would be stored as a user conversation.
+                    const done = await setLabelConversations(
+                        api,
+                        labelId !== undefined ? labelId : labelText,
+                        targets.map((t) => labelConversationId(t, threadTypeIn)),
+                        action === "assign",
                     );
-                    let updatedConvList = [];
-                    const nextLabelData = list.map((lbl) => {
-                        if (Number(lbl.id) !== Number(matched.id)) return lbl;
-                        const existing = Array.isArray(lbl.conversations) ? lbl.conversations.map(String) : [];
-                        const nextConvs =
-                            action === "assign"
-                                ? [...new Set([...existing, ...convIds])]
-                                : existing.filter((c) => !dropped.has(String(c)));
-                        updatedConvList = nextConvs;
-                        return { ...lbl, conversations: nextConvs };
-                    });
-                    const nextVersion = Number(current?.version ?? 0);
-                    const updated = await api.updateLabels({
-                        labelData: nextLabelData,
-                        version: nextVersion,
-                    });
                     return ok({
                         action,
                         success: true,
-                        labelId: matched.id,
-                        labelText: matched.text,
+                        labelId: done.label.id,
+                        labelText: done.label.text,
                         threadIds: targets,
-                        conversations: updatedConvList,
-                        version: updated?.version ?? nextVersion,
-                        result: updated,
+                        conversations: done.label.conversations,
+                        version: done.version,
+                        result: done.updated,
                     });
                 }
 

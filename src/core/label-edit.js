@@ -141,7 +141,8 @@ const isConflict = (e) => Number(e?.code) === LABEL_CONFLICT;
  * @param {object} api - a logged-in session (`getLabels`, `updateLabels`)
  * @param {(list: object[], version: number) => Promise<{labelData: object[], label: object}|{held: unknown}>} change
  *   - the edit, on a copy of the list; `{held}` stops before anything is sent
- * @returns {Promise<{label: object, labelData: object[], version: unknown}|{held: unknown}>}
+ * @returns {Promise<{label: object, labelData: object[], version: unknown, updated: unknown}|{held: unknown}>} `updated`:
+ *   Zalo's own answer
  */
 async function editLabels(api, change) {
     for (let attempt = 0; ; attempt++) {
@@ -153,7 +154,7 @@ async function editLabels(api, change) {
         try {
             const updated = await api.updateLabels({ labelData: edit.labelData, version });
             const after = Array.isArray(updated?.labelData) ? updated.labelData : edit.labelData;
-            return { label: edit.label, labelData: after, version: updated?.version ?? version + 1 };
+            return { label: edit.label, labelData: after, version: updated?.version ?? version + 1, updated };
         } catch (e) {
             if (!isConflict(e)) throw e;
             if (attempt >= 1) throw new ZaloApiError(LABEL_RETRY_FAILED, LABEL_CONFLICT);
@@ -207,16 +208,18 @@ export async function createLabel(api, text, { color, emoji } = {}) {
 }
 
 /**
- * Rename a label, found by id or name. A name another label already has is refused.
+ * Change a label's name, color or emoji, found by id or name. A name another label already has is refused.
  *
  * @param {object} api - a logged-in session
  * @param {number|string} ref - the label's id or current name
- * @param {string} newText - its new name, 1 to 30 characters
+ * @param {string} [newText] - its new name, 1 to 30 characters; left out, it keeps its name
+ * @param {{color?: string, emoji?: string}} [look] - what is given replaces the old one
  * @returns {Promise<{label: {labelId: number, text: string, color: string, emoji: string}, previousText: string,
  *   version: unknown}>}
  */
-export async function renameLabel(api, ref, newText) {
-    const name = checkLabelText(newText);
+export async function renameLabel(api, ref, newText, { color, emoji } = {}) {
+    const unnamed = newText === undefined && (color !== undefined || emoji !== undefined);
+    const name = unnamed ? null : checkLabelText(newText);
     let previousText = "";
     let id = null;
     const res = await editLabels(api, async (list) => {
@@ -224,12 +227,65 @@ export async function renameLabel(api, ref, newText) {
         const label = id !== null ? findLabel(list, id) : findLabel(list, ref);
         if (!label) throw notFound(list, ref);
         id = Number(label.id);
-        refuseDuplicate(list, name, label);
+        if (name !== null) refuseDuplicate(list, name, label);
         previousText = String(label.text ?? "");
-        const next = { ...label, text: name };
+        const next = {
+            ...label,
+            ...(name !== null && { text: name }),
+            ...(color !== undefined && { color: String(color).trim() }),
+            ...(emoji !== undefined && { emoji: String(emoji) }),
+        };
         return { labelData: list.map((l) => (l === label ? next : l)), label: next };
     });
     return { label: labelSummary(saved(res.labelData, res.label)), previousText, version: res.version };
+}
+
+/**
+ * Put a label on conversations, or take it off.
+ *
+ * @param {object} api - a logged-in session
+ * @param {number|string} ref - the label's id or name
+ * @param {string[]} conversations - as Zalo names them in a label: `g<groupId>` or a bare user id
+ * @param {boolean} on
+ * @returns {Promise<{label: object, version: unknown, updated: unknown}>} `label`: the entry as sent, with its
+ *   `conversations`
+ */
+export async function setLabelConversations(api, ref, conversations, on) {
+    const bare = (c) => String(c).replace(/^g(?=\d+$)/, "");
+    // Taking off drops both spellings, so it also clears a bare group id an earlier version stored.
+    const dropped = new Set(conversations.map(bare));
+    return editLabels(api, async (list) => {
+        const label = findLabel(list, ref);
+        if (!label) throw notFound(list, ref);
+        const has = Array.isArray(label.conversations) ? label.conversations.map(String) : [];
+        const next = {
+            ...label,
+            conversations: on
+                ? [...new Set([...has, ...conversations.map(String)])]
+                : has.filter((c) => !dropped.has(bare(c))),
+        };
+        return { labelData: list.map((l) => (l === label ? next : l)), label: next };
+    });
+}
+
+/**
+ * The labels' order with `refs` first, in the order given, and the others after them as they are.
+ *
+ * @param {object[]} list - `labelData`
+ * @param {Array<number|string>} refs - ids or names
+ * @returns {Array<{id: number, offset: number}>} what the `label-reorder` write takes
+ * @throws {Error} for a label that is not in the list
+ */
+export function labelOrder(list, refs) {
+    const first = refs.map((ref) => {
+        const label = findLabel(list, ref);
+        if (!label) throw notFound(list, ref);
+        return label;
+    });
+    const rest = [...list]
+        .filter((l) => !first.includes(l))
+        .sort((a, b) => (Number(a?.offset) || 0) - (Number(b?.offset) || 0));
+    return [...new Set([...first, ...rest])].map((l, offset) => ({ id: Number(l.id), offset }));
 }
 
 /**

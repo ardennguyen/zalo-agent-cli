@@ -275,6 +275,9 @@ const repliesTable = () => ({
     "conv hidden": { getHiddenConversations: { threads: [], pin: "" } },
     // A label to rename or delete: they find it in the list before they change it (src/core/label-edit.js).
     "label rename": { getLabels: FAKE_LABELS },
+    "label assign": { getLabels: FAKE_LABELS },
+    "label unassign": { getLabels: FAKE_LABELS },
+    "label reorder": { getLabels: FAKE_LABELS },
     "label delete": { getLabels: FAKE_LABELS },
     // The conversation's pin list holds the message, so there is a pin to take off.
     "msg unpin": {

@@ -417,7 +417,7 @@ Official Account credentials are stored separately at `~/.zalo-agent/oa-credenti
 
 ## CLI Command Reference (via `npx zalo-agent <command>`)
 
-Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 349 commands is [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
+Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 352 commands is [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
 
 ### Session & maintenance
 | Command | Description |

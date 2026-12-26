@@ -18,7 +18,7 @@ import {
     upsertConvState,
     upsertThread,
 } from "../../src/core/db.js";
-import { PREVIEW_CHARS, conversationDetails, previewOf } from "../../src/core/conversation-list.js";
+import { PREVIEW_CHARS, conversationDetails, listMarks, previewOf } from "../../src/core/conversation-list.js";
 import { noteConversationState } from "../../src/core/conversation-state.js";
 import { recentConversations } from "../../src/core/recent-conversations.js";
 import { syncConvState } from "../../src/core/sync-v2/conv-state.js";
@@ -125,6 +125,21 @@ describe("unread, mentioned, pinned", () => {
         msg("6", at(OWN));
         assert.deepEqual(seen(), [1, true]);
         assert.equal("mentioned" in details("dm"), false);
+    });
+
+    it("the marks of a row: which unread message names the account, and whether the person is a friend", () => {
+        msg("1");
+        recordReadWatermark({ threadId: "7", msgId: "1", ts: 1 });
+        const marks = (type = "group", over = {}) =>
+            listMarks({ threadId: "7", type }, { ownId: OWN, read: getReadStates(["7"], OWN).get("7"), ...over });
+        msg("2");
+        assert.deepEqual(marks(), {});
+        msg("3", at("-1"));
+        assert.deepEqual(marks(), { mention: { msgId: "3", kind: "all" } });
+        msg("4", at(OWN));
+        assert.deepEqual(marks(), { mention: { msgId: "4", kind: "me" } });
+        assert.deepEqual(marks("dm", { isFriend: () => false }), { isFriend: false });
+        assert.deepEqual(marks("dm", { isFriend: () => null }), {}, "no friend list was read");
     });
 
     it("pinned is said only where it is known", () => {

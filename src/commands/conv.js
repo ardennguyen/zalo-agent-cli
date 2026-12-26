@@ -20,13 +20,14 @@ import {
     getThreadNames,
 } from "../core/db.js";
 import { recentConversations } from "../core/recent-conversations.js";
-import { conversationDetails } from "../core/conversation-list.js";
+import { conversationDetails, listMarks } from "../core/conversation-list.js";
 import { conversationStateReader, muteDetails } from "../core/conversation-state.js";
 import { describeReadState, readStateLabel } from "../core/read-state.js";
 import { pinnedEntries } from "../core/sync-v2/conv-state.js";
 import { leftUnreadReply, markConversationRead, unreadMarkAnchor } from "../core/receipts.js";
 import {
     AUTO_DELETE_TTLS,
+    setAutoDelete,
     SEEN_ANCHOR_SCAN_DEPTH,
     forgetConversation,
     muteDuration,
@@ -187,6 +188,7 @@ export function registerConvCommands(program, deps = {}) {
                         readState: describeReadState(reads.get(String(t.threadId))),
                         ...conversationDetails(t, { ownId: activeAcc.ownId, read: reads.get(String(t.threadId)) }),
                         ...stateOf?.(t.threadId),
+                        ...(stateOf && listMarks(t, { ownId: activeAcc.ownId, read: reads.get(String(t.threadId)) })),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                     }));
@@ -838,16 +840,16 @@ export function registerConvCommands(program, deps = {}) {
         });
 
     conv.command("auto-delete <threadId> <ttl>")
-        .description("Set auto-delete for a conversation (off, 1d, 7d, 14d)")
+        .description("Set auto-delete for a conversation (off, 1h, 1d, 7d, 14d)")
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
         .action(async (threadId, ttl, opts) => {
             try {
                 const ttlValue = AUTO_DELETE_TTLS[ttl];
                 if (ttlValue === undefined) {
-                    error(`Invalid TTL "${ttl}". Valid: off, 1d, 7d, 14d`);
+                    error(`Invalid TTL "${ttl}". Valid: off, 1h, 1d, 7d, 14d`);
                     return;
                 }
-                const result = await getApi().updateAutoDeleteChat(ttlValue, threadId, Number(opts.type));
+                const result = await setAutoDelete(getApi(), { ttl: ttlValue, threadId, type: Number(opts.type) });
                 output(result, program.opts().json, () => success(`Auto-delete set to ${ttl} for ${threadId}`));
             } catch (e) {
                 error(`Set auto-delete failed: ${e.message}`);

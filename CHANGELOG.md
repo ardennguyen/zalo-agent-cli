@@ -69,6 +69,15 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **Only the small picture**: `zalo_view_media` `size: "thumb"`, without downloading the media.
 - **A sticker search with what a picker needs**: `zalo_sticker` `search` `details: true`, `msg sticker-list --details`
   (category, type, picture).
+- **How far an upload is, and stopping it.** A `zalo_send_message` call with a progress token hears
+  `notifications/progress` in bytes while its files go up; cancelling the call stops the upload and nothing is sent. On a
+  terminal `msg send-file` and its kin show a percentage. The library exports `watchUploads`.
+- **A row's state also says `isFriend` and which unread message names the account** (`mention: {msgId, kind}`, `me` or
+  `all`), so a client can jump to it.
+- **Labels**: `zalo_label` `rename` and `label rename` also change the color and emoji; new `label assign`,
+  `label unassign` and `label reorder`.
+- **Auto-delete after 1 hour** (`1h`), as Zalo offers. A refusal because the other person's Zalo is too old says so.
+- Reads `sticker-effect` and `sticker-ai`, write `sticker-sets-update`; not yet run on a live account.
 - **`conv mute -d` takes `1h`, `4h` and `8am`**, the times Zalo offers. `conv muted` and `zalo_conversation` `muted` say
   `mutedUntil` and whether mentions and reminders are silent too.
 
@@ -82,8 +91,14 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`conv archive --json` says `needSync`** instead of `needResync`, which looked for a field Zalo does not send; the
   list is then read again, and `archived` is what it says.
 
+#### Removed
+
+- The library export `renewLink`: nothing used it, and the request it made was not the one Zalo expects.
+
 #### Fixed
 
+- **A pin too many is refused before it is sent**, with the number Zalo keeps in that tab.
+- **An upload that ran into `--upload-timeout` stops**, so a send reported as failed no longer goes out later.
 - **Pinned conversations in Zalo's order.** A list an earlier version stored upside down is put right by itself after the
   next connect, and several conversations pinned at once keep their order.
 - **Pinning an archived conversation** pins it in the Other tab, where it is.

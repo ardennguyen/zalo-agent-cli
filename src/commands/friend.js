@@ -6,9 +6,18 @@ import { getApi } from "../core/zalo-client.js";
 import { withUserIdHint } from "../core/user-id-hint.js";
 import { success, error, info, output, warning } from "../utils/output.js";
 import { parseIntOption } from "../utils/parse-options.js";
-import { describeFriendUndoError, friendAddFailure, readSentRequests } from "../core/friend-requests.js";
+import {
+    SEND_SOURCE_NAMES,
+    blockedFrom,
+    describeFriendUndoError,
+    friendAddFailure,
+    readSentRequests,
+    requestSourceOf,
+    sendRequest,
+} from "../core/friend-requests.js";
 import { requestSource } from "../core/people-details.js";
 import { errorCodeOf } from "../zalo/errors.js";
+import { callReadAll } from "../zalo/reads.js";
 import { readUserAliases } from "../core/current-user-names.js";
 import { allAliases } from "../core/list-all.js";
 import { aliasFirst, ensureAliases, noteProfiles } from "../core/contact-names.js";
@@ -186,11 +195,22 @@ export function registerFriendCommands(program) {
         .command("add <userId>")
         .description("Send a friend request")
         .option("-m, --msg <text>", "Message to include", "")
+        .option(
+            "--source <where>",
+            `Where you know them from: ${SEND_SOURCE_NAMES.join(", ")} (default: chat). They may refuse requests by source`,
+        )
+        .option("--group <groupId>", "The group you met them in (with --source group, or alone)")
         .action(async (userId, opts) => {
             try {
-                // Session signature: sendFriendRequest(msg, userId)
-                const result = await getApi().sendFriendRequest(opts.msg, userId);
-                output(result, program.opts().json, () => success(`Friend request sent to ${userId}`));
+                const source = requestSourceOf(opts.source, { userId, groupId: opts.group });
+                const { result, nowFriends } = await sendRequest(getApi(), userId, opts.msg, source);
+                output(nowFriends ? { userId, nowFriends } : result, program.opts().json, () =>
+                    success(
+                        nowFriends
+                            ? `${userId} had already asked you: you are now friends`
+                            : `Friend request sent to ${userId}`,
+                    ),
+                );
             } catch (e) {
                 // Zalo's error codes as actionable messages; no "(code null)" for an error without one.
                 error(friendAddFailure(e, userId));
@@ -242,6 +262,26 @@ export function registerFriendCommands(program) {
                 output(result, program.opts().json, () => success(`Unblocked user ${userId}`));
             } catch (e) {
                 error(`Unblock user failed for ${userId}: ${e.message}`);
+            }
+        });
+
+    friend
+        .command("blocked")
+        .description("List the people you have blocked")
+        .option("--details", "Also give each person's picture (JSON)")
+        .action(async (opts) => {
+            try {
+                const { data, paging } = await callReadAll(getApi(), "blocklist");
+                if (data?.profiles?.length) await ensureAliases(getApi());
+                const { users } = blockedFrom(data, { details: Boolean(opts.details) });
+                if (paging?.note) warning(paging.note);
+                recordCliKnownIds(users.map((u) => u.userId));
+                output(users, program.opts().json, () => {
+                    info(`${users.length} blocked`);
+                    for (const u of users) console.log(`  ${u.userId}  ${u.displayName || "?"}`);
+                });
+            } catch (e) {
+                error(`Get blocked people failed: ${e.message}`);
             }
         });
 

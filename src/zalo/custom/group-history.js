@@ -7,7 +7,7 @@
  *
  *   GET {group_cloud_message}/api/cm/getrecentv2?nretry=0     (cmd 12506)
  *   GET {group_cloud_message}/api/cm/getoldv2?nretry=0        (cmd 12507)
- *       params = AES({groupId, globalMsgId, count, msgIds, imei, src})
+ *       params = AES({groupId, globalMsgId, count, msgIds, imei, isOA?, src}), isOA 1 for My Documents only
  *
  * What is established, and what is not:
  *
@@ -121,7 +121,10 @@ async function fetchPage(api, host, { groupId, globalMsgId, src, old }) {
     const url = `${host}/api/cm/${old ? "getoldv2" : "getrecentv2"}`;
     const utils = boundUtils(api);
     // Key order as the server expects it.
-    const params = { groupId, globalMsgId, count: CM_PAGE_SIZE, msgIds: [], imei: api.getContext().imei, src };
+    const { imei, loginInfo } = api.getContext();
+    // My Documents is asked for with a mark of its own.
+    const own = loginInfo?.send2me_id && String(loginInfo.send2me_id) === groupId;
+    const params = { groupId, globalMsgId, count: CM_PAGE_SIZE, msgIds: [], imei, ...(own && { isOA: 1 }), src };
     const enc = utils.encodeAES(JSON.stringify(params));
     const resp = await utils.request(utils.makeURL(url, { nretry: 0, params: enc }), { method: "GET" });
     return parsePage(await utils.resolve(resp));

@@ -9,12 +9,14 @@ import { recordGroupInfoMembers } from "../core/known-ids.js";
 import { getInviteBoxInfo } from "../zalo/custom/group-invite.js";
 import { getGroupHistory } from "../zalo/custom/group-history.js";
 import { fetchMemberNames, groupMemberUids, memberRole, MEMBER_BATCH } from "../core/group-members.js";
-import { allGroupBlocked, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
+import { allGroupBlocked, allInviteBoxes, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
+import { addMemberReasons, groupAdminError } from "../core/group-admin.js";
 import { aliasFirst, ensureAliases, nameFor, personNameFields, senderNameFields } from "../core/contact-names.js";
 import { success, error, info, warning, output } from "../utils/output.js";
 import { parseIntOption, parseIntAtLeast } from "../utils/parse-options.js";
 import { cliFileItems, withCliFiles } from "../utils/cli-files.js";
 import { gateCli, guardSubcommand } from "../core/confirm-guard.js";
+import { PIN_ITEM_KINDS, pinBoardItem, unpinBoardItem } from "../zalo/custom/pin.js";
 import { departureMessage, planDisperse, planLeave, runDisperse, runLeave } from "../core/group-departure.js";
 import { getGroupInfoWatched, recordOwnExit, describeGroupGone } from "../core/group-exit.js";
 import { initDb } from "../core/db.js";
@@ -146,7 +148,10 @@ export function registerGroupCommands(program) {
         .action(async (name, memberIds) => {
             try {
                 const result = await getApi().createGroup({ members: memberIds, name });
-                output(result, program.opts().json, () => success(`Group "${name}" created`));
+                output(result, program.opts().json, () => {
+                    success(`Group "${name}" created`);
+                    warnNotAdded(result);
+                });
             } catch (e) {
                 error(e.message);
             }
@@ -296,7 +301,11 @@ export function registerGroupCommands(program) {
         .action(async (groupId, userIds) => {
             try {
                 const result = await getApi().addUserToGroup(userIds, groupId);
-                output(result, program.opts().json, () => success("Member(s) added"));
+                output(result, program.opts().json, () => {
+                    const refused = result?.errorMembers?.length ?? 0;
+                    if (refused < userIds.length) success(`${userIds.length - refused} member(s) added`);
+                    warnNotAdded(result);
+                });
             } catch (e) {
                 error(e.message);
             }
@@ -359,7 +368,7 @@ export function registerGroupCommands(program) {
                 const result = await getApi().addGroupDeputy(userIds, groupId);
                 output(result, program.opts().json, () => success("Admin(s) added"));
             } catch (e) {
-                error(`Add admin failed: ${e.message}`);
+                error(`Add admin failed: ${groupAdminError(e)}`);
             }
         });
 
@@ -383,7 +392,7 @@ export function registerGroupCommands(program) {
                 const result = await getApi().changeGroupOwner(userId, groupId);
                 output(result, program.opts().json, () => success(`Ownership transferred to ${userId}`));
             } catch (e) {
-                error(`Transfer owner failed: ${e.message}`);
+                error(`Transfer owner failed: ${groupAdminError(e)}`);
             }
         });
 
@@ -419,7 +428,7 @@ export function registerGroupCommands(program) {
                 const result = await getApi().upgradeGroupToCommunity(groupId);
                 output(result, program.opts().json, () => success("Group upgraded to community"));
             } catch (e) {
-                error(`Upgrade failed: ${e.message}`);
+                error(`Upgrade failed: ${groupAdminError(e)}`);
             }
         });
 
@@ -750,11 +759,62 @@ export function registerGroupCommands(program) {
         });
 
     group
+        .command("note-remove <groupId> <noteId>")
+        .description("Remove a note from a group, for everyone")
+        .action(async (groupId, noteId) => {
+            try {
+                const result = await getApi().removeNote(noteId, groupId);
+                output(result, program.opts().json, () => success(`Note ${noteId} removed`));
+            } catch (e) {
+                error(`Remove note failed: ${e.message}`);
+            }
+        });
+
+    group
+        .command("pin-item <groupId> <itemId>")
+        .description("Pin a note, poll or reminder to the top of a group (a message: `msg pin`)")
+        .option("-k, --kind <kind>", `What it is: ${Object.keys(PIN_ITEM_KINDS).join(", ")}`, "note")
+        .action(async (groupId, itemId, opts) => {
+            try {
+                const result = await pinBoardItem(getApi(), { groupId, itemId, kind: opts.kind });
+                output(result, program.opts().json, () => success(`Pinned ${opts.kind} ${itemId}`));
+            } catch (e) {
+                error(`Pin failed: ${e.message}`);
+            }
+        });
+
+    group
+        .command("unpin-item <groupId> <itemId>")
+        .description("Unpin a note, poll or reminder in a group (a message: `msg unpin`)")
+        .option("-k, --kind <kind>", `What it is: ${Object.keys(PIN_ITEM_KINDS).join(", ")}`, "note")
+        .action(async (groupId, itemId, opts) => {
+            try {
+                const result = await unpinBoardItem(getApi(), { groupId, itemId, kind: opts.kind });
+                if (result.notPinned) {
+                    error(`The ${opts.kind} ${itemId} is not pinned in ${groupId}.`);
+                    return;
+                }
+                output(result, program.opts().json, () => success(`Unpinned ${opts.kind} ${itemId}`));
+            } catch (e) {
+                error(`Unpin failed: ${e.message}`);
+            }
+        });
+
+    group
         .command("invite-boxes")
         .description("List pending group invitations received")
-        .action(async () => {
+        .option("-p, --page <n>", "Read only this page (default: every page)", parseIntAtLeast(1))
+        .action(async (opts) => {
             try {
-                const raw = await getApi().getGroupInviteBoxList();
+                let raw;
+                if (opts.page === undefined) {
+                    // No page asked: every page (src/core/list-all.js).
+                    const { paging, ...all } = await allInviteBoxes(getApi());
+                    raw = all;
+                    if (paging.note) warning(paging.note);
+                } else {
+                    raw = await getApi().getGroupInviteBoxList({ page: opts.page - 1 });
+                }
                 if (raw?.invitations?.length) await ensureAliases(getApi());
                 const result = Array.isArray(raw?.invitations)
                     ? {
@@ -902,12 +962,28 @@ export function registerGroupCommands(program) {
         target: (groupId, userIds) => ({ groupId, userIds }),
     });
     guardSubcommand(group, "disable-link", "group.disableLink", { target: (groupId) => ({ groupId }) });
+    guardSubcommand(group, "note-remove", "group.removeNote", { target: (groupId, noteId) => ({ groupId, noteId }) });
     guardSubcommand(group, "disperse", "group.disperse", { target: () => ({}), deferred: true });
     // Only turning membership approval off is asked about; every other setting goes ahead as before.
     guardSubcommand(group, "settings", "group.settings", {
         target: (groupId, opts) => ({ groupId, approvalOff: opts.joinAppr === false }),
         when: (target) => target.approvalOff,
     });
+}
+
+/**
+ * Name each person Zalo did not add to a group, and why.
+ *
+ * @param {object} result - the raw reply of `createGroup` or `addUserToGroup`
+ */
+function warnNotAdded(result) {
+    const failed = (result?.errorMembers ?? []).map(String);
+    if (!failed.length) return;
+    const reasons = addMemberReasons(result.error_data) ?? {};
+    const why = new Map();
+    for (const [code, ids] of Object.entries(result.error_data ?? {}))
+        for (const id of Array.isArray(ids) ? ids : []) why.set(String(id), reasons[code] ?? `Zalo's code ${code}`);
+    for (const id of failed) warning(`${id} was not added${why.has(id) ? `: ${why.get(id)}` : ""}`);
 }
 
 /**

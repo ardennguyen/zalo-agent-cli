@@ -11,7 +11,7 @@
  * confirmation.
  *
  * `verified` says whether the entry's reply has been seen on a live account. An entry that is not verified has its
- * request shape unconfirmed (for the emoji-status pair, only its path and the presence of `params` are known), so a
+ * request shape unconfirmed, so a
  * failure of it says "not accepted", not "broken".
  */
 import { CallError, CallUsageError, arg, buildCall, list, num, runCall } from "./web-call.js";
@@ -655,8 +655,18 @@ export const READS = {
         path: "/api/v1/emoji-status/friends",
         cmd: 16301,
         what: "The emoji statuses friends have set",
-        args: [],
-        body: (_a, ctx) => ({ imei: ctx.imei }),
+        args: [
+            arg("version", "number", "the `version` of an earlier reply (0 for all)"),
+            arg("maxEmojiStatusId", "number", "the `maxEmojiStatusId` of an earlier reply"),
+            arg("fromUid", "string", "the `lastUid` of the page before"),
+            arg("page", "number", "only this page, from 0"),
+        ],
+        body: (a) => ({
+            version: a.version ?? 0,
+            fromUid: a.fromUid ?? "",
+            maxEmojiStatusId: a.maxEmojiStatusId ?? 0,
+            page: a.page ?? 0,
+        }),
         verified: true,
     },
     "emoji-status-config": {
@@ -664,8 +674,9 @@ export const READS = {
         path: "/api/v1/emoji-status/resource-config",
         cmd: 16300,
         what: "The emoji status resources the client may offer",
-        args: [],
-        body: (_a, ctx) => ({ imei: ctx.imei }),
+        args: [arg("version", "number", "the resource version wanted (Zalo's settings name the current one)")],
+        // With no version, the request a live account has answered.
+        body: (a, ctx) => (a.version === undefined ? { imei: ctx.imei } : { version: a.version }),
         verified: true,
     },
 };
@@ -794,6 +805,29 @@ export const READ_PAGERS = {
             });
             const data = r.first ? { ...r.first, items: r.items } : null;
             if (data && Object.hasOwn(data, "hasMore")) data.hasMore = !r.complete;
+            return { data, paging: r };
+        },
+    },
+    // On while `loadMore`, each page after the first naming the last person of the page before. A page that adds to the
+    // list (type 4) keeps the version asked with; any other kind says the version to go on with.
+    "emoji-status-friends": {
+        asked: ["page", "fromUid", "version", "maxEmojiStatusId"],
+        walk: async (call) => {
+            const PAGING = 4;
+            const r = await readAllPages({
+                fetch: (page, held) => call({ ...held, page }),
+                items: (reply) => (Array.isArray(reply?.emojiStatuses) ? reply.emojiStatuses : []),
+                more: (reply) => moreFlag(reply?.loadMore),
+                next: (reply, _got, held) => ({
+                    ...(Number(reply.type) === PAGING
+                        ? held
+                        : { version: reply.version, maxEmojiStatusId: reply.maxEmojiStatusId }),
+                    fromUid: String(reply.lastUid ?? ""),
+                }),
+                firstPage: 0,
+                firstCursor: { version: 0, maxEmojiStatusId: 0, fromUid: "" },
+            });
+            const data = r.first ? { ...r.first, emojiStatuses: r.items, loadMore: !r.complete } : null;
             return { data, paging: r };
         },
     },

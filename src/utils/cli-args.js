@@ -49,6 +49,9 @@ export function parseLanguage(value) {
     throw new Error(`language must be one of: ${Object.keys(UPDATE_LANG).join(", ").toLowerCase()}`);
 }
 
+/** The longest text Zalo takes with a report. */
+export const REPORT_TEXT_LIMIT = 1000;
+
 /** The reasons `msg report` accepts, by name. */
 export const REPORT_REASONS = Object.freeze({
     sensitive: REPORT_REASON.SENSITIVE,
@@ -67,7 +70,7 @@ export const REPORT_REASONS = Object.freeze({
  * @param {string} reason - sensitive | annoy | fraud | other
  * @param {string} [content] - required with `other`, refused otherwise
  * @returns {{reason: number, content?: string}}
- * @throws {Error} for an unknown reason, `other` without text, or text with any other reason
+ * @throws {Error} for an unknown reason, `other` without text or with one too long, or text with any other reason
  */
 export function parseReportReason(reason, content) {
     const key = String(reason).trim().toLowerCase();
@@ -77,6 +80,8 @@ export function parseReportReason(reason, content) {
     const text = content === undefined ? "" : String(content).trim();
     if (key === "other") {
         if (!text) throw new Error('--reason other needs the details: add --content "<what happened>"');
+        if (text.length > REPORT_TEXT_LIMIT)
+            throw new Error(`the details take at most ${REPORT_TEXT_LIMIT} characters (${text.length} given)`);
         return { reason: REPORT_REASONS.other, content: text };
     }
     if (text) throw new Error(`--content is only sent with --reason other; "${key}" carries no text`);

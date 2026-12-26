@@ -1637,6 +1637,41 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         assert.equal(removed.success, true);
     });
 
+    it("zalo_reminder takes days, yearly and only me, and hands on just what was given", async () => {
+        const calls = [];
+        const record = (name) => async (opts) => {
+            calls.push([name, opts]);
+            return { id: "r1" };
+        };
+        const { server } = register({
+            api: { createReminder: record("create"), editReminder: record("edit") },
+        });
+        const base = { threadId: "g1", threadType: "group", title: "T", time: 1800000000000 };
+        const weekly = payloadOf(await server.call("zalo_reminder", { action: "create", ...base, days: ["MO"] }));
+        assert.equal(weekly.repeat, "weekly", "days alone mean weekly");
+        const yearly = { action: "create", ...base, repeat: "yearly", onlyMe: true };
+        assert.equal(payloadOf(await server.call("zalo_reminder", yearly)).repeat, "yearly");
+        await server.call("zalo_reminder", { action: "edit", reminderId: "r1", ...base });
+        const at = { title: "T", startTime: 1800000000000 };
+        assert.deepEqual(calls, [
+            ["create", { ...at, emoji: "⏰", days: ["MO"] }],
+            ["create", { ...at, emoji: "⏰", repeat: 4, onlyMe: true }],
+            // Red if an edit named a repeat nobody asked for: it would reset the reminder's own.
+            ["edit", { ...at, topicId: "r1" }],
+        ]);
+        const bad = await server.call("zalo_reminder", { action: "create", ...base, repeat: "daily", days: ["MO"] });
+        assert.match(bad.content[0].text, /weekly repeat only/);
+        assert.equal(calls.length, 3, "nothing was sent");
+    });
+
+    it("zalo_reminder answer is a group's only and needs an answer", async () => {
+        const { server } = register({ api: {} });
+        const ask = async (args) =>
+            (await server.call("zalo_reminder", { action: "answer", reminderId: "r1", ...args })).content[0].text;
+        assert.match(await ask({ threadId: "u1", threadType: "dm", answer: "accept" }), /Only a group/);
+        assert.match(await ask({ threadId: "g1", threadType: "group" }), /answer is required/);
+    });
+
     it("zalo_note dispatches create, edit, and list", async () => {
         const calls = [];
         const { server } = register({
@@ -1755,6 +1790,79 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         calls.length = 0;
         await server.call("zalo_reminder", { action: "list", threadId: "u1", threadType: "dm", page: 2, count: 2 });
         assert.deepEqual(calls, [[{ page: 2, count: 2 }, "u1", 0]]);
+    });
+
+    it("zalo_reminder list says why it could not read, instead of an empty list", async () => {
+        const refuse = async () => {
+            throw new Error("Not a member");
+        };
+        const { server } = register({ api: { getListReminder: refuse } });
+        for (const paging of [{}, { page: 1 }]) {
+            const r = await server.call("zalo_reminder", {
+                action: "list",
+                threadId: "g1",
+                threadType: "group",
+                ...paging,
+            });
+            assert.equal(r.isError, true);
+            assert.match(r.content[0].text, /Not a member/);
+        }
+    });
+
+    it("zalo_note removes a note only when confirmed, and lists a DM's pins", async () => {
+        const removed = [];
+        const { server } = register({
+            api: {
+                removeNote: async (...args) => removed.push(args),
+                getFriendBoardList: async () => ({ data: [{ id: "7", type: 2, params: '{"title":"hi"}' }] }),
+            },
+        });
+        const remove = { action: "remove", groupId: "g1", noteId: "41" };
+        const held = await server.call("zalo_note", remove);
+        assert.equal(held.isError, true);
+        assert.deepEqual(removed, []);
+        assert.equal(payloadOf(await server.call("zalo_note", { ...remove, confirm: true })).success, true);
+        assert.deepEqual(removed, [["41", "g1"]]);
+        const pins = payloadOf(await server.call("zalo_note", { action: "list", threadId: "u1", threadType: "dm" }));
+        assert.deepEqual(pins.items, [{ boardType: 2, data: { id: "7", type: 2, params: { title: "hi" } } }]);
+    });
+
+    it("zalo_poll takes 2 to 30 options, pins on request, and names the voters with details", async () => {
+        const sent = [];
+        const { server } = register({
+            api: {
+                createPoll: async (opts) => {
+                    sent.push(opts);
+                    return { poll_id: 1 };
+                },
+                getPollDetail: async () => ({ poll_id: 1, options: [{ voters: ["u8", "u9"] }, { voters: ["u8"] }] }),
+                zpwServiceMap: {},
+                getGroupMembersInfo: async () => ({ profiles: { u8_0: { zaloName: "Lan" } } }),
+            },
+        });
+        const create = (n, more) => {
+            const options = Array.from({ length: n }, (_, i) => `o${i}`);
+            return server.call("zalo_poll", { action: "create", groupId: "g1", question: "Q", options, ...more });
+        };
+        assert.equal((await create(1)).isError, true);
+        assert.match((await create(31)).content[0].text, /at most 30/);
+        // The poll exists by then: a pin that fails (no board host here) is said, not thrown.
+        const pinned = payloadOf(await create(30, { pin: true }));
+        assert.deepEqual([pinned.success, typeof pinned.pinError], [true, "string"]);
+        assert.equal("pinError" in payloadOf(await create(2)), false);
+        assert.deepEqual(
+            sent.map((o) => o.pin),
+            [true, undefined],
+        );
+        const info = payloadOf(await server.call("zalo_poll", { action: "info", pollId: 1, details: true }));
+        assert.deepEqual(
+            info.voters.map((v) => [v.userId, v.zaloName]),
+            [
+                ["u8", "Lan"],
+                ["u9", null],
+            ],
+        );
+        assert.equal("voters" in payloadOf(await server.call("zalo_poll", { action: "info", pollId: 1 })), false);
     });
 
     it("zalo_poll dispatches create, info, vote, unvote, add_options, lock, and share", async () => {
@@ -2530,6 +2638,12 @@ describe("zalo_group", () => {
             failed: [U2],
             errorData: { 270: [U2] },
         });
+        // A code whose meaning is known is also said in words.
+        const waiting = groupApi({ addUserToGroup: { errorMembers: [U2], error_data: { 240: [U2] } } });
+        assert.deepEqual(
+            payloadOf(await call(waiting, { action: "add_members", groupId: G, userIds: [U1, U2] })).reasons,
+            { 240: "waiting for an admin's approval" },
+        );
         // Zalo's reply is a success even when it took nobody; the tool must not say so.
         const all = await call(groupApi({ addUserToGroup: { errorMembers: [U1], error_data: { 270: [U1] } } }), {
             action: "add_members",

@@ -115,6 +115,19 @@ describe("getGroupHistory", () => {
         await assert.rejects(getStoredMessagesAround(api, GID, "not-an-id"), /Not a msgId/);
     });
 
+    it("marks My Documents, and only it", async () => {
+        fake.route("/api/cm/getrecentv2", () => page([]));
+        const info = api.getContext().loginInfo;
+        const had = info.send2me_id;
+        info.send2me_id = GID;
+        try {
+            await getGroupHistory(api, GID, 1, { delayMs: 0 });
+            assert.equal(storeCalls()[0].params.isOA, 1);
+        } finally {
+            info.send2me_id = had;
+        }
+    });
+
     it("strips the leading g from a group id", async () => {
         fake.route("/api/cm/getrecentv2", () => page([]));
         await getGroupHistory(api, `g${GID}`, 1, { delayMs: 0 });

@@ -109,7 +109,7 @@ export const AVATAR_LIST = Object.freeze({
     path: "/api/social/avatar-list",
     cmd: 12451,
     method: "get",
-    body: (a) => ({ page: a.page, albumId: "0", count: a.count }),
+    body: (a) => ({ page: a.page, albumId: "0", count: a.count, ...(a.photoId && { photoId: a.photoId }) }),
     reply: "session",
 });
 
@@ -310,9 +310,10 @@ export function profileMethods(s) {
          *
          * @param {number} [count] - avatars per page (50)
          * @param {number} [page] - the page, from 1
+         * @param {string} [photoId] - `nextPhotoId` of the page before, for a page after the first
          * @returns {Promise<object>}
          */
-        getAvatarList: (count = 50, page = 1) => s.call(AVATAR_LIST, { count, page }),
+        getAvatarList: (count = 50, page = 1, photoId = undefined) => s.call(AVATAR_LIST, { count, page, photoId }),
 
         /**
          * A user's full-size avatar.

@@ -8,11 +8,36 @@ import { parseIntAtLeast } from "../utils/parse-options.js";
 import { groupReminderPage, PAGE_SIZE } from "../zalo/api/boards.js";
 import { allReminders } from "../core/list-all.js";
 import { THREAD_TYPE } from "../zalo/enums.js";
+import { REPEAT_MODES, repeatFields, repeatOf, weekdays } from "../zalo/repeat-rule.js";
+import { ENUMS, callWrite } from "../zalo/writes.js";
+import { describeZaloError } from "../core/sync-v2/board.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 
-/** Repeat mode labels matching Zalo's reminder repeat modes. */
-const REPEAT_MODES = { none: 0, daily: 1, weekly: 2, monthly: 3 };
-const REPEAT_LABELS = { 0: "None", 1: "Daily", 2: "Weekly", 3: "Monthly" };
+/** How a reminder repeats, for a person: "Weekly (MO, WE)", "None"; and whether only its maker is reminded. */
+function repeatLabel(reminder) {
+    const { mode, days, onlyMe } = repeatOf(reminder);
+    const name = mode[0].toUpperCase() + mode.slice(1);
+    return `${name}${days.length ? ` (${days.join(", ")})` : ""}${onlyMe ? " | Only me" : ""}`;
+}
+
+/**
+ * The repeat fields of `create` and `edit` from their options.
+ *
+ * @param {{repeat?: string, days?: string, onlyMe?: boolean}} opts
+ * @returns {{repeat?: number, days?: string[], onlyMe?: boolean}}
+ * @throws {Error} for a repeat or a day that does not exist
+ */
+function repeatOptions(opts) {
+    const out = {};
+    if (opts.repeat !== undefined) {
+        if (!Object.hasOwn(REPEAT_MODES, opts.repeat))
+            throw new Error(`Invalid repeat mode: "${opts.repeat}". Valid: ${Object.keys(REPEAT_MODES).join(", ")}`);
+        out.repeat = REPEAT_MODES[opts.repeat];
+    }
+    if (opts.days !== undefined) out.days = weekdays(String(opts.days).split(","));
+    if (opts.onlyMe !== undefined) out.onlyMe = opts.onlyMe;
+    return out;
+}
 
 /** Parse a datetime string into Unix timestamp (ms). Accepts ISO or "YYYY-MM-DD HH:mm". */
 function parseTime(str) {
@@ -37,14 +62,12 @@ export function registerReminderCommands(program) {
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
         .option("--time <datetime>", 'Reminder time: "YYYY-MM-DD HH:mm" (default: now)')
         .option("--emoji <emoji>", "Emoji icon", "⏰")
-        .option("--repeat <mode>", "Repeat: none, daily, weekly, monthly", "none")
+        .option("--repeat <mode>", "Repeat: none, daily, weekly, monthly, yearly (default: none, weekly with --days)")
+        .option("--days <list>", "Days of a weekly repeat, e.g. mo,we,fr")
+        .option("--only-me", "Remind only you: nobody else in the chat sees it")
         .action(async (threadId, title, opts) => {
             try {
-                const repeatMode = REPEAT_MODES[opts.repeat];
-                if (repeatMode === undefined) {
-                    error(`Invalid repeat mode: "${opts.repeat}". Valid: none, daily, weekly, monthly`);
-                    return;
-                }
+                const repeats = repeatOptions(opts);
                 let startTime = Date.now();
                 if (opts.time) {
                     startTime = parseTime(opts.time);
@@ -54,7 +77,7 @@ export function registerReminderCommands(program) {
                     }
                 }
                 const result = await getApi().createReminder(
-                    { title, emoji: opts.emoji, startTime, repeat: repeatMode },
+                    { title, emoji: opts.emoji, startTime, ...repeats },
                     threadId,
                     Number(opts.type),
                 );
@@ -63,7 +86,9 @@ export function registerReminderCommands(program) {
                     const id = result.reminderId || result.id || "?";
                     info(`Reminder ID: ${id}`);
                     info(`Time: ${new Date(startTime).toLocaleString()}`);
-                    if (repeatMode > 0) info(`Repeat: ${REPEAT_LABELS[repeatMode]}`);
+                    const { repeat, extra } = repeatFields(repeats);
+                    const label = repeatLabel({ repeat, ...extra });
+                    if (label !== "None") info(`Repeat: ${label}`);
                 });
             } catch (e) {
                 error(`Create reminder failed: ${e.message}`);
@@ -84,24 +109,20 @@ export function registerReminderCommands(program) {
             try {
                 let result;
                 let note = null;
-                try {
-                    const count = opts.count ?? PAGE_SIZE;
-                    const page = opts.page ?? 1;
-                    if (opts.count === undefined && opts.page === undefined) {
-                        // No page asked: every page, one request at a time (src/core/list-all.js).
-                        const all = await allReminders(getApi(), threadId, Number(opts.type));
-                        result = all.reminders;
-                        note = all.paging.note;
-                    } else {
-                        // A group's page 2 and later carry the last id of the page before, as Zalo pages them (and
-                        // as zalo_reminder does); a DM's have no cursor (Zalo always sends 0 there).
-                        result =
-                            Number(opts.type) === THREAD_TYPE.GROUP
-                                ? await groupReminderPage(getApi(), threadId, page, count)
-                                : await getApi().getListReminder({ page, count }, threadId, Number(opts.type));
-                    }
-                } catch {
-                    result = null;
+                const count = opts.count ?? PAGE_SIZE;
+                const page = opts.page ?? 1;
+                if (opts.count === undefined && opts.page === undefined) {
+                    // No page asked: every page, one request at a time (src/core/list-all.js).
+                    const all = await allReminders(getApi(), threadId, Number(opts.type));
+                    result = all.reminders;
+                    note = all.paging.note;
+                } else {
+                    // A group's page 2 and later carry the last id of the page before, as Zalo pages them (and
+                    // as zalo_reminder does); a DM's have no cursor (Zalo always sends 0 there).
+                    result =
+                        Number(opts.type) === THREAD_TYPE.GROUP
+                            ? await groupReminderPage(getApi(), threadId, page, count)
+                            : await getApi().getListReminder({ page, count }, threadId, Number(opts.type));
                 }
                 if (note) warning(note);
                 const items = Array.isArray(result) ? result : [];
@@ -116,14 +137,14 @@ export function registerReminderCommands(program) {
                         const id = r.reminderId || r.id || "?";
                         const title = r.params?.title || "?";
                         const time = new Date(r.startTime).toLocaleString();
-                        const repeat = REPEAT_LABELS[r.repeat] || "None";
+                        const repeat = repeatLabel(r);
                         const emoji = r.emoji || "";
                         console.log(`  ${emoji} [${id}] ${title}`);
                         console.log(`     Time: ${time} | Repeat: ${repeat}`);
                     }
                 });
             } catch (e) {
-                error(`List reminders failed: ${e.message}`);
+                error(`List reminders failed: ${describeZaloError(e)}`);
             }
         });
 
@@ -140,7 +161,7 @@ export function registerReminderCommands(program) {
                     info(`Reminder ID: ${id}`);
                     info(`Created: ${new Date(result.createTime).toLocaleString()}`);
                     info(`Time: ${new Date(result.startTime).toLocaleString()}`);
-                    info(`Repeat: ${REPEAT_LABELS[result.repeat] || "None"}`);
+                    info(`Repeat: ${repeatLabel(result)}`);
                     info(`Creator: ${result.creatorId}`);
                     if (result.responseMem) {
                         info(
@@ -173,15 +194,35 @@ export function registerReminderCommands(program) {
         });
 
     reminder
+        .command("answer <reminderId> <groupId> <answer>")
+        .description("Answer a group reminder: accept, reject, or none to take the answer back (the group sees it)")
+        .action(async (reminderId, groupId, answer) => {
+            try {
+                if (!Object.hasOwn(ENUMS.rsvp, answer)) {
+                    error(`Invalid answer: "${answer}". Valid: ${Object.keys(ENUMS.rsvp).join(", ")}`);
+                    return;
+                }
+                const args = { groupId, eventId: reminderId, type: answer };
+                const result = await callWrite(getApi(), "topic-response", args);
+                output(result, program.opts().json, () => success(`Answered reminder ${reminderId}: ${answer}`));
+            } catch (e) {
+                error(`Answer reminder failed: ${e.message}`);
+            }
+        });
+
+    reminder
         .command("edit <reminderId> <threadId> <title>")
         .description("Edit a reminder")
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
         .option("--time <datetime>", 'New time: "YYYY-MM-DD HH:mm"')
         .option("--emoji <emoji>", "New emoji icon")
-        .option("--repeat <mode>", "Repeat: none, daily, weekly, monthly")
+        .option("--repeat <mode>", "Repeat: none, daily, weekly, monthly, yearly")
+        .option("--days <list>", "Days of a weekly repeat, e.g. mo,we,fr")
+        .option("--only-me", "Remind only you")
+        .option("--no-only-me", "Remind everyone in the chat")
         .action(async (reminderId, threadId, title, opts) => {
             try {
-                const editOpts = { title, topicId: reminderId };
+                const editOpts = { title, topicId: reminderId, ...repeatOptions(opts) };
                 if (opts.emoji) editOpts.emoji = opts.emoji;
                 if (opts.time) {
                     const ts = parseTime(opts.time);
@@ -190,14 +231,6 @@ export function registerReminderCommands(program) {
                         return;
                     }
                     editOpts.startTime = ts;
-                }
-                if (opts.repeat) {
-                    const mode = REPEAT_MODES[opts.repeat];
-                    if (mode === undefined) {
-                        error(`Invalid repeat mode: "${opts.repeat}". Valid: none, daily, weekly, monthly`);
-                        return;
-                    }
-                    editOpts.repeat = mode;
                 }
                 const result = await getApi().editReminder(editOpts, threadId, Number(opts.type));
                 output(result, program.opts().json, () => success(`Reminder ${reminderId} updated`));

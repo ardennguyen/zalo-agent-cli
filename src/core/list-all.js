@@ -102,6 +102,28 @@ export async function allGroupBlocked(api, groupId, { count = 50 } = {}) {
 }
 
 /**
+ * The group invitations received, every page: on while the page says `hasMore`, each page after the first naming the
+ * last group of the page before.
+ *
+ * @param {object} api
+ * @returns {Promise<object>} the first page's reply with every page's `invitations`, `hasMore` false at the end, and
+ *   `paging`
+ */
+export async function allInviteBoxes(api) {
+    const groupOf = (inv) => inv?.groupInfo?.groupId;
+    const r = await readAllPages({
+        fetch: (page, lastGroupId) => api.getGroupInviteBoxList({ page, lastGroupId }),
+        items: (reply) => (Array.isArray(reply?.invitations) ? reply.invitations : []),
+        more: (reply) => Boolean(reply?.hasMore),
+        next: (_reply, got) => groupOf(got.at(-1)) ?? null,
+        key: (inv) => groupOf(inv) ?? JSON.stringify(inv),
+        firstPage: 0,
+    });
+    if (!r.items.length) return nothing(r);
+    return { ...r.first, invitations: r.items, hasMore: !r.complete, paging: pagingOf(r) };
+}
+
+/**
  * A group seen through its invite link, with every member page: on while the page says `hasMoreMember`, joining the
  * pages' `currentMems`.
  *
@@ -150,15 +172,21 @@ export async function inviteInfoAll(fetchPage, mcount) {
 }
 
 /**
- * The account's whole avatar gallery: on while the page says `hasMore`, joining the pages' `photos`.
+ * The account's whole avatar gallery: on while the page says `hasMore`, each later page naming the `nextPhotoId` of the
+ * page before, joining the pages' `photos`.
  *
  * @param {object} api
  * @param {{count?: number}} [opts] - per request (50)
  * @returns {Promise<object>} the first page's reply with every page's `photos`, `hasMore` 0, and `paging`
  */
 export async function allAvatars(api, { count = 50 } = {}) {
+    let photoId;
     const r = await readAllPages({
-        fetch: (page) => api.getAvatarList(count, page),
+        fetch: async (page) => {
+            const reply = await api.getAvatarList(count, page, photoId);
+            photoId = reply?.nextPhotoId ? String(reply.nextPhotoId) : undefined;
+            return reply;
+        },
         items: (reply) => (Array.isArray(reply?.photos) ? reply.photos : []),
         more: (reply) => Number(reply?.hasMore) > 0 || reply?.hasMore === true,
         key: (p) => p?.photoId ?? JSON.stringify(p),

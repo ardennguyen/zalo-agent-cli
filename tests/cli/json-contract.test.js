@@ -119,6 +119,8 @@ export const FAILS_OFFLINE = {
     "presence park": "asks a running daemon's channel",
     "presence resume": "asks a running daemon's channel",
     "session renew": "asks a running daemon's channel",
+    "group unpin-item":
+        "needs the item among the group's pins, a raw request the fake replies do not cover (tests/unit/msg-pin.test.js)",
     "sync-cloud": "needs the account's zCloud viewer key, which only a real zCloud subscription hands out",
     "conv unhide": "needs the hidden-chat PIN typed by a person (no terminal and no --pin-stdin here: exit 2)",
     "conv hidden-pin": "needs the hidden-chat PINs typed by a person (no terminal and no --pin-stdin here: exit 2)",
@@ -238,6 +240,7 @@ const argvTable = () => ({
     "profile lang": ["vi"],
     "poll create": [FAKE_GROUP_ID, "Fake question", "A", "B"],
     "reminder create": [FAKE_PEER_ID, "Fake reminder", "--time", "2099-01-01 09:00"],
+    "reminder answer": ["1", FAKE_GROUP_ID, "accept"],
     "reminder edit": ["1", FAKE_PEER_ID, "Fake reminder", "--time", "2099-01-01 09:00"],
     "auto-reply create": ["Fake reply"],
     "auto-reply update": ["1", "Fake reply"],

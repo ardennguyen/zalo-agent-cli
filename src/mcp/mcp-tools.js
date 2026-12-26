@@ -2858,22 +2858,29 @@ export function registerTools(
             title: "React to a Zalo Message",
             description:
                 "React to a message (`msgId`) with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. Or `remove`: takes your own back. Needs the message's `cliMsgId` (from the cache or the send reply), else nothing is sent.",
-            inputSchema: z.object({
-                allowUnknown: allowUnknownInput(),
-                msgId: z
-                    .string()
-                    .min(1)
-                    .describe("msgId of the message (from zalo_get_messages, zalo_get_history or zalo_send_message)"),
-                threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
-                reaction: z
-                    .string()
-                    .min(1)
-                    .optional()
-                    .describe("Reaction code (see the tool description), not an emoji"),
-                remove: z.boolean().optional().describe("true: take back your reactions on it, instead of `reaction`"),
-                threadType: threadTypeSchema,
-                cliMsgId: cliMsgIdSchema,
-            }),
+            inputSchema: z
+                .object({
+                    allowUnknown: allowUnknownInput(),
+                    msgId: z
+                        .string()
+                        .min(1)
+                        .describe(
+                            "msgId of the message (from zalo_get_messages, zalo_get_history or zalo_send_message)",
+                        ),
+                    threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
+                    reaction: z
+                        .string()
+                        .min(1)
+                        .optional()
+                        .describe("Reaction code (see the tool description), not an emoji"),
+                    remove: z
+                        .boolean()
+                        .optional()
+                        .describe("true: take back your reactions on it, instead of `reaction`"),
+                    threadType: threadTypeSchema,
+                    cliMsgId: cliMsgIdSchema,
+                })
+                .refine((v) => Boolean(v.reaction) !== (v.remove === true), "Give either `reaction` or `remove: true`"),
         },
         async ({ msgId, threadId: threadIdIn, reaction, remove, threadType: threadTypeIn, cliMsgId }) => {
             if (Boolean(reaction) === (remove === true))

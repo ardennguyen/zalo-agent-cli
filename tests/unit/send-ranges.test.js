@@ -13,6 +13,7 @@ import { botSendRefusal } from "../../src/mcp/bot-threads.js";
 import { ID_GUARDS } from "../../src/mcp/known-id-guard.js";
 import { checkRanges, numberingRestarts } from "../../src/zalo/format/ranges.js";
 import { splitMessage } from "../../src/zalo/format/split-message.js";
+import { IMAGES } from "../fixtures/index.js";
 import { checkOffline, requestsTo, seedAccount, seedThread } from "./support/offline-cli.js";
 import { tool } from "./support/mcp-send-harness.js";
 
@@ -204,7 +205,7 @@ describe("zalo_send_message with styles and mentions", () => {
 
     it("a styled caption of a picture asks for its own message; an unstyled one stays on the picture", async () => {
         const { sent, call } = tool();
-        const files = [{ data: Buffer.from("x").toString("base64"), name: "a.png" }];
+        const files = [IMAGES.png.path];
         const styled = await call({ threadId: "g1", text: "look", styles: [s(0, 4, "b")], files });
         assert.ok(styled.body, styled.text);
         assert.equal(sent[0].content.captionApart, true);

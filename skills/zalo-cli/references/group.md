@@ -1,4 +1,4 @@
-# Groups — `group` (35 commands)
+# Groups — `group` (38 commands)
 
 Part of the [zalo-agent command reference](commands.md). Global flags, exit codes, the confirmation guard and ids per account: [global.md](global.md).
 
@@ -9,7 +9,7 @@ Part of the [zalo-agent command reference](commands.md). Global flags, exit code
 | `info <groupId>` | Show raw group details. A group Zalo answers as disbanded (listed in `removedsGroup`, or error 161 / not-a-member) is recorded as gone and its local history purged (or kept flagged), as Zalo does: see `groups.onLeave` in [configuration.md](https://github.com/ardennguyen/zalo-agent-cli/blob/main/docs/configuration.md#leaving-a-group-groupsonleave). |
 | `history <groupId> [-n, --count <n>]` | Get group chat messages (every message the store serves, unless `-n` caps the count) from Zalo's cloud-message store (`cm/getrecentv2`), normalized into clean JSON (msgId, sender, content, timestamp, mentions, quotes), newest first. The store serves only messages since this login: older ones are withheld, and then `filtered` is `true` and `hasMore` is `false` — withheld is not retrievable here. `zalo-agent sync` restores older history from the phone, and `msg history <groupId> -t 1` reads the cache it fills. Reads nothing from or into the local cache itself. |
 | `members <groupId> [--details]` | List member user IDs (extracted from the group's `memVerList`, since the API's `memberIds` field is always empty). `--details` gives an object per member instead: `userId`, `displayName`, `alias`, `zaloName`, `avatar`, `role` (`owner`, `admin`, `member`), asking Zalo for every profile, 50 per request. A disbanded group is recorded as gone, as for `info`. |
-| `add-member <groupId> <userIds...>` | Add members. |
+| `add-member <groupId> <userIds...>` | Add members. Each person Zalo did not add is named with the reason (does not take messages from strangers, the group is full, waiting for approval, invited instead, ...); `create` does the same. |
 | `remove-member <groupId> <userIds...>` | Remove members. |
 | `rename <groupId> <name>` | Rename the group. |
 | `avatar <groupId> [imagePath] [--url <url>] [--file-id <fileId>]` | Change the group's avatar image: a path, an image downloaded from `--url` (public addresses only), or one stored with `file put` (`--file-id`). |
@@ -32,7 +32,10 @@ Part of the [zalo-agent command reference](commands.md). Global flags, exit code
 | `blocked <groupId> [-c, --count <n>] [-p, --page <n>]` | List blocked members. With neither option every page is read, one request at a time, while Zalo says `has_more`; `-c` and/or `-p` read that one page (50 a page, page 1, by default). |
 | `note-create <groupId> <title> [--pin]` | Create a group note; `--pin` pins it. |
 | `note-edit <groupId> <noteId> <title> [--pin]` | Edit an existing note. |
-| `invite-boxes` | List group invitations you've received (not yet accepted/declined). |
+| `note-remove <groupId> <noteId>` | Remove a group note, for everyone. Guarded: exit 2 without `--yes`. |
+| `pin-item <groupId> <itemId> [-k, --kind note\|poll\|reminder]` | Pin a note (the default), a poll or a reminder to the top of the group. A message is pinned with `msg pin`; `msg pins` lists what is pinned. |
+| `unpin-item <groupId> <itemId> [-k, --kind note\|poll\|reminder]` | Unpin it. Refuses when it is not pinned. |
+| `invite-boxes [-p, --page <n>]` | List group invitations you've received (not yet accepted/declined): every page, or only the one named. |
 | `join-invite <groupId>` | Accept an invitation from the invite box. |
 | `delete-invite <groupIds...> [--block]` | Delete invitation(s) from the invite box; `--block` also blocks future invites from those groups. |
 | `invite-to <userId> <groupIds...>` | Invite a user to one or more groups you're in. |

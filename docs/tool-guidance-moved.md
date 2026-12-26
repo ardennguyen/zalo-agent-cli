@@ -50,9 +50,9 @@ carries a bullet, delete it here; when the list is empty, delete this file.
   the new version; when the list changed meanwhile they read it again and retry once.
 - `zalo_read` `sticker-category` reads one sticker category (zalo_sticker only searches and details).
 - `zalo_group` `settings` flags are the CLI's `group settings --<flag>` / `--no-<flag>`.
-- Per-action levels of the Behaviour rules for the board tools: `zalo_reminder` list, info, responses read; create is
-  answering (`reply`); edit, remove change what is there (`full`). `zalo_note` list reads; create is `reply`; edit,
-  pin_message, unpin_message are `full`. `zalo_poll` info reads; create, vote, unvote, add_options, share are `reply`;
+- Per-action levels of the Behaviour rules for the board tools: `zalo_reminder` list, info, responses read; create and
+  answer are answering (`reply`); edit, remove change what is there (`full`). `zalo_note` list reads; create is `reply`; edit,
+  remove, pin_item, unpin_item, pin_message, unpin_message are `full`. `zalo_poll` info reads; create, vote, unvote, add_options, share are `reply`;
   lock is `full`.
 
 ## zalo-guarded-actions

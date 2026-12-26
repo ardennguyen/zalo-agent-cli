@@ -315,8 +315,8 @@ Engine này đăng ký **39 MCP tools** trong `src/mcp/mcp-tools.js`: 38 tool ch
 | `zalo_lookup_user` | Tra cứu người dùng Zalo theo số điện thoại, username, `userId`, hoặc xem hồ sơ tài khoản đang đăng nhập (`self: true`) |
 | `zalo_forward_message` | Chuyển tiếp một tin nhắn đã có trong cache (`msgId`) sang DM hoặc nhóm khác (tương đương `msg forward`) |
 | `zalo_delete_message` | Xóa tin nhắn ở phía bạn (`everyone: false`) hoặc xóa với mọi người trong nhóm (`everyone: true`) |
-| `zalo_reminder` | Tạo, liệt kê, xem chi tiết, xem phản hồi, sửa hoặc xóa nhắc hẹn trong DM hoặc nhóm |
-| `zalo_note` | Tạo/sửa ghi chú nhóm, liệt kê bảng tin nhóm, hoặc ghim/bỏ ghim tin nhắn văn bản trong cache |
+| `zalo_reminder` | Tạo, liệt kê, xem chi tiết, xem phản hồi, trả lời, sửa hoặc xóa nhắc hẹn trong DM hoặc nhóm |
+| `zalo_note` | Tạo/sửa/xóa ghi chú nhóm, liệt kê bảng tin nhóm, hoặc ghim/bỏ ghim ghi chú, bình chọn, nhắc hẹn hay tin nhắn trong cache |
 | `zalo_poll` | Tạo, xem chi tiết, bình chọn, rút bình chọn, thêm phương án, khóa hoặc chia sẻ bình chọn nhóm |
 | `zalo_wait_for_message` | Chờ tin nhắn mới tiếp theo trong buffer theo cơ chế long-poll (0% CPU, không cần vòng lặp polling; tương đương `GET /events/wait`) |
 | `zalo_label` | Liệt kê, tạo, đổi tên, xoá, gắn, gỡ hoặc cập nhật nhãn hội thoại (ví dụ `"Nội bộ"`, `"Khách hàng"`, `"Đối tác"`) |
@@ -417,7 +417,7 @@ Thông tin xác thực Official Account được lưu riêng tại `~/.zalo-agen
 
 ## Tham chiếu nhanh lệnh CLI (qua `npx zalo-agent <lệnh>`)
 
-Thêm `--json` vào bất kỳ lệnh nào để nhận kết quả JSON phục vụ tự động hóa. Dưới đây là các lệnh tiêu biểu — tài liệu tham chiếu đầy đủ cho toàn bộ 352 lệnh nằm tại [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
+Thêm `--json` vào bất kỳ lệnh nào để nhận kết quả JSON phục vụ tự động hóa. Dưới đây là các lệnh tiêu biểu — tài liệu tham chiếu đầy đủ cho toàn bộ 358 lệnh nằm tại [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
 
 ### Phiên đăng nhập & bảo trì
 | Lệnh | Mô tả |

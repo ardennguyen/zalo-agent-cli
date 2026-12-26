@@ -52,6 +52,8 @@ describe("parseReportReason", () => {
         assert.deepEqual(parseReportReason("other", "  scam  "), { reason: 0, content: "scam" });
         assert.throws(() => parseReportReason("other"), /needs the details/);
         assert.throws(() => parseReportReason("other", "   "), /needs the details/);
+        assert.equal(parseReportReason("other", "x".repeat(1000)).content.length, 1000);
+        assert.throws(() => parseReportReason("other", "x".repeat(1001)), /at most 1000 characters/);
     });
 
     it("refuses text with any other reason (it would be dropped silently) and unknown reasons", () => {

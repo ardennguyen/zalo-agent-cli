@@ -145,6 +145,7 @@ export const ID_GUARDS = {
             ? [
                   ...(a.userId ? [user(a.userId)] : []),
                   ...(Array.isArray(a.userIds) ? a.userIds.map((u) => user(u, "userIds")) : []),
+                  ...(a.action === "send" && a.groupId ? [{ id: a.groupId, as: "group", field: "groupId" }] : []),
               ]
             : [],
 };
@@ -156,7 +157,7 @@ export const ID_RECORDS = {
     zalo_lookup_user: (a, r) => (a.phone || a.username ? [r?.userId] : []),
     zalo_get_group_members: (_a, r) => idsOf(r?.members),
     zalo_friend: (a, r) => {
-        if (a.action === "find_phones") return idsOf(r?.users);
+        if (a.action === "find_phones" || a.action === "blocked") return idsOf(r?.users);
         if (a.action === "received_requests" || a.action === "sent_requests") return idsOf(r?.requests);
         if (a.action === "suggestions") return idsOf(r?.suggestions);
         return [];

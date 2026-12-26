@@ -185,6 +185,12 @@ export const GUARDS = Object.freeze({
         irreversible: true,
         what: (t) => `close poll ${t.pollId}; nobody can vote on it any more`,
     },
+    "group.removeNote": {
+        cli: "group note-remove",
+        mcp: "zalo_note remove",
+        irreversible: true,
+        what: (t) => `remove note ${t.noteId} from group ${t.groupId}, for everyone`,
+    },
     "reminder.remove": {
         cli: "reminder remove",
         mcp: "zalo_reminder remove",

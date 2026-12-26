@@ -102,6 +102,21 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - Reads `sticker-effect` and `sticker-ai`, write `sticker-sets-update`; not yet run on a live account.
 - **`conv mute -d` takes `1h`, `4h` and `8am`**, the times Zalo offers. `conv muted` and `zalo_conversation` `muted` say
   `mutedUntil` and whether mentions and reminders are silent too.
+- **Friends**: `friend blocked` and `zalo_friend` `blocked` list the people you blocked. A request can say where you know
+  the person from (`friend add --source`, `--group`; `zalo_friend` `send` `source`, `groupId`). With `details: true`,
+  `list` adds `status`, `gender`, `phoneNumber`, `globalId`, `isBlocked`, `closed`; `status` adds `requestSeen` and
+  `addFriendPrivacy`; `received_requests` adds `expired`; `find_phones` adds `avatar` and `isFriend`.
+- **Reminders can repeat on chosen weekdays or every year, remind only you, and be answered**: `reminder create` and
+  `edit` take `--days`, `--repeat yearly` and `--only-me`, and `reminder answer` accepts, rejects or takes the answer
+  back; `zalo_reminder` has `days`, `onlyMe`, `repeat: "yearly"` and the action `answer` (groups only).
+- **Pins of every common kind.** `msg pin` and `zalo_note` `pin_message` take photos, GIFs, doodles, videos, files and
+  links as well as texts. `group pin-item` / `unpin-item` and `zalo_note` `pin_item` / `unpin_item` (`kind`) do a
+  group's notes, polls and reminders. `msg pins` lists what is pinned, and `zalo_note` `list` takes a DM's `threadId`.
+- **A group note can be removed**: `group note-remove`, `zalo_note` `remove`. It is asked about first, as every removal.
+- **Polls**: `--pin` / `pin` pins a new poll (`pinError` says so when it was created but not pinned); `poll info --details` and
+  `zalo_poll` `info` `details` name the voters.
+- **Groups**: `zalo_group` `info` with `details` adds `approvalOn`, `globalId`, `subType`, `status`, `version` and
+  `e2ee`; `blocked` adds `avatar`.
 
 #### Changed
 
@@ -115,6 +130,15 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **More friend events have a name in `listen`** instead of `friend_unknown`: `call_blocked`, `call_unblocked`, `pinned`,
   `unpinned`, `close_friend_added`, `close_friend_removed`, `request_sent`, `friend_list_changed`, `pins_reordered`,
   `pins_changed`, `phone_number_searched`, `phone_number_search_reminder`.
+- **`friend add` to someone who had already asked you** reads the status again and answers `nowFriends: true` when you
+  are friends by now; when that is not confirmed it is still an error, in clearer words.
+- **`group invite-boxes` and `zalo_group` `invite_boxes` read every page** instead of the first; `page` picks one.
+- **`group add-member`, `group create` and their actions say why someone was not added.** The tool's reply adds
+  `reasons` beside `errorData`, only when a code's meaning is known.
+- **`reminder list` and `zalo_reminder` `list` report a refusal from Zalo as an error** instead of an empty list.
+- **`read run emoji-status-friends` reads every page** and takes `version`, `maxEmojiStatusId`, `fromUid` and `page`;
+  `emoji-status-config` takes `version`. The whole avatar gallery is paged by the photo the page before ended at.
+- A poll with more than 30 options and a report text over 1000 characters are refused before anything is sent.
 - **A page of a search for a common word comes back in milliseconds** (#106). With a `limit`, the newest messages are read
   first instead of collecting and sorting every match; a word common only long ago still comes from the index. The
   results and their order are the same.
@@ -134,6 +158,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   receipt changed only the message it names, not the account's earlier ones. One that only the account's own devices sent
   no longer counts as delivered.
 - **A 1-1 pin, a poll and a forced board refresh mark the stored board stale**, so the next `sync-boards` reads it again.
+- **Editing a reminder keeps what you did not name.** The days of a weekly reminder and "only me" are read first and sent
+  back, where an edit left them out before.
 - **A pin too many is refused before it is sent**, with the number Zalo keeps in that tab.
 - **An upload that ran into `--upload-timeout` stops**, so a send reported as failed no longer goes out later.
 - **Pinned conversations in Zalo's order.** A list an earlier version stored upside down is put right by itself after the

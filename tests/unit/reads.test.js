@@ -223,7 +223,15 @@ const CASES = [
     ],
     ["oa-convert-ids", { oaIds: ["1", 2] }, "profile", "/api/social/oa/convertid", "GET", { oa_ids: ["1", "2"] }],
     ["banner-info", {}, "banner", "/api/banner/v1/info", "GET", { imei: IMEI }],
-    ["emoji-status-friends", {}, "emoji_stt", "/api/v1/emoji-status/friends", "GET", { imei: IMEI }],
+    [
+        "emoji-status-friends",
+        {},
+        "emoji_stt",
+        "/api/v1/emoji-status/friends",
+        "GET",
+        { version: 0, fromUid: "", maxEmojiStatusId: 0, page: 0 },
+    ],
+    ["emoji-status-config", { version: 3 }, "emoji_stt", "/api/v1/emoji-status/resource-config", "GET", { version: 3 }],
     ["emoji-status-config", {}, "emoji_stt", "/api/v1/emoji-status/resource-config", "GET", { imei: IMEI }],
 ];
 
@@ -485,6 +493,7 @@ describe("the table", () => {
         assert.deepEqual(
             all.filter((r) => r.verified !== true).map((r) => r.name),
             [
+                "emoji-status-friends",
                 "group-media",
                 "group-media-recent",
                 "mydocs-media",

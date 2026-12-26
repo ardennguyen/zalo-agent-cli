@@ -24,13 +24,13 @@
  * refetches once and retries. The 1-1 version comes from friendboard/list,
  * which getFriendBoardList already calls exactly as captured.
  *
- * Only text messages are pinned: text is the one kind the capture covers, and
- * each other kind carries its own params blob.
+ * Each kind of message carries its own params: the picture, the file's name, the link.
  */
 import { assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { insertMessage } from "../../src/core/db.js";
 import { seedAccount, checkOffline, seedThread, seedMessage, requestsTo, OWN_UID } from "./support/offline-cli.js";
 
 const GROUP = "200000000000000051";
@@ -209,11 +209,79 @@ describe("msg pin", () => {
         });
     });
 
-    it("refuses a non-text message rather than guess its params", async () => {
+    /** Cache a message of `type` with `raw`, pin it, and return the create request's topic. */
+    async function pinOf(id, type, raw) {
+        const msgId = `71000000000${id}`;
+        insertMessage({
+            msgId,
+            threadId: GROUP,
+            senderId: MEMBER,
+            senderName: "Offline Member",
+            text: "[x]",
+            timestamp: 1700000000000 + id,
+            type,
+            raw_data: { src: "listen", cliMsgId: `17000000000${id}`, ...raw },
+        });
+        let topic;
+        await checkOffline(["msg", "pin", msgId], {}, (r) => {
+            const q = only(r, "/api/board/topic/createv2").params;
+            topic = { emoji: q.emoji, ...JSON.parse(q.params) };
+        });
+        const { client_msg_id: c, global_msg_id: g, senderUid, senderName, ...shown } = topic;
+        assert.deepEqual([c, g, senderUid, senderName], [`17000000000${id}`, msgId, MEMBER, "Offline Member"]);
+        return shown;
+    }
+
+    it("a photo, a file, a video, a GIF and a link carry what the pin shows", async () => {
+        const jpg = "https://pic.example/a.jpg";
+        assert.deepEqual(await pinOf(61, "photo", { content: { title: "cap", href: jpg, thumb: `${jpg}?t` } }), {
+            emoji: "🌄",
+            thumb: `${jpg}?t`,
+            title: "cap",
+            msg_type: 32,
+        });
+        const jxl = { content: { href: "https://pic.example/jxl/9/b.jxl?jxlstatus=1" } };
+        assert.deepEqual(await pinOf(62, "photo", jxl), {
+            emoji: "🌄",
+            convertible: "jxl",
+            thumb: "https://pic.example/jpg/9/b.jpg",
+            title: "",
+            msg_type: 32,
+        });
+        const fileParams = '{"fileSize":"12"}';
+        const file = { content: { title: "a.pdf", href: "https://f.example/a.pdf", params: fileParams } };
+        assert.deepEqual(await pinOf(63, "file", file), {
+            emoji: "📎",
+            title: "a.pdf",
+            extra: fileParams,
+            msg_type: 46,
+        });
+        // A restored row keeps its attachment under other names.
+        const video = { attachments: [{ title: "v", url: "https://v.example/v.mp4", thumbUrl: jpg }] };
+        assert.deepEqual(await pinOf(64, "video", video), { emoji: "🎥", thumb: jpg, title: "v", msg_type: 44 });
+        assert.deepEqual(await pinOf(65, "gif", { content: { href: jpg } }), { emoji: "🌄", thumb: jpg, msg_type: 49 });
+        const link = { title: "", href: "https://a.example/", thumb: jpg, params: '{"mediaTitle":"A"}' };
+        assert.deepEqual(await pinOf(66, "link", { content: link }), {
+            emoji: "🔗",
+            href: "https://a.example/",
+            thumb: jpg,
+            title: "A",
+            linkCaption: "",
+            redirect_url: "",
+            streamUrl: "",
+            artist: "",
+            stream_icon: "",
+            type: "",
+            extra: { action: "recommened.link", params: link.params },
+            msg_type: 38,
+        });
+    });
+
+    it("refuses a photo whose picture is not cached rather than pin an empty one", async () => {
         await checkOffline(["msg", "pin", P1.msgId], {}, (r) => {
             assert.deepEqual(r.requests, [], r.all);
             assert.notEqual(r.code, 0);
-            assert.match(r.all, /text/);
+            assert.match(r.all, /photo is not in the cache/);
         });
     });
 
@@ -222,6 +290,68 @@ describe("msg pin", () => {
             assert.deepEqual(r.requests, [], r.all);
             assert.notEqual(r.code, 0);
             assert.match(r.all, /belongs to thread/);
+        });
+    });
+});
+
+describe("board items: pin, unpin and list", () => {
+    const pins = { items: [{ id: "5", type: 0, startTime: 1800000000000, params: '{"title":"R"}' }], boardVersion: 9 };
+
+    it("pin-item names the item by Zalo's type for its kind", async () => {
+        for (const [kind, type] of [
+            ["note", 0],
+            ["poll", 3],
+            ["reminder", 4],
+        ])
+            await checkOffline(["group", "pin-item", GROUP, "5", "-k", kind], {}, (r) => {
+                const { grid, topicId, type: sent } = only(r, "/api/board/pinv2").params;
+                assert.deepEqual([grid, topicId, sent], [GROUP, "5", type]);
+            });
+        await checkOffline(["group", "pin-item", GROUP, "5", "-k", "photo"], {}, (r) => {
+            assert.equal(r.code, 1);
+            assert.deepEqual(r.requests, []);
+        });
+    });
+
+    it("poll create --pin creates the poll, then pins it", async () => {
+        const responses = { "/api/poll/create": { poll_id: 77, options: [] } };
+        await checkOffline(["poll", "create", GROUP, "Q", "a", "b", "--pin"], { responses }, (r) => {
+            assert.equal(only(r, "/api/poll/create").params.pinAct, true);
+            const { topicId, type } = only(r, "/api/board/pinv2").params;
+            assert.deepEqual([String(topicId), type], ["77", 3]);
+        });
+    });
+
+    it("unpin-item finds the item among the pins; a dated note is a reminder", async () => {
+        const responses = { "/api/board/pin/list": pins };
+        await checkOffline(["group", "unpin-item", GROUP, "5", "-k", "reminder"], { responses }, (r) => {
+            const q = only(r, "/api/board/unpinv2").params;
+            assert.deepEqual([q.topic, q.boardVersion], [{ topicId: "5", topicType: 4 }, 9]);
+        });
+        await checkOffline(["group", "unpin-item", GROUP, "5"], { responses }, (r) => {
+            assert.equal(r.code, 1);
+            assert.match(r.all, /not pinned/);
+            assert.equal(requestsTo(r.requests, "/api/board/unpinv2").length, 0);
+        });
+    });
+
+    it("msg pins lists a group's and a DM's", async () => {
+        await checkOffline(["msg", "pins", GROUP, "--json"], { responses: { "/api/board/pin/list": pins } }, (r) => {
+            assert.deepEqual(JSON.parse(r.stdout)[0].params, { title: "R" });
+        });
+        const responses = { "/api/friendboard/list": { data: [pinnedTopic("6", D1)], version: 1 } };
+        await checkOffline(["msg", "pins", PEER, "--json"], { responses }, (r) => {
+            assert.equal(JSON.parse(r.stdout)[0].params.global_msg_id, D1.msgId);
+        });
+    });
+
+    it("note-remove asks first, then removes the topic", async () => {
+        await checkOffline(["group", "note-remove", GROUP, "41"], {}, (r) => {
+            assert.equal(r.code, 2);
+            assert.equal(requestsTo(r.requests, "/api/board/topic/remove").length, 0);
+        });
+        await checkOffline(["group", "note-remove", GROUP, "41", "--yes"], {}, (r) => {
+            assert.equal(only(r, "/api/board/topic/remove").params.topicId, "41");
         });
     });
 });

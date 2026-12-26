@@ -59,6 +59,34 @@ describe("reminder list --page", () => {
         );
     });
 
+    it("shows the days, a yearly repeat and only me", async () => {
+        const shown = [
+            { ...topic(81), repeat: 2, repeatRule: '["RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,FR;"]' },
+            { ...topic(82), repeat: 4, onlyMe: 1 },
+            topic(83),
+        ];
+        await checkOffline(
+            ["reminder", "list", GROUP, "-t", "1", "-p", "1"],
+            { responses: { "/api/board/listReminder": JSON.stringify(shown) } },
+            (r) => {
+                assert.match(r.all, /Repeat: Weekly \(MO, FR\)/);
+                assert.match(r.all, /Repeat: Yearly \| Only me/);
+                assert.match(r.all, /Repeat: None/);
+            },
+        );
+    });
+
+    it("answer sends the group, the reminder and Zalo's number for the answer", async () => {
+        await checkOffline(["reminder", "answer", "81", GROUP, "reject"], {}, (r) => {
+            const [q] = requestsTo(r.requests, "/api/board/topic/updateEventResponse");
+            assert.deepEqual([q.params.grid, q.params.eventId, q.params.type], [GROUP, "81", 2]);
+        });
+        await checkOffline(["reminder", "answer", "81", GROUP, "maybe"], {}, (r) => {
+            assert.equal(r.code, 1);
+            assert.equal(requestsTo(r.requests, "/api/board/topic/updateEventResponse").length, 0);
+        });
+    });
+
     it("a refusal is an error, not an empty list", async () => {
         const refused = { __error: { code: 164, message: "Not a member" } };
         await checkOffline(

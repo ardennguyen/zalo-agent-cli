@@ -220,7 +220,7 @@ const TOOL_NEEDS = {
 /**
  * A conversation's board (reminders, notes, polls), action by action (owner, 2026-12-18: "Read and reply" includes
  * notes, polls and reminders; the actions that change or delete need more): reading it is `read`; adding to it as
- * people in the conversation do (a reminder, a note, a poll, a vote, an option, sharing a poll) is `reply`; changing or
+ * people in the conversation do (a reminder, an answer to one, a note, a poll, a vote, an option, sharing a poll) is `reply`; changing or
  * removing what is there (edit, remove, lock, pinning a message) is `full`, and the ones Zalo asks about first stay
  * guarded (src/core/confirm-guard.js: `reminder remove`, `poll lock`). An action not listed needs `full`.
  * Reminders live in DMs and groups alike (their DM requests are the `oneone` ones, src/zalo/api/boards.js); notes and
@@ -232,6 +232,7 @@ export const BOARD_ACTION_NEEDS = Object.freeze({
         info: "read",
         responses: "read",
         create: "reply",
+        answer: "reply",
         edit: "full",
         remove: "full",
     }),

@@ -1641,6 +1641,41 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         assert.equal(removed.success, true);
     });
 
+    it("zalo_reminder takes days, yearly and only me, and hands on just what was given", async () => {
+        const calls = [];
+        const record = (name) => async (opts) => {
+            calls.push([name, opts]);
+            return { id: "r1" };
+        };
+        const { server } = register({
+            api: { createReminder: record("create"), editReminder: record("edit") },
+        });
+        const base = { threadId: "g1", threadType: "group", title: "T", time: 1800000000000 };
+        const weekly = payloadOf(await server.call("zalo_reminder", { action: "create", ...base, days: ["MO"] }));
+        assert.equal(weekly.repeat, "weekly", "days alone mean weekly");
+        const yearly = { action: "create", ...base, repeat: "yearly", onlyMe: true };
+        assert.equal(payloadOf(await server.call("zalo_reminder", yearly)).repeat, "yearly");
+        await server.call("zalo_reminder", { action: "edit", reminderId: "r1", ...base });
+        const at = { title: "T", startTime: 1800000000000 };
+        assert.deepEqual(calls, [
+            ["create", { ...at, emoji: "⏰", days: ["MO"] }],
+            ["create", { ...at, emoji: "⏰", repeat: 4, onlyMe: true }],
+            // Red if an edit named a repeat nobody asked for: it would reset the reminder's own.
+            ["edit", { ...at, topicId: "r1" }],
+        ]);
+        const bad = await server.call("zalo_reminder", { action: "create", ...base, repeat: "daily", days: ["MO"] });
+        assert.match(bad.content[0].text, /weekly repeat only/);
+        assert.equal(calls.length, 3, "nothing was sent");
+    });
+
+    it("zalo_reminder answer is a group's only and needs an answer", async () => {
+        const { server } = register({ api: {} });
+        const ask = async (args) =>
+            (await server.call("zalo_reminder", { action: "answer", reminderId: "r1", ...args })).content[0].text;
+        assert.match(await ask({ threadId: "u1", threadType: "dm", answer: "accept" }), /Only a group/);
+        assert.match(await ask({ threadId: "g1", threadType: "group" }), /answer is required/);
+    });
+
     it("zalo_note dispatches create, edit, and list", async () => {
         const calls = [];
         const { server } = register({

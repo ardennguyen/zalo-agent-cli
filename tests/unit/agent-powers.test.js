@@ -402,6 +402,7 @@ const ELSEWHERE = {
         { action: "list", threadId: OTHER_GROUP },
         { action: "info", reminderId: "r9" },
         { action: "info", reminderId: "r9", threadId: MY_GROUP },
+        { action: "answer", reminderId: "r9", threadId: MY_GROUP, answer: "accept" },
         { action: "create", threadId: OTHERS, title: "x", startTime: T0 },
     ],
     zalo_note: [
@@ -427,6 +428,7 @@ const ELSEWHERE = {
         { action: "common_groups", userIds: [OTHERS] },
         { action: "close" },
         { action: "suggestions" },
+        { action: "blocked" },
         { action: "alias_list" },
         { action: "send", userId: OTHERS, message: "hi" },
         { action: "alias", userId: OTHERS, alias: "x" },

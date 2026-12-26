@@ -115,6 +115,7 @@ const MCP_FOR = {
     "reminder list": ["zalo_reminder", "list"],
     "reminder info": ["zalo_reminder", "info"],
     "reminder responses": ["zalo_reminder", "responses"],
+    "reminder answer": ["zalo_reminder", "answer"],
     "reminder edit": ["zalo_reminder", "edit"],
     "reminder remove": ["zalo_reminder", "remove"],
     "label list": ["zalo_label", "list"],

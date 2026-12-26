@@ -9,6 +9,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **A picture just sent can be opened again.** For the first seconds Zalo's file server may answer 404 for a new
+  picture's link. That answer was remembered as final, so the picture could not be fetched later either. A 404 is now
+  remembered only for a message more than an hour old.
+
 ## [4.3.0] — 2026-12-26
 
 #105 to #109 came from [@kenshei](https://github.com/kenshei).

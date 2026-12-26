@@ -150,7 +150,10 @@ export const CLI_ID_GUARDS = {
     "msg history": at(0, "threadId"),
     "msg typing": at(0, "threadId"),
     "friend info": person(0, "userId"),
-    "friend add": person(0, "userId"),
+    "friend add": (cmd, args) => [
+        ...person(0, "userId")(cmd, args),
+        ...(cmd.opts().group ? [{ id: cmd.opts().group, as: "group", field: "--group" }] : []),
+    ],
     "friend remove": person(0, "userId"),
     "friend block": person(0, "userId"),
     "friend unblock": person(0, "userId"),

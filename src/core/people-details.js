@@ -71,16 +71,23 @@ export const isBusiness = (p) => Number(p?.bizPkg?.pkgId) > 0 && Boolean(p.bizPk
 
 /**
  * The details of one entry of the friend list. `birthday` is Zalo's own text (`DD/MM/YYYY`), `null` when the friend
- * does not show it; `official` is an Official Account.
+ * does not show it; `official` is an Official Account; `closed` is an account Zalo no longer has in use.
  *
  * @param {object} f
- * @returns {{avatar: string|null, birthday: string|null, business: boolean, official: boolean}}
+ * @returns {{avatar: string|null, birthday: string|null, business: boolean, official: boolean, status: string|null,
+ *   gender: "male"|"female"|null, phoneNumber: string|null, globalId: string|null, isBlocked: boolean, closed: boolean}}
  */
 export const friendDetails = (f) => ({
     avatar: avatarOf(f),
     birthday: text(f?.sdob),
     business: isBusiness(f),
     official: Number(f?.type) >= 1,
+    status: text(f?.status),
+    gender: f?.gender === 0 ? "male" : f?.gender === 1 ? "female" : null,
+    phoneNumber: text(f?.phoneNumber),
+    globalId: text(f?.globalId),
+    isBlocked: Boolean(Number(f?.isBlocked)),
+    closed: Number(f?.accountStatus) > 0,
 });
 
 /**

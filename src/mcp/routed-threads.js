@@ -287,7 +287,8 @@ const WORK_ONLY = {
     zalo_read: (a) => Boolean(a.name) && !/^(sticker|gif)-/.test(a.name),
     zalo_conversation: (a) => a.action === "auto_delete_status" || a.action === "hidden",
     // Who the owner's contacts are and when they are there, the groups shared with them, the owner's own devices.
-    zalo_friend: (a) => ["list", "online", "last_online", "common_groups", "close", "suggestions"].includes(a.action),
+    zalo_friend: (a) =>
+        ["list", "online", "last_online", "common_groups", "close", "suggestions", "blocked"].includes(a.action),
     zalo_group: (a) => a.action === "invite_boxes",
     zalo_auto_reply: () => true,
     zalo_profile: (a) => !/avatar/.test(String(a.action)),

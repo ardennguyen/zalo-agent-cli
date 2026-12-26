@@ -21,6 +21,9 @@ import {
     readSentRequests,
     receivedRequestsFrom,
     sentRequestsFrom,
+    SEND_SOURCE_NAMES,
+    blockedFrom,
+    requestSourceOf,
     sendRequest,
     suggestionsFrom,
     toIso,
@@ -167,6 +170,88 @@ describe("error wording shared with `friend add`", () => {
         const coded = Object.assign(new Error("odd"), { code: 999 });
         assert.equal(friendAddFailure(coded, "9"), "Friend request failed (code 999): odd");
         assert.match(friendAddFailure(Object.assign(new Error("x"), { code: 225 }), "9"), /Already friends with 9/);
+    });
+});
+
+describe("where a request says it comes from", () => {
+    it("the chat by default; a group with its id; the others by their number", () => {
+        const ids = { userId: "9" };
+        assert.equal(requestSourceOf(undefined, ids), undefined);
+        assert.deepEqual(requestSourceOf("card", ids), { src: 32, srcParams: { uidTo: "9" } });
+        assert.deepEqual(requestSourceOf("phone", ids), { src: 40 });
+        const met = { src: 21, srcParams: { groupid: "5" } };
+        assert.deepEqual(requestSourceOf("group", { ...ids, groupId: "5" }), met);
+        assert.deepEqual(requestSourceOf(undefined, { ...ids, groupId: "5" }), met, "a group id alone means the group");
+        assert.throws(() => requestSourceOf("group", ids), /needs the group/);
+        assert.throws(() => requestSourceOf("phone", { ...ids, groupId: "5" }), /goes with source group/);
+        assert.throws(() => requestSourceOf("moon", ids), /not one of/);
+        // Each word reads back as itself where a sent request is listed.
+        for (const word of SEND_SOURCE_NAMES)
+            assert.equal(
+                requestSource(requestSourceOf(word, { ...ids, groupId: word === "group" ? "5" : undefined })?.src)
+                    .source,
+                word,
+            );
+    });
+});
+
+describe("the blocked list and the status in detail", () => {
+    it("blocked: names, a limit, the picture only with details", () => {
+        const data = {
+            profiles: [{ userId: "1", displayName: "A", avatar: "https://pic.example/a.jpg" }, { id: "2" }],
+        };
+        assert.deepEqual(blockedFrom(data, { limit: 1 }), {
+            total: 2,
+            users: [{ userId: "1", displayName: "A", alias: null, zaloName: "A" }],
+        });
+        assert.deepEqual(
+            blockedFrom(data, { details: true }).users.map((u) => u.avatar),
+            ["https://pic.example/a.jpg", null],
+        );
+        assert.deepEqual(blockedFrom(null), { total: 0, users: [] });
+    });
+
+    it("status: seen and the privacy number only with details, null when Zalo left them out", () => {
+        const { requestSeen, addFriendPrivacy } = friendStatusFrom({ isSeenFriendReq: 1, addFriendPrivacy: 2 }, "9", {
+            details: true,
+        });
+        assert.deepEqual([requestSeen, addFriendPrivacy], [true, 2]);
+        const none = friendStatusFrom({}, "9", { details: true });
+        assert.deepEqual([none.requestSeen, none.addFriendPrivacy], [null, null]);
+    });
+
+    it("a received request that has run out says so", () => {
+        const feed = { recommItems: [{ dataInfo: { userId: "1", recommType: 2, recommTime: -1 } }] };
+        const [r] = receivedRequestsFrom(feed, { details: true });
+        assert.deepEqual([r.expired, r.receivedAt], [true, null]);
+        assert.equal("expired" in receivedRequestsFrom(feed)[0], false);
+    });
+
+    it("a friend's status text, gender, phone, global id, and the blocked and closed marks", () => {
+        const [f, bare] = friendsFrom(
+            [
+                {
+                    userId: "1",
+                    status: "hi",
+                    gender: 1,
+                    phoneNumber: "0900000000",
+                    globalId: "G1",
+                    isBlocked: 1,
+                    accountStatus: 2,
+                },
+                { userId: "2", gender: 0, accountStatus: 0 },
+            ],
+            null,
+            { details: true },
+        ).friends;
+        assert.deepEqual(
+            [f.status, f.gender, f.phoneNumber, f.globalId, f.isBlocked, f.closed],
+            ["hi", "female", "0900000000", "G1", true, true],
+        );
+        assert.deepEqual(
+            [bare.status, bare.gender, bare.phoneNumber, bare.globalId, bare.isBlocked, bare.closed],
+            [null, "male", null, null, false, false],
+        );
     });
 });
 

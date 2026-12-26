@@ -70,6 +70,7 @@ const MCP_FOR = {
     "friend accept": ["zalo_friend", "accept"],
     "friend remove": ["zalo_friend", "remove"],
     "friend block": ["zalo_friend", "block"],
+    "friend blocked": ["zalo_friend", "blocked"],
     "friend unblock": ["zalo_friend", "unblock"],
     "friend last-online": ["zalo_friend", "last_online"],
     "friend find-username": ["zalo_lookup_user"],

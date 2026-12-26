@@ -118,6 +118,7 @@ function fakeApi(answers = {}) {
             chat: host("chat"),
             group: host("group"),
             group_cloud_message: host("gcm"),
+            friend: host("friend"),
         },
     };
     const api = new Proxy(base, {
@@ -291,6 +292,7 @@ const HAPPY = {
         ["online", {}, "getFriendOnlines"],
         ["remove", { userId: PEER, confirm: true }, "removeFriend"],
         ["block", { userId: PEER, confirm: true }, "blockUser"],
+        ["blocked", {}, "http"],
         ["unblock", { userId: PEER }, "unblockUser"],
         ["last_online", { userId: PEER }, "lastOnline"],
         ["close", {}, "getCloseFriends", { getCloseFriends: [{ userId: PEER, displayName: "Lan" }] }],

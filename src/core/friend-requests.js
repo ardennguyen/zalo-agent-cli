@@ -14,7 +14,7 @@
  */
 import { errorCodeOf } from "../zalo/errors.js";
 import { personNameFields } from "./contact-names.js";
-import { friendDetails, requestDetails } from "./people-details.js";
+import { avatarOf, friendDetails, requestDetails } from "./people-details.js";
 
 /** The recommendations feed's item type for a request someone sent us. */
 export const RECEIVED_FRIEND_REQUEST = 2;
@@ -92,6 +92,44 @@ export function friendAddFailure(err, userId) {
     return code === null ? `Friend request failed: ${why}` : `Friend request failed (code ${code}): ${why}`;
 }
 
+/** Where a friend request can say it comes from, with Zalo's number for each. */
+const SEND_SOURCES = Object.freeze({
+    chat: 30,
+    group: 21,
+    card: 32,
+    phone: 40,
+    phonebook: 41,
+    username: 86,
+    qr: 47,
+    suggestion: 96,
+});
+
+/** The words of {@link requestSourceOf}. */
+export const SEND_SOURCE_NAMES = Object.freeze(Object.keys(SEND_SOURCES));
+
+/**
+ * Zalo's fields for where a friend request comes from. A person can refuse requests by source, so it must be the
+ * true one.
+ *
+ * @param {string|undefined} source - one of {@link SEND_SOURCE_NAMES}; none means the 1-1 chat
+ * @param {{userId: string, groupId?: string}} ids - `groupId`: the group the person was met in, for `group`
+ * @returns {{src: number, srcParams?: object}|undefined} undefined when neither was given: the default source
+ * @throws {Error} for an unknown source, or a group without its id
+ */
+export function requestSourceOf(source, { userId, groupId }) {
+    if (source === undefined && groupId === undefined) return undefined;
+    const name = source ?? "group";
+    if (!Object.hasOwn(SEND_SOURCES, name))
+        throw new Error(`source "${name}" is not one of: ${SEND_SOURCE_NAMES.join(", ")}`);
+    const src = SEND_SOURCES[name];
+    if (name === "group") {
+        if (!groupId) throw new Error("source group needs the group's id");
+        return { src, srcParams: { groupid: String(groupId) } };
+    }
+    if (groupId !== undefined) throw new Error(`a group id goes with source group, not ${name}`);
+    return name === "chat" || name === "card" ? { src, srcParams: { uidTo: String(userId) } } : { src };
+}
+
 /**
  * Send a friend request. When the person had already asked this account, Zalo answers with an error although it makes
  * the two friends: the status is read again, and only a confirmed friendship counts as done.
@@ -99,12 +137,14 @@ export function friendAddFailure(err, userId) {
  * @param {object} api - a logged-in api
  * @param {string} userId
  * @param {string} message
+ * @param {{src: number, srcParams?: object}} [source] - from {@link requestSourceOf}
  * @returns {Promise<{result: unknown, nowFriends: boolean}>}
  * @throws {Error} Zalo's refusal (code in `.code`), 222 included when the friendship is not confirmed
  */
-export async function sendRequest(api, userId, message) {
+export async function sendRequest(api, userId, message, source) {
     try {
-        return { result: await api.sendFriendRequest(message, userId), nowFriends: false };
+        const result = await api.sendFriendRequest(message, userId, ...(source ? [source] : []));
+        return { result, nowFriends: false };
     } catch (e) {
         if (errorCodeOf(e) !== ALREADY_ASKED_US) throw e;
         const status = await api.getFriendRequestStatus(userId).catch(() => null);
@@ -207,7 +247,11 @@ export function receivedRequestsFrom(res, { details = false } = {}) {
             message: d.recommInfo?.message ?? "",
             receivedAt: toIso(d.recommTime),
             seen: Boolean(d.isSeenFriendReq),
-            ...(details && requestDetails(d, d.recommInfo?.source)),
+            // Zalo writes -1 for the time of a request that has run out.
+            ...(details && {
+                ...requestDetails(d, d.recommInfo?.source),
+                expired: Number(d.recommTime) === -1,
+            }),
             _t: Number(d.recommTime) || 0,
         }))
         .sort((a, b) => b._t - a._t)
@@ -246,14 +290,39 @@ export function suggestionsFrom(res, { details = false, limit } = {}) {
  *
  * @param {{is_friend?: number, is_requested?: number, is_requesting?: number}|null|undefined} res
  * @param {string} userId
+ * @param {{details?: boolean}} [opts] - `details` adds `requestSeen` (they saw the request) and `addFriendPrivacy`,
+ *   Zalo's own number for who may ask them, whose values are not known
  * @returns {{userId: string, is_friend: boolean, is_requested: boolean, is_requesting: boolean}}
  */
-export function friendStatusFrom(res, userId) {
+export function friendStatusFrom(res, userId, { details = false } = {}) {
     return {
         userId: String(userId),
         is_friend: Boolean(res?.is_friend),
         is_requested: Boolean(res?.is_requested),
         is_requesting: Boolean(res?.is_requesting),
+        ...(details && {
+            requestSeen: res?.isSeenFriendReq === undefined ? null : Boolean(res.isSeenFriendReq),
+            addFriendPrivacy: res?.addFriendPrivacy ?? null,
+        }),
+    };
+}
+
+/**
+ * The people this account has blocked, from the `blocklist` read.
+ *
+ * @param {{profiles?: object[]}|null|undefined} data
+ * @param {{details?: boolean, limit?: number}} [opts] - `details` adds the picture; no limit: everyone
+ * @returns {{total: number, users: Array<{userId: string, displayName: string|null, alias: string|null, zaloName: string|null}>}}
+ */
+export function blockedFrom(data, { details = false, limit } = {}) {
+    const all = (Array.isArray(data?.profiles) ? data.profiles : []).filter((p) => p?.userId ?? p?.id);
+    return {
+        total: all.length,
+        users: (Number(limit) > 0 ? all.slice(0, limit) : all).map((p) => ({
+            userId: String(p.userId ?? p.id),
+            ...names(p.userId ?? p.id, p),
+            ...(details && { avatar: avatarOf(p) }),
+        })),
     };
 }
 

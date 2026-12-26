@@ -12,7 +12,8 @@ import { applyGroupSettingChanges } from "../zalo/custom/group-settings.js";
 import { SETTING_FLAGS } from "../core/group-settings.js";
 import { lastOnlineStatus } from "../core/last-online.js";
 import { recordOwnExit } from "../core/group-exit.js";
-import { toIso } from "../core/friend-requests.js";
+import { SEND_SOURCE_NAMES, blockedFrom, toIso } from "../core/friend-requests.js";
+import { callReadAll } from "../zalo/reads.js";
 import { avatarOf } from "../core/people-details.js";
 import { planDisperse, runDisperse } from "../core/group-departure.js";
 import { groupNames } from "../core/mutual-groups.js";
@@ -71,6 +72,14 @@ export const FRIEND_EXTRA_ACTIONS = {
             return { success: true, userId: a.userId };
         },
     },
+    blocked: {
+        async run(a, { api }) {
+            const { data, paging } = await callReadAll(api, "blocklist");
+            const { total, users } = blockedFrom(data, a);
+            const count = users.length;
+            return { total, count, truncated: count < total, users, ...(paging?.note && { note: paging.note }) };
+        },
+    },
     last_online: {
         needs: ["userId"],
         async run(a, { api }) {
@@ -101,6 +110,7 @@ export const FRIEND_EXTRA_ACTIONS = {
                 phone,
                 userId: u?.uid ? String(u.uid) : null,
                 ...personNameFields(u?.uid, u),
+                ...(a.details && { avatar: avatarOf(u), isFriend: u?.isFr === undefined ? null : Boolean(u.isFr) }),
             }));
             return { count: users.length, users };
         },
@@ -155,6 +165,8 @@ export const FRIEND_EXTRA_ACTIONS = {
 
 /** zalo_friend's inputs for the actions above. */
 export const FRIEND_EXTRA_INPUTS = {
+    source: z.enum(SEND_SOURCE_NAMES).optional().describe("send: where you know them from (chat)"),
+    groupId: z.string().min(1).optional().describe("send: the group, for source group"),
     userIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("User ids (qr, common_groups)"),
     phones: z.array(z.string().min(3)).min(1).max(50).optional().describe("find_phones: phone numbers"),
     unblock: z.boolean().optional().describe("block_feed: let the user see your posts again"),

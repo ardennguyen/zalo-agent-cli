@@ -109,6 +109,7 @@ import { MAX_SETTLE_MS, batchParams, waitResult } from "./wait-result.js";
 import { SYNC_STAGES } from "./sync-jobs.js";
 import {
     describeFriendAddError,
+    requestSourceOf,
     sendRequest,
     describeFriendUndoError,
     extractErrorCode,
@@ -4514,7 +4515,7 @@ export function registerTools(
         {
             title: "Manage Zalo Friends and Friend Requests",
             description:
-                "Friends and friend requests. Read-only: status, sent_requests, received_requests, suggestions, list, alias_list, online, close, last_online, find_phones, qr, common_groups, biz. Changing: send, accept, alias, unblock, block_feed (stops userId seeing your posts). Guarded (`dryRun`, `confirm`): reject, undo, remove, block. userId is the numeric id (zalo_lookup_user finds it). Send requests sparingly: Zalo restricts heavy senders.",
+                "Friends and friend requests. Read-only: status, sent_requests, received_requests, suggestions, list, alias_list, blocked, online, close, last_online, find_phones, qr, common_groups, biz. The others change something (block_feed stops userId seeing your posts); guarded (`dryRun`, `confirm`): reject, undo, remove, block. userId is the numeric id (zalo_lookup_user finds it). Send requests sparingly: Zalo restricts heavy senders.",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -4568,7 +4569,10 @@ export function registerTools(
             try {
                 switch (action) {
                     case "status":
-                        return ok({ action, ...friendStatusFrom(await api.getFriendRequestStatus(target), target) });
+                        return ok({
+                            action,
+                            ...friendStatusFrom(await api.getFriendRequestStatus(target), target, { details }),
+                        });
                     case "sent_requests": {
                         // Zalo's "none sent" (112) is an empty list, not a failure.
                         const requests = sentRequestsFrom(await readSentRequests(api), { details });
@@ -4585,7 +4589,8 @@ export function registerTools(
                         return ok({ action, total, count, truncated: count < total, suggestions });
                     }
                     case "send": {
-                        const { nowFriends } = await sendRequest(api, target, message ?? "");
+                        const source = requestSourceOf(args.source, { userId: target, groupId: args.groupId });
+                        const { nowFriends } = await sendRequest(api, target, message ?? "", source);
                         return ok({ action, success: true, userId: target, ...(nowFriends && { nowFriends }) });
                     }
                     case "accept":
@@ -4672,7 +4677,7 @@ export function registerTools(
         {
             title: "Manage Zalo Groups",
             description:
-                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. Changing: create, add_members, rename, avatar, add_admin, unblock_member, upgrade_community, approve, reject_member, enable_link, join, join_invite, delete_invite, invite_to. Guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaving a group with members gives `newOwner` or `randomOwner`.",
+                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaving a group with members gives `newOwner` or `randomOwner`.",
             inputSchema: z
                 .object({
                     action: z

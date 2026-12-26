@@ -18,7 +18,7 @@ import { readFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, r
 import { join } from "path";
 import { CONFIG_DIR, getAccountDir, deleteCredentials } from "./credentials.js";
 import { checkLock } from "./lock.js";
-import { prepareAccountForget } from "./keystore/index.js";
+import { hasKeyring, prepareAccountForget } from "./keystore/index.js";
 import { sleepSync, sweepStaleTemps, withFileLock, writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 
 function accountsFile() {
@@ -253,7 +253,9 @@ export function addAccount(ownId, name = "", proxy = null) {
  */
 export function wipeAccountDir(ownId) {
     const accountDir = getAccountDir(ownId);
-    if (!existsSync(accountDir)) return { wiped: false };
+    // `lstat`, not `exists`: a link whose folder is already gone still has to go.
+    const entry = lstatSync(accountDir, { throwIfNoEntry: false });
+    if (!entry) return { wiped: false };
 
     const lockStatus = checkLock(accountDir);
     if (lockStatus.locked) {
@@ -262,7 +264,7 @@ export function wipeAccountDir(ownId) {
 
     // A folder on the host's accounts mount (`fleet serve --accounts-dir`) is reached through a link: the data goes
     // with the link, never the link alone.
-    if (lstatSync(accountDir).isSymbolicLink()) {
+    if (entry.isSymbolicLink()) {
         let real = null;
         try {
             real = realpathSync(accountDir);
@@ -285,6 +287,9 @@ export function wipeAccountDir(ownId) {
  * and the registry entry untouched — if a `listen` daemon still holds the
  * lock on that account's data directory, so credentials are never deleted
  * out from under a running process.
+ *
+ * The registry entry goes last: a removal that fails halfway (a file that cannot be deleted) leaves the account
+ * registered, so the same command finishes it.
  * @param {string} ownId
  * @returns {{removed: boolean, wiped?: boolean, skippedLocked?: {pid: number}}}
  */
@@ -294,11 +299,20 @@ export function removeAccount(ownId) {
 
     // A provider's item outside the folder (a keychain entry) goes with the account; read the keyring before the wipe.
     const forgetKeys = prepareAccountForget(ownId);
-    const { wiped, skippedLocked } = wipeAccountDir(ownId);
+    let result;
+    try {
+        result = wipeAccountDir(ownId);
+    } catch (e) {
+        // The keyring went before the wipe stopped: a second try could no longer tell which outside item was its.
+        if (!hasKeyring(ownId)) forgetKeys();
+        throw e;
+    }
+    const { wiped, skippedLocked } = result;
     if (skippedLocked) {
         return { removed: false, skippedLocked };
     }
     if (wiped) forgetKeys();
+    deleteCredentials(ownId);
 
     mutate((current) => {
         const filtered = current.filter((a) => a.ownId !== ownId);
@@ -310,7 +324,6 @@ export function removeAccount(ownId) {
         current.splice(0, current.length, ...filtered);
         return { changed: true, value: undefined };
     });
-    deleteCredentials(ownId);
     return { removed: true, wiped };
 }
 

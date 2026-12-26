@@ -20,6 +20,7 @@
  */
 import { getCloudSettings, getCloudSubscription, getCloudUsage, summarizeCloudQuota } from "../zalo/zcloud.js";
 import { describeStorageAsync } from "./storage-quota.js";
+import { voiceToTextSetting } from "./voice-text.js";
 
 const DAY_MS = 86_400_000;
 const GIB = 1024 ** 3;
@@ -250,6 +251,8 @@ export async function readAccountStatus(
                 ? null
                 : { isEnterprise: Boolean(Number(profile.isEnterpriseAccount)) },
         zcloud,
+        // Whether Zalo offers voice to text here (its own per-account switch, sent at login).
+        voiceToText: voiceToTextSetting(features),
         // This machine's own storage of the account (src/core/storage-quota.js): usage, quota and retention.
         storage: await localStorage(ownId, storage),
     };
@@ -300,6 +303,8 @@ export function describeAccountStatus(s) {
         out.push(`zBusiness: ${b.name ?? `package ${b.pkgId}`} (package ${b.pkgId}), ${when}.`);
     }
     if (s.enterprise?.isEnterprise) out.push("Enterprise account: yes.");
+    const v2t = s.voiceToText?.enabled ?? null;
+    if (v2t !== null) out.push(`Voice to text: ${v2t ? "on" : "off"} for this account.`);
     const z = s.zcloud;
     if (!z) out.push("zCloud: not read.");
     else {

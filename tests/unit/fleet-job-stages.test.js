@@ -97,6 +97,19 @@ describe("account job stages", () => {
         assert.equal(r.events.at(-1).job.state, "succeeded");
     });
 
+    it("keeps where the message restore is, and closes it when the child ends without a word", async () => {
+        const r = rig();
+        r.child().progress(PLAN_FULL);
+        const progress = { phase: "paused", percent: 40, done: 2, total: 5, pausedAt: 7 };
+        r.child().progress({ type: "progress", stage: "messages", progress });
+        assert.deepEqual([r.job().progress.phase, r.job().progress.percent], ["paused", 40]);
+        r.child().progress({ type: "progress", stage: "messages", progress: { phase: "made-up" } });
+        assert.equal(r.job().progress.phase, "paused", "an unknown phase changes nothing");
+        r.child().settle({ code: 1, stdout: "", stderr: "your phone is busy" });
+        await new Promise((x) => setImmediate(x));
+        assert.deepEqual([r.job().progress.phase, r.job().progress.pausedAt], ["failed", null]);
+    });
+
     it("a run whose messages stage is not needed says it will not ask the phone", () => {
         const r = rig();
         r.child().progress({

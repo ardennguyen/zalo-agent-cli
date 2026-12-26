@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import * as acorn from "acorn";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { walkAst } from "../helpers/api-call-sites.js";
+import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { ZaloApiError } from "../../src/zalo/errors.js";
 import { createUnknownActs } from "../../src/core/unknown-acts.js";
 import {
     CMD_PUSH_CONTROLS,
@@ -19,7 +21,9 @@ import {
     createVoiceText,
     loadTranscripts,
     readTranscript,
+    voiceRequestFailure,
     voiceTextFile,
+    voiceToTextSetting,
 } from "../../src/core/voice-text.js";
 
 const ROOT = mkdtempSync(join(tmpdir(), "zalo-voice-text-"));
@@ -132,6 +136,56 @@ describe("recording a transcript", () => {
         assert.doesNotThrow(() =>
             vt.observe(CMD_PUSH_CONTROLS, frame({ req_id: "r", err: 0, text: "t", has_more: 0 })),
         );
+    });
+});
+
+describe("why there is no text, and whether asking again can help", () => {
+    const got = (data) => {
+        const file = fresh();
+        createVoiceText({ file }).observe(CMD_PUSH_CONTROLS, frame({ req_id: "r", has_more: 0, ...data }));
+        return readTranscript(file, "r").failure;
+    };
+
+    it("the result Zalo pushes", () => {
+        assert.equal(got({ err: 0, text: "xin chào" }), undefined);
+        assert.deepEqual(got({ err: 0, text: " " }), { code: "VOICE_NO_TEXT", canRetry: false });
+        assert.deepEqual(got({ err: 212, text: "" }), { code: "VOICE_FILE_NOT_FOUND", canRetry: false });
+        assert.deepEqual(got({ err: 810, text: "" }), { code: "VOICE_SERVICE_ERROR", canRetry: true });
+        assert.deepEqual(got({ err: 7, text: "" }), { code: "VOICE_SERVER_ERROR", canRetry: true });
+        assert.equal(got({ err: 0, text: "", has_more: 1 }), undefined, "more is coming: not a failure yet");
+    });
+
+    it("the request it refuses", () => {
+        const refused = (code) => voiceRequestFailure(new ZaloApiError("x", code));
+        assert.deepEqual(refused(221), { code: "VOICE_RATE_LIMITED", canRetry: true });
+        assert.deepEqual(refused(114), { code: "VOICE_INVALID_REQUEST", canRetry: true });
+        assert.deepEqual(refused(5), { code: "VOICE_SERVER_ERROR", canRetry: true });
+        assert.deepEqual(refused(null), { code: "VOICE_NETWORK_ERROR", canRetry: true });
+    });
+
+    it("zalo_write gives it as data beside the sentence, for voice-to-text", async () => {
+        const handlers = new Map();
+        const api = {
+            getOwnId: () => "1",
+            listener: { on() {}, removeListener() {} },
+            getContext: () => {
+                throw new ZaloApiError("Too many requests", 221);
+            },
+        };
+        registerTools({ registerTool: (n, _m, h) => handlers.set(n, h) }, api, {}, {}, {}, { get: () => null });
+        const args = { url: "https://voice.test/a.aac" };
+        const r = await handlers.get("zalo_write")({ name: "voice-to-text", args, confirm: true });
+        assert.equal(r.isError, true);
+        assert.equal(r.structuredContent.code, "VOICE_RATE_LIMITED");
+        assert.equal(r.structuredContent.canRetry, true);
+    });
+
+    it("the account's own switch, and null when the login did not say", () => {
+        const on = { v2t: { transcribe: { enabled: true, supported_formats: ["aac", "wav"] } } };
+        assert.deepEqual(voiceToTextSetting(on), { enabled: true, formats: ["aac", "wav"] });
+        assert.equal(voiceToTextSetting({ v2t: { transcribe: { enabled: 0 } } }).enabled, false);
+        assert.deepEqual(voiceToTextSetting({}), { enabled: null, formats: [] });
+        assert.deepEqual(voiceToTextSetting(null), { enabled: null, formats: [] });
     });
 });
 

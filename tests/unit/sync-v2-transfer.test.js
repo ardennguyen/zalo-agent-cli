@@ -137,15 +137,15 @@ describe("applyControl: statuses", () => {
         assert.deepEqual(s.statuses, [4]);
     });
 
-    it("tracks idleness: a 1 or 2 starts the clock, anything else stops it, and ten minutes of it is too long", () => {
+    it("tracks idleness: a 2 (idle) starts the clock, anything else stops it, and ten minutes of it is too long", () => {
         applyControl(s, status(2), { now: 1000 });
         assert.equal(s.idleSince, 1000);
-        applyControl(s, status(1), { now: 5000 });
+        applyControl(s, status(2), { now: 5000 });
         assert.equal(s.idleSince, 1000, "a second idle status restarted the clock");
         assert.equal(isIdleTooLong(s, 1000 + IDLE_TIMEOUT_MS), false, "exactly ten minutes is not over ten minutes");
         assert.equal(isIdleTooLong(s, 1000 + IDLE_TIMEOUT_MS + 1), true);
-        applyControl(s, status(3), { now: 9000 });
-        assert.equal(s.idleSince, null);
+        applyControl(s, status(1), { now: 9000 });
+        assert.equal(s.idleSince, null, "1 is active: the phone is back");
         assert.equal(isIdleTooLong(s, 10 ** 12), false);
         assert.equal(isIdleTooLong(null), false);
     });

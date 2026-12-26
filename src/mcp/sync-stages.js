@@ -9,6 +9,7 @@
 import { getSyncState, getThreadNames } from "../core/db.js";
 import { downloadSyncedMedia } from "../core/sync-v2/media.js";
 import { runBoardPass } from "../core/board-pass.js";
+import { countedProgress } from "../core/job-progress.js";
 
 const DAY_MS = 86_400_000;
 
@@ -49,7 +50,11 @@ export function createMcpStageRunners({ getApi, accountDir, mediaRoot, log }) {
                 signal,
                 onProgress: (p) => {
                     if (p.phase === "saved" && (p.done === p.total || p.done % 25 === 0)) {
-                        onEvent({ phase: "media", detail: `${p.done}/${p.total} downloaded` });
+                        onEvent({
+                            phase: "media",
+                            detail: `${p.done}/${p.total} downloaded`,
+                            progress: countedProgress(p.done, p.total),
+                        });
                     }
                 },
             });
@@ -69,7 +74,11 @@ export function createMcpStageRunners({ getApi, accountDir, mediaRoot, log }) {
                 log,
                 onProgress: (p) => {
                     if (p.done === p.total || p.done % 25 === 0) {
-                        onEvent({ phase: "boards", detail: `${p.done}/${p.total} threads` });
+                        onEvent({
+                            phase: "boards",
+                            detail: `${p.done}/${p.total} threads`,
+                            progress: countedProgress(p.done, p.total),
+                        });
                     }
                 },
             });

@@ -7,12 +7,12 @@
  * once, and write the systemd unit, env files and proxy config that supervise them. See src/core/fleet.js.
  */
 
-import { readFileSync, existsSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { parseAccountId } from "../core/daemon-account.js";
-import { accountIdentity, listAccounts } from "../core/accounts.js";
-import { CONFIG_DIR, getAccountDir } from "../core/credentials.js";
+import { accountIdentity, listAccounts, wipeAccountDir } from "../core/accounts.js";
+import { CONFIG_DIR, CREDENTIALS_DIR, deleteCredentials, getAccountDir } from "../core/credentials.js";
 import {
     callViaDaemon,
     getDaemonStatus,
@@ -375,12 +375,18 @@ function withoutHeld(items, ids, log) {
 }
 
 /**
- * Drop a removed account from this host's fleet bookkeeping: its port, its env file, its owning user's list.
+ * Drop a removed account from this host's fleet bookkeeping: its port, its env file, its owning user's list. Also what
+ * an interrupted removal left of the account itself: it is no longer registered, so no command would find it.
  *
  * @param {string} ownId
  * @param {string|null} envDir
  */
 function forgetAccount(ownId, envDir) {
+    if (!listAccounts().some((a) => a.ownId === ownId)) {
+        const { skippedLocked } = wipeAccountDir(ownId);
+        if (skippedLocked) throw new Error(`a daemon (pid ${skippedLocked.pid}) still runs for ${ownId}`);
+        deleteCredentials(ownId);
+    }
     releasePorts([ownId]);
     if (envDir) rmSync(join(envDir, `${ownId}.env`), { force: true });
     const owner = ownerOf(ownId);
@@ -393,6 +399,33 @@ function forgetAccount(ownId, envDir) {
             actor: "fleet-controller",
         });
     }
+}
+
+/**
+ * What this host still holds of an account, by name: what a removal takes away. A part that cannot be read counts as
+ * still there.
+ *
+ * @param {string} ownId
+ * @param {string|null} envDir
+ * @returns {string[]}
+ */
+function leftOfAccount(ownId, envDir) {
+    const isThere = (file) => lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+    const parts = {
+        registration: () => listAccounts().some((a) => a.ownId === ownId),
+        credentials: () => isThere(join(CREDENTIALS_DIR, `cred_${ownId}.json`)),
+        data: () => isThere(getAccountDir(ownId)),
+        port: () => loadPortTable().ports[ownId] !== undefined,
+        "env-file": () => Boolean(envDir) && isThere(join(envDir, `${ownId}.env`)),
+        user: () => Boolean(ownerOf(ownId)),
+    };
+    return Object.keys(parts).filter((name) => {
+        try {
+            return parts[name]();
+        } catch {
+            return true;
+        }
+    });
 }
 
 /**
@@ -975,6 +1008,7 @@ export function registerFleetCommands(program) {
                 sessionNotices: createSessionNotices(fileNoticeStore(join(CONFIG_DIR, "fleet-session-notices.json"))),
                 lease: leases,
                 forget: (ownId) => forgetAccount(ownId, envDir),
+                leftOf: (ownId) => leftOfAccount(ownId, envDir),
                 qr,
                 // What a host agent applies to its reverse proxy: this process edits no proxy configuration.
                 routes: () =>

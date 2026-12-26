@@ -30,6 +30,7 @@ import {
 } from "../../src/core/db.js";
 import { runReadOnlyQuery } from "../../src/core/db-tools.js";
 import {
+    PURGE_CHUNK,
     describeStorage,
     measureUsage,
     memberUsage,
@@ -43,7 +44,7 @@ import {
     runStoragePassSliced,
     stepQuota,
 } from "../../src/core/storage-quota.js";
-import { assertWellUnder, watchLoop } from "../helpers/loop-watch.js";
+import { assertInSteps, watchTurns } from "../helpers/loop-watch.js";
 import { applyPolicy } from "../../src/core/policy-store.js";
 import { writeStorageFile } from "../../src/core/keystore/config.js";
 import { openOutbox, purgeDeadDeliveries } from "../../src/core/webhook-outbox.js";
@@ -63,7 +64,7 @@ function account({ rows = 40, files = 0, fileBytes = 40_000, textBytes = 50 } = 
     const id = freshId();
     const dir = getAccountDir(id);
     mkdirSync(dir, { recursive: true });
-    initDb(getAccountDbPath(id));
+    const db = initDb(getAccountDbPath(id));
     const media = join(resolveMediaRoot(dir), "t1");
     mkdirSync(media, { recursive: true });
     runInTransaction(() => {
@@ -88,7 +89,7 @@ function account({ rows = 40, files = 0, fileBytes = 40_000, textBytes = 50 } = 
     ensureSearchIndex();
     // The seeding's large WAL is checkpointed here, not by the first commit of the pass under the probe.
     checkpointDb();
-    return { id, dir, file: getAccountDbPath(id), media };
+    return { id, dir, db, file: getAccountDbPath(id), media };
 }
 
 const noPolicy = (extra = {}) => ({ quota: {}, retention: {}, ...extra });
@@ -188,23 +189,23 @@ describe("storage quota: retention rules and the floor", () => {
     });
 
     it("a daemon's pass purges in steps, the event loop handed back between them, with the same result", async () => {
-        const rows = 12_000;
+        const rows = 5000;
         const policy = noPolicy({ retention: { messages: "30d" } });
         const one = account({ rows, files: 40, textBytes: 200 });
-        const whole = await watchLoop(() => runStoragePass({ ownId: one.id, now: NOW, policy }));
+        const whole = runStoragePass({ ownId: one.id, now: NOW, policy });
         const sliced = account({ rows, files: 40, textBytes: 200 });
-        const steps = await watchLoop(() => runStoragePassSliced({ ownId: sliced.id, now: NOW, policy }));
+        const left = sliced.db.prepare("SELECT count(*) AS n FROM messages");
+        const steps = await watchTurns(
+            () => runStoragePassSliced({ ownId: sliced.id, now: NOW, policy }),
+            () => -left.get().n,
+        );
         assert.equal(steps.result.retention.messages.rows, rows - 29);
-        assert.deepEqual(steps.result.retention.messages, whole.result.retention.messages);
+        assert.deepEqual(steps.result.retention.messages, whole.retention.messages);
         assert.equal(getRetentionFloor(), NOW - 30 * DAY, "the floor stands at the cutoff");
         assert.equal(getMessageById("m0"), null);
         assert.ok(getMessageById(`m${rows - 1}`));
         assert.ok(!existsSync(join(sliced.media, "m0.bin")), "the purged messages' files are gone");
-        assertWellUnder(
-            `retention purge of ${whole.result.retention.messages.rows} rows, one step / in steps`,
-            steps,
-            whole,
-        );
+        assertInSteps("a retention purge", steps, { total: rows - 29, atMost: PURGE_CHUNK });
         const v = verifyMessageRows();
         assert.equal(v.bad + v.missing + v.orphanMacs, 0);
     });

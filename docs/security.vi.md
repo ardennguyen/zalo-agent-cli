@@ -156,7 +156,7 @@ Trừ `status`, các lệnh đều từ chối khi một daemon `listen` / `mcp 
 ## 8. Khi bị lộ
 
 1. **Thu hồi thiết bị trên điện thoại** (Zalo → Cài đặt → Tài khoản và bảo mật → thiết bị đã đăng nhập). Việc này kết thúc phiên ở phía Zalo; không gì trên server làm thay được.
-2. `zalo-agent logout --purge` (hoặc `account remove`) trên mọi máy từng giữ tài khoản: xóa thông tin đăng nhập, dữ liệu và keyring.
+2. `zalo-agent logout --purge --yes` (hoặc `account remove`) trên mọi máy từng giữ tài khoản: xóa thông tin đăng nhập, dữ liệu và keyring.
 3. Nếu máy tiếp tục được dùng: đăng nhập QR mới, rồi `account security rekey` (khóa mới) và, nếu bí mật của bộ cung cấp khóa có thể đã lộ, `account security provider` sang bộ mới (khóa KMS mới, passphrase mới).
 4. Thay mọi thứ khác máy đó từng giữ: bearer token MCP (việc này cũng đăng xuất mọi OAuth client), client secret OAuth (và xóa `oauth-state.json` khi server đã dừng), bí mật webhook, token admin (`policy token --rotate`), mật khẩu xác nhận (`mcp approver set`), token OA.
 5. Nhớ giới hạn của lớp dkey ở đây: dkey không đổi khi thu hồi thiết bị, nên dữ liệu bị chép cùng một phiên đăng nhập còn dùng được vẫn đọc được với người có cả hai.

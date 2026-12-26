@@ -2449,23 +2449,32 @@ The second round (same day) closed what was left:
 - **Fills**: `fillOpaqueSender` / `fillBlankSenderName` take `{limit}` (a `rowid IN (… LIMIT n)` update), and
   `fillInSlices` (`slices.js`) runs them per item until an item updates fewer than the limit, in transactions of at
   most 50 ms with the loop handed back between.
-- Each has a loop-watch assertion in `tests/unit/nonblocking-stages.test.js`.
+- Each has a counted assertion in `tests/unit/nonblocking-stages.test.js`.
+- **Download queue** (2026-12-26): `idx_messages_queue`, a partial index in the queue's order, is built by the same
+  worker after the search index (which does not wait for it), once per database; `getAttachmentMessages` names it with
+  `INDEXED BY` (SQLite prefers another index otherwise) only when it exists, for the queue across every conversation.
+  300,000 made-up rows in memory, median of 9, a page of 500, old / index: 75,000 missing 48 / 0.9 ms, a later page 50 /
+  0.6 ms, a recent period 45 / 0.6 ms; 75 missing 44 / 0.1 ms, 41 / 0.1 ms, 49 / 0.01 ms; 75 missing beside 75,000 gone
+  40 / 3 ms, 40 / 1.9 ms, 44 / 0.2 ms. Built in 40-70 ms there; one statement, so a live write waits for it once.
 
-**The timing tests on a loaded host** (2026-12-02). On the test host at load average 5-10 an idle event loop is held
-now and then for 400-1200 ms (once 2 s), so a fixed 500 ms budget failed on unchanged code: `sync-v2-stall`, the
-sliced retention pass, the self-heal backlog, the stepped delete, the usage walk. Each test now measures the old way
-on a twin of the same data in the same run (`assertWellUnder` in `tests/helpers/loop-watch.js`: under half the twin's
-longest stretch, and under `LOAD_CEILING_MS` = 2000 ms), its data sized so the old way's stretch is well past the noise
-(the retention pass at 12,000 rows, the fill at 60,000). The stepped delete's old way stays quick here (500-900 ms
-for 60,000 rows once checkpoints are off, below), so it may also pass with no stretch over a third of its own run
-(`orThirdOfRun`): either proof fails if the delete is one transaction again. `sync-v2-stall` compares the p99s (the worker's loop p99 about 65 ms against the
-main thread's 650-1250 ms); its longest single stall is about the same either way (400-2350 ms with the worker, up to
-3.3 s for the twin), mostly the fake phone serving on the same loop, so it has its own 5 s ceiling.
+**The timing tests on a loaded host** (2026-12-02, replaced 2026-12-26). An idle event loop on a busy host is held now
+and then for 400-1200 ms (once 2 s), so a fixed 500 ms budget failed on unchanged code. The next form, the stage's
+longest stretch against the old way's on a twin in the same run, failed too: on 2026-12-26 a CI runner held the loop
+268 ms during the one-commit reaction page while the 2,000-commit twin took 476 ms, over the limit of half. Two
+durations on a shared host prove nothing about each other, however large the data. The stages in
+`nonblocking-stages`, `self-heal` and `storage-quota` now count, and no clock decides:
+- `watchTurns` / `assertInSteps` (`tests/helpers/loop-watch.js`): the work's progress (rows left, rows written) read at
+  every turn of the loop by a chain of `setImmediate`. Steps with the loop handed back between them are always seen
+  apart; work in one stretch is one step of everything. The bound is the stage's own chunk (`CLEAR_CHUNK`,
+  `FILL_CHUNK`, `PURGE_CHUNK`). A stage cut by time takes `sliceMs: 0` in the test, so a slice is one chunk or row.
+- `countCommits` (`tests/helpers/commit-count.js`): the commits of a run, from the commit frames of SQLite's own WAL.
+- The WAL's file size: it never shrinks, so it says whether the log ever reached the 1000 pages SQLite checkpoints.
+- `total_changes()` of the main connection for the index worker, and the reads of the file for the dead-link list.
+`sync-v2-stall` compares the p99s (the worker's loop p99 about 65 ms against the main thread's 650-1250 ms); its longest
+single stall is about the same either way (400-2350 ms with the worker, up to 3.3 s for the twin), mostly the fake phone
+serving on the same loop, so it has its own 5 s ceiling.
 The usage walks run on tmpfs, where a synchronous walk of 20,000 files takes 70-230 ms: they keep "no stretch over a
-third of the run" on that larger tree, and check the synchronous walk is one stretch. Measured old/new (ms, loaded
-host): search index 1800-2750 / 12-200, stepped delete 230-880 / 30-170, one 455 (checkpoints off, below), dead links 2000-2700 / 10, reaction
-page 2900-4800 / 100-230, fill (30,000 rows) 1340-3160 / 330-570, (60,000) 2090-3220 / 330-680, self-heal backlog 9000-13700 / 440-870, retention 3300-4300 /
-520-920.
+third of the run" on that larger tree, and check the synchronous walk is one stretch.
 
 **On a CI runner** (2026-12-08). GitHub's shared runners hold a loop for 200-300 ms now and then with no code change,
 the size of the signal some checks compared: `sync-v2-loop-yield`'s "no stretch over a third of a run" under a second,
@@ -2480,9 +2489,7 @@ largest steps 2-10%), and the stall test counts the rows the main thread's conne
 **A WAL checkpoint holds the loop too.** The commit that takes the WAL past 1000 pages checkpoints it on its own
 thread: in a stepped delete of 40,000 rows (500 per step, `secure_delete` on) every ~16th step took 200-380 ms on the
 loaded host while the others took 8-10 ms; with `wal_autocheckpoint = 0` the longest step was 13 ms
-(a scratch profile). The delete test turns autocheckpoint off for both measures so it times the
-steps. The same checkpoints land in a daemon's fills, purges and backlog stores (their 330-920 ms above); a stage could
-checkpoint PASSIVE between its steps to keep each one small. Not done yet.
+(a scratch profile). Stepped work checkpoints PASSIVE between its steps (`stepPause`), so the log never gets there.
 
 **A drop test raced the close** (`sync-v2-zalo-lifecycle`, same day). The fake phone dropped the socket while it served
 a download and answered at once; on the loaded host the client most likely sent its next request into the dead socket before it saw

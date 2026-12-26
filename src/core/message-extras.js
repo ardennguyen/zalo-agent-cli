@@ -213,6 +213,39 @@ export function messageExtras(row) {
 }
 
 /**
+ * What a gallery shows of a photo, video, file or link besides {@link messageExtras}, each only when the message has it.
+ *
+ * @param {object} row - a `messages` row
+ * @returns {{fileName?: string, width?: number, height?: number, duration?: number, hasThumb?: true,
+ *   link?: {url: string, title: string|null, description: string|null, thumbUrl: string|null}}} `duration` as Zalo sent
+ *   it; `hasThumb`: the message names a small picture (zalo_view_media `size: "thumb"`)
+ */
+export function galleryExtras(row) {
+    const att = (Array.isArray(recordOf(row).attachments) ? recordOf(row).attachments : [])[0];
+    if (!att || row.type === "deleted") return {};
+    if (row.type === "link") {
+        if (!att.url) return {};
+        return {
+            link: {
+                url: att.url,
+                title: att.title ?? null,
+                description: att.description ?? null,
+                thumbUrl: att.thumbUrl ?? null,
+            },
+        };
+    }
+    const positive = (v) => (Number(v) > 0 ? Number(v) : null);
+    const [width, height, duration] = [att.width, att.height, att.duration].map(positive);
+    return {
+        ...(att.fileName && { fileName: att.fileName }),
+        ...(width && { width }),
+        ...(height && { height }),
+        ...(duration && { duration }),
+        ...(att.thumbUrl && { hasThumb: true }),
+    };
+}
+
+/**
  * Add the stored reactions to messages about to be shown (`reactions`: src/core/db.js getReactionTotals). A message
  * without any, or a removed one, gets no field.
  *

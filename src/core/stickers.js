@@ -27,6 +27,31 @@ export async function fullSticker(api, known) {
     return found;
 }
 
+/** How many stickers a detailed search asks for. */
+export const STICKER_SEARCH_LIMIT = 50;
+
+/**
+ * The stickers Zalo finds for a keyword, with what a picker shows and a send names.
+ *
+ * @param {object} api
+ * @param {string} keyword
+ * @param {number} [limit]
+ * @returns {Promise<Array<{stickerId: string, categoryId: string|null, type: number|null, url: string|null}>>} `url`:
+ *   its picture, where Zalo's answer names one
+ */
+export async function searchStickers(api, keyword, limit = STICKER_SEARCH_LIMIT) {
+    const found = await api.searchSticker(keyword, limit);
+    const text = (v) => (v === undefined || v === null || v === "" ? null : String(v));
+    return (Array.isArray(found) ? found : [])
+        .map((s) => ({
+            stickerId: text(s?.sticker_id ?? s?.stickerId ?? s?.id),
+            categoryId: text(s?.cate_id ?? s?.cateId),
+            type: Number(s?.type) > 0 ? Number(s.type) : null,
+            url: text(s?.stickerWebpUrl || s?.url || s?.stickerUrl),
+        }))
+        .filter((s) => s.stickerId !== null);
+}
+
 /**
  * The first sticker Zalo finds for a keyword, or null.
  *

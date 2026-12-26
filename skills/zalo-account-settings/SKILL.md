@@ -43,5 +43,5 @@ Saved texts the apps insert for `/keyword`: `list`, `add` (`keyword`, `title` = 
 
 ## Stickers and links (read-only)
 
-- `zalo_sticker` `search` (`keyword`) and `detail` (`stickerIds`). To send one, give `zalo_send_message` a `sticker` keyword.
+- `zalo_sticker` `search` (`keyword`; `details: true` adds category, type and picture) and `detail` (`stickerIds`). To send one, give `zalo_send_message` a `sticker` keyword.
 - `zalo_link` `preview` (what Zalo would show for `url`) and `scan` (whether Zalo considers it safe).

@@ -8,6 +8,7 @@ import { zaloPost } from "../zalo/receipts.js";
 import { getMessages, forgetThread } from "./db.js";
 import { removeConversationMedia } from "./forget-media.js";
 import { getActive } from "./accounts.js";
+import { isArchived } from "./conversation-state.js";
 
 /**
  * How many cached rows to inspect before giving up on finding an anchor.
@@ -35,6 +36,22 @@ export function hiddenConversationsView(raw) {
 
 /** `conv auto-delete`'s periods, in milliseconds, as Zalo offers them. */
 export const AUTO_DELETE_TTLS = Object.freeze({ off: 0, "1d": 86400000, "7d": 604800000, "14d": 1209600000 });
+
+/** The mute times Zalo offers besides "until unmuted", as `setMute` takes them (seconds, or until 8 AM). */
+export const MUTE_TIMES = Object.freeze({ "1h": 3600, "4h": 14400, "8am": "until8AM" });
+
+/**
+ * A mute time as a caller writes it: seconds, or a name of {@link MUTE_TIMES}.
+ *
+ * @param {string|number|undefined|null} value - none: until unmuted
+ * @returns {number|string|null} what `setMute` takes as `duration`, or null for anything else
+ */
+export function muteDuration(value) {
+    if (value === undefined || value === null || value === "") return -1;
+    if (Object.hasOwn(MUTE_TIMES, String(value).toLowerCase())) return MUTE_TIMES[String(value).toLowerCase()];
+    const n = Number(value);
+    return Number.isInteger(n) && (n === -1 || n > 0) ? n : null;
+}
 
 /** Build the deleteChat anchor triple, or null when any part is missing. */
 function toAnchor(ownerId, cliMsgId, globalMsgId) {
@@ -117,9 +134,11 @@ export async function newestMessageAnchor(api, threadId, type) {
  * Pin or unpin one conversation.
  *
  * `POST {conversation}/api/pinconvers/updatev2` with
- * `{actionType: 1 pin | 2 unpin, conversations: ["g<id>" | "u<id>"], tab: 0}`
- * -- captured for a group and a DM, both directions. The previous engine's
+ * `{actionType: 1 pin | 2 unpin, conversations: ["g<id>" | "u<id>"], tab: 0 | 1}`
+ * -- captured for a group and a DM, both directions, with tab 0. The previous engine's
  * setPinnedConversations sent the same minus `tab`, so it is not used.
+ *
+ * `tab` is the tab the conversation sits in: 1 for an archived one (Zalo's Other tab keeps its own pins), else 0.
  *
  * @param {object} api - logged-in session
  * @param {{threadId: string, type: 0|1, pinned: boolean}} opts
@@ -127,11 +146,12 @@ export async function newestMessageAnchor(api, threadId, type) {
  */
 export async function setConversationPinned(api, { threadId, type, pinned }) {
     const conversation = `${type === 1 ? "g" : "u"}${threadId}`;
+    const tab = (await isArchived(api, threadId)) ? 1 : 0;
     const response = await zaloPost(api, {
         url: `${api.zpwServiceMap.conversation[0]}/api/pinconvers/updatev2`,
-        params: () => ({ actionType: pinned ? 1 : 2, conversations: [conversation], tab: 0 }),
+        params: () => ({ actionType: pinned ? 1 : 2, conversations: [conversation], tab }),
     });
-    return { threadId: String(threadId), type, pinned, conversation, response };
+    return { threadId: String(threadId), type, pinned, conversation, tab: tab ? "other" : "main", response };
 }
 
 /**
@@ -146,7 +166,7 @@ export async function setConversationPinned(api, { threadId, type, pinned }) {
  * carries the version stored from the server, which can be weeks older than the
  * clock. A client keeps that value, refreshes it from `archivedchat/list` at
  * start-up and from every update response, and reads the list again when an
- * answer flags it stale. A CLI run is a fresh client every time, so it does the
+ * answer flags it stale (`needSync`), as this does. A CLI run is a fresh client every time, so it does the
  * start-up step: read the list (getArchivedChatList) and send the version found
  * there. With no version, nothing
  * is sent.
@@ -178,13 +198,25 @@ export async function setConversationArchived(api, { threadId, type, archived })
             imei: ctx.imei,
         }),
     });
+    // `needSync`: other changes were made since the version that was sent. Zalo then reads the whole list again.
+    const needSync = Boolean(response?.needSync);
+    let items = null;
+    if (needSync) {
+        try {
+            const again = await api.getArchivedChatList();
+            if (Array.isArray(again?.items)) items = again.items;
+        } catch {
+            /* the change itself went through; the next read shows the list */
+        }
+    }
     return {
         threadId: String(threadId),
         type,
-        archived,
+        // What the list says after all, when it was read again.
+        archived: items ? items.some((i) => String(i?.id) === String(threadId)) : archived,
         previousVersion: version,
         version: response?.version ?? null,
-        needResync: Boolean(response?.needResync),
+        needSync,
         response,
     };
 }

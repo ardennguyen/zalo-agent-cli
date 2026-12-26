@@ -45,15 +45,37 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   one-to-one calls have it.
 - **`zalo_search_messages` takes `counts`** (#106): `false` leaves out the matches per type, the slow part of a search
   for a common word (the reply then has no `counts`). The default does not change.
+- **The conversation list can say what the account set on each conversation.** `zalo_list_conversations`
+  `include: ["state"]` and `conv recent --state` add `archived`, `mutedUntil`, `labels`, `markedUnread` and
+  `autoDeleteTtl`. A running `listen` or `mcp start` reads them after it connects and follows changes made on other
+  devices, so the list stays right after a reconnect. `zalo.db` gets three columns by itself.
+- **A chat's photos, files and links without a search word.** `zalo_search_messages` with `types` and no `query`, or
+  `msg search --type media`, pages them newest first, with the sender and date filters, and says what a gallery shows of
+  each: file name and size, picture size, duration, album, link preview.
+- **Zalo's own galleries of a group and of My Documents** as the reads `group-media`, `group-media-recent`,
+  `mydocs-media` and `mydocs-media-recent`, and the sticker packs as `sticker-categories` (`read run`, `zalo_read`).
+  Not yet seen answering on a live account, and marked so.
+- **Only the small picture**: `zalo_view_media` `size: "thumb"`, without downloading the media.
+- **A sticker search with what a picker needs**: `zalo_sticker` `search` `details: true`, `msg sticker-list --details`
+  (category, type, picture).
+- **`conv mute -d` takes `1h`, `4h` and `8am`**, the times Zalo offers. `conv muted` and `zalo_conversation` `muted` say
+  `mutedUntil` and whether mentions and reminders are silent too.
 
 #### Changed
 
 - **A page of a search for a common word comes back in milliseconds** (#106). With a `limit`, the newest messages are read
   first instead of collecting and sorting every match; a word common only long ago still comes from the index. The
   results and their order are the same.
+- **`conv pinned` and `zalo_conversation` `pinned` list the pins of both tabs**; those of archived conversations are also
+  named apart (`otherTabConvs`, `otherTab`).
+- **`conv archive --json` says `needSync`** instead of `needResync`, which looked for a field Zalo does not send; the
+  list is then read again, and `archived` is what it says.
 
 #### Fixed
 
+- **Pinned conversations in Zalo's order.** A list an earlier version stored upside down is put right by itself after the
+  next connect, and several conversations pinned at once keep their order.
+- **Pinning an archived conversation** pins it in the Other tab, where it is.
 - **A live group event names its people** (#105). Someone joining, being added, leaving, being removed or blocked, or
   becoming or ceasing to be a deputy is stored as the sentence Zalo shows ("A được B thêm vào nhóm") instead of
   `[group_event join]`. Where Zalo shows no line (someone left quietly) or a name is missing, the marker stays.

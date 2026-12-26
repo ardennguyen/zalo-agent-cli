@@ -1138,6 +1138,19 @@ describe("a link answered 404/410 is remembered and not asked again", () => {
         assert.equal(hits["/gone.jpg"], 2);
     });
 
+    it("a 404 on a message with no usable time is remembered, as on an old one", async () => {
+        const times = { none: null, text: "no time", ahead: Date.now() + 86400_000 };
+        for (const [name, timestamp] of Object.entries(times)) {
+            row({ msgId: `m-${name}`, timestamp }, [photo(`/gone.jpg?${name}`)]);
+        }
+        const first = await run();
+        assert.equal(first.expired, 3);
+        const again = await run();
+        // Red if the age is only compared: "no time" gives NaN and a time ahead a negative age, so neither is ever old.
+        assert.equal(again.dead, 3);
+        assert.equal(again.expired, 0);
+    });
+
     it("remembers nothing else: a lapsed-signature body, a 5xx, a 403 and a timeout are asked again", async () => {
         row({}, [photo("/expired.jpg")]);
         row({}, [photo("/servererr.jpg")]);

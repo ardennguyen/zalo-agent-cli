@@ -61,8 +61,8 @@ Sau đó tiếp tục với bước 6 của [README.md](README.md) (`za fleet ge
 
 - **Trên Windows, bỏ các phiên đăng nhập đã lưu mà không kết thúc chúng** (một lệnh `logout` thường sẽ kết thúc chính phiên mà VPS đang dùng):
   ```powershell
-  zalo-agent logout --yes --no-remote --account 1000000000000000001
-  zalo-agent logout --yes --no-remote --account 1000000000000000002
+  zalo-agent logout --no-remote --yes --account 1000000000000000001
+  zalo-agent logout --no-remote --yes --account 1000000000000000002
   ```
   (Nếu Windows đã chạy 3.0, `logout` có bước xác nhận: thêm `--yes`.)
   Sau đó xóa tệp nén đã mã hóa và, khi VPS đã chạy được vài ngày, xóa các thư mục cũ trên Windows.

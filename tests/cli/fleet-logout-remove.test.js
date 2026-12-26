@@ -226,7 +226,7 @@ describe("fleet serve: logout and removal through the real commands", { timeout:
         const r = await logout(NO_KEY);
         assert.equal(r.status, 500);
         assert.equal(r.body.code, "LOGOUT_FAILED");
-        assert.match(r.body.detail, /ZALO_STORAGE_KEY is not set/);
+        assert.match(r.body.detail, /needs ZALO_STORAGE_KEY/);
         assert.equal(r.body.running, true, JSON.stringify(r.body));
         assert.equal(runs(NO_KEY), true);
         assert.notEqual(getDaemonStatus(getAccountDir(NO_KEY)).pid, pid, "a new daemon");

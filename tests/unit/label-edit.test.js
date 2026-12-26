@@ -17,8 +17,10 @@ import {
     deleteLabel,
     findLabel,
     labelNameKey,
+    labelOrder,
     nextLabelColor,
     renameLabel,
+    setLabelConversations,
 } from "../../src/core/label-edit.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 
@@ -86,6 +88,35 @@ describe("label names", () => {
         // #0068FF and #FF6905 are taken by the seed.
         assert.equal(nextLabelColor(seed().labelData), LABEL_COLORS[2]);
         assert.equal(nextLabelColor([]), LABEL_COLORS[0]);
+    });
+});
+
+describe("a label's look, conversations and place", () => {
+    it("changes color and emoji without a new name; the rest stays", async () => {
+        const fa = fakeApi();
+        const r = await renameLabel(fa.api, 8, undefined, { color: "#4BC377", emoji: "⭐" });
+        assert.deepEqual(r.label, { labelId: 8, text: "Work", color: "#4BC377", emoji: "⭐" });
+        assert.deepEqual(fa.writes[0].labelData[0], seed().labelData[0]);
+        await assert.rejects(renameLabel(fa.api, 8), /needs a name/);
+    });
+
+    it("puts a label on and takes it off, also a group id stored bare, and retries after a conflict", async () => {
+        const G = "7000000000000000003";
+        const fa = fakeApi({ conflicts: 1 });
+        const on = await setLabelConversations(fa.api, "work", [`g${G}`, PEER, PEER], true);
+        assert.deepEqual(on.label.conversations, [`g${G}`, PEER]);
+        fa.store().labelData[1].conversations.push(G);
+        const off = await setLabelConversations(fa.api, 8, [`g${G}`], false);
+        assert.deepEqual(off.label.conversations, [PEER]);
+        await assert.rejects(setLabelConversations(fa.api, "nope", [PEER], true), /Label not found/);
+    });
+
+    it("orders the named labels first, then the others as they are", () => {
+        assert.deepEqual(labelOrder(seed().labelData, ["Work"]), [
+            { id: 8, offset: 0 },
+            { id: 3, offset: 1 },
+        ]);
+        assert.throws(() => labelOrder(seed().labelData, ["nope"]), /Label not found/);
     });
 });
 

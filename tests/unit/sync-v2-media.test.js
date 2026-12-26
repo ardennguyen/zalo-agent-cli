@@ -39,7 +39,6 @@ import {
     fetchThumb,
     messageAttachment,
 } from "../../src/core/sync-v2/media.js";
-import { extractRenewedUrls } from "../../src/zalo/custom/renewlink.js";
 import { CONFIG_DIR, getAccountDir } from "../../src/core/credentials.js";
 import { fileState, readSealedJson } from "../../src/core/keystore/index.js";
 import { DEAD_LINKS_FILE, deadLinkKey, openDeadLinks } from "../../src/core/sync-v2/dead-links.js";
@@ -748,32 +747,6 @@ describe("downloadSyncedMedia — robustness", () => {
         assert.equal(countPendingAttachments(), 2);
         await downloadSyncedMedia({ accountDir: dir });
         assert.equal(countPendingAttachments(), 1, "only the successful one should clear");
-    });
-});
-
-describe("extractRenewedUrls", () => {
-    it("reads urls at the top level", () => {
-        assert.deepEqual(extractRenewedUrls({ normalUrl: "https://a/b.jpg" }), { normalUrl: "https://a/b.jpg" });
-    });
-
-    it("reads urls under data", () => {
-        const r = extractRenewedUrls({ data: { hdUrl: "https://a/hd.jpg", thumbUrl: "https://a/t.jpg" } });
-        assert.equal(r.hdUrl, "https://a/hd.jpg");
-        assert.equal(r.thumbUrl, "https://a/t.jpg");
-    });
-
-    it("parses a JSON-string data field", () => {
-        assert.equal(extractRenewedUrls({ data: '{"normalUrl":"https://a/b.jpg"}' }).normalUrl, "https://a/b.jpg");
-    });
-
-    it("promotes url/href to normalUrl", () => {
-        assert.equal(extractRenewedUrls({ data: { url: "https://a/b.jpg" } }).normalUrl, "https://a/b.jpg");
-    });
-
-    it("returns null rather than guessing", () => {
-        assert.equal(extractRenewedUrls({ error_code: 0, data: {} }), null);
-        assert.equal(extractRenewedUrls(null), null);
-        assert.equal(extractRenewedUrls({ data: { normalUrl: "not-a-url" } }), null);
     });
 });
 

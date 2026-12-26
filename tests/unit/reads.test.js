@@ -193,6 +193,8 @@ const CASES = [
     ["sticker-keywords", {}, "sticker", "/api/message/sticker/suggest/keywords", "GET", { imei: IMEI }],
     ["sticker-tenor-map", {}, "sticker", "/api/message/sticker/tenor/mapping", "GET", { imei: IMEI }],
     ["sticker-hello", {}, "sticker", "/api/message/sticker/suggestion", "GET", { imei: IMEI }],
+    ["sticker-effect", { id: 4 }, "sticker", "/api/message/effect/get", "GET", { id: 4, size: 130 }],
+    ["sticker-ai", {}, "sticker", "/api/message/sticker/ai/list", "GET", { imei: IMEI }],
     ["sticker-effects", { effectIds: [1, "2"] }, "sticker", "/api/message/effects", "GET", { effect_ids: [1, 2] }],
     ["gif-categories", {}, "sticker", "/api/message/giphy/cates", "GET", { offset: 0, limit: 10 }],
     [
@@ -482,7 +484,15 @@ describe("the table", () => {
         // until one did.
         assert.deepEqual(
             all.filter((r) => r.verified !== true).map((r) => r.name),
-            ["group-media", "group-media-recent", "mydocs-media", "mydocs-media-recent", "sticker-categories"],
+            [
+                "group-media",
+                "group-media-recent",
+                "mydocs-media",
+                "mydocs-media-recent",
+                "sticker-ai",
+                "sticker-categories",
+                "sticker-effect",
+            ],
         );
     });
 });

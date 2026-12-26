@@ -529,6 +529,21 @@ export const WRITES = {
         }),
         verified: true,
     },
+    "sticker-sets-update": {
+        host: "sticker",
+        path: "/api/message/sticker/personalized/update",
+        cmd: 11746,
+        method: "get",
+        risk: "private",
+        what: "Replace the account's list of sticker packs: add, remove or reorder them",
+        args: [
+            arg("stickerCates", "json", "the whole new list, as `sticker-personalized` returns `sticker_cates`", true),
+            arg("version", "number", "the `version` that read returned", true),
+        ],
+        body: (a, ctx) => ({ version: num(a.version), sticker_cates: list(a.stickerCates), imei: ctx.imei }),
+        verified: false,
+        note: "not yet run on a live account: it replaces the whole list, so read it first and send every pack to keep",
+    },
     "label-delete": {
         host: "label",
         path: "/api/convlabel/manage/delete",

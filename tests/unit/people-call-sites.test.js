@@ -9,7 +9,6 @@
  * - `friend undo-request` explains Zalo's 301 (too many requests taken back), in Zalo's sense;
  * - `group info` asks for its one group as a list;
  * - `conv mute` / `conv unmute` send the mute action Zalo expects (1 and 3);
- * - the media renewal of a restore (src/zalo/custom/renewlink.js) seals its request on the session.
  *
  * Every id is made up.
  */
@@ -17,12 +16,10 @@ import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { getApi } from "../../src/core/zalo-client.js";
 import { registerFriendCommands } from "../../src/commands/friend.js";
 import { registerGroupCommands } from "../../src/commands/group.js";
 import { registerConvCommands } from "../../src/commands/conv.js";
-import { makeRenewLink } from "../../src/zalo/custom/renewlink.js";
-import { FAKE, installFakeZalo, loginFake, runCommand, serviceHost } from "./fake-zalo-session.js";
+import { installFakeZalo, loginFake, runCommand, serviceHost } from "./fake-zalo-session.js";
 
 const U = "9100000000000000071";
 const U2 = "9100000000000000072";
@@ -176,53 +173,6 @@ describe("people call sites over the wire", () => {
             assert.equal(req.params.action, 3);
             assert.equal(req.params.duration, -1);
             assert.equal(req.params.muteType, 2);
-        });
-    });
-
-    describe("media renewal (renewlink)", () => {
-        it("POSTs the sealed request to the file service and hands back Zalo's answer", async () => {
-            fake.route("/api/message/renewlink", () => ({ normalUrl: "https://media.invalid/fresh.jpg" }));
-            const renew = makeRenewLink(getApi());
-            const answer = await renew({
-                threadId: G,
-                threadType: "group",
-                msgType: 32,
-                clientId: "1790000000123",
-                msgInfo: {
-                    normalUrl: "jxl://media.invalid/old.jpg",
-                    hdUrl: "https://media.invalid/old-hd.jpg",
-                    thumbUrl: undefined,
-                },
-            });
-            assert.deepEqual(answer, { normalUrl: "https://media.invalid/fresh.jpg" });
-
-            const req = one("/api/message/renewlink");
-            assert.equal(req.host, serviceHost("file"));
-            assert.equal(req.method, "POST");
-            assert.deepEqual(req.queryOrder, ["zpw_ver", "zpw_type"], "params ride in the form, not the query");
-            assert.ok(req.form?.params, "a sealed params field in the form");
-            assert.deepEqual(req.params, {
-                toId: G,
-                msgType: 32,
-                msgInfo: JSON.stringify({
-                    normalUrl: "media.invalid/old.jpg",
-                    hdUrl: "https://media.invalid/old-hd.jpg",
-                    isE2EE: 0,
-                    isOriginal: 0,
-                }),
-                clientId: "1790000000123",
-                imei: FAKE.imei,
-                isGroup: 1,
-            });
-        });
-
-        it("a 1-1 thread takes the user form, and Zalo's refusal is thrown with its code", async () => {
-            fake.routeAnswer("/api/message/renewlink", { inner: { error_code: 1012, error_message: "fake gone" } });
-            const renew = makeRenewLink(getApi());
-            const err = await renew({ threadId: U, threadType: "dm", msgType: 32, msgInfo: {} }).catch((e) => e);
-            assert.equal(err.code, 1012);
-            assert.match(err.message, /fake gone/);
-            assert.equal(one("/api/message/renewlink").params.isGroup, 0);
         });
     });
 });

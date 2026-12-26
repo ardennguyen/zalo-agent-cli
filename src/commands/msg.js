@@ -63,6 +63,7 @@ import { registerMsgSearch } from "./msg-search.js";
 import { registerMsgMedia } from "./msg-media.js";
 import { markdownToZalo, resolveSendFormat } from "../zalo/format/markdown.js";
 import { splitMessage, sendParts } from "../zalo/format/split-message.js";
+import { watchUploads } from "../zalo/upload-watch.js";
 import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
 import { findNonMembers } from "../core/known-ids.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
@@ -547,12 +548,16 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
         }
     }
 
+    // At the time limit the upload stops, so a send reported as failed does not go out later.
+    const stop = new AbortController();
     try {
-        const send = video
-            ? api.sendVideoFile({ ...video, file: absPaths[0], msg: opts.caption }, threadId, type)
-            : voice
-              ? api.sendVoiceFile({ file: absPaths[0], ttl: Number(opts.ttl) || 0 }, threadId, type)
-              : api.sendMessage({ msg: opts.caption, attachments: absPaths }, threadId, type);
+        const send = watchUploads({ signal: stop.signal, onProgress: uploadLine() }, () =>
+            video
+                ? api.sendVideoFile({ ...video, file: absPaths[0], msg: opts.caption }, threadId, type)
+                : voice
+                  ? api.sendVoiceFile({ file: absPaths[0], ttl: Number(opts.ttl) || 0 }, threadId, type)
+                  : api.sendMessage({ msg: opts.caption, attachments: absPaths }, threadId, type),
+        );
         const result = await withTimeout(
             send,
             Number(opts.uploadTimeout),
@@ -560,6 +565,7 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
         );
         return { result, listenerStarted };
     } catch (e) {
+        stop.abort(e);
         return { error: e.message, listenerStarted };
     } finally {
         if (listenerStarted) {
@@ -570,6 +576,21 @@ async function sendAttachments(api, absPaths, threadId, type, opts, video = null
             }
         }
     }
+}
+
+/**
+ * How far an upload is, on one line of a terminal; nothing elsewhere, or when it went up in one part.
+ *
+ * @returns {((p: {fileName: string, sent: number, total: number}) => void)|undefined}
+ */
+function uploadLine() {
+    if (!process.stderr.isTTY) return undefined;
+    let shown = false;
+    return ({ sent, total }) => {
+        if (sent >= total && !shown) return;
+        shown = true;
+        process.stderr.write(`\r  Uploading: ${Math.floor((sent / total) * 100)}%${sent >= total ? "\n" : ""}`);
+    };
 }
 
 /**

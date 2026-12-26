@@ -9,7 +9,7 @@ Automate Zalo messaging, groups, contacts, payments, and real-time events via `z
 Handles: login/logout, messaging (text/image/file/sticker/voice/video/link), reactions, mentions, recall, message history, friends, groups, conversations, profile, polls, reminders, auto-reply, quick messages, labels, catalogs, listen (WebSocket), webhooks, local SQLite cache + mobile sync, bank cards, VietQR, multi-account with proxy, **Official Account (OA) API v3.0** (OAuth login, OA messaging, followers, tags, articles, store, webhook listener), **MCP Server** (Model Context Protocol for Claude Code and MCP clients).
 Does NOT handle: Zalo Mini App, Zalo Ads, ZNS templates, non-Zalo platforms.
 
-Surface: **349 CLI commands** across 45 command containers (27 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook`) + **39 MCP tools**. The exhaustive list is [the command reference](../skills/zalo-cli/references/commands.md) — that file is generated from source and is authoritative whenever this file is less specific.
+Surface: **352 CLI commands** across 45 command containers (27 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook`) + **39 MCP tools**. The exhaustive list is [the command reference](../skills/zalo-cli/references/commands.md) — that file is generated from source and is authoritative whenever this file is less specific.
 
 ## Prerequisites
 
@@ -397,6 +397,7 @@ Full commands: [the command reference](../skills/zalo-cli/references/commands.md
 ```bash
 zalo-agent --json label create "Đối tác" --color "#4BC377"   # one new label; a name already used is refused
 zalo-agent --json label rename "Đối tác" "Partners"           # by id or name
+zalo-agent --json label assign "Partners" <groupId> -t 1       # unassign takes it off; reorder puts labels first
 zalo-agent --json label delete "Partners" --dry-run           # guarded: --yes to delete; its conversations stay
 ```
 
@@ -420,7 +421,7 @@ Every write changes something. 26 of the 27 have been answered by a live account
 
 | File | Contents |
 |------|----------|
-| [the command reference](../skills/zalo-cli/references/commands.md) | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 349 commands + 39 MCP tools) |
+| [the command reference](../skills/zalo-cli/references/commands.md) | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 352 commands + 39 MCP tools) |
 | [MCP Server (wiki)](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) | MCP tools, parameters, return shapes, architecture (English and Vietnamese pages) |
 | [oa-command-reference.md](../skills/zalo-cli/references/oa-command-reference.md) | Official Account, ZBS, Social API and Zalo Bot reference: every `oa`/`zbs`/`social`/`bot` command, webhook events and signature, error codes, ZBS permissions, webhook checklist |
 | [login-flow.md](../skills/zalo-cli/references/login-flow.md) | QR login, headless credentials login, multi-account, proxy formats, troubleshooting |

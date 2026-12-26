@@ -5,6 +5,7 @@
 import { parseRawData } from "./cached-message.js";
 import { senderNameFields } from "./contact-names.js";
 import { LIVE_GROUP_EVENT_PREFIX, newestMessages } from "./db.js";
+import { isKnownFriend } from "./typing.js";
 
 /** The longest preview text, in characters. */
 export const PREVIEW_CHARS = 120;
@@ -48,24 +49,31 @@ export function previewOf(rows, ownId) {
     return null;
 }
 
-/** Whether a message from somebody else names the account, or everyone. */
-function mentionsMe(row, ownId) {
+/** Whom a message from somebody else names that concerns the account: itself, else everyone, else null. */
+function mentionKind(row, ownId) {
     const mentions = parseRawData(row.raw_data).mentions;
-    return Array.isArray(mentions) && mentions.some((m) => [String(ownId), MENTION_ALL].includes(String(m?.uid ?? "")));
+    const uids = Array.isArray(mentions) ? mentions.map((m) => String(m?.uid ?? "")) : [];
+    return uids.includes(String(ownId)) ? "me" : uids.includes(MENTION_ALL) ? "all" : null;
 }
 
-/** Whether one of the unread messages names the account: the newest rows are read until all unread ones were seen. */
+/**
+ * The newest unread message that names the account or everyone, or null: the newest rows are read until all unread ones
+ * were seen.
+ *
+ * @returns {{msgId: string, kind: "me"|"all"}|null}
+ */
 function unreadMention(rows, ownId, read) {
     let left = read.unreadAfter;
     const mark = BigInt(read.lastReadMsgId);
     for (const row of rows) {
-        if (left <= 0) return false;
+        if (left <= 0) return null;
         if (!/^\d+$/.test(row.msgId) || BigInt(row.msgId) <= mark) continue;
         if (row.type === "deleted" || String(row.senderId ?? "") === String(ownId)) continue;
-        if (mentionsMe(row, ownId)) return true;
+        const kind = mentionKind(row, ownId);
+        if (kind) return { msgId: String(row.msgId), kind };
         left--;
     }
-    return false;
+    return null;
 }
 
 /**
@@ -84,7 +92,25 @@ export function conversationDetails(t, { ownId, read, rowsOf = newestMessages })
         ...(lastMessage && { lastMessage }),
         ...(unread !== null && { unreadCount: unread }),
         ...(unread !== null &&
-            t.type === "group" && { mentioned: unread > 0 && unreadMention(rowsOf(id), ownId, read) }),
+            t.type === "group" && { mentioned: unread > 0 && unreadMention(rowsOf(id), ownId, read) !== null }),
         ...(typeof t.pinned === "boolean" && { pinned: t.pinned }),
     };
+}
+
+/**
+ * What a chat list marks on a row beside its state, only what is known: whether the person is a friend (1-1), and the
+ * unread message that names the account (groups), to jump to.
+ *
+ * @param {object} t - a row of recentConversations
+ * @param {{ownId: string, read?: object, rowsOf?: typeof newestMessages, isFriend?: (id: string) => boolean|null}} o
+ * @returns {{isFriend?: boolean, mention?: {msgId: string, kind: "me"|"all"}}}
+ */
+export function listMarks(t, { ownId, read, rowsOf = newestMessages, isFriend = isKnownFriend }) {
+    const id = String(t.threadId);
+    if (t.type !== "group") {
+        const friend = id === String(ownId) ? null : isFriend(id);
+        return friend === null ? {} : { isFriend: friend };
+    }
+    const mention = read?.unreadAfter > 0 ? unreadMention(rowsOf(id), ownId, read) : null;
+    return mention ? { mention } : {};
 }

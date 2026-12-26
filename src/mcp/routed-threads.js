@@ -397,7 +397,7 @@ export function routedLabels(body, mayUse) {
 
 /**
  * A zalo_conversation list reply (pinned, archived, muted, hidden) with only the conversations the caller may use:
- * `conversations` (ids or `{threadId}`), `threads` (`{threadId}`) or `data.items` (`{id}`); `count` follows.
+ * `conversations` (ids or `{threadId}`), `otherTab` (ids), `threads` (`{threadId}`) or `data.items` (`{id}`); `count` follows.
  *
  * @param {object} body
  * @param {(threadId: string) => boolean} mayUse
@@ -409,7 +409,9 @@ export function routedConversationList(body, mayUse) {
         return t === null || t === undefined || mayUse(String(t));
     };
     const out = { ...body };
-    for (const k of ["conversations", "threads"]) if (Array.isArray(out[k])) out[k] = out[k].filter(keep);
+    for (const k of ["conversations", "threads", "otherTab"]) {
+        if (Array.isArray(out[k])) out[k] = out[k].filter(keep);
+    }
     if (Array.isArray(out.data?.items)) out.data = { ...out.data, items: out.data.items.filter(keep) };
     if (typeof out.count === "number") {
         const listed = out.conversations ?? out.threads ?? out.data?.items;

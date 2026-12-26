@@ -674,8 +674,9 @@ describe("conv pin / unpin — pinconvers/updatev2 with tab:0", () => {
             const id = type === "1" ? freshGroup() : freshPeer();
             const { api, sent } = harness(() => "");
             const r = await conv([cmd, id, "-t", type], api);
-            assert.equal(sent.length, 1, "one request, nothing else");
-            const [rec] = sent;
+            // Nothing stored says which tab the chat is in, so the archived list is read first; then the one update.
+            const [rec, ...more] = sent.filter((s) => s.path !== "/api/archivedchat/list");
+            assert.equal(more.length, 0, "one request, nothing else");
             assert.equal(rec.method, "POST");
             assert.equal(rec.origin, HOSTS.conversation);
             assert.equal(rec.path, "/api/pinconvers/updatev2");
@@ -685,6 +686,17 @@ describe("conv pin / unpin — pinconvers/updatev2 with tab:0", () => {
             assert.ok(hasSuccessLine(r.stdout), r.stdout);
         });
     }
+
+    it("pins an archived conversation in its own tab", async () => {
+        const id = freshGroup();
+        const { api, sent } = harness((rec) =>
+            rec.path === "/api/archivedchat/list" ? { items: [{ id, type: 1 }], version: 3 } : "",
+        );
+        await conv(["pin", id, "-t", "1"], api);
+        const [rec] = find(sent, "/api/pinconvers/updatev2");
+        // Red when every pin goes to the main tab, where the chat is not.
+        assert.equal(JSON.parse(rec.plain).tab, 1);
+    });
 
     it("refuses a thread type that is neither 0 nor 1, before any request", async () => {
         const { api, sent } = harness();
@@ -713,7 +725,7 @@ describe("conv archive / unarchive — archivedchat/update with the server's ver
     const SERVER_VERSION = 1700000123000;
 
     /** A harness whose archived-chat list reports SERVER_VERSION. */
-    const labelled = (update = () => ({ needResync: false, version: SERVER_VERSION + 1000 })) =>
+    const labelled = (update = () => ({ needSync: false, version: SERVER_VERSION + 1000 })) =>
         harness((rec) =>
             rec.path === "/api/archivedchat/list" ? { items: [], version: SERVER_VERSION } : update(rec),
         );
@@ -753,9 +765,10 @@ describe("conv archive / unarchive — archivedchat/update with the server's ver
         assert.ok(errorLine(r.stdout), r.stdout);
     });
 
-    it("says so when Zalo answers needResync", async () => {
-        const { api } = labelled(() => ({ needResync: true, version: SERVER_VERSION + 1000 }));
+    it("reads the list again when Zalo answers needSync, and says so when the change is not in it", async () => {
+        const { api, sent } = labelled(() => ({ needSync: true, version: SERVER_VERSION + 1000 }));
         const r = await conv(["archive", freshGroup(), "-t", "1"], api);
-        assert.match(r.stdout, /⚠.*(needResync|resync|conv archived)/i);
+        assert.equal(find(sent, "/api/archivedchat/list").length, 2);
+        assert.match(r.stdout, /⚠.*conv archived/i);
     });
 });

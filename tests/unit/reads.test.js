@@ -18,6 +18,7 @@ import {
     SERVICE_KEYS,
     SESSION_KEY,
     decodeAES,
+    encodeAES,
     harness,
     host,
     response,
@@ -31,6 +32,7 @@ import {
     ReadUsageError,
     buildRead,
     callRead,
+    callReadAll,
     describeReads,
 } from "../../src/zalo/reads.js";
 // The local reads' answers are the application's; the CLI registers them the same way.
@@ -174,6 +176,16 @@ const CASES = [
         "POST",
         { grids: ["555"], imei: IMEI },
     ],
+    ["sticker-categories", {}, "sticker", "/api/message/sticker/category/list/v2", "GET", ""],
+    [
+        "group-media",
+        { groupId: "g555", kind: "file", lastId: "77" },
+        "media_store",
+        "/api/mediastore/list",
+        "GET",
+        { media_type: "file", limit: 50, last_id: "77", group_id: "555", imei: IMEI },
+    ],
+    ["mydocs-media", {}, "media_store_send2me", "/api/media/oneone/list", "GET", { media_type: "media", limit: 50 }],
     ["sticker-category", { cid: 12 }, "sticker", "/api/message/sticker/category/detail", "GET", { cid: 12 }],
     ["sticker-category", { cid: "12" }, "sticker", "/api/message/sticker/category/detail", "GET", { cid: 12 }],
     ["blocksharing-list", {}, "conversation", "/api/conv/blocksharing/getConvers", "GET", {}],
@@ -253,7 +265,16 @@ describe("each read goes out the way Zalo expects it", () => {
     it("covers every read in the table (a new read needs a case)", () => {
         const covered = new Set(CASES.map((c) => c[0]));
         const missing = [...READ_NAMES.filter((n) => !covered.has(n))].filter(
-            (n) => !["check-update", "server-settings", "voice-transcript", "account-status"].includes(n),
+            (n) =>
+                ![
+                    // POSTs with the params in the query: see "the recent items of a gallery" below.
+                    "group-media-recent",
+                    "mydocs-media-recent",
+                    "check-update",
+                    "server-settings",
+                    "voice-transcript",
+                    "account-status",
+                ].includes(n),
         );
         assert.deepEqual(missing, []);
     });
@@ -308,6 +329,76 @@ describe("each read goes out the way Zalo expects it", () => {
         assert.equal(c.origin, "https://wpa.chat.zalo.me");
         assert.equal(c.path, "/api/login/setting");
         assert.equal(c.query.params, undefined);
+    });
+});
+
+describe("the galleries", () => {
+    const item = (id, over = {}) =>
+        `{"id":${id},"global_msg_id":4123456789012345678,"client_msg_id":"1","owner_id":3000000000000000002,` +
+        `"type":"media","sub_type":2,"src_url":"https://files.test.invalid/v","thumb_url":"https://files.test.invalid/t",` +
+        `"file_size":"10","duration":5,"created_time":"1700000000000"${over}}`;
+    const raw = (text) =>
+        response({ error_code: 0, error_message: "", data: encodeAES(SESSION_KEY, `{"error_code":0,"data":${text}}`) });
+
+    it("names an item's fields as a message's, its long ids exact", async () => {
+        const h = harness(() => raw(`{"items":[${item(9, "")}],"has_more":0,"last_id":9}`));
+        const { data } = await callReadAll(h.api, "group-media", { groupId: "555" });
+        // Red when the reply is parsed plainly: the message id comes out rounded.
+        assert.deepEqual(data.items, [
+            {
+                mediaId: "9",
+                msgId: "4123456789012345678",
+                cliMsgId: "1",
+                senderId: "3000000000000000002",
+                kind: "video",
+                name: null,
+                url: "https://files.test.invalid/v",
+                thumbUrl: "https://files.test.invalid/t",
+                fileSize: 10,
+                ext: null,
+                width: null,
+                height: null,
+                duration: 5,
+                timestamp: 1700000000000,
+            },
+        ]);
+        assert.equal(data.hasMore, false);
+    });
+
+    it("is read page after page to its end, from the last id of each page", async () => {
+        const h = harness((c) =>
+            sent(c).last_id
+                ? raw(`{"items":[${item(8, "")}],"has_more":0,"last_id":8}`)
+                : raw(`{"items":[${item(9, "")}],"has_more":1,"last_id":9}`),
+        );
+        const { data, paging } = await callReadAll(h.api, "mydocs-media", { kind: "media" });
+        assert.deepEqual(
+            data.items.map((i) => i.mediaId),
+            ["9", "8"],
+        );
+        assert.equal(paging.pages, 2);
+        assert.equal(sent(h.calls[1]).last_id, "9");
+    });
+
+    it("the recent items of a gallery: a POST with the sealed params in the query and no body", async () => {
+        const h = harness(() => raw(`[${item(9, "")}]`));
+        const r = await callRead(h.api, "group-media-recent", { groupId: "g555" });
+        await callRead(h.api, "mydocs-media-recent", { limit: 5 });
+        assert.equal(r.items[0].mediaId, "9");
+        const [group, docs] = h.calls;
+        assert.equal(group.method, "POST");
+        assert.equal(group.path, "/api/mediastore/preview");
+        assert.equal(group.form, null);
+        const plain = (c) => JSON.parse(decodeAES(SESSION_KEY, c.query.params));
+        assert.deepEqual(plain(group), { limit: 50, group_id: "555", imei: IMEI });
+        assert.equal(docs.path, "/api/media/oneone/preview");
+        assert.deepEqual(plain(docs), { limit: 5 });
+    });
+
+    it("refuses a kind Zalo has not, before any request", async () => {
+        const h = harness();
+        await assert.rejects(callRead(h.api, "mydocs-media", { kind: "voice" }), /media, file, link/);
+        assert.equal(h.calls.length, 0);
     });
 });
 
@@ -395,9 +486,11 @@ describe("the table", () => {
         const rank = all.find((r) => r.name === "profile-rank");
         assert.deepEqual(rank.args, [{ name: "id", type: "string", required: true, desc: "user id" }]);
         assert.equal(rank.verified, true);
-        assert.ok(
-            all.every((r) => r.verified === true),
-            "every read was seen answering on a live account",
+        // Every read was seen answering on a live account, but the ones named here, which say so (`verified: false`)
+        // until one did.
+        assert.deepEqual(
+            all.filter((r) => r.verified !== true).map((r) => r.name),
+            ["group-media", "group-media-recent", "mydocs-media", "mydocs-media-recent", "sticker-categories"],
         );
     });
 });

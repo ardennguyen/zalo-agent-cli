@@ -8,6 +8,7 @@ import { z } from "zod";
 import { findMessageByClientId, getCloudItems, getThreadNames } from "../core/db.js";
 import { CLEANUP_WARNING, applyCloudCleanup, planCloudCleanup } from "../core/cloud-plan.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
+import { searchStickers } from "../core/stickers.js";
 
 const MB = 1024 * 1024;
 
@@ -18,6 +19,10 @@ export const STICKER_ACTIONS = {
     search: {
         needs: ["keyword"],
         async run(a, { api }) {
+            if (a.details) {
+                const stickers = await searchStickers(api, a.keyword);
+                return { keyword: a.keyword, count: stickers.length, stickers };
+            }
             const ids = (await api.getStickers(a.keyword)) ?? [];
             const stickerIds = (Array.isArray(ids) ? ids : []).map(String);
             return { keyword: a.keyword, count: stickerIds.length, stickerIds };
@@ -35,11 +40,12 @@ export const STICKER_ACTIONS = {
 export const STICKER_META = {
     title: "Find Zalo Stickers",
     description:
-        "Find stickers (read-only): search (keyword to sticker ids) and detail (stickerIds). Send one with zalo_send_message `sticker`.",
+        "Find stickers: search (keyword to sticker ids) and detail (stickerIds). Send one with zalo_send_message `sticker`.",
     inputSchema: z
         .object({
             action: z.enum(Object.keys(STICKER_ACTIONS)).describe("Sticker operation"),
             keyword: z.string().min(1).max(100).optional().describe("search: keyword"),
+            details: z.boolean().optional().describe("search: add categoryId, type, url"),
             stickerIds: z.array(z.string().min(1)).min(1).max(50).optional().describe("detail: ids from search"),
         })
         .strict(),
@@ -76,7 +82,7 @@ export const LINK_ACTIONS = {
 export const LINK_META = {
     title: "Check a Link with Zalo",
     description:
-        "Ask Zalo about a link without sending it (read-only): preview (title, description, thumbnail) or scan (whether Zalo deems it safe). To send a link card use zalo_send_message `link`.",
+        "Ask Zalo about a link without sending it: preview (title, description, thumbnail) or scan (whether Zalo deems it safe). Send a link card with zalo_send_message `link`.",
     inputSchema: z
         .object({
             action: z.enum(Object.keys(LINK_ACTIONS)).describe("Link operation"),
@@ -200,34 +206,24 @@ export const CLOUD_ACTIONS = {
 export const CLOUD_META = {
     title: "Zalo zCloud Index",
     description:
-        "The account's zCloud index (filled by zalo_sync stage cloud). Read-only: summary, plan (what a cleanup would cover). apply deletes the planned chat messages on every device: irreversible and guarded (`dryRun` shows the plan).",
+        "The account's zCloud index (filled by zalo_sync stage cloud). Read-only: summary (`top`), plan (what a cleanup would cover, by the filters). apply deletes the planned chat messages on every device: irreversible and guarded (`dryRun` shows the plan).",
     inputSchema: z
         .object({
             action: z.enum(Object.keys(CLOUD_ACTIONS)).describe("zCloud operation"),
             top: z.number().int().min(1).optional().describe("summary: conversations to list"),
-            threadIds: z
-                .array(z.string().min(1))
-                .min(1)
-                .max(100)
-                .optional()
-                .describe("plan/apply: only these conversations"),
+            threadIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Only these conversations"),
             kinds: z
                 .array(z.enum(["photo", "video", "file", "voice", "gif", "other"]))
                 .min(1)
                 .optional()
-                .describe("plan/apply: only these kinds"),
-            msgIds: z
-                .array(z.string().regex(/^\d+$/))
-                .min(1)
-                .max(100)
-                .optional()
-                .describe("plan/apply: only these messages"),
-            olderThanDays: z.number().min(0).optional().describe("plan/apply: older than N days"),
-            largerThanMb: z.number().min(0).optional().describe("plan/apply: at least N MB"),
-            limit: z.number().int().min(1).optional().describe("plan/apply: max items"),
-            onlySavedLocally: z.boolean().optional().describe("plan/apply: only files saved here"),
-            includeGroups: z.boolean().optional().describe("plan/apply: include groups"),
-            includeMyCloud: z.boolean().optional().describe("plan/apply: include My Cloud"),
+                .describe("Only these kinds"),
+            msgIds: z.array(z.string().regex(/^\d+$/)).min(1).max(100).optional().describe("Only these messages"),
+            olderThanDays: z.number().min(0).optional().describe("Older than N days"),
+            largerThanMb: z.number().min(0).optional().describe("At least N MB"),
+            limit: z.number().int().min(1).optional().describe("At most N items"),
+            onlySavedLocally: z.boolean().optional().describe("Only files saved here"),
+            includeGroups: z.boolean().optional().describe("Include groups"),
+            includeMyCloud: z.boolean().optional().describe("Include My Cloud"),
             confirm: confirmInput("'apply'"),
             ticket: ticketInput(),
             dryRun: dryRunInput("'apply'"),

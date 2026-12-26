@@ -645,6 +645,27 @@ describe("search", () => {
             assert.equal(capped.hasMore, true);
         });
 
+        it("lists a type without a word: photos with and without text, by sender and date, paged", () => {
+            for (const [id, over] of [
+                ["m11", { senderId: "200" }],
+                ["m12", {}],
+                ["m13", { type: "video" }],
+            ])
+                insertMessage(msg(id, null, { type: "photo", ...over }));
+            insertMessage(msg("m14", "elsewhere", { type: "photo", threadId: "t2" }));
+            const all = searchPage({ types: ["media"], threadId: "t1" });
+            assert.deepEqual(ids(all), ["m13", "m12", "m11"]);
+            assert.equal(all.counts, null);
+            assert.deepEqual(ids(searchPage({ types: ["media"], threadId: "t1", senderId: "200" })), ["m11"]);
+            assert.deepEqual(ids(searchPage({ types: ["media"], threadId: "t1", since: T0 + 12_000 })), ["m13", "m12"]);
+            assert.deepEqual(ids(searchPage({ types: ["file"] })), ["m5"]);
+            const first = searchPage({ types: ["media"], threadId: "t1", limit: 2 });
+            assert.equal(first.hasMore, true);
+            const next = searchPage({ types: ["media"], threadId: "t1", limit: 2, cursor: first.nextCursor });
+            assert.deepEqual([...ids(first), ...ids(next)], ["m13", "m12", "m11"]);
+            assert.throws(() => searchPage({ threadId: "t1" }), /query is required/);
+        });
+
         it("builds a preview of each hit, with the match located in it", () => {
             const page = searchPage({ query: "duoc", limit: 1 });
             assert.equal(page.hits[0].snippet.text, "https://x.vn/được");

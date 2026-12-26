@@ -309,6 +309,12 @@ const HAPPY = {
     ],
     zalo_sticker: [
         ["search", { keyword: "mèo" }, "getStickers", { getStickers: [1, 2] }],
+        [
+            "search",
+            { keyword: "mèo", details: true },
+            "searchSticker",
+            { searchSticker: [{ sticker_id: 7, cate_id: 8, type: 1 }] },
+        ],
         ["detail", { stickerIds: ["1"] }, "getStickersDetail"],
     ],
     zalo_link: [

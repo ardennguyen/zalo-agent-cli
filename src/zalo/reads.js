@@ -16,6 +16,7 @@
  */
 import { CallError, CallUsageError, arg, buildCall, list, num, runCall } from "./web-call.js";
 import { errorCodeOf } from "./errors.js";
+import { sealParams } from "./kernel/http.js";
 import { readAllPages } from "./paging.js";
 
 /**
@@ -77,8 +78,76 @@ const NEWEST_PAGE_ID = String(2n ** 63n - 1n);
  *   listener recorded on this machine (`voice-transcript`), or an answer composed from several reads (`account-status`,
  *   which makes its own calls). `host` and `path` are "local" and "-"; the application registers the answer
  *   ({@link registerLocalRead})
+ * @property {string[]} [bigIdKeys] - ids of the reply read as text (./kernel/json-ids.js)
+ * @property {(data: any) => any} [transform] - the reply as this read answers it
  * @property {boolean} verified - whether a live account has answered it
  */
+
+/** The ids of a gallery item, some past 2^53, read as text. */
+const GALLERY_ID_KEYS = ["id", "global_msg_id", "client_msg_id", "owner_id", "group_id", "last_id"];
+
+/** What a gallery lists, by Zalo's name (`media`: photos and videos). */
+const GALLERY_KINDS = Object.freeze({ media: "media", photo: "media", video: "media", file: "file", link: "link" });
+
+/** The kind of a gallery read. @throws {CallUsageError} for another word */
+function galleryKind(v) {
+    const kind = GALLERY_KINDS[String(v ?? "media").toLowerCase()];
+    if (!kind) throw new CallUsageError(`"${v}" is not one of: media, file, link`);
+    return kind;
+}
+
+/**
+ * One item of a gallery (`group-media`, `mydocs-media` and their `-recent` reads), its fields named as a message's.
+ *
+ * @param {object} it - Zalo's item
+ * @returns {{mediaId: string|null, msgId: string|null, cliMsgId: string|null, senderId: string|null,
+ *   kind: "photo"|"video"|"file"|"link", name: string|null, url: string|null, thumbUrl: string|null,
+ *   fileSize: number|null, ext: string|null, width: number|null, height: number|null, duration: number|null,
+ *   timestamp: number|null}} `senderId` is null for one of the account's own in My Documents; `duration` as Zalo sent it
+ */
+export function galleryItem(it) {
+    const id = (v) => (v === undefined || v === null || v === "" || String(v) === "0" ? null : String(v));
+    const n = (...vs) => vs.map(Number).find((v) => v > 0) ?? null;
+    const kind = it?.type === "media" ? (Number(it.sub_type) === 2 ? "video" : "photo") : (it?.type ?? null);
+    return {
+        mediaId: id(it?.id),
+        msgId: id(it?.global_msg_id),
+        cliMsgId: id(it?.client_msg_id),
+        senderId: id(it?.owner_id),
+        kind,
+        name: it?.file_name || it?.title || null,
+        url: it?.src_url || null,
+        thumbUrl: it?.thumb_url || it?.previewThumb || null,
+        fileSize: n(it?.file_size),
+        ext: it?.fileExt || null,
+        width: n(it?.width, it?.tWidth),
+        height: n(it?.height, it?.tHeight),
+        duration: n(it?.duration),
+        timestamp: n(it?.created_time),
+    };
+}
+
+const itemsOf = (data) => (Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : []);
+
+/** One page of a gallery. */
+const galleryPage = (data) => ({
+    items: itemsOf(data).map(galleryItem),
+    hasMore: moreFlag(data?.has_more),
+    lastId: data?.last_id === undefined || data?.last_id === null ? null : String(data.last_id),
+});
+
+const GALLERY_PAGE_ARGS = [
+    arg("kind", "string", "media (photos and videos; the default), file or link"),
+    arg("limit", "number", "items per page (default 50)"),
+    arg("lastId", "string", "the page after this one: `lastId` of the page before (leave out for every page)"),
+];
+
+/** The body of a gallery page. */
+const galleryBody = (a) => ({
+    media_type: galleryKind(a.kind),
+    limit: num(a.limit, 50),
+    ...(a.lastId && { last_id: String(a.lastId) }),
+});
 
 /** @type {Record<string, ReadDef>} */
 export const READS = {
@@ -375,7 +444,71 @@ export const READS = {
         verified: true,
     },
 
+    // ── the galleries kept at Zalo: a group's, and My Documents' ───────────
+    "group-media": {
+        host: "media_store",
+        path: "/api/mediastore/list",
+        cmd: 11841,
+        what: "A group's gallery at Zalo, newest first: its photos and videos, files or links, also from before this login (a group whose gallery Zalo does not keep answers none)",
+        args: [arg("groupId", "string", "group id", true), ...GALLERY_PAGE_ARGS],
+        body: (a, ctx) => ({ ...galleryBody(a), group_id: String(a.groupId).replace(/^g/, ""), imei: ctx.imei }),
+        bigIdKeys: GALLERY_ID_KEYS,
+        transform: galleryPage,
+        verified: false,
+    },
+    "group-media-recent": {
+        host: "media_store",
+        path: "/api/mediastore/preview",
+        cmd: 11843,
+        method: "post",
+        what: "The newest items of a group's gallery in one answer, photos, videos, files and links together",
+        args: [arg("groupId", "string", "group id", true), arg("limit", "number", "how many (default 50)")],
+        // The sealed params travel in the query of a POST with no body, as Zalo sends them.
+        extraQuery: (a, ctx) => ({
+            params: sealParams(ctx, {
+                limit: num(a.limit, 50),
+                group_id: String(a.groupId).replace(/^g/, ""),
+                imei: ctx.imei,
+            }),
+        }),
+        bigIdKeys: GALLERY_ID_KEYS,
+        transform: (data) => ({ items: itemsOf(data).map(galleryItem) }),
+        verified: false,
+    },
+    "mydocs-media": {
+        host: "media_store_send2me",
+        path: "/api/media/oneone/list",
+        cmd: 12220,
+        what: "The gallery of My Documents at Zalo, newest first: its photos and videos, files or links",
+        args: GALLERY_PAGE_ARGS,
+        body: galleryBody,
+        bigIdKeys: GALLERY_ID_KEYS,
+        transform: galleryPage,
+        verified: false,
+    },
+    "mydocs-media-recent": {
+        host: "media_store_send2me",
+        path: "/api/media/oneone/preview",
+        cmd: 12221,
+        method: "post",
+        what: "The newest items of My Documents' gallery in one answer, photos, videos, files and links together",
+        args: [arg("limit", "number", "how many (default 50)")],
+        extraQuery: (a, ctx) => ({ params: sealParams(ctx, { limit: num(a.limit, 50) }) }),
+        bigIdKeys: GALLERY_ID_KEYS,
+        transform: (data) => ({ items: itemsOf(data).map(galleryItem) }),
+        verified: false,
+    },
+
     // ── stickers and GIFs (S4 reads) ───────────────────────────────────────
+    "sticker-categories": {
+        host: "sticker",
+        path: "/api/message/sticker/category/list/v2",
+        cmd: 12020,
+        what: "The sticker packs the account can use: `dataUrl` is a file with the full list, `data` the list to use when that file cannot be read, `exCateIds` the packs to leave out (one pack's stickers: `sticker-category`)",
+        args: [],
+        body: () => "",
+        verified: false,
+    },
     "sticker-category": {
         host: "sticker",
         path: "/api/message/sticker/category/detail",
@@ -590,6 +723,18 @@ function msgIdOf(v) {
     }
 }
 
+/** A whole gallery, page after page. @param {(extra: object) => Promise<{items: object[], hasMore: boolean, lastId: string|null}>} call */
+async function walkGallery(call) {
+    const r = await readAllPages({
+        fetch: (_page, lastId) => call({ limit: 50, lastId }),
+        items: (reply) => reply?.items ?? [],
+        more: (reply) => Boolean(reply?.hasMore),
+        next: (reply) => reply?.lastId,
+        key: (it) => it.mediaId ?? it.msgId ?? JSON.stringify(it),
+    });
+    return { data: { items: r.items, hasMore: !r.complete, lastId: r.last?.lastId ?? null }, paging: r };
+}
+
 /**
  * The reads that come in pages, and how to read every page of one (src/zalo/paging.js) when the caller asked for
  * no page: `asked` names the arguments that choose a page (any of them given = that one page, as before); `walk`
@@ -601,6 +746,9 @@ function msgIdOf(v) {
  *   paging: object}>}>}
  */
 export const READ_PAGERS = {
+    // The two galleries: on from the `lastId` of the page before while Zalo says there is more.
+    "group-media": { asked: ["lastId", "limit"], walk: walkGallery },
+    "mydocs-media": { asked: ["lastId", "limit"], walk: walkGallery },
     // The blocked-friend list: page after page while `has_more`, 50 a page.
     blocklist: {
         asked: ["page", "count"],

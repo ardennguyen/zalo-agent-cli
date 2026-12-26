@@ -1943,7 +1943,7 @@ its sessions with the phone and needs no new registration. The store accepts eve
 
 ## Reads: Zalo's read-only endpoints (v3.0, 2026-10-26)
 
-**What it is.** `src/zalo/reads.js` is a table of 41 reads (42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
+**What it is.** `src/zalo/reads.js` is a table of 46 reads (41 until 2026-12-26, when the galleries and the sticker packs were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
 command id and the body it encrypts into `params`. They all use the session cipher (a GET with `params` in the query, or a POST with `params` in the form
 body); the two login-host reads (`check-update`, `server-settings`) have plain replies, with `data` unencrypted.
 `callRead` sends one; `buildRead` shows the request without sending it. Surfaces: `read list` and `read run`
@@ -2520,7 +2520,7 @@ dir, so nothing here opened a second socket on it: every call was a plain HTTP o
 
 The three todo reads (`todo-get`, `todo-list`, `todo-verify`) and the six todo writes (`todo-create`, `todo-update`,
 `todo-status`, `todo-ding`, `todo-ding-ack`, `todo-delete`) are gone, with the todo status enum, their tests and their
-lines in the docs. There are 41 reads and 27 writes now, and 26 of the 27 writes have been seen working.
+lines in the docs. There are 46 reads and 27 writes now, and 26 of the 27 writes have been seen working.
 
 **Why.** The owner reported that Zalo's To-Do mini app (`task.chat.zalo.me`) still opens but picking people no longer
 works, and that the page does not load in a plain browser (which proves nothing alone: it is a mini app that loads
@@ -2631,6 +2631,10 @@ was done (items are the audit's ZP numbers):
 - **Read-only rechecks (2026-10-28):** `friend-active-pcweb` 404, the media-store lists (`mediastore/list`,
   `media/oneone/list`) error 114 for every body tried, `group/getlg/e2ee` "Stop retry", `friend online` 404 (unknown:
   its answer was never seen), `friend close` retired by Zalo.
+- **The media-store lists again (2026-12-26).** They are back as `group-media` and `mydocs-media` with another body: the
+  kind is the word `media`, `file` or `link` (the refused tries sent numbers), the list of My Documents has its own
+  host, and a 1-1 conversation has no such list. No live account has answered them yet, so they are `verified: false`;
+  Zalo switches the group gallery on by server setting. Owed: one run of each on the test account.
 
 ## Controls with no handler: handled, or known to need nothing (v3.0, 2026-11-10)
 
@@ -2857,3 +2861,23 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   owner's own connection. `resolveRouting` gives that one agent the least powers and says so. The live policy refuses it
   on write.
 - **The CLI's guard takes no powers**: `gateMcp` alone does.
+
+## Conversation state: pins, archive, mute, labels, auto-delete (2026-12-26)
+
+`src/core/conversation-state.js` keeps what the account set on its conversations. Before it, pins were stored only by a
+phone sync and the rest was not stored at all, so a list on screen went stale after every reconnect.
+
+- **Where.** `conv_state` has the columns `archived`, `mutedUntil` and `autoDeleteTtl` (added with `ALTER TABLE`, NULL =
+  never read); the labels are one JSON value in `sync_state` (`convStateLabels`). `convStateRead:<facet>` in `sync_state`
+  says when a list was last read whole: until then a conversation's field is left out, never guessed.
+- **When.** `listen` and `mcp start` read the lists after a handshake, at most every 10 minutes, one request at a time.
+  A pushed control for a mute or an auto-delete time is stored directly; a label or archive change carries no usable
+  state, so that list is read again. A control older than the last read is a replay and says nothing. A change that
+  arrives while a list is being read makes it be read once more.
+- **Order of pins.** Zalo's list has the top pin first. An earlier version stored the times the other way round, so the
+  list showed upside down; the first read after a connect compares the order and rewrites it. No phone sync is needed.
+- **The two tabs.** Archived conversations have pins of their own (`tab` 1). A pin of an archived conversation sent
+  with `tab` 0 would go to the wrong list, so the engine looks up whether it is archived first. Owed live: pin and
+  unpin an archived conversation and look at the phone.
+- **`needSync`.** Zalo's reply to an archive change may say the list moved on meanwhile; the list is then read again and
+  the result says what it holds.

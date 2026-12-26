@@ -43,7 +43,13 @@ import { awaitSearchIndex } from "../core/search-index.js";
 import { parsePeriod } from "../utils/date-range.js";
 import { hasCloudKey } from "../core/cloud-key-store.js";
 import { lookupCloudBackup, messageZKey } from "../core/sync-v2/zcloud.js";
-import { downloadSyncedMedia, DOWNLOADABLE_KINDS, fetchJpegTwin, messageAttachment } from "../core/sync-v2/media.js";
+import {
+    downloadSyncedMedia,
+    DOWNLOADABLE_KINDS,
+    fetchJpegTwin,
+    fetchThumb,
+    messageAttachment,
+} from "../core/sync-v2/media.js";
 import { mediaPlainSize } from "../core/keystore/media-seal.js";
 import { scopeOfDir } from "../core/keystore/keyring.js";
 import { getAccountDir } from "../core/credentials.js";
@@ -72,7 +78,14 @@ import {
     cachedReplyTo,
     resolveReplyTo,
 } from "../core/cached-message.js";
-import { addDetails, messageExtras, stickerOfRow, withDetails, withReactions } from "../core/message-extras.js";
+import {
+    addDetails,
+    messageDetails,
+    messageExtras,
+    stickerOfRow,
+    withDetails,
+    withReactions,
+} from "../core/message-extras.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import {
@@ -100,6 +113,7 @@ import { departureMessage, planLeave, runLeave } from "../core/group-departure.j
 import { mutualGroupsOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { conversationDetails } from "../core/conversation-list.js";
+import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
 import "../core/local-reads.js";
 import { REPEAT_MODES, WEEKDAYS, repeatFields, repeatOf } from "../zalo/repeat-rule.js";
@@ -1383,11 +1397,13 @@ export function registerTools(
                                                 !m?.threadId ||
                                                 (name === "zalo_search_messages" ? mayRead : mayList)(m.threadId),
                                         )
-                                        // A list shows names; a message's words only to a caller who may read them.
+                                        // A list shows names; a message's words and what the account set on the
+                                        // conversation (labels, mute, ...) only to a caller who may read it.
                                         .map((m) => {
-                                            if (!m?.lastMessage || !m.threadId || mayRead(m.threadId)) return m;
+                                            if (name !== "zalo_list_conversations" && !m?.lastMessage) return m;
+                                            if (!m?.threadId || mayRead(m.threadId)) return m;
                                             const named = { ...m };
-                                            delete named.lastMessage;
+                                            for (const k of ["lastMessage", ...STATE_FIELDS]) delete named[k];
                                             return named;
                                         }),
                                 );
@@ -2342,7 +2358,7 @@ export function registerTools(
         {
             title: "List Zalo Threads",
             description:
-                "List conversations with messages since this server started (the live buffer), each with this consumer's `unread` count and `readState`. Older ones: zalo_list_conversations; by name: zalo_search_threads.",
+                "Conversations with messages since this server started (the live buffer), with this consumer's `unread` count and `readState`. All: zalo_list_conversations; by name: zalo_search_threads.",
             inputSchema: z.object({
                 type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 consumer: consumerSchema,
@@ -2671,7 +2687,7 @@ export function registerTools(
         {
             title: "View Zalo Media",
             description:
-                "Get a received photo, sticker, voice message, video or file by `msgId` (downloaded first if needed). `deliver`: inline (image/audio content, about 5 MB max), link (`url`, 10 minutes, may need this server's Authorization) or tempfile (`path`, only for a client on this server's machine); default per server config.",
+                "Get a received photo, sticker, voice message, video or file (downloaded first if needed). `deliver`: inline (image/audio content, about 5 MB max), link (`url`, 10 minutes, may need this server's Authorization) or tempfile (`path`, only for a client on this server's machine); default per server config.",
             inputSchema: z.object({
                 msgId: z.string().describe("msgId of a media message (from zalo_get_messages or zalo_get_history)"),
                 threadId: z.string().optional().describe("Only this conversation (omit for all)"),
@@ -2680,10 +2696,11 @@ export function registerTools(
                     .enum(["inline", "link", "tempfile"])
                     .optional()
                     .describe("inline, link or tempfile (omit for the server default)"),
+                size: z.enum(["thumb"]).optional().describe("Only the small picture"),
                 open: z.boolean().optional().describe("Also open it in this machine's viewer (local stdio only)"),
             }),
         },
-        async ({ msgId, threadId, deliver, open }) => {
+        async ({ msgId, threadId, deliver, size, open }) => {
             try {
                 // The cached row is authoritative: it records where a fetched
                 // file actually landed, so a message that arrived before this
@@ -2751,6 +2768,31 @@ export function registerTools(
 
                 if (row && !row.has_attachment && !buffered?.attachment?.url) {
                     return err(`Message ${msgId} has no media attachment`);
+                }
+
+                // The small picture Zalo serves beside a photo, video or file: fetched now, not kept, the media itself
+                // left where it is.
+                if (size === "thumb") {
+                    const thumb = await fetchThumb(messageAttachment(row, buffered), {
+                        api,
+                        maxBytes: policy.inlineMaxBytes,
+                    });
+                    if (thumb.error) return err(thumb.error);
+                    const reply = {
+                        success: true,
+                        msgId,
+                        mediaType: kind || null,
+                        delivery: "inline",
+                        mimeType: thumb.mime,
+                        size: thumb.bytes.length,
+                        thumb: true,
+                    };
+                    return {
+                        content: [
+                            { type: "text", text: JSON.stringify(reply) },
+                            inlineContent(thumb.bytes, "photo", thumb.mime),
+                        ],
+                    };
                 }
 
                 let localPath = row?.localPath || null;
@@ -3108,13 +3150,17 @@ export function registerTools(
         {
             title: "List Recent Zalo Conversations",
             description:
-                "Conversations of this account as Zalo lists them, pinned first, then newest, from the cache (not limited to this server's uptime): `threadId`, `threadType`, `name`, last activity, `readState`, and where known `lastMessage`, `unreadCount`, `mentioned`, `pinned`, `avatarUrl`, `memberCount`; a left group carries `gone`. `limit` is per type.",
+                "This account's conversations as Zalo lists them, pinned first, then newest, from the cache: `threadId`, `threadType`, `name`, last activity, `readState`, and where known `lastMessage`, `unreadCount`, `mentioned`, `pinned`, `avatarUrl`, `memberCount`; a left group carries `gone`.",
             inputSchema: z.object({
                 type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 limit: z.number().int().min(1).optional().describe("Max per type (omit for all)"),
+                include: z
+                    .array(z.enum(["state"]))
+                    .optional()
+                    .describe("Adds archived, mutedUntil, labels, markedUnread, autoDeleteTtl"),
             }),
         },
-        async ({ type, limit }) => {
+        async ({ type, limit, include }) => {
             try {
                 const threads = recentConversations(limit, type, { excludeThreadIds: hiddenIds() });
                 // A Zalo Bot conversation (`zb:`) keeps its stored name: its person's id is the bot's, never looked up.
@@ -3126,6 +3172,7 @@ export function registerTools(
                     api,
                     threads.map((t) => String(t.threadId)),
                 );
+                const stateOf = include?.includes("state") ? conversationStateReader() : null;
                 const conversations = threads.map((t) => {
                     const isGroup = t.type === "group";
                     const ts = Number(t.lastUpdate) || null;
@@ -3148,6 +3195,7 @@ export function registerTools(
                         lastActivityAt: ts ? new Date(ts).toISOString() : null,
                         readState: describeReadState(reads.get(id)),
                         ...conversationDetails(t, { ownId: ownIdOf(api), read: reads.get(id) }),
+                        ...stateOf?.(id),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
@@ -3182,7 +3230,7 @@ export function registerTools(
         {
             title: "Zalo Cache Coverage",
             description:
-                "How complete the local message cache is: pending gaps (windows the connection was down), resolved count, and the `zalo-agent sync --from <date>` that restores them (it taps the owner's phone: call zalo_sync only when the owner asks). Read-only.",
+                "How complete the local message cache is: pending gaps (times the connection was down), resolved count, and the `zalo-agent sync --from <date>` that restores them (it taps the owner's phone: only when the owner asks).",
             inputSchema: z.object({}),
         },
         async () => {
@@ -3337,9 +3385,9 @@ export function registerTools(
         {
             title: "Search Zalo Messages",
             description:
-                "Search cached message text in all conversations or one (no network). Ignores accents and case ('duoc' finds 'được'). Filter by `threadId`, `senderId`, `since`/`until`/`last`, `types`. Newest first; with `limit`, page with `nextCursor`. Hits carry a `snippet`; `context` adds surrounding messages; `coverage` says how far back the cache reaches.",
+                "Search cached message text (no network), ignoring accents and case ('duoc' finds 'được'). `types` without `query` lists a chat's photos, files or links. Newest first; with `limit`, page with `nextCursor`. Hits carry a `snippet`; `coverage` says how far back the cache reaches.",
             inputSchema: z.object({
-                query: z.string().min(1).describe("Text to find (max 100 chars)"),
+                query: z.string().min(1).optional().describe("Text to find (max 100 chars)"),
                 threadId: z.string().min(1).optional().describe("Only this conversation"),
                 senderId: z.string().min(1).optional().describe("Only from this user (`senderId`)"),
                 allowUnknown: allowUnknownInput(),
@@ -3359,12 +3407,7 @@ export function registerTools(
                 limit: z.number().int().min(1).optional().describe("Hits per page (omit for all)"),
                 cursor: z.string().min(1).optional().describe("Previous page's nextCursor"),
                 context: z.number().int().min(0).max(10).default(0).describe("Messages around each hit (0-10)"),
-                counts: z
-                    .boolean()
-                    .optional()
-                    .describe(
-                        "Matches per type: default on the first page only; false skips them, faster for a common word",
-                    ),
+                counts: z.boolean().optional().describe("Matches per type (default: first page only; false is faster)"),
             }),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         },
@@ -3419,6 +3462,8 @@ export function registerTools(
                         hasAttachment: Boolean(r.has_attachment),
                         mediaCached: Boolean(r.localPath),
                         replyTo: cachedReplyTo(r),
+                        // A list without a word is a gallery: what a screen shows of each item.
+                        ...(!page.query && { ...messageExtras(r), ...messageDetails(r) }),
                         ...(around && { context: { before: around.before.map(lite), after: around.after.map(lite) } }),
                     };
                 });
@@ -4591,6 +4636,9 @@ export function registerTools(
             } catch (e) {
                 console.error("[mcp-tools] zalo_label error:", e.message);
                 return err(e.message);
+            } finally {
+                // The stored labels of the conversations (zalo_list_conversations `include: ["state"]`) follow the change.
+                if (action !== "list" && !dryRun) rereadConversationState("labels");
             }
         },
     );
@@ -5018,7 +5066,7 @@ export function registerTools(
         {
             title: "Read From Zalo's API",
             description:
-                "Run one of Zalo's read-only endpoints no other tool covers (sticker and GIF catalogs, profile rank, block list, nickname list, search history, delivery and seen status, group quota and role, and more). Omit `name` to list them with their arguments. Nothing is changed.",
+                "Run one of Zalo's read-only endpoints no other tool covers (media galleries, sticker and GIF catalogs, profile rank, block list, search history, delivery and seen status, group quota and role, and more). Omit `name` to list them with their arguments.",
             inputSchema: z.object({
                 name: z.enum(READ_NAMES).optional().describe("The read (omit to list all)"),
                 args: z.record(z.string(), z.any()).optional().describe("Its arguments by name, ids as strings"),

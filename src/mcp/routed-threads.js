@@ -190,6 +190,7 @@ const READ_ACTIONS = new Set([
     "find_phones",
     "requests",
     "sent",
+    "suggestions",
 ]);
 /** The actions that are answering in a conversation (`reply`): showing as typing, marking it read. */
 const REPLY_ACTIONS = new Set(["typing", "read", "seen"]);
@@ -286,7 +287,7 @@ const WORK_ONLY = {
     zalo_read: (a) => Boolean(a.name) && !/^(sticker|gif)-/.test(a.name),
     zalo_conversation: (a) => a.action === "auto_delete_status" || a.action === "hidden",
     // Who the owner's contacts are and when they are there, the groups shared with them, the owner's own devices.
-    zalo_friend: (a) => ["list", "online", "last_online", "common_groups", "close"].includes(a.action),
+    zalo_friend: (a) => ["list", "online", "last_online", "common_groups", "close", "suggestions"].includes(a.action),
     zalo_group: (a) => a.action === "invite_boxes",
     zalo_auto_reply: () => true,
     zalo_profile: (a) => !/avatar/.test(String(a.action)),

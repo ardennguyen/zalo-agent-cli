@@ -21,10 +21,10 @@ Part of the [zalo-agent command reference](commands.md). Global flags, exit code
 | `alias-remove <friendId>` | Remove a friend's alias. |
 | `reject <userId>` | Reject an incoming friend request. |
 | `undo-request <userId>` | Cancel a friend request **you** sent. Past Zalo's limit on cancellations it says to try again in 24 hours. |
-| `sent-requests` | List all friend requests you've sent that are still pending. |
+| `sent-requests` | List all friend requests you've sent that are still pending. `--json` adds `source` (see `recommendations`). |
 | `request-status <userId>` | Check `is_friend` / `is_requested` / `is_requesting` status with a user. |
 | `close` | List your "close friends". **Retired by Zalo**: the request answers 404; the command reports that. |
-| `recommendations` | Get friend recommendations **and** received friend requests in one call (each item tagged `[request]` or `[suggest]`). |
+| `recommendations` | Get friend recommendations **and** received friend requests in one call (each item tagged `[request]` or `[suggest]`). `--json` adds `source` to each item's `dataInfo`, where it came from: `phone`, `phonebook`, `username`, `group`, `chat`, `card`, `qr`, `suggestion`, `nearby`, `radar`, `wifi`, `coworker`, `couple`, `facebook`, `google`, `zing_me`; `other` with `sourceCode` for a number with no word yet; `null` when Zalo did not say. |
 | `find-phones <phones...>` | Bulk-lookup users by a list of phone numbers. |
 | `qr <userIds...>` | Get the QR code image URL of one or more users. Zalo answers for your own id; for a friend the result can be empty. |
 | `common-groups <friendIds...>` | The groups you share with each user (`getRelatedFriendGroup`): a count and each group's name per user. Groups in hidden chats are left out, as Zalo leaves them out. `--json`: `{groupRelateds, shared: [{userId, count, groups: [{groupId, name}]}]}`. |

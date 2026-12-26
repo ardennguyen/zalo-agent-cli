@@ -85,7 +85,7 @@ import {
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinMessage, unpinMessage, textPinParams } from "../zalo/custom/pin.js";
 import { coverageReport } from "../core/coverage.js";
-import { groupMemberUids, fetchMemberNames } from "../core/group-members.js";
+import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
 import { mutualGroupsOrError } from "../core/mutual-groups.js";
@@ -116,6 +116,7 @@ import {
     readSentRequests,
     receivedRequestsFrom,
     sentRequestsFrom,
+    suggestionsFrom,
 } from "../core/friend-requests.js";
 import { errorCodeOf } from "../zalo/errors.js";
 import {
@@ -341,13 +342,6 @@ const THREAD_GROUP = 1;
 
 /** What a reply calls a thread type: the same words an input takes. */
 const threadTypeName = (type) => (Number(type) === THREAD_GROUP ? "group" : "dm");
-
-/**
- * How many member ids `zalo_get_group_members` asks Zalo to name per request.
- * The session puts them in the request URL, and Zalo asks in bounded batches
- * too; 50 is the batch the group commands already use for `getGroupInfo`.
- */
-const MEMBER_NAME_BATCH = 50;
 
 /** The kinds of content zalo_send_message sends besides text; one per call. */
 const SEND_MODES = [
@@ -2993,9 +2987,10 @@ export function registerTools(
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 groupId: z.string().min(1).describe("The group's threadId"),
+                details: z.boolean().optional().describe("Also `avatar` and `role` (owner, admin, member)"),
             }),
         },
-        async ({ groupId }) => {
+        async ({ groupId, details }) => {
             try {
                 const group = await groupMemberUids(api, groupId);
                 if (!group.found) {
@@ -3017,14 +3012,21 @@ export function registerTools(
                     else if (!preferredNameFor(uid)) unnamed.push(uid);
                 }
                 const warnings = [];
-                if (unnamed.length > 0) {
-                    const fetched = await fetchMemberNames(api, unnamed, { batchSize: MEMBER_NAME_BATCH });
+                let avatars = new Map();
+                // The cache holds no pictures, so `details` asks for every member's profile.
+                const asked = details ? group.uids : unnamed;
+                if (asked.length > 0) {
+                    const fetched = await fetchMemberNames(api, asked, { batchSize: MEMBER_BATCH });
+                    avatars = fetched.avatars;
                     // The member's own name; the lookup also taught the contact book the name this account knows
                     // them by (src/core/group-members.js).
                     for (const [uid, name] of fetched.zaloNames) names.set(uid, name);
                     const still = unnamed.filter((uid) => !names.has(uid)).length;
                     if (fetched.errors.length > 0 && still > 0) {
                         warnings.push(`Zalo did not name ${still} member(s): ${fetched.errors[0]}`);
+                    }
+                    if (details && fetched.errors.length > 0) {
+                        warnings.push(`Some members' pictures could not be read: ${fetched.errors[0]}`);
                     }
                 }
                 for (const w of warnings) console.error("[mcp-tools] zalo_get_group_members warning:", w);
@@ -3033,7 +3035,11 @@ export function registerTools(
                 // src/core/contact-names.js); `alias` and `zaloName` beside it.
                 const members = group.uids.map((uid) => {
                     const zaloName = names.get(uid) ?? null;
-                    return { userId: uid, ...personNameFields(uid, { zaloName }) };
+                    return {
+                        userId: uid,
+                        ...personNameFields(uid, { zaloName }),
+                        ...(details && { avatar: avatars.get(uid) ?? null, role: memberRole(group, uid) }),
+                    };
                 });
                 return ok({
                     groupId,
@@ -4511,7 +4517,7 @@ export function registerTools(
         {
             title: "Manage Zalo Friends and Friend Requests",
             description:
-                "Friends and friend requests. Read-only: status, sent_requests, received_requests, list, alias_list, online, close, last_online, find_phones, qr, common_groups, biz. Changing: send, accept, alias, unblock, block_feed (stops userId seeing your posts). Guarded (`dryRun`, `confirm`): reject, undo, remove, block. userId is the numeric id (zalo_lookup_user finds it). Send requests sparingly: Zalo restricts heavy senders.",
+                "Friends and friend requests. Read-only: status, sent_requests, received_requests, suggestions, list, alias_list, online, close, last_online, find_phones, qr, common_groups, biz. Changing: send, accept, alias, unblock, block_feed (stops userId seeing your posts). Guarded (`dryRun`, `confirm`): reject, undo, remove, block. userId is the numeric id (zalo_lookup_user finds it). Send requests sparingly: Zalo restricts heavy senders.",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -4520,6 +4526,7 @@ export function registerTools(
                             "status",
                             "sent_requests",
                             "received_requests",
+                            "suggestions",
                             "send",
                             "accept",
                             "reject",
@@ -4533,7 +4540,11 @@ export function registerTools(
                     userId: z.string().min(1).optional().describe("Numeric user id (most actions)"),
                     message: z.string().optional().describe("send: request message"),
                     alias: z.string().max(200).optional().describe("alias: nickname ('' removes it)"),
-                    limit: z.number().int().min(1).optional().describe("list, alias_list: max entries"),
+                    limit: z.number().int().min(1).optional().describe("list, alias_list, suggestions: max entries"),
+                    details: z
+                        .boolean()
+                        .optional()
+                        .describe("list, requests, suggestions: also picture, marks, birthday or request source"),
                     ...FRIEND_EXTRA_INPUTS,
                     confirm: confirmInput("'reject', 'undo', 'remove' and 'block'"),
                     ticket: ticketInput(),
@@ -4544,7 +4555,7 @@ export function registerTools(
         async (args, extra) => {
             // The actions added with the action tools run through the shared runner (src/mcp/action-tool.js).
             if (Object.hasOwn(FRIEND_EXTRA_ACTIONS, args.action)) return friendExtra(args, extra);
-            const { action, userId, message, limit, alias, confirm, dryRun, ticket } = args;
+            const { action, userId, message, limit, alias, details, confirm, dryRun, ticket } = args;
             const needsUser = ["status", "send", "accept", "reject", "undo", "alias"].includes(action);
             const target = userId === undefined ? "" : String(userId).trim();
             if (needsUser) {
@@ -4566,12 +4577,18 @@ export function registerTools(
                         return ok({ action, ...friendStatusFrom(await api.getFriendRequestStatus(target), target) });
                     case "sent_requests": {
                         // Zalo's "none sent" (112) is an empty list, not a failure.
-                        const requests = sentRequestsFrom(await readSentRequests(api));
+                        const requests = sentRequestsFrom(await readSentRequests(api), { details });
                         return ok({ action, count: requests.length, requests });
                     }
                     case "received_requests": {
-                        const requests = receivedRequestsFrom(await api.getFriendRecommendations());
+                        const requests = receivedRequestsFrom(await api.getFriendRecommendations(), { details });
                         return ok({ action, count: requests.length, requests });
+                    }
+                    case "suggestions": {
+                        const feed = await api.getFriendRecommendations();
+                        const { total, suggestions } = suggestionsFrom(feed, { details, limit });
+                        const count = suggestions.length;
+                        return ok({ action, total, count, truncated: count < total, suggestions });
                     }
                     case "send":
                         await api.sendFriendRequest(message ?? "", target);
@@ -4588,7 +4605,7 @@ export function registerTools(
                     case "list": {
                         const all = await api.getAllFriends();
                         if (Array.isArray(all)) noteProfiles(all);
-                        const { total, friends } = friendsFrom(all, limit);
+                        const { total, friends } = friendsFrom(all, limit, { details });
                         return ok({ action, total, count: friends.length, truncated: friends.length < total, friends });
                     }
                     case "alias": {

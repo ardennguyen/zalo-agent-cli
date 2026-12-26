@@ -12,6 +12,8 @@ import { applyGroupSettingChanges } from "../zalo/custom/group-settings.js";
 import { SETTING_FLAGS } from "../core/group-settings.js";
 import { lastOnlineStatus } from "../core/last-online.js";
 import { recordOwnExit } from "../core/group-exit.js";
+import { toIso } from "../core/friend-requests.js";
+import { avatarOf } from "../core/people-details.js";
 import { planDisperse, runDisperse } from "../core/group-departure.js";
 import { groupNames } from "../core/mutual-groups.js";
 import { fileInput, singleFileCheck, withSingleFile } from "./file-input.js";
@@ -172,6 +174,23 @@ function settingChanges(settings) {
     return changes;
 }
 
+/** Who put a person on a group's waiting list (`{uid, dpn}`), or null when they asked to join themselves. */
+const addedBy = (u) => (u?.uid ? { userId: String(u.uid), ...personNameFields(u.uid, u) } : null);
+
+/** What `details` adds to an invitation: the group's picture and size, who invited, and when it runs out. */
+function invitationDetails(inv) {
+    const group = inv.groupInfo ?? {};
+    const inviter = inv.inviterInfo ?? {};
+    const inviterId = inviter.id ?? inviter.uid;
+    return {
+        avatar: group.fullAvt || group.avt || null,
+        totalMember: group.totalMember ?? null,
+        inviterId: inviterId ? String(inviterId) : null,
+        inviterAvatar: avatarOf(inviter),
+        expiresAt: toIso(inv.expiredTs),
+    };
+}
+
 /** zalo_group's further actions. */
 export const GROUP_EXTRA_ACTIONS = {
     avatar: {
@@ -288,7 +307,11 @@ export const GROUP_EXTRA_ACTIONS = {
         needs: ["groupId"],
         async run(a, { api }) {
             const res = await api.getPendingGroupMembers(a.groupId);
-            const users = (res?.users ?? []).map((u) => ({ userId: String(u.uid), ...personNameFields(u.uid, u) }));
+            const users = (res?.users ?? []).map((u) => ({
+                userId: String(u.uid),
+                ...personNameFields(u.uid, u),
+                ...(a.details && { avatar: avatarOf(u), addedBy: addedBy(u.user_submit) }),
+            }));
             return { groupId: a.groupId, count: users.length, users };
         },
     },
@@ -358,13 +381,14 @@ export const GROUP_EXTRA_ACTIONS = {
         },
     },
     invite_boxes: {
-        async run(_a, { api }) {
+        async run(a, { api }) {
             const res = await api.getGroupInviteBoxList();
             const invitations = (res?.invitations ?? []).map((inv) => ({
                 groupId: inv.groupInfo?.groupId ? String(inv.groupInfo.groupId) : null,
                 name: inv.groupInfo?.name ?? null,
                 // Alias first, as Zalo shows the inviter (src/core/contact-names.js).
                 inviterName: nameFor(inv.inviterInfo?.id ?? inv.inviterInfo?.uid, inv.inviterInfo?.dName),
+                ...(a.details && invitationDetails(inv)),
             }));
             return { count: invitations.length, total: res?.total ?? invitations.length, invitations };
         },
@@ -444,5 +468,6 @@ export const GROUP_EXTRA_INPUTS = {
         ),
     page: z.number().int().min(1).optional().describe("This page only (blocked, link_preview, invite_info)"),
     limit: z.number().int().min(1).max(200).optional().describe("Page size (blocked 50, invite_info 10)"),
+    details: z.boolean().optional().describe("invite_boxes, pending: also pictures, member count, expiry, who added"),
     blockFutureInvites: z.boolean().optional().describe("delete_invite: refuse future invites"),
 };

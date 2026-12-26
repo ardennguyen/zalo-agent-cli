@@ -217,6 +217,34 @@ describe("zalo_get_group_members", () => {
         }
     });
 
+    it("details adds each member's picture and role, asking for the named ones too", async () => {
+        upsertContact({ userId: A, name: "Chị Lan", phone: null });
+        const api = groupApi({ uids: [A, B, C] });
+        const info = api.getGroupInfo;
+        api.getGroupInfo = async (ids) => {
+            const res = await info(ids);
+            Object.assign(res.gridInfoMap[GROUP], { creatorId: A, adminIds: [B] });
+            return res;
+        };
+        api.getGroupMembersInfo = async (ids) => {
+            api.nameCalls.push(ids);
+            return { profiles: { [`${A}_0`]: { zaloName: "Lan", avatar: "https://pic.example/a.jpg" } } };
+        };
+        const plain = payloadOf(await call("zalo_get_group_members", { groupId: GROUP }, api));
+        assert.equal("role" in plain.members[0] || "avatar" in plain.members[0], false, "off by default");
+        api.nameCalls.length = 0;
+        const out = payloadOf(await call("zalo_get_group_members", { groupId: GROUP, details: true }, api));
+        assert.deepEqual(api.nameCalls, [[A, B, C]], "a cached name has no picture");
+        assert.deepEqual(
+            out.members.map((m) => [m.userId, m.avatar, m.role]),
+            [
+                [A, "https://pic.example/a.jpg", "owner"],
+                [B, null, "admin"],
+                [C, null, "member"],
+            ],
+        );
+    });
+
     it("the lookup a mention uses names alias first and keeps the member's own name apart", async () => {
         resetAliasBook();
         try {

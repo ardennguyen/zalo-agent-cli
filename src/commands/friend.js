@@ -7,6 +7,7 @@ import { withUserIdHint } from "../core/user-id-hint.js";
 import { success, error, info, output, warning } from "../utils/output.js";
 import { parseIntOption } from "../utils/parse-options.js";
 import { describeFriendUndoError, friendAddFailure, readSentRequests } from "../core/friend-requests.js";
+import { requestSource } from "../core/people-details.js";
 import { errorCodeOf } from "../zalo/errors.js";
 import { readUserAliases } from "../core/current-user-names.js";
 import { allAliases } from "../core/list-all.js";
@@ -394,7 +395,10 @@ export function registerFriendCommands(program) {
                 recordCliKnownIds(Object.keys(sent || {}));
                 if (Object.keys(sent || {}).length) await ensureAliases(getApi());
                 const result = Object.fromEntries(
-                    Object.entries(sent || {}).map(([uid, r]) => [uid, aliasFirst(r, uid)]),
+                    Object.entries(sent || {}).map(([uid, r]) => [
+                        uid,
+                        { ...aliasFirst(r, uid), ...requestSource(r?.fReqInfo?.src) },
+                    ]),
                 );
                 output(result, program.opts().json, () => {
                     const entries = Object.entries(result);
@@ -464,7 +468,15 @@ export function registerFriendCommands(program) {
                     ? {
                           ...raw,
                           recommItems: raw.recommItems.map((i) =>
-                              i?.dataInfo ? { ...i, dataInfo: aliasFirst(i.dataInfo) } : i,
+                              i?.dataInfo
+                                  ? {
+                                        ...i,
+                                        dataInfo: {
+                                            ...aliasFirst(i.dataInfo),
+                                            ...requestSource(i.dataInfo.recommInfo?.source),
+                                        },
+                                    }
+                                  : i,
                           ),
                       }
                     : raw;

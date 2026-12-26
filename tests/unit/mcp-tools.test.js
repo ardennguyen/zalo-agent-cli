@@ -2136,6 +2136,37 @@ describe("zalo_friend", () => {
         assert.deepEqual([all.count, all.truncated], [3, false]);
     });
 
+    it("suggestions lists the people Zalo suggests, not the requests, and details reaches every list", async () => {
+        const pic = "https://pic.example/a.jpg";
+        const person = { avatar: pic, zaloName: "N" };
+        const fa = friendApi({
+            getFriendRecommendations: {
+                recommItems: [
+                    { dataInfo: { ...person, userId: "1", recommType: 1, recommSrc: 1 } },
+                    { dataInfo: { ...person, userId: "2", recommType: 2, recommInfo: { source: 31 } } },
+                    { dataInfo: { ...person, userId: "3", recommType: 1 } },
+                ],
+            },
+            getSentFriendRequest: { [U]: { ...person, userId: U, fReqInfo: { src: 32 } } },
+            getAllFriends: [{ ...person, userId: "4", sdob: "02/01/1990" }],
+        });
+        const plain = payloadOf(await call(fa, { action: "suggestions", limit: 1 }));
+        assert.deepEqual(plain, {
+            action: "suggestions",
+            total: 2,
+            count: 1,
+            truncated: true,
+            suggestions: [{ userId: "1", displayName: "N", alias: null, zaloName: "N" }],
+        });
+        const detailed = async (action) => payloadOf(await call(fa, { action, details: true }));
+        // Red if `details` is dropped on the way to any of the lists.
+        assert.equal((await detailed("suggestions")).suggestions[1].avatar, pic);
+        const received = (await detailed("received_requests")).requests;
+        assert.deepEqual([received.length, received[0].avatar, received[0].source], [1, pic, "group"]);
+        assert.equal((await detailed("sent_requests")).requests[0].source, "card");
+        assert.equal((await detailed("list")).friends[0].birthday, "02/01/1990");
+    });
+
     it("list with no limit returns every friend, past the old default of 200", async () => {
         const many = Array.from({ length: 250 }, (_, i) => ({ userId: String(i + 1), lastActionTime: i }));
         const all = payloadOf(await call(friendApi({ getAllFriends: many }), { action: "list" }));

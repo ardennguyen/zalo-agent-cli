@@ -426,6 +426,7 @@ const ELSEWHERE = {
         { action: "last_online", userId: OTHERS },
         { action: "common_groups", userIds: [OTHERS] },
         { action: "close" },
+        { action: "suggestions" },
         { action: "alias_list" },
         { action: "send", userId: OTHERS, message: "hi" },
         { action: "alias", userId: OTHERS, alias: "x" },

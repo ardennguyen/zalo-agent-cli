@@ -20,10 +20,10 @@ Guarded actions are marked (G). Required arguments follow each action.
 | `settings` (G when turning `joinAppr` off) | `settings`: `blockName`, `signAdminMsg`, `enableMsgHistory`, `joinAppr`, `lockCreatePost`, `lockCreatePoll`, `lockSendMsg`, `lockViewMember`, `setTopicOnly` |
 | `upgrade_community` | |
 | `disperse` (G) | owner only: deletes the group for every member |
-| `pending` / `approve` / `reject_member` | join requests, admins only; `userIds` for approve and reject |
+| `pending` / `approve` / `reject_member` | join requests, admins only; `userIds` for approve and reject; `pending` `details?` (`avatar`, `addedBy`) |
 | `enable_link` / `disable_link` (G) / `link_info` | the invite link |
 | `link_preview` / `join` | `link` (no groupId) |
-| `invite_boxes` | invitations received (no groupId) |
+| `invite_boxes` | invitations received (no groupId); `details?` (group `avatar`, `totalMember`, inviter, `expiresAt`) |
 | `invite_info` / `join_invite` | one invitation by `groupId` |
 | `delete_invite` | `groupIds`, `blockFutureInvites?` |
 | `invite_to` | `userId`, `groupIds` |
@@ -34,11 +34,12 @@ Guarded actions are marked (G). Required arguments follow each action.
 | Action | Notes |
 |---|---|
 | `status` | `userId`: `is_friend`, and Zalo's two request flags |
-| `sent_requests` / `received_requests` | pending requests each way |
+| `sent_requests` / `received_requests` | pending requests each way; `details?` adds `avatar`, `business`, `source` |
+| `suggestions` | people Zalo suggests; `limit?`, `details?` as for requests |
 | `send` | `userId`, `message?` |
 | `accept` / `reject` (G) | `userId` |
 | `undo` (G) | cancel the request you sent to `userId` |
-| `list` | friends, most recently active first; `limit?` |
+| `list` | friends, most recently active first; `limit?`, `details?` (`avatar`, `birthday`, `business`, `official`) |
 | `alias` / `alias_list` | `userId`, `alias` (empty removes) |
 | `online` | not served by Zalo in practice |
 | `close` | close friends |

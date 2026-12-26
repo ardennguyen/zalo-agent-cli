@@ -158,8 +158,12 @@ export const ID_RECORDS = {
     zalo_friend: (a, r) => {
         if (a.action === "find_phones") return idsOf(r?.users);
         if (a.action === "received_requests" || a.action === "sent_requests") return idsOf(r?.requests);
+        if (a.action === "suggestions") return idsOf(r?.suggestions);
         return [];
     },
+    // Who invited, given with `details`.
+    zalo_group: (a, r) =>
+        a.action === "invite_boxes" && Array.isArray(r?.invitations) ? r.invitations.map((i) => i?.inviterId) : [],
 };
 
 /** The JSON reply of a tool result, or null. */

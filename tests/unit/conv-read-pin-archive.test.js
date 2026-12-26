@@ -674,8 +674,10 @@ describe("conv pin / unpin — pinconvers/updatev2 with tab:0", () => {
             const id = type === "1" ? freshGroup() : freshPeer();
             const { api, sent } = harness(() => "");
             const r = await conv([cmd, id, "-t", type], api);
-            // Nothing stored says which tab the chat is in, so the archived list is read first; then the one update.
-            const [rec, ...more] = sent.filter((s) => s.path !== "/api/archivedchat/list");
+            // Nothing stored says which tab the chat is in, so the archived list is read first, and before a pin how
+            // many that tab has; then the one update.
+            const reads = ["/api/archivedchat/list", "/api/pinconvers/list"];
+            const [rec, ...more] = sent.filter((s) => !reads.includes(s.path));
             assert.equal(more.length, 0, "one request, nothing else");
             assert.equal(rec.method, "POST");
             assert.equal(rec.origin, HOSTS.conversation);
@@ -686,6 +688,19 @@ describe("conv pin / unpin — pinconvers/updatev2 with tab:0", () => {
             assert.ok(hasSuccessLine(r.stdout), r.stdout);
         });
     }
+
+    it("refuses a pin its tab has no room for, sends nothing, and still takes one that is pinned already", async () => {
+        const pinned = Array.from({ length: 5 }, () => freshPeer());
+        const { api, sent } = harness((rec) =>
+            rec.path === "/api/pinconvers/list" ? { conversations: pinned.map((id) => `u${id}`), version: 7 } : "",
+        );
+        const r = await conv(["pin", freshPeer(), "-t", "0"], api);
+        assert.equal(r.exitCode, 1);
+        assert.match(r.stdout + r.stderr, /at most 5 pinned/);
+        assert.equal(find(sent, "/api/pinconvers/updatev2").length, 0);
+        await conv(["pin", pinned[4], "-t", "0"], api);
+        assert.equal(find(sent, "/api/pinconvers/updatev2").length, 1);
+    });
 
     it("pins an archived conversation in its own tab", async () => {
         const id = freshGroup();

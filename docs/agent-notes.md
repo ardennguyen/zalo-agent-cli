@@ -25,7 +25,7 @@ src/
 ├── zalo/                 # The protocol layer, a library the app uses: imports nothing from core/utils/commands/mcp
 │   ├── index.js          # Its public entry (src/zalo/README.md says what the caller must inject)
 │   ├── kernel/ api/ listener/  login, client (session making), socket (see below)
-│   ├── custom/           # Hand-built calls: pin, forward, group history/invite/settings/visibility, gid, renewlink
+│   ├── custom/           # Hand-built calls: pin, forward, group history/invite/settings/visibility, gid
 │   ├── transfer-sync/    # cmd 590/591 transfer sync: transfer rules, channel, downloads, assets, message types
 │   ├── queues/           # Offline queue, 601 control queue, 532 queue acks
 │   └── format/           # Message text: markdown, mentions, urgency, long-text split, text extraction
@@ -116,7 +116,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 
 | Invariant | Current | Source of truth | How to check |
 |---|---|---|---|
-| CLI commands | **355** invokable leaves (246 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
+| CLI commands | **358** invokable leaves (249 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
@@ -1943,7 +1943,7 @@ its sessions with the phone and needs no new registration. The store accepts eve
 
 ## Reads: Zalo's read-only endpoints (v3.0, 2026-10-26)
 
-**What it is.** `src/zalo/reads.js` is a table of 46 reads (41 until 2026-12-26, when the galleries and the sticker packs were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
+**What it is.** `src/zalo/reads.js` is a table of 48 reads (41 until 2026-12-26, when the galleries, the sticker packs, one effect and the AI stickers were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
 command id and the body it encrypts into `params`. They all use the session cipher (a GET with `params` in the query, or a POST with `params` in the form
 body); the two login-host reads (`check-update`, `server-settings`) have plain replies, with `data` unencrypted.
 `callRead` sends one; `buildRead` shows the request without sending it. Surfaces: `read list` and `read run`
@@ -1972,7 +1972,7 @@ not yet studied. The emoji-status pair carries `{imei}` as its body, which the l
 
 ## Writes: Zalo's state-changing endpoints (v3.0, 2026-10-26)
 
-**What it is.** `src/zalo/writes.js` is a table of 27 writes (33 until the todo writes were removed on 2026-10-28; 24 after P7a; the closing sweep added nine) on the same request path as the reads (`src/zalo/web-call.js`, which `reads.js` and `writes.js` share), each with its host, path, command id and body. Surfaces: `write list` and `write run` (`src/commands/write.js`) and the MCP tool `zalo_write`. The owner approved building all four groups of plan 6.2; the first version was written and tested offline, and P7a (2026-10-27) then ran them on a disposable group ("Việc riêng - AI test", whose members are the owner's accounts) and on the owner's companion account. **14 of the 24 were seen to work; 10 were not, for reasons recorded in each entry's `note`.** Two more (`profile/mode`, `closefr/update`) answered 404 and were removed. Guards: each entry has a `risk` (`private`, `visible`, `destructive`); `callWrite` takes `dryRun` and then sends nothing and returns the request with its body decrypted; `write run` refuses without `--yes` (or `--dry-run`) and `zalo_write` without `confirm: true` (or `dryRun: true`); tests keep the `verified` set exact and keep the table's endpoints and names disjoint from the reads, which a test holds to reads only.
+**What it is.** `src/zalo/writes.js` is a table of 28 writes (27 until `sticker-sets-update`, 2026-12-26; 33 until the todo writes were removed on 2026-10-28; 24 after P7a; the closing sweep added nine) on the same request path as the reads (`src/zalo/web-call.js`, which `reads.js` and `writes.js` share), each with its host, path, command id and body. Surfaces: `write list` and `write run` (`src/commands/write.js`) and the MCP tool `zalo_write`. The owner approved building all four groups of plan 6.2; the first version was written and tested offline, and P7a (2026-10-27) then ran them on a disposable group ("Việc riêng - AI test", whose members are the owner's accounts) and on the owner's companion account. **14 of the 24 were seen to work; 10 were not, for reasons recorded in each entry's `note`.** Two more (`profile/mode`, `closefr/update`) answered 404 and were removed. Guards: each entry has a `risk` (`private`, `visible`, `destructive`); `callWrite` takes `dryRun` and then sends nothing and returns the request with its body decrypted; `write run` refuses without `--yes` (or `--dry-run`) and `zalo_write` without `confirm: true` (or `dryRun: true`); tests keep the `verified` set exact and keep the table's endpoints and names disjoint from the reads, which a test holds to reads only.
 
 **Built, with what the body is.** The multi-recall (`multi_undo`, `multi_undomsg`) sends, per message, a fresh client id,
 the original's client id (`cliMsgIdUndo`) and its global id. The group note and reminder writes (`topic/createv2`,
@@ -2520,7 +2520,7 @@ dir, so nothing here opened a second socket on it: every call was a plain HTTP o
 
 The three todo reads (`todo-get`, `todo-list`, `todo-verify`) and the six todo writes (`todo-create`, `todo-update`,
 `todo-status`, `todo-ding`, `todo-ding-ack`, `todo-delete`) are gone, with the todo status enum, their tests and their
-lines in the docs. There are 46 reads and 27 writes now, and 26 of the 27 writes have been seen working.
+lines in the docs. There are 48 reads and 28 writes now, and 26 of the 28 writes have been seen working.
 
 **Why.** The owner reported that Zalo's To-Do mini app (`task.chat.zalo.me`) still opens but picking people no longer
 works, and that the page does not load in a plain browser (which proves nothing alone: it is a mini app that loads
@@ -2881,3 +2881,16 @@ phone sync and the rest was not stored at all, so a list on screen went stale af
   unpin an archived conversation and look at the phone.
 - **`needSync`.** Zalo's reply to an archive change may say the list moved on meanwhile; the list is then read again and
   the result says what it holds.
+
+## Watching and stopping an upload (2026-12-26)
+
+`src/zalo/upload-watch.js`: `watchUploads({onProgress, signal}, fn)` runs a send, and the upload code finds the watcher
+through an `AsyncLocalStorage`, so no send option and no tool input had to be added. `zalo_send_message` uses what MCP
+already has: the call's progress token (`notifications/progress`, in bytes, about a hundred per upload) and its
+cancellation. A stop counts until the first message goes out; what was sent stays sent. `msg send-*` shows a percentage
+on a terminal and stops the upload at `--upload-timeout`, so a send reported as failed cannot go out afterwards. A
+sender that hands its file to a running daemon hears no progress: that channel answers once, at the end.
+
+`custom/renewlink.js` was removed the same day: nothing called it, its request differed from the one Zalo expects, and
+a media address that ran out is never renewed for the reader anyway. A video forward has its own renewal in
+`api/upload.js`.

@@ -8,7 +8,9 @@ import { zaloPost } from "../zalo/receipts.js";
 import { getMessages, forgetThread } from "./db.js";
 import { removeConversationMedia } from "./forget-media.js";
 import { getActive } from "./accounts.js";
-import { isArchived } from "./conversation-state.js";
+import { isArchived, rereadConversationState } from "./conversation-state.js";
+import { pinnedEntries } from "./sync-v2/conv-state.js";
+import { errorCodeOf } from "../zalo/errors.js";
 
 /**
  * How many cached rows to inspect before giving up on finding an anchor.
@@ -35,7 +37,13 @@ export function hiddenConversationsView(raw) {
 }
 
 /** `conv auto-delete`'s periods, in milliseconds, as Zalo offers them. */
-export const AUTO_DELETE_TTLS = Object.freeze({ off: 0, "1d": 86400000, "7d": 604800000, "14d": 1209600000 });
+export const AUTO_DELETE_TTLS = Object.freeze({
+    off: 0,
+    "1h": 3600000,
+    "1d": 86400000,
+    "7d": 604800000,
+    "14d": 1209600000,
+});
 
 /** The mute times Zalo offers besides "until unmuted", as `setMute` takes them (seconds, or until 8 AM). */
 export const MUTE_TIMES = Object.freeze({ "1h": 3600, "4h": 14400, "8am": "until8AM" });
@@ -130,6 +138,63 @@ export async function newestMessageAnchor(api, threadId, type) {
     }
 }
 
+/** Codes with which Zalo asks for a pause before an auto-delete change is sent again. */
+const AUTO_DELETE_BUSY = new Set([112, 272]);
+
+/**
+ * Set how long new messages of a conversation stay, as Zalo does it: sent once more after a pause when Zalo is busy, and
+ * a person whose Zalo is too old for it is named as the reason.
+ *
+ * @param {object} api - logged-in session
+ * @param {{ttl: number, threadId: string, type: 0|1, pauseMs?: number}} opts - `ttl` in ms, 0 off
+ * @returns {Promise<unknown>} Zalo's answer
+ */
+export async function setAutoDelete(api, { ttl, threadId, type, pauseMs = 3000 }) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await api.updateAutoDeleteChat(ttl, threadId, type);
+        } catch (e) {
+            const code = Number(errorCodeOf(e));
+            if (code === 276 && type !== 1) {
+                throw new Error("The other person's Zalo is too old for auto-delete, so nothing was changed.", {
+                    cause: e,
+                });
+            }
+            if (attempt > 0 || !AUTO_DELETE_BUSY.has(code)) throw e;
+            await new Promise((r) => setTimeout(r, pauseMs));
+        }
+    }
+}
+
+/** How many conversations each tab keeps pinned when the login's settings do not say. */
+const DEFAULT_PIN_LIMIT = 5;
+
+/** Zalo's answer when its pinned list is not the one the change was made on. */
+const PIN_LIST_CHANGED = 160;
+
+/**
+ * Refuse a pin its tab has no room for: Zalo leaves that check to the client.
+ *
+ * @param {object} api - logged-in session
+ * @param {string} threadId
+ * @param {0|1} tab
+ */
+async function checkPinRoom(api, threadId, tab) {
+    const settings = api.getContext?.()?.settings;
+    const limit =
+        Number(tab ? settings?.features?.pin_setting?.maxPinOther : settings?.common?.limit_pin_messages) ||
+        DEFAULT_PIN_LIMIT;
+    let pinned;
+    try {
+        pinned = pinnedEntries(await api.getPinConversations());
+    } catch {
+        return; // the pin itself will say what is wrong
+    }
+    if (pinned.some((p) => p.threadId === String(threadId))) return;
+    if (pinned.filter((p) => p.tab === (tab ? "other" : "main")).length < limit) return;
+    throw new Error(`Zalo keeps at most ${limit} pinned conversations in this tab; unpin one first.`);
+}
+
 /**
  * Pin or unpin one conversation.
  *
@@ -147,10 +212,17 @@ export async function newestMessageAnchor(api, threadId, type) {
 export async function setConversationPinned(api, { threadId, type, pinned }) {
     const conversation = `${type === 1 ? "g" : "u"}${threadId}`;
     const tab = (await isArchived(api, threadId)) ? 1 : 0;
-    const response = await zaloPost(api, {
-        url: `${api.zpwServiceMap.conversation[0]}/api/pinconvers/updatev2`,
-        params: () => ({ actionType: pinned ? 1 : 2, conversations: [conversation], tab }),
-    });
+    if (pinned) await checkPinRoom(api, threadId, tab);
+    let response;
+    try {
+        response = await zaloPost(api, {
+            url: `${api.zpwServiceMap.conversation[0]}/api/pinconvers/updatev2`,
+            params: () => ({ actionType: pinned ? 1 : 2, conversations: [conversation], tab }),
+        });
+    } catch (e) {
+        if (Number(errorCodeOf(e)) === PIN_LIST_CHANGED) rereadConversationState("pins");
+        throw e;
+    }
     return { threadId: String(threadId), type, pinned, conversation, tab: tab ? "other" : "main", response };
 }
 

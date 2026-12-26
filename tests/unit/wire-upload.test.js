@@ -44,6 +44,7 @@ import {
     uploadMethods,
     uploadSettings,
 } from "../../src/zalo/api/upload.js";
+import { watchUploads } from "../../src/zalo/upload-watch.js";
 import { startFakeSocket } from "../helpers/fake-zalo/socket.js";
 import { controlBody } from "../helpers/fake-zalo/sync.js";
 import { SEED, T0, TZ, expectGolden, freezeTime, loginOnce, openWire, seedRandom } from "../helpers/wire-diff/index.js";
@@ -1069,41 +1070,67 @@ describe("wire: a file in several chunks", () => {
         let most = 0;
         const answered = [];
         let lastArrivedAfter = null;
-        const rec = await runOwn(wire, "sendMessage", [{ msg: "", attachments: [made.wide] }, USER, 0], {
-            replies: replies(),
-            raw: (fake) =>
-                fake.rawRoute(
-                    (r) => r.path.endsWith("/asyncfile/upload"),
-                    async (r) => {
-                        const { chunkId, totalChunk } = r.params;
-                        if (chunkId === totalChunk) lastArrivedAfter = [...answered];
-                        inFlight++;
-                        most = Math.max(most, inFlight);
-                        // Chunk 1 answers last of all, and claims another fileId: a sender that took the reply
-                        // that came last, instead of the last chunk's, would send that id.
-                        await sleep(chunkId === 1 ? 300 : 80 + chunkId * 10);
-                        inFlight--;
-                        answered.push(chunkId);
-                        const data =
-                            chunkId < totalChunk
-                                ? { chunkId, finished: 0, fileId: chunkId === 1 ? "5999990001" : "-1" }
-                                : {
-                                      chunkId,
-                                      finished: 1,
-                                      fileId: fileIdOf("wide.bin"),
-                                      clientFileId: r.params.clientId,
-                                  };
-                        return fake.answer({ data }, r);
-                    },
-                ),
-            during: playFileDone(reg, ["wide.bin"], "settle"),
-        });
+        const told = [];
+        const watched = (fn) => watchUploads({ onProgress: (p) => told.push(p) }, fn);
+        const rec = await watched(() =>
+            runOwn(wire, "sendMessage", [{ msg: "", attachments: [made.wide] }, USER, 0], {
+                replies: replies(),
+                raw: (fake) =>
+                    fake.rawRoute(
+                        (r) => r.path.endsWith("/asyncfile/upload"),
+                        async (r) => {
+                            const { chunkId, totalChunk } = r.params;
+                            if (chunkId === totalChunk) lastArrivedAfter = [...answered];
+                            inFlight++;
+                            most = Math.max(most, inFlight);
+                            // Chunk 1 answers last of all, and claims another fileId: a sender that took the reply
+                            // that came last, instead of the last chunk's, would send that id.
+                            await sleep(chunkId === 1 ? 300 : 80 + chunkId * 10);
+                            inFlight--;
+                            answered.push(chunkId);
+                            const data =
+                                chunkId < totalChunk
+                                    ? { chunkId, finished: 0, fileId: chunkId === 1 ? "5999990001" : "-1" }
+                                    : {
+                                          chunkId,
+                                          finished: 1,
+                                          fileId: fileIdOf("wide.bin"),
+                                          clientFileId: r.params.clientId,
+                                      };
+                            return fake.answer({ data }, r);
+                        },
+                    ),
+                during: playFileDone(reg, ["wide.bin"], "settle"),
+            }),
+        );
+        const total = 64000 * 5 + 1000;
+        assert.deepEqual(told.at(-1), { fileName: "wide.bin", sent: total, total });
+        assert.ok(told.length > 1 && told.every((p, i) => !i || p.sent > told[i - 1].sent), "it only grows");
         assert.equal(rec.error, null);
         // Red if the chunks went one by one (1) or all at once (5).
         assert.equal(most, 3);
         assert.deepEqual([...lastArrivedAfter].sort(), [1, 2, 3, 4, 5], "the last chunk waited for every other one");
         assert.equal(ofKind(rec.requests, "file")[0].params.fileId, fileIdOf("wide.bin"));
         assert.equal(ofKind(rec.requests, "chunk").length, 6);
+    });
+});
+
+describe("wire: an upload its caller stops", () => {
+    it("sends no further part and no message", async () => {
+        const wire = await openUploadWire();
+        try {
+            const stop = new AbortController();
+            const onProgress = () => stop.abort(new Error("stopped by the caller"));
+            const rec = await watchUploads({ onProgress, signal: stop.signal }, () =>
+                runOwn(wire, "sendMessage", [{ msg: "", attachments: [made.wide] }, USER, 0], { replies: replies() }),
+            );
+            assert.match(rec.error.message, /stopped by the caller/);
+            // At most the three parts in flight when the first was taken.
+            assert.ok(ofKind(rec.requests, "chunk").length <= 3);
+            assert.equal(ofKind(rec.requests, "file").length, 0);
+        } finally {
+            wire.close();
+        }
     });
 });
 

@@ -15,9 +15,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   picture's link. That answer was remembered as final, so the picture could not be fetched later either. A 404 is now
   remembered only for a message more than an hour old, or one whose time is unknown. A picture already remembered as
   gone this way is asked for again by `sync-media --retry-dead`.
-- **Messages restored from the phone show their text styles and reaction counts.** `zalo_get_history` left out `styles`
-  for them, because their text sits in another place in the stored record, and `reactions` when Zalo had only counted
-  them on the message.
+- **Messages restored from the phone show their text styles.** `zalo_get_history` and `msg history --json` left out
+  `styles` for them, because their text sits in another place in the stored record.
 
 ## [4.3.0] — 2026-12-26
 

@@ -339,13 +339,6 @@ export function messageExtras(row) {
             wave: params.waveformSamples ?? null,
         };
     }
-    // The reactions Zalo counted on the message when it came; the stored ones, when there are any, replace it
-    // (withReactions below).
-    const emoji = objectOf(objectOf(raw.property).ext).emoji;
-    if (Number(emoji?.num) > 0) {
-        const { num, most = null, first = null, last = null } = emoji;
-        out.reactions = { num: Number(num), most, first, last };
-    }
     const size =
         Number(att?.size) || (SIZED_KINDS.has(att?.kind) && row.localPath ? Number(mediaPlainSize(row.localPath)) : 0);
     if (size > 0) out.fileSize = size;

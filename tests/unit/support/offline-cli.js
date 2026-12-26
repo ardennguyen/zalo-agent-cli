@@ -76,6 +76,7 @@ export function seedThread(threadId, type) {
  * @param {string} [m.type] - the classifier's vocabulary ("text", "photo", …)
  * @param {string|null} [m.cliMsgId]
  * @param {"listen"|"sync-v2"} [m.src]
+ * @param {object} [m.raw] - merged over the row's `raw_data` (a styled content, a `reference`)
  */
 export function seedMessage(m) {
     const src = m.src || "listen";
@@ -92,7 +93,7 @@ export function seedMessage(m) {
         text,
         timestamp: m.timestamp,
         type: m.type || "text",
-        raw_data: raw,
+        raw_data: { ...raw, ...m.raw },
         has_attachment: 0,
     });
 }

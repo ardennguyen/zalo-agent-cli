@@ -69,6 +69,7 @@ function unreadMention(rows, ownId, read) {
         if (left <= 0) return null;
         if (!/^\d+$/.test(row.msgId) || BigInt(row.msgId) <= mark) continue;
         if (row.type === "deleted" || String(row.senderId ?? "") === String(ownId)) continue;
+        if (parseRawData(row.raw_data).countUnread === 0) continue;
         const kind = mentionKind(row, ownId);
         if (kind) return { msgId: String(row.msgId), kind };
         left--;

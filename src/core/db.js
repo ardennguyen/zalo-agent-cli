@@ -3691,7 +3691,8 @@ const READ_SLACK_MS = 86_400_000;
  * after the watermark.
  *
  * `unreadAfter` counts cached messages only -- ids after the watermark that
- * someone other than this account sent, not recalled or deleted -- so it is a
+ * someone other than this account sent, not recalled or deleted, and not marked
+ * by Zalo as not counting (`countUnread` 0 in the row's record) -- so it is a
  * floor, and null when no watermark is known yet ("never told", not "all
  * read"). Own messages are told apart as everywhere else: the listener rewrites an
  * own message's raw sender "0" to this account's uid before it is stored.
@@ -3711,7 +3712,8 @@ export function getReadStates(threadIds, ownId) {
         `SELECT COUNT(*) AS n FROM messages
      WHERE threadId = ? AND timestamp >= ? AND msgId NOT GLOB '*[^0-9]*' AND msgId != ''
        AND CAST(msgId AS INTEGER) > CAST(? AS INTEGER)
-       AND COALESCE(senderId, '') != ? AND COALESCE(type, '') != 'deleted'`,
+       AND COALESCE(senderId, '') != ? AND COALESCE(type, '') != 'deleted'
+       AND instr(COALESCE(raw_data, ''), '"countUnread":0') = 0`,
     );
     const out = new Map();
     for (const threadId of threadIds) {

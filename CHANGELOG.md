@@ -31,6 +31,17 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
   `group members --details` gives the same as the tool, and `friend recommendations` and `friend sent-requests` with
   `--json` carry `source` beside the fields they already had.
+- **Messages carry what a chat screen draws**, the same in `zalo_get_history`, `zalo_get_messages`,
+  `zalo_wait_for_message`, the webhook and `msg history --json`:
+  - always, only when set: `forwarded` (`true`), `urgency` (`important`, `urgent`), `countUnread` (`false` when Zalo does
+    not count the message as unread; the unread counts leave it out too), `expiresAt` (epoch ms, for a message with an
+    auto-delete time; the cache still keeps it), and in `replyTo` the quoted message's `type` and the quoted `part`.
+  - with `details: true` (`msg history --details`): `media` (address, small picture, width, height, a video's duration),
+    `file` (`name` with its extension, `ext`, `folder`), `link` (`url`, `title`, `description`, `thumb`, `site`,
+    `caption`), `contact` (`userId`, `name`, `phone`, `avatar`), `location` (`lat`, `lng`, `title`, `address`) and
+    `replyTo.thumb`.
+- **Live messages say as much as the history**: `voice`, `fileSize`, `sticker`, `styles` and `album` too.
+  `msg history --json` carries `cliMsgId`, `msgStatus`, `replyTo` and `hasAttachment`, as the tool.
 - **`zalo_friend` `suggestions`** lists the people Zalo suggests as friends (`limit`, `details`).
 - **`clientEvents` also tells who is typing**: a `typing` event (`threadId`, `userId`, `action` `typing` or `fsending`),
   gone after the time Zalo shows it. Off by default, as the others.
@@ -50,8 +61,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   `autoDeleteTtl`. A running `listen` or `mcp start` reads them after it connects and follows changes made on other
   devices, so the list stays right after a reconnect. `zalo.db` gets three columns by itself.
 - **A chat's photos, files and links without a search word.** `zalo_search_messages` with `types` and no `query`, or
-  `msg search --type media`, pages them newest first, with the sender and date filters, and says what a gallery shows of
-  each: file name and size, picture size, duration, album, link preview.
+  `msg search --type media`, pages them newest first, with the sender and date filters, each with its size, album and the
+  `media`, `file` or `link` that `details` gives in the history.
 - **Zalo's own galleries of a group and of My Documents** as the reads `group-media`, `group-media-recent`,
   `mydocs-media` and `mydocs-media-recent`, and the sticker packs as `sticker-categories` (`read run`, `zalo_read`).
   Not yet seen answering on a live account, and marked so.
@@ -76,6 +87,13 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **Pinned conversations in Zalo's order.** A list an earlier version stored upside down is put right by itself after the
   next connect, and several conversations pinned at once keep their order.
 - **Pinning an archived conversation** pins it in the Other tab, where it is.
+- **`zalo_send_message` no longer drops an option without a word.** `quoteMsgId` and `urgency` now also work with the
+  `text` of files (it goes out as its own message before them); with a sticker, voice message, video, link, card or QR,
+  and with files that have no `text`, the call is refused and nothing is sent. So are a `text` with `cardUserId`, and
+  `format: "markdown"` for the caption of a link or a QR. Mentions in a QR's caption are sent as mentions.
+- **A forwarded text keeps its styles**, and a message that was itself forwarded keeps its first source, as Zalo does.
+- **`zalo_get_history` names a message's kind the same way whether it comes from the cache or from Zalo** (`photo`, not
+  `chat.photo`).
 - **An auto-reply for friends no longer answers strangers.** `zalo_auto_reply` `scope: "friends"` sent Zalo's code for
   strangers, and `"strangers"` the code for chosen friends with nobody chosen. The words now send what they say:
   `friends` is every friend, `strangers` only people who are not friends, and the new `friends_include` and

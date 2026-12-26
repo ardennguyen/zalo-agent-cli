@@ -10,7 +10,7 @@ import { getAccountDbPath, getAccountDir } from "../core/credentials.js";
 import { hiddenChatsFor } from "../core/hidden-chats.js";
 import { configureSearchIndex, getThreadNames, initDb } from "../core/db.js";
 import { senderNameFields } from "../core/contact-names.js";
-import { galleryExtras, messageExtras } from "../core/message-extras.js";
+import { messageDetails, messageExtras } from "../core/message-extras.js";
 import { MAX_CONTEXT, searchPage } from "../core/search.js";
 import { parseDateBound, parsePeriod } from "../utils/date-range.js";
 import { error, info, output } from "../utils/output.js";
@@ -94,7 +94,7 @@ export function hitToJson(hit, threadNames, { gallery = false } = {}) {
         type: r.type,
         hasAttachment: Boolean(r.has_attachment),
         mediaCached: Boolean(r.localPath),
-        ...(gallery && { ...messageExtras(r), ...galleryExtras(r) }),
+        ...(gallery && { ...messageExtras(r), ...messageDetails(r) }),
         ...(hit.context && { context: { before: hit.context.before.map(lite), after: hit.context.after.map(lite) } }),
     };
 }

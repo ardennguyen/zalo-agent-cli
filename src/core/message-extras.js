@@ -1,14 +1,17 @@
 /**
- * What a cached message holds besides its text, for a reader that shows a conversation: `zalo_get_history` and
- * `msg history --json` add the same fields, each only when the message has it.
+ * What a message holds besides its text, for a reader that shows a conversation: `zalo_get_history`,
+ * `msg history --json` and the live messages carry the same fields, each only when the message has it. What only a
+ * screen draws (addresses, sizes, the parts of a card) comes with `details`.
  *
  * Everything is read from the row's own record (`raw_data`, src/zalo/transfer-sync/message-types.js), which keeps a live
  * and a restored message in one shape: `attachments`, the first one's `params` as Zalo sent them.
  */
-import { parseRawData } from "./cached-message.js";
-import { getReactionTotals } from "./db.js";
+import { forwardedReference, parseRawData } from "./cached-message.js";
+import { getMessageForAction, getReactionTotals } from "./db.js";
 import { mediaPlainSize } from "./keystore/media-seal.js";
 import { isLineStyle } from "../zalo/format/ranges.js";
+import { URGENCY_LEVELS } from "../zalo/format/urgency.js";
+import { jpegTwinUrl } from "../utils/jpeg-twin.js";
 
 /** Kinds whose size a reader wants before it fetches them. */
 const SIZED_KINDS = new Set(["file", "video", "audio"]);
@@ -174,14 +177,153 @@ export function callOf(att) {
     };
 }
 
+/** The name of an urgency level, as `zalo_send_message` takes it. */
+const urgencyName = (level) => Object.keys(URGENCY_LEVELS).find((k) => URGENCY_LEVELS[k] === Number(level));
+
+/** The kinds drawn as a picture, a moving one included. */
+const VISUAL_KINDS = new Set(["photo", "gif", "doodle", "video"]);
+/** A shared contact's card: a person's, and an official account's. */
+const CONTACT_ACTIONS = new Set(["recommened.user", "recommened.vip"]);
+
+/** An http address, the JPEG copy of a JPEG XL picture instead of it; null for anything else. */
+const shownUrl = (v) => (typeof v === "string" && /^https?:\/\//i.test(v) ? (jpegTwinUrl(v) ?? v) : null);
+const textOf = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+const positive = (v) => (Number(v) > 0 ? Number(v) : null);
+
+/** A picture's or video's addresses, size on screen and length, so that a reader can lay it out before loading it. */
+function mediaOf(kind, att, params) {
+    const rotation = positive(params.rotation ?? params.video_rotation);
+    return {
+        url: shownUrl(att.hdUrl) ?? shownUrl(att.url),
+        thumb: shownUrl(att.thumbUrl),
+        width: positive(att.width),
+        height: positive(att.height),
+        ...(rotation && { rotation }),
+        ...(kind === "video" && { duration: positive(att.duration ?? params.duration) }),
+    };
+}
+
+/** A file's name with its extension, as Zalo shows it. `folder`: it was sent as a folder, zipped. */
+function fileOf(att, params) {
+    const ext = textOf(att.ext ?? params.fileExt)?.toLowerCase() ?? null;
+    const title = textOf(att.fileName ?? att.title);
+    const name = title && ext && !title.toLowerCase().endsWith(`.${ext}`) ? `${title}.${ext}` : title;
+    return { name, ext, ...(Number(params.fType) === 2 && { folder: true }) };
+}
+
+/** Who a contact card is about. A card of an official account says `official`. */
+function contactOf(raw, att) {
+    const about = objectOf(att.description);
+    const given = raw.content && typeof raw.content === "object" ? raw.content.params : att.params;
+    return {
+        userId: typeof given === "string" ? idOf(given) : null,
+        name: textOf(att.title),
+        phone: textOf(about.phone),
+        avatar: shownUrl(att.thumbUrl),
+        ...(att.action === "recommened.vip" && { official: true }),
+    };
+}
+
+/**
+ * A link's preview: the page's title, description, picture and site. `caption`: the words sent with it, when they are
+ * not just the address or the title.
+ */
+function linkOf(att, params) {
+    const url = textOf(att.url);
+    if (!url) return null;
+    const page = textOf(params.mediaTitle);
+    const words = textOf(att.title);
+    return {
+        url,
+        title: page ?? words,
+        description: textOf(att.description),
+        thumb: shownUrl(att.thumbUrl),
+        site: textOf(params.src),
+        ...(page && words && words !== page && words !== url && { caption: words }),
+    };
+}
+
+/** Where a shared location is. */
+function locationOf(att, params) {
+    const lat = Number(params.latitude ?? params.lat ?? NaN);
+    const lng = Number(params.longitude ?? params.lo ?? NaN);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    return { lat, lng, title: textOf(att.title), address: textOf(att.description) };
+}
+
+/**
+ * The parts of a message a screen draws: `media` (a picture, GIF, doodle or video), `file`, `link`, `contact` or
+ * `location`, whichever it is; null for what Zalo left out. Addresses are Zalo's own and stop working after a while.
+ *
+ * @param {object} row - a `messages` row
+ * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object}}
+ */
+export function messageDetails(row) {
+    if (!row || row.type === "deleted") return {};
+    const raw = recordOf(row);
+    const att = (Array.isArray(raw.attachments) ? raw.attachments : [])[0];
+    if (!att) return {};
+    const params = objectOf(att.params);
+    const kind = row.type || att.kind;
+    let name = null;
+    let part = null;
+    if (VISUAL_KINDS.has(kind)) [name, part] = ["media", mediaOf(kind, att, params)];
+    else if (kind === "file") [name, part] = ["file", fileOf(att, params)];
+    else if (kind === "location") [name, part] = ["location", locationOf(att, params)];
+    else if (CONTACT_ACTIONS.has(att.action)) [name, part] = ["contact", contactOf(raw, att)];
+    else if (kind === "link" && !callOf(att)) [name, part] = ["link", linkOf(att, params)];
+    return part ? { [name]: part } : {};
+}
+
+/** The small picture of the message a row's quote names, or null. */
+function quotedThumb(raw) {
+    const a = objectOf(raw.quote?.attach);
+    return shownUrl(a.thumb) ?? shownUrl(a.thumbUrl);
+}
+
+/**
+ * Add the {@link messageDetails} to messages about to be shown, and `thumb` to what a reply quotes, both read from the
+ * cached rows: a buffered live message does not keep its record. One that is not cached stays as it is.
+ *
+ * @template {{msgId?: unknown, type?: string, replyTo?: object|null}} T
+ * @param {T[]} messages
+ * @param {(msgId: string) => object|null} [rowOf]
+ * @returns {T[]} new objects where something was added
+ */
+export function withDetails(messages, rowOf = getMessageForAction) {
+    return messages.map((m) => {
+        if (!m?.msgId || m.system || m.hidden || m.type === "undo" || m.type === "deleted") return m;
+        try {
+            return addDetails(m, rowOf(String(m.msgId)));
+        } catch {
+            return m; // no database open here, or a row that fails its check
+        }
+    });
+}
+
+/**
+ * One message with the details its row holds ({@link withDetails}).
+ *
+ * @param {object} m - the message as shown
+ * @param {object|null} row - its `messages` row
+ * @returns {object}
+ */
+export function addDetails(m, row) {
+    if (!row) return m;
+    const replyTo = m.replyTo && { replyTo: { ...m.replyTo, thumb: quotedThumb(recordOf(row)) } };
+    return { ...m, ...replyTo, ...messageDetails(row) };
+}
+
 /**
  * A cached message's extra fields: `voice` (`url`, what `voice-to-text` takes, `duration` and `wave` as Zalo sent them),
  * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles`,
- * `mentions`, `album` and `phoneCall`.
+ * `mentions`, `album` and `phoneCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
+ * when Zalo does not count it as unread) and `expiresAt` (epoch ms: Zalo hides the message from then on).
  *
  * @param {object} row - a `messages` row
  * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], mentions?: object[],
- *   album?: object, phoneCall?: object}}
+ *   album?: object, phoneCall?: object, forwarded?: boolean, urgency?: string, countUnread?: boolean,
+ *   expiresAt?: number}}
  */
 export function messageExtras(row) {
     if (!row || row.type === "deleted") return {};
@@ -209,40 +351,13 @@ export function messageExtras(row) {
     if (album) out.album = album;
     const phoneCall = callOf(att);
     if (phoneCall) out.phoneCall = phoneCall;
+    if (forwardedReference(raw)) out.forwarded = true;
+    const urgency = urgencyName(raw.urgency);
+    if (urgency) out.urgency = urgency;
+    if (raw.countUnread === 0) out.countUnread = false;
+    // Zalo's rule: a message with an auto-delete period is gone that long after it was sent.
+    if (Number(raw.ttl) > 0 && Number(row.timestamp) > 0) out.expiresAt = Number(row.timestamp) + Number(raw.ttl);
     return out;
-}
-
-/**
- * What a gallery shows of a photo, video, file or link besides {@link messageExtras}, each only when the message has it.
- *
- * @param {object} row - a `messages` row
- * @returns {{fileName?: string, width?: number, height?: number, duration?: number, hasThumb?: true,
- *   link?: {url: string, title: string|null, description: string|null, thumbUrl: string|null}}} `duration` as Zalo sent
- *   it; `hasThumb`: the message names a small picture (zalo_view_media `size: "thumb"`)
- */
-export function galleryExtras(row) {
-    const att = (Array.isArray(recordOf(row).attachments) ? recordOf(row).attachments : [])[0];
-    if (!att || row.type === "deleted") return {};
-    if (row.type === "link") {
-        if (!att.url) return {};
-        return {
-            link: {
-                url: att.url,
-                title: att.title ?? null,
-                description: att.description ?? null,
-                thumbUrl: att.thumbUrl ?? null,
-            },
-        };
-    }
-    const positive = (v) => (Number(v) > 0 ? Number(v) : null);
-    const [width, height, duration] = [att.width, att.height, att.duration].map(positive);
-    return {
-        ...(att.fileName && { fileName: att.fileName }),
-        ...(width && { width }),
-        ...(height && { height }),
-        ...(duration && { duration }),
-        ...(att.thumbUrl && { hasThumb: true }),
-    };
 }
 
 /**

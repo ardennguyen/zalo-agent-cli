@@ -6,6 +6,7 @@
 
 import { z } from "zod";
 import { MUTE_ACTION } from "../zalo/enums.js";
+import { assertWithin } from "../core/account-limits.js";
 import { getMessages, getOrphanThreads, markThreadGone } from "../core/db.js";
 import { emitConversationGone } from "../core/conversation-gone.js";
 import { markConversationRead, seenMessages, unreadMarkAnchor } from "../core/receipts.js";
@@ -585,6 +586,7 @@ export const CONVERSATION_ACTIONS = {
             if (a.msgIds && ctx.threadTypeName(type) === "group") {
                 throw new Error("msgIds are evidence for a person's report, not a group's.");
             }
+            if (a.msgIds) assertWithin(ctx.api, { reportMessages: a.msgIds });
             if (a.msgIds) options.messages = reportMessages(a.threadId, a.msgIds, ctx.ownId());
             const res = await ctx.api.sendReport(options, a.threadId, type);
             return {
@@ -642,7 +644,7 @@ export const CONVERSATION_META = {
                 .min(1)
                 .max(50)
                 .optional()
-                .describe("seen: cached messages (default: newest); report: theirs, as evidence"),
+                .describe("seen: cached messages (default: newest); report: theirs (max 10)"),
             enabled: z.boolean().optional().describe("block_sharing: on or off"),
             confirm: confirmInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),
             dryRun: dryRunInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),

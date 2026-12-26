@@ -5,7 +5,7 @@
 import { getApi } from "../core/zalo-client.js";
 import { success, error, output } from "../utils/output.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
-import { editQuickMessage } from "../core/business-edits.js";
+import { addQuickMessage, editQuickMessage } from "../core/business-edits.js";
 import { setQuickMessageStatus } from "../core/profile-settings.js";
 
 export function registerQuickMsgCommands(program) {
@@ -27,7 +27,7 @@ export function registerQuickMsgCommands(program) {
         .option("--photo <path>", "A picture to send with it")
         .action(async (keyword, title, opts) => {
             try {
-                const result = await getApi().addQuickMessage({
+                const result = await addQuickMessage(getApi(), {
                     keyword,
                     title,
                     ...(opts.photo && { media: opts.photo }),

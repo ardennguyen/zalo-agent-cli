@@ -1,22 +1,52 @@
 /** What `poll` and `zalo_poll` share: the option count Zalo takes, and the names of who voted. */
+import { accountLimits, sessionSettings } from "./account-limits.js";
 import { personNameFields } from "./contact-names.js";
 import { fetchMemberNames } from "./group-members.js";
 import { pinBoardItem } from "../zalo/custom/pin.js";
 
-/** How many options a poll can start with, as Zalo's own form allows. */
-export const POLL_OPTIONS = Object.freeze({ min: 2, max: 30 });
+/** Why an option is too long, or null. */
+function longOption(options, max) {
+    const at = options.findIndex((o) => String(o).length > max);
+    if (at < 0) return null;
+    return `A poll option takes at most ${max} characters (option ${at + 1} has ${String(options[at]).length}).`;
+}
 
 /**
- * Why a new poll's options would be refused, before anything is sent.
+ * Why a new poll would be refused, before anything is sent, by the numbers Zalo gives this account.
  *
- * @param {unknown} options
- * @returns {string|null} null when they are fine
+ * @param {object} api - a logged-in api
+ * @param {{question?: string, options: unknown}} poll
+ * @returns {string|null} null when it is fine
  */
-export function pollOptionsError(options) {
+export function newPollError(api, { question = "", options }) {
+    const limits = accountLimits(sessionSettings(api)).poll;
     const n = Array.isArray(options) ? options.length : 0;
-    if (n < POLL_OPTIONS.min) return `A poll requires at least ${POLL_OPTIONS.min} options.`;
-    if (n > POLL_OPTIONS.max) return `A poll takes at most ${POLL_OPTIONS.max} options (${n} given).`;
-    return null;
+    if (n < limits.minOptions.value) return `A poll requires at least ${limits.minOptions.value} options.`;
+    if (n > limits.maxOptions.value) return `A poll takes at most ${limits.maxOptions.value} options (${n} given).`;
+    if (question.length > limits.question.value) {
+        return `A poll's question takes at most ${limits.question.value} characters (${question.length} given).`;
+    }
+    return longOption(options, limits.option.value);
+}
+
+/**
+ * Add options to a poll.
+ *
+ * @param {object} api - a logged-in api
+ * @param {number} pollId
+ * @param {string[]} options
+ * @param {boolean} vote - also vote for them
+ * @returns {Promise<object>} Zalo's answer
+ * @throws {Error} before anything is sent, when one is too long
+ */
+export async function addPollOptions(api, pollId, options, vote) {
+    const refused = longOption(options, accountLimits(sessionSettings(api)).poll.option.value);
+    if (refused) throw new Error(refused);
+    return api.addPollOptions({
+        pollId,
+        options: options.map((content) => ({ content, voted: Boolean(vote) })),
+        votedOptionIds: [],
+    });
 }
 
 /**

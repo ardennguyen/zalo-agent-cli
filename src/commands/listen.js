@@ -72,6 +72,7 @@ import {
     storeLiveMessage,
     refreshLiveMessageIdentities,
     storeLiveDelete,
+    deletedForEveryone,
     storeLiveReaction,
     storeLiveUndo,
     storeGroupEvent,
@@ -1129,16 +1130,19 @@ export function registerListenCommand(program) {
                         // a msgId that names only the notification.
                         if (isRemovalMessage(msg.data)) {
                             const r = storeLiveDelete(msg);
+                            // Someone (a group's owner or admin) deleted it for the whole conversation.
+                            const { everyone, removedBy } = deletedForEveryone(msg.data);
                             if (!mute) {
                                 emitEvent(
                                     {
-                                        event: "deleted_for_me",
+                                        event: everyone ? "deleted_for_everyone" : "deleted_for_me",
                                         threadId: msg.threadId,
                                         msgId: r.msgId ?? null,
+                                        ...(everyone && { removedBy }),
                                         applied: r.stored,
                                     },
                                     r.stored
-                                        ? `Deleted for me: ${r.msgId} in ${msg.threadId}` +
+                                        ? `${everyone ? `Deleted for everyone by ${removedBy ?? "?"}` : "Deleted for me"}: ${r.msgId} in ${msg.threadId}` +
                                               (r.mediaRemoved ? " (media removed)" : "")
                                         : `Delete for me could not be applied: ${r.reason}`,
                                 );

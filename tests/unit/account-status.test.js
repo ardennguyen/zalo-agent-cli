@@ -13,11 +13,11 @@ import {
     daysUntil,
     describeAccountStatus,
     readAccountStatus,
-    resolveBizLimits,
     summarizeSubscription,
     zcloudState,
     zcloudTierName,
 } from "../../src/core/account-status.js";
+import { resolveBizLimits } from "../../src/core/account-limits.js";
 
 const NOW = Date.UTC(2026, 9, 28);
 const DAY = 86_400_000;

@@ -24,9 +24,9 @@ Guarded actions are marked (G). Required arguments follow each action.
 | `enable_link` / `disable_link` (G) / `link_info` | the invite link |
 | `link_preview` / `join` | `link` (no groupId) |
 | `invite_boxes` | invitations received (no groupId), every page unless `page`; `details?` (group `avatar`, `totalMember`, inviter, `expiresAt`) |
-| `invite_info` / `join_invite` | one invitation by `groupId` |
+| `invite_info` / `join_invite` | one invitation by `groupId`; `join_invite` answers `status`: `joined`, or `waiting_approval` (an admin has to let the account in) |
 | `delete_invite` | `groupIds`, `blockFutureInvites?` |
-| `invite_to` | `userId`, `groupIds` |
+| `invite_to` | `userId`, `groupIds` (at most 10) |
 | `members_info` | `userIds` |
 
 ## zalo_friend
@@ -47,7 +47,7 @@ Guarded actions are marked (G). Required arguments follow each action.
 | `remove` (G) / `block` (G) / `unblock` | `userId` |
 | `blocked` | the people this account blocked; `details?` (`avatar`) |
 | `block_feed` | `userId`, `unblock?` |
-| `find_phones` | `phones`; `details?` (`avatar`, `isFriend`) |
+| `find_phones` | `phones` (at most 30); `details?` (`avatar`, `isFriend`) |
 | `qr` / `common_groups` | `userIds` |
 | `biz` | `userId`: business account details |
 
@@ -63,11 +63,11 @@ Guarded actions are marked (G). Required arguments follow each action.
 | `hide` / `unhide` (G) | `threadIds` (all DMs or all groups) |
 | `hidden_pin` | set or change the hidden-chat PIN (by the secure page) |
 | `hidden_pin_reset` (G) | removes the PIN and, as Zalo does, deletes every hidden conversation |
-| `auto_delete` | `ttl`: 1h, 1d, 7d, 14d or off |
+| `auto_delete` | `ttl`: 1h (only on a zBusiness package that has it), 1d, 7d, 14d or off |
 | `delete` (G) | the history on Zalo for this account |
 | `forget` (G) | this machine's copy only; `orphans: true` for every conversation the account no longer has |
 | `typing` | typing indicator (not to a stranger's DM) |
-| `report` | `reason` (sensitive, annoy, fraud, other + `content`) |
+| `report` | `reason` (sensitive, annoy, fraud, other + `content`); `msgIds?` as evidence, at most 10 |
 | `block_sharing` | `enabled`; needs zBusiness Max |
 
 ## zalo_label
@@ -76,7 +76,7 @@ Guarded actions are marked (G). Required arguments follow each action.
 
 ## zalo_poll (groups only)
 
-`create` (`groupId`, `question`, `options` 2 to 30, `pin?`, `multi?`, `allowAddOptions?`, `anonymous?`, `hidePreview?`, `expireMinutes?`), `info` (`pollId`; `details?` names the voters), `vote` (`pollId`, `optionIds`), `unvote`, `add_options` (`options`, `voteNewOptions?`), `lock` (G), `share`.
+`create` (`groupId`, `question`, `options` 2 to 30 of at most 120 characters, `pin?`, `multi?`, `allowAddOptions?`, `anonymous?`, `hidePreview?`, `expireMinutes?`), `info` (`pollId`; `details?` names the voters), `vote` (`pollId`, `optionIds`), `unvote`, `add_options` (`options`, `voteNewOptions?`), `lock` (G), `share`.
 
 ## zalo_note
 

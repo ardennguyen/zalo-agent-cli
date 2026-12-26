@@ -15,12 +15,16 @@
  * data is deleted when it ends), 69 free after the grace period. A number the client does not know counts as paid
  * there, and is reported as `unknown` here with the number.
  *
+ * `limits` (./account-limits.js) says what the account may do, from those settings and the two plans: no further call.
+ *
  * What it never prints: the cloud viewer key and its cipher key, the key-backup details (only the provider names), the
  * transaction and product ids of the subscription, the price. Read-only: no write, no socket, no state.
  */
 import { getCloudSettings, getCloudSubscription, getCloudUsage, summarizeCloudQuota } from "../zalo/zcloud.js";
+import { accountLimits, packageIdOf, resolveBizLimits, sessionSettings } from "./account-limits.js";
 import { describeStorageAsync } from "./storage-quota.js";
 import { voiceToTextSetting } from "./voice-text.js";
+import { zaloFileLimit } from "./zalo-file-limit.js";
 
 const DAY_MS = 86_400_000;
 const GIB = 1024 ** 3;
@@ -71,31 +75,6 @@ const isoOrNull = (ms) => {
     const t = Number(ms);
     return Number.isFinite(t) && t > 0 ? new Date(t).toISOString() : null;
 };
-
-/**
- * The limits of one zBusiness package, read from the server's table.
- *
- * @param {object|undefined} table - `features.ba_config.ba_pkg_config`
- * @param {number} pkgId
- * @returns {Record<string, Record<string, unknown>>} feature -> `{enabled, <limit>: value, ...}`
- */
-export function resolveBizLimits(table, pkgId) {
-    const out = {};
-    if (!table || typeof table !== "object") return out;
-    const at = (byPkg) => (byPkg && typeof byPkg === "object" ? byPkg[String(pkgId)] : undefined);
-    for (const [feature, def] of Object.entries(table)) {
-        if (!def || typeof def !== "object") continue;
-        const row = {};
-        const enabled = at(def.enable);
-        if (enabled !== undefined) row.enabled = Boolean(Number(enabled));
-        for (const [limit, byPkg] of Object.entries(def.config ?? {})) {
-            const v = at(byPkg);
-            if (v !== undefined) row[limit] = v;
-        }
-        if (Object.keys(row).length) out[feature] = row;
-    }
-    return out;
-}
 
 /**
  * The subscription, reduced: no transaction ids, no product ids, no price.
@@ -164,18 +143,12 @@ export async function readAccountStatus(
 
     const account = await attempt("me-v2", rd.profile);
     const profile = account?.profile ?? account ?? {};
-    const features = (() => {
-        try {
-            const ctx = api.getContext?.();
-            return ctx?.settings?.features ?? ctx?.loginInfo?.settings?.features ?? {};
-        } catch {
-            return {};
-        }
-    })();
+    const held = sessionSettings(api);
+    const features = held.features ?? {};
 
     // ---- zBusiness: the package on the profile, the limits from the server's table
     const biz = profile.bizPkg ?? null;
-    const pkgId = Number.isFinite(Number(biz?.pkgId)) ? Number(biz.pkgId) : null;
+    const pkgId = packageIdOf(profile);
     const zbusiness =
         pkgId === null
             ? null
@@ -239,6 +212,12 @@ export async function readAccountStatus(
         };
     }
 
+    // ---- what the account may do, each value with where it comes from. A plan number Zalo does not name counts as
+    // paid there.
+    const planCode = zcloud?.plan.code ?? null;
+    const zcloudPaid = planCode === null ? null : !["free", "grace", "after-grace"].includes(zcloud.state);
+    const limits = accountLimits(held, { pkgId, zcloudPaid, file: zaloFileLimit(features, { plan: planCode }) });
+
     return {
         ownId,
         name: profile.displayName ?? profile.zaloName ?? null,
@@ -251,6 +230,7 @@ export async function readAccountStatus(
                 ? null
                 : { isEnterprise: Boolean(Number(profile.isEnterpriseAccount)) },
         zcloud,
+        limits,
         // Whether Zalo offers voice to text here (its own per-account switch, sent at login).
         voiceToText: voiceToTextSetting(features),
         // This machine's own storage of the account (src/core/storage-quota.js): usage, quota and retention.
@@ -284,6 +264,21 @@ const fmtBytes = (n) => {
     return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 };
 const fmtDay = (iso) => (iso ? iso.slice(0, 10) : "?");
+
+/** The limits a person asks about, on one line; one that is not known is left out. */
+function limitsLine(l) {
+    const hours = Math.round((l.recallSeconds.value / 3600) * 10) / 10;
+    const time = (ms) => (ms === 0 ? "off" : ms < DAY_MS ? `${ms / 3_600_000} h` : `${ms / DAY_MS} d`);
+    const parts = [`recall within ${hours} h`];
+    if (l.autoDeleteMs.value) {
+        const times = [...l.autoDeleteMs.value].sort((a, b) => a - b).map(time);
+        parts.push(`auto-delete ${times.join(", ")}`);
+    }
+    if (l.quickMessages.max.value !== null) parts.push(`${l.quickMessages.max.value} quick message(s)`);
+    if (l.autoReplies.max.value !== null) parts.push(`${l.autoReplies.max.value} auto-reply rule(s)`);
+    parts.push(`files up to ${fmtBytes(l.file.bytes.value)}, ${l.file.count.value} per send`);
+    return `Limits: ${parts.join("; ")}.`;
+}
 
 /**
  * The report as lines for a person.
@@ -346,6 +341,7 @@ export function describeAccountStatus(s) {
             );
         }
     }
+    if (s.limits) out.push(limitsLine(s.limits));
     const st = s.storage;
     if (st) {
         const q = st.quota;

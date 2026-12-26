@@ -3482,6 +3482,10 @@ export function getReactions({ msgId = null, threadId = null, limit = 500 } = {}
  * Zalo's "Thu hồi" removes the message for everyone; a cache that keeps the
  * text readable afterwards is retaining something the sender withdrew. The row
  * stays so the conversation still shows that something was there and when.
+ *
+ * `opts.reason` "delete-for-everyone" is a message someone deleted for the whole conversation (a group's owner or
+ * admin), `opts.removedBy` their user id: the same placeholder, saying so. A message already removed keeps what its
+ * first removal noted (`already`). "delete-for-me" removes the row.
  */
 export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
     if (!db) throw new Error("Database not initialized");
@@ -3492,6 +3496,9 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
     // version always claimed success, which is how a recall handler that
     // updated zero rows went unnoticed.
     if (!row) return { changes: 0, localPath: null, missing: true };
+
+    const everyone = opts.reason === "delete-for-everyone";
+    if (everyone && row.type === "deleted") return { changes: 0, localPath: null, missing: false, already: true };
 
     // Keep the identifiers, drop the content. `cliMsgId` is the only local copy
     // of a client id and `msg delete` / `msg undo` / `conv delete` all need it,
@@ -3507,7 +3514,8 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
     }
     const raw = JSON.stringify({
         src: "listen",
-        removedAs: opts.reason === "delete-for-me" ? "delete-for-me" : "recall",
+        removedAs: everyone || opts.reason === "delete-for-me" ? opts.reason : "recall",
+        removedBy: everyone && opts.removedBy ? String(opts.removedBy) : undefined,
         removedAt: Number(at) || Date.now(),
         originalType: row.type,
         cliMsgId: cliMsgId === undefined || cliMsgId === null ? undefined : String(cliMsgId),

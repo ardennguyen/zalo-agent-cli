@@ -15,6 +15,7 @@ import { parseIntOption } from "../utils/parse-options.js";
 import { readJsonInput } from "../utils/json-input.js";
 import { cliFileItems, collect, consumeCliSent, materializeCliFiles } from "../utils/cli-files.js";
 import { parseThreadTypeArg, parseReportReason } from "../utils/cli-args.js";
+import { assertWithin } from "../core/account-limits.js";
 import { getActive } from "../core/accounts.js";
 import { getAccountDir, getAccountDbPath } from "../core/credentials.js";
 import { hiddenAccess } from "../utils/hidden-access.js";
@@ -2301,6 +2302,7 @@ export function registerMsgCommands(program) {
                     );
                 }
                 if (opts.msgId) {
+                    assertWithin(getApi(), { reportMessages: opts.msgId });
                     initDb(getAccountDbPath(getOwnId()));
                     options.messages = reportMessages(threadId, opts.msgId, getOwnId());
                 }

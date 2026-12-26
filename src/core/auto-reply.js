@@ -7,6 +7,8 @@
  * replaces the whole rule, so {@link updateAutoReplyRule} reads it first and sends back what was not given.
  */
 
+import { assertWithin } from "./account-limits.js";
+
 /** One year in milliseconds — the default window for an open-ended rule. */
 const DEFAULT_WINDOW_MS = 365 * 24 * 60 * 60 * 1000;
 
@@ -155,12 +157,14 @@ function checkedWindow({ startTime, endTime }) {
  * @throws {Error} before any request, for an empty text or an audience that does not hold together
  */
 export async function createAutoReplyRule(api, input) {
-    return api.createAutoReply({
+    const rule = {
         content: replyText(input.content),
         isEnable: input.enabled ?? true,
         ...checkedWindow(activeWindow({ start: input.startTime, end: input.endTime })),
         ...audienceToSend(input.scope, input.userIds),
-    });
+    };
+    assertWithin(api, { autoReplyPeople: input.userIds });
+    return api.createAutoReply(rule);
 }
 
 /**
@@ -176,6 +180,7 @@ export async function createAutoReplyRule(api, input) {
 export async function updateAutoReplyRule(api, id, input) {
     const fields = ["content", "enabled", "startTime", "endTime", "scope", "userIds"];
     if (fields.every((k) => input[k] === undefined)) throw new Error("Nothing to change: give at least one field.");
+    assertWithin(api, { autoReplyPeople: input.userIds });
     let rules;
     try {
         rules = (await api.getAutoReplyList())?.item;

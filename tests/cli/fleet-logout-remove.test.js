@@ -25,8 +25,8 @@ const ADMIN = "admin-token-fedcba9876543210";
 const PEER = "1000000000000000801";
 const STORAGE_KEY = Buffer.alloc(32, 5).toString("base64");
 // One account per scenario, all registered; the last one added is the active one.
-const [TOKENS, LOGOUT, HALF_LOGOUT, NO_KEY, REMOVE, HALF_REMOVE, HALF_FORGET, ACTIVE] = Array.from(
-    { length: 8 },
+const [TOKENS, LOGOUT, HALF_LOGOUT, NO_KEY, REMOVE, HALF_REMOVE, HALF_FORGET, REFUSED, ACTIVE] = Array.from(
+    { length: 9 },
     (_, i) => String(1000000000000000811n + BigInt(i)),
 );
 /** A folder without the write permission stops a delete for everyone but root, and not on Windows. */
@@ -135,7 +135,7 @@ before(
     async () => {
         assertSandboxed(CONFIG_DIR);
         for (const d of [state, envDir]) mkdirSync(d, { recursive: true });
-        const ids = [TOKENS, LOGOUT, HALF_LOGOUT, NO_KEY, REMOVE, HALF_REMOVE, HALF_FORGET, ACTIVE];
+        const ids = [TOKENS, LOGOUT, HALF_LOGOUT, NO_KEY, REMOVE, HALF_REMOVE, HALF_FORGET, REFUSED, ACTIVE];
         for (const id of ids) {
             // This one's key is in its env file only: its daemon can open the login, the controller's commands cannot.
             if (id === NO_KEY)
@@ -299,6 +299,17 @@ describe("fleet serve: logout and removal through the real commands", { timeout:
             assertGone(HALF_REMOVE);
         },
     );
+
+    it("remove: an account whose saved login Zalo refuses goes all the same, and the answer says to check the phone", async () => {
+        writeFileSync(join(state, `signed-out-${REFUSED}`), "");
+        const r = await remove(REFUSED);
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        assert.equal(r.body.removed, true);
+        assert.equal(r.body.signedOut, null, "there was no session to sign out");
+        assert.match(r.body.note, /did not confirm/);
+        assert.equal(signOuts(REFUSED), 0);
+        assertGone(REFUSED);
+    });
 
     it("a removal that cannot delete the env file says so, and a second one finishes", { skip: NO_CHMOD }, async () => {
         chmodSync(envDir, 0o555);

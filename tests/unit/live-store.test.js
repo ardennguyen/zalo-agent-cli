@@ -39,6 +39,7 @@ import {
     storeLiveReaction,
     storeLiveUndo,
     storeLiveDelete,
+    deletedForEveryone,
     isRemovalMessage,
     attachLiveStore,
     storeGroupEvent,
@@ -667,6 +668,34 @@ describe("removal — delete for me only", () => {
             ["m2"],
         );
         assert.equal(JSON.parse(rows[0].raw_data).removedAs, "recall");
+    });
+
+    it("a message an admin deleted for everyone keeps its placeholder, saying so and who did it", () => {
+        const text = (msgId, cliMsgId) => liveMsg({}, { msgId, cliMsgId, msgType: "webchat", content: "bye" });
+        storeLiveMessage(text("m1", 11));
+        storeLiveMessage(text("m2", 12));
+        const frame = deleteEvent({ type: 3, actionType: 1, globalDelMsgId: "m1", clientDelMsgId: 11 });
+        assert.deepEqual(deletedForEveryone(frame.data), { everyone: true, removedBy: "u9" });
+        const r = storeLiveDelete(frame);
+        assert.deepEqual([r.stored, r.reason, r.removedBy], [true, "delete-for-everyone", "u9"]);
+        const row = getMessages("t1").find((m) => m.msgId === "m1");
+        assert.deepEqual([row.type, row.text], ["deleted", "[deleted]"]);
+        const raw = JSON.parse(row.raw_data);
+        assert.deepEqual([raw.removedAs, raw.removedBy, raw.cliMsgId], ["delete-for-everyone", "u9", "11"]);
+
+        // The same frame again, from the offline queue: nothing of the first is lost.
+        storeLiveMessage({ ...frame, data: { ...frame.data, uidFrom: "u8" } });
+        const again = JSON.parse(getMessages("t1").find((m) => m.msgId === "m1").raw_data);
+        assert.deepEqual([again.removedBy, again.originalType], ["u9", raw.originalType]);
+
+        // Zalo does not say who: no name is made up.
+        const nobody = deleteEvent({ type: 3, actionType: 1, globalDelMsgId: "m2", clientDelMsgId: 12 });
+        nobody.data.uidFrom = "0";
+        storeLiveDelete(nobody);
+        const second = JSON.parse(getMessages("t1").find((m) => m.msgId === "m2").raw_data);
+        assert.equal(second.removedAs, "delete-for-everyone");
+        assert.equal(second.removedBy, undefined);
+        assert.deepEqual(deletedForEveryone(deleteEvent({}).data), { everyone: false, removedBy: null });
     });
 
     it("says so when the frame carries no usable target", () => {

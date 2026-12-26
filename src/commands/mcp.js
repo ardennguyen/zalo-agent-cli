@@ -2234,7 +2234,7 @@ export function registerMCPCommands(program) {
                             console.error(
                                 `[mcp] conversation deleted: ${r.threadId} (${r.deleted} message(s) removed)`,
                             );
-                        else if (r.stored) console.error(`[mcp] deleted for me: ${r.msgId}`);
+                        else if (r.stored) console.error(`[mcp] ${r.reason.replaceAll("-", " ")}: ${r.msgId}`);
                         else console.error(`[mcp] delete-for-me not applied: ${r.reason}`);
                         return;
                     }

@@ -24,6 +24,7 @@ import { aliasFirst, ensureAliases, noteProfiles } from "../core/contact-names.j
 import { searchFriends } from "../core/friend-search.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { lastOnlineStatus } from "../core/last-online.js";
+import { assertWithin } from "../core/account-limits.js";
 import { getActive } from "../core/accounts.js";
 import { getAccountDbPath } from "../core/credentials.js";
 import { initDb } from "../core/db.js";
@@ -539,6 +540,7 @@ export function registerFriendCommands(program) {
         .description("Find users by phone numbers")
         .action(async (phones) => {
             try {
+                assertWithin(getApi(), { phones });
                 const raw = await getApi().getMultiUsersByPhones(phones);
                 if (Object.keys(raw || {}).length) await ensureAliases(getApi());
                 const result = Object.fromEntries(

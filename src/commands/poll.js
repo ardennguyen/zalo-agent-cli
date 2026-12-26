@@ -7,7 +7,7 @@ import { success, error, info, warning, output } from "../utils/output.js";
 import { parseIntOption } from "../utils/parse-options.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { ensureAliases } from "../core/contact-names.js";
-import { createPoll, pollOptionsError, pollVoters } from "../core/polls.js";
+import { addPollOptions, createPoll, newPollError, pollVoters } from "../core/polls.js";
 
 export function registerPollCommands(program) {
     const poll = program.command("poll").description("Create and manage polls in groups");
@@ -22,7 +22,7 @@ export function registerPollCommands(program) {
         .option("--expire <minutes>", "Auto-close after N minutes", parseIntOption)
         .action(async (groupId, question, options, opts) => {
             try {
-                const refused = pollOptionsError(options);
+                const refused = newPollError(getApi(), { question, options });
                 if (refused) {
                     error(refused);
                     return;
@@ -135,15 +135,7 @@ export function registerPollCommands(program) {
         .option("--vote", "Also vote for the new options")
         .action(async (pollId, options, opts) => {
             try {
-                const newOptions = options.map((content) => ({
-                    content,
-                    voted: !!opts.vote,
-                }));
-                const result = await getApi().addPollOptions({
-                    pollId: Number(pollId),
-                    options: newOptions,
-                    votedOptionIds: [],
-                });
+                const result = await addPollOptions(getApi(), Number(pollId), options, opts.vote);
                 output(result, program.opts().json, () => {
                     success(`Added ${options.length} option(s) to poll ${pollId}`);
                     if (result.options) {

@@ -168,7 +168,7 @@ const COMMAND_SURFACE = {
     reminder: ["create", "list", "info", "responses", "edit", "remove"],
     "auto-reply": ["list", "create", "update", "delete"],
     "quick-msg": ["list", "add", "update", "remove"],
-    label: ["list", "create", "rename", "delete", "update"],
+    label: ["list", "create", "rename", "assign", "unassign", "reorder", "delete", "update"],
     cloud: ["ls", "plan", "apply", "get", "key"],
     bank: ["list", "accounts", "add", "update", "remove"],
     file: ["put", "list", "info", "delete"],

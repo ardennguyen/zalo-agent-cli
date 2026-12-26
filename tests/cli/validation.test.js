@@ -152,12 +152,12 @@ describe("conv auto-delete TTL guard", () => {
         it(`rejects TTL ${JSON.stringify(bad)} and lists the valid values`, async () => {
             await checkCli(["conv", "auto-delete", TID, bad], opts, ({ all }) => {
                 assert.match(all, /Invalid TTL/);
-                assert.match(all, /Valid: off, 1d, 7d, 14d/);
+                assert.match(all, /Valid: off, 1h, 1d, 7d, 14d/);
             });
         });
     }
 
-    for (const good of ["off", "1d", "7d", "14d"]) {
+    for (const good of ["off", "1h", "1d", "7d", "14d"]) {
         it(`accepts TTL ${good} and proceeds to the API call`, async () => {
             await checkCli(["conv", "auto-delete", TID, good], opts, ({ all }) => {
                 assert.doesNotMatch(all, /Invalid TTL/);

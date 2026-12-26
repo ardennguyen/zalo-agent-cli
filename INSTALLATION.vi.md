@@ -417,7 +417,7 @@ Thông tin xác thực Official Account được lưu riêng tại `~/.zalo-agen
 
 ## Tham chiếu nhanh lệnh CLI (qua `npx zalo-agent <lệnh>`)
 
-Thêm `--json` vào bất kỳ lệnh nào để nhận kết quả JSON phục vụ tự động hóa. Dưới đây là các lệnh tiêu biểu — tài liệu tham chiếu đầy đủ cho toàn bộ 349 lệnh nằm tại [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
+Thêm `--json` vào bất kỳ lệnh nào để nhận kết quả JSON phục vụ tự động hóa. Dưới đây là các lệnh tiêu biểu — tài liệu tham chiếu đầy đủ cho toàn bộ 352 lệnh nằm tại [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
 
 ### Phiên đăng nhập & bảo trì
 | Lệnh | Mô tả |

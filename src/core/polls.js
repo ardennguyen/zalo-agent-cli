@@ -1,6 +1,7 @@
 /** What `poll` and `zalo_poll` share: the option count Zalo takes, and the names of who voted. */
 import { personNameFields } from "./contact-names.js";
 import { fetchMemberNames } from "./group-members.js";
+import { pinBoardItem } from "../zalo/custom/pin.js";
 
 /** How many options a poll can start with, as Zalo's own form allows. */
 export const POLL_OPTIONS = Object.freeze({ min: 2, max: 30 });
@@ -16,6 +17,26 @@ export function pollOptionsError(options) {
     if (n < POLL_OPTIONS.min) return `A poll requires at least ${POLL_OPTIONS.min} options.`;
     if (n > POLL_OPTIONS.max) return `A poll takes at most ${POLL_OPTIONS.max} options (${n} given).`;
     return null;
+}
+
+/**
+ * Create a poll, and with `pin` pin it once it exists, as Zalo does (its own request).
+ *
+ * @param {object} api - a logged-in api
+ * @param {object} options - `createPoll`'s options
+ * @param {string} groupId
+ * @returns {Promise<{poll: object, pinError?: string}>} `pinError`: the poll was created, pinning it was refused
+ */
+export async function createPoll(api, options, groupId) {
+    const poll = await api.createPoll(options, groupId);
+    if (!options.pin) return { poll };
+    try {
+        if (!poll?.poll_id) throw new Error("Zalo returned no poll id");
+        await pinBoardItem(api, { groupId, itemId: poll.poll_id, kind: "poll" });
+        return { poll };
+    } catch (e) {
+        return { poll, pinError: e?.message ?? String(e) };
+    }
 }
 
 /**

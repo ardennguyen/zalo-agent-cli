@@ -1840,6 +1840,7 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
                     return { poll_id: 1 };
                 },
                 getPollDetail: async () => ({ poll_id: 1, options: [{ voters: ["u8", "u9"] }, { voters: ["u8"] }] }),
+                zpwServiceMap: {},
                 getGroupMembersInfo: async () => ({ profiles: { u8_0: { zaloName: "Lan" } } }),
             },
         });
@@ -1849,8 +1850,10 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         };
         assert.equal((await create(1)).isError, true);
         assert.match((await create(31)).content[0].text, /at most 30/);
-        await create(30, { pin: true });
-        await create(2);
+        // The poll exists by then: a pin that fails (no board host here) is said, not thrown.
+        const pinned = payloadOf(await create(30, { pin: true }));
+        assert.deepEqual([pinned.success, typeof pinned.pinError], [true, "string"]);
+        assert.equal("pinError" in payloadOf(await create(2)), false);
         assert.deepEqual(
             sent.map((o) => o.pin),
             [true, undefined],

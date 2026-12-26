@@ -57,7 +57,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   links as well as texts. `group pin-item` / `unpin-item` and `zalo_note` `pin_item` / `unpin_item` (`kind`) do a
   group's notes, polls and reminders. `msg pins` lists what is pinned, and `zalo_note` `list` takes a DM's `threadId`.
 - **A group note can be removed**: `group note-remove`, `zalo_note` `remove`. It is asked about first, as every removal.
-- **Polls**: `--pin` / `pin` pins a new poll; `poll info --details` and `zalo_poll` `info` `details` name the voters.
+- **Polls**: `--pin` / `pin` pins a new poll (`pinError` says so when it was created but not pinned); `poll info --details` and `zalo_poll` `info` `details` name the voters.
 - **Groups**: `zalo_group` `info` with `details` adds `approvalOn`, `globalId`, `subType`, `status`, `version` and
   `e2ee`; `blocked` adds `avatar`.
 
@@ -69,6 +69,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`group add-member`, `group create` and their actions say why someone was not added.** The tool's reply adds
   `reasons` beside `errorData`, only when a code's meaning is known.
 - **`reminder list` and `zalo_reminder` `list` report a refusal from Zalo as an error** instead of an empty list.
+- **`read run emoji-status-friends` reads every page** and takes `version`, `maxEmojiStatusId`, `fromUid` and `page`;
+  `emoji-status-config` takes `version`. The whole avatar gallery is paged by the photo the page before ended at.
 - A poll with more than 30 options and a report text over 1000 characters are refused before anything is sent.
 - **A page of a search for a common word comes back in milliseconds** (#106). With a `limit`, the newest messages are read
   first instead of collecting and sorting every match; a word common only long ago still comes from the index. The

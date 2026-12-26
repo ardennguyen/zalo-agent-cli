@@ -3,11 +3,11 @@
  */
 
 import { getApi } from "../core/zalo-client.js";
-import { success, error, info, output } from "../utils/output.js";
+import { success, error, info, warning, output } from "../utils/output.js";
 import { parseIntOption } from "../utils/parse-options.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { ensureAliases } from "../core/contact-names.js";
-import { pollOptionsError, pollVoters } from "../core/polls.js";
+import { createPoll, pollOptionsError, pollVoters } from "../core/polls.js";
 
 export function registerPollCommands(program) {
     const poll = program.command("poll").description("Create and manage polls in groups");
@@ -32,7 +32,8 @@ export function registerPollCommands(program) {
                 // Jan 1 1970 and the whole call was rejected with
                 // "Tham số không hợp lệ". 0 still means "never expires".
                 const expiredTime = opts.expire ? Date.now() + opts.expire * 60 * 1000 : 0;
-                const result = await getApi().createPoll(
+                const { poll: result, pinError } = await createPoll(
+                    getApi(),
                     {
                         question,
                         options,
@@ -45,6 +46,7 @@ export function registerPollCommands(program) {
                     },
                     groupId,
                 );
+                if (pinError) warning(`The poll was created but not pinned: ${pinError}`);
                 output(result, program.opts().json, () => {
                     success(`Poll created: "${question}"`);
                     info(`Poll ID: ${result.poll_id}`);

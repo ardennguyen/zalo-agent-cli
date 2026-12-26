@@ -313,6 +313,15 @@ describe("board items: pin, unpin and list", () => {
         });
     });
 
+    it("poll create --pin creates the poll, then pins it", async () => {
+        const responses = { "/api/poll/create": { poll_id: 77, options: [] } };
+        await checkOffline(["poll", "create", GROUP, "Q", "a", "b", "--pin"], { responses }, (r) => {
+            assert.equal(only(r, "/api/poll/create").params.pinAct, true);
+            const { topicId, type } = only(r, "/api/board/pinv2").params;
+            assert.deepEqual([String(topicId), type], ["77", 3]);
+        });
+    });
+
     it("unpin-item finds the item among the pins; a dated note is a reminder", async () => {
         const responses = { "/api/board/pin/list": pins };
         await checkOffline(["group", "unpin-item", GROUP, "5", "-k", "reminder"], { responses }, (r) => {

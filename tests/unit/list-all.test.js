@@ -11,6 +11,7 @@ import { readAllPages } from "../../src/zalo/paging.js";
 import { ZaloApiError } from "../../src/zalo/errors.js";
 import {
     allAliases,
+    allAvatars,
     allBankAccounts,
     allBoardItems,
     allGroupBlocked,
@@ -42,6 +43,41 @@ describe("allInviteBoxes", () => {
             { page: 1, lastGroupId: "12" },
         ]);
         assert.deepEqual([res.invitations.length, res.total, res.hasMore, res.paging.complete], [15, 15, false, true]);
+    });
+});
+
+describe("pages that name where the one before ended", () => {
+    it("allAvatars passes each page's nextPhotoId on", async () => {
+        const asked = [];
+        const api = {
+            getAvatarList: async (...q) => {
+                asked.push(q);
+                const last = q[1] === 2;
+                return { photos: [{ photoId: String(q[1]) }], hasMore: last ? 0 : 1, nextPhotoId: last ? "" : "n1" };
+            },
+        };
+        assert.equal((await allAvatars(api)).photos.length, 2);
+        assert.deepEqual(asked, [
+            [50, 1, undefined],
+            [50, 2, "n1"],
+        ]);
+    });
+
+    it("emoji-status-friends goes on from the last person, with the version the first page gave", async () => {
+        const { READ_PAGERS } = await import("../../src/zalo/reads.js");
+        const asked = [];
+        const pages = [
+            { type: 3, version: 7, maxEmojiStatusId: 9, lastUid: "u1", loadMore: true, emojiStatuses: [{ id: 1 }] },
+            { type: 4, version: 0, maxEmojiStatusId: 0, lastUid: "u2", loadMore: true, emojiStatuses: [{ id: 2 }] },
+            { type: 4, version: 0, maxEmojiStatusId: 0, lastUid: "u3", loadMore: false, emojiStatuses: [{ id: 3 }] },
+        ];
+        const { data } = await READ_PAGERS["emoji-status-friends"].walk(async (q) => (asked.push(q), pages[q.page]));
+        assert.deepEqual(asked, [
+            { version: 0, maxEmojiStatusId: 0, fromUid: "", page: 0 },
+            { version: 7, maxEmojiStatusId: 9, fromUid: "u1", page: 1 },
+            { version: 7, maxEmojiStatusId: 9, fromUid: "u2", page: 2 },
+        ]);
+        assert.deepEqual([data.emojiStatuses.length, data.loadMore], [3, false]);
     });
 });
 

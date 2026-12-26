@@ -146,7 +146,7 @@ describe("wire: boards (src/zalo/api/boards.js)", () => {
         it("createPoll pins the poll when asked", async () => {
             const poll = { question: "Q", options: ["a", "b"], pin: true };
             const rec = await wire.run("createPoll", [poll, GROUP], { reply: pollReply() });
-            assert.equal(rec.own.requests[0].params.pinAct, 1);
+            assert.equal(rec.own.requests[0].params.pinAct, true);
         });
 
         it("editNote: POST updatev2 with the topic id; pinAct false leaves the pin (2), never unpins", async () => {
@@ -254,7 +254,7 @@ describe("wire: boards (src/zalo/api/boards.js)", () => {
                 "src",
                 "imei",
             ]);
-            assert.equal(req.params.pinAct, 0);
+            assert.equal(req.params.pinAct, false);
             // Red if the reply were parsed plainly: 1111111111111111200 rounds to 1111111111111111168.
             assert.equal(rec.own.result.creator, BIG_UID);
             assert.deepEqual(rec.own.result.options[0].voters, [BIG_UID]);

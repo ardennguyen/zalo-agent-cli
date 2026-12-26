@@ -84,7 +84,7 @@ import {
 } from "../zalo/custom/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinOfRow } from "../core/message-pin.js";
-import { pollOptionsError, pollVoters } from "../core/polls.js";
+import { createPoll, pollOptionsError, pollVoters } from "../core/polls.js";
 import {
     PIN_ITEM_KINDS,
     listPins,
@@ -4176,13 +4176,14 @@ export function registerTools(
                         ...(pin && { pin }),
                         expiredTime,
                     };
-                    const result = await api.createPoll(pollOpts, groupId);
+                    const { poll: result, pinError } = await createPoll(api, pollOpts, groupId);
                     return ok({
                         action,
                         success: true,
                         groupId,
                         pollId: result?.poll_id ?? null,
                         result,
+                        ...(pinError && { pinError }),
                     });
                 }
 

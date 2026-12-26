@@ -172,15 +172,21 @@ export async function inviteInfoAll(fetchPage, mcount) {
 }
 
 /**
- * The account's whole avatar gallery: on while the page says `hasMore`, joining the pages' `photos`.
+ * The account's whole avatar gallery: on while the page says `hasMore`, each later page naming the `nextPhotoId` of the
+ * page before, joining the pages' `photos`.
  *
  * @param {object} api
  * @param {{count?: number}} [opts] - per request (50)
  * @returns {Promise<object>} the first page's reply with every page's `photos`, `hasMore` 0, and `paging`
  */
 export async function allAvatars(api, { count = 50 } = {}) {
+    let photoId;
     const r = await readAllPages({
-        fetch: (page) => api.getAvatarList(count, page),
+        fetch: async (page) => {
+            const reply = await api.getAvatarList(count, page, photoId);
+            photoId = reply?.nextPhotoId ? String(reply.nextPhotoId) : undefined;
+            return reply;
+        },
         items: (reply) => (Array.isArray(reply?.photos) ? reply.photos : []),
         more: (reply) => Number(reply?.hasMore) > 0 || reply?.hasMore === true,
         key: (p) => p?.photoId ?? JSON.stringify(p),

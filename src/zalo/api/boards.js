@@ -404,7 +404,7 @@ export const POLL_CREATE = Object.freeze({
         question: a.question,
         options: a.options,
         expired_time: a.expiredTime,
-        pinAct: a.pin ? 1 : 0,
+        pinAct: a.pin,
         allow_multi_choices: a.allowMultiChoices,
         allow_add_new_option: a.allowAddNewOption,
         is_hide_vote_preview: a.hideVotePreview,

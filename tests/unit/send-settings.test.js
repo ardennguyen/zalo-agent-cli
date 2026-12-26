@@ -3,11 +3,15 @@
  * visibility. An old auto-delete time is never used, and a Zalo that does not answer does not hold up every send.
  * Every id is fake.
  */
-import { describe, it } from "node:test";
+import { assertSandboxed } from "../helpers/sandbox.js";
+import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { RETRY_MS, TTL_MAX_AGE_MS, createSendSettings, settingsForSend } from "../../src/zalo/custom/send-settings.js";
+import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { conversationMethods } from "../../src/zalo/api/conversations.js";
 import { attachControlEvents } from "../../src/core/control-events.js";
+
+before(() => assertSandboxed(CONFIG_DIR));
 
 const PEER = "300000000000000071";
 const OTHER = "300000000000000072";

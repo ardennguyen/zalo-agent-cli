@@ -46,14 +46,38 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`zalo_search_messages` takes `counts`** (#106): `false` leaves out the matches per type, the slow part of a search
   for a common word (the reply then has no `counts`). The default does not change.
 
+- **Friends**: `friend blocked` and `zalo_friend` `blocked` list the people you blocked. A request can say where you know
+  the person from (`friend add --source`, `--group`; `zalo_friend` `send` `source`, `groupId`). With `details: true`,
+  `list` adds `status`, `gender`, `phoneNumber`, `globalId`, `isBlocked`, `closed`; `status` adds `requestSeen` and
+  `addFriendPrivacy`; `received_requests` adds `expired`; `find_phones` adds `avatar` and `isFriend`.
+- **Reminders can repeat on chosen weekdays or every year, remind only you, and be answered**: `reminder create` and
+  `edit` take `--days`, `--repeat yearly` and `--only-me`, and `reminder answer` accepts, rejects or takes the answer
+  back; `zalo_reminder` has `days`, `onlyMe`, `repeat: "yearly"` and the action `answer` (groups only).
+- **Pins of every common kind.** `msg pin` and `zalo_note` `pin_message` take photos, GIFs, doodles, videos, files and
+  links as well as texts. `group pin-item` / `unpin-item` and `zalo_note` `pin_item` / `unpin_item` (`kind`) do a
+  group's notes, polls and reminders. `msg pins` lists what is pinned, and `zalo_note` `list` takes a DM's `threadId`.
+- **A group note can be removed**: `group note-remove`, `zalo_note` `remove`. It is asked about first, as every removal.
+- **Polls**: `--pin` / `pin` pins a new poll; `poll info --details` and `zalo_poll` `info` `details` name the voters.
+- **Groups**: `zalo_group` `info` with `details` adds `approvalOn`, `globalId`, `subType`, `status`, `version` and
+  `e2ee`; `blocked` adds `avatar`.
+
 #### Changed
 
+- **`friend add` to someone who had already asked you** reads the status again and answers `nowFriends: true` when you
+  are friends by now; when that is not confirmed it is still an error, in clearer words.
+- **`group invite-boxes` and `zalo_group` `invite_boxes` read every page** instead of the first; `page` picks one.
+- **`group add-member`, `group create` and their actions say why someone was not added.** The tool's reply adds
+  `reasons` beside `errorData`, only when a code's meaning is known.
+- **`reminder list` and `zalo_reminder` `list` report a refusal from Zalo as an error** instead of an empty list.
+- A poll with more than 30 options and a report text over 1000 characters are refused before anything is sent.
 - **A page of a search for a common word comes back in milliseconds** (#106). With a `limit`, the newest messages are read
   first instead of collecting and sorting every match; a word common only long ago still comes from the index. The
   results and their order are the same.
 
 #### Fixed
 
+- **Editing a reminder keeps what you did not name.** The days of a weekly reminder and "only me" are read first and sent
+  back, where an edit left them out before.
 - **A live group event names its people** (#105). Someone joining, being added, leaving, being removed or blocked, or
   becoming or ceasing to be a deputy is stored as the sentence Zalo shows ("A được B thêm vào nhóm") instead of
   `[group_event join]`. Where Zalo shows no line (someone left quietly) or a name is missing, the marker stays.

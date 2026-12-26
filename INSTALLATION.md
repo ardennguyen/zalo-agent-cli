@@ -315,8 +315,8 @@ This engine source registers **39 MCP tools** in `src/mcp/mcp-tools.js`: 38 for 
 | `zalo_lookup_user` | Look up a Zalo user by phone, username, userId, or inspect the logged-in account (`self: true`) |
 | `zalo_forward_message` | Forward a cached message (`msgId`) to another DM or group (`msg forward` parity) |
 | `zalo_delete_message` | Delete a message from own view (`everyone: false`) or for everyone in a group (`everyone: true`) |
-| `zalo_reminder` | Create, list, inspect, view responses, edit, or remove reminders in a DM or group |
-| `zalo_note` | Create/edit group notes, list group board items, or pin/unpin a cached text message |
+| `zalo_reminder` | Create, list, inspect, view responses, answer, edit, or remove reminders in a DM or group |
+| `zalo_note` | Create/edit/remove group notes, list group board items, or pin/unpin a note, poll, reminder or cached message |
 | `zalo_poll` | Create, inspect, vote, unvote, add options, lock, or share a group poll |
 | `zalo_wait_for_message` | Long-poll the live message buffer for the next incoming watched message without manual polling (mirrors `GET /events/wait` for remote HTTPS/OAuth2 MCP clients) |
 | `zalo_label` | List, create, rename, delete, assign, unassign, or update conversation/contact labels (e.g. `"Nội bộ"`, `"Khách hàng"`, `"Đối tác"`) |
@@ -417,7 +417,7 @@ Official Account credentials are stored separately at `~/.zalo-agent/oa-credenti
 
 ## CLI Command Reference (via `npx zalo-agent <command>`)
 
-Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 349 commands is [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
+Append `--json` to any command for machine-readable output. This is a shortlist — the exhaustive reference for all 355 commands is [skills/zalo-cli/references/commands.md](skills/zalo-cli/references/commands.md).
 
 ### Session & maintenance
 | Command | Description |

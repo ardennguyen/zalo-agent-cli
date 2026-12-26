@@ -64,12 +64,51 @@ export const GUARDED_EFFECTS = Object.freeze({
         "Signs this device out of the account at Zalo (the phone stops listing it) and deletes its saved login here; " +
         "chat history stays. The next use needs a new QR login.",
     remove:
-        "Stops the account's daemon, logs it out and removes it from this machine for good: its credentials, its " +
-        "local database and media, its keys (crypto-shred), its port and its env file. The active account's device is also signed out at Zalo; another " +
-        "account's stays in the phone's device list.",
+        "Stops the account's daemon, signs it out and removes it from this machine for good: its credentials, its " +
+        "local database and media, its keys (crypto-shred), its port and its env file. The device is signed out at " +
+        "Zalo first; the answer says so when Zalo did not confirm it.",
 });
 
 const ACCOUNT_ID = /^[1-9][0-9]{0,30}$/;
+
+/** What an answer adds when Zalo did not confirm that the device is signed out. */
+const NOT_CONFIRMED =
+    "Zalo did not confirm that this device is signed out. If the phone still lists it (Settings, Account and " +
+    "security, logged-in devices), remove it there.";
+
+/**
+ * What a child CLI run said: its one JSON value (null when there is none), and on a failure the reason to show.
+ *
+ * @param {{code: number, stdout?: string, stderr?: string}} r
+ * @returns {{reply: object|null, reason: string}}
+ */
+export function readCliReply(r) {
+    let reply = null;
+    try {
+        const v = JSON.parse(String(r.stdout ?? "").trim());
+        if (v && typeof v === "object") reply = v;
+    } catch {
+        /* no JSON: the process ended on its own error */
+    }
+    const said = typeof reply?.error === "string" ? reply.error : "";
+    const reason = (said || String(r.stderr ?? "").trim() || `the command ended with exit code ${r.code}`).slice(
+        0,
+        500,
+    );
+    return { reply, reason };
+}
+
+/**
+ * Whether Zalo confirmed the sign-out: true (the saved login was refused afterwards), false (it still works), null
+ * (not known: no session could be made, or the check failed).
+ *
+ * @param {object|null} remote - what `logout` and `account remove` print as `remote`
+ * @returns {boolean|null}
+ */
+export function signedOutOf(remote) {
+    if (remote?.login === "revoked") return true;
+    return remote?.login === "still-valid" ? false : null;
+}
 
 /**
  * @param {object} args
@@ -84,6 +123,8 @@ const ACCOUNT_ID = /^[1-9][0-9]{0,30}$/;
  * @param {(ownId: string) => {name?: string|null, phone?: string|null, port?: number|null, userId?: string|null, presence?: string|null}} [args.describe]
  * @param {(ownId: string) => Promise<void>|void} [args.forget] - drop a removed account from the port table, its env
  *   file and its user
+ * @param {(ownId: string) => string[]} [args.leftOf] - what this host still holds of an account, by name
+ *   (`registration`, `credentials`, `data`, `port`, `env-file`, `user`); empty when nothing is left
  * @param {{handle: (req: object, res: object, ctx: object) => boolean|Promise<boolean>}|null} [args.qr] - WP8
  * @param {(() => object)|null} [args.routes] - `GET /routes`: the account routes a host agent applies
  * @param {{handle: Function, stopAll: Function}|null} [args.jobs] - the account jobs (./fleet-jobs.js); null: 501
@@ -112,6 +153,7 @@ export function createFleetController({
     takeBack = () => false,
     describe = () => ({}),
     forget = () => {},
+    leftOf = () => [],
     qr = null,
     routes = null,
     jobs = null,
@@ -338,6 +380,71 @@ export function createFleetController({
         }
     }
 
+    /** Whether the account's daemon runs now, by its lock or by its supervisor. */
+    async function isRunning(ownId) {
+        try {
+            if ((await probe(ownId))?.running) return true;
+        } catch {
+            /* the supervisor is asked below */
+        }
+        try {
+            return Boolean((await driver.status(ownId))?.running);
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Stop an account for a logout or a removal. The stop is held meanwhile, so a bot wake or the lease reconciler
+     * cannot start the daemon under the command; a hold that was there before is kept.
+     *
+     * @returns {Promise<{wasRunning: boolean, release: () => void}>}
+     */
+    async function stopFor(ownId, via) {
+        const wasRunning = await isRunning(ownId);
+        let ours = false;
+        // Only a folder that is there can hold a stop: writing the hold would make a removed one again.
+        if (stopHold && wasRunning && !heldOf(ownId)) {
+            try {
+                stopHold.hold(ownId, via);
+                ours = true;
+            } catch (e) {
+                log(`[fleet] ${ownId}: the stop is not held (${e.message})`);
+            }
+        }
+        await driver.stop(ownId);
+        return {
+            wasRunning,
+            release: () => {
+                if (!ours) return;
+                try {
+                    stopHold.release(ownId);
+                } catch (e) {
+                    log(`[fleet] ${ownId}: its stop hold is not released (${e.message})`);
+                }
+            },
+        };
+    }
+
+    /**
+     * After a failed logout or removal: bring back the daemon that was stopped for it.
+     *
+     * @returns {Promise<{running: boolean, daemon: string}>}
+     */
+    async function startAgain(ownId, wasRunning) {
+        if (await isRunning(ownId)) return { running: true, daemon: "its daemon still runs" };
+        if (!wasRunning) return { running: false, daemon: "its daemon was not running before" };
+        if (lease && !lease.holds(ownId))
+            return { running: false, daemon: "not started again: this engine holds no pool lease of the account" };
+        try {
+            const r = await driver.start(ownId);
+            log(`[fleet] ${ownId}: started again after the failure: ${r.detail}`);
+            return { running: r.ok === true, daemon: r.detail };
+        } catch (e) {
+            return { running: false, daemon: `not started again: ${e.message}` };
+        }
+    }
+
     async function accountsView() {
         const out = [];
         for (const { ownId } of listAccounts()) {
@@ -439,7 +546,11 @@ export function createFleetController({
         const ownId = decodeURIComponent(m[1]);
         if (!ACCOUNT_ID.test(ownId))
             return (send(res, 400, { error: "not an account id", code: "INVALID_ACCOUNT_ID" }), true);
-        if (!known(ownId))
+        const action = m[2] ?? null;
+        // A removal that stopped halfway can leave a port or an env file of an account no longer registered: the
+        // same call finishes it.
+        const halfRemoved = !action && req.method === "DELETE" && !known(ownId) && leftOf(ownId).length > 0;
+        if (!known(ownId) && !halfRemoved)
             return (
                 send(res, 404, {
                     error: `account ${ownId} is not registered on this host`,
@@ -447,23 +558,55 @@ export function createFleetController({
                 }),
                 true
             );
-        const action = m[2] ?? null;
         if (!action) {
             if (req.method !== "DELETE")
                 return (send(res, 405, { error: "DELETE only", code: "METHOD_NOT_ALLOWED" }), true);
             if (!guard(req, res, "remove", ownId)) return true;
             log(`[fleet] remove ${ownId} (${ctx.who} ${ctx.ip})`);
-            await driver.stop(ownId);
-            const r = await runCli(["--json", "account", "remove", ownId]);
-            if (r.code !== 0) {
+            const stopped = await stopFor(ownId, "admin-remove");
+            let signedOut = null;
+            const failed = async (detail, { begun }) => {
+                if (!begun) stopped.release();
+                const left = leftOf(ownId);
+                // A daemon is started again only for an account that is still whole: over a half-deleted folder it
+                // would make new files, and a signed-out login is refused.
+                const daemon = begun
+                    ? { running: await isRunning(ownId), daemon: "not started again: the removal had begun" }
+                    : await startAgain(ownId, stopped.wasRunning);
+                log(`[fleet] remove ${ownId} failed: ${detail}`);
                 send(res, 500, {
-                    error: "account remove failed",
+                    error: begun
+                        ? "the account is only partly removed: send the same request again to finish it"
+                        : "account remove failed: nothing was removed",
                     code: "REMOVE_FAILED",
-                    detail: r.stderr.trim().slice(0, 500),
+                    accountId: ownId,
+                    detail,
+                    partlyRemoved: begun,
+                    signedOut,
+                    left,
+                    ...daemon,
                 });
                 return true;
+            };
+            if (!halfRemoved) {
+                // `--account` makes it the account the command signs out at Zalo, whichever one is active here.
+                const before = leftOf(ownId);
+                const r = await runCli(["--json", "--account", ownId, "account", "remove", ownId, "--yes"]);
+                const { reply, reason } = readCliReply(r);
+                signedOut = signedOutOf(reply?.remote);
+                if (r.code !== 0) {
+                    const left = leftOf(ownId);
+                    const gone = before.some((x) => !left.includes(x));
+                    return failed(reason, { begun: reply?.partlyRemoved === true || gone });
+                }
             }
-            await forget(ownId);
+            try {
+                await forget(ownId);
+            } catch (e) {
+                return failed(e.message, { begun: true });
+            }
+            const left = leftOf(ownId);
+            if (left.length) return failed(`still on this host: ${left.join(", ")}`, { begun: true });
             states.delete(ownId);
             sessions.delete(ownId);
             publish({
@@ -474,7 +617,12 @@ export function createFleetController({
                 at: new Date(now()).toISOString(),
                 detail: { source: "controller", removed: true },
             });
-            send(res, 200, { removed: true, accountId: ownId });
+            send(res, 200, {
+                removed: true,
+                accountId: ownId,
+                signedOut,
+                ...(signedOut === true ? {} : { note: NOT_CONFIRMED }),
+            });
             return true;
         }
         if (req.method !== "POST") return (send(res, 405, { error: "POST only", code: "METHOD_NOT_ALLOWED" }), true);
@@ -611,18 +759,30 @@ export function createFleetController({
         if (action === "logout") {
             if (!guard(req, res, "logout", ownId)) return true;
             log(`[fleet] logout ${ownId} (${ctx.who} ${ctx.ip})`);
-            await driver.stop(ownId);
-            const r = await runCli(["--json", "--account", ownId, "logout"]);
+            const stopped = await stopFor(ownId, "admin-logout");
+            const r = await runCli(["--json", "--account", ownId, "logout", "--yes"]);
+            const { reply, reason } = readCliReply(r);
+            stopped.release();
+            const signedOut = signedOutOf(reply?.remote);
             if (r.code !== 0) {
+                log(`[fleet] logout ${ownId} failed: ${reason}`);
                 send(res, 500, {
                     error: "logout failed",
                     code: "LOGOUT_FAILED",
-                    detail: r.stderr.trim().slice(0, 500),
+                    accountId: ownId,
+                    detail: reason,
+                    signedOut,
+                    ...(await startAgain(ownId, stopped.wasRunning)),
                 });
                 return true;
             }
             noteState(ownId, "login_needed", { reason: "logout" });
-            send(res, 200, { loggedOut: true, accountId: ownId });
+            send(res, 200, {
+                loggedOut: true,
+                accountId: ownId,
+                signedOut,
+                ...(signedOut === true ? {} : { note: NOT_CONFIRMED }),
+            });
             return true;
         }
         return false;

@@ -531,7 +531,15 @@ export function registerLoginCommands(program) {
             // Default (and --delete-history): a real logout — delete the saved
             // credentials so nothing auto-logs-in, keeping the chat cache
             // unless --delete-history asks otherwise. Guarded by the daemon lock.
-            const outcome = finishLocalLogout(active.ownId, { deleteHistory: Boolean(opts.deleteHistory) });
+            let outcome;
+            try {
+                outcome = finishLocalLogout(active.ownId, { deleteHistory: Boolean(opts.deleteHistory) });
+            } catch (e) {
+                const message = `The saved login could not be deleted: ${e.message}. Run logout again to finish it.`;
+                process.exitCode = 1;
+                output({ error: message, ...done, loggedOut: false }, jsonMode, () => error(message));
+                return;
+            }
             if (outcome.blockedPid !== undefined) {
                 error(
                     `A "listen"/"mcp" daemon (pid ${outcome.blockedPid}) is still running for this account, so the credentials were kept — the next command would auto-login.`,

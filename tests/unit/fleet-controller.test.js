@@ -307,7 +307,7 @@ describe("controller routes", () => {
         assert.equal(ok.status, 200);
         assert.deepEqual(calls, [
             ["stop", A],
-            ["cli", "--json", "--account", A, "logout"],
+            ["cli", "--json", "--account", A, "logout", "--yes"],
         ]);
         assert.equal(
             (await call(`/accounts/${A}/logout`, { method: "POST", headers: { "X-Confirm": t } })).status,
@@ -337,9 +337,117 @@ describe("controller routes", () => {
         assert.equal(r.status, 200);
         assert.deepEqual(calls, [
             ["stop", B],
-            ["cli", "--json", "account", "remove", B],
+            ["cli", "--json", "--account", B, "account", "remove", B, "--yes"],
             ["forget", B],
         ]);
+        assert.equal(r.body.signedOut, null);
+        assert.match(r.body.note, /did not confirm/);
+    });
+
+    /** Send a guarded request with the token its first call hands out. */
+    const confirmed = async (call, path, method) => {
+        const first = await call(path, { method });
+        return call(path, { method, headers: { "X-Confirm": first.body.confirmToken } });
+    };
+    /** A rig whose A runs until it is stopped, and whose commands answer `cli`. */
+    const failing = async (cli, extra = {}) => {
+        const events = [];
+        let running = true;
+        const r = await rig({
+            extra: {
+                driver: {
+                    kind: "fake",
+                    start: async () => (events.push("start"), (running = true), { ok: true, detail: "started" }),
+                    stop: async () => (events.push("stop"), (running = false), { ok: true, detail: "stopped" }),
+                    status: async () => ({ running }),
+                },
+                probe: async () => ({ running }),
+                runCli: async () => (events.push("cli"), cli),
+                forget: () => events.push("forget"),
+                stopHold: {
+                    held: () => null,
+                    hold: () => events.push("hold"),
+                    release: () => events.push("release"),
+                },
+                ...extra,
+            },
+        });
+        return { ...r, events };
+    };
+    const refusal = { code: 2, stdout: JSON.stringify({ error: "Not done" }), stderr: "a progress line" };
+
+    it("a refused command: the account is started again, and the answer carries the command's own reason", async () => {
+        for (const [path, method, code] of [
+            [`/accounts/${A}/logout`, "POST", "LOGOUT_FAILED"],
+            [`/accounts/${A}`, "DELETE", "REMOVE_FAILED"],
+        ]) {
+            const { call, events } = await failing(refusal);
+            const r = await confirmed(call, path, method);
+            assert.equal(r.status, 500);
+            assert.deepEqual([r.body.code, r.body.detail, r.body.running], [code, "Not done", true]);
+            assert.deepEqual(events, ["hold", "stop", "cli", "release", "start"], "held while the command runs");
+        }
+    });
+
+    it("a refused command in leased mode: no start once the lease is gone", async () => {
+        const { call, events } = await failing(refusal, { lease: { holds: () => false } });
+        const r = await confirmed(call, `/accounts/${A}/logout`, "POST");
+        assert.equal(r.body.running, false);
+        assert.match(r.body.daemon, /no pool lease/);
+        assert.ok(!events.includes("start"));
+    });
+
+    it("a command that ends with no JSON: its stderr is the reason, else its exit code", async () => {
+        for (const [cli, detail] of [
+            [{ code: 1, stdout: "", stderr: " boom \n" }, "boom"],
+            [{ code: 7, stdout: "", stderr: "" }, "the command ended with exit code 7"],
+        ]) {
+            const { call } = await failing(cli);
+            assert.equal((await confirmed(call, `/accounts/${A}/logout`, "POST")).body.detail, detail);
+        }
+    });
+
+    it("a removal that had begun is not started again; one that lost its data without saying so counts too", async () => {
+        const begun = { ...refusal, stdout: JSON.stringify({ error: "halfway", partlyRemoved: true }) };
+        const said = await failing(begun, { leftOf: () => ["registration"] });
+        const r = await confirmed(said.call, `/accounts/${A}`, "DELETE");
+        assert.deepEqual([r.body.partlyRemoved, r.body.running, r.body.left], [true, false, ["registration"]]);
+        assert.deepEqual(said.events, ["hold", "stop", "cli"], "the hold stays: nothing starts a half-removed account");
+
+        let left = ["registration", "credentials", "data"];
+        const silent = await failing(null, {
+            leftOf: () => left,
+            runCli: async () => ((left = ["registration"]), { code: 1, stdout: "", stderr: "killed" }),
+        });
+        const s = await confirmed(silent.call, `/accounts/${A}`, "DELETE");
+        assert.equal(s.body.partlyRemoved, true);
+        assert.ok(!silent.events.includes("start"));
+    });
+
+    it("an account no longer registered with a port left: the removal finishes it, other actions are 404", async () => {
+        let left = ["port"];
+        const { call, calls } = await rig({
+            accounts: [B],
+            extra: { leftOf: (id) => (id === A ? left : []), forget: () => (left = []) },
+        });
+        assert.equal((await call(`/accounts/${A}/logout`, { method: "POST" })).status, 404);
+        const r = await confirmed(call, `/accounts/${A}`, "DELETE");
+        assert.equal(r.status, 200);
+        assert.ok(!calls.some((c) => c[0] === "cli"), "no command: it would not find the account");
+        assert.equal((await call(`/accounts/${A}`, { method: "DELETE" })).status, 404);
+    });
+
+    it("signedOut follows what the command found out at Zalo", async () => {
+        for (const [login, signedOut] of [
+            ["revoked", true],
+            ["still-valid", false],
+            ["unverified", null],
+        ]) {
+            const { call } = await failing({ code: 0, stdout: JSON.stringify({ remote: { login } }), stderr: "" });
+            const r = await confirmed(call, `/accounts/${A}/logout`, "POST");
+            assert.equal(r.body.signedOut, signedOut);
+            assert.equal("note" in r.body, signedOut !== true);
+        }
     });
 
     it("presence wake/park is relayed to the daemon; one without presence says so (409)", async () => {

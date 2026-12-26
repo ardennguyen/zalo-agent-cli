@@ -91,7 +91,7 @@ A QR login lasts about 90 days and only a new QR scan renews it. An `mcp start -
 | QR won't scan | Use browser QR (`--qr-url`), NOT terminal ASCII |
 | Port blocked | Open port in firewall: `ufw allow 18927` |
 | QR expired | At a terminal: press Enter, or click "Get a new code" on the page (the login ends after 5 min without one). In the background or with `--json`, up to 5 codes are shown, then the login ends with `Login timed out: …`: re-run `zalo-agent login --qr-url &` |
-| Already logged in | `zalo-agent logout` first |
+| Already logged in | `zalo-agent logout --yes` first |
 | Wrong QR scanner | Must use **Zalo app → QR Scanner**, NOT phone camera |
 | Declined on phone | Login exits immediately with "Login declined on phone" (does not hang until the QR expires); the page says "Login failed" too — just re-run `zalo-agent login --qr-url &` |
 | `Device: a new device id ...` after a re-login | Expected after `logout`, on a first login here, or when the saved login could not be read. Messages from before the login are not in Zalo's queue for this device: tick "sync messages" at the QR next time, or run the `zalo-agent sync --from <date>` it printed (tap on the phone) |
@@ -157,7 +157,7 @@ Pick by how much you want gone. All four are distinct:
 | `logout --no-remote` | not contacted | **deleted** | kept | kept |
 | `logout --delete-history` | device signed out | **deleted** | **deleted** | kept |
 | `logout --purge` | device signed out | **deleted** | **deleted** | **removed** |
-| `account remove <ownerId>` | device signed out (if that account is active) | **deleted** | **deleted** | **removed** |
+| `account remove <ownerId>` | device signed out (if that account is active, or named with `--account <ownerId>`) | **deleted** | **deleted** | **removed** |
 
 - **Every `logout` is a real logout on this device**: the saved credentials are deleted, so the next command needs a new QR login. The chat cache is kept for that next login unless `--delete-history` or `--purge` removes it.
 - **What a logout does at Zalo**: it runs the six calls Zalo's own sign-out makes (a one-time token from `id.zalo.me`, the profile `deactive` call, the `v2` logout, `id.zalo.me`'s own logout, the `setsid` hops, the login page), then tries the saved login once. "Signed out" is printed only when Zalo refuses that login; a login that still works is a warning, and a check that could not be made (no network, no saved login) is said to be unverified. `--keep-session` ends only the session *key* (the pre-3.0 behavior: with the credentials kept, the next command logs straight back in), and then the login ends at Zalo only when the web session is removed from the phone's list of logged-in devices.

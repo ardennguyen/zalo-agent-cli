@@ -41,8 +41,16 @@ The slow download queue was reported and first fixed by [@kenshei](https://githu
 - **An active phone is no longer taken for an idle one.** Zalo's status 1 means active; it started the clock that ends a
   sync when the phone stays idle.
 - **"Your phone is signed out of Zalo" is no longer reported as this account's own sign-out** (`NOT_SIGNED_IN`).
-- **The fleet controller's question before a logout says what a logout does since 3.0:** it signs the device out at Zalo.
-  It said the phone would still list it.
+- **The fleet controller's logout and removal work again.** Since 3.0.0 the commands behind them need `--yes`, which the
+  controller did not send: the account was stopped, and nothing was signed out or deleted. It now sends it, once its own
+  confirm token was accepted.
+- **A failed logout or removal no longer leaves the account stopped.** The controller starts its daemon again and answers
+  with the command's own reason. A removal that stopped halfway says what is left (`left`), and the same request finishes
+  it; before, an account already off the list could not be finished.
+- **Removing any account through the fleet controller signs its device out at Zalo**, not only the active account. Both
+  answers say whether Zalo confirmed it (`signedOut`). The question before a logout says so too: it said the phone would
+  still list the device.
+- **`account remove` finishes for an account whose saved login can no longer be opened** (its key is gone).
 
 ## [4.3.1] — 2026-12-26
 

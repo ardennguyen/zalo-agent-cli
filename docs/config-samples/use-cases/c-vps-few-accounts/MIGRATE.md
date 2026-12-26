@@ -61,8 +61,8 @@ Then continue with step 6 of [README.md](README.md) (`za fleet generate`, instal
 
 - **On Windows, drop the saved logins without ending them** (a plain `logout` would end the very session the VPS now uses):
   ```powershell
-  zalo-agent logout --no-remote --account 1000000000000000001
-  zalo-agent logout --no-remote --account 1000000000000000002
+  zalo-agent logout --yes --no-remote --account 1000000000000000001
+  zalo-agent logout --yes --no-remote --account 1000000000000000002
   ```
   (If Windows already runs 3.0, `logout` is guarded: add `--yes`.)
   Then delete the encrypted archive and, once the VPS has run a few days, the old Windows folders.

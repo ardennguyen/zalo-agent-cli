@@ -28,7 +28,7 @@ zalo-agent status                  # logged in? which account?
 zalo-agent login                   # QR: the user scans it with the Zalo app (each code ~100 s)
 zalo-agent login --qr-url          # serve the QR on a page for a remote user
 zalo-agent account list            # registered accounts
-zalo-agent logout                  # signs the device out at Zalo (refused while a daemon holds the account)
+zalo-agent logout --yes            # signs the device out at Zalo (refused while a daemon holds the account)
 ```
 
 A QR scan needs a human. Zalo keeps one web login per account: a QR login into Zalo in a browser signs this one out, so the user should use the phone or the desktop app beside it. Never run `login` from an elevated shell. Step by step: [login-flow.md](references/login-flow.md).

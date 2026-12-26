@@ -152,7 +152,7 @@ export function registerAccountCommands(program) {
     account
         .command("remove <ownerId>")
         .description(
-            "Fully remove an account from this machine: invalidates its server-side session (if it's the active/logged-in one), wipes its local data directory (db, media, sync keys, daemon.lock), deletes its credentials, and drops it from the registry",
+            "Fully remove an account from this machine: signs its device out at Zalo (only for the active account, or the one --account names), wipes its local data directory (db, media, sync keys, daemon.lock), deletes its credentials, and drops it from the registry",
         )
         .action(async (ownerId) => {
             const acc = getAccount(ownerId);
@@ -179,11 +179,21 @@ export function registerAccountCommands(program) {
             // case where autoLogin() can give us a live API session to end;
             // a non-active account's server-side session (if any) is left
             // alone, same as this command always did.
+            // `--account <ownerId> account remove <ownerId>` makes any account the one of this command, so its
+            // device is signed out whichever account is active (what the fleet controller runs).
             let remote = null;
             if (getActive()?.ownId === ownerId) {
-                await autoLogin(program.opts().json);
+                let saved = null;
+                try {
+                    await autoLogin(program.opts().json);
+                    saved = loadCredentials(ownerId);
+                } catch (e) {
+                    // A saved login that cannot be opened (its key is gone, as after a removal that stopped halfway)
+                    // must not keep the account here for ever.
+                    if (e?.name !== "KeystoreError" && e?.name !== "SealError") throw e;
+                    warning(`The saved login cannot be opened: ${e.message}`);
+                }
                 if (isLoggedIn()) {
-                    const saved = loadCredentials(ownerId);
                     remote = await serverLogout(getApi(), {
                         savedLogin: saved ? { creds: saved, proxy: acc.proxy || null, ownId: ownerId } : null,
                     });
@@ -197,7 +207,21 @@ export function registerAccountCommands(program) {
             }
 
             const trustNote = describeTrustedDevice(ownerId, "deleted");
-            const { removed, wiped, skippedLocked } = removeAccount(ownerId);
+            let outcome;
+            try {
+                outcome = removeAccount(ownerId);
+            } catch (e) {
+                // A file that cannot be deleted: say what happened so far; the account is still registered.
+                const message = `Removal stopped halfway for ${ownerId}: ${e.message}. Run the same command again to finish it.`;
+                process.exitCode = 1;
+                output(
+                    { error: message, removed: false, partlyRemoved: true, ownId: ownerId, remote },
+                    program.opts().json,
+                    () => error(message),
+                );
+                return;
+            }
+            const { removed, wiped, skippedLocked } = outcome;
             if (skippedLocked) {
                 error(
                     `Removal aborted: a "listen" daemon (pid ${skippedLocked.pid}) is still running for ${ownerId}. Stop it, then re-run.`,

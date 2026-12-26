@@ -10,6 +10,7 @@ import { getAccountDbPath, getAccountDir } from "../core/credentials.js";
 import { hiddenChatsFor } from "../core/hidden-chats.js";
 import { configureSearchIndex, getThreadNames, initDb } from "../core/db.js";
 import { senderNameFields } from "../core/contact-names.js";
+import { messageDetails, messageExtras } from "../core/message-extras.js";
 import { MAX_CONTEXT, searchPage } from "../core/search.js";
 import { parseDateBound, parsePeriod } from "../utils/date-range.js";
 import { error, info, output } from "../utils/output.js";
@@ -69,8 +70,8 @@ export function indexProgressReporter(write) {
     };
 }
 
-/** A hit as the JSON output and the MCP tool show it. */
-export function hitToJson(hit, threadNames) {
+/** A hit as the JSON output shows it. `gallery`: with what a list without a word shows of each photo, file or link. */
+export function hitToJson(hit, threadNames, { gallery = false } = {}) {
     const r = hit.row;
     const lite = (m) => ({
         msgId: m.msgId,
@@ -93,6 +94,7 @@ export function hitToJson(hit, threadNames) {
         type: r.type,
         hasAttachment: Boolean(r.has_attachment),
         mediaCached: Boolean(r.localPath),
+        ...(gallery && { ...messageExtras(r), ...messageDetails(r) }),
         ...(hit.context && { context: { before: hit.context.before.map(lite), after: hit.context.after.map(lite) } }),
     };
 }
@@ -132,9 +134,10 @@ function printHit(h) {
  */
 export function registerMsgSearch(msg, program) {
     const cmd = msg
-        .command("search <query>")
+        .command("search [query]")
         .description(
-            "Search the local message cache (no login, no network). Accent-insensitive by default: 'duoc' finds 'được'.",
+            "Search the local message cache (no login, no network). Accent-insensitive by default: 'duoc' finds 'được'. " +
+                "With --type and no query: that type's messages, such as a conversation's photos, files or links.",
         )
         .option("-t, --thread <id>", "Only this conversation")
         .option("--from <sender>", "Only messages from this sender (a user id, or 'me')")
@@ -182,7 +185,7 @@ export function registerMsgSearch(msg, program) {
                 error(e.message);
                 process.exit(1);
             }
-            const hits = page.hits.map((h) => hitToJson(h, names));
+            const hits = page.hits.map((h) => hitToJson(h, names, { gallery: !page.query }));
             output(
                 {
                     query: page.query,
@@ -198,7 +201,8 @@ export function registerMsgSearch(msg, program) {
                 jsonMode,
                 () => {
                     const mode = page.accents === "exact" ? "accents must match" : "accents ignored";
-                    info(`${page.count} result(s) for "${page.query}" (${mode})${page.hasMore ? ", more below" : ""}`);
+                    const what = page.query ? `result(s) for "${page.query}" (${mode})` : "message(s)";
+                    info(`${page.count} ${what}${page.hasMore ? ", more below" : ""}`);
                     if (page.truncatedKeyword) info("The keyword was cut to 100 characters.");
                     for (const h of hits) printHit(h);
                     if (page.counts && Object.keys(page.counts).length) {

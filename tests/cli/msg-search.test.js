@@ -118,6 +118,13 @@ describe("msg search", () => {
         });
     });
 
+    it("lists the files without a word", async () => {
+        await search(["msg", "search", "--type", "files"], (out) => {
+            assert.ok(out.hits.length > 0);
+            assert.ok(out.hits.every((h) => h.type === "file"));
+        });
+    });
+
     it("filters by period, date, sender and conversation", async () => {
         await search(["msg", "search", "duoc", "--last", "7d"], async (last) => {
             assert.deepEqual(

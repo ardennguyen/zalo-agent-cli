@@ -36,6 +36,7 @@ import {
     sniffImageExt,
     jpegTwinUrl,
     fetchJpegTwin,
+    fetchThumb,
     messageAttachment,
 } from "../../src/core/sync-v2/media.js";
 import { extractRenewedUrls } from "../../src/zalo/custom/renewlink.js";
@@ -1691,6 +1692,17 @@ describe("the JPEG copy Zalo serves of a JPEG XL picture", () => {
         assert.match((await fetchJpegTwin(att, { fetchImpl: reply(JXL_BYTES) })).error, /not a JPEG/);
         assert.match((await fetchJpegTwin(att, { fetchImpl: reply(jpeg), maxBytes: 10 })).error, /44 bytes/);
         assert.match((await fetchJpegTwin({ url: "https://cdn.example/a.jpg" })).error, /no JPEG copy/);
+    });
+
+    it("fetchThumb gives the small picture, and says why when there is none to show", async () => {
+        const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40)]);
+        const reply = (body, status = 200) => ({ fetchImpl: async () => new Response(body, { status }) });
+        const att = { url: "https://cdn.example/a.mp4", thumbUrl: "https://cdn.example/a-small.jpg" };
+        assert.deepEqual(await fetchThumb(att, reply(jpeg)), { bytes: jpeg, mime: "image/jpeg" });
+        assert.match((await fetchThumb({ url: att.url }, reply(jpeg))).error, /no small picture/);
+        assert.match((await fetchThumb(att, reply("<html>a page, not a picture</html>"))).error, /not a picture/);
+        assert.match((await fetchThumb(att, reply("", 404))).error, /could not be fetched/);
+        assert.match((await fetchThumb(att, { ...reply(jpeg), maxBytes: 10 })).error, /44 bytes/);
     });
 
     it("messageAttachment reads the cached row first, then the live message", () => {

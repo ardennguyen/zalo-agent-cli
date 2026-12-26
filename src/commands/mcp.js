@@ -54,6 +54,7 @@ import { createCloudVerifier } from "../core/cloud-verify.js";
 import { attachUnknownActs } from "../core/unknown-acts.js";
 import { attachVoiceText, voiceTextFile } from "../core/voice-text.js";
 import { createReadStateSync } from "../core/read-state.js";
+import { createConversationStateSync } from "../core/conversation-state.js";
 import { attachLastOnline } from "../core/last-online.js";
 import { attachControlEvents } from "../core/control-events.js";
 import { attachHiddenChatControls, hiddenChatsFor, hiddenEventView } from "../core/hidden-chats.js";
@@ -1943,6 +1944,15 @@ export function registerMCPCommands(program) {
                 ownId: activeAcc.ownId,
                 log: (line) => console.error(`[mcp] ${line}`),
                 onChange: (change) => clientEvents.readState(change),
+            });
+            // Archived, muted, labelled, auto-delete, pins and unread marks: read again after a handshake and kept
+            // current from the controls, for zalo_list_conversations `include: ["state"]`. Same in `listen`
+            // (src/core/conversation-state.js).
+            createConversationStateSync({
+                tap: socketTap,
+                getApi,
+                log: (line) => console.error(`[mcp] ${line}`),
+                onChange: (change) => clientEvents.conversationState?.(change),
             });
             // A user's last-online time as Zalo pushes it (602 online_status), kept for zalo_friend `last_online`
             // with `cached`, as in `listen` (src/core/last-online.js).

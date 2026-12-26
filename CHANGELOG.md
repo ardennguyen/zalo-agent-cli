@@ -47,8 +47,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   gone after the time Zalo shows it. Off by default, as the others.
 - **A reaction can be taken back**: `zalo_react` `remove: true`, `msg react <msgId> <threadId> --remove`.
 - **A picture can be quoted** (#107). `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or
-  doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture. Stickers, files, videos
-  and links are still refused.
+  doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture.
+- **Every other kind Zalo quotes can be quoted too**: voice messages, videos, files, stickers, links, contact cards and
+  locations.
+- **Jump to an old message**: `zalo_get_history` `around` and `msg history --around <msgId>` give the messages on both
+  sides of one, with `hasMore` and `hasNewer`. For a group and My Documents Zalo is asked for them, so the message need not
+  be in the cache.
+- **"Sending a file" can be shown** like typing: `msg typing --file` or `--folder` (`--client-id`, `--cancel`),
+  `zalo_conversation` `typing` with `file: true`.
+- **A report of a person can carry evidence**: their messages (`msg report --msg-id`, `zalo_conversation` `report`
+  `msgIds`) and pictures (`--image`).
 - **A phone call says whether it was missed** (#109). Its text is "Cuộc gọi" either way. `zalo_get_history`,
   `msg history --json` and the live messages (`zalo_get_messages`, `zalo_wait_for_message`, the webhook) now carry
   `phoneCall`: `{missed, reason, video, duration}`. `missed` means nobody took the call and `reason` says why
@@ -56,15 +64,46 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   one-to-one calls have it.
 - **`zalo_search_messages` takes `counts`** (#106): `false` leaves out the matches per type, the slow part of a search
   for a common word (the reply then has no `counts`). The default does not change.
+- **The conversation list can say what the account set on each conversation.** `zalo_list_conversations`
+  `include: ["state"]` and `conv recent --state` add `archived`, `mutedUntil`, `labels`, `markedUnread` and
+  `autoDeleteTtl`. A running `listen` or `mcp start` reads them after it connects and follows changes made on other
+  devices, so the list stays right after a reconnect. `zalo.db` gets three columns by itself.
+- **A chat's photos, files and links without a search word.** `zalo_search_messages` with `types` and no `query`, or
+  `msg search --type media`, pages them newest first, with the sender and date filters, each with its size, album and the
+  `media`, `file` or `link` that `details` gives in the history.
+- **Zalo's own galleries of a group and of My Documents** as the reads `group-media`, `group-media-recent`,
+  `mydocs-media` and `mydocs-media-recent`, and the sticker packs as `sticker-categories` (`read run`, `zalo_read`).
+  Not yet seen answering on a live account, and marked so.
+- **Only the small picture**: `zalo_view_media` `size: "thumb"`, without downloading the media.
+- **A sticker search with what a picker needs**: `zalo_sticker` `search` `details: true`, `msg sticker-list --details`
+  (category, type, picture).
+- **`conv mute -d` takes `1h`, `4h` and `8am`**, the times Zalo offers. `conv muted` and `zalo_conversation` `muted` say
+  `mutedUntil` and whether mentions and reminders are silent too.
 
 #### Changed
 
+- **Forwards go out as Zalo sends them.** Photos, files, GIFs, voice messages, videos, locations, stickers and links are
+  now shown as forwarded, keep their first source and go by the address they already have: nothing is uploaded, and a
+  photo or file no longer has to be downloaded first. The downloaded copy is uploaded only when Zalo no longer renews the
+  address (`uploaded: true`). The reply lists `sent` (`[{msgId, cliMsgId}]`).
+- **A message sent to a conversation with auto-delete on disappears like the ones sent from the phone.** Every send
+  carries the conversation's auto-delete time (`msg send-voice --ttl` still overrides it, 0 for none) and the group's
+  visibility.
+- **Photos carry their sizes and an album its layout**, so the receiver sees the album in shape while it loads.
 - **A page of a search for a common word comes back in milliseconds** (#106). With a `limit`, the newest messages are read
   first instead of collecting and sorting every match; a word common only long ago still comes from the index. The
   results and their order are the same.
+- **`conv pinned` and `zalo_conversation` `pinned` list the pins of both tabs**; those of archived conversations are also
+  named apart (`otherTabConvs`, `otherTab`).
+- **`conv archive --json` says `needSync`** instead of `needResync`, which looked for a field Zalo does not send; the
+  list is then read again, and `archived` is what it says.
 
 #### Fixed
 
+- **A reaction to a photo, sticker, file or other media names its kind**; it was always sent as one to a text.
+- **Pinned conversations in Zalo's order.** A list an earlier version stored upside down is put right by itself after the
+  next connect, and several conversations pinned at once keep their order.
+- **Pinning an archived conversation** pins it in the Other tab, where it is.
 - **`zalo_send_message` no longer drops an option without a word.** `quoteMsgId` and `urgency` now also work with the
   `text` of files (it goes out as its own message before them); with a sticker, voice message, video, link, card or QR,
   and with files that have no `text`, the call is refused and nothing is sent. So are a `text` with `cardUserId`, and

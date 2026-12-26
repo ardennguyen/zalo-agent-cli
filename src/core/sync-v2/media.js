@@ -387,6 +387,17 @@ export function messageAttachment(row, buffered = null) {
  */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60000;
 
+/** How long after a message was sent a 404 on its link may only mean that the CDN does not have the file yet. */
+export const LINK_SETTLE_MS = 3600_000;
+
+/**
+ * True when a message was sent within {@link LINK_SETTLE_MS} of now. A row whose time is missing, unreadable or further
+ * ahead than that counts as an old one: its 404 would otherwise never be remembered, and be asked for on every run.
+ */
+function justSent(row, now) {
+    return Math.abs(now - Number(row.timestamp)) <= LINK_SETTLE_MS;
+}
+
 /** Rows of the download queue read per query; the event loop is handed back between pages. */
 export const QUEUE_PAGE = 500;
 
@@ -1230,7 +1241,8 @@ export async function downloadSyncedMedia(opts = {}) {
                 }
                 // Only a status that says the object no longer exists is remembered; a lapsed-signature body, a
                 // timeout or a 5xx says nothing that lasts.
-                if (got.code === "not-found") deadLinks.add(url);
+                // A message just sent is the exception: its link answers 404 until Zalo's CDN has the file, then works.
+                if (got.code === "not-found" && !justSent(row, now)) deadLinks.add(url);
                 // 3. The CDN failed: zCloud, when the run has the source and the index lists the file.
                 if (!got.ok && cloudMiss) {
                     cloudFail(cloudMiss);

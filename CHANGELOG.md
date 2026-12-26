@@ -9,6 +9,19 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.3.1] — 2026-12-26
+
+#122 and #123 came from [@kenshei](https://github.com/kenshei).
+
+#### Fixed
+
+- **A picture just sent can be opened again.** For the first seconds Zalo's file server may answer 404 for a new
+  picture's link. That answer was remembered as final, so the picture could not be fetched later either. A 404 is now
+  remembered only for a message more than an hour old, or one whose time is unknown. A picture already remembered as
+  gone this way is asked for again by `sync-media --retry-dead`.
+- **Messages restored from the phone show their text styles.** `zalo_get_history` and `msg history --json` left out
+  `styles` for them, because their text sits in another place in the stored record.
+
 ## [4.3.0] — 2026-12-26
 
 #105 to #109 came from [@kenshei](https://github.com/kenshei).
@@ -1919,7 +1932,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.3.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.3.1...v3.0-dev
+[4.3.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.3.1
 [4.3.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.3.0
 [4.2.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.2.0
 [4.1.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.1.0

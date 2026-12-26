@@ -18,7 +18,7 @@ cp AGENTS.md CLAUDE.md   # then: wc -m AGENTS.md < 40000
 
 If you read nothing else, read these.
 
-1. **Run the pre-commit gate before every commit** — `npm run format && npm run lint && npm run format:check` and the test files the branch changed, all green, **on the owner's test server, never this PC**. Agents never run the full `npm test`; it runs at the release gate. → §6
+1. **Run the pre-commit gate before every commit** — `npm run format && npm run lint && npm run format:check` all green. **Tests run in this repo's CI** (push the branch), never on this PC and never on the owner's servers. → §6
 2. **Every commit is immediately followed by a push.** → §7
 3. **Never run `npm publish` by hand.** → §8
 4. **Never ask the user to run something you can run yourself**, except a Zalo network flow your sandbox cannot reach — then hand back one copy-pasteable command. → §5
@@ -166,7 +166,7 @@ Each reports success, or names the wrong cause. **Read [`docs/agent-notes.md` §
 
 ## 6. Pre-commit checklist (MANDATORY)
 
-Before **every** commit, the first three must pass, and `npm test` must pass at the release gate:
+Before **every** commit, the first three must pass; `npm test` must pass in CI before a merge and at the release gate:
 
 ```bash
 npm run format        # auto-fix first
@@ -175,9 +175,9 @@ npm run format:check  # must exit 0
 npm test              # must exit 0
 ```
 
-Do **not** commit if any fail. CI runs exactly these on Node 22 and Node 26 plus `--version` and `--help`. **Run them on the owner's test server** (tmpfs copy, one background call through the test queue, never polled; commands in `agent/docs/test-server.md`), never on this PC.
+Do **not** commit if any fail. CI runs exactly these on Node 22 and Node 26 plus `--version` and `--help`. **CI is where this repo's tests run**: push the branch and read the result. No test run, `npm ci` or measuring run goes to the owner's servers. For this repo that replaces the shared rule that sends suites to a test server. The first three commands are fine on this PC.
 
-**Agents never run the full suite** (`npm test`, `npm run test:unit`, `npm run test:cli`; owner 2026-12-08: "They should not do FULL TEST"): run only the test files the branch added or changed (`node --test <file>`, `--test-name-pattern=`). The full suite runs at the release gate and in CI.
+**Agents never start the test suite themselves** (`npm test`, `npm run test:unit`, `npm run test:cli`; owner 2026-12-08: "They should not do FULL TEST"): CI runs it on every push. A timing test that fails on a busy runner is rerun once, and the report says so.
 
 **If another session holds files under `src/` or `tests/`, do not run `npm run format`** — it rewrites their in-flight work. Run the three read-only steps and say so in the commit message.
 

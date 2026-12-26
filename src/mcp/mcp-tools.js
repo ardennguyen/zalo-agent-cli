@@ -3821,26 +3821,22 @@ export function registerTools(
                 if (action === "list") {
                     let result = null;
                     let note = null;
-                    try {
-                        if (page === undefined && count === undefined) {
-                            // No page asked: every page, one request at a time (src/core/list-all.js).
-                            const all = await allReminders(api, threadId, Number(threadType));
-                            result = all.reminders;
-                            note = all.paging.note;
-                        } else {
-                            // A group's page 2 and later carry the cursor of the page before, as Zalo pages them;
-                            // a DM's have none (Zalo always sends 0 there) and go by page number.
-                            result =
-                                Number(threadType) === THREAD_GROUP
-                                    ? await groupReminderPage(api, threadId, page ?? 1, count ?? 20)
-                                    : await api.getListReminder(
-                                          { page: page ?? 1, count: count ?? 20 },
-                                          threadId,
-                                          Number(threadType),
-                                      );
-                        }
-                    } catch {
-                        result = null;
+                    if (page === undefined && count === undefined) {
+                        // No page asked: every page, one request at a time (src/core/list-all.js).
+                        const all = await allReminders(api, threadId, Number(threadType));
+                        result = all.reminders;
+                        note = all.paging.note;
+                    } else {
+                        // A group's page 2 and later carry the cursor of the page before, as Zalo pages them;
+                        // a DM's have none (Zalo always sends 0 there) and go by page number.
+                        result =
+                            Number(threadType) === THREAD_GROUP
+                                ? await groupReminderPage(api, threadId, page ?? 1, count ?? 20)
+                                : await api.getListReminder(
+                                      { page: page ?? 1, count: count ?? 20 },
+                                      threadId,
+                                      Number(threadType),
+                                  );
                     }
                     const reminders = Array.isArray(result) ? result : [];
                     return ok({

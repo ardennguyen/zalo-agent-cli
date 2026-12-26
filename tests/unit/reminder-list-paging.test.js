@@ -59,6 +59,20 @@ describe("reminder list --page", () => {
         );
     });
 
+    it("a refusal is an error, not an empty list", async () => {
+        const refused = { __error: { code: 164, message: "Not a member" } };
+        await checkOffline(
+            ["reminder", "list", GROUP, "-t", "1", "--json"],
+            { responses: { "/api/board/listReminder": refused } },
+            (r) => {
+                // Red while the read's error was swallowed: exit 0 and [].
+                assert.equal(r.code, 1, r.all);
+                assert.match(r.all, /Not a member/);
+                assert.equal(/^\[\]$/m.test(r.stdout), false);
+            },
+        );
+    });
+
     it("a DM's page 2 goes by page number alone", async () => {
         await checkOffline(["reminder", "list", PEER, "-t", "0", "-p", "2", "--json"], {}, (r) => {
             assert.equal(r.code, 0, r.all);

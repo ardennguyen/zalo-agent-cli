@@ -21,6 +21,7 @@ import { checkErrorTable, ERROR_ANSWERS } from "../helpers/wire-diff/error-table
 import { getBoardItems, initDb } from "../../src/core/db.js";
 import { listOneOneBoard as reExported, syncBoards } from "../../src/core/sync-v2/board.js";
 import { FAKE, T0, expectGolden, openWire } from "../helpers/wire-diff/index.js";
+import { repeatFields } from "../../src/zalo/repeat-rule.js";
 import { boardMethods, boardCursor, boardPage, groupReminderPage, listOneOneBoard } from "../../src/zalo/api/boards.js";
 
 const AREA = "boards";
@@ -490,6 +491,66 @@ describe("wire: boards (src/zalo/api/boards.js)", () => {
             assert.equal(p.startTime, T0 + 5);
             assert.equal(p.repeat, 0);
             assert.equal(p.params, '{"title":"Old"}', "the title is kept when none is given");
+        });
+
+        it("editReminder group: a title edit keeps the days it repeats on and its only-me mark", async () => {
+            const rule = '["RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE;"]';
+            const current = {
+                id: 44,
+                color: -65536,
+                emoji: "🎂",
+                startTime: T0,
+                params: '{"title":"Old","onlyMe":1}',
+                repeat: 2,
+                repeatRule: ["RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE;"],
+                onlyMe: 1,
+            };
+            const edit = async (options) => {
+                const rec = await wire.run("editReminder", [{ topicId: 44, ...options }, GROUP, 1], {
+                    replies: { "/api/board/topic/getReminder": { data: current } },
+                    reply: current,
+                });
+                return rec.own.requests[1];
+            };
+            const kept = await edit({ title: "New" });
+            // Red if an edit sent the code alone again: Zalo then repeats it weekly on one day, for everyone.
+            assert.equal(kept.params.repeatRule, rule);
+            assert.equal(kept.params.onlyMe, 1);
+            assert.equal(kept.params.repeat, 2);
+            assert.equal(kept.params.params, '{"title":"New","onlyMe":1}');
+            assert.deepEqual(kept.paramsOrder.slice(-4), ["imei", "repeatRule", "onlyMe", "pinAct"]);
+
+            const same = await edit({ repeat: 2 });
+            assert.equal(same.params.repeatRule, rule, "weekly asked again keeps its days");
+            const daily = await edit({ repeat: 1, onlyMe: false });
+            assert.equal(daily.params.repeatRule, '["RRULE:FREQ=DAILY;INTERVAL=1;"]');
+            assert.equal(daily.params.onlyMe, 0);
+            assert.equal(daily.params.params, '{"title":"Old"}');
+            const none = await edit({ repeat: 0 });
+            assert.equal(none.params.repeat, 0);
+            assert.equal(none.params.repeatRule, "");
+        });
+
+        it("createReminder: days, yearly and only me go out beside the code; a plain one keeps its shape", async () => {
+            const send = async (options, thread, type) =>
+                (
+                    await wire.run("createReminder", [{ title: "T", startTime: T0, ...options }, thread, type], {
+                        reply: { id: 44 },
+                    })
+                ).own.requests[0].params;
+            const weekly = await send({ repeat: 2, days: ["fr", "MO"] }, GROUP, 1);
+            assert.equal(weekly.repeat, 2);
+            assert.equal(weekly.repeatRule, '["RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,FR;"]');
+            assert.equal(weekly.onlyMe, 0);
+            const yearly = JSON.parse((await send({ repeat: 4, onlyMe: true }, PEER, 0)).objectData);
+            assert.equal(yearly.repeat, 4);
+            assert.equal(yearly.repeatRule, '["RRULE:FREQ=YEARLY;INTERVAL=1;"]');
+            assert.equal(yearly.onlyMe, 1);
+            assert.deepEqual(yearly.params, { title: "T", onlyMe: 1 });
+            const plain = await send({ repeat: 1 }, GROUP, 1);
+            assert.equal("repeatRule" in plain || "onlyMe" in plain, false);
+            assert.throws(() => repeatFields({ repeat: 1, days: ["MO"] }), /weekly repeat only/);
+            assert.throws(() => repeatFields({ days: ["XX"] }), /not one of/);
         });
 
         it("editReminder DM: finds the reminder in the DM list, then oneone/update in the expected order", async () => {

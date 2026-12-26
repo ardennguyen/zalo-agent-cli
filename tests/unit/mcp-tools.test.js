@@ -1761,6 +1761,23 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         assert.deepEqual(calls, [[{ page: 2, count: 2 }, "u1", 0]]);
     });
 
+    it("zalo_reminder list says why it could not read, instead of an empty list", async () => {
+        const refuse = async () => {
+            throw new Error("Not a member");
+        };
+        const { server } = register({ api: { getListReminder: refuse } });
+        for (const paging of [{}, { page: 1 }]) {
+            const r = await server.call("zalo_reminder", {
+                action: "list",
+                threadId: "g1",
+                threadType: "group",
+                ...paging,
+            });
+            assert.equal(r.isError, true);
+            assert.match(r.content[0].text, /Not a member/);
+        }
+    });
+
     it("zalo_poll dispatches create, info, vote, unvote, add_options, lock, and share", async () => {
         const calls = [];
         const { server } = register({

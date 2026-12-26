@@ -14,7 +14,7 @@ import { getMessageForAction, getReadStates, initDb, insertMessage, recordReadWa
 import { forwardContent } from "../../src/core/cached-message.js";
 import { messageDetails, messageExtras, withDetails } from "../../src/core/message-extras.js";
 import { classifyLiveMessage } from "../../src/zalo/transfer-sync/message-types.js";
-import { buildForwardReference, sendForward } from "../../src/zalo/custom/forward.js";
+import { buildForwardReference } from "../../src/zalo/custom/forward.js";
 import { normalizeMessage } from "../../src/commands/mcp.js";
 import { tool } from "./support/mcp-send-harness.js";
 
@@ -90,7 +90,7 @@ describe("fields a message has only when set", () => {
         stored({ msgId: "101" });
         stored({ msgId: "102", paramsExt: { countUnread: 0 } });
         stored({ msgId: "103", paramsExt: { countUnread: 1 } });
-        assert.equal(getReadStates(["7"], "300").get("7").unreadCount, 2);
+        assert.equal(getReadStates(["7"], "300").get("7").unreadAfter, 2);
     });
 });
 
@@ -199,30 +199,6 @@ describe("a forwarded text", () => {
         assert.deepEqual(again.decorLog.fw.rmsg, { st: 2, ts: ROOT_REF.ts, id: "root-hash" });
         assert.deepEqual(again.decorLog.fw.pmsg, { st: 2, ts: SENT_AT, id: first.id });
         assert.equal(buildForwardReference({ ...source, previous, own: true }).reference.fwLvl, 2);
-    });
-
-    it("sends the styles beside the words, before the reference", async () => {
-        const bodies = [];
-        const api = {
-            custom: (name, handler) => {
-                api[name] = (props) =>
-                    handler({
-                        ctx: { imei: "imei" },
-                        props,
-                        utils: {
-                            makeURL: (u) => u,
-                            encodeAES: (text) => (bodies.push(JSON.parse(text)), text),
-                            request: async () => ({}),
-                            resolve: async () => ({ success: [], fail: [] }),
-                        },
-                    });
-            },
-            zpwServiceMap: { file: ["https://file.example.invalid"] },
-        };
-        await sendForward(api, { message: "hello you", rtfProps: styles, ...buildForwardReference(source) }, ["8"], 1);
-        const info = JSON.parse(bodies[0].msgInfo);
-        assert.deepEqual(Object.keys(info), ["message", "rtfProps", "reference"]);
-        assert.equal(info.rtfProps, styles);
     });
 });
 

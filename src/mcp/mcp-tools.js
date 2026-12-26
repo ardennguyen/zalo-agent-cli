@@ -1670,17 +1670,15 @@ export function registerTools(
                         .optional()
                         .describe("One exact sticker, e.g. `sticker.stickerId` of a received one"),
                     voiceUrl: z.string().url().optional().describe("Audio URL sent as a voice message"),
-                    voice: fileItemSchema()
-                        .optional()
-                        .describe("AAC/M4A file sent as a voice message: local path, {fileId}, {url} or {data, name}"),
+                    voice: fileItemSchema().optional().describe("AAC/M4A file sent as a voice message"),
                     video: z
                         .object({
                             source: z
                                 .union([z.string().min(1), fileSourceSchema()])
-                                .describe("Video: URL, local path, {fileId}, {url} or {data, name} (mp4)"),
+                                .describe("mp4: a URL, or as in `files`"),
                             thumbnail: z
                                 .union([z.string().min(1), fileSourceSchema()])
-                                .describe("Thumbnail image, given likewise"),
+                                .describe("Its picture, likewise"),
                             durationMs: z.number().int().min(0).optional().describe("Length in ms"),
                             width: z.number().int().min(1).optional().describe("Width in px (default 1280)"),
                             height: z.number().int().min(1).optional().describe("Height in px (default 720)"),
@@ -1719,7 +1717,7 @@ export function registerTools(
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()
-                        .describe("markdown (default: converted to Zalo formatting) or plain (sent as written)"),
+                        .describe("markdown (default) or plain (sent as written)"),
                     styles: z
                         .array(
                             z
@@ -2904,11 +2902,7 @@ export function registerTools(
                             "msgId of the message (from zalo_get_messages, zalo_get_history or zalo_send_message)",
                         ),
                     threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
-                    reaction: z
-                        .string()
-                        .min(1)
-                        .optional()
-                        .describe("Reaction code (see the tool description), not an emoji"),
+                    reaction: z.string().min(1).optional().describe("Reaction code, not an emoji"),
                     remove: z
                         .boolean()
                         .optional()

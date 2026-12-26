@@ -54,7 +54,15 @@ describe("quotedReply", () => {
             text: "the original words",
             timestamp: 1_750_000_000_000,
             hasAttachment: false,
+            type: "text",
         });
+    });
+
+    it("names the kind of the quoted message, and the words when only some are quoted", () => {
+        assert.equal(quotedReply(quote({ cliMsgType: 32 })).type, "photo");
+        assert.equal("type" in quotedReply(quote({ cliMsgType: 999 })), false, "a kind not known is left out");
+        assert.deepEqual(quotedReply(quote({ partialQuote: '{"pos":4,"len":8}' })).part, { start: 4, len: 8 });
+        assert.equal("part" in quotedReply(quote()), false);
     });
 
     it("says a quoted photo has an attachment", () => {

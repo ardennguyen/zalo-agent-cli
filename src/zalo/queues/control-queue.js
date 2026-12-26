@@ -93,24 +93,10 @@ const KNOWN = new Map([
                 "Zalo adds or removes the item in its My Cloud media list; the zCloud index follows the cloud queue (cmd 620/621), not this",
         },
     ],
-    [
-        "photo/renew_link",
-        {
-            kind: "renew-link",
-            ignored:
-                "the late answer to a link renewal another device made to forward media (matched by originalUrl to a waiting callback); this client reads renewlink's own reply and waits for none",
-        },
-    ],
-    [
-        "file/renew_link",
-        {
-            kind: "renew-link",
-            ignored:
-                "the late answer to a link renewal another device made to forward a file (matched by originalUrl to a waiting callback); this client reads renewlink's own reply and waits for none",
-        },
-    ],
-    // The late answer to a video forward's link renewal (matched by originalUrl): the listener settles the
-    // renewal a local video send waits on (src/zalo/api/upload.js `sendVideoFile`).
+    // The late answer to a forward's link renewal (matched by the original address): the listener settles the
+    // renewal a local send waits on (src/zalo/api/upload.js).
+    ["photo/renew_link", { kind: "renew-link", handler: "listener" }],
+    ["file/renew_link", { kind: "renew-link", handler: "listener" }],
     ["video/renew_link", { kind: "renew-link", handler: "listener" }],
     [
         "emoji_status",

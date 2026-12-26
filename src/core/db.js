@@ -503,7 +503,7 @@ export function initDb(dbPath) {
     // per person and conversation, not per message: a receipt covers every message up to the one it names.
     db.exec(
         `CREATE TABLE IF NOT EXISTS receipts (threadId TEXT NOT NULL, userId TEXT NOT NULL, seenMsgId TEXT,
-           deliveredMsgId TEXT, updatedAt INTEGER, PRIMARY KEY (threadId, userId)) WITHOUT ROWID`,
+           deliveredMsgId TEXT, updatedAt INTEGER, PRIMARY KEY (threadId, userId))`,
     );
     // The account owner's aliases for other users, as the last complete alias-list read gave them
     // (./contact-names.js). A snapshot: a row absent from it means no alias. Read by every command that names a person.
@@ -3148,7 +3148,7 @@ const RECEIPT_REACH = 500;
  */
 export function raiseOwnStatusUpTo({ threadId, ownId, msgId, status }) {
     if (!db) throw new Error("Database not initialized");
-    if (!/^\d{1,19}$/.test(String(msgId)) || BigInt(msgId) > 9223372036854775807n) return 0;
+    if (!/^\d{1,19}$/.test(String(msgId)) || BigInt(msgId) >= 1n << 63n) return 0;
     const ids = db
         .prepare(
             `SELECT msgId FROM (SELECT msgId, msgStatus, type FROM messages WHERE threadId = ? AND senderId = ?
@@ -3719,7 +3719,8 @@ const READ_SLACK_MS = 86_400_000;
  * after the watermark.
  *
  * `unreadAfter` counts cached messages only -- ids after the watermark that
- * someone other than this account sent, not recalled or deleted -- so it is a
+ * someone other than this account sent, not recalled or deleted, and not marked
+ * by Zalo as not counting (`countUnread` 0 in the row's record) -- so it is a
  * floor, and null when no watermark is known yet ("never told", not "all
  * read"). Own messages are told apart as everywhere else: the listener rewrites an
  * own message's raw sender "0" to this account's uid before it is stored.
@@ -3739,7 +3740,8 @@ export function getReadStates(threadIds, ownId) {
         `SELECT COUNT(*) AS n FROM messages
      WHERE threadId = ? AND timestamp >= ? AND msgId NOT GLOB '*[^0-9]*' AND msgId != ''
        AND CAST(msgId AS INTEGER) > CAST(? AS INTEGER)
-       AND COALESCE(senderId, '') != ? AND COALESCE(type, '') != 'deleted'`,
+       AND COALESCE(senderId, '') != ? AND COALESCE(type, '') != 'deleted'
+       AND instr(COALESCE(raw_data, ''), '"countUnread":0') = 0`,
     );
     const out = new Map();
     for (const threadId of threadIds) {

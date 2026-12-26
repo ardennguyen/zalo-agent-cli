@@ -227,6 +227,9 @@ function reactionSteps(uid, cmd, data) {
     return out;
 }
 
+/** What a forward can renew the address of. */
+const RENEWED_ACT_TYPES = new Set(["video", "file", "photo"]);
+
 /** A control's `data` as an object, parsing JSON text; anything else as it is. */
 function controlData(data) {
     if (typeof data !== "string") return data;
@@ -267,16 +270,18 @@ function controlSteps(uid, control) {
             { emit: "upload_attachment", args: [{ fileUrl: url, fileId }] },
         ];
     }
-    // A video forward's link renewal answered later (`video` / `renew_link`, data `[{originalUrl, renewUrl, error,
-    // destId, destType}]`): each item settles the renewal waiting on its original address (src/zalo/api/upload.js).
-    if (actType === "video" && content.act === "renew_link") {
+    // A forward's link renewal answered later (act `renew_link`): each item settles the renewal waiting on its original
+    // address (src/zalo/api/upload.js). `video` and `file` items are `{originalUrl, renewUrl, error, destId, destType}`,
+    // `photo` items `{img, normal, hd, thumb, errorCode, destId, destType}`, `img` the original address.
+    if (RENEWED_ACT_TYPES.has(actType) && content.act === "renew_link") {
+        const [from, to] = actType === "photo" ? ["img", "normal"] : ["originalUrl", "renewUrl"];
         const items = controlData(content.data);
         return (Array.isArray(items) ? items : [])
-            .filter((it) => it && typeof it.originalUrl === "string" && it.originalUrl)
+            .filter((it) => it && typeof it[from] === "string" && it[from])
             .map((it) => ({
                 settle: {
-                    fileId: `renew_link:${it.originalUrl}`,
-                    url: typeof it.renewUrl === "string" ? it.renewUrl : null,
+                    fileId: `renew_link:${it[from]}`,
+                    url: typeof it[to] === "string" && it[to] ? it[to] : null,
                     kind: "renew_link",
                     control: it,
                 },

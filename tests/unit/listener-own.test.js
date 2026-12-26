@@ -580,4 +580,23 @@ describe("upload settlement (601)", () => {
         const s = await r.ctx.uploadCallbacks.waitFor("renew_link:https://v.invalid/a.mp4", { timeoutMs: 1000 });
         assert.deepEqual([s.kind, s.url, s.data], ["renew_link", "https://v.invalid/b.mp4", item]);
     });
+
+    it("settles a file's and a photo's link renewal the same way, a refused one with no address", async () => {
+        const r = await rig();
+        await startKeyed(r);
+        const file = { originalUrl: "https://f.invalid/a.pdf", renewUrl: "https://f.invalid/b.pdf", error: 0 };
+        const photo = { img: "https://p.invalid/a.jpg", normal: "https://p.invalid/b.jpg", hd: "", errorCode: 0 };
+        const refused = { img: "https://p.invalid/c.jpg", errorCode: 5 };
+        const renew = (act_type, items) => ({ content: { act_type, act: "renew_link", data: JSON.stringify(items) } });
+        r.sock.push(601, 0, ok({ controls: [renew("file", [file]), renew("photo", [photo, refused])] }));
+        const settled = (url) => r.ctx.uploadCallbacks.waitFor(`renew_link:${url}`, { timeoutMs: 1000 });
+        const [f, p, no] = [
+            await settled(file.originalUrl),
+            await settled(photo.img),
+            await settled(refused.img).catch((e) => e),
+        ];
+        assert.deepEqual([f.kind, f.url, f.data], ["renew_link", file.renewUrl, file]);
+        assert.deepEqual([p.kind, p.url, p.data], ["renew_link", photo.normal, photo]);
+        assert.deepEqual([no.url, no.data], [null, refused]);
+    });
 });

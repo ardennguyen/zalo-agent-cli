@@ -14,9 +14,13 @@
  */
 import { errorCodeOf } from "../zalo/errors.js";
 import { personNameFields } from "./contact-names.js";
+import { friendDetails, requestDetails } from "./people-details.js";
 
 /** The recommendations feed's item type for a request someone sent us. */
 export const RECEIVED_FRIEND_REQUEST = 2;
+
+/** The recommendations feed's item type for a person Zalo suggests. */
+export const SUGGESTED_FRIEND = 1;
 
 /** Zalo's code for "this account has no open sent friend requests" (`/api/friend/requested/list`). */
 export const NO_SENT_REQUESTS = 112;
@@ -133,15 +137,23 @@ const names = (uid, u) => personNameFields(uid, u);
  * Requests we sent, from `getSentFriendRequest()` (an object keyed by userId).
  *
  * @param {Record<string, object>|null|undefined} res
+ * @param {{details?: boolean}} [opts] - `details` adds the picture, the business mark and the source (people-details.js)
  * @returns {Array<{userId: string, displayName: string|null, alias: string|null, zaloName: string|null, message: string, requestedAt: string|null}>}
  */
-export function sentRequestsFrom(res) {
+export function sentRequestsFrom(res, { details = false } = {}) {
     return Object.entries(res && typeof res === "object" ? res : {}).map(([userId, r]) => ({
         userId: String(r?.userId ?? userId),
         ...names(r?.userId ?? userId, r),
         message: r?.fReqInfo?.message ?? "",
         requestedAt: toIso(r?.fReqInfo?.time),
+        ...(details && requestDetails(r, r?.fReqInfo?.src)),
     }));
+}
+
+/** The people in `getFriendRecommendations()`'s feed of one item type. */
+function recommended(res, type) {
+    const items = Array.isArray(res?.recommItems) ? res.recommItems : [];
+    return items.map((i) => i?.dataInfo).filter((d) => d && Number(d.recommType) === type && d.userId);
 }
 
 /**
@@ -149,23 +161,48 @@ export function sentRequestsFrom(res) {
  * "received friend request", newest first. Suggestions are left out.
  *
  * @param {{recommItems?: Array<{dataInfo?: object}>}|null|undefined} res
+ * @param {{details?: boolean}} [opts] - `details` adds the picture, the business mark and the source (people-details.js)
  * @returns {Array<{userId: string, displayName: string|null, alias: string|null, zaloName: string|null, message: string, receivedAt: string|null, seen: boolean}>}
  */
-export function receivedRequestsFrom(res) {
-    const items = Array.isArray(res?.recommItems) ? res.recommItems : [];
-    return items
-        .map((i) => i?.dataInfo)
-        .filter((d) => d && Number(d.recommType) === RECEIVED_FRIEND_REQUEST && d.userId)
+export function receivedRequestsFrom(res, { details = false } = {}) {
+    return recommended(res, RECEIVED_FRIEND_REQUEST)
         .map((d) => ({
             userId: String(d.userId),
             ...names(d.userId, d),
             message: d.recommInfo?.message ?? "",
             receivedAt: toIso(d.recommTime),
             seen: Boolean(d.isSeenFriendReq),
+            ...(details && requestDetails(d, d.recommInfo?.source)),
             _t: Number(d.recommTime) || 0,
         }))
         .sort((a, b) => b._t - a._t)
         .map(({ _t, ...rest }) => rest);
+}
+
+/**
+ * The people Zalo suggests as friends, from `getFriendRecommendations()`, in Zalo's order. Received requests are left
+ * out.
+ *
+ * `details` also gives `recommSrc` and `recommType`, which the `recommend-remove` write takes to drop a suggestion.
+ *
+ * @param {{recommItems?: Array<{dataInfo?: object}>}|null|undefined} res
+ * @param {{details?: boolean, limit?: number}} [opts] - no limit: every suggestion
+ * @returns {{total: number, suggestions: Array<{userId: string, displayName: string|null, alias: string|null, zaloName: string|null}>}}
+ */
+export function suggestionsFrom(res, { details = false, limit } = {}) {
+    const all = recommended(res, SUGGESTED_FRIEND);
+    return {
+        total: all.length,
+        suggestions: (Number(limit) > 0 ? all.slice(0, limit) : all).map((d) => ({
+            userId: String(d.userId),
+            ...names(d.userId, d),
+            ...(details && {
+                ...requestDetails(d, d.recommInfo?.source),
+                recommSrc: d.recommSrc ?? null,
+                recommType: d.recommType,
+            }),
+        })),
+    };
 }
 
 /**
@@ -190,9 +227,10 @@ export function friendStatusFrom(res, userId) {
  *
  * @param {Array<object>|null|undefined} list - `getAllFriends()`
  * @param {number|null} [limit] - the most to return; omitted, null or <= 0 = every friend
+ * @param {{details?: boolean}} [opts] - `details` adds the picture, the birthday and the marks (people-details.js)
  * @returns {{total: number, friends: Array<{userId: string, displayName: string|null, alias: string|null, zaloName: string|null, lastActionTime: number|null}>}}
  */
-export function friendsFrom(list, limit) {
+export function friendsFrom(list, limit, { details = false } = {}) {
     const all = Array.isArray(list) ? list : [];
     const sorted = [...all].sort((a, b) => (b?.lastActionTime || 0) - (a?.lastActionTime || 0));
     return {
@@ -201,6 +239,7 @@ export function friendsFrom(list, limit) {
             userId: String(f.userId),
             ...names(f.userId, f),
             lastActionTime: f.lastActionTime || null,
+            ...(details && friendDetails(f)),
         })),
     };
 }

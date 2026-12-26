@@ -859,3 +859,48 @@ describe("the MCP-run sync stages", () => {
         assert.equal(existsSync(join(ROOT, "media")) || stats.downloaded === 0, true);
     });
 });
+
+describe("zalo_group details", () => {
+    const answers = {
+        getGroupInviteBoxList: {
+            total: 1,
+            invitations: [
+                {
+                    groupInfo: { groupId: GROUP, name: "G", avt: "https://pic.example/g.jpg", totalMember: 12 },
+                    inviterInfo: { id: PEER, dName: "Peer", avatar: "https://pic.example/p.jpg" },
+                    expiredTs: 1_790_000_000_000,
+                },
+            ],
+        },
+        getPendingGroupMembers: {
+            users: [
+                { uid: "31", dpn: "A", avatar: "https://pic.example/1.jpg", user_submit: { uid: "32", dpn: "B" } },
+                { uid: "33", dpn: "C" },
+            ],
+        },
+    };
+    const call = async (args) => (await tools({ api: fakeApi(answers).api }).call("zalo_group", args)).body;
+
+    it("invite_boxes adds the group's picture and size, the inviter and the expiry, only when asked", async () => {
+        const plain = await call({ action: "invite_boxes" });
+        assert.deepEqual(Object.keys(plain.invitations[0]), ["groupId", "name", "inviterName"]);
+        const { invitations } = await call({ action: "invite_boxes", details: true });
+        assert.deepEqual(invitations[0], {
+            ...plain.invitations[0],
+            avatar: "https://pic.example/g.jpg",
+            totalMember: 12,
+            inviterId: PEER,
+            inviterAvatar: "https://pic.example/p.jpg",
+            expiresAt: "2026-09-21T14:13:20.000Z",
+        });
+    });
+
+    it("pending adds the picture and who added the person, null when they asked themselves", async () => {
+        const plain = await call({ action: "pending", groupId: GROUP });
+        assert.equal("addedBy" in plain.users[0], false);
+        const { users } = await call({ action: "pending", groupId: GROUP, details: true });
+        assert.equal(users[0].avatar, "https://pic.example/1.jpg");
+        assert.deepEqual(users[0].addedBy, { userId: "32", displayName: "B", alias: null, zaloName: "B" });
+        assert.deepEqual([users[1].avatar, users[1].addedBy], [null, null]);
+    });
+});

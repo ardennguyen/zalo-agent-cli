@@ -21,8 +21,10 @@ import {
     readSentRequests,
     receivedRequestsFrom,
     sentRequestsFrom,
+    suggestionsFrom,
     toIso,
 } from "../../src/core/friend-requests.js";
+import { requestSource } from "../../src/core/people-details.js";
 
 describe("toIso", () => {
     it("reads a small number as seconds and a large one as milliseconds", () => {
@@ -190,5 +192,85 @@ describe("undo wording and the sent-requests read", () => {
         await assert.rejects(readSentRequests(api(Object.assign(new Error("other"), { code: 500 }))), /other/);
         const one = { 1: { userId: "1" } };
         assert.deepEqual(await readSentRequests(api(one)), one);
+    });
+});
+
+describe("details: what Zalo tells besides the name", () => {
+    const PIC = "https://pic.example/a.jpg";
+    const SHOP = { pkgId: 3, label: { EN: "Business" } };
+
+    it("a request source is a stable word, one word for the numbers Zalo words alike", () => {
+        const words = (...codes) => codes.map((c) => requestSource(c));
+        assert.deepEqual(words(40, 85, 91, 93, 94), Array(5).fill({ source: "phone" }));
+        assert.deepEqual(words(21, 31), Array(2).fill({ source: "group" }));
+        assert.deepEqual(words(32, 47, 86, 30, 41, 90), [
+            { source: "card" },
+            { source: "qr" },
+            { source: "username" },
+            { source: "chat" },
+            { source: "phonebook" },
+            { source: "suggestion" },
+        ]);
+    });
+
+    it("an unknown number keeps the number, and none given is null", () => {
+        assert.deepEqual(requestSource(777), { source: "other", sourceCode: 777 });
+        assert.deepEqual(requestSource("32"), { source: "card" });
+        for (const none of [undefined, null, 0, -1, "", "x"]) assert.deepEqual(requestSource(none), { source: null });
+    });
+
+    it("requests: the source is read from each side's own field", () => {
+        const received = {
+            recommItems: [
+                { dataInfo: { userId: "1", recommType: 2, avatar: PIC, bizPkg: SHOP, recommInfo: { source: 85 } } },
+            ],
+        };
+        const [r] = receivedRequestsFrom(received, { details: true });
+        assert.deepEqual([r.avatar, r.business, r.source], [PIC, true, "phone"]);
+        const [s] = sentRequestsFrom({ 2: { userId: "2", fReqInfo: { src: 555 } } }, { details: true });
+        assert.deepEqual([s.avatar, s.business, s.source, s.sourceCode], [null, false, "other", 555]);
+        // Red if the default reply grows.
+        for (const plain of [receivedRequestsFrom(received)[0], sentRequestsFrom({ 2: { fReqInfo: { src: 1 } } })[0]]) {
+            for (const k of ["avatar", "business", "source"]) assert.equal(k in plain, false, k);
+        }
+    });
+
+    it("friends: picture, birthday as Zalo writes it, business and official marks", () => {
+        const list = [
+            { userId: "1", avatar: PIC, sdob: "02/01/1990", bizPkg: SHOP, type: 0 },
+            { userId: "2", avatar: "", sdob: "", bizPkg: { pkgId: 0, label: null }, type: 1 },
+            { userId: "3", bizPkg: { pkgId: 3, label: null } },
+        ];
+        const pick = ({ avatar, birthday, business, official }) => [avatar, birthday, business, official];
+        assert.deepEqual(friendsFrom(list, null, { details: true }).friends.map(pick), [
+            [PIC, "02/01/1990", true, false],
+            [null, null, false, true],
+            [null, null, false, false],
+        ]);
+        assert.deepEqual(Object.keys(friendsFrom(list).friends[0]), [
+            "userId",
+            "displayName",
+            "alias",
+            "zaloName",
+            "lastActionTime",
+        ]);
+    });
+
+    it("suggestions: the type-1 items only, in Zalo's order, with what removing one takes", () => {
+        const d = (userId, recommType, extra) => ({
+            dataInfo: { userId, recommType, zaloName: "N" + userId, ...extra },
+        });
+        const feed = {
+            recommItems: [d("1", 1, { recommSrc: 1, recommInfo: { source: 41 } }), d("2", 2), d("3", 1), null],
+        };
+        const plain = suggestionsFrom(feed);
+        assert.equal(plain.total, 2);
+        assert.deepEqual(plain.suggestions[0], { userId: "1", displayName: "N1", alias: null, zaloName: "N1" });
+        assert.equal(plain.suggestions[1].userId, "3");
+        const one = suggestionsFrom(feed, { details: true, limit: 1 });
+        assert.deepEqual([one.total, one.suggestions.length], [2, 1]);
+        const { source, recommSrc, recommType, avatar } = one.suggestions[0];
+        assert.deepEqual([source, recommSrc, recommType, avatar], ["phonebook", 1, 1, null]);
+        assert.deepEqual(suggestionsFrom(null), { total: 0, suggestions: [] });
     });
 });

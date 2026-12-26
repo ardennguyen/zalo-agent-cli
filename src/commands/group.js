@@ -8,9 +8,9 @@ import { getApi } from "../core/zalo-client.js";
 import { recordGroupInfoMembers } from "../core/known-ids.js";
 import { getInviteBoxInfo } from "../zalo/custom/group-invite.js";
 import { getGroupHistory } from "../zalo/custom/group-history.js";
-import { groupMemberUids } from "../core/group-members.js";
+import { fetchMemberNames, groupMemberUids, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { allGroupBlocked, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
-import { aliasFirst, ensureAliases, nameFor, senderNameFields } from "../core/contact-names.js";
+import { aliasFirst, ensureAliases, nameFor, personNameFields, senderNameFields } from "../core/contact-names.js";
 import { success, error, info, warning, output } from "../utils/output.js";
 import { parseIntOption, parseIntAtLeast } from "../utils/parse-options.js";
 import { cliFileItems, withCliFiles } from "../utils/cli-files.js";
@@ -250,14 +250,32 @@ export function registerGroupCommands(program) {
     group
         .command("members <groupId>")
         .description("List group members")
-        .action(async (groupId) => {
+        .option("--details", "Also each member's name, picture and role (asks Zalo for every profile, 50 at a time)")
+        .action(async (groupId, opts) => {
             try {
                 // Shared with zalo_get_group_members (src/core/group-members.js):
                 // the uids come out of memVerList, since memberIds is always [].
                 openActiveCache(); // a disbanded group found here is recorded (src/core/group-exit.js)
-                const { uids: memberUids, totalMember } = await groupMemberUids(getApi(), groupId);
+                const group = await groupMemberUids(getApi(), groupId);
+                const { uids: memberUids, totalMember } = group;
                 // This account's ids for its members: the commands that follow with one are not refused (known-ids.js).
                 recordCliKnownIds(memberUids);
+                if (opts.details) {
+                    const got = await fetchMemberNames(getApi(), memberUids, { batchSize: MEMBER_BATCH });
+                    if (got.errors.length) warning(`Some members' profiles could not be read: ${got.errors[0]}`);
+                    if (memberUids.length) await ensureAliases(getApi());
+                    const members = memberUids.map((uid) => ({
+                        userId: uid,
+                        ...personNameFields(uid, { zaloName: got.zaloNames.get(uid) ?? null }),
+                        avatar: got.avatars.get(uid) ?? null,
+                        role: memberRole(group, uid),
+                    }));
+                    output(members, program.opts().json, () => {
+                        info(`${totalMember} member(s):`);
+                        for (const m of members) console.log(`  ${m.userId}  ${m.displayName ?? "?"}  [${m.role}]`);
+                    });
+                    return;
+                }
                 output(memberUids, program.opts().json, () => {
                     if (memberUids.length === 0) {
                         info(`0 members`);

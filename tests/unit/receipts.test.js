@@ -582,7 +582,10 @@ describe("createDeliveredReceipts — the listener's automatic receipts", () => 
         reaction(PEER, "8000000000901", false);
         await receipts.tellReactions();
         fail = () => {
-            throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+            throw Object.assign(new Error("The operation was aborted due to timeout"), {
+                name: "TimeoutError",
+                code: 23,
+            });
         };
         reaction(PEER, "8000000000906", false);
         await receipts.tellReactions();

@@ -66,7 +66,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A quick message can have a picture**: `quick-msg add|update --photo <path>`, and `file` or `filePath` in
   `zalo_quick_message`.
 - **Reactions received are acknowledged as delivered** every half hour, as Zalo does; `--no-delivered-receipts` turns it
-  off with the others.
+  off with the others, and a refusal from Zalo ends it until the next start.
 - **A reaction can be taken back**: `zalo_react` `remove: true`, `msg react <msgId> <threadId> --remove`.
 - **A picture can be quoted** (#107). `msg send --quote` and `zalo_send_message`'s `quoteMsgId` accept a photo, GIF or
   doodle, in a 1-1 conversation or a group, sent as Zalo does it, so the reply shows the picture. Stickers, files, videos

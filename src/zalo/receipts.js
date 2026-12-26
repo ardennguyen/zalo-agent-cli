@@ -36,6 +36,7 @@
  */
 import { boundUtils } from "./kernel/bound.js";
 import { THREAD_TYPE } from "./enums.js";
+import { ZaloApiError } from "./errors.js";
 
 const THREAD_USER = THREAD_TYPE.USER;
 const THREAD_GROUP = THREAD_TYPE.GROUP;
@@ -323,6 +324,12 @@ export function liveReceiptTarget(msg) {
     };
 }
 
+/**
+ * Whether Zalo answered and said no (an error code, or HTTP 4xx), not a timeout, a lost network or a server fault. Only
+ * our own error class counts: an aborted request's error has a numeric `code` too.
+ */
+const isRefusal = (e) => e instanceof ZaloApiError && (e.code !== null || (e.status >= 400 && e.status < 500));
+
 // ---- the listener's automatic delivered receipts -----------------------------
 
 /**
@@ -389,6 +396,7 @@ export function createDeliveredReceipts({
     /** Reactions not yet told, by group id; "" holds every 1-1 conversation's. */
     const reactions = new Map();
     let reactionTimer = null;
+    let reactionsRefused = false;
 
     const say = (line) => {
         try {
@@ -398,7 +406,8 @@ export function createDeliveredReceipts({
         }
     };
 
-    /** Tell the reactions collected so far: one call for the 1-1 conversations, one per group. A failed one is dropped. */
+    /** Tell the reactions collected so far: one call for the 1-1 conversations, one per group. One that did not get
+     * through is dropped; one Zalo refused ends them for the rest of the process, so it is not asked again and again. */
     async function tellReactions() {
         clearTimeout(reactionTimer);
         reactionTimer = null;
@@ -410,7 +419,16 @@ export function createDeliveredReceipts({
                 const signal = AbortSignal.timeout(timeoutMs);
                 await sendReactionsDelivered(getApi(), { reactionIds, groupId: groupId || null, signal });
             } catch (e) {
-                say(`reactions' delivered receipt failed: ${e?.message || e}`);
+                if (!isRefusal(e)) {
+                    say(`reactions' delivered receipt failed: ${e?.message || e}`);
+                    continue;
+                }
+                reactionsRefused = true;
+                clearTimeout(reactionTimer);
+                reactionTimer = null;
+                reactions.clear();
+                say(`reactions' delivered receipts are off until a restart: Zalo refused one (${e?.message || e})`);
+                return;
             }
         }
     }
@@ -418,7 +436,7 @@ export function createDeliveredReceipts({
     /** Collect one listener reaction event for the next round. Never throws. */
     function queueReaction(reaction) {
         const id = reaction?.data?.msgId;
-        if (!enabled || stopped || !isId(id)) return false;
+        if (!enabled || stopped || reactionsRefused || !isId(id)) return false;
         const key = reaction.isGroup ? String(reaction.threadId ?? "") : "";
         if (reaction.isGroup && !key) return false;
         const ids = reactions.get(key) ?? [];

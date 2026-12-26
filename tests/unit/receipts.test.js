@@ -571,6 +571,44 @@ describe("createDeliveredReceipts — the listener's automatic receipts", () => 
         assert.equal(off.sent.length, 0, "--no-delivered-receipts covers them");
     });
 
+    it("stops telling reactions once Zalo refuses it, and only then", async () => {
+        const lines = [];
+        let fail = () => {
+            throw new Error("fetch failed");
+        };
+        const { sent, receipts, listener } = setup({ log: (l) => lines.push(l), respond: () => fail() });
+        const reaction = (threadId, msgId, isGroup) =>
+            listener.emit("reaction", { threadId, isGroup, isSelf: false, data: { msgId } });
+        reaction(PEER, "8000000000901", false);
+        await receipts.tellReactions();
+        fail = () => {
+            throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        };
+        reaction(PEER, "8000000000906", false);
+        await receipts.tellReactions();
+        assert.equal(sent.length, 2);
+
+        fail = () => ({ zaloError: { code: 114, message: "Invalid" } });
+        reaction(PEER, "8000000000902", false);
+        reaction(GRID, "8000000000903", true);
+        await receipts.tellReactions();
+        assert.equal(
+            sent.length,
+            3,
+            "a lost network or a timeout did not end it; the refusal does, for the groups too",
+        );
+        assert.match(lines.at(-1), /off until a restart/);
+
+        fail = () => ({ status: 0 });
+        reaction(PEER, "8000000000904", false);
+        assert.equal(receipts.queueReaction({ threadId: PEER, data: { msgId: "8000000000905" } }), false);
+        await receipts.tellReactions();
+        assert.equal(sent.length, 3, "never asked again");
+        listener.emit("message", dmIncoming());
+        await receipts.flush();
+        assert.equal(sent.at(-1).path, "/api/message/deliveredv2", "the messages' receipts go on");
+    });
+
     it("bounds its memory when Zalo stops answering", async () => {
         const h = harness({ respond: () => new Promise(() => {}) });
         const receipts = createDeliveredReceipts({ getApi: () => h.api, delayMs: 0, maxPending: 10, log: () => {} });

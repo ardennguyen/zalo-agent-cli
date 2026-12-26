@@ -1064,7 +1064,7 @@ chủ vắng mặt: hiện ra, đừng báo chuông. Sự kiện của chat ẩn
 | `board` | `action`, `kind`, `itemId`, `title`, `userId`, `isSelf` | `action`: `created`, `updated`, `removed`, `pinned`, `unpinned`, `reordered`, `changed` (đọc lại bảng tin), `accepted`, `declined`; `kind`: `note`, `link`, `pinned_message`, `poll`, `reminder` hoặc null |
 | `reminder_due` | `reminderId`, `when` (`now`, `in_30_minutes`, `in_1_day`), `title`, `startTime` | Nhắc hẹn đến giờ |
 | `conversation_state` | các trường đã đổi | Cuộc trò chuyện được ghim, tắt thông báo, lưu trữ, gắn nhãn, đặt tự xóa, hoặc chặn sao chép và chuyển tiếp (`blockSharing`) |
-| `account_state_changed` | `what`, và `changed` (`[{setting, value}]`) với `settings` | Đọc lại danh sách đó. `what`: `settings`, `labels`, `quick_messages`, `auto_reply`, `catalog`, `devices`, `aliases`, `profile`, `bank_accounts`, `blocked_official_accounts`, `stickers` |
+| `account_state_changed` | `what`, và `changed` (`[{setting, value}]`) với `settings` | Đọc lại danh sách đó. `what`: `settings`, `labels`, `quick_messages`, `auto_reply`, `catalog`, `devices`, `aliases`, `profile`, `bank_accounts`, `blocked_official_accounts`, `stickers`, `hidden_chats` (chỉ khi `hiddenChats: "include"`) |
 | `presence` | `userId`, `lastOnline` | Lần cuối trực tuyến của một người, mỗi người tối đa một lần mỗi phút; không có khi tài khoản ẩn trạng thái của mình |
 | `resync` | | Không đọc lại được hết các thay đổi lúc máy chủ vắng mặt: đọc lại bạn bè, nhóm, nhãn và cài đặt |
 

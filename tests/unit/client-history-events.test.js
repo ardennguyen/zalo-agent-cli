@@ -868,6 +868,14 @@ describe("clientEvents: what other people and the account's other devices change
         );
     });
 
+    it("hidden chats changed: only for a client that shows them", () => {
+        const shown = clientEvents({ mode: "include" });
+        assert.equal(shown.events.hiddenChats(), true);
+        assert.equal(shown.all()[0].what, "hidden_chats");
+        assert.equal(clientEvents({ mode: "exclude" }).events.hiddenChats(), false);
+        assert.equal(clientEvents({ mode: "contentless" }).events.hiddenChats(), false);
+    });
+
     it("presence: at most once a minute per person", (t) => {
         t.mock.timers.enable({ apis: ["Date"], now: 1_790_000_000_000 });
         const { events, all } = clientEvents();

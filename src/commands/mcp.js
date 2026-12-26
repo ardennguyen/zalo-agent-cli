@@ -1999,7 +1999,13 @@ export function registerMCPCommands(program) {
             });
             // Hidden chats hidden, unhidden or their PIN changed or removed on another device (601 `hidden_chat`).
             // Same in `listen` and `mcp start`.
-            attachHiddenChatControls({ tap: socketTap, set: hidden, getApi, readControls });
+            attachHiddenChatControls({
+                tap: socketTap,
+                set: hidden,
+                getApi,
+                readControls,
+                onChange: () => clientEvents.hiddenChats(),
+            });
             // End-to-end encrypted messages this client cannot read: the first is named in the log, the rest counted.
             const undecryptable = createUndecryptableNotice({ log: (line) => console.error(`[mcp] ${line}`) });
             const selfHeal = createSelfHeal({

@@ -154,6 +154,14 @@ const REASONS = new Map([
     ...[127, 221].map((code) => [code, "rate_limited"]),
     ...[121, 123, 128, 129, 130].map((code) => [code, "spam_flagged"]),
     [803, "banned"],
+    // What was sent does not fit.
+    [200, "file_too_large"],
+    [207, "file_too_small"],
+    [208, "image_too_small"],
+    [307, "auto_reply_limit"],
+    [309, "active_auto_reply_limit"],
+    [820, "duplicate_keyword"],
+    [821, "size_not_supported"],
 ]);
 
 /**

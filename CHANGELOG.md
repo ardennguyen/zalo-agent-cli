@@ -47,7 +47,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   (`listen --events settings`), `block_sharing_changed` and `poll_changed` (`--events conversation`); in `clientEvents`
   they are `account_state_changed`, `conversation_state` (`blockSharing`) and `board`.
 - **A refusal says why in one word**: `blocked`, `you_blocked_them`, `strangers_refused`, `not_allowed`,
-  `account_deactivated`, `rate_limited`, `spam_flagged` or `banned`, in the error text with Zalo's number and on the
+  `account_deactivated`, `rate_limited`, `spam_flagged`, `banned`, `file_too_large`, `file_too_small`, `image_too_small`,
+  `auto_reply_limit`, `active_auto_reply_limit`, `duplicate_keyword` or `size_not_supported`, in the error text with Zalo's number and on the
   library error's `reason`. On `spam_flagged` and `banned`, stop sending. Zalo's own words come in the session's language
   when it sends them so.
 - **A quick message can have a picture**: `quick-msg add|update --photo <path>`, and `file` or `filePath` in

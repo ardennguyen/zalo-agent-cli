@@ -270,6 +270,11 @@ export function createClientEvents({
             });
         },
 
+        /** The set of hidden chats changed, for a client that shows them; any other is not told that there are some. */
+        hiddenChats() {
+            return hiddenMode() === "include" ? this.account("hidden_chats") : false;
+        },
+
         /** Someone's last-online time, at most once a minute each. */
         presence({ userId, lastOnline }) {
             const id = String(userId ?? "");

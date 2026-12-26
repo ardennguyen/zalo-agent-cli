@@ -81,7 +81,7 @@ export const AUTO_REPLY_META = {
         "This account's auto-reply rules. list (read-only), create (content), update (autoReplyId and what changes), delete (guarded).",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(AUTO_REPLY_ACTIONS)).describe("Operation"),
+            action: z.enum(Object.keys(AUTO_REPLY_ACTIONS)).describe("Rule operation"),
             autoReplyId: z.string().min(1).optional().describe("Rule id from list"),
             content: z.string().min(1).max(2000).optional().describe("Reply text"),
             enabled: z.boolean().optional().describe("New rule: true"),
@@ -157,7 +157,7 @@ export const QUICK_MESSAGE_META = {
         "This account's quick messages (texts inserted on `/keyword`). list (read-only), add (keyword, title), update (quickMessageId and what changes), remove (quickMessageIds; guarded), enable and disable (the feature).",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(QUICK_MESSAGE_ACTIONS)).describe("Operation"),
+            action: z.enum(Object.keys(QUICK_MESSAGE_ACTIONS)).describe("List operation"),
             quickMessageId: z.string().min(1).optional().describe("Id from list"),
             quickMessageIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Ids from list (remove)"),
             keyword: z.string().min(1).max(50).optional().describe("Shortcut after /"),
@@ -278,7 +278,7 @@ export const CATALOG_META = {
         "Zalo Shop catalogs and products. Read-only: list, products, product. Changing: create, rename, add_product, update_product (only what changes), upload_photo (returns a URL for photoUrls), register. Guarded: delete (with its products), delete_product.",
     inputSchema: z
         .object({
-            action: z.enum(Object.keys(CATALOG_ACTIONS)).describe("Operation"),
+            action: z.enum(Object.keys(CATALOG_ACTIONS)).describe("Shop operation"),
             catalogId: z.string().min(1).optional().describe("Catalog id from list"),
             productId: z.string().min(1).optional().describe("Product id (product, update_product)"),
             productIds: z.array(z.string().min(1)).min(1).max(100).optional().describe("Product ids (delete_product)"),

@@ -228,9 +228,8 @@ describe("a restore against the fake phone", () => {
         const seen = events.filter((e) => e.phase === "state").map((e) => e.progress);
         const phases = seen.map((p) => p.phase).filter((p, i, all) => p !== all[i - 1]);
         assert.deepEqual(phases, ["waiting-for-phone", "preparing", "running", "paused", "running", "done"]);
-        const [first] = seen;
-        assert.ok(first.askedAt > 0 && first.askEndsAt > first.askedAt, "when it was asked, and when that ends");
         const last = seen.at(-1);
+        assert.ok(last.askedAt > 0 && last.confirmedAt > 0);
         assert.deepEqual([last.percent, last.done, last.total, last.complete], [100, 2, 2, true]);
         const percents = seen.map((p) => p.percent).filter((p) => p !== null);
         assert.deepEqual(
@@ -421,6 +420,29 @@ describe("a restore against the fake phone", () => {
                 "the open session is released as cancelled",
             );
             assert.equal(getSyncState("lastSyncOkAt"), null, "a cut-short run settled nothing");
+        });
+
+        it("while the phone shows the prompt, when it was asked and when that ends are known", async () => {
+            const ctl = new AbortController();
+            const seen = [];
+            const { result } = await run(
+                { outcome: "silent" },
+                {
+                    signal: ctl.signal,
+                    waitMs: 600_000,
+                    onStatus: (e) => {
+                        if (e.progress) seen.push(e.progress);
+                        if (e.progress?.askEndsAt) ctl.abort();
+                    },
+                },
+            );
+            const prompt = seen.find((p) => p.askEndsAt);
+            assert.equal(prompt.phase, "waiting-for-phone");
+            assert.equal(prompt.percent, null);
+            assert.ok(prompt.askEndsAt - prompt.askedAt >= 600_000);
+            assert.equal(result.reason, "cancelled");
+            assert.equal(seen.at(-1).phase, "cancelled");
+            assert.equal(lastRun().unfinished, false, "nobody confirmed: nothing was left half done");
         });
 
         it("a signal that was already stopped asks for nothing at all", async () => {

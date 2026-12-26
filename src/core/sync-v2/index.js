@@ -841,6 +841,7 @@ export class SyncV2 {
         beat.unref?.();
         this._progress = progress;
         this._nothingToAsk = false;
+        opts.onStatus?.({ phase: "state", detail: "", progress: progress.snapshot() });
         let res;
         try {
             res = await this._restoreRun(opts);

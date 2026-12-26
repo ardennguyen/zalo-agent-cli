@@ -15,6 +15,13 @@
 
 import { noteProfiles, pickName } from "./contact-names.js";
 import { getGroupInfoWatched } from "./group-exit.js";
+import { avatarOf } from "./people-details.js";
+
+/**
+ * How many member ids are asked for per request when a whole group is described. The session puts them in the request
+ * URL, and Zalo asks in bounded batches too; 50 is the batch the group commands already use for `getGroupInfo`.
+ */
+export const MEMBER_BATCH = 50;
 
 /**
  * A group's member uids, the way `group members` lists them.
@@ -28,8 +35,8 @@ import { getGroupInfoWatched } from "./group-exit.js";
  *
  * @param {object} api - logged-in session
  * @param {string} groupId
- * @returns {Promise<{found: boolean, name: string|null, uids: string[], totalMember: number}>}
- *   `found` is false when Zalo's answer does not include the group at all;
+ * @returns {Promise<{found: boolean, name: string|null, uids: string[], totalMember: number, creatorId: string|null,
+ *   adminIds: string[]}>} `found` is false when Zalo's answer does not include the group at all;
  *   `totalMember` is Zalo's own count, which can exceed `uids.length`
  */
 export async function groupMemberUids(api, groupId) {
@@ -44,7 +51,26 @@ export async function groupMemberUids(api, groupId) {
     const memVerList = groupData?.memVerList || [];
     const uids = memVerList.map((mv) => mv.split("_")[0]).filter(Boolean);
     const totalMember = groupData?.totalMember ?? uids.length;
-    return { found: Boolean(groupData), name: groupData?.name ?? null, uids, totalMember };
+    return {
+        found: Boolean(groupData),
+        name: groupData?.name ?? null,
+        uids,
+        totalMember,
+        creatorId: groupData?.creatorId ? String(groupData.creatorId) : null,
+        adminIds: Array.isArray(groupData?.adminIds) ? groupData.adminIds.map(String) : [],
+    };
+}
+
+/**
+ * What a member is in the group.
+ *
+ * @param {{creatorId: string|null, adminIds: string[]}} group - from {@link groupMemberUids}
+ * @param {string} uid
+ * @returns {"owner"|"admin"|"member"}
+ */
+export function memberRole(group, uid) {
+    if (uid === group.creatorId) return "owner";
+    return group.adminIds.includes(uid) ? "admin" : "member";
 }
 
 /**
@@ -58,7 +84,8 @@ export async function groupMemberUids(api, groupId) {
  *
  * Each profile goes into the contact book (src/core/contact-names.js noteProfiles): its `displayName` is the name
  * this account knows the member by when it differs from their own `zaloName`. `names` is the name to show, alias
- * first (the owner's alias, else that contact name, else the Zalo name); `zaloNames` is the member's own name.
+ * first (the owner's alias, else that contact name, else the Zalo name); `zaloNames` is the member's own name;
+ * `avatars` is the member's picture.
  *
  * Never throws. A batch that fails leaves its uids unnamed and is reported in
  * `errors`, and the batches after it still run.
@@ -66,11 +93,13 @@ export async function groupMemberUids(api, groupId) {
  * @param {object} api - logged-in session
  * @param {string[]} uids
  * @param {{batchSize?: number}} [opts] - ids per request; all of them in one request by default
- * @returns {Promise<{names: Map<string, string>, zaloNames: Map<string, string>, errors: string[]}>} for those found
+ * @returns {Promise<{names: Map<string, string>, zaloNames: Map<string, string>, avatars: Map<string, string>,
+ *   errors: string[]}>} for those found
  */
 export async function fetchMemberNames(api, uids, { batchSize = Infinity } = {}) {
     const names = new Map();
     const zaloNames = new Map();
+    const avatars = new Map();
     const errors = [];
     const size = Number.isFinite(batchSize) && batchSize > 0 ? Math.floor(batchSize) : uids.length;
     for (let i = 0; i < uids.length; i += size) {
@@ -84,11 +113,13 @@ export async function fetchMemberNames(api, uids, { batchSize = Infinity } = {})
             for (const [uid, profile] of byUid) {
                 const picked = pickName(uid, { ...profile, alias: undefined });
                 if (picked.zaloName) zaloNames.set(uid, picked.zaloName);
+                const avatar = avatarOf(profile);
+                if (avatar) avatars.set(uid, avatar);
                 if (picked.name && picked.source !== "uid") names.set(uid, picked.name);
             }
         } catch (e) {
             errors.push(e?.message || String(e));
         }
     }
-    return { names, zaloNames, errors };
+    return { names, zaloNames, avatars, errors };
 }

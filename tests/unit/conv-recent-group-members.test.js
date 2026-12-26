@@ -235,6 +235,24 @@ describe("group members lists the uids in memVerList", () => {
         });
     });
 
+    it("--details --json gives each member's name, picture and role", async () => {
+        const net = answer({ ...LISTED, totalMember: 3, creatorId: MEMBERS[0], adminIds: [MEMBERS[1]] });
+        net.responses["/api/social/group/members"] = {
+            profiles: { [`${MEMBERS[0]}_0`]: { zaloName: "Lan", avatar: "https://pic.example/a.jpg" } },
+        };
+        await checkOffline(["--json", "group", "members", GROUP, "--details"], net, (r) => {
+            const out = jsonOf(r);
+            assert.deepEqual(
+                out.map((m) => [m.userId, m.zaloName, m.avatar, m.role]),
+                [
+                    [MEMBERS[0], "Lan", "https://pic.example/a.jpg", "owner"],
+                    [MEMBERS[1], null, null, "admin"],
+                    [MEMBERS[2], null, null, "member"],
+                ],
+            );
+        });
+    });
+
     it("the count line is Zalo's totalMember, then one uid per line", async () => {
         await checkOffline(["group", "members", GROUP], answer({ ...LISTED, totalMember: 5 }), (r) => {
             assert.match(r.stdout, /5 member\(s\):/, r.all);

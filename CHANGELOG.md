@@ -21,6 +21,17 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   `checkRanges`.
 - **Messages say whom they tag, and pictures which album they belong to.** `zalo_get_history` and `msg history --json`
   carry `mentions` (also on live messages) and `album` (`{id, index, count}`).
+- **Contacts can be shown as Zalo shows them.** `details: true` (off by default, so an agent's replies do not grow) adds:
+  - `zalo_friend` `list`: `avatar`, `birthday`, `business`, `official`; `received_requests` and `sent_requests`:
+    `avatar`, `business` and `source`, where the request came from (`phone`, `group`, `card`, `qr`, `username`, ...; a
+    number with no word yet is `other` with `sourceCode`).
+  - `zalo_get_group_members`: `avatar` and `role` (`owner`, `admin`, `member`).
+  - `zalo_group` `invite_boxes`: `avatar`, `totalMember`, `inviterId`, `inviterAvatar`, `expiresAt`; `pending`: `avatar` and
+    `addedBy`.
+
+  `group members --details` gives the same as the tool, and `friend recommendations` and `friend sent-requests` with
+  `--json` carry `source` beside the fields they already had.
+- **`zalo_friend` `suggestions`** lists the people Zalo suggests as friends (`limit`, `details`).
 - **`clientEvents` also tells who is typing**: a `typing` event (`threadId`, `userId`, `action` `typing` or `fsending`),
   gone after the time Zalo shows it. Off by default, as the others.
 - **A reaction can be taken back**: `zalo_react` `remove: true`, `msg react <msgId> <threadId> --remove`.

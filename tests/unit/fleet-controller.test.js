@@ -295,7 +295,7 @@ describe("controller routes", () => {
         const first = await call(`/accounts/${A}/logout`, { method: "POST" });
         assert.equal(first.status, 409);
         assert.equal(first.body.confirmationRequired, true);
-        assert.match(first.body.effect, /phone/);
+        assert.match(first.body.effect, /^Signs this device out .* at Zalo \(the phone stops listing it\)/);
         assert.deepEqual(calls, [], "the first call changes nothing");
         const t = first.body.confirmToken;
         assert.equal(

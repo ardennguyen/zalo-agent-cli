@@ -61,11 +61,12 @@ export const CONFIRM_TTL_MS = 2 * 60_000;
 /** What each guarded action ends, in the words the CLI's guard uses. */
 export const GUARDED_EFFECTS = Object.freeze({
     logout:
-        "Ends this machine's Zalo session for the account (its saved login is deleted; chat history stays). " +
-        "It does not sign the device out on the phone: the phone's device list is what revokes it.",
+        "Signs this device out of the account at Zalo (the phone stops listing it) and deletes its saved login here; " +
+        "chat history stays. The next use needs a new QR login.",
     remove:
         "Stops the account's daemon, logs it out and removes it from this machine for good: its credentials, its " +
-        "local database and media, its keys (crypto-shred), its port and its env file. Zalo itself is not changed.",
+        "local database and media, its keys (crypto-shred), its port and its env file. The active account's device is also signed out at Zalo; another " +
+        "account's stays in the phone's device list.",
 });
 
 const ACCOUNT_ID = /^[1-9][0-9]{0,30}$/;

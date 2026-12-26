@@ -41,6 +41,8 @@ The slow download queue was reported and first fixed by [@kenshei](https://githu
 - **An active phone is no longer taken for an idle one.** Zalo's status 1 means active; it started the clock that ends a
   sync when the phone stays idle.
 - **"Your phone is signed out of Zalo" is no longer reported as this account's own sign-out** (`NOT_SIGNED_IN`).
+- **The fleet controller's question before a logout says what a logout does since 3.0:** it signs the device out at Zalo.
+  It said the phone would still list it.
 
 ## [4.3.1] — 2026-12-26
 

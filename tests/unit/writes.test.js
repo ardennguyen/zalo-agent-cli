@@ -185,6 +185,14 @@ const CASES = [
         "POST",
         { uids_seen: ["u1"] },
     ],
+    [
+        "sticker-sets-update",
+        { stickerCates: [5, 3], version: 9 },
+        "sticker",
+        "/api/message/sticker/personalized/update",
+        "GET",
+        { version: 9, sticker_cates: [5, 3], imei: IMEI },
+    ],
     ["oa-block", { oaId: "o1" }, "profile", "/api/social/oa/block", "POST", { oaid: "o1" }],
     ["oa-unblock", { oaId: "o1" }, "profile", "/api/social/oa/unblock", "POST", { oaid: "o1" }],
     [

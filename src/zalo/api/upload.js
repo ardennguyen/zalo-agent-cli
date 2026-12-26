@@ -60,6 +60,7 @@ import { FORWARD_TYPE, mentionsOf } from "./messages.js";
 import { stripImageMetadata } from "../strip-metadata.js";
 import { settingsForSend } from "../custom/send-settings.js";
 import { albumLayout } from "../format/album-layout.js";
+import { uploadWatcher } from "../upload-watch.js";
 
 /** The chunk size when the server names none we can use. */
 export const DEFAULT_CHUNK_SIZE = 256000;
@@ -401,14 +402,16 @@ const gifEndpoint = (group) => ({
  * @param {{item: object, bytes: Buffer}} g - the GIF and its bytes
  * @param {boolean} group
  * @param {object} params - the message params, without `totalChunk` and `chunkId`
+ * @param {ReturnType<typeof uploadWatcher>} watch
  * @returns {Promise<object>} the reply of the chunk that finished the upload
  */
-async function sendGifChunks(s, g, group, params) {
+async function sendGifChunks(s, g, group, params, watch) {
     const total = Math.max(1, Math.ceil(g.bytes.length / GIF_CHUNK_SIZE));
     const def = gifEndpoint(group);
     let finished = null;
     let last = null;
     const send = async (chunkId) => {
+        watch.signal?.throwIfAborted();
         const start = (chunkId - 1) * GIF_CHUNK_SIZE;
         const bytes = g.bytes.subarray(start, Math.min(start + GIF_CHUNK_SIZE, g.bytes.length));
         const r = await s.call(def, {
@@ -417,6 +420,7 @@ async function sendGifChunks(s, g, group, params) {
             bytes,
         });
         last = r.data;
+        watch.took(g.item.fileName, bytes.length);
         if (!finished && (r.code === 0 || r.data?.isFinish)) finished = r.data;
     };
     const rest = Array.from({ length: total - 1 }, (_, i) => i + 1);
@@ -634,11 +638,12 @@ function awaitUrls(s, { route, id, size, replay, cfg, fileName, upload, signal }
  *
  * @param {import("../api.js").Session} s
  * @param {object} item - from {@link inspect}
- * @param {{group: boolean, threadId: string, cfg: ReturnType<typeof uploadSettings>, signal?: AbortSignal}} where
+ * @param {{group: boolean, threadId: string, cfg: ReturnType<typeof uploadSettings>, signal?: AbortSignal,
+ *   watch?: ReturnType<typeof uploadWatcher>}} where
  * @returns {Promise<{item: object, clientId: number, reply: object, urls: object|null, wait: Promise<object>|null}>}
  *   `wait` resolves to the URL(s) when they come later (a file, or a photo whose reply had none)
  */
-async function uploadChunks(s, item, { group, threadId, cfg, signal }) {
+async function uploadChunks(s, item, { group, threadId, cfg, signal, watch }) {
     const route = item.route;
     const def = chunkEndpoint(route, group, item.upload);
     const clientId = s.nextClientId();
@@ -666,7 +671,9 @@ async function uploadChunks(s, item, { group, threadId, cfg, signal }) {
         const read = reading.then(() => argsOf(chunkId));
         reading = read.catch(() => {});
         const args = await read;
+        signal?.throwIfAborted();
         const reply = await s.call(def, args);
+        watch?.took(item.fileName, args.bytes.length);
         return { ...reply, ...chunkState(route, reply), args };
     };
 
@@ -721,19 +728,26 @@ async function uploadChunks(s, item, { group, threadId, cfg, signal }) {
     return { item, clientId, reply: data, urls: null, wait };
 }
 
+/** One signal of two, the second optional. */
+const anySignal = (own, callers) => (callers ? AbortSignal.any([own, callers]) : own);
+
+/** Bytes of all the items. */
+const sizeOf = (items) => items.reduce((n, it) => n + it.size, 0);
+
 /**
  * Upload every photo and file of a send, one file after another (a file's settlement wait does not hold up the
  * next upload), then wait for every URL.
  *
  * @param {import("../api.js").Session} s
  * @param {object[]} items
- * @param {{group: boolean, threadId: string, cfg: ReturnType<typeof uploadSettings>}} where
+ * @param {{group: boolean, threadId: string, cfg: ReturnType<typeof uploadSettings>,
+ *   watch: ReturnType<typeof uploadWatcher>}} where
  * @returns {Promise<Array<{item: object, clientId: number, reply: object, urls: object}>>}
  */
 async function uploadAll(s, items, where) {
     // A failure anywhere ends the other files' waits too, so no timer outlives the call.
     const giveUp = new AbortController();
-    const at = { ...where, signal: giveUp.signal };
+    const at = { ...where, signal: anySignal(giveUp.signal, where.watch.signal) };
     const uploads = [];
     try {
         for (const item of items) uploads.push(await uploadChunks(s, item, at));
@@ -741,6 +755,7 @@ async function uploadAll(s, items, where) {
         for (const u of uploads) {
             if (u.item.route === "file") u.checksum = await md5Of(u.item.file, u.item.size);
         }
+        at.signal.throwIfAborted();
     } catch (e) {
         giveUp.abort(e);
         throw e;
@@ -999,7 +1014,12 @@ export function uploadMethods(s) {
         const items = (await inspect(s.ctx, files, cfg)).map((it) =>
             it.route === "gif" ? { ...it, route: "file", fileType: "others" } : it,
         );
-        const uploads = await uploadAll(s, items, { group, threadId: String(threadId), cfg });
+        const uploads = await uploadAll(s, items, {
+            group,
+            threadId: String(threadId),
+            cfg,
+            watch: uploadWatcher(sizeOf(items)),
+        });
         return uploads.map(uploadResult);
     }
 
@@ -1053,7 +1073,8 @@ export function uploadMethods(s) {
 
     /** Upload the items and send each, filling `responses.attachment` as each goes out. */
     async function sendItems(items, { group, thread, cfg, desc, mentions = [], responses, own }) {
-        const where = { group, threadId: thread, cfg };
+        const watch = uploadWatcher(sizeOf(items));
+        const where = { group, threadId: thread, cfg, watch };
         const uploads = await uploadAll(
             s,
             items.filter((it) => it.route !== "gif"),
@@ -1140,7 +1161,7 @@ export function uploadMethods(s) {
                 totalChunk: 1,
                 chunkId: 1,
             };
-            const reply = await sendGifChunks(s, g, group, params);
+            const reply = await sendGifChunks(s, g, group, params, watch);
             responses.attachment.push(stamped(reply, g.clientId));
         }
         return responses;
@@ -1186,14 +1207,18 @@ export function uploadMethods(s) {
         }
         const group = t === THREAD_TYPE.GROUP;
         const thread = String(threadId);
-        const where = { group, threadId: thread, cfg };
+        const watch = uploadWatcher(sizeOf(thumb ? [video, thumb] : [video]));
+        const where = { group, threadId: thread, cfg, watch };
         // The message's clientId comes first: the uploads draw theirs after it.
         const clientId = String(s.nextClientId());
 
         // One upload after the other, each waiting for its address before the next begins.
         const giveUp = new AbortController();
         const upload = async (item) => {
-            const u = await uploadChunks(s, item, { ...where, signal: giveUp.signal });
+            const u = await uploadChunks(s, item, {
+                ...where,
+                signal: anySignal(giveUp.signal, watch.signal),
+            });
             return u.urls ?? (await u.wait);
         };
         let videoUrl;
@@ -1226,6 +1251,7 @@ export function uploadMethods(s) {
         }
         if (renewsOnForward(s.ctx)) Object.assign(info, await renewedVideo(s, { thread, group, clientId }, info));
         const own = await settingsForSend(s, thread, group, options.ttl);
+        watch.signal?.throwIfAborted();
         const params = group ? { grid: thread, visibility: own.visibility } : { toId: thread, imei: s.ctx.imei };
         params.ttl = own.ttl;
         params.zsource = ZSOURCE_FORWARD_VIDEO;

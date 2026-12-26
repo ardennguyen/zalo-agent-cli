@@ -17,6 +17,7 @@ import { muteDetails, muteUntil, noteConversationState } from "../core/conversat
 import { parseReportReason, REPORT_REASONS } from "../utils/cli-args.js";
 import {
     AUTO_DELETE_TTLS,
+    setAutoDelete,
     SEEN_ANCHOR_SCAN_DEPTH,
     forgetConversation,
     newestMessageAnchor,
@@ -471,7 +472,7 @@ export const CONVERSATION_ACTIONS = {
         needs: ["threadId", "ttl"],
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
-            await ctx.api.updateAutoDeleteChat(AUTO_DELETE_TTLS[a.ttl], a.threadId, type);
+            await setAutoDelete(ctx.api, { ttl: AUTO_DELETE_TTLS[a.ttl], threadId: a.threadId, type });
             noteConversationState({
                 threadId: a.threadId,
                 threadType: ctx.threadTypeName(type),
@@ -625,7 +626,7 @@ export const CONVERSATION_META = {
             threadType: z.enum(["dm", "group"]).optional().describe("dm or group (omit to infer)"),
             allowUnknown: allowUnknownInput(),
             durationSeconds: z.number().int().min(-1).optional().describe("mute: seconds (-1 = until unmuted)"),
-            ttl: z.enum(Object.keys(AUTO_DELETE_TTLS)).optional().describe("auto_delete: 1d, 7d, 14d or off"),
+            ttl: z.enum(Object.keys(AUTO_DELETE_TTLS)).optional().describe("auto_delete: how long"),
             pin: z.string().optional().describe("Refused unless allowPinArgument; use the secureUrl"),
             newPin: z.string().optional().describe("Refused unless allowPinArgument"),
             orphans: z.boolean().optional().describe("forget: every conversation no longer the account's"),

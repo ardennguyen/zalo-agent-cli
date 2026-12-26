@@ -62,7 +62,7 @@ Guarded actions are marked (G). Required arguments follow each action.
 | `hide` / `unhide` (G) | `threadIds` (all DMs or all groups) |
 | `hidden_pin` | set or change the hidden-chat PIN (by the secure page) |
 | `hidden_pin_reset` (G) | removes the PIN and, as Zalo does, deletes every hidden conversation |
-| `auto_delete` | `ttl`: 1d, 7d, 14d or off |
+| `auto_delete` | `ttl`: 1h, 1d, 7d, 14d or off |
 | `delete` (G) | the history on Zalo for this account |
 | `forget` (G) | this machine's copy only; `orphans: true` for every conversation the account no longer has |
 | `typing` | typing indicator (not to a stranger's DM) |

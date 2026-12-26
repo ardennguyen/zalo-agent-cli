@@ -2053,7 +2053,11 @@ export function getAttachmentMessages(opts = {}) {
         limit = 500,
         before = null,
     } = opts;
-    const where = ["has_attachment = 1"];
+    // Across all conversations the rows come newest first from the time index, page after page. The unary plus keeps the
+    // planner off the attachment index, with which it read and sorted every attachment for each page. The time index is
+    // there once the search index is built.
+    const byTime = !threadId && !Array.isArray(msgIds) && getSyncState("searchIndexReady") === "1";
+    const where = [byTime ? "+has_attachment = 1" : "has_attachment = 1"];
     const params = [];
     if (onlyMissing) where.push("localPath IS NULL");
     // A file a download already sorted as gone costs nothing again unless the caller asks to look once more.
@@ -2071,7 +2075,7 @@ export function getAttachmentMessages(opts = {}) {
     if (Number.isFinite(until)) (where.push("timestamp <= ?"), params.push(until));
     // The next page after the last row of the previous one (newest first, the message id breaking ties).
     if (before && Number.isFinite(Number(before.timestamp))) {
-        where.push("(timestamp < ? OR (timestamp = ? AND msgId < ?))");
+        where.push("timestamp <= ? AND (timestamp < ? OR msgId < ?)");
         params.push(Number(before.timestamp), Number(before.timestamp), String(before.msgId));
     }
     params.push(limit);

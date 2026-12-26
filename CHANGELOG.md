@@ -9,6 +9,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **`sync-media` starts much sooner on a large cache.** The list of files still missing is read a page at a time, and every
+  page read and sorted all attachments again: 3.3 s a page with 250,000 of them. A page now takes about 12 ms.
+
 ## [4.3.0] — 2026-12-26
 
 #105 to #109 came from [@kenshei](https://github.com/kenshei).

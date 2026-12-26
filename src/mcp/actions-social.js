@@ -456,18 +456,12 @@ export const GROUP_EXTRA_INPUTS = {
     file: fileInput("'avatar'"),
     link: z.string().url().optional().describe("Invite link https://zalo.me/g/... (join, link_preview)"),
     settings: z
-        .object(
-            Object.fromEntries(
-                Object.entries(SETTING_FLAGS).map(([, key]) => [key, z.boolean().optional().describe("true or false")]),
-            ),
-        )
+        .object(Object.fromEntries(Object.entries(SETTING_FLAGS).map(([, key]) => [key, z.boolean().optional()])))
         .strict()
         .optional()
-        .describe(
-            "settings: flags to change (true or false), the rest kept: blockName, signAdminMsg, enableMsgHistory, joinAppr (off is guarded), lockCreatePost, lockCreatePoll, lockSendMsg, lockViewMember, setTopicOnly",
-        ),
+        .describe("settings: flags to change, the rest kept (joinAppr off is guarded)"),
     page: z.number().int().min(1).optional().describe("This page only (blocked, link_preview, invite_info)"),
     limit: z.number().int().min(1).max(200).optional().describe("Page size (blocked 50, invite_info 10)"),
-    details: z.boolean().optional().describe("invite_boxes, pending: also pictures, member count, expiry, who added"),
+    details: z.boolean().optional().describe("invite_boxes, pending: add avatars, size, expiry, who added"),
     blockFutureInvites: z.boolean().optional().describe("delete_invite: refuse future invites"),
 };

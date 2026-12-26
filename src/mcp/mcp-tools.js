@@ -2987,7 +2987,7 @@ export function registerTools(
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 groupId: z.string().min(1).describe("The group's threadId"),
-                details: z.boolean().optional().describe("Also `avatar` and `role` (owner, admin, member)"),
+                details: z.boolean().optional().describe("Add `avatar` and `role`"),
             }),
         },
         async ({ groupId, details }) => {
@@ -4541,10 +4541,7 @@ export function registerTools(
                     message: z.string().optional().describe("send: request message"),
                     alias: z.string().max(200).optional().describe("alias: nickname ('' removes it)"),
                     limit: z.number().int().min(1).optional().describe("list, alias_list, suggestions: max entries"),
-                    details: z
-                        .boolean()
-                        .optional()
-                        .describe("list, requests, suggestions: also picture, marks, birthday or request source"),
+                    details: z.boolean().optional().describe("Lists: add avatar, marks, birthday, request source"),
                     ...FRIEND_EXTRA_INPUTS,
                     confirm: confirmInput("'reject', 'undo', 'remove' and 'block'"),
                     ticket: ticketInput(),

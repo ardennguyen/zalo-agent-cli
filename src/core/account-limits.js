@@ -137,6 +137,8 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
     const fileSource = file?.fromSettings ? "zalo" : "default";
     return {
         recallSeconds: from(num(s.chat?.time_undomsg), 300),
+        recall: { messages: from(num(f.max_msg_per_recall), 50) },
+        select: { messages: from(num(f.limit_selected_item), 100) },
         autoDeleteMs: autoDeleteTimes(f.ttl?.durations, row, pkgId),
         quickMessages: {
             max: quickMessageCount(quick.max_creation_quantity, row, pkgId),
@@ -239,6 +241,33 @@ export function assertWithin(api, given) {
         const max = limitOf(limits).value;
         const size = sizeOf(check, v);
         if (size > max) throw new Error(`${what} takes at most ${max} ${unit} (${size} given). Nothing was sent.`);
+    }
+}
+
+/**
+ * Refuse a recall Zalo would refuse: more messages at once than it takes, or one sent too long ago. The time is checked
+ * only where the account's settings carry it.
+ *
+ * @param {object} api - logged-in session
+ * @param {Array<number|null|undefined>} sentAt - when each message was sent (epoch ms), null when not known
+ * @param {number} [now]
+ * @throws {Error} starting with RECALL_TOO_MANY or RECALL_TOO_LATE
+ */
+export function assertRecall(api, sentAt, now = Date.now()) {
+    const { recall, recallSeconds } = accountLimits(sessionSettings(api));
+    const max = recall.messages.value;
+    if (sentAt.length > max) {
+        throw new Error(
+            `RECALL_TOO_MANY: at most ${max} messages can be recalled at once (${sentAt.length} given). Nothing was recalled.`,
+        );
+    }
+    if (recallSeconds.source !== "zalo") return;
+    const late = sentAt.filter((t) => Number(t) > 0 && now - Number(t) > recallSeconds.value * 1000).length;
+    if (late) {
+        throw new Error(
+            `RECALL_TOO_LATE: a message can be recalled for ${recallSeconds.value} s after it was sent; ` +
+                `${late} of ${sentAt.length} is older. Nothing was recalled.`,
+        );
     }
 }
 

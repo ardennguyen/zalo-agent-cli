@@ -25,7 +25,7 @@ Read-only. Lists the pending gaps (windows when the connection to Zalo was down,
 
 - Always pass a `requestId`, and reuse the same one with the same arguments when retrying after a timeout, so a retry never starts a second sync.
 - `fullResync: true` (messages) asks the phone for every conversation in full: a long run for a cache that looks incomplete, not a default. `shardSize` (1 to 30) makes smaller batches.
-- It returns a job at once. Poll `zalo_sync_status` `{jobId}` every few seconds; it never starts or repeats anything. `progress.phase` `waiting-for-phone`: the owner must tap before `askEndsAt`; `paused`: ask him to open Zalo on the phone.
+- It returns a job at once. Poll `zalo_sync_status` `{jobId}` every few seconds; it never starts or repeats anything. `progress.phase` `waiting-for-phone`: the owner must tap before `askEndsAt` (when they ask for it again, `zalo_sync` `{resend: <jobId>}`, not before `resendAt`); `paused`: ask him to open Zalo on the phone.
 - `completed` means the runner returned, not that everything was restored: read `result.reason` (partial, timeout, socket loss).
 - The last ten jobs are kept in memory until the server restarts.
 - `WARMING`: the socket is waking; retry after `retryAfterSec`.

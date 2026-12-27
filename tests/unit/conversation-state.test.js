@@ -3,10 +3,12 @@
  * the 601 controls, and shown with a list (zalo_list_conversations `include: ["state"]`). Ids and names are invented.
  */
 import { SANDBOX_HOME } from "../helpers/sandbox.js";
+import { harness, sessionOk } from "../helpers/web-call.js";
 import { after, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
+import { storedBlockSharing } from "../../src/core/block-sharing.js";
 import { getConvState, getSyncState, initDb, upsertConvState, upsertThread } from "../../src/core/db.js";
 import {
     conversationStateReader,
@@ -43,8 +45,10 @@ after(() => {
     }
 });
 
-/** An account's lists; each may be replaced. */
+/** An account's lists; each may be replaced. The list of conversations that block sharing is a raw request. */
 const account = (over = {}) => ({
+    ...harness(() => sessionOk({ convers: [{ destId: G2, isGroup: 1, isActor: 1 }] })).api,
+    getOwnId: () => "100",
     getPinConversations: async () => ({ conversations: [`g${G2}`], otherTabConvs: [`g${G}`] }),
     getUnreadMark: async () => ({ data: { convsGroup: [], convsUser: [{ id: U, ts: 5 }] } }),
     getArchivedChatList: async () => ({ items: [{ id: G, type: 1 }], version: 9 }),
@@ -191,6 +195,19 @@ describe("changes made on another device", () => {
             { threadId: G, threadType: "group", mutedUntil: (at + 3600) * 1000 },
             { threadId: U, threadType: "dm", autoDeleteTtl: 604800000 },
         ]);
+    });
+
+    it("block sharing is kept, by whom, and told by the control's own event only", async () => {
+        const { sync, changes, control } = running(account());
+        await sync.refresh(["blockSharing"]);
+        assert.deepEqual(changes, [{ threadId: G2, threadType: "group", blockSharing: true }]);
+        assert.equal(storedBlockSharing().get(G2).byMe, true);
+        changes.length = 0;
+        const at = Date.now() + 1000;
+        const change = (d) => control("conv_settings", "update_block_sharing", { isGroup: 0, ts: at, ...d }, at);
+        change({ threadId: U, isEnabled: 1, fromId: "200" });
+        assert.equal(storedBlockSharing().get(U)?.byMe, false);
+        assert.deepEqual(changes, []);
     });
 
     it("a replayed control older than the list says nothing", async () => {

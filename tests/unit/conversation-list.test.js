@@ -51,6 +51,25 @@ const msg = (msgId, over = {}) =>
 const details = (type = "group", over = {}) =>
     conversationDetails({ threadId: "7", type, ...over }, { ownId: OWN, read: getReadStates(["7"], OWN).get("7") });
 
+describe("what a row says besides", () => {
+    it("the conversation blocks sharing, and by whom", () => {
+        const of = (blocked) => conversationDetails({ threadId: "7", type: "dm" }, { ownId: OWN, blocked });
+        assert.deepEqual(of(new Map([["7", { byMe: true }]])).blockSharing, { on: true, byMe: true });
+        assert.equal("blockSharing" in of(new Map()), false);
+        assert.equal("blockSharing" in of(null), false);
+    });
+
+    it("its newest message is known but not cached", () => {
+        msg("1");
+        const of = (lastGlobalId, lastUpdate) => details("dm", { lastGlobalId, lastUpdate }).notSynced;
+        assert.equal(of("9", 5000), true);
+        assert.equal(of("1", 1001), undefined, "it is cached");
+        assert.equal(of("9", 1001), undefined, "nothing newer than the cached one");
+        assert.equal(of(null, 5000), undefined, "no message is named");
+        assert.equal(of("0", 5000), undefined);
+    });
+});
+
 describe("the message a row previews", () => {
     const row = (over) => ({
         msgId: "1",
@@ -60,6 +79,21 @@ describe("the message a row previews", () => {
         timestamp: 5,
         type: "text",
         ...over,
+    });
+
+    it("a removed one says how, and by which admin", () => {
+        const gone = (raw) => previewOf([row({ type: "deleted", raw_data: JSON.stringify(raw) })], OWN);
+        assert.equal(gone({ removedAs: "recall" }).removed, "recall");
+        const admin = gone({ removedAs: "delete-for-everyone", removedBy: "55" });
+        assert.deepEqual([admin.removed, admin.removedBy.userId], ["delete-for-everyone", "55"]);
+    });
+
+    it("one whose auto-delete time has passed shows no words; an encrypted one says it could not be read", () => {
+        const ttl = row({ timestamp: 1000, raw_data: JSON.stringify({ ttl: 500 }) });
+        assert.deepEqual([previewOf([ttl], OWN, 1500).text, previewOf([ttl], OWN, 1500).expired], ["expired", true]);
+        assert.deepEqual([previewOf([ttl], OWN, 1499).text, previewOf([ttl], OWN, 1499).expired], ["hi", undefined]);
+        const sealed = row({ text: "", raw_data: JSON.stringify({ undecryptable: true }) });
+        assert.equal(previewOf([sealed], OWN).undecryptable, true);
     });
 
     it("the newest one: who, whether it is ours, one line, when", () => {

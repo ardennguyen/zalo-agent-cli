@@ -2971,6 +2971,17 @@ export function upsertReminder(r) {
 }
 
 /**
+ * One cached reminder by its id, whichever conversation holds it.
+ *
+ * @param {string} reminderId
+ * @returns {object|null} its `reminders` row
+ */
+export function getReminderById(reminderId) {
+    if (!db) throw new Error("Database not initialized");
+    return db.prepare("SELECT * FROM reminders WHERE reminderId = ? LIMIT 1").get(String(reminderId)) ?? null;
+}
+
+/**
  * Remove one reminder another device deleted (the `remove_reminder11` control), from whichever of the given
  * conversations holds it. A DM reminder is stored under the other person's id, and the control names both ends.
  *

@@ -6,7 +6,13 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { accountLimits, assertAutoDeleteTime, assertWithin, sessionSettings } from "../../src/core/account-limits.js";
+import {
+    accountLimits,
+    assertAutoDeleteTime,
+    assertRecall,
+    assertWithin,
+    sessionSettings,
+} from "../../src/core/account-limits.js";
 import { readAccountStatus, describeAccountStatus } from "../../src/core/account-status.js";
 import { createAutoReplyRule, updateAutoReplyRule } from "../../src/core/auto-reply.js";
 import {
@@ -159,6 +165,7 @@ describe("the limits of an account", () => {
         for (const empty of [{}, null, { features: { quick_message: { max_keyword_length: 0 } } }]) {
             const l = accountLimits(empty, { pkgId: 1 });
             assert.deepEqual(l.recallSeconds, assumed(300));
+            assert.deepEqual([l.recall.messages, l.select.messages], [assumed(50), assumed(100)]);
             assert.deepEqual(l.autoDeleteMs, assumed([HOUR, ...LONG]), "no row: Zalo leaves nothing out");
             assert.deepEqual(l.quickMessages, {
                 max: assumed(50),
@@ -429,5 +436,23 @@ describe("auto-delete after 1 hour", () => {
             );
         }
         await assertAutoDeleteTime(session(settings(), { pkgId: 0 }).api, 0);
+    });
+});
+
+describe("a recall is refused before anything is sent", () => {
+    const api = (settings) => ({ getContext: () => ({ settings }) });
+    const now = 10_000_000;
+
+    it("for more messages than Zalo takes at once", () => {
+        const two = api({ features: { max_msg_per_recall: 2 } });
+        assertRecall(two, [null, null], now);
+        assert.throws(() => assertRecall(two, [null, null, null], now), /^Error: RECALL_TOO_MANY: at most 2 /);
+    });
+
+    it("for one sent too long ago, only where Zalo's settings carry the time", () => {
+        const hour = api({ chat: { time_undomsg: 3600 } });
+        assertRecall(hour, [now - 3_600_000, null], now);
+        assert.throws(() => assertRecall(hour, [now, now - 3_600_001], now), /^Error: RECALL_TOO_LATE: .* 1 of 2 /);
+        assertRecall(api({}), [now - 9_000_000], now);
     });
 });

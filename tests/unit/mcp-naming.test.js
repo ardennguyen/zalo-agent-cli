@@ -58,6 +58,7 @@ const ALLOWED = {
     bankAccountId: "a bank account saved on this Zalo account",
     stickerId: "a sticker",
     stickerIds: "several stickers",
+    packId: "a sticker pack",
     forMsgId: "the message a tool call answers (every tool): its sender's rule decides the call",
     callId: "deprecated (3.9 to 3.11 calls), accepted and ignored one release; forMsgId replaces it",
 };

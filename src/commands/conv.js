@@ -38,7 +38,7 @@ import {
 import { readUserAliases, currentUserName } from "../core/current-user-names.js";
 import { noteProfiles } from "../core/contact-names.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
-import { setBlockSharing } from "../core/block-sharing.js";
+import { setBlockSharing, storedBlockSharing } from "../core/block-sharing.js";
 import { parseOnOff } from "../utils/cli-args.js";
 import { parseIntAtLeast } from "../utils/parse-options.js";
 import { withoutHidden } from "../core/hidden-chats.js";
@@ -179,6 +179,7 @@ export function registerConvCommands(program, deps = {}) {
                         activeAcc.ownId,
                     );
                     const stateOf = opts.state ? conversationStateReader() : null;
+                    const blocked = storedBlockSharing();
                     const conversations = localThreads.map((t) => ({
                         threadId: t.threadId,
                         name: t.name,
@@ -186,7 +187,11 @@ export function registerConvCommands(program, deps = {}) {
                         typeFlag: t.type === "group" ? 1 : 0,
                         lastActive: t.lastUpdate ? new Date(t.lastUpdate).toLocaleString() : "?",
                         readState: describeReadState(reads.get(String(t.threadId))),
-                        ...conversationDetails(t, { ownId: activeAcc.ownId, read: reads.get(String(t.threadId)) }),
+                        ...conversationDetails(t, {
+                            ownId: activeAcc.ownId,
+                            read: reads.get(String(t.threadId)),
+                            blocked,
+                        }),
                         ...stateOf?.(t.threadId),
                         ...(stateOf && listMarks(t, { ownId: activeAcc.ownId, read: reads.get(String(t.threadId)) })),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).

@@ -140,7 +140,10 @@ export const GUARDS = Object.freeze({
         cli: "msg undo",
         mcp: "zalo_undo",
         irreversible: true,
-        what: (t) => `recall message ${t.msgId} for everyone in conversation ${t.threadId}`,
+        what: (t) =>
+            t.msgIds
+                ? `recall ${t.msgIds.length} messages for everyone in conversation ${t.threadId}`
+                : `recall message ${t.msgId} for everyone in conversation ${t.threadId}`,
     },
     "msg.delete": {
         cli: "msg delete",

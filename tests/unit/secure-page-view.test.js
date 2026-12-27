@@ -294,15 +294,15 @@ describe("failed checks in Vietnamese", () => {
     it("PIN, approver password, the current and the new PIN", () => {
         assert.equal(
             failureVi({ secret: "pin", reason: "wrong", failures: 1, retryAfterMs: 0 }),
-            "Sai mã PIN (sai 1 lần).",
+            "Mã PIN không đúng (sai 1 lần). Vui lòng thử lại.",
         );
         assert.equal(
             failureVi({ secret: "pin", reason: "wrong", failures: 7, retryAfterMs: 30_000 }),
-            "Sai mã PIN (sai 7 lần liên tiếp). Hãy đợi 30 giây trước khi thử lại.",
+            "Mã PIN không đúng (sai 7 lần liên tiếp). Vui lòng thử lại. Hãy đợi 30 giây trước khi thử lại.",
         );
         assert.equal(
             failureVi({ secret: "pin", reason: "locked", retryAfterMs: 59_001 }),
-            "Nhập sai mã PIN quá nhiều lần: hãy thử lại sau 60 giây.",
+            "Nhập sai quá số lần quy định. Vui lòng nhập lại sau 60 giây.",
         );
         assert.equal(
             failureVi({ secret: "password", reason: "locked", retryAfterMs: 5000 }),
@@ -310,7 +310,7 @@ describe("failed checks in Vietnamese", () => {
         );
         assert.match(
             failureVi({ secret: "current-pin", reason: "wrong", failures: 2 }),
-            /^Mã PIN hiện tại: Sai mã PIN/,
+            /^Mã PIN cũ: Mã PIN không đúng/,
         );
         assert.equal(failureVi({ secret: "new-pin", reason: "differ" }), "Hai mã PIN mới không khớp nhau.");
         assert.equal(failureVi({ secret: "new-pin", reason: "shape" }), "Mã PIN mới gồm 4 chữ số.");

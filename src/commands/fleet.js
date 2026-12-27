@@ -958,6 +958,7 @@ export function registerFleetCommands(program) {
             let controllerRef = null;
             const jobs = createFleetJobs({
                 startCli: (args, o) => startSelf(args, o),
+                askPhoneAgain: (ownId) => callViaDaemon(getAccountDir(ownId), "/sync/resend", {}),
                 publish: (e) => controllerRef?.publish(e),
                 maxRunning: Number(process.env.ZALO_FLEET_JOBS) || DEFAULT_MAX_RUNNING,
                 log,

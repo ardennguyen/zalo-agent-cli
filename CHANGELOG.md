@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.5.0] — 2026-12-27
+
 #### Added
 
 - **What happened in a conversation, as data.** A `group_event` row of `zalo_get_history` and `msg history --json` carries
@@ -2027,7 +2029,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.4.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.5.0...v3.0-dev
+[4.5.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.5.0
 [4.4.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.4.0
 [4.3.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.3.1
 [4.3.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.3.0

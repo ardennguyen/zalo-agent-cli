@@ -12,8 +12,7 @@
  * `parts` times the store's own reads apart, so an improvement goes where the time is. --check exits 1 when a call
  * misses its aim or asks Zalo anything. Every id, name and text is made up; everything it wrote is removed.
  */
-import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
@@ -39,18 +38,15 @@ const N = {
 /** What a call may take (ms). */
 const AIMS = { list: 300, history: 150 };
 
-const home = mkdtempSync(join(tmpdir(), "zalo-bench-"));
-Object.assign(process.env, { HOME: home, USERPROFILE: home, HOMEDRIVE: "", HOMEPATH: "", ZALO_SANDBOX_ACTIVE: "1" });
-for (const k of Object.keys(process.env)) if (/^ZALO_.*(DIR|FILE)$/.test(k)) delete process.env[k];
+// The offline tests' throwaway home: imported before any src/ module, removed at exit.
+const { SANDBOX_CONFIG_DIR, cleanupSandbox } = await import("../tests/helpers/sandbox.js");
 let open = null;
-process.on("exit", () => {
-    try {
-        open?.close();
-        rmSync(home, { recursive: true, force: true });
-    } catch {
-        /* a file still held open (Windows): the folder stays in the temp directory */
-    }
-});
+/** Close the database, so its file can be removed. */
+const done = () => {
+    if (open?.open) open.close();
+    cleanupSandbox();
+};
+process.on("exit", done);
 
 const db = await import("../src/core/db.js");
 const { registerTools } = await import("../src/mcp/mcp-tools.js");
@@ -100,7 +96,7 @@ const pickThread = () => {
     return threads[lo];
 };
 
-const accountDir = join(home, ".zalo-agent-cli", "accounts", OWN);
+const accountDir = join(SANDBOX_CONFIG_DIR, "accounts", OWN);
 mkdirSync(accountDir, { recursive: true });
 const dbFile = join(accountDir, "zalo.db");
 

@@ -115,7 +115,7 @@ export function signedOutOf(remote) {
  * @param {{kind: string, start: Function, stop: Function, restart: Function, status: Function}} args.driver
  * @param {() => Array<{ownId: string}>} args.listAccounts
  * @param {(ownId: string) => Promise<{running: boolean, pid?: number|null, health: object|null, kicked?: boolean,
- *   revoked?: boolean, locked?: boolean}>} args.probe
+ *   revoked?: boolean, locked?: boolean, clientCheck?: boolean}>} args.probe
  * @param {(ownId: string, path: string, params: object) => Promise<object|null>} args.relay - the daemon channel
  * @param {(args: string[]) => Promise<{code: number, stdout: string, stderr: string}>} args.runCli
  * @param {(ownId: string) => boolean} [args.takeBack] - forget an account's kick before a start or restart (the
@@ -295,16 +295,18 @@ export function createFleetController({
                     const p = await probe(ownId);
                     // A daemon that is not running says how it ended through the markers it left: a kick, a refused
                     // saved login (exit 4, `signed_out`: the account is added again by QR), Zalo locking the account
-                    // (`locked`); else it was stopped.
+                    // (`locked`), a sign-in refused by Zalo's check (`client_check_required`); else it was stopped.
                     const state = p.running
                         ? accountStateOfHealth(p.health)
                         : p.kicked
                           ? "kicked"
                           : p.locked
                             ? "locked"
-                            : p.revoked
-                              ? "signed_out"
-                              : "stopped";
+                            : p.clientCheck
+                              ? "client_check_required"
+                              : p.revoked
+                                ? "signed_out"
+                                : "stopped";
                     noteState(ownId, state, {
                         pid: p.pid ?? null,
                         ...(p.health?.presence ? { presence: p.health.presence.mode } : {}),

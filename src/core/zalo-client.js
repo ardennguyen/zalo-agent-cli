@@ -17,6 +17,8 @@ import { secChUaFor } from "../zalo/headers.js";
 import { API_VERSION_INVALID, resolveQrFlow } from "../zalo/profile.js";
 import { createTrustStore } from "../zalo/trust-store.js";
 import { createDrStore, stopUpkeep } from "../zalo/login.js";
+import { isClientCheckRefusal } from "../zalo/client-check.js";
+import { clientCheckStoreFor } from "./client-check.js";
 import { createSendSettings } from "../zalo/custom/send-settings.js";
 import { buildSessionOptions, openQrSession, openSession } from "../zalo/client.js";
 
@@ -143,7 +145,7 @@ export function clearSession() {
 export async function loginWithCredentials(creds, proxyUrl = null, { ownId: knownId = null, leaseOwnId = null } = {}) {
     leaseGate(knownId ?? leaseOwnId);
     const zaloOptions = buildOptions(proxyUrl);
-    const api = await openSession(creds, { zaloOptions, ownId: knownId, drStoreFor });
+    const api = await openSession(creds, { zaloOptions, ownId: knownId, drStoreFor, clientCheckStoreFor });
     const ownId = api.getOwnId?.() || null;
     setSession(api, ownId);
     // The key layer gets the live login: the data key opens (dkey layer), and what is still plaintext is sealed.
@@ -165,7 +167,7 @@ export async function loginWithCredentials(creds, proxyUrl = null, { ownId: know
 export async function probeSavedLogin(creds, proxyUrl = null, { ownId = null } = {}) {
     leaseGate(ownId);
     const zaloOptions = buildOptions(proxyUrl);
-    const api = await openSession(creds, { zaloOptions, ownId, drStoreFor, upkeep: false });
+    const api = await openSession(creds, { zaloOptions, ownId, drStoreFor, clientCheckStoreFor, upkeep: false });
     return { ownId: api.getOwnId?.() || null };
 }
 
@@ -223,6 +225,7 @@ export async function loginWithQR(proxyUrl = null, onQrEvent = null) {
         onEvent: onQrEvent,
         trustStore: createTrustStore(getAccountDir),
         drStoreFor,
+        clientCheckStoreFor,
         deviceFor: savedDeviceOf,
     });
     const ownId = api.getOwnId?.() || null;
@@ -282,6 +285,7 @@ export async function renewLoginWithQR({ ownId, proxy = null, onEvent = null }) 
         onEvent,
         trustStore: trustStoreOnlyFor(id, createTrustStore(getAccountDir)),
         drStoreFor,
+        clientCheckStoreFor,
         deviceFor: (uid) => (String(uid) === id ? savedDeviceOf(id) : null),
         accept: (uid) => {
             if (String(uid ?? "") !== id) throw new QrLoginWrongAccount();
@@ -372,6 +376,7 @@ export async function autoLogin(jsonMode = false) {
         // A bad ZALO_API_VERSION is a local setting, never a revoked session,
         // even when the value happens to contain "600".
         const revoked =
+            !isClientCheckRefusal(e) &&
             e?.code !== API_VERSION_INVALID &&
             /đăng nhập thất bại|login failed|zpw_sek|kh[oô]ng đúng|600/i.test(e.message || "");
         console.error(`AutoLogin failed: ${e.message}`);

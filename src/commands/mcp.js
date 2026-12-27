@@ -50,6 +50,12 @@ import { createMcpStageRunners } from "../mcp/sync-stages.js";
 import { createSocketTap } from "../zalo/listener/socket-tap.js";
 import { createSelfHeal } from "../core/self-heal.js";
 import { createUndecryptableNotice } from "../core/e2ee-notice.js";
+import { clientCheckRecord } from "../core/client-check.js";
+import { createLoginNotices, describeLoginNotice, loginNoticeSystemEvent } from "../core/login-notice.js";
+import { attachSyncSessionCleanup } from "../core/sync-v2/session-cleanup.js";
+import { createTrustStore } from "../zalo/trust-store.js";
+import { isClientCheckRefusal } from "../zalo/client-check.js";
+import { errorCodeOf } from "../zalo/errors.js";
 import { createCloudVerifier } from "../core/cloud-verify.js";
 import { attachUnknownActs } from "../core/unknown-acts.js";
 import { attachVoiceText, voiceTextFile } from "../core/voice-text.js";
@@ -183,6 +189,7 @@ import {
     heldAtStart,
     kickFile,
     revokedFile,
+    writeClientCheckMarker,
     writeLockedMarker,
     writeRevokedMarker,
 } from "../core/kick-marker.js";
@@ -866,6 +873,7 @@ export function registerMCPCommands(program) {
                 const why = {
                     kicked: "Another session took this account",
                     locked: `Zalo locked or restricted this Zalo account (code ${heldStart.code ?? "?"})`,
+                    client_check_required: "Zalo refused a sign-in while it asks for a check only its own app can pass",
                 }[heldStart.state];
                 console.error(
                     `[mcp] ${why ?? "Zalo refused this account's saved login"} ` +
@@ -892,6 +900,13 @@ export function registerMCPCommands(program) {
                             "[mcp] Zalo locked or restricted this Zalo account: starting with no Zalo connection. Its " +
                                 "owner contacts Zalo support, then adds the account again by QR.",
                         );
+                    } else if (isClientCheckRefusal(e)) {
+                        // Refused while Zalo asks for a check this client cannot pass: one try, then stay up held off
+                        // Zalo (`client-check-required`), the login and the device kept, until a take-back.
+                        console.error("[mcp] Pinned account login failed:", e.message);
+                        const code = errorCodeOf(e) ?? null;
+                        writeClientCheckMarker(revokedFile(accountDir), { code });
+                        heldStart = { state: "client_check_required", at: Date.now(), code };
                     } else if (isStartLoginRefused(e)) {
                         // Zalo refused the saved login at start: the user's issue (a new QR login), not a fault. As
                         // when Zalo refuses it in a running daemon: stay up signed out, serving the port, the status
@@ -1204,6 +1219,9 @@ export function registerMCPCommands(program) {
                 return expiry && open ? { ...expiry, renewal: open } : expiry;
             });
             health.setSource("presence", () => daemonPresence?.snapshot() ?? null);
+            health.setSource("loginNotices", () => loginNotices.active());
+            // What was recorded about Zalo's sign-in check (src/core/client-check.js).
+            health.setSource("clientCheck", () => clientCheckRecord(activeAcc.ownId));
             const sessionLine = describeSessionExpiry(sessionExpiryFor(activeAcc.ownId));
             if (sessionLine) console.error(`[mcp] ${sessionLine}`);
 
@@ -1562,6 +1580,18 @@ export function registerMCPCommands(program) {
                 accountDir,
                 emit: emitSessionExpiring,
                 renewal,
+            });
+            // login_notice (src/core/login-notice.js): Zalo's sign-in check was turned on, this device was removed, or the
+            // account's phone changed; once each to the log, the webhook and the live buffer, the same as `listen`.
+            // Never a sign-out.
+            const loginNotices = createLoginNotices({
+                accountId: activeAcc.ownId,
+                loadIdentity: () => createTrustStore(getAccountDir).load(activeAcc.ownId),
+                emit: (event) => {
+                    console.error(`[mcp] ${describeLoginNotice(event)}`);
+                    webhookDelivery?.enqueue(null, event);
+                    buffer.pushSystem(loginNoticeSystemEvent(event));
+                },
             });
             // A policy change (admin API, `policy set`, a file drop) counts from the next tool call: the per-call readers
             // (confirm mode, approval, delivery modes) read the live policy themselves; what was set up at start is set
@@ -1982,6 +2012,15 @@ export function registerMCPCommands(program) {
             });
             // The cloud queue, kept current when the server says it may be stale (cmd 621): bounded, read-only,
             // never beside another stage (src/core/cloud-verify.js). Same in `listen` and `mcp start`.
+            // Sync sessions a dead run left open on the phone, released when the socket connects and no sync runs.
+            // Same in `listen` and `mcp start` (src/core/sync-v2/session-cleanup.js).
+            const syncCleanup = attachSyncSessionCleanup({
+                tap: socketTap,
+                getApi,
+                accountDir,
+                lock: stageLock,
+                log: (line) => console.error(`[mcp] ${line}`),
+            });
             createCloudVerifier({
                 tap: socketTap,
                 getApi,
@@ -2012,6 +2051,7 @@ export function registerMCPCommands(program) {
                 getApi,
                 log: (line) => console.error(`[mcp] ${line}`),
                 onEvent: (ev) => {
+                    if (ev.event === "devices_changed") loginNotices.noteDevices(ev.control?.devices, ev.ts);
                     if (ev.event === "settings_changed") mayShowOnline.note(ev.settings);
                     clientEvents.control(ev);
                 },
@@ -2467,6 +2507,8 @@ export function registerMCPCommands(program) {
                 storageJobs.stop();
                 usageCache.stop();
                 sessionWatch.stop();
+                loginNotices.stop();
+                syncCleanup.stop();
                 renewal.stop();
                 webhookDelivery?.stop();
                 mediaLinks.revokeAll("the server stopped");
@@ -2603,10 +2645,26 @@ export function registerMCPCommands(program) {
                     dropLock();
                     process.exit(EXIT_CODE.SESSION_REVOKED);
                 },
+                onClientCheck: (e) => {
+                    mediaLinks.revokeAll("the session ended");
+                    const code = errorCodeOf(e) ?? null;
+                    console.error(`[mcp] ${e?.message ?? e}`);
+                    // Kept for the next start either way: a restart stays held, off Zalo, until a take-back.
+                    writeClientCheckMarker(revokedFile(accountDir), { code });
+                    // The daemon stays up and refuses requests; exit 4 only with ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1.
+                    if (daemonPresence.clientCheck(code)) return;
+                    accountState.note("client_check_required", {
+                        exitCode: EXIT_CODE.SESSION_REVOKED,
+                        ...(code ? { code } : {}),
+                    });
+                    dropLock();
+                    process.exit(EXIT_CODE.SESSION_REVOKED);
+                },
             });
 
             // Wire listener and start
             try {
+                loginNotices.start();
                 if (heldStart?.state === "kicked") {
                     // Held off Zalo since a kick: no session, no socket, every request refused (KICKED); `kicked` as
                     // the daemon that was kicked said it.
@@ -2619,6 +2677,12 @@ export function registerMCPCommands(program) {
                 } else if (heldStart?.state === "locked") {
                     // Locked: as when Zalo locked the account in this run; exit 4 only when told to.
                     if (!daemonPresence?.lock(heldStart.code ?? null)) {
+                        dropLock();
+                        process.exit(EXIT_CODE.SESSION_REVOKED);
+                    }
+                } else if (heldStart?.state === "client_check_required") {
+                    // As when Zalo refused a sign-in with its check in this run; exit 4 only when told to.
+                    if (!daemonPresence?.clientCheck(heldStart.code ?? null)) {
                         dropLock();
                         process.exit(EXIT_CODE.SESSION_REVOKED);
                     }
@@ -2882,7 +2946,7 @@ export function registerMCPCommands(program) {
                 () => {
                     if (res.status === "message" && res.messages?.length) {
                         for (const m of res.messages) {
-                            // A system event (account_state, group_gone, queue_overflow, session_expiring, session_renewed, storage_quota) is no message.
+                            // A system event (account_state, login_notice, group_gone, queue_overflow, session_expiring, session_renewed, storage_quota) is no message.
                             if (m.system) {
                                 info(`[cursor ${m._cursor}] ${m.type}: ${m.text ?? ""}`);
                                 continue;

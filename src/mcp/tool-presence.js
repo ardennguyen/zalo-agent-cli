@@ -10,7 +10,8 @@
  *            error WARMING with `retryAfterSec`
  *   wait     a long-poll: holds the socket while it waits (presence.waitHoldsSocket)
  *
- * Every class is refused while the account is yielded (YIELDED), signed out (SIGNED_OUT) or locked (ACCOUNT_LOCKED),
+ * Every class is refused while the account is yielded (YIELDED), signed out (SIGNED_OUT) locked (ACCOUNT_LOCKED) or
+ * held by Zalo's sign-in check (CLIENT_CHECK_REQUIRED),
  * except the one call that ends a yield, zalo_profile `presence_resume`, and zalo_official, which never uses the
  * account's socket.
  */

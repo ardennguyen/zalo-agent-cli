@@ -165,6 +165,7 @@ describe("the login-health gate", () => {
             ["login_needed", "login_broken"],
             ["signed_out", "signed_out"],
             ["locked", "locked"],
+            ["client_check_required", "client_check_required"],
             ["yielded", "yielded"],
             ["kicked", "kicked"],
             ["stopped", "stopped"],

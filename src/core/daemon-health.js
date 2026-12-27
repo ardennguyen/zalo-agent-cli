@@ -19,7 +19,11 @@
  */
 
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import { LOGIN_NOTICES } from "./login-notice.js";
 import { EXPIRY_WARN_DAYS, describeSessionExpiry } from "./session-expiry.js";
+
+/** The states of a daemon held off Zalo until a person acts: no close and no supervisor state ends them. */
+const HELD_OFF = ["signed-out", "locked", "client-check-required"];
 
 /** The listener events whose arrival means the account is alive; their counts are exported. */
 export const COUNTED_EVENTS = Object.freeze([
@@ -58,7 +62,8 @@ const ageSec = (since, now) => (typeof since === "number" ? Math.max(0, Math.rou
  *   noteParked: () => void,
  *   noteSocketState: (state: string) => void,
  *   noteEvent: (kind: string, info?: {self?: boolean}) => void,
- *   setSource: (name: 'webhook'|'buffer'|'gaps'|'stage'|'session'|'presence'|'accountState'|'routing'|'bots', fn: () => any) => void,
+ *   setSource: (name: 'webhook'|'buffer'|'gaps'|'stage'|'session'|'presence'|'accountState'|'routing'|'bots'|'loginNotices'|
+ *     'clientCheck', fn: () => any) => void,
  *   snapshot: () => object,
  *   ready: () => {ready: boolean, socket: string},
  *   stop: () => void,
@@ -71,7 +76,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
     let everUp = false;
     // Kicked, and the daemon kept up for its Zalo Bots only: `kicked` until a restart, whatever the old socket says.
     let kickHeld = false;
-    // Zalo's code when it locked or restricted the account (210, 212), shown with the `locked` state.
+    // Zalo's code when it locked or restricted the account (210, 212) or refused the sign-in while its check is on.
     let lockedCode = null;
     let reconnects = 0;
     let lastClose = null;
@@ -112,7 +117,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             if (kickHeld) return;
             // A parked socket closed on purpose (on-demand presence), or one let go to another session or after a
             // refused login: that close is not a drop.
-            if (["stopping", "idle", "yielded", "signed-out", "locked"].includes(socketState)) return;
+            if (["stopping", "idle", "yielded", ...HELD_OFF].includes(socketState)) return;
             lastClose = { code: code ?? null, at: now() };
             setState("down");
         },
@@ -157,6 +162,15 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             setState("locked");
         },
         /**
+         * A sign-in was refused while Zalo asks for a check only its own app can pass: the daemon stays up, a person acts.
+         * @param {number|null} [code] - Zalo's code, when it gave one
+         */
+        noteClientCheck(code = null) {
+            if (socketState === "stopping") return;
+            lockedCode = Number.isInteger(code) ? code : null;
+            setState("client-check-required");
+        },
+        /**
          * What the socket supervisor says it is doing (src/zalo/socket.js). Up and down are still decided by
          * the listener's own events; this adds the states a person must be able to see from outside:
          * Zalo in maintenance, the account taken by another session, and a login being redone.
@@ -170,7 +184,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             // A wake from idle (or a resume): a new supervisor is connecting.
             if (["idle", "yielded"].includes(socketState) && ["connecting", "retrying", "offline"].includes(state))
                 return setState("connecting");
-            if (socketState === "signed-out" || socketState === "locked") return;
+            if (HELD_OFF.includes(socketState)) return;
             // Any other supervisor state ends a hold, but leaves up and down to the listener's events.
             if (["maintenance", "kicked", "relogin"].includes(socketState)) setState("down");
         },
@@ -225,6 +239,8 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             // which the fleet controller turns into `routing` and `bot` events.
             const routing = read("routing");
             const bots = read("bots");
+            const loginNotices = read("loginNotices") ?? [];
+            const clientCheck = read("clientCheck");
             const mem = process.memoryUsage();
             const p99Ms = lag.count ? lag.percentile(99) / 1e6 : 0;
             const maxMs = lag.count ? lag.max / 1e6 : 0;
@@ -254,6 +270,16 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
                 warnings.push(
                     "Zalo locked or restricted this Zalo account; its owner contacts Zalo support, then adds it again by QR",
                 );
+            if (socketState === "client-check-required")
+                warnings.push(
+                    "Zalo refused a sign-in while it asks for a check only its own app can pass, which may be the reason; " +
+                        "sign-in is paused, the saved login and device are kept",
+                );
+            for (const code of loginNotices) {
+                // Said above already, by the state it led to.
+                if (code === "CLIENT_CHECK_ENFORCED" && socketState === "client-check-required") continue;
+                warnings.push(LOGIN_NOTICES[code] ?? code);
+            }
             if (webhook && webhook.pending && webhook.oldestPendingAgeMs >= WEBHOOK_AGE_WARN_MS) {
                 warnings.push(
                     `webhook backlog: ${webhook.pending} queued, oldest ${Math.round(webhook.oldestPendingAgeMs / 1000)}s` +
@@ -283,7 +309,9 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
                     since: iso(socketSince),
                     forSec: ageSec(socketSince, t),
                     reconnects,
-                    ...(socketState === "locked" && lockedCode !== null ? { code: lockedCode } : {}),
+                    ...(["locked", "client-check-required"].includes(socketState) && lockedCode !== null
+                        ? { code: lockedCode }
+                        : {}),
                     lastClose: lastClose && {
                         code: lastClose.code,
                         at: iso(lastClose.at),
@@ -307,6 +335,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
                 buffer,
                 ...(routing ? { routing } : {}),
                 ...(bots ? { bots } : {}),
+                ...(clientCheck ? { clientCheck } : {}),
                 process: {
                     rssBytes: mem.rss,
                     heapUsedBytes: mem.heapUsed,
@@ -356,7 +385,7 @@ export function renderPrometheus(s) {
             "zalo_presence_state",
             "gauge",
             "1 for the account's current state (idle, connecting, connected, kicked, yielded, login_needed, " +
-                "signed_out, locked, maintenance).",
+                "signed_out, locked, client_check_required, maintenance).",
             [[`state="${esc(s.accountState.state)}",mode="${esc(s.presence?.mode ?? "always-on")}"`, 1]],
         );
     }

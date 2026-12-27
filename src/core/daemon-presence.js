@@ -14,7 +14,7 @@
  *    `locked` (the same way).
  *  - **Demand.** `admit()` is the one door for every request that needs the account: an MCP tool call (by its class,
  *    src/mcp/tool-presence.js), a wait, a CLI request over the daemon channel. It refuses while yielded (`YIELDED`),
- *    signed out (`SIGNED_OUT`) or locked (`ACCOUNT_LOCKED`), opens a hold, and for `fresh` / `socket` requests waits
+ *    signed out (`SIGNED_OUT`), locked (`ACCOUNT_LOCKED`) or held by Zalo's sign-in check (`CLIENT_CHECK_REQUIRED`), opens a hold, and for `fresh` / `socket` requests waits
  *    up to `presence.warmWait` for the socket; a `socket` request still not connected then gets the retryable
  *    `WARMING`.
  *  - **The routes.** The daemon channel's `/presence` (`presence status|wake|park|resume`), the CRM leases
@@ -27,7 +27,7 @@ import { createLeaseRoutes, createLeaseStore } from "./presence-leases.js";
 import { createStartupGate, resolveConnectSettings } from "./startup-gate.js";
 
 /**
- * A request the account cannot take now: `code` YIELDED, SIGNED_OUT, ACCOUNT_LOCKED, KICKED or WARMING (retry after
+ * A request the account cannot take now: `code` YIELDED, SIGNED_OUT, ACCOUNT_LOCKED, CLIENT_CHECK_REQUIRED, KICKED or WARMING (retry after
  * `retryAfterSec`).
  */
 export class PresenceRefusal extends Error {
@@ -259,6 +259,12 @@ export function createDaemonPresence({
                     reason: "Zalo locked or restricted the account",
                     ...(lockedCode !== null ? { code: lockedCode } : {}),
                 });
+            } else if (next === "client-check-required") {
+                health?.noteClientCheck?.(lockedCode);
+                accountState?.note?.("client_check_required", {
+                    reason: "a sign-in was refused while Zalo asks for a check only its own app can pass",
+                    ...(lockedCode !== null ? { code: lockedCode } : {}),
+                });
             }
         },
     });
@@ -347,12 +353,7 @@ export function createDaemonPresence({
             const r = presence.resume();
             if (!r.resumed) {
                 const err = new PresenceRefusal({
-                    code:
-                        presence.state === "signed-out"
-                            ? "SIGNED_OUT"
-                            : presence.state === "locked"
-                              ? "ACCOUNT_LOCKED"
-                              : "NOT_YIELDED",
+                    code: presence.refusal()?.code ?? "NOT_YIELDED",
                     state: presence.state,
                     message: r.reason,
                 });
@@ -487,6 +488,25 @@ export function createDaemonPresence({
         },
 
         /**
+         * A sign-in was refused while Zalo asks for a check only its own app can pass (src/zalo/client-check.js). As
+         * {@link lock}: the daemon stays up in `client-check-required` (requests are refused `CLIENT_CHECK_REQUIRED`)
+         * and this returns true; false: end it with exit 4.
+         *
+         * @param {number|null} [code] - Zalo's code, when it gave one
+         * @returns {boolean}
+         */
+        clientCheck(code = null) {
+            if (exitOnSignedOut) return false;
+            lockedCode = Number.isInteger(code) ? code : null;
+            presence.noteClientCheck();
+            leaseStore.stop();
+            void getSocketHost()
+                .halt()
+                .catch(() => {});
+            return true;
+        },
+
+        /**
          * A new login of this account (a renewal) while signed out or yielded: the socket host takes its session and
          * presence comes back (always-on connects now; on-demand runs its start-up catch-up).
          *
@@ -495,7 +515,7 @@ export function createDaemonPresence({
          */
         signIn(api) {
             const s = presence.state;
-            if (s !== "signed-out" && s !== "locked" && s !== "yielded") return false;
+            if (!["signed-out", "locked", "client-check-required", "yielded"].includes(s)) return false;
             getSocketHost().adopt(api);
             return presence.noteSignedIn();
         },

@@ -46,6 +46,12 @@ import { setUserInfoLogger } from "../zalo/custom/user-info.js";
 import { createSocketTap } from "../zalo/listener/socket-tap.js";
 import { createSelfHeal } from "../core/self-heal.js";
 import { createUndecryptableNotice } from "../core/e2ee-notice.js";
+import { clientCheckRecord } from "../core/client-check.js";
+import { createLoginNotices, describeLoginNotice } from "../core/login-notice.js";
+import { attachSyncSessionCleanup } from "../core/sync-v2/session-cleanup.js";
+import { createTrustStore } from "../zalo/trust-store.js";
+import { isClientCheckRefusal } from "../zalo/client-check.js";
+import { errorCodeOf } from "../zalo/errors.js";
 import { createCloudVerifier } from "../core/cloud-verify.js";
 import { attachUnknownActs } from "../core/unknown-acts.js";
 import { attachVoiceText, voiceTextFile } from "../core/voice-text.js";
@@ -113,7 +119,13 @@ import {
     resolveDaemonPresence,
 } from "../core/daemon-presence.js";
 import { createAccountStateTracker, describeAccountState } from "../core/account-state.js";
-import { kickFile, revokedFile, writeLockedMarker, writeRevokedMarker } from "../core/kick-marker.js";
+import {
+    kickFile,
+    revokedFile,
+    writeClientCheckMarker,
+    writeLockedMarker,
+    writeRevokedMarker,
+} from "../core/kick-marker.js";
 import { LOG_LEVELS, messageLineMark } from "../core/log-sink.js";
 import { priv } from "../core/log-privacy.js";
 import { deviceSinceOf } from "../core/device-since.js";
@@ -400,6 +412,12 @@ export function registerListenCommand(program) {
                     process.exit(EXIT_CODE.SESSION_REVOKED);
                 }
                 error(`Pinned account login failed: ${e.message}`);
+                if (isClientCheckRefusal(e)) {
+                    // Refused while Zalo asks for a check this client cannot pass: exit 4 with that marker, so a unit
+                    // does not try again and again (`fleet status` says client_check_required).
+                    writeClientCheckMarker(revokedFile(accountDir), { code: errorCodeOf(e) });
+                    process.exit(EXIT_CODE.SESSION_REVOKED);
+                }
                 if (isStartLoginRefused(e)) {
                     // Zalo refused the saved login: as when it refuses it while listening, exit 4 with the revoked
                     // marker (a unit does not restart it; `fleet status` says signed_out). Anything else: exit 1.
@@ -810,6 +828,14 @@ export function registerListenCommand(program) {
                 emit: (event) => emitEvent(event, describeSessionExpiring(event)),
             });
 
+            // login_notice (src/core/login-notice.js): Zalo's sign-in check was turned on, this device was removed, or the
+            // account's phone changed; once each, whatever --events says, the same as `mcp start`. Never a sign-out.
+            const loginNotices = createLoginNotices({
+                accountId: activeAcc.ownId,
+                loadIdentity: () => createTrustStore(getAccountDir).load(activeAcc.ownId),
+                emit: (event) => emitEvent(event, describeLoginNotice(event)),
+            });
+
             /** Whether --events, --filter or --no-self keep a message off stdout, the webhook and the JSONL. */
             function isMuted(msg) {
                 const filteredOut =
@@ -912,6 +938,9 @@ export function registerListenCommand(program) {
             health.setSource("webhook", () => webhookDelivery?.status() ?? null);
             health.setSource("session", () => sessionExpiryFor(activeAcc.ownId));
             health.setSource("presence", () => daemonPresence?.snapshot() ?? null);
+            health.setSource("loginNotices", () => loginNotices.active());
+            // What was recorded about Zalo's sign-in check (src/core/client-check.js).
+            health.setSource("clientCheck", () => clientCheckRecord(activeAcc.ownId));
             const sessionLine = describeSessionExpiry(sessionExpiryFor(activeAcc.ownId));
             if (sessionLine) console.error(`[listen] ${sessionLine}`);
             // On-demand presence: when this daemon holds the account's socket (src/core/daemon-presence.js, shared
@@ -997,6 +1026,15 @@ export function registerListenCommand(program) {
             createConversationStateSync({ tap: socketTap, getApi, log: (line) => console.error(`[listen] ${line}`) });
             // The cloud queue, kept current when the server says it may be stale (cmd 621): bounded, read-only,
             // never beside another stage (src/core/cloud-verify.js). Same in `listen` and `mcp start`.
+            // Sync sessions a dead run left open on the phone, released when the socket connects and no sync runs.
+            // Same in `listen` and `mcp start` (src/core/sync-v2/session-cleanup.js).
+            const syncCleanup = attachSyncSessionCleanup({
+                tap: socketTap,
+                getApi,
+                accountDir,
+                lock: stageLock,
+                log: (line) => console.error(`[listen] ${line}`),
+            });
             createCloudVerifier({
                 tap: socketTap,
                 getApi,
@@ -1031,6 +1069,7 @@ export function registerListenCommand(program) {
                 getApi,
                 log: (line) => console.error(`[listen] ${line}`),
                 onEvent: (ev) => {
+                    if (ev.event === "devices_changed") loginNotices.noteDevices(ev.control?.devices, ev.ts);
                     const kind = CONTROL_EVENT_KINDS[ev.event];
                     if (kind && enabledEvents.has(kind)) emitEvent(ev, describeControlEvent(ev));
                 },
@@ -1507,10 +1546,26 @@ export function registerListenCommand(program) {
                     dropLock();
                     process.exit(EXIT_CODE.SESSION_REVOKED);
                 },
+                onClientCheck: (e) => {
+                    mediaLinks.revokeAll("the session ended");
+                    const code = errorCodeOf(e) ?? null;
+                    error(e?.message ?? String(e));
+                    // Kept for the next start either way: `fleet status` says client_check_required until a take-back.
+                    writeClientCheckMarker(revokedFile(accountDir), { code });
+                    // The daemon stays up and refuses requests; exit 4 only with ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1.
+                    if (daemonPresence.clientCheck(code)) return;
+                    accountState.note("client_check_required", {
+                        exitCode: EXIT_CODE.SESSION_REVOKED,
+                        ...(code ? { code } : {}),
+                    });
+                    dropLock();
+                    process.exit(EXIT_CODE.SESSION_REVOKED);
+                },
             });
 
             // --- Initial start ---
             try {
+                loginNotices.start();
                 const api = getApi();
                 attachAllHandlers(api);
                 // The host takes the session; presence opens the socket now (always-on, the start-up catch-up) or
@@ -1565,6 +1620,8 @@ export function registerListenCommand(program) {
                 storageJobs.stop();
                 usageCache.stop();
                 sessionWatch.stop();
+                loginNotices.stop();
+                syncCleanup.stop();
                 webhookDelivery?.stop();
                 mediaLinks.revokeAll("the daemon stopped");
                 deliveredReceipts.stop();

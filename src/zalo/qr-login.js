@@ -26,9 +26,15 @@
  *     until the phone confirms. `bundle` is the proof (base64 of `{encLinkMetaData, encAccSign, encDeviceSign,
  *     encCompPubKey}`); an account without a trusted device has none and confirms the first QR, with no bundle.
  *     The code is the one whose scan was answered last. Once the scan is in, no QR is on screen, so the QR's own
- *     expiry no longer runs: the server ends a confirm that never comes with an error, like a decline.
+ *     expiry no longer runs: the confirm has a limit of its own (`CONFIRM_LIMIT_MS`).
  *  7. `GET /account/checksession?continue=...` and the redirects it starts: `jr.zaloapp.com/jr/syncsession`,
  *     `jr.chat.zalo.me/jr/pushsession` (which sets `zpw_sek`), and the chat page.
+ *
+ * Every wait ends by the real clock too, looked at once a second: a computer that slept, or a connection that died,
+ * ends as "expired, get a new code" (`QR_EXPIRED`), never as a wait without end, and the saved device identity stays.
+ *
+ * A saved identity links again only to the phone it was linked to: the phone's key and the account id are compared with
+ * the saved ones before the confirm goes out (./trust-errors.js).
  *
  * The session this returns is a cookie jar; {@link loginWithSession} turns it into a logged-in API. Events
  * keep the shape the callbacks have always had (the numbers of `QR_EVENT`), so the commands that show the QR did not
@@ -45,6 +51,8 @@ import { QR_EVENT } from "./enums.js";
 import { QrLoginAborted, QrLoginDeclined, ZaloApiError } from "./errors.js";
 import { withBrowserHeaders } from "./headers.js";
 import { qrPng } from "./qr-image.js";
+import { signInPageCheckOf } from "./client-check.js";
+import { assertSamePhone, deviceLinkError } from "./trust-errors.js";
 import { TRUST_PLATFORM_WEB, loadTrustWasm, wasmUrlOf } from "./trust-wasm.js";
 import { makeImei } from "./kernel/cipher.js";
 import { loadJar, saveJar } from "./kernel/cookies.js";
@@ -78,6 +86,30 @@ const wasmCache = new Map();
 
 /** A QR code is shown for this long before a new one is made. */
 export const QR_LIFETIME_MS = 100_000;
+
+/** How long the phone has to confirm once it scanned. */
+export const CONFIRM_LIMIT_MS = 180_000;
+
+/** How long the last step, fetching the session of a confirmed login, may take. */
+export const SESSION_LIMIT_MS = 60_000;
+
+/** How far past its limit a wait may be by the real clock: further means the computer slept or the timer stood still. */
+export const CLOCK_GRACE_MS = 5_000;
+
+/** How often the real clock is looked at during a wait. */
+const CLOCK_CHECK_MS = 1_000;
+
+/** The pause before a long poll is asked again when its "not yet" came back at once. */
+export const NOT_YET_PAUSE_MS = 1_000;
+
+/** The clock and timers of a login; a test passes its own. */
+const REAL_CLOCK = Object.freeze({
+    now: () => Date.now(),
+    setTimeout: (...a) => globalThis.setTimeout(...a),
+    clearTimeout: (...a) => globalThis.clearTimeout(...a),
+    setInterval: (...a) => globalThis.setInterval(...a),
+    clearInterval: (...a) => globalThis.clearInterval(...a),
+});
 
 /** Zalo's answer to a long poll that has nothing yet. */
 const NOT_YET = 8;
@@ -208,18 +240,79 @@ async function post(ctx, path, fields, signal) {
     return res.json();
 }
 
+/** Wait `ms`, or until the login is aborted. */
+function pause(clock, ms, signal) {
+    return new Promise((resolve) => {
+        const done = () => {
+            clock.clearTimeout(timer);
+            signal.removeEventListener("abort", done);
+            resolve();
+        };
+        const timer = clock.setTimeout(done, ms);
+        signal.addEventListener("abort", done);
+    });
+}
+
 /**
- * Ask a long poll again for as long as the answer is "not yet".
+ * Ask a long poll again for as long as the answer is "not yet". The server holds a poll open; one that says "not yet"
+ * at once is asked again after a pause, never in a tight loop.
  *
  * @param {object} ctx
  * @param {string} path
  * @param {Record<string, string>} fields
  * @param {AbortSignal} signal
+ * @param {{clock: object, pauseMs: number}} pace
  */
-async function longPoll(ctx, path, fields, signal) {
+async function longPoll(ctx, path, fields, signal, { clock, pauseMs }) {
     for (;;) {
+        const asked = clock.now();
         const answer = await post(ctx, path, fields, signal);
         if (answer?.error_code !== NOT_YET) return answer;
+        if (clock.now() - asked < pauseMs) await pause(clock, pauseMs, signal);
+        signal.throwIfAborted();
+    }
+}
+
+/**
+ * The limit of the wait a login is in. It ends by its timer, or by the real clock when the timer stood still (a
+ * computer that slept). One wait at a time: arming a new one replaces the last.
+ *
+ * @param {object} clock
+ * @param {(step: string) => void} onEnd - told once, with the step whose wait ended
+ * @returns {{arm: (ms: number, step: string) => void, clear: () => void}}
+ */
+export function createWaitLimit(clock, onEnd) {
+    let timer = null;
+    let watch = null;
+    const clear = () => {
+        if (timer !== null) clock.clearTimeout(timer);
+        if (watch !== null) clock.clearInterval(watch);
+        timer = null;
+        watch = null;
+    };
+    return {
+        clear,
+        arm(ms, step) {
+            clear();
+            const startedAt = clock.now();
+            const end = () => {
+                clear();
+                onEnd(step);
+            };
+            timer = clock.setTimeout(end, ms);
+            watch = clock.setInterval(() => {
+                if (clock.now() - startedAt > ms + CLOCK_GRACE_MS) end();
+            }, CLOCK_CHECK_MS);
+        },
+    };
+}
+
+/** Run a call of the trusted-device module, its errors in plain words. */
+function linking(fn) {
+    try {
+        return fn();
+    } catch (error) {
+        throw deviceLinkError(error);
     }
 }
 
@@ -233,11 +326,18 @@ async function longPoll(ctx, path, fields, signal) {
  * @param {{retry: Function, abort: Function}} p.actions
  * @param {string} p.qrPath
  * @param {number} p.lifetimeMs
- * @param {{timer: any}} p.state - holds the expiry timer so the caller can clear it
+ * @param {number} p.confirmMs
+ * @param {object} p.clock
+ * @param {number} p.pauseMs
+ * @param {{limit: object|null}} p.state - holds the wait's limit so the caller can clear it
  * @returns {Promise<{cookies: object[]}>}
  */
-async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, state, loadTrust, trustStore }) {
+async function attempt(
+    ctx,
+    { controller, emit, actions, qrPath, lifetimeMs, confirmMs, clock, pauseMs, state, loadTrust, trustStore },
+) {
     const { signal } = controller;
+    const pace = { clock, pauseMs };
     ctx.cookie = loadJar([]);
 
     // 1: the login page, and the build number in its script name.
@@ -253,14 +353,14 @@ async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, sta
     if (!v) throw new ZaloApiError("Cannot get API login version");
     const scriptUrl = scriptUrlOf(html);
 
-    // A QR is shown for `lifetimeMs`, then the attempt ends and the caller is told it expired.
-    const armExpiry = () => {
-        clearTimeout(state.timer);
-        state.timer = setTimeout(() => {
-            controller.abort();
-            emit({ type: QR_EVENT.QR_EXPIRED, data: null, actions });
-        }, lifetimeMs);
-    };
+    // A QR is shown for `lifetimeMs`, then the attempt ends and the caller is told it expired. `step` says which wait
+    // ended: `scan` (nobody scanned), `confirm` (scanned, not confirmed) or `session` (confirmed, no session came).
+    const limit = createWaitLimit(clock, (step) => {
+        controller.abort();
+        emit({ type: QR_EVENT.QR_EXPIRED, data: { step }, actions });
+    });
+    state.limit = limit;
+    const armExpiry = () => limit.arm(lifetimeMs, "scan");
     const show = (qr, image, layer) =>
         emit({
             type: QR_EVENT.QR_GENERATED,
@@ -274,7 +374,7 @@ async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, sta
         });
 
     // 2 and 3: what the page asks before it shows a QR, and the first QR.
-    await post(ctx, "/account/logininfo", { continue: CHAT, v }, signal);
+    const pageInfo = await post(ctx, "/account/logininfo", { continue: CHAT, v }, signal);
     const generated = await post(ctx, "/account/authen/qr/generate", { continue: CHAT, cliGenQR: "1", v }, signal);
     const qr = generated?.data;
     if (!qr?.code || !qr?.image) {
@@ -288,7 +388,7 @@ async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, sta
 
     // 4: the phone scans.
     let code = qr.code;
-    let scanned = await longPoll(ctx, "/account/authen/qr/waiting-scan", { continue: CHAT, code, v }, signal);
+    let scanned = await longPoll(ctx, "/account/authen/qr/waiting-scan", { continue: CHAT, code, v }, signal, pace);
     if (!scanned?.data) throw new ZaloApiError(`Cannot get scan result\nResponse: ${JSON.stringify(scanned)}`);
 
     // 5: an account with a trusted device asks for a second QR, which this client makes.
@@ -323,21 +423,30 @@ async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, sta
         armExpiry();
 
         code = first.code;
-        scanned = await longPoll(ctx, "/account/authen/qr/waiting-scan", { continue: CHAT, code, v }, signal);
+        scanned = await longPoll(ctx, "/account/authen/qr/waiting-scan", { continue: CHAT, code, v }, signal, pace);
         if (scanned?.error_code === RELINK_REFUSED && saved) {
             trustStore.clear(first.chatUid);
             throw new ZaloApiError("The saved device identity was refused by the phone; it was cleared. Log in again.");
         }
         if (!scanned?.data) throw new ZaloApiError(`Cannot get scan result\nResponse: ${JSON.stringify(scanned)}`);
         if (!scanned.data.link_data) throw new ZaloApiError("The phone's answer to the second QR carried no link data");
-        const proof = trust.createLinkingProof({
-            publicKey: identity.publicKey,
-            privateKey: identity.privateKey,
-            secret,
-            primaryLinkingData: new Uint8Array(Buffer.from(scanned.data.link_data.enc_link_data, "base64")),
-            linkingHmac: new Uint8Array(Buffer.from(scanned.data.link_data.enc_link_hmac, "base64")),
-            platform: TRUST_PLATFORM_WEB,
-        });
+        // No `nowMs`: the login page gives the module no time either, so the age of the phone's data is not checked.
+        const proof = linking(() =>
+            trust.createLinkingProof({
+                publicKey: identity.publicKey,
+                privateKey: identity.privateKey,
+                secret,
+                primaryLinkingData: new Uint8Array(Buffer.from(scanned.data.link_data.enc_link_data, "base64")),
+                linkingHmac: new Uint8Array(Buffer.from(scanned.data.link_data.enc_link_hmac, "base64")),
+                platform: TRUST_PLATFORM_WEB,
+                ...(saved && {
+                    expectedPrimaryPublicIdentityKey: saved.primaryPublicIdentityKey,
+                    expectedMasterId: saved.masterId,
+                }),
+            }),
+        );
+        // Linked before: it must be the same phone and account, or nothing is confirmed and the identity stays.
+        if (saved) assertSamePhone(saved, proof);
         link = { uid: first.chatUid, identity, secret, proof };
     }
 
@@ -354,17 +463,18 @@ async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, sta
         armExpiry();
 
         code = asked.code;
-        scanned = await longPoll(ctx, "/account/authen/qr/waiting-scan", { continue: CHAT, code, v }, signal);
+        scanned = await longPoll(ctx, "/account/authen/qr/waiting-scan", { continue: CHAT, code, v }, signal, pace);
         if (!scanned?.data) throw new ZaloApiError(`Cannot get scan result\nResponse: ${JSON.stringify(scanned)}`);
     }
     if (scanned.data.status === SCAN_FAILED) {
         throw new ZaloApiError(`The login cannot go on after the scan\nResponse: ${JSON.stringify(scanned)}`);
     }
 
-    // The last QR was scanned: nothing is on screen to expire. The confirm wait ends when the phone (or the server)
-    // answers, or when the caller aborts.
-    clearTimeout(state.timer);
+    // The last QR was scanned: nothing is on screen to expire. The confirm wait has its own, longer limit.
+    limit.clear();
     emit({ type: QR_EVENT.QR_SCANNED, data: scanned.data, actions });
+    signal.throwIfAborted();
+    limit.arm(confirmMs, "confirm");
 
     // 6: the phone confirms (or declines); with a proof, the proof goes with it.
     const confirmFields = { continue: CHAT, code };
@@ -382,7 +492,7 @@ async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, sta
         );
     }
     confirmFields.v = v;
-    const confirmed = await longPoll(ctx, "/account/authen/qr/waiting-confirm", confirmFields, signal);
+    const confirmed = await longPoll(ctx, "/account/authen/qr/waiting-confirm", confirmFields, signal, pace);
     if (!confirmed) throw new ZaloApiError("Cannot get confirm result");
     if (confirmed.error_code === DECLINED) {
         emit({ type: QR_EVENT.QR_DECLINED, data: { code }, actions });
@@ -391,6 +501,8 @@ async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, sta
     if (confirmed.error_code !== 0) {
         throw new ZaloApiError(`An error has occurred.\nResponse: ${JSON.stringify(confirmed, null, 2)}`);
     }
+
+    limit.arm(SESSION_LIMIT_MS, "session");
 
     // 7: the id domain hands the session to the chat domain through two redirects. They are followed here, one hop
     // at a time as a browser navigation follows them, so that the cookie each hop sets is kept.
@@ -403,6 +515,8 @@ async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, sta
     });
     if (!session) throw new ZaloApiError("Cannot get session, login failed");
     await session.text().catch(() => "");
+    limit.clear();
+    signal.throwIfAborted();
 
     // The identity is kept only once the login went through, so a failed one leaves no half-linked device behind.
     let trusted = null;
@@ -427,6 +541,7 @@ async function attempt(ctx, { controller, emit, actions, qrPath, lifetimeMs, sta
         cookies: saveJar(ctx.cookie).cookies,
         uid: uid === null || uid === undefined || uid === "" ? null : String(uid),
         displayName: scanned.data.display_name ?? null,
+        signInPage: signInPageCheckOf(pageInfo?.data),
         trusted: trusted ? { uid: trusted.uid, masterId: trusted.masterId, companionId: trusted.companionId } : null,
     };
 }
@@ -463,6 +578,9 @@ export function deviceImeiFor(uid, userAgent, deviceFor) {
  * @param {(event: object) => void} [p.onEvent] - events `{type, data, actions}`, `type` a `QR_EVENT` number
  * @param {string} [p.qrPath] - where `saveToFile()` writes by default
  * @param {number} [p.lifetimeMs] - how long a QR is shown before it expires
+ * @param {number} [p.confirmMs] - how long the phone has to confirm after its scan
+ * @param {object} [p.clock] - `{now, setTimeout, clearTimeout, setInterval, clearInterval}`, for tests
+ * @param {number} [p.pauseMs] - the pause after a "not yet" that came back at once
  * @param {Function} [p.loadTrust] - `(ctx, scriptUrl, signal) => trust module`, the page's by default
  * @param {{load: Function, save: Function, clear: Function}|null} [p.trustStore] - where the device identity is kept
  * @param {(uid: string) => ({imei: string, userAgent: string}|null)} [p.deviceFor] - the device id this machine
@@ -481,6 +599,9 @@ export function qrLogin({
     onEvent = null,
     qrPath = "qr.png",
     lifetimeMs = QR_LIFETIME_MS,
+    confirmMs = CONFIRM_LIMIT_MS,
+    clock = REAL_CLOCK,
+    pauseMs = NOT_YET_PAUSE_MS,
     loadTrust = loadTrustFromPage,
     trustStore = null,
     deviceFor = null,
@@ -490,7 +611,7 @@ export function qrLogin({
 
         const stop = () => {
             if (!current) return;
-            clearTimeout(current.state.timer);
+            current.state.limit?.clear();
             current.controller.abort();
             current.superseded = true;
         };
@@ -512,11 +633,22 @@ export function qrLogin({
             ctx.options.logging = false;
             ctx.options.polyfill = withBrowserHeaders(ctx.options.polyfill, userAgent);
             ctx.userAgent = userAgent;
-            const mine = { controller: new AbortController(), state: { timer: null }, superseded: false };
+            const mine = { controller: new AbortController(), state: { limit: null }, superseded: false };
             current = mine;
-            attempt(ctx, { ...mine, emit, actions, qrPath, lifetimeMs, loadTrust, trustStore }).then(
+            attempt(ctx, {
+                ...mine,
+                emit,
+                actions,
+                qrPath,
+                lifetimeMs,
+                confirmMs,
+                clock,
+                pauseMs,
+                loadTrust,
+                trustStore,
+            }).then(
                 (result) => {
-                    clearTimeout(mine.state.timer);
+                    mine.state.limit?.clear();
                     if (mine.superseded) return;
                     const reused = deviceImeiFor(result.uid, userAgent, deviceFor);
                     const imei = reused ?? makeImei(userAgent);
@@ -532,12 +664,14 @@ export function qrLogin({
                         userAgent,
                         language: "vi",
                         trusted: result.trusted,
+                        // The sign-in page's settings of the check only Zalo's own app can pass; null: none (today).
+                        signInPage: result.signInPage,
                         uid: result.uid,
                         deviceReused,
                     });
                 },
                 (error) => {
-                    clearTimeout(mine.state.timer);
+                    mine.state.limit?.clear();
                     // A QR that expired (or was retried or aborted) aborts its own requests: that is not a failure.
                     if (mine.superseded) return;
                     if (error?.name === "AbortError" || error?.name === "TimeoutError") return;

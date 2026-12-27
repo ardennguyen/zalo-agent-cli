@@ -9,8 +9,28 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **Ready for a sign-in check that only Zalo's own app can pass.** Zalo's server has settings for it, off by default. They
+  are recorded per account at every sign-in and settings refresh (each key with its value, first seen and last change;
+  `/status` `clientCheck`, `client-check.json`), and a change is told once. The check being on stops nothing. Only when
+  Zalo refuses a sign-in while it is on is automatic sign-in paused, after one try instead of three: the daemon stays up
+  in the new account state `client_check_required` (requests answer `CLIENT_CHECK_REQUIRED`), says that the check may be
+  the reason, keeps the saved login and device, and records the refusal. `--take-back` tries again. The check itself is
+  never answered or imitated.
+- **`login_notice`** (`listen`, webhook, MCP system event): `CLIENT_CHECK_ENFORCED` and `CLIENT_CHECK_CHANGED` for the check
+  above, `DEVICE_REMOVED` when this device left the account's trusted devices, `PRIMARY_DEVICE_CHANGED` when the
+  account's phone is another one. Nothing is signed out.
+- Reason codes `CLIENT_CHECK_REQUIRED` and `UPDATE_NEEDED` (what the phone sent cannot be read by this version).
+
 #### Changed
 
+- **Linking again as the same device checks that it is the same phone and account** before anything is confirmed. On a
+  mismatch the login stops, says so, and keeps the saved device. The trusted-device module's errors are plain sentences
+  with what to do; one that is not known is shown with its code and ends the login.
+- **A sync session the phone still holds open after a crash, a sleep or a lost connection is closed when the daemon
+  connects** and no sync runs, every 30 s at most, until Zalo accepts it or it is 24 h old. It was tried once, at the
+  next sync, and then forgotten.
 - **The protocol version announced to Zalo is 700** (`zpw_ver`, `client_version`; `ZALO_API_VERSION` still overrides).
 - **The built-in loaders of the restore's decryption module and of the trusted-device sign-in module know Zalo's newest
   build of them.** Its calls take new optional values and its memory functions moved to other numbers. The loaders find
@@ -19,6 +39,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
+- **A QR login always ends.** A computer that slept or a connection that died left it waiting without end; every wait now
+  has a limit by the real clock, the confirm on the phone its own (3 minutes), and ends as an expired code (`qr_expired`
+  with `step`). A server that answers "not yet" at once is asked again after a second, not in a tight loop.
+- **A restore no longer asks the phone again when no conversation can be decrypted.** It stops after the second one, says
+  an update is needed, and keeps the messages already saved.
 - **A restore that meets Zalo's lookup limit no longer leaves 1-1 conversations under an internal id for good.** Such a
   conversation (`oneone/<id>`) stood beside the person's real one, with no name, and nothing could be sent to it. It is
   now moved into the conversation of the user it belongs to once the id resolves: messages, reactions, board items,

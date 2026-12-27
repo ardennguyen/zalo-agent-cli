@@ -163,6 +163,7 @@ export const STATES = Object.freeze([
     "kicked",
     "signed_out",
     "locked",
+    "client_check_required",
     "down",
     "unresponsive",
     "stopped",
@@ -180,6 +181,8 @@ const HELD = new Set(["maintenance", "relogin", "kicked"]);
  *    is there, newer than any kick marker); the account is added again by QR
  *  - `locked` with no daemon: it ended because Zalo locked or restricted the Zalo account itself (its revoked marker
  *    says so, with Zalo's code); a person acts (with Zalo, then a new login)
+ *  - `client_check_required`: a sign-in was refused while Zalo asks for a check only its own app can pass, whether its
+ *    daemon still answers (it stays up and refuses requests, `CLIENT_CHECK_REQUIRED`) or ended (its marker says so)
  *  - `unresponsive`: a daemon runs (its lock is held) but does not answer on its loopback channel
  *  - `down`: it answers, and its Zalo socket has been down at least `downForSec`
  *  - `maintenance`: it answers, and it is waiting for Zalo to come back from maintenance (nothing to do)
@@ -201,8 +204,8 @@ const HELD = new Set(["maintenance", "relogin", "kicked"]);
  * @param {{ running: boolean, health: object|null, kicked?: object|null, revoked?: object|null }} a - `health` is
  *   null when the daemon did not answer; `kicked` and `revoked` are the account's kick and revoked-login markers, if any
  * @param {{ downForSec?: number }} [o]
- * @returns {"ok"|"idle"|"degraded"|"starting"|"maintenance"|"relogin"|"yielded"|"kicked"|"signed_out"|"locked"|"down"|
- *   "unresponsive"|"stopped"}
+ * @returns {"ok"|"idle"|"degraded"|"starting"|"maintenance"|"relogin"|"yielded"|"kicked"|"signed_out"|"locked"|
+ *   "client_check_required"|"down"|"unresponsive"|"stopped"}
  */
 export function classifyAccount({ running, health, kicked = null, revoked = null }, { downForSec = 180 } = {}) {
     if (!running) return endedBy(kicked, revoked) ?? "stopped";
@@ -213,6 +216,8 @@ export function classifyAccount({ running, health, kicked = null, revoked = null
     if (held.includes("yielded")) return "yielded";
     if (held.some((s) => s === "signed-out" || s === "signed_out")) return "signed_out";
     if (held.includes("locked")) return "locked";
+    if (held.some((s) => s === "client-check-required" || s === "client_check_required"))
+        return "client_check_required";
     if (HELD.has(socket.state)) return socket.state;
     if (socket.state === "idle") return "idle";
     if (socket.state === "down" && (socket.forSec ?? 0) >= downForSec) return "down";
@@ -240,6 +245,11 @@ export const STATE_ADVICE = Object.freeze({
     locked:
         "Zalo locked or restricted this Zalo account (its login answered 210 or 212); its owner contacts Zalo support, " +
         "then adds the account again by QR (requests are refused until then; a restart does not help)",
+    client_check_required:
+        "Zalo refused a sign-in while it asks for a check only its own app can pass, which may be the reason. The saved " +
+        "login and device are kept. Look for a newer zalo-agent-cli, then try once more with a take-back (`fleet " +
+        "restart <account> --take-back`, or ZALO_TAKE_BACK=1); if another browser signed in to this account instead, " +
+        "add it again by QR. Requests are refused until then",
     down: "its Zalo socket has been down for a while; `fleet restart --unhealthy` restarts it",
     unresponsive: "the daemon holds its lock but does not answer; `fleet restart --unhealthy` restarts it",
     stopped: "no daemon runs for it; `fleet start` starts it",

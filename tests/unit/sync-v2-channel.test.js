@@ -13,6 +13,8 @@ import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { decodeFrame } from "../../src/core/sync-v2/index.js";
 import {
     CLIENT_NOT_SUPPORTED,
+    LEFTOVER_MAX_AGE_MS,
+    LEFTOVER_RETRY_MS,
     REQUEST_FAILURE,
     SyncRequestError,
     createSessionStore,
@@ -360,7 +362,7 @@ describe("the sync channel", () => {
             );
         });
 
-        it("the next run releases what the last one left, with reason 3 (outdated), before anything else", async () => {
+        it("the next run releases what the last one left, as cancelled when no reason was kept, before anything else", async () => {
             const file = join(dir, "sessions.json");
             createSessionStore(file).save([
                 { syncId: "old-1", toDevice: 0 },
@@ -373,20 +375,146 @@ describe("the sync channel", () => {
             assert.deepEqual(
                 got.disp.map((f) => [f.data.syncId, f.data.reason]),
                 [
-                    ["old-1", 3],
-                    ["old-2", 3],
+                    ["old-1", 0],
+                    ["old-2", 0],
                 ],
             );
             assert.deepEqual(createSessionStore(file).load(), []);
         });
 
-        it("a leftover that cannot be released is dropped from the file, not retried forever", async () => {
+        it("a leftover Zalo does not accept is kept, tried once per 30 s with its reason, and given up after 24 h", async () => {
+            const file = join(dir, "sessions.json");
+            let t = 1_700_000_000_000;
+            createSessionStore(file).save([{ syncId: "old-1", toDevice: 0, at: t - 1000, reason: 2 }]);
+            const got = answer(ackWith(9));
+            await open({ store: createSessionStore(file), now: () => t });
+            assert.equal(await channel.cleanLeftovers(), 0);
+            assert.equal(got.disp.length, 1, "one try");
+            assert.equal(got.disp[0].data.reason, 2, "with the reason it was closed with");
+            assert.deepEqual(createSessionStore(file).load(), [
+                { syncId: "old-1", toDevice: 0, at: t - 1000, reason: 2, triedAt: t },
+            ]);
+            t += LEFTOVER_RETRY_MS - 1;
+            await channel.cleanLeftovers();
+            assert.equal(got.disp.length, 1, "not again within 30 s");
+            t += 1;
+            await channel.cleanLeftovers();
+            assert.equal(got.disp.length, 2);
+            t += LEFTOVER_MAX_AGE_MS;
+            await channel.cleanLeftovers();
+            assert.equal(got.disp.length, 2, "too old: forgotten without another try");
+            assert.deepEqual(createSessionStore(file).load(), []);
+        });
+
+        it("a new request does not drop what an earlier run left in the file", async () => {
             const file = join(dir, "sessions.json");
             createSessionStore(file).save([{ syncId: "old-1", toDevice: 0 }]);
-            answer(ackWith(9));
+            answer(ackWith(0));
             await open({ store: createSessionStore(file) });
-            await channel.cleanLeftovers();
-            assert.deepEqual(createSessionStore(file).load(), []);
+            await send(channel, "sync-a");
+            const kept = createSessionStore(file).load();
+            assert.deepEqual(
+                kept.map((s) => s.syncId),
+                ["old-1", "sync-a"],
+            );
+            assert.ok(
+                kept.every((s) => s.at > 0),
+                "each with its start; a record without one counts from now",
+            );
+        });
+
+        it("a session of a dead socket whose release is not accepted stays written down as outdated", async () => {
+            const file = join(dir, "sessions.json");
+            answer((data) => ok({ reqId: data.reqId, err: data.data?.reason === undefined ? 0 : 9 }));
+            await open({ store: createSessionStore(file) });
+            await send(channel, "sync-a");
+            await channel.releaseAbandoned();
+            assert.deepEqual(channel.open(), []);
+            assert.deepEqual(
+                createSessionStore(file)
+                    .load()
+                    .map((s) => [s.syncId, s.reason]),
+                [["sync-a", DISPOSE_REASON.OUTDATED]],
+            );
+        });
+
+        describe("the daemon's clean-up at a connect", () => {
+            const lockOf = (order) => ({
+                acquire: async (stage) => {
+                    order.push(`lock:${stage}`);
+                    return () => order.push("unlock");
+                },
+            });
+            const tapOf = () => {
+                const subs = new Map();
+                return {
+                    on: (cmd, fn) => {
+                        subs.set(cmd, fn);
+                        return () => subs.delete(cmd);
+                    },
+                    subs,
+                };
+            };
+            const attach = async (over = {}) => {
+                const { attachSyncSessionCleanup } = await import("../../src/core/sync-v2/session-cleanup.js");
+                const tap = tapOf();
+                const order = [];
+                api.listener.ws.on("message", (raw) => {
+                    if (raw.readUInt16LE(1) === 591) tap.subs.get(591)?.({ raw });
+                });
+                const cleanup = attachSyncSessionCleanup({
+                    tap,
+                    getApi: () => api,
+                    accountDir: dir,
+                    lock: lockOf(order),
+                    log: () => {},
+                    delayMs: 0,
+                    ...over,
+                });
+                return { cleanup, tap, order };
+            };
+
+            it("sends the releases alone, holding the stage lock, and nothing when nothing is left", async () => {
+                const file = join(dir, "sessions.json");
+                const got = answer(ackWith(0));
+                await open();
+                const store = createSessionStore(file);
+                const { cleanup, tap, order } = await attach({ store });
+                assert.equal(await cleanup.run(), 0);
+                assert.deepEqual(order, [], "no lock is taken for nothing");
+                store.save([{ syncId: "old-1", toDevice: 0, reason: 2 }]);
+                assert.equal(await cleanup.run(), 1);
+                assert.deepEqual(order, ["lock:sync-cleanup", "unlock"]);
+                assert.deepEqual(
+                    got.disp.map((f) => [f.data.syncId, f.data.reason]),
+                    [["old-1", 2]],
+                );
+                assert.equal(got.req.length, 0, "the phone is asked for nothing");
+                assert.deepEqual(store.load(), []);
+                cleanup.stop();
+                assert.equal(tap.subs.size, 0);
+            });
+
+            it("waits for a running sync, and sends nothing on a socket that closed meanwhile", async () => {
+                const got = answer(ackWith(0));
+                await open();
+                const store = createSessionStore(join(dir, "sessions.json"));
+                store.save([{ syncId: "old-1", toDevice: 0 }]);
+                let free;
+                const held = new Promise((r) => (free = r));
+                const { cleanup } = await attach({
+                    store,
+                    lock: { acquire: () => held.then(() => () => {}) },
+                    getApi: () => ({ listener: { ws: { readyState: 3 } } }),
+                });
+                const done = cleanup.run();
+                assert.equal(got.disp.length, 0);
+                free();
+                assert.equal(await done, 0);
+                assert.equal(got.disp.length, 0);
+                assert.equal(store.load().length, 1, "kept for the next connect");
+                cleanup.stop();
+            });
         });
 
         it("a missing or damaged file is no leftovers", () => {

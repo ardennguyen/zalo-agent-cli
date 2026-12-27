@@ -27,6 +27,9 @@
  *    up so its API, its status and a QR re-add keep working. Only a new login (a restart after the QR) ends it.
  *  - **Locked.** Zalo locked or restricted the Zalo account itself (a login answered 210 or 212): `locked`. As signed
  *    out: every hold is refused (code `ACCOUNT_LOCKED`), nothing retries, the daemon stays up; a new login ends it.
+ *  - **Client check required.** A sign-in was refused while Zalo asks for a check only its own app can pass
+ *    (src/zalo/client-check.js): `client-check-required`. As signed out (code `CLIENT_CHECK_REQUIRED`): one try, then
+ *    nothing retries, the saved login and device are kept, and a take-back or a new login ends it.
  *  - **Kicked, bots only.** Another session took the account and the daemon stays up for its Zalo Bots alone (owner,
  *    2026-12-09: an always-on daemon with a bot no longer exits 3): `kicked`. Every hold is refused (code `KICKED`),
  *    nothing wakes or retries, and the kick stays terminal for the Zalo login: only a restart (a takeover) ends it.
@@ -50,6 +53,7 @@ export const PRESENCE_STATES = Object.freeze([
     "yielded",
     "signed-out",
     "locked",
+    "client-check-required",
     "kicked",
     "stopped",
 ]);
@@ -77,6 +81,14 @@ export const REFUSALS = Object.freeze({
             "Zalo locked or restricted this Zalo account, so it cannot sign in. The account's owner contacts Zalo " +
             "support to unlock it, then adds the account again by QR (`zalo-agent login`, or the fleet controller's QR " +
             "add). Nothing retries until then.",
+    },
+    "client-check-required": {
+        code: "CLIENT_CHECK_REQUIRED",
+        message:
+            "Zalo refused this account's sign-in while it asks for a check only its own app can pass, which may be the " +
+            "reason. Automatic sign-in is paused; the saved login and device are kept. Look for a newer " +
+            "zalo-agent-cli, then try once more with a take-back (`zalo-agent fleet restart <account> --take-back`, or " +
+            "ZALO_TAKE_BACK=1); if another browser signed in to this account instead, add it again by QR.",
     },
     kicked: {
         code: "KICKED",
@@ -285,6 +297,24 @@ export function createPresence({
     function clearIdle() {
         if (idleTimer) clock.clearTimeout(idleTimer);
         idleTimer = null;
+    }
+
+    /**
+     * Let the account go until a person acts: every hold ends, no timer runs, nothing wakes it.
+     *
+     * @returns {boolean} false when it already was in that state, or stopped
+     */
+    function holdOff(next, reason) {
+        if (state === "stopped" || state === next) return false;
+        clearIdle();
+        if (pulseTimer) clock.clearTimeout(pulseTimer);
+        pulseTimer = null;
+        for (const h of holds.values()) if (h.timer) clock.clearTimeout(h.timer);
+        holds.clear();
+        alwaysOnHold = null;
+        catchUpPending = false;
+        setState(next, { reason });
+        return true;
     }
 
     /** (Re)arm the idle clock, or disarm it. */
@@ -563,10 +593,9 @@ export function createPresence({
                 return {
                     resumed: false,
                     state,
-                    reason:
-                        state === "signed-out" || state === "locked"
-                            ? REFUSALS[state].message
-                            : "the account is not yielded: there is nothing to resume",
+                    reason: ["signed-out", "locked", "client-check-required"].includes(state)
+                        ? REFUSALS[state].message
+                        : "the account is not yielded: there is nothing to resume",
                 };
             }
             log("presence: resumed on the user's confirmation");
@@ -580,15 +609,7 @@ export function createPresence({
          * login (the daemon stays up).
          */
         noteSignedOut() {
-            if (state === "stopped" || state === "signed-out") return;
-            clearIdle();
-            if (pulseTimer) clock.clearTimeout(pulseTimer);
-            pulseTimer = null;
-            for (const h of holds.values()) if (h.timer) clock.clearTimeout(h.timer);
-            holds.clear();
-            alwaysOnHold = null;
-            catchUpPending = false;
-            setState("signed-out", { reason: "login refused" });
+            if (!holdOff("signed-out", "login refused")) return;
             log("presence: signed out (Zalo refuses the saved login); waiting for a new login");
         },
 
@@ -597,16 +618,19 @@ export function createPresence({
          * retries, and every new hold is refused (`ACCOUNT_LOCKED`) until a new login (the daemon stays up).
          */
         noteLocked() {
-            if (state === "stopped" || state === "locked") return;
-            clearIdle();
-            if (pulseTimer) clock.clearTimeout(pulseTimer);
-            pulseTimer = null;
-            for (const h of holds.values()) if (h.timer) clock.clearTimeout(h.timer);
-            holds.clear();
-            alwaysOnHold = null;
-            catchUpPending = false;
-            setState("locked", { reason: "account locked" });
+            if (!holdOff("locked", "account locked")) return;
             log("presence: Zalo locked or restricted the account; waiting for a person (a new login)");
+        },
+
+        /**
+         * A sign-in was refused while Zalo asks for a check only its own app can pass: as {@link noteSignedOut}, every
+         * hold ends, nothing retries, and every new hold is refused (`CLIENT_CHECK_REQUIRED`); the daemon stays up.
+         */
+        noteClientCheck() {
+            if (!holdOff("client-check-required", "client check required")) return;
+            log(
+                "presence: a sign-in was refused while Zalo's own check is on; sign-in is paused, waiting for a person",
+            );
         },
 
         /**
@@ -614,15 +638,7 @@ export function createPresence({
          * wakes or retries, and every new hold is refused (`KICKED`) until the daemon is restarted (a takeover).
          */
         noteKickedHeld() {
-            if (state === "stopped" || state === "kicked") return;
-            clearIdle();
-            if (pulseTimer) clock.clearTimeout(pulseTimer);
-            pulseTimer = null;
-            for (const h of holds.values()) if (h.timer) clock.clearTimeout(h.timer);
-            holds.clear();
-            alwaysOnHold = null;
-            catchUpPending = false;
-            setState("kicked", { reason: "kicked" });
+            if (!holdOff("kicked", "kicked")) return;
             log("presence: another session took the account; the daemon stays up for its Zalo Bots only");
         },
 
@@ -633,7 +649,7 @@ export function createPresence({
          * @returns {boolean} whether presence came back (false: it was not signed out or yielded)
          */
         noteSignedIn() {
-            if (state !== "signed-out" && state !== "locked" && state !== "yielded") return false;
+            if (!["signed-out", "locked", "client-check-required", "yielded"].includes(state)) return false;
             yieldedAt = null;
             parkedAt = now();
             setState("parked", { reason: "login renewed" });
@@ -687,7 +703,7 @@ export function createPresence({
         update(next) {
             const before = cfg.mode;
             cfg = normalizePresenceSettings({ ...cfg, ...next });
-            if (started && !["signed-out", "locked", "kicked", "stopped"].includes(state)) {
+            if (started && !["signed-out", "locked", "client-check-required", "kicked", "stopped"].includes(state)) {
                 applyMode();
                 if (before !== cfg.mode) log(`presence: mode ${before} -> ${cfg.mode}`);
                 armPulse(true);

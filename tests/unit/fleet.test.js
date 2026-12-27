@@ -191,6 +191,15 @@ describe("classifyAccount", () => {
         );
         assert.ok(STATES.includes("locked") && !CHECK_PASSES.includes("locked"), "fleet status --check fails it");
         assert.match(STATE_ADVICE.locked, /Zalo support/);
+        for (const state of ["client-check-required", "down"]) {
+            const health = { socket: { state }, accountState: { state: "client_check_required" } };
+            assert.equal(classifyAccount({ running: true, health }), "client_check_required");
+        }
+        assert.equal(
+            classifyAccount({ running: false, health: null, revoked: { via: "client-check", at: 3 } }),
+            "client_check_required",
+        );
+        assert.match(STATE_ADVICE.client_check_required, /--take-back/);
         assert.equal(
             classifyAccount({
                 running: true,
@@ -250,6 +259,7 @@ describe("classifyAccount", () => {
                 "kicked",
                 "signed_out",
                 "locked",
+                "client_check_required",
                 "down",
                 "unresponsive",
                 "stopped",
@@ -259,6 +269,7 @@ describe("classifyAccount", () => {
         assert.deepEqual(["idle", "maintenance", "relogin", "kicked"].map(needsRestart), [false, false, false, false]);
         // So are yielded and signed out: a person confirms the resume, or adds the account again by QR.
         assert.deepEqual(["yielded", "signed_out", "locked"].map(needsRestart), [false, false, false]);
+        assert.equal(needsRestart("client_check_required"), false, "a restart would only be refused again");
     });
 
     it("names a yielded or signed-out daemon instead of calling it starting", () => {

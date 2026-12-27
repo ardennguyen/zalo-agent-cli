@@ -61,7 +61,7 @@ export function registerPresenceCommands(program) {
     const status = presence
         .command("status")
         .description(
-            "Mode, state (parked, waking, connected, yielded, signed-out, locked), open holds, next park, last wake, metered " +
+            "Mode, state (parked, waking, connected, yielded, signed-out, locked, client-check-required), open holds, next park, last wake, metered " +
                 "time",
         )
         .action(async () => {
@@ -107,6 +107,11 @@ export function registerPresenceCommands(program) {
                     info(
                         "Zalo locked or restricted this Zalo account: its owner contacts Zalo support, then adds the " +
                             "account again by QR.",
+                    );
+                if (result.state === "client-check-required")
+                    info(
+                        "Zalo refused a sign-in while it asks for a check only its own app can pass, which may be the " +
+                            "reason: sign-in is paused, the saved login and device are kept.",
                     );
                 const holds = Object.entries(result.holds ?? {});
                 info(`holds: ${holds.length ? holds.map(([k, n]) => `${k} ${n}`).join(", ") : "none"}`);

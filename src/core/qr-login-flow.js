@@ -168,7 +168,7 @@ export async function runQrLogin({
                 break;
 
             case QR_EVENT.QR_EXPIRED:
-                onExpired(event.actions);
+                onExpired(event.actions, event.data?.step);
                 break;
 
             default:
@@ -177,18 +177,30 @@ export async function runQrLogin({
     };
 
     // A callback login never replaces an expired code by itself: without an answer here it would wait forever.
-    const onExpired = (actions) => {
+    const onExpired = (actions, step) => {
+        // Scanned, but the phone did not confirm (or the session did not come) in time: a new code is needed all the same.
+        const scanned = step === "confirm" || step === "session";
         const retry = () => actions?.retry?.();
         const giveUp = (message) => {
             timedOut = message;
             actions?.abort?.();
         };
         if (jsonMode)
-            console.log(JSON.stringify({ event: "qr_expired", codes, maxCodes: interactive ? null : maxCodes }));
+            console.log(
+                JSON.stringify({
+                    event: "qr_expired",
+                    codes,
+                    maxCodes: interactive ? null : maxCodes,
+                    ...(step ? { step } : {}),
+                }),
+            );
+        else if (scanned) info("The login was not confirmed on the phone in time.");
 
         if (!interactive) {
             if (codes >= maxCodes) {
-                giveUp(`the QR code expired ${codes} times without a scan. Run the login again.`);
+                giveUp(
+                    `the QR code expired ${codes} times without a ${scanned ? "confirmed login" : "scan"}. Run the login again.`,
+                );
                 return;
             }
             if (!jsonMode) info(`QR expired — generating a new one (${codes + 1} of ${maxCodes})...`);

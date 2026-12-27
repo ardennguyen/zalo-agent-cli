@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import {
+    canTakeBack,
     clearKickMarker,
     endedBy,
     endedByMarker,
@@ -17,6 +18,7 @@ import {
     readKickMarker,
     readRevokedMarker,
     revokedFile,
+    writeClientCheckMarker,
     writeKickMarker,
     writeLockedMarker,
     writeRevokedMarker,
@@ -67,6 +69,22 @@ describe("kick marker", () => {
             writeLockedMarker(revokedFile(acc), { code: 210, at: 15 });
             clearKickMarker(kickFile(acc));
             assert.equal(heldAtStart(acc, { env: {} }), null, "a login or a QR add clears it");
+        } finally {
+            rmSync(acc, { recursive: true, force: true });
+        }
+    });
+
+    it("a sign-in refused by Zalo's check is held under its own name, and a take-back brings it back", () => {
+        const acc = mkdtempSync(join(tmpdir(), "zalo-check-"));
+        try {
+            assert.equal(canTakeBack(acc), false);
+            assert.equal(writeClientCheckMarker(revokedFile(acc), { at: 11, code: 102 }), true);
+            assert.deepEqual(heldAtStart(acc, { env: {} }), { state: "client_check_required", at: 11, code: 102 });
+            assert.equal(canTakeBack(acc), true);
+            clearKickMarker(kickFile(acc));
+            assert.equal(heldAtStart(acc, { env: {} }), null);
+            writeRevokedMarker(revokedFile(acc), { at: 12 });
+            assert.equal(canTakeBack(acc), false, "a refused login needs a QR login instead");
         } finally {
             rmSync(acc, { recursive: true, force: true });
         }

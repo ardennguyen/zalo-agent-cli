@@ -18,7 +18,8 @@
  *  - `zprotoTrustGenerateLinkingQr(publicKey, secret|undefined, qrToken, timestamp, platform, relinkId|undefined)`
  *    the text the second QR encodes;
  *  - `zprotoTrustCreateCompanionLinkingProof(publicKey, privateKey, secret, primaryLinkingData, linkingHmac,
- *    platform)` the signatures the confirm call carries;
+ *    platform)` the signatures the confirm call carries; a newer build also takes the time now, the phone key and the
+ *    account id expected, each optional, and refuses the phone's data when they do not fit;
  *  - `zprotoTrustGetRelinkId(primaryKey, publicKey, secret, linkingTimestamp)` the id that says "this is the same
  *    device as last time" when a login uses an identity saved by an earlier one.
  */
@@ -75,6 +76,32 @@ export function trustModuleShape(iface) {
 }
 
 /**
+ * The name of an export: its own when the module has it, else the one that ran the same code in the older build.
+ *
+ * @param {object} exports - the module's exports
+ * @param {string} own
+ * @param {string} older
+ * @returns {string}
+ */
+export function exportNamed(exports, own, older) {
+    return typeof exports[own] === "function" ? own : older;
+}
+
+/**
+ * The optional values after the linking proof's known arguments, as the module takes them.
+ *
+ * @param {(number|bigint)[]} none - what stands for "not given" in this build (empty: the build takes none)
+ * @param {{nowMs?: number|bigint|null, keyPtr?: number, keyLen?: number, idPtr?: number, idLen?: number}} given - a
+ *   pointer of 0 is "not given"
+ * @returns {(number|bigint)[]}
+ */
+export function proofExtraArgs(none, { nowMs = null, keyPtr = 0, keyLen = 0, idPtr = 0, idLen = 0 }) {
+    if (!none.length) return [];
+    const timed = nowMs !== null && nowMs !== undefined;
+    return [timed ? 1 : 0, timed ? BigInt(nowMs) : 0n, keyPtr, keyPtr ? keyLen : 0, idPtr, idPtr ? idLen : 0];
+}
+
+/**
  * Instantiate the module and return the calls the login needs.
  *
  * @param {Uint8Array|ArrayBuffer} wasmBytes
@@ -84,7 +111,8 @@ export function trustModuleShape(iface) {
  *   generateLinkingQr: (p: {publicKey: Uint8Array, secret?: Uint8Array, qrToken: string, timestamp: number|bigint,
  *       platform?: number, relinkId?: Uint8Array}) => string,
  *   createLinkingProof: (p: {publicKey: Uint8Array, privateKey: Uint8Array, secret: Uint8Array,
- *       primaryLinkingData: Uint8Array, linkingHmac: Uint8Array, platform?: number}) => {
+ *       primaryLinkingData: Uint8Array, linkingHmac: Uint8Array, platform?: number, nowMs?: number|bigint,
+ *       expectedPrimaryPublicIdentityKey?: Uint8Array, expectedMasterId?: string}) => {
  *       linkId: string, masterId: string, companionId: number, linkingTimestamp: number,
  *       primaryPublicIdentityKey: Uint8Array, linkingMetadata: Uint8Array, accountSignature: Uint8Array,
  *       deviceSignature: Uint8Array},
@@ -321,8 +349,13 @@ export async function loadTrustWasm(wasmBytes) {
             wasm.zprotoTrustGenerateLinkingSecretKey(slot);
             if (word(slot, 2)) throw failure(take(word(slot, 1)));
             const handle = word(slot, 0);
-            // The module has one body for this getter and the device-list-bytes one, and exports it under that name.
-            const secret = bytesGetter("zprototrustdevicelistbytes_deviceListBytes", handle);
+            // An older build has one body for this getter and the device-list-bytes one, exported under that name only.
+            const getter = exportNamed(
+                wasm,
+                "zprototrustlinkingsecretkey_key",
+                "zprototrustdevicelistbytes_deviceListBytes",
+            );
+            const secret = bytesGetter(getter, handle);
             wasm.__wbg_zprototrustlinkingsecretkey_free(handle, 0);
             return secret;
         });
@@ -374,17 +407,40 @@ export async function loadTrustWasm(wasmBytes) {
         primaryLinkingData,
         linkingHmac,
         platform = TRUST_PLATFORM_WEB,
+        nowMs = null,
+        expectedPrimaryPublicIdentityKey = null,
+        expectedMasterId = null,
     }) =>
         withSlot((slot) => {
             const arrays = [publicKey, privateKey, secret, primaryLinkingData, linkingHmac].map((array) => {
                 const ptr = putBytes(array);
                 return [ptr, lastLength];
             });
-            wasm.zprotoTrustCreateCompanionLinkingProof(slot, ...arrays.flat(), platform, ...proofExtras);
+            // A build that takes no optional values is given none (nothing is copied for it): the caller compares.
+            const extra = { nowMs };
+            if (proofExtras.length && !isNil(expectedPrimaryPublicIdentityKey)) {
+                extra.keyPtr = putBytes(expectedPrimaryPublicIdentityKey);
+                extra.keyLen = lastLength;
+            }
+            if (proofExtras.length && !isNil(expectedMasterId)) {
+                extra.idPtr = putString(String(expectedMasterId));
+                extra.idLen = lastLength;
+            }
+            wasm.zprotoTrustCreateCompanionLinkingProof(
+                slot,
+                ...arrays.flat(),
+                platform,
+                ...proofExtraArgs(proofExtras, extra),
+            );
             if (word(slot, 2)) throw failure(take(word(slot, 1)));
             const handle = word(slot, 0);
             try {
-                const linkId = BigInt.asUintN(64, wasm.zprototrustcheckedexpirationresult_remainingTime(handle));
+                const linkIdOf = exportNamed(
+                    wasm,
+                    "zprototrustcompanionlinkingdata_linkId",
+                    "zprototrustcheckedexpirationresult_remainingTime",
+                );
+                const linkId = BigInt.asUintN(64, wasm[linkIdOf](handle));
                 const masterId = withSlot((out) => {
                     wasm.zprototrustcompanionlinkingdata_masterId(out, handle);
                     const text = readString(word(out, 0), word(out, 1));

@@ -150,6 +150,7 @@ function daemon({ presence = {}, env = {}, selfHeal = true, transport = "http", 
         noteYielded: () => healthCalls.push("yielded"),
         noteSignedOut: () => healthCalls.push("signed-out"),
         noteLocked: (code) => healthCalls.push(`locked:${code}`),
+        noteClientCheck: (code) => healthCalls.push(`client-check:${code}`),
     };
     const accountState = {
         noteSocketState: (s) => notes.push(`sup:${s}`),
@@ -185,6 +186,10 @@ function daemon({ presence = {}, env = {}, selfHeal = true, transport = "http", 
         onLocked: (e) => {
             if (dp.lock(e?.code ?? null)) return;
             ended.push("locked");
+        },
+        onClientCheck: (e) => {
+            if (dp.clientCheck(e?.code ?? null)) return;
+            ended.push("client-check");
         },
         isStopping: () => false,
         supervise: (api) => {
@@ -533,6 +538,59 @@ describe("daemon presence: locked (Zalo locked or restricted the account itself)
     });
 });
 
+describe("daemon presence: a sign-in refused while Zalo asks for a check only its own app can pass", () => {
+    const refusal = () =>
+        Object.assign(new Error("Đăng nhập thất bại"), { code: 102, reason: "CLIENT_CHECK_REQUIRED" });
+
+    it("one try, then the daemon stays up, refuses everything CLIENT_CHECK_REQUIRED and never retries", async () => {
+        const d = daemon({ presence: { mode: "always-on" }, relogin: [refusal(), { id: "never" }] });
+        d.dp.start({ id: 1 });
+        d.made[0].up();
+        d.made[0].emit("session-invalid", { kind: "session-invalid", code: 102 });
+        await until(() => d.dp.presence.state === "client-check-required", "the hold");
+        assert.deepEqual(d.ended, []);
+        assert.ok(d.notes.includes("client_check_required"));
+        assert.ok(!d.notes.includes("signed_out"));
+        assert.ok(d.healthCalls.includes("client-check:102"));
+        for (const cls of ["none", "socket", "wait"]) {
+            await assert.rejects(
+                d.dp.admit({ cls }),
+                (e) => e.code === "CLIENT_CHECK_REQUIRED" && /only its own app can pass/.test(e.message),
+            );
+        }
+        await assert.rejects(d.dp.serve({ action: "resume" }), (e) => e.code === "CLIENT_CHECK_REQUIRED");
+        await d.clock.advance(60 * MIN);
+        assert.equal(d.made.length, 1, "nothing logged in again");
+        assert.equal(d.dp.signIn({ id: "renewed" }), true, "a new login brings it back");
+        assert.notEqual(d.dp.presence.state, "client-check-required");
+        d.dp.stop();
+    });
+
+    it("ZALO_EXIT_ON_SIGNED_OUT=1 ends the daemon instead", async () => {
+        const d = daemon({ env: { ZALO_EXIT_ON_SIGNED_OUT: "1" }, relogin: [refusal()] });
+        d.dp.start({ id: 1 });
+        (await d.dp.admit()).release();
+        d.made[0].up();
+        d.made[0].emit("session-invalid", { kind: "session-invalid", code: 102 });
+        await until(() => d.ended.length, "the exit");
+        assert.deepEqual(d.ended, ["client-check"]);
+    });
+
+    it("both daemons hold it through the presence, keep its own marker, and wire the notices and the clean-up", () => {
+        for (const name of ["mcp.js", "listen.js"]) {
+            const ast = parseModule(join(SRC, "commands", name));
+            const [host] = callsTo(ast, "createSocketHost");
+            const handler = prop(host.arguments[0], "onClientCheck");
+            assert.ok(handler, `${name} passes onClientCheck to the socket host`);
+            assert.equal(callsTo(handler, "clientCheck").length, 1, name);
+            assert.equal(callsTo(handler, "writeClientCheckMarker").length, 1, name);
+            assert.equal(callsTo(handler, "writeRevokedMarker").length, 0, name);
+            assert.equal(callsTo(ast, "createLoginNotices").length, 1, name);
+            assert.equal(callsTo(ast, "attachSyncSessionCleanup").length, 1, name);
+        }
+    });
+});
+
 describe("daemon presence: the role and --no-self-heal", () => {
     it("stdio MCP and a foreground listen are always-on; --http and a background listen follow the settings", () => {
         assert.equal(presenceTransport({ command: "mcp" }), "stdio");
@@ -775,6 +833,14 @@ describe("health and account_state know yielded and signed-out", () => {
             assert.ok(health.snapshot().warnings.some((w) => /locked or restricted/.test(w)));
             assert.equal(accountStateOfHealth(health.snapshot()), "locked");
             assert.ok(ACCOUNT_STATES.includes("locked"));
+            health.noteClientCheck(102);
+            health.noteSocketState("connecting");
+            assert.equal(health.ready().socket, "client-check-required");
+            assert.equal(accountStateOfHealth(health.snapshot()), "client_check_required");
+            health.setSource("loginNotices", () => ["CLIENT_CHECK_ENFORCED", "DEVICE_REMOVED"]);
+            const { warnings } = health.snapshot();
+            assert.equal(warnings.filter((w) => /only its own app can pass/.test(w)).length, 1, "said once");
+            assert.ok(warnings.some((w) => /removed from the account's trusted devices/.test(w)));
             assert.match(
                 describeAccountState({ accountId: OWN, state: "locked", previous: "connected" }),
                 /Zalo support/,

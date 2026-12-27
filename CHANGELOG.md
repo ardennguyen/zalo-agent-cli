@@ -16,6 +16,14 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   `threadId`, `threadType`, `at`) once one of them is stored or recalled, sent on any device or through the server. Ids
   only; it needs no `clientEvents`, and agents get nothing new.
 
+#### Changed
+
+- **The protocol version announced to Zalo is 700** (`zpw_ver`, `client_version`; `ZALO_API_VERSION` still overrides).
+- **The built-in loaders of the restore's decryption module and of the trusted-device sign-in module know Zalo's newest
+  build of them.** Its calls take new optional values and its memory functions moved to other numbers. The loaders find
+  them by signature now, so the QR sign-in of an account with a trusted device keeps working when Zalo's sign-in page
+  moves to that build, and a shape they do not know is refused with a clear error.
+
 #### Fixed
 
 - **A restore that meets Zalo's lookup limit no longer leaves 1-1 conversations under an internal id for good.** Such a

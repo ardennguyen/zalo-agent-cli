@@ -85,6 +85,8 @@ export const FAKE_IMPORTS = {
  * @param {Record<string, string>} [o.exportSigs] - exports given another signature (their body then traps)
  * @param {{module?: string, name: string, sig: string}[]} [o.extraImports] - imports added (never called)
  * @param {Record<string, string>} [o.renameImports] - an import of the stand-in given another name
+ * @param {boolean} [o.sharedKey] - the metadata call takes one more optional byte array, as builds from December 2026
+ *   do; given one, it traps
  * @param {boolean} [o.trapKeyPair] - the key pair call traps (`unreachable`)
  * @returns {Buffer} the module's bytes
  */
@@ -172,8 +174,9 @@ export function fakeZprotoWasm(o = {}) {
         ["__wbg_zprotosyncmessagedecrypted_free", "i32,i32->", noop],
         [
             "zprotoSync2DecryptMetadata",
-            "i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32->",
+            `i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32${o.sharedKey ? ",i32,i32" : ""}->`,
             [
+                ...(o.sharedKey ? [...op.localGet(11), ...op.ifVoid, ...op.unreachable, ...op.end] : []),
                 // struct at 3072: plaintext = the chunk, session record = ikPub
                 ...storeAt(op.i32(3072), 0, op.localGet(1)),
                 ...storeAt(op.i32(3072), 4, op.localGet(2)),

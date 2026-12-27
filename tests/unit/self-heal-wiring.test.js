@@ -126,7 +126,9 @@ for (const { file, attachFn } of LISTENERS) {
                             if (name === "messageEvent") return { data: {}, human: "" };
                             return name === "isMuted" ? false : args[0];
                         };
-                        return Object.assign(fn, { shouldWatch: () => true, shouldKeep: () => true });
+                        // `ownMoved.recovered` tells the webhook, so an old gap must not reach it either.
+                        const recovered = () => called.push(`${name}.recovered`);
+                        return Object.assign(fn, { shouldWatch: () => true, shouldKeep: () => true, recovered });
                     },
                 },
             );

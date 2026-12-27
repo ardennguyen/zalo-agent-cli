@@ -108,7 +108,8 @@ export function queueDeferredNames(accountDir, { opaque = [], uids = [] } = {}) 
  * @param {(m: string) => void} [o.log]
  * @param {AbortSignal} [o.signal]
  * @param {Function} [o.resolveUsers] - opaque ids -> users (a test seam)
- * @param {(uids: string[]) => Promise<Map<string, string>>} [o.lookupNames] - user ids -> names (a test seam)
+ * @param {(uids: string[]) => Promise<Map<string, string>>} [o.lookupNames] - user ids -> names, "" for one that has
+ *   none, no entry for one that was not answered (a test seam)
  * @param {(moved: Map<string, string>) => void} [o.onMoved] - conversations moved to their user, or titled: user id -> name
  * @param {boolean} [o.ownLimit] - keep to the fill-in's own rest, not the process-wide one ({@link OWN_PACE})
  * @returns {Promise<{skipped: boolean, filled: number, left: number, chats?: number}>} `chats`: conversations moved
@@ -205,7 +206,8 @@ export async function fillDeferredNames(
             settled.add(uid);
             titles.delete(uid);
         }
-        if (!resting()) for (const uid of step) if (!names.get(uid)) nameless.add(uid);
+        // Only an account Zalo answered for: one whose request failed is asked for again by the next run.
+        for (const uid of step) if (names.get(uid) === "") nameless.add(uid);
         if (named.length) keep();
     }
     keep();
@@ -273,19 +275,26 @@ export function startDeferredNames({
     };
 }
 
-/** User ids -> names, through the short profiles (`getminiprofiles`), which answer for closed accounts too. */
+/**
+ * User ids -> names, through the short profiles (`getminiprofiles`), which answer for closed accounts too: "" for an
+ * account answered without a name, no entry for one whose request failed or was not made.
+ */
 async function namesOf(api, uids, log, signal, pace) {
     const out = new Map();
-    const r = await runPacedBatches(uids, {
+    await runPacedBatches(uids, {
         batchSize: 100,
         label: "getminiprofiles",
         log,
         signal,
         ...pace,
-        call: (batch) => callRead(api, "mini-profiles", { ids: batch }),
+        call: async (batch) => {
+            const reply = await callRead(api, "mini-profiles", { ids: batch });
+            const profiles = Object.values(reply?.data ?? reply ?? {}).filter((p) => p?.userId);
+            // A reply with no profile at all says nothing about anyone.
+            if (profiles.length) for (const uid of batch) out.set(String(uid), "");
+            for (const p of profiles) out.set(String(p.userId), p.zaloName || p.displayName || "");
+            return reply;
+        },
     });
-    for (const reply of r.results)
-        for (const p of Object.values(reply?.data ?? reply ?? {}))
-            if (p?.userId) out.set(String(p.userId), p.zaloName || p.displayName || "");
     return out;
 }

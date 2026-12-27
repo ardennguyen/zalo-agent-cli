@@ -92,6 +92,20 @@ describe("a conversation stored under its opaque id", () => {
         assert.deepEqual(listOpaqueDms(), []);
     });
 
+    it("the marker holds for a conversation of more messages than one step moves", () => {
+        upsertThread({ threadId: "111", type: "dm", name: "", lastUpdate: 1 });
+        raiseDeleteMarker("111", 900);
+        upsertThread({ threadId: `oneone/${gid(1)}`, type: "dm", name: "", lastUpdate: 2000 });
+        for (let i = 1; i <= 2100; i++) row(`oneone/${gid(1)}`, `m${i}`, i);
+        let steps = 0;
+        while (rekeyOpaqueDm(gid(1), "111", "", { limit: 500 }) >= 500) steps++;
+        assert.ok(steps >= 3);
+        assert.deepEqual(db.prepare("SELECT threadId, COUNT(*) n, MIN(timestamp) t FROM messages GROUP BY 1").all(), [
+            { threadId: "111", n: 1200, t: 901 },
+        ]);
+        assert.deepEqual(listOpaqueDms(), []);
+    });
+
     it("anything but an opaque id and a user id is refused", () => {
         assert.equal(rekeyOpaqueDm("111", "222", ""), 0);
         assert.equal(rekeyOpaqueDm(gid(1), gid(2), ""), 0);
@@ -125,7 +139,7 @@ describe("names, a step at a time", () => {
             },
             lookupNames: async (uids) => {
                 asked.push(...uids);
-                return new Map(uids.filter((u) => u !== "113").map((u) => [u, `N${u}`]));
+                return new Map(uids.map((u) => [u, u === "113" ? "" : `N${u}`]));
             },
         };
         const first = await fillDeferredNames({}, dir, o);
@@ -147,6 +161,24 @@ describe("names, a step at a time", () => {
         const before = asked.length;
         await fillDeferredNames({}, dir, o);
         assert.equal(asked.length, before);
+    });
+});
+
+describe("an account without a name", () => {
+    it("is one Zalo answered for: after a failed request it is asked for again", async () => {
+        upsertThread({ threadId: "114", type: "dm", name: "", lastUpdate: 5 });
+        const asked = [];
+        const lookupNames = async (uids) => {
+            asked.push(...uids);
+            return new Map();
+        };
+        // The request itself fails: this session can make none.
+        assert.equal((await fillDeferredNames({}, dir)).left, 1);
+        await fillDeferredNames({}, dir, { lookupNames });
+        await fillDeferredNames({}, dir, { lookupNames });
+        assert.deepEqual(asked, ["114", "114"]);
+        await fillDeferredNames({}, dir, { lookupNames: async () => new Map([["114", "Named"]]) });
+        assert.equal(getThreadNames().get("114").name, "Named");
     });
 });
 

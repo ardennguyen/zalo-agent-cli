@@ -1156,13 +1156,17 @@ export function rekeyOpaqueDm(opaqueId, uid, name, { limit = 500 } = {}) {
     if (!/^[1-9][0-9]*$/.test(String(uid)) || !/^[0-9A-V]{32}$/.test(String(opaqueId))) return 0;
     assertLeaseCurrent();
     const p = { from: OPAQUE_DM_PREFIX + opaqueId, to: String(uid), cut: getThreadDeleteMarker(uid) ?? 0 };
-    const some = `rowid IN (SELECT rowid FROM messages WHERE threadId = @from LIMIT ${Math.max(1, Math.floor(limit))})`;
+    const some = (which = "") =>
+        `rowid IN (SELECT rowid FROM messages WHERE threadId = @from ${which} LIMIT ${Math.max(1, Math.floor(limit))})`;
     return db.transaction(() => {
         const { cut, ...ids } = p;
+        // Every message the marker covers goes first, over as many calls as it takes: only then may any be moved.
         const dropped = cut
-            ? db.prepare(`DELETE FROM messages WHERE ${some} AND timestamp <= @cut`).run({ from: p.from, cut }).changes
+            ? db.prepare(`DELETE FROM messages WHERE ${some("AND timestamp <= @cut")}`).run({ from: p.from, cut })
+                  .changes
             : 0;
-        const moved = db.prepare(`UPDATE messages SET threadId = @to WHERE ${some}`).run(ids).changes;
+        if (dropped >= limit) return dropped;
+        const moved = db.prepare(`UPDATE messages SET threadId = @to WHERE ${some()}`).run(ids).changes;
         if (moved + dropped >= limit) return moved + dropped;
         for (const table of ["reactions", "board_items", "reminders", "cloud_items", "removed_messages"])
             db.prepare(`UPDATE ${table} SET threadId = @to WHERE threadId = @from`).run(ids);

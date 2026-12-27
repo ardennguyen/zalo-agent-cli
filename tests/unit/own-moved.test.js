@@ -48,8 +48,12 @@ describe("webhookOwnMoved: the setting", () => {
     });
 
     it("is a policy key that takes true or false", () => {
-        assert.doesNotThrow(() => validatePolicy({ webhookOwnMoved: true }));
-        assert.throws(() => validatePolicy({ webhookOwnMoved: "sometimes" }));
+        const { policy, errors } = validatePolicy({ webhookOwnMoved: true });
+        assert.deepEqual([policy.webhookOwnMoved, errors], [true, []]);
+        assert.deepEqual(
+            validatePolicy({ webhookOwnMoved: "sometimes" }).errors.map((e) => e.key),
+            ["webhookOwnMoved"],
+        );
     });
 });
 

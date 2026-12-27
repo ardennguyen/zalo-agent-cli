@@ -1347,10 +1347,12 @@ function noteUnreadable(msgId, timestamp) {
  */
 export function countUnreadable() {
     if (!db) throw new Error("Database not initialized");
+    // CROSS JOIN fixes the order: from the few ids to their messages. Left to itself SQLite walks every message to look
+    // for its id among them: 12 s of a held event loop on 2.5 million rows with none to count.
     const row = db
         .prepare(
             `SELECT count(*) AS n, min(m.timestamp) AS oldest FROM unreadable_messages u
-             JOIN messages m ON m.msgId = u.msgId
+             CROSS JOIN messages m ON m.msgId = u.msgId
              WHERE COALESCE(m.type, '') <> 'deleted' AND json_valid(m.raw_data) AND json_extract(m.raw_data, '$.undecryptable') = 1`,
         )
         .get();

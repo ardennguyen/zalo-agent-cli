@@ -45,7 +45,8 @@ import {
 
 const CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36";
-const BASE = { userAgent: CHROME_UA, apiType: 30, apiVersion: 694 };
+// The fake server never holds a poll open, so the pause between two polls is short here.
+const BASE = { userAgent: CHROME_UA, apiType: 30, apiVersion: 694, pauseMs: 1 };
 
 /** A request context, as the login makes one. */
 const requestContext = () => {
@@ -187,11 +188,11 @@ describe("the QR login", () => {
             };
         };
         serveQrLogin(fake, { scan: [8, 8, 0] });
-        await qrLogin({ ...BASE, clock: clockWith(1) });
+        await qrLogin({ ...BASE, pauseMs: undefined, clock: clockWith(1) });
         assert.deepEqual(pauses, [1000, 1000]);
         pauses.length = 0;
         serveQrLogin(fake, { scan: [8, 8, 0] });
-        await qrLogin({ ...BASE, clock: clockWith(5000) });
+        await qrLogin({ ...BASE, pauseMs: undefined, clock: clockWith(5000) });
         assert.deepEqual(pauses, [], "a poll the server held open is asked again at once");
     });
 

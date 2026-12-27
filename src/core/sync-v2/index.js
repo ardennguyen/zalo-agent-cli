@@ -45,6 +45,7 @@ import {
     decodeChunk,
     decodeFailedSystematically,
     emptyDecodeStats,
+    errorText,
     splitChunks,
 } from "../../zalo/transfer-sync/decode.js";
 import { DEFAULT_DECODE_WORKERS, createDecodePool } from "../../zalo/transfer-sync/decode-pool.js";
@@ -1543,7 +1544,7 @@ export class SyncV2 {
                     if (out.obj) objs.push(out.obj);
                     else error = out.error || "the chunk did not decode";
                 } catch (e) {
-                    error = e?.message || String(e);
+                    error = errorText(e);
                 }
                 if (error !== null) {
                     stats.failed++;

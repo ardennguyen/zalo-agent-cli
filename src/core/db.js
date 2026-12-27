@@ -1085,6 +1085,113 @@ export function fillBlankSenderName(uid, name, { limit } = {}) {
     return db.prepare(`UPDATE messages SET senderName = @name WHERE ${which}`).run(params).changes;
 }
 
+/** The prefix of a 1-1 conversation a restore stored before it knew whose it is: the phone's own partition id. */
+export const OPAQUE_DM_PREFIX = "oneone/";
+
+/**
+ * The 1-1 conversations still stored under the phone's opaque id, because the restore that brought them could not look
+ * up whose they are (Zalo was limiting lookups).
+ *
+ * @returns {string[]} opaque ids, without the prefix
+ */
+export function listOpaqueDms() {
+    if (!db) throw new Error("Database not initialized");
+    // A range, not LIKE: the primary key answers it.
+    return db
+        .prepare("SELECT threadId FROM threads WHERE threadId >= 'oneone/' AND threadId < 'oneone0'")
+        .all()
+        .map((r) => r.threadId.slice(OPAQUE_DM_PREFIX.length));
+}
+
+/**
+ * A name this database holds for a user, found quickly: the contact's, else one of a few of their messages. Not the
+ * latest ({@link getStoredName}): sorting a sender of hundreds of thousands of messages holds the loop for seconds.
+ *
+ * @param {string} uid
+ * @returns {string} "" when none is at hand
+ */
+export function anyStoredName(uid) {
+    if (!db) throw new Error("Database not initialized");
+    return (
+        db.prepare("SELECT name FROM contacts WHERE userId = ?").get(String(uid))?.name ||
+        db
+            .prepare(
+                `SELECT senderName FROM (SELECT senderName FROM messages WHERE senderId = ? LIMIT 50)
+                  WHERE COALESCE(senderName, '') <> '' LIMIT 1`,
+            )
+            .get(String(uid))?.senderName ||
+        ""
+    );
+}
+
+/**
+ * The 1-1 conversations with a user that have no title: that user's name was never looked up.
+ *
+ * @returns {string[]} user ids
+ */
+export function listUntitledDms() {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "SELECT threadId FROM threads WHERE type = 'dm' AND COALESCE(name, '') = '' AND threadId NOT GLOB '*[^0-9]*'",
+        )
+        .all()
+        .map((r) => r.threadId);
+}
+
+/**
+ * Move a conversation stored under its opaque id into the one of the user it turned out to be with. Bounded: at most
+ * `limit` messages a call, call again while it returns `limit`; the last call moves what hangs on the conversation and
+ * drops the opaque one. What the user's own conversation already says (name, state, receipts) is kept, and messages at
+ * or before its delete marker are dropped, as {@link insertMessage} would refuse them.
+ *
+ * @param {string} opaqueId - without the prefix
+ * @param {string} uid - numeric
+ * @param {string} name - used only when the conversation has none
+ * @param {{limit?: number}} [o]
+ * @returns {number} messages moved (or dropped)
+ */
+export function rekeyOpaqueDm(opaqueId, uid, name, { limit = 500 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (!/^[1-9][0-9]*$/.test(String(uid)) || !/^[0-9A-V]{32}$/.test(String(opaqueId))) return 0;
+    assertLeaseCurrent();
+    const p = { from: OPAQUE_DM_PREFIX + opaqueId, to: String(uid), cut: getThreadDeleteMarker(uid) ?? 0 };
+    const some = `rowid IN (SELECT rowid FROM messages WHERE threadId = @from LIMIT ${Math.max(1, Math.floor(limit))})`;
+    return db.transaction(() => {
+        const { cut, ...ids } = p;
+        const dropped = cut
+            ? db.prepare(`DELETE FROM messages WHERE ${some} AND timestamp <= @cut`).run({ from: p.from, cut }).changes
+            : 0;
+        const moved = db.prepare(`UPDATE messages SET threadId = @to WHERE ${some}`).run(ids).changes;
+        if (moved + dropped >= limit) return moved + dropped;
+        for (const table of ["reactions", "board_items", "reminders", "cloud_items", "removed_messages"])
+            db.prepare(`UPDATE ${table} SET threadId = @to WHERE threadId = @from`).run(ids);
+        for (const table of ["conv_state", "receipts"]) {
+            db.prepare(`UPDATE OR IGNORE ${table} SET threadId = @to WHERE threadId = @from`).run(ids);
+            db.prepare(`DELETE FROM ${table} WHERE threadId = @from`).run({ from: p.from });
+        }
+        const old = db.prepare("SELECT * FROM threads WHERE threadId = ?").get(p.from);
+        if (old) {
+            const has = db.prepare("SELECT 1 FROM threads WHERE threadId = ?").get(p.to);
+            upsertThread({
+                threadId: p.to,
+                type: "dm",
+                name: String(name || ""),
+                nameHint: true,
+                lastUpdate: old.lastUpdate,
+                sync_timestamp: old.sync_timestamp,
+                ...(old.respondedByMe && { respondedByMe: true }),
+                ...(!has && {
+                    lastGlobalId: old.lastGlobalId ?? undefined,
+                    lastClientId: old.lastClientId ?? undefined,
+                }),
+            });
+            db.prepare("DELETE FROM threads WHERE threadId = ?").run(p.from);
+        }
+        return moved + dropped;
+    })();
+}
+
 /**
  * Whether a message was deleted for this account ("delete for me"): its id is in the guard table.
  *

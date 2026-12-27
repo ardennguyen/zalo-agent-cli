@@ -2340,7 +2340,9 @@ gitignored `agent/work/`).
   yet keeps its opaque id until the background lookup resolves it, then its rows take the user id and name
   (`fillOpaqueSender`), and a peer's rows stored without a name take it when it comes (`fillBlankSenderName`). Only a
   chunk holding a non-friend conversation whose thread id is still being resolved (gid/decrypt, ids only) waits, for
-  the id alone. A 221 still defers the names for the rest of the run, never retried hot.
+  the id alone. A 221 still defers the names for the rest of the run, never retried hot. A 1-1 conversation whose id did
+  not resolve is stored as `oneone/<id>`; `fillDeferredNames` moves it to its user later (`rekeyOpaqueDm`), and the MCP
+  server runs that by itself (`startDeferredNames`).
 - **A pipeline of sessions.** Requests go out one after the other, each after the previous ack, at most `waveSize`
   (30) ahead of the sessions consumed; `concurrency` (4, as Zalo does; 1 to 5) sessions are waited for, downloaded,
   decoded and stored at once, in the order they were asked for. The range bookkeeping, the retry round, the stall and

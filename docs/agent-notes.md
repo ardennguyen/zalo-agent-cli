@@ -1355,7 +1355,10 @@ which the phone signs. The identity (key pair, linking secret, link id, primary 
 answered) is kept in `accounts/<ownId>/trusted-device.json` at 0600 (`src/zalo/trust-store.js`; a secret, never logged,
 gone with the account's data), written only after the login went through. The next login on the same account finds it
 and links again as the same device (a relink id, no secret in the QR) instead of adding a companion each time; a refusal
-(`-21`) clears it and the login is run again.
+(`-21`) clears it and the login is run again. Before the confirm, the phone's key and the account id it proved are
+compared with the saved ones (`assertSamePhone`, `src/zalo/trust-errors.js`; a newer module build is also given them): a
+mismatch stops the login with nothing confirmed and the identity kept. The module's errors have plain sentences there;
+one that is not known ends the login with its code.
 The device list is stored as the server sent it; its signature is not verified here (the phone and the server do).
 
 **What each way out does with the identity (decision D19, 2026-10-28, owner ratified the companion device).** `logout` and `logout --delete-history` keep `trusted-device.json` (a history delete removes `zalo.db` and `media/` only), so the next QR login keeps the same device id (and with it Zalo's offline queue for this device); `logout --purge` and `account remove` remove the account's folder with it, and say that Zalo still lists the entry on the phone until it is removed there (`describeTrustedDevice`, `src/core/logout.js`). `account devices` marks which entry is this CLI by matching the saved `companionId`. Seen live 2026-10-28: after two QR logins on one account the list holds one CLI entry, not two. Measured again 2026-11-09: each QR login adds a new entry to the phone's device list and logs the older entry out; the device id is kept, so the offline queue carries over. `describeTrustedDevice` says so.

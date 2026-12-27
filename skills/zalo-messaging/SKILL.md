@@ -34,7 +34,7 @@ Special entries in the same list:
 - `type: "undo"`: a recall; its `msgId` is the recalled message, now gone from the cache.
 - `type: "unsupported"` (a Zalo Bot conversation): Zalo withheld the content; nothing to answer.
 - `isSelf: true`: the owner writing in his own My Documents.
-- `system: true`, `msgId` null (only when you name no `threadId`): an event with a `type` and a `text` to show a person, e.g. `account_state` (yielded, signed_out or locked refuse every call until a person acts), `conversation_gone`, `group_gone`, `queue_overflow` (messages may be missing; tell the owner the sync it names), `session_expiring`, `session_renewed`, `storage_quota`.
+- `system: true`, `msgId` null (only when you name no `threadId`): an event with a `type` and a `text` to show a person, e.g. `account_state` (yielded, signed_out, locked or client_check_required refuse every call until a person acts), `conversation_gone`, `group_gone`, `queue_overflow` (messages may be missing; tell the owner the sync it names), `session_expiring`, `session_renewed`, `storage_quota`.
 
 ## Sending text
 

@@ -8,7 +8,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { TRUST_PLATFORM_WEB, loadTrustWasm, trustModuleShape, wasmUrlOf } from "../../src/zalo/trust-wasm.js";
+import {
+    TRUST_PLATFORM_WEB,
+    exportNamed,
+    loadTrustWasm,
+    proofExtraArgs,
+    trustModuleShape,
+    wasmUrlOf,
+} from "../../src/zalo/trust-wasm.js";
 
 const WASM_PATH = process.env.ZALO_TRUST_WASM;
 const have = Boolean(WASM_PATH && existsSync(WASM_PATH));
@@ -70,6 +77,19 @@ describe("the shape of the module, which moves between builds", () => {
             /linking proof call \(i32->\)/,
         );
         assert.throws(() => trustModuleShape(iface([EXN, MALLOC, REALLOC], LONG)), /0 exports fit free/);
+    });
+
+    it("passes what is expected only to a build that takes it, and 'not given' for the rest", () => {
+        const none = [0, 0n, 0, 0, 0, 0];
+        assert.deepEqual(proofExtraArgs([], { keyPtr: 8, keyLen: 33 }), [], "an older build is given none");
+        assert.deepEqual(proofExtraArgs(none, {}), none);
+        assert.deepEqual(proofExtraArgs(none, { keyPtr: 8, keyLen: 33, idPtr: 64, idLen: 5 }), [0, 0n, 8, 33, 64, 5]);
+        assert.deepEqual(proofExtraArgs(none, { nowMs: 1700000000000 }), [1, 1700000000000n, 0, 0, 0, 0]);
+    });
+
+    it("calls a getter by its own name when the build has it, else by the older one", () => {
+        assert.equal(exportNamed({ own: () => 1, older: () => 2 }, "own", "older"), "own");
+        assert.equal(exportNamed({ older: () => 2 }, "own", "older"), "older");
     });
 });
 

@@ -45,6 +45,7 @@ import {
     decodeChunk,
     decodeFailedSystematically,
     emptyDecodeStats,
+    errorText,
     splitChunks,
 } from "../../zalo/transfer-sync/decode.js";
 import { DEFAULT_DECODE_WORKERS, createDecodePool } from "../../zalo/transfer-sync/decode-pool.js";
@@ -251,13 +252,18 @@ export function recordRestoreSuccess(win, opts = {}) {
  * @param {"conversations"|"messages"} what
  * @param {string|null|undefined} firstError
  * @param {string|null|undefined} buildId
+ * @param {boolean} [nothingOpened] - the first block of every conversation could not be decrypted
  * @returns {string}
  */
-export function decodeFailureText(what, firstError, buildId) {
+export function decodeFailureText(what, firstError, buildId, nothingOpened = false) {
     const subject = what === "conversations" ? "your conversation list" : "the messages your phone sent";
     return (
         `${subject} arrived but could not be decoded` +
         ` (${firstError || "unknown error"}; Zalo's sync protocol build ${buildId || "unknown"})` +
+        (nothingOpened
+            ? " — the first block of every conversation could not be decrypted, so Zalo has changed how a sync is " +
+              "encrypted and your phone was not asked again; messages already saved stay"
+            : "") +
         " — nothing was restored and nothing is marked as synced; update zalo-agent-cli"
     );
 }
@@ -490,6 +496,7 @@ export function createShardSchedule(shardCount, opts = {}) {
  * @param {boolean} [st.tooManyFailures] - the run was stopped because too many batches failed
  * @param {number} [st.decodeFailedSessions] - sessions whose chunks did not decode (all, or most of them)
  * @param {string} [st.decodeError] - the first reason a chunk did not decode
+ * @param {boolean} [st.nothingOpened] - no session's first block could be decrypted
  * @param {string} [st.buildId] - the sync protocol build the codecs came from
  * @returns {{reason: string, error: string|null}}
  */
@@ -501,7 +508,9 @@ export function describeRestoreOutcome(st) {
     if (st.decodeFailedSessions > 0) {
         return {
             reason: st.messagesSaved ? "partial" : "decode-failed",
-            error: st.messagesSaved ? null : decodeFailureText("messages", st.decodeError, st.buildId),
+            error: st.messagesSaved
+                ? null
+                : decodeFailureText("messages", st.decodeError, st.buildId, st.nothingOpened),
         };
     }
 
@@ -1466,6 +1475,12 @@ export class SyncV2 {
         /** Chunks decoded over the whole run, and how many sessions did not decode at all (they settle nothing). */
         const decodeStats = emptyDecodeStats();
         let decodeFailedSessions = 0;
+        // Message sessions whose first block (the one that opens the rest) decrypted, and those whose did not. When
+        // none opens, asking the phone again brings the same: the run stops and says an update is needed.
+        const opened = { yes: 0, no: 0 };
+        const nothingOpens = (atLeast = 1) => opened.yes === 0 && opened.no >= atLeast;
+        /** Partitions of a session sealed by another identity than the phone's: not asked for again in this run. */
+        const strangers = new Set();
         /** What ended the run, when it threw: decides the reason sessions are released with. */
         let runError = null;
         // Did the phone actually answer? transfer_status 4 = Confirmed,
@@ -1529,7 +1544,7 @@ export class SyncV2 {
                     if (out.obj) objs.push(out.obj);
                     else error = out.error || "the chunk did not decode";
                 } catch (e) {
-                    error = e?.message || String(e);
+                    error = errorText(e);
                 }
                 if (error !== null) {
                     stats.failed++;
@@ -1557,6 +1572,7 @@ export class SyncV2 {
                 addDecodeStats(decodeStats, decode);
                 if (decodeFailedSystematically(decode)) {
                     s.decodeFailed = true;
+                    if (/UnexpectedSenderIdentity/.test(decode.firstError ?? "")) s.stranger = true;
                     decodeFailedSessions++;
                     onStatus({
                         phase: "warn",
@@ -1605,6 +1621,7 @@ export class SyncV2 {
                 }
                 await onBatch(out);
             }
+            if (keep && (sessionRecord || decode.failed)) opened[sessionRecord ? "yes" : "no"]++;
             // Without a session record nothing decrypts, but every batch is still fetched: one that cannot be
             // fails its scopes, as above.
             const decodeOf = (bt) =>
@@ -1633,7 +1650,7 @@ export class SyncV2 {
             await new Promise((r) => setTimeout(r, settleMs));
             if (aborted()) throw cancelError();
 
-            // A run that died left its sessions open on the phone; release them (reason 3) before starting
+            // A run that died left its sessions open on the phone; release them before starting
             // anything, so the phone's banner and its queue start clean (Y6b).
             const leftover = await channel.cleanLeftovers();
             if (leftover) log(`released ${leftover} sync session(s) an earlier run left open`);
@@ -1860,6 +1877,7 @@ export class SyncV2 {
                         // The phone served it, but what it served could not be read: ask again next run.
                         setSyncRangeStatus(q.partition, "failed", { reason: "decode-failed" });
                         failedRanges.set(q.partition, "decode-failed");
+                        if (session.stranger) strangers.add(q.partition);
                         continue;
                     }
                     if (status === "done" && writeFailed.has(q.partition)) {
@@ -2130,6 +2148,16 @@ export class SyncV2 {
                     saved += await storeBatch(out);
                 });
 
+                if (nothingOpens(2) && !stop) {
+                    stop = true;
+                    onStatus({
+                        phase: "warn",
+                        detail:
+                            "the first block of every conversation so far could not be decrypted — stopping; your " +
+                            "phone is not asked again, and zalo-agent-cli needs an update",
+                    });
+                }
+
                 // Batches that could not be downloaded count as failed ones, and can stop the run like any other.
                 if (read.downloadFailures.length) {
                     failedBatches += read.downloadFailures.length;
@@ -2304,8 +2332,8 @@ export class SyncV2 {
             }
             // A range the phone could not serve is asked for once more, in sessions of its own (Y2b). One that
             // fails again stays failed for the next run: the phone may simply not have it ready.
-            if (!stop && !declined && !requestFailure && failedRanges.size) {
-                const again = todo.filter((q) => failedRanges.has(q.partition));
+            const again = todo.filter((q) => failedRanges.has(q.partition) && !strangers.has(q.partition));
+            if (!stop && !declined && !requestFailure && again.length && !nothingOpens()) {
                 runDeadline = Date.now() + shardBudget(Math.ceil(again.length / shardSize));
                 onStatus({
                     phase: "messages",
@@ -2379,6 +2407,7 @@ export class SyncV2 {
                 waitMs,
                 decodeFailedSessions,
                 decodeError: decodeStats.firstError,
+                nothingOpened: nothingOpens(),
                 buildId,
             });
             if (outcome.error) {

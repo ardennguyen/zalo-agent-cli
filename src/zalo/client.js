@@ -156,16 +156,22 @@ export function buildSessionOptions(proxyUrl, { logging = true, env } = {}) {
  * @param {string|null} [opts.ownId] - the account the login belongs to, when the caller knows it
  * @param {((ownId: string|null) => object|null)|null} [opts.drStoreFor] - where an account's server settings are
  *   kept (`createDrStore(<file>)` of ./login.js); the caller owns the path
+ * @param {((ownId: string|null) => object|null)|null} [opts.clientCheckStoreFor] - where the last value of the
+ *   sign-in check's setting is kept (`createClientCheckStore(<file>)` of ./client-check.js)
  * @param {boolean} [opts.upkeep] - false: no timers (a one-off probe)
  * @returns {Promise<object>} the session object
  */
-export function openSession(creds, { zaloOptions, ownId = null, drStoreFor = null, upkeep } = {}) {
+export function openSession(
+    creds,
+    { zaloOptions, ownId = null, drStoreFor = null, clientCheckStoreFor = null, upkeep } = {},
+) {
     return loginWithSession(creds, {
         apiType: zaloOptions.apiType,
         apiVersion: zaloOptions.apiVersion,
         zaloOptions,
         ownId,
         drStoreFor,
+        clientCheckStoreFor,
         ...(upkeep === undefined ? {} : { upkeep }),
     });
 }
@@ -180,6 +186,7 @@ export function openSession(creds, { zaloOptions, ownId = null, drStoreFor = nul
  * @param {object} opts.trustStore - where the companion-device identity is kept (`createTrustStore` of
  *   ./trust-store.js)
  * @param {((ownId: string|null) => object|null)|null} [opts.drStoreFor] - see {@link openSession}
+ * @param {((ownId: string|null) => object|null)|null} [opts.clientCheckStoreFor] - see {@link openSession}
  * @param {((uid: string) => ({imei: string, userAgent: string}|null))|null} [opts.deviceFor] - the device id already
  *   used here for an account, to log in with again (see `qrLogin`)
  * @param {((uid: string|null) => void)|null} [opts.accept] - called with the account that confirmed the QR, before
@@ -193,6 +200,7 @@ export async function openQrSession({
     onEvent = null,
     trustStore,
     drStoreFor = null,
+    clientCheckStoreFor = null,
     deviceFor = null,
     accept = null,
 }) {
@@ -206,6 +214,7 @@ export async function openQrSession({
         deviceFor,
     });
     if (typeof accept === "function") accept(session.uid);
+    clientCheckStoreFor?.(session.uid ?? null)?.saveSignInPage(session.signInPage);
     return loginWithSession(
         { imei: session.imei, cookie: session.cookies, userAgent: session.userAgent, language: session.language },
         {
@@ -213,6 +222,8 @@ export async function openQrSession({
             apiVersion: zaloOptions.apiVersion,
             zaloOptions,
             drStoreFor,
+            // The scan already said which account it is.
+            clientCheckStoreFor: (id) => clientCheckStoreFor?.(id ?? session.uid ?? null) ?? null,
         },
     );
 }

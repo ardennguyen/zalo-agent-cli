@@ -439,6 +439,18 @@ describe("socket host", () => {
             }
         });
 
+        it("a login refused while Zalo's sign-in check is on is tried once, and reported as that", async () => {
+            const refusal = Object.assign(loginError("Đăng nhập thất bại", 102), { reason: "CLIENT_CHECK_REQUIRED" });
+            assert.equal(classifyLoginFailure(refusal), "client-check");
+            let told = null;
+            const h = host([refusal, { id: "never-asked" }], { onClientCheck: (e) => (told = e) });
+            await h.reloginNow("test");
+            assert.equal(told, refusal);
+            assert.equal(ended, null, "not as a refused login");
+            assert.equal(made.length, 0);
+            assert.equal(h.script.length, 1, "no second try");
+        });
+
         it("without an onLocked handler a locked account ends as a refused one did", async () => {
             const h = host([loginError("x", 210)]);
             await h.reloginNow("test");

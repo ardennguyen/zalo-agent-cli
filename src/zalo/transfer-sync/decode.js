@@ -96,10 +96,20 @@ export function countDecryptPath(stats, path) {
     stats.decrypt[path]++;
 }
 
-/** The text of a decode error: its type and message only (never the bytes it failed on). */
-function errorText(e) {
+/** The module's error numbers that have a meaning of their own here. */
+const CODE_NAMES = Object.freeze({ 19: "UnexpectedSenderIdentity" });
+
+/**
+ * The text of a decode error: its type, message and code only (never the bytes it failed on).
+ *
+ * @param {unknown} e
+ * @returns {string}
+ */
+export function errorText(e) {
     const msg = String(e?.message ?? e).slice(0, 200);
-    return e?.name && e.name !== "Error" ? `${e.name}: ${msg}` : msg;
+    const said = e?.name && e.name !== "Error" ? `${e.name}: ${msg}` : msg;
+    const code = ["string", "number"].includes(typeof e?.code) ? (CODE_NAMES[e.code] ?? String(e.code)) : null;
+    return code && !said.includes(code) ? `${said} (${code})` : said;
 }
 
 /**

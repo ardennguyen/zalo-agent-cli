@@ -201,23 +201,29 @@ describe("startDeferredNames", () => {
     it("runs by itself, again after each pause, and a failure does not stop it", async () => {
         let runs = 0;
         const logs = [];
-        await new Promise((done) => {
-            const d = startDeferredNames({
-                getApi: () => ({}),
-                accountDir: dir,
-                log: (m) => logs.push(m),
-                firstMs: 1,
-                everyMs: 1,
-                fill: async () => {
-                    if (++runs === 1) throw new Error("no answer");
-                    if (runs === 3) {
-                        d.stop();
-                        done();
-                    }
-                    return { filled: 2, chats: 1, left: 0 };
-                },
+        // The daemon's timer is unref'd: alone it would let the test process end before the runs do.
+        const alive = setInterval(() => {}, 1000);
+        try {
+            await new Promise((done) => {
+                const d = startDeferredNames({
+                    getApi: () => ({}),
+                    accountDir: dir,
+                    log: (m) => logs.push(m),
+                    firstMs: 1,
+                    everyMs: 1,
+                    fill: async () => {
+                        if (++runs === 1) throw new Error("no answer");
+                        if (runs === 3) {
+                            d.stop();
+                            done();
+                        }
+                        return { filled: 2, chats: 1, left: 0 };
+                    },
+                });
             });
-        });
+        } finally {
+            clearInterval(alive);
+        }
         assert.equal(runs, 3);
         assert.match(logs[0], /failed: no answer/);
     });

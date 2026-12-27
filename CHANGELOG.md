@@ -9,6 +9,13 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **A chat client behind the webhook hears of the account's own messages:** with `webhookOwnMoved: true`
+  (`ZALO_WEBHOOK_OWN_MOVED`, a live policy key, off by default) `mcp start` sends an `own_moved` event (`accountId`,
+  `threadId`, `threadType`, `at`) once one of them is stored or recalled, sent on any device or through the server. Ids
+  only; it needs no `clientEvents`, and agents get nothing new.
+
 #### Changed
 
 - **The conversation list, a page of messages and the search by name no longer wait for Zalo.** On an account with

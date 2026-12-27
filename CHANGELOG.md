@@ -9,6 +9,18 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **A poll's or a note's line in a chat names it:** `poll` (`pollId`, `act`: `created`, `voted`, `changed`, `locked`,
+  `shared`) and `note` (`noteId`, `act`, `title`) on the rows of `zalo_get_history` and `msg history --json` and on
+  live messages. `act` is null when the line does not say one of these.
+- **A bank card says it is one:** with `details`, `bank` (`bank`, `bin`, `accountNumber`, `holderName`, `amount`,
+  `content`, `qr`). Every part is null for now: the message holds only the address of the page that draws the card.
+
+#### Fixed
+
+- A line about a note or a pinned message is no longer given as a `reminder`, and a long reminder id keeps every digit.
+
 ## [4.5.0] — 2026-12-27
 
 #### Added

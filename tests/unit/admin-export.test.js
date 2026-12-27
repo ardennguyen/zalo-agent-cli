@@ -127,6 +127,16 @@ function contents(file) {
     }
 }
 
+/** The row MAC seal stored in a plain SQLite export. */
+function sealOf(file) {
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+        return db.prepare("SELECT value FROM sync_state WHERE key = 'rowMac.seal'").get().value.split(":")[1];
+    } finally {
+        db.close();
+    }
+}
+
 const files = () => {
     try {
         return readdirSync(exportDir(getAccountDir(OWN)));
@@ -258,9 +268,10 @@ describe("admin export: the file", () => {
             marked: [{ threadId: HIDDEN, hidden: 1 }],
             hiddenChats: "included",
         });
-        const text = readFileSync(plain);
-        assert.equal(text.includes(Buffer.from(md5(PIN))), false, "never the PIN hash");
-        assert.equal(text.includes(Buffer.from(PIN)), false, "never the PIN");
+        // The seal is random hex, which holds any four digits once in a while.
+        const text = readFileSync(plain, "latin1").replaceAll(sealOf(plain), "");
+        assert.equal(text.includes(md5(PIN)), false, "never the PIN hash");
+        assert.equal(text.includes(PIN), false, "never the PIN");
     });
 
     it("a wrong PIN starts nothing and counts toward the lockout the hidden chats share, kept on disk", async () => {

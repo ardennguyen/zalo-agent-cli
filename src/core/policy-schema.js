@@ -269,6 +269,8 @@ export const POLICY_KEYS = Object.freeze({
     webhook: { check: webhookUrl },
     webhookBatchSize: { check: wholeNumber(1, 100) },
     webhookMaxAge: { check: duration(60_000) },
+    // The webhook is told that one of the account's own messages was stored, ids only (src/mcp/own-moved.js).
+    webhookOwnMoved: { check: bool },
     "quota.account.limit": { check: bytes },
     "quota.tenant.limit": { check: bytes, tenant: true },
     "quota.tenant.accounts": { check: accountIds, tenant: true },

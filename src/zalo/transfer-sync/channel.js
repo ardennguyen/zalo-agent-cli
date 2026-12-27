@@ -15,9 +15,11 @@
  *    try, one at a time, for each that was not acknowledged. A session released before its request was acknowledged
  *    is released the moment the ack lands, so the phone never keeps a banner for a session this client has walked
  *    away from.
- *  - **Open sessions are written down.** A session is recorded when its request goes out and forgotten when its
- *    release is acknowledged. A run that died leaves its sessions in the file, and the next run releases them
- *    with reason 3 before it starts anything.
+ *  - **Open sessions are written down**, each with when it began and the reason it was released with. A session is
+ *    recorded when its request goes out and forgotten when Zalo accepts its release, or after 24 h. What a run could
+ *    not release (a crash, a sleep, a lost connection) stays in the file: the daemon releases it when its socket
+ *    connects and no sync runs (src/core/sync-v2/session-cleanup.js), and a run before it starts anything, at most one
+ *    release per session every 30 s.
  *
  * Nothing here knows about decryption or the database: it only moves frames. The socket is reached through
  * `getListener()` so a reconnect that replaces the listener is followed.
@@ -35,6 +37,12 @@ export const REQUEST_ATTEMPTS = 3;
 
 /** The pauses before the second and third attempt. */
 export const RETRY_DELAYS_MS = Object.freeze([1_000, 2_000]);
+
+/** A session left open is given up on after this long: the phone has let go of it by then. */
+export const LEFTOVER_MAX_AGE_MS = 86_400_000;
+
+/** The least time between two releases of the same left-over session. */
+export const LEFTOVER_RETRY_MS = 30_000;
 
 /** How long a release waits for its ack. */
 export const DISPOSE_ACK_MS = 3_000;
@@ -104,7 +112,9 @@ export function readAck(buf, decode) {
  *
  * @param {string} file
  * @param {{codec?: {read: Function, write: Function}, meta?: object}} [opts]
- * @returns {{load: () => Array<{syncId: string, toDevice: number}>, save: (sessions: Array<object>) => boolean}}
+ * @returns {{load: () => Array<{syncId: string, toDevice: number, at?: number, reason?: number|null,
+ *   triedAt?: number|null}>, save: (sessions: Array<object>) => boolean}} `at`: when the session began, `reason`: what
+ *   it was released with, `triedAt`: when that was last tried; a file from an earlier version has none of the three
  */
 export function createSessionStore(file, { codec = plainCodec, meta = {} } = {}) {
     const fileMeta = { kind: "transfer-sync-sessions", use: "data", ...meta };
@@ -201,6 +211,7 @@ export class SyncRequestError extends Error {
  * @param {number} [p.disposeAckMs]
  * @param {readonly number[]} [p.retryDelaysMs]
  * @param {(message: string) => void} [p.log]
+ * @param {() => number} [p.now] - the real clock, in ms
  * @param {() => string} [p.nextReqId] - the request id source; the process-wide counter by default
  * @returns {{
  *   handleFrame: (buf: Buffer) => boolean,
@@ -221,19 +232,52 @@ export function createSyncChannel({
     disposeAckMs = DISPOSE_ACK_MS,
     retryDelaysMs = RETRY_DELAYS_MS,
     log = () => {},
+    now = Date.now,
     nextReqId = sharedNextReqId,
 }) {
     let ussidx = 0;
     /** reqId -> resolver of the ack */
     const waiting = new Map();
-    /** syncId -> {state: "requested"|"started", late: number|null} */
+    /** syncId -> {state: "requested"|"started", late: number|null, at: number, reason: number|null} */
     const sessions = new Map();
+    /** syncId -> {syncId, toDevice, at, reason, triedAt}: sessions of an earlier run or socket, still to be released */
+    const leftovers = new Map();
+    let leftoversRead = false;
     /** syncIds whose request has gone out and whose ack is still awaited */
     const inFlight = new Set();
 
+    /** Read, once, what the file holds from before; a record with no time counts from now. */
+    const readLeftovers = () => {
+        if (leftoversRead || !store) return;
+        leftoversRead = true;
+        const t = now();
+        const time = (v) => (Number.isFinite(v) && v > 0 && v <= t ? v : null);
+        for (const s of store.load()) {
+            if (sessions.has(s.syncId)) continue;
+            leftovers.set(s.syncId, {
+                syncId: s.syncId,
+                toDevice: 0,
+                at: time(s.at) ?? t,
+                reason: Number.isInteger(s.reason) ? s.reason : null,
+                triedAt: time(s.triedAt),
+            });
+        }
+    };
+
     const persist = () => {
         if (!store) return;
-        store.save([...sessions.keys()].map((syncId) => ({ syncId, toDevice: 0 })));
+        // What an earlier run left is kept beside this run's own sessions until it is released.
+        readLeftovers();
+        store.save([
+            ...leftovers.values(),
+            ...[...sessions].map(([syncId, s]) => ({
+                syncId,
+                toDevice: 0,
+                at: s.at,
+                reason: s.reason,
+                triedAt: s.triedAt ?? null,
+            })),
+        ]);
     };
 
     const socketOpen = () => {
@@ -270,9 +314,9 @@ export function createSyncChannel({
     }
 
     /** One send and its ack, retried per the official rules. */
-    async function exchange({ build, ackMs, label }) {
+    async function exchange({ build, ackMs, label, attempts = REQUEST_ATTEMPTS }) {
         let last = null;
-        for (let attempt = 1; attempt <= REQUEST_ATTEMPTS; attempt++) {
+        for (let attempt = 1; attempt <= attempts; attempt++) {
             const reqId = nextReqId();
             const pending = waitAck(reqId, ackMs);
             try {
@@ -303,12 +347,12 @@ export function createSyncChannel({
                 );
             }
             last = err;
-            log(`${label}: refused with error ${err}, attempt ${attempt} of ${REQUEST_ATTEMPTS}`);
-            if (attempt < REQUEST_ATTEMPTS) await sleep(retryDelaysMs[attempt - 1] ?? retryDelaysMs.at(-1) ?? 1000);
+            log(`${label}: refused with error ${err}, attempt ${attempt} of ${attempts}`);
+            if (attempt < attempts) await sleep(retryDelaysMs[attempt - 1] ?? retryDelaysMs.at(-1) ?? 1000);
         }
         throw new SyncRequestError(
             REQUEST_FAILURE.REFUSED,
-            `${label}: refused ${REQUEST_ATTEMPTS} times (error ${last})`,
+            `${label}: refused ${attempts} time(s) (error ${last})`,
             last,
         );
     }
@@ -338,7 +382,7 @@ export function createSyncChannel({
          */
         async request({ kind, syncId, ek, ik, req, deviceName, tempKey = "" }) {
             const idx = ussidx++;
-            sessions.set(syncId, { state: "requested", late: null });
+            sessions.set(syncId, { state: "requested", late: null, at: now(), reason: null });
             inFlight.add(syncId);
             persist();
             try {
@@ -403,20 +447,26 @@ export function createSyncChannel({
             // A release already on its way (a session let go of as soon as it finished) is the release: the end
             // of the run must not send a second one for the same session.
             if (s.releasing) return s.releasing;
+            s.reason = reason;
+            s.triedAt = now();
             const going = channel.releaseNow(syncId, reason);
             s.releasing = going;
             const result = await going;
             // One that was not acknowledged may be tried again (by the end of the run).
-            if (!result.acked) s.releasing = null;
+            if (!result.acked) {
+                s.releasing = null;
+                persist();
+            }
             return result;
         },
 
         /** Send the release and wait for its ack. Use {@link release}, which does not send one twice. */
-        async releaseNow(syncId, reason) {
+        async releaseNow(syncId, reason, { attempts } = {}) {
             try {
                 await exchange({
                     label: `sync release (reason ${reason})`,
                     ackMs: disposeAckMs,
+                    attempts,
                     build: (reqId) => ({
                         version: 1,
                         cmd: DISPOSE_CMD,
@@ -426,9 +476,10 @@ export function createSyncChannel({
                 });
             } catch (e) {
                 log(`could not release ${syncId.slice(0, 6)}: ${e.message}`);
-                return { acked: false };
+                return { acked: false, failure: e.failure };
             }
             sessions.delete(syncId);
+            leftovers.delete(syncId);
             persist();
             // One line per decision (Y13): which session, and why it was released.
             log(`released sync session ${syncId.slice(0, 6)} (${REASON_WORDS[reason] ?? `reason ${reason}`})`);
@@ -456,31 +507,40 @@ export function createSyncChannel({
         },
 
         /**
-         * Release, with reason 3 (outdated), the sessions an earlier run left open.
+         * Release the sessions an earlier run or socket left open, each with the reason it was closed with (cancelled
+         * when it never was, as Zalo does), one at a time and one try each. One Zalo does not accept stays written down
+         * for the next clean-up; one older than 24 h is forgotten, and one tried less than 30 s ago is left alone. When
+         * the socket is gone or silent the rest waits for the next connection.
          *
-         * @returns {Promise<number>} how many were left over
+         * @returns {Promise<number>} how many were released
          */
         async cleanLeftovers() {
-            const left = store ? store.load() : [];
+            readLeftovers();
+            if (!leftovers.size) return 0;
             let n = 0;
-            for (const { syncId } of left) {
-                if (sessions.has(syncId)) continue;
-                sessions.set(syncId, { state: "started", late: null });
-                n++;
-                await channel.release(syncId, DISPOSE_REASON.OUTDATED);
-                // Whatever could not be released is not retried forever: a session that old is gone on the
-                // phone's side anyway, and keeping it would repeat this at every start.
-                sessions.delete(syncId);
+            for (const rec of [...leftovers.values()]) {
+                const t = now();
+                if (sessions.has(rec.syncId) || t - rec.at >= LEFTOVER_MAX_AGE_MS) {
+                    leftovers.delete(rec.syncId);
+                    continue;
+                }
+                const since = rec.triedAt === null ? Infinity : t - rec.triedAt;
+                if (since >= 0 && since < LEFTOVER_RETRY_MS) continue;
+                rec.triedAt = t;
+                persist();
+                const r = await channel.releaseNow(rec.syncId, rec.reason ?? DISPOSE_REASON.CANCELLED, { attempts: 1 });
+                if (r.acked) n++;
+                else if (r.failure === REQUEST_FAILURE.TIMEOUT || r.failure === REQUEST_FAILURE.SOCKET_CLOSED) break;
             }
-            if (store && left.length) persist();
+            persist();
             return n;
         },
 
         /**
          * Release, with reason 3 (outdated), every session this channel still holds: those of a socket that
          * died. This is done first on every socket opened (sent back to back and
-         * before any 590). The sessions are not kept afterwards, acknowledged or not: they belong to a socket
-         * that is gone.
+         * before any 590). One that is not acknowledged is no longer this run's: it is left over, for the next
+         * clean-up.
          *
          * @returns {Promise<number>} how many were released
          */
@@ -502,7 +562,18 @@ export function createSyncChannel({
                         .map((syncId) => channel.releaseNow(syncId, DISPOSE_REASON.OUTDATED)),
                 );
             }
-            for (const syncId of old) sessions.delete(syncId);
+            for (const syncId of old) {
+                const s = sessions.get(syncId);
+                if (!s) continue;
+                sessions.delete(syncId);
+                leftovers.set(syncId, {
+                    syncId,
+                    toDevice: 0,
+                    at: s.at,
+                    reason: DISPOSE_REASON.OUTDATED,
+                    triedAt: now(),
+                });
+            }
             if (old.length) persist();
             return old.length;
         },

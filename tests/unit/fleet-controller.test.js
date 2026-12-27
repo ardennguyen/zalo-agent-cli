@@ -270,6 +270,16 @@ describe("controller routes", () => {
         assert.equal(controller.states()[A], "stopped", "a login cleared the marker");
     });
 
+    it("a daemon that ended on Zalo's sign-in check says that, not signed_out", async () => {
+        const { controller, probes } = await rig();
+        probes.set(A, { running: false, kicked: false, revoked: false, clientCheck: true });
+        await controller.poll();
+        assert.equal(controller.states()[A], "client_check_required");
+        probes.set(A, { running: true, health: { socket: { state: "client-check-required" } } });
+        await controller.poll();
+        assert.equal(controller.states()[A], "client_check_required");
+    });
+
     it("a start after a kick is a takeover, said in the reply", async () => {
         const { call, controller, probes } = await rig();
         probes.set(A, { running: false, kicked: true });

@@ -9,6 +9,67 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.7.0] — 2026-12-28
+
+#### Added
+
+- **A chat client behind the webhook hears of the account's own messages:** with `webhookOwnMoved: true`
+  (`ZALO_WEBHOOK_OWN_MOVED`, a live policy key, off by default) `mcp start` sends an `own_moved` event (`accountId`,
+  `threadId`, `threadType`, `at`) once one of them is stored or recalled, sent on any device or through the server. Ids
+  only; it needs no `clientEvents`, and agents get nothing new.
+- **Ready for a sign-in check that this client cannot pass.** Zalo's server has settings for it, off by default. They
+  are recorded per account at every sign-in and settings refresh (each key with its value, first seen and last change;
+  `/status` `clientCheck`, `client-check.json`), and a change is told once. The check being on stops nothing. Only when
+  Zalo refuses a sign-in while it is on is automatic sign-in paused, after one try instead of three: the daemon stays up
+  in the new account state `client_check_required` (requests answer `CLIENT_CHECK_REQUIRED`), says that the check may be
+  the reason, keeps the saved login and device, and records the refusal. `--take-back` tries again. The check itself is
+  never answered or imitated.
+- **`login_notice`** (`listen`, webhook, MCP system event): `CLIENT_CHECK_ENFORCED` and `CLIENT_CHECK_CHANGED` for the check
+  above, `DEVICE_REMOVED` when this device left the account's trusted devices, `PRIMARY_DEVICE_CHANGED` when the
+  account's phone is another one. Nothing is signed out.
+- Reason codes `CLIENT_CHECK_REQUIRED` and `UPDATE_NEEDED` (what the phone sent cannot be read by this version).
+
+#### Changed
+
+- **The conversation list, a page of messages and the search by name no longer wait for Zalo.** On an account with
+  thousands of conversations and aliases each of these calls read the whole alias list and every shown profile again,
+  for seconds. Names now come from the store; a person it does not know is asked for beside the reply, which then
+  carries `namesPending: true` (`docs/current-user-names.md`). A new table, `user_profile_names`, keeps the Zalo names.
+- **The unread count and the unread mention of a list no longer read the messages.** Two new indexes on `messages`
+  answer them. They are built once, when the database is first opened by this version.
+- **A daemon reads the whole alias list every 7 days instead of every 30 minutes,** as Zalo does: a change still comes
+  with Zalo's `alias` control, and a read that failed is tried again up to three times.
+- **`clientEvents`: `account_state_changed` with `aliases` comes once the new names are stored,** no longer before, and
+  `names` says that contact names or Zalo names changed.
+- **Linking again as the same device checks that it is the same phone and account** before anything is confirmed. On a
+  mismatch the login stops, says so, and keeps the saved device. The trusted-device module's errors are plain sentences
+  with what to do; one that is not known is shown with its code and ends the login.
+- **A sync session the phone still holds open after a crash, a sleep or a lost connection is closed when the daemon
+  connects** and no sync runs, every 30 s at most, until Zalo accepts it or it is 24 h old. It was tried once, at the
+  next sync, and then forgotten.
+- **The protocol version announced to Zalo is 700** (`zpw_ver`, `client_version`; `ZALO_API_VERSION` still overrides).
+- **The built-in loaders of the restore's decryption module and of the trusted-device sign-in module know Zalo's newest
+  build of them.** Its calls take new optional values and its memory functions moved to other numbers. The loaders find
+  them by signature now, so the QR sign-in of an account with a trusted device keeps working when Zalo's sign-in page
+  moves to that build, and a shape they do not know is refused with a clear error.
+
+#### Fixed
+
+- **A QR login always ends.** A computer that slept or a connection that died left it waiting without end; every wait now
+  has a limit by the real clock, the confirm on the phone its own (3 minutes), and ends as an expired code (`qr_expired`
+  with `step`). A server that answers "not yet" at once is asked again after a second, not in a tight loop.
+- **A restore no longer asks the phone again when no conversation can be decrypted.** It stops after the second one, says
+  an update is needed, and keeps the messages already saved.
+- **A restore that meets Zalo's lookup limit no longer leaves 1-1 conversations under an internal id for good.** Such a
+  conversation (`oneone/<id>`) stood beside the person's real one, with no name, and nothing could be sent to it. It is
+  now moved into the conversation of the user it belongs to once the id resolves: messages, reactions, board items,
+  reminders and state. The names of 1-1 conversations that never got a title are filled in too.
+- **The MCP server fills deferred names in by itself,** a minute after it starts and every half hour, sooner while a long
+  queue is being worked through, instead of only at the next restore. It asks in steps and keeps each one, takes the
+  names from `getminiprofiles`, and rests on its own when Zalo limits it.
+- **`zalo_coverage` no longer walks the whole history to count the messages that could not be read.** On a cache of 2.5
+  million messages it held the event loop for 12 s with nothing to count; now it takes about 1 ms.
+
 ## [4.6.0] — 2026-12-27
 
 #### Added
@@ -2043,7 +2104,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.6.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.7.0...v3.0-dev
+[4.7.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.7.0
 [4.6.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.6.0
 [4.5.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.5.0
 [4.4.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.4.0

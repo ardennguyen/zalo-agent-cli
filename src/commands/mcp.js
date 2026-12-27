@@ -50,6 +50,12 @@ import { createMcpStageRunners } from "../mcp/sync-stages.js";
 import { createSocketTap } from "../zalo/listener/socket-tap.js";
 import { createSelfHeal } from "../core/self-heal.js";
 import { createUndecryptableNotice } from "../core/e2ee-notice.js";
+import { clientCheckRecord } from "../core/client-check.js";
+import { createLoginNotices, describeLoginNotice, loginNoticeSystemEvent } from "../core/login-notice.js";
+import { attachSyncSessionCleanup } from "../core/sync-v2/session-cleanup.js";
+import { createTrustStore } from "../zalo/trust-store.js";
+import { isClientCheckRefusal } from "../zalo/client-check.js";
+import { errorCodeOf } from "../zalo/errors.js";
 import { createCloudVerifier } from "../core/cloud-verify.js";
 import { attachUnknownActs } from "../core/unknown-acts.js";
 import { attachVoiceText, voiceTextFile } from "../core/voice-text.js";
@@ -62,6 +68,7 @@ import {
     resolveApproval,
     resolveHiddenChats,
     resolveClientEvents,
+    resolveWebhookOwnMoved,
     resolveOwnMyDocuments,
     resolveMediaDelivery,
     resolveMediaLinkAuth,
@@ -138,6 +145,7 @@ import {
     selfMessageRoute,
 } from "../mcp/self-messages.js";
 import { createClientEvents } from "../mcp/client-events.js";
+import { createOwnMoved } from "../mcp/own-moved.js";
 import {
     PRESENCE_FILE,
     createAgentPresence,
@@ -183,6 +191,7 @@ import {
     heldAtStart,
     kickFile,
     revokedFile,
+    writeClientCheckMarker,
     writeLockedMarker,
     writeRevokedMarker,
 } from "../core/kick-marker.js";
@@ -214,6 +223,8 @@ import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { nameFor, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
+import { onNamesLearned } from "../core/stored-names.js";
+import { startDeferredNames } from "../core/sync-v2/deferred-names.js";
 import { messageExtras } from "../core/message-extras.js";
 
 // __ZALO_PKG_VERSION__ is substituted by esbuild in the published bundle (scripts/build.mjs); undefined from source.
@@ -865,6 +876,7 @@ export function registerMCPCommands(program) {
                 const why = {
                     kicked: "Another session took this account",
                     locked: `Zalo locked or restricted this Zalo account (code ${heldStart.code ?? "?"})`,
+                    client_check_required: "Zalo refused a sign-in while it asks for a check this client cannot pass",
                 }[heldStart.state];
                 console.error(
                     `[mcp] ${why ?? "Zalo refused this account's saved login"} ` +
@@ -891,6 +903,13 @@ export function registerMCPCommands(program) {
                             "[mcp] Zalo locked or restricted this Zalo account: starting with no Zalo connection. Its " +
                                 "owner contacts Zalo support, then adds the account again by QR.",
                         );
+                    } else if (isClientCheckRefusal(e)) {
+                        // Refused while Zalo asks for a check this client cannot pass: one try, then stay up held off
+                        // Zalo (`client-check-required`), the login and the device kept, until a take-back.
+                        console.error("[mcp] Pinned account login failed:", e.message);
+                        const code = errorCodeOf(e) ?? null;
+                        writeClientCheckMarker(revokedFile(accountDir), { code });
+                        heldStart = { state: "client_check_required", at: Date.now(), code };
                     } else if (isStartLoginRefused(e)) {
                         // Zalo refused the saved login at start: the user's issue (a new QR login), not a fault. As
                         // when Zalo refuses it in a running daemon: stay up signed out, serving the port, the status
@@ -972,12 +991,15 @@ export function registerMCPCommands(program) {
             const filter = new ThreadFilter(config);
 
             // The owner's aliases, which every reply, buffer line and webhook names people by: kept in the account's
-            // db, reread on an `alias` control and every 30 minutes (src/core/contact-names.js); the name cache's
+            // db, reread on an `alias` control and every 7 days (src/core/contact-names.js); the name cache's
             // init below is the read at start. Same in `listen`.
+            // A chat client hears of a name once the store has it: told from `clientEvents` below, when it is there.
+            let tellNames = () => {};
             const daemonAliases = startDaemonAliases({
                 getApi,
                 log: (line) => console.error(`[mcp] ${line}`),
                 onOwnProfile: (profile) => updateAccountProfile(activeAcc.ownId, profile),
+                onChanged: (what) => tellNames(what),
                 onRetitled: (titles) => {
                     for (const [id, name] of titles) nameCache.set(id, { name, type: "dm" });
                 },
@@ -989,6 +1011,16 @@ export function registerMCPCommands(program) {
             } catch (e) {
                 console.error("[mcp] Thread name cache init failed (non-fatal):", e.message);
             }
+            // Senders and 1-1 conversations a restore could not name (Zalo was limiting lookups): filled in from here,
+            // not only by the next restore (src/core/sync-v2/deferred-names.js).
+            startDeferredNames({
+                getApi,
+                accountDir: getAccountDir(activeAcc.ownId),
+                log: (line) => console.error(`[mcp] ${line}`),
+                onMoved: (moved) => {
+                    for (const [id, name] of moved) if (name) nameCache.set(id, { name, type: "dm" });
+                },
+            });
             // The account's hidden chats (src/core/hidden-chats.js), read once now and kept current from the 601
             // `hidden_chat` controls below; the deployment's hiddenChats policy decides what agents see of them.
             const hidden = hiddenChatsFor(activeAcc.ownId, { stateDir: accountDir });
@@ -1193,6 +1225,9 @@ export function registerMCPCommands(program) {
                 return expiry && open ? { ...expiry, renewal: open } : expiry;
             });
             health.setSource("presence", () => daemonPresence?.snapshot() ?? null);
+            health.setSource("loginNotices", () => loginNotices.active());
+            // What was recorded about Zalo's sign-in check (src/core/client-check.js).
+            health.setSource("clientCheck", () => clientCheckRecord(activeAcc.ownId));
             const sessionLine = describeSessionExpiry(sessionExpiryFor(activeAcc.ownId));
             if (sessionLine) console.error(`[mcp] ${sessionLine}`);
 
@@ -1552,6 +1587,18 @@ export function registerMCPCommands(program) {
                 emit: emitSessionExpiring,
                 renewal,
             });
+            // login_notice (src/core/login-notice.js): Zalo's sign-in check was turned on, this device was removed, or the
+            // account's phone changed; once each to the log, the webhook and the live buffer, the same as `listen`.
+            // Never a sign-out.
+            const loginNotices = createLoginNotices({
+                accountId: activeAcc.ownId,
+                loadIdentity: () => createTrustStore(getAccountDir).load(activeAcc.ownId),
+                emit: (event) => {
+                    console.error(`[mcp] ${describeLoginNotice(event)}`);
+                    webhookDelivery?.enqueue(null, event);
+                    buffer.pushSystem(loginNoticeSystemEvent(event));
+                },
+            });
             // A policy change (admin API, `policy set`, a file drop) counts from the next tool call: the per-call readers
             // (confirm mode, approval, delivery modes) read the live policy themselves; what was set up at start is set
             // up again here.
@@ -1809,6 +1856,20 @@ export function registerMCPCommands(program) {
                 nameFor,
                 countOf: (msgIds) => getReactionTotals(msgIds.slice(0, 1)).get(msgIds[0])?.num ?? 0,
             });
+            // Aliases, contact names and Zalo names that changed: the client that shows them reads its lists again.
+            tellNames = (what) => clientEvents.account(what);
+            onNamesLearned(() => tellNames("names"));
+            // For a chat client behind the webhook (`webhookOwnMoved`, off by default): one of the account's own messages
+            // was stored, ids only (src/mcp/own-moved.js).
+            const ownMoved = createOwnMoved({
+                accountId: activeAcc.ownId,
+                enabled: () => resolveWebhookOwnMoved({ config, accountId: activeAcc.ownId }).enabled,
+                watches: (threadId, threadType) => filter.shouldWatch(threadId, threadType),
+                hiddenMode: () => hiddenPolicy.mode,
+                isHidden: (threadId) => hidden.isHidden(threadId),
+                // Read at each event: the delivery is set up (or turned off) apart from this.
+                enqueue: (key, payload) => webhookDelivery?.enqueue(key, payload),
+            });
             // Who is online is told only while the account shows its own status, as Zalo shows it.
             const mayShowOnline = createOnlineGate({ getSettings: () => getApi().getSettings() });
 
@@ -1971,6 +2032,15 @@ export function registerMCPCommands(program) {
             });
             // The cloud queue, kept current when the server says it may be stale (cmd 621): bounded, read-only,
             // never beside another stage (src/core/cloud-verify.js). Same in `listen` and `mcp start`.
+            // Sync sessions a dead run left open on the phone, released when the socket connects and no sync runs.
+            // Same in `listen` and `mcp start` (src/core/sync-v2/session-cleanup.js).
+            const syncCleanup = attachSyncSessionCleanup({
+                tap: socketTap,
+                getApi,
+                accountDir,
+                lock: stageLock,
+                log: (line) => console.error(`[mcp] ${line}`),
+            });
             createCloudVerifier({
                 tap: socketTap,
                 getApi,
@@ -2001,6 +2071,7 @@ export function registerMCPCommands(program) {
                 getApi,
                 log: (line) => console.error(`[mcp] ${line}`),
                 onEvent: (ev) => {
+                    if (ev.event === "devices_changed") loginNotices.noteDevices(ev.control?.devices, ev.ts);
                     if (ev.event === "settings_changed") mayShowOnline.note(ev.settings);
                     clientEvents.control(ev);
                 },
@@ -2047,6 +2118,7 @@ export function registerMCPCommands(program) {
                 // `timestamp` kept): the webhook sends it in the recovered lane, behind every live event.
                 // An old gap's messages (`old`) are only stored: nobody is to answer them now (#86).
                 onRecovered: (items, { old = false } = {}) => {
+                    if (!old) ownMoved.recovered(items.map(({ msg }) => msg));
                     for (const { msg, info } of items) {
                         notePollMessage(msg);
                         if (info?.hasAttachment) fetchMedia(String(msg.threadId));
@@ -2254,6 +2326,7 @@ export function registerMCPCommands(program) {
                     // (an agent's tool call, a notice) never reaches the responders; one the owner typed on a device
                     // reaches them in his My Documents (ownMyDocuments, or routing on) or when it calls a responder.
                     if (msg?.isSelf) {
+                        ownMoved.stored(msg);
                         deliverOwn(msg, stored.info);
                         return;
                     }
@@ -2329,6 +2402,7 @@ export function registerMCPCommands(program) {
                     // listed it (bug-reports #3). Self recalls are the agent's own zalo_undo.
                     // A chat client hears of the owner's, made on any device.
                     clientEvents.recall(u, r);
+                    ownMoved.recalled(u, r);
                     if (u?.isSelf) return;
                     const recalled = normalizeUndo(u);
                     if (!recalled) return;
@@ -2350,7 +2424,6 @@ export function registerMCPCommands(program) {
                     clientEvents.friend(event);
                 });
                 // The owner's aliases and profile changed on another device; daemonAliases reads the names again.
-                api.listener.on("alias_change", (c) => clientEvents.account("aliases", c));
                 api.listener.on("profile_change", (c) => clientEvents.account("profile", c));
 
                 api.listener.on("group_event", (event) => {
@@ -2456,6 +2529,8 @@ export function registerMCPCommands(program) {
                 storageJobs.stop();
                 usageCache.stop();
                 sessionWatch.stop();
+                loginNotices.stop();
+                syncCleanup.stop();
                 renewal.stop();
                 webhookDelivery?.stop();
                 mediaLinks.revokeAll("the server stopped");
@@ -2592,10 +2667,26 @@ export function registerMCPCommands(program) {
                     dropLock();
                     process.exit(EXIT_CODE.SESSION_REVOKED);
                 },
+                onClientCheck: (e) => {
+                    mediaLinks.revokeAll("the session ended");
+                    const code = errorCodeOf(e) ?? null;
+                    console.error(`[mcp] ${e?.message ?? e}`);
+                    // Kept for the next start either way: a restart stays held, off Zalo, until a take-back.
+                    writeClientCheckMarker(revokedFile(accountDir), { code });
+                    // The daemon stays up and refuses requests; exit 4 only with ZALO_EXIT_ON_SIGNED_OUT[_<ownId>]=1.
+                    if (daemonPresence.clientCheck(code)) return;
+                    accountState.note("client_check_required", {
+                        exitCode: EXIT_CODE.SESSION_REVOKED,
+                        ...(code ? { code } : {}),
+                    });
+                    dropLock();
+                    process.exit(EXIT_CODE.SESSION_REVOKED);
+                },
             });
 
             // Wire listener and start
             try {
+                loginNotices.start();
                 if (heldStart?.state === "kicked") {
                     // Held off Zalo since a kick: no session, no socket, every request refused (KICKED); `kicked` as
                     // the daemon that was kicked said it.
@@ -2608,6 +2699,12 @@ export function registerMCPCommands(program) {
                 } else if (heldStart?.state === "locked") {
                     // Locked: as when Zalo locked the account in this run; exit 4 only when told to.
                     if (!daemonPresence?.lock(heldStart.code ?? null)) {
+                        dropLock();
+                        process.exit(EXIT_CODE.SESSION_REVOKED);
+                    }
+                } else if (heldStart?.state === "client_check_required") {
+                    // As when Zalo refused a sign-in with its check in this run; exit 4 only when told to.
+                    if (!daemonPresence?.clientCheck(heldStart.code ?? null)) {
                         dropLock();
                         process.exit(EXIT_CODE.SESSION_REVOKED);
                     }
@@ -2871,7 +2968,7 @@ export function registerMCPCommands(program) {
                 () => {
                     if (res.status === "message" && res.messages?.length) {
                         for (const m of res.messages) {
-                            // A system event (account_state, group_gone, queue_overflow, session_expiring, session_renewed, storage_quota) is no message.
+                            // A system event (account_state, login_notice, group_gone, queue_overflow, session_expiring, session_renewed, storage_quota) is no message.
                             if (m.system) {
                                 info(`[cursor ${m._cursor}] ${m.type}: ${m.text ?? ""}`);
                                 continue;

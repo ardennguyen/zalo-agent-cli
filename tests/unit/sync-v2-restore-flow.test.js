@@ -300,6 +300,35 @@ describe("a restore against the fake phone", () => {
             assert.ok(ranges.some((r) => r.status === "failed" && r.reason === "decode-failed"));
         });
 
+        it("stops, without asking the phone again, when no conversation's first block can be decrypted", async () => {
+            const codecs = fakeCodecs();
+            const { decryptMetadata } = codecs.zproto;
+            let n = 0;
+            codecs.zproto = {
+                ...codecs.zproto,
+                decryptMetadata: (...args) => {
+                    // The conversation list still opens; no message session does.
+                    if (++n === 1) return decryptMetadata(...args);
+                    throw Object.assign(new Error("bad metadata"), { code: "UnexpectedSenderIdentity" });
+                },
+            };
+            const many = Array.from({ length: 6 }, (_, i) => ({
+                ...CONVS[0],
+                id: `CONVSEALED${i}`,
+            }));
+            const { result, error, phone } = await run(
+                { conversations: many },
+                { codecs, shardSize: 1, waveSize: 1, concurrency: 1, recentConversations: 0 },
+            );
+            assert.equal(result, null);
+            assert.equal(error?.reason, "decode-failed", String(error?.message));
+            assert.match(error.message, /first block of every conversation/);
+            assert.match(error.message, /messages already saved stay/);
+            assert.match(error.message, /update zalo-agent-cli/);
+            assert.match(error.message, /UnexpectedSenderIdentity/);
+            assert.ok(phone.asked("message").length <= 3, "stopped after two sessions, and none was asked for again");
+        });
+
         it("one bad chunk among good ones is skipped, counted, and the run still completes", async () => {
             const codecs = fakeCodecs();
             const good = codecs.M.SyncChunk.deserializeBinary;
@@ -517,7 +546,7 @@ describe("a restore against the fake phone", () => {
         });
     });
 
-    it("releases, with reason 3, the sessions an earlier run left open, before it asks for anything", async () => {
+    it("releases the sessions an earlier run left open, before it asks for anything", async () => {
         const { phone } = await run(
             {},
             {
@@ -532,7 +561,7 @@ describe("a restore against the fake phone", () => {
             phone.order.slice(0, 2).map((o) => o.cmd),
             [591, 590],
         );
-        assert.deepEqual(phone.releases[0], { syncId: "left-over-1", reason: 3, reqId: phone.releases[0].reqId });
+        assert.deepEqual(phone.releases[0], { syncId: "left-over-1", reason: 0, reqId: phone.releases[0].reqId });
     });
 
     it("stops with Zalo's own words when it refuses the request as unsupported (error 211), without retrying", async () => {

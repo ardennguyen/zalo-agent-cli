@@ -8,7 +8,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { TRUST_PLATFORM_WEB, loadTrustWasm, wasmUrlOf } from "../../src/zalo/trust-wasm.js";
+import {
+    TRUST_PLATFORM_WEB,
+    exportNamed,
+    loadTrustWasm,
+    proofExtraArgs,
+    trustModuleShape,
+    wasmUrlOf,
+} from "../../src/zalo/trust-wasm.js";
 
 const WASM_PATH = process.env.ZALO_TRUST_WASM;
 const have = Boolean(WASM_PATH && existsSync(WASM_PATH));
@@ -31,6 +38,58 @@ describe("finding the module the login page names", () => {
 
     it("refuses bytes that are not a module", async () => {
         await assert.rejects(loadTrustWasm(new Uint8Array([1, 2, 3, 4])));
+    });
+});
+
+describe("the shape of the module, which moves between builds", () => {
+    const PROOF = "zprotoTrustCreateCompanionLinkingProof";
+    const iface = (numbered, proof) => ({
+        exports: [
+            ...numbered.map((sig, i) => ({ name: `__wbindgen_export_${i}`, kind: "function", sig })),
+            { name: PROOF, kind: "function", sig: proof },
+        ],
+    });
+    const EXN = "i32->";
+    const FREE = "i32,i32,i32->";
+    const MALLOC = "i32,i32->i32";
+    const REALLOC = "i32,i32,i32,i32->i32";
+    const SHORT = `${new Array(12).fill("i32").join(",")}->`;
+    const LONG = `${new Array(13).fill("i32").join(",")},i64,i32,i32,i32,i32->`;
+
+    it("finds the allocator by signature, whatever its numbers", () => {
+        assert.deepEqual(trustModuleShape(iface([EXN, FREE, MALLOC, REALLOC], SHORT)), {
+            exnStore: "__wbindgen_export_0",
+            free: "__wbindgen_export_1",
+            malloc: "__wbindgen_export_2",
+            proofExtras: [],
+        });
+        assert.deepEqual(trustModuleShape(iface([EXN, MALLOC, REALLOC, FREE], LONG)), {
+            exnStore: "__wbindgen_export_0",
+            malloc: "__wbindgen_export_1",
+            free: "__wbindgen_export_3",
+            proofExtras: [0, 0n, 0, 0, 0, 0],
+        });
+    });
+
+    it("refuses a shape it does not know, naming what differs", () => {
+        assert.throws(
+            () => trustModuleShape(iface([EXN, MALLOC, REALLOC, FREE], "i32->")),
+            /linking proof call \(i32->\)/,
+        );
+        assert.throws(() => trustModuleShape(iface([EXN, MALLOC, REALLOC], LONG)), /0 exports fit free/);
+    });
+
+    it("passes what is expected only to a build that takes it, and 'not given' for the rest", () => {
+        const none = [0, 0n, 0, 0, 0, 0];
+        assert.deepEqual(proofExtraArgs([], { keyPtr: 8, keyLen: 33 }), [], "an older build is given none");
+        assert.deepEqual(proofExtraArgs(none, {}), none);
+        assert.deepEqual(proofExtraArgs(none, { keyPtr: 8, keyLen: 33, idPtr: 64, idLen: 5 }), [0, 0n, 8, 33, 64, 5]);
+        assert.deepEqual(proofExtraArgs(none, { nowMs: 1700000000000 }), [1, 1700000000000n, 0, 0, 0, 0]);
+    });
+
+    it("calls a getter by its own name when the build has it, else by the older one", () => {
+        assert.equal(exportNamed({ own: () => 1, older: () => 2 }, "own", "older"), "own");
+        assert.equal(exportNamed({ older: () => 2 }, "own", "older"), "older");
     });
 });
 

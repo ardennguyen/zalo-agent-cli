@@ -19,7 +19,9 @@ import { createSession } from "../../src/zalo/kernel/session.js";
 import { clearSession, loginWithQR } from "../../src/core/zalo-client.js";
 import { QR_FLOW_INVALID, resolveQrFlow } from "../../src/zalo/profile.js";
 import {
+    CLOCK_GRACE_MS,
     buildOf,
+    createWaitLimit,
     deviceImeiFor,
     loadTrustFromPage,
     plainQrText,
@@ -43,7 +45,8 @@ import {
 
 const CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36";
-const BASE = { userAgent: CHROME_UA, apiType: 30, apiVersion: 694 };
+// The fake server never holds a poll open, so the pause between two polls is short here.
+const BASE = { userAgent: CHROME_UA, apiType: 30, apiVersion: 694, pauseMs: 1 };
 
 /** A request context, as the login makes one. */
 const requestContext = () => {
@@ -164,8 +167,84 @@ describe("the QR login", () => {
 
     it("asks a long poll again while the answer is 'not yet'", async () => {
         serveQrLogin(fake, { scan: [8, 8, 8, 0] });
-        await qrLogin({ ...BASE });
+        await qrLogin({ ...BASE, pauseMs: 5 });
         assert.equal(fake.requests.filter((r) => r.path.endsWith("/waiting-scan")).length, 4);
+    });
+
+    it("pauses before it asks again when 'not yet' came back at once, and not when the server held the poll", async () => {
+        const pauses = [];
+        const clockWith = (stepMs) => {
+            let t = 0;
+            return {
+                now: () => (t += stepMs),
+                setTimeout: (fn, ms) => {
+                    if (ms !== 1000) return setTimeout(fn, ms);
+                    pauses.push(ms);
+                    return setTimeout(fn, 0);
+                },
+                clearTimeout,
+                setInterval: () => null,
+                clearInterval: () => {},
+            };
+        };
+        serveQrLogin(fake, { scan: [8, 8, 0] });
+        await qrLogin({ ...BASE, pauseMs: undefined, clock: clockWith(1) });
+        assert.deepEqual(pauses, [1000, 1000]);
+        pauses.length = 0;
+        serveQrLogin(fake, { scan: [8, 8, 0] });
+        await qrLogin({ ...BASE, pauseMs: undefined, clock: clockWith(5000) });
+        assert.deepEqual(pauses, [], "a poll the server held open is asked again at once");
+    });
+
+    it("a scan that is never confirmed ends as an expired code after the confirm's own limit", async () => {
+        serveQrLogin(fake, { confirm: ["hang"] });
+        const { seen } = events();
+        await assert.rejects(
+            qrLogin({
+                ...BASE,
+                confirmMs: 40,
+                onEvent: (e) => {
+                    seen.push(e);
+                    if (e.type === QR_EVENT.QR_EXPIRED) e.actions.abort();
+                },
+            }),
+            (e) => e instanceof QrLoginAborted,
+        );
+        const expired = seen.filter((e) => e.type === QR_EVENT.QR_EXPIRED);
+        assert.equal(expired.length, 1, "told once");
+        assert.deepEqual(expired[0].data, { step: "confirm" });
+    });
+
+    it("a wait ends by the real clock when its timer stood still (the computer slept), once", () => {
+        let t = 0;
+        let tick = null;
+        const ended = [];
+        const limit = createWaitLimit(
+            {
+                now: () => t,
+                setTimeout: () => 1,
+                clearTimeout: () => {},
+                setInterval: (fn) => {
+                    tick = fn;
+                    return 2;
+                },
+                clearInterval: () => {
+                    tick = null;
+                },
+            },
+            (step) => ended.push(step),
+        );
+        limit.arm(100_000, "scan");
+        t = 100_000 + CLOCK_GRACE_MS;
+        tick();
+        assert.deepEqual(ended, [], "within the grace the timer itself is waited for");
+        t++;
+        tick();
+        assert.deepEqual(ended, ["scan"]);
+        assert.equal(tick, null, "nothing runs on after the end");
+        limit.arm(100_000, "confirm");
+        limit.clear();
+        assert.equal(tick, null);
     });
 
     it("sends script calls as a script of the id page and page loads as a browser navigating", async () => {
@@ -456,7 +535,7 @@ describe("the QR login", () => {
                 publicKey: bytes(21, 22),
                 privateKey: bytes(23),
                 linkingSecret: bytes(24, 25),
-                primaryPublicIdentityKey: bytes(26),
+                primaryPublicIdentityKey: bytes(9),
                 linkingTimestamp: 1600000000000,
             };
             const store = fakeStore(saved);
@@ -464,14 +543,70 @@ describe("the QR login", () => {
             assert.deepEqual(store.log.loaded, [[SECOND_QR_ASKED.chatUid, "fake-master-id"]]);
             assert.ok(!trust.calls.some(([n]) => n === "generateIdentity"), "no new identity");
             const relink = calledWith(trust, "getRelinkId");
-            assert.deepEqual([...relink.primaryKey], [26]);
+            assert.deepEqual([...relink.primaryKey], [9]);
             assert.deepEqual([...relink.publicKey], [21, 22]);
             assert.deepEqual([...relink.secret], [24, 25]);
             assert.equal(relink.linkingTimestamp, 1600000000000);
             const qr = calledWith(trust, "generateLinkingQr");
             assert.deepEqual([...qr.relinkId], [99]);
             assert.equal(qr.secret, undefined, "a relink does not carry the secret");
-            assert.deepEqual([...calledWith(trust, "createLinkingProof").secret], [24, 25]);
+            const proof = calledWith(trust, "createLinkingProof");
+            assert.deepEqual([...proof.secret], [24, 25]);
+            assert.deepEqual([...proof.expectedPrimaryPublicIdentityKey], [9], "the module may compare it too");
+            assert.equal(proof.expectedMasterId, "fake-master-id");
+            assert.equal(proof.nowMs, undefined, "the time stays 'not given'");
+        });
+
+        for (const [what, over, reason] of [
+            ["another phone's key", { primaryPublicIdentityKey: bytes(26) }, "PHONE_KEY_MISMATCH"],
+            ["another account's id", { masterId: "another-master" }, "ACCOUNT_MISMATCH"],
+        ]) {
+            it(`stops before the confirm when the phone proves ${what}, and keeps the saved identity`, async () => {
+                serveQrLogin(fake, { second: true });
+                const store = fakeStore({
+                    uid: SECOND_QR_ASKED.chatUid,
+                    masterId: "fake-master-id",
+                    publicKey: bytes(21),
+                    privateKey: bytes(23),
+                    linkingSecret: bytes(24),
+                    primaryPublicIdentityKey: bytes(9),
+                    linkingTimestamp: 1600000000000,
+                    ...over,
+                });
+                await assert.rejects(
+                    qrLogin({ ...BASE, loadTrust: fakeTrust().load, trustStore: store }),
+                    (e) => e.reason === reason && /saved device is kept/.test(e.message),
+                );
+                assert.ok(!fake.requests.some((r) => r.path.endsWith("/waiting-confirm")), "nothing was confirmed");
+                assert.deepEqual(store.log.cleared, []);
+                assert.deepEqual(store.log.saved, []);
+            });
+        }
+
+        it("a module error it knows is said in plain words; one it does not know is shown with its code", async () => {
+            const failing = (code) => async () => ({
+                ...(await fakeTrust().load()),
+                createLinkingProof: () => {
+                    throw Object.assign(new Error("module words"), { code });
+                },
+            });
+            for (const [code, reason, words] of [
+                ["TrustLinkingDataExpired", "LINK_DATA_EXPIRED", /clock/],
+                [115, "DEVICE_LIST_INVALID", /list of devices could not be checked/],
+                ["TrustSomethingNew", "LINK_FAILED", /module words \(TrustSomethingNew\)/],
+            ]) {
+                fake.uninstall();
+                fake = installFakeZalo();
+                serveQrLogin(fake, { second: true });
+                const store = fakeStore();
+                await assert.rejects(
+                    qrLogin({ ...BASE, loadTrust: failing(code), trustStore: store }),
+                    (e) => e.reason === reason && words.test(e.message),
+                    String(code),
+                );
+                assert.ok(!fake.requests.some((r) => r.path.endsWith("/waiting-confirm")));
+                assert.deepEqual(store.log.cleared, []);
+            }
         });
 
         it("forgets a saved identity the phone refuses (-21), and says to log in again", async () => {

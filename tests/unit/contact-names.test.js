@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import {
+    ALIAS_REFRESH_MS,
     aliasFirst,
     aliasFor,
     contactNameFor,
@@ -22,6 +23,7 @@ import {
     resetAliasBook,
     senderNameFields,
     setAliasPersistence,
+    startAliasRefresh,
     startDaemonAliases,
     noteAliasSnapshot,
     onAliasChange,
@@ -296,6 +298,48 @@ describe("a live alias change", () => {
             assert.ok(titles.some(([id, name]) => id === FRIEND && name === "Zalo Profile"));
         } finally {
             daemon.stop();
+        }
+    });
+
+    it("tells who shows the names after the read, not at the control", async () => {
+        const api = fakeApi();
+        const told = [];
+        const daemon = startDaemonAliases({
+            getApi: () => api,
+            debounceMs: 0,
+            intervalMs: 0,
+            onChanged: (what) => told.push([what, aliasFor(FRIEND)]),
+        });
+        try {
+            await daemon.refreshNow();
+            assert.deepEqual(told, [["aliases", "Minh Sales"]]);
+            await daemon.refreshNow();
+            assert.equal(told.length, 1, "nothing changed");
+            noteProfiles([{ userId: OTHER, zaloName: "Lan", displayName: "Lan" }]);
+            assert.equal(told.length, 1, "a person first met is told by who asked");
+            noteProfiles([{ userId: OTHER, zaloName: "Lan Moi", displayName: "Lan Moi" }]);
+            assert.equal(told.at(-1)[0], "names");
+        } finally {
+            daemon.stop();
+        }
+    });
+
+    it("reads the full list every 7 days, and again only after a read that failed, three times", async () => {
+        assert.equal(ALIAS_REFRESH_MS, 604_800_000);
+        const api = fakeApi();
+        let reads = 0;
+        api.getAliasList = async () => {
+            reads++;
+            throw new Error("offline");
+        };
+        const refresher = startAliasRefresh({ getApi: () => api, intervalMs: 0, retryMs: [1, 1, 1] });
+        try {
+            assert.equal(await refresher.refreshNow(), false);
+            await until(() => reads === 4);
+            await new Promise((r) => setTimeout(r, 40));
+            assert.equal(reads, 4);
+        } finally {
+            refresher.stop();
         }
     });
 

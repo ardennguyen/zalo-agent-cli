@@ -20,6 +20,7 @@
 import { readFileSync } from "node:fs";
 import { writeFileAtomic } from "./kernel/atomic-file.js";
 import { ZaloApiError, errorCodeOf } from "./errors.js";
+import { clientCheckOf, markClientCheck } from "./client-check.js";
 import { COMPUTER_NAME } from "./profile.js";
 import { withBrowserHeaders } from "./headers.js";
 import { startUpkeep } from "./upkeep.js";
@@ -197,6 +198,23 @@ function buildLoginQuery(ctx, encrypt) {
 }
 
 /**
+ * A failed sign-in, recorded when Zalo refused it, and named when the sign-in check (./client-check.js) was on: as this
+ * sign-in's own settings say, else as last seen.
+ *
+ * @param {unknown} error
+ * @param {{store: object|null, settings: object|undefined, apiVersion: number}} o
+ * @returns {unknown} the error to throw
+ */
+function refusedUnderCheck(error, { store, settings, apiVersion }) {
+    if (!error?.loginRefused) return error;
+    const seen = clientCheckOf(settings);
+    if (seen) store?.save(seen);
+    const enforced = Boolean((seen ?? store?.load())?.enforced);
+    store?.noteRefusal({ code: errorCodeOf(error) ?? null, text: error.serverText, enforced, apiVersion });
+    return enforced ? markClientCheck(error) : error;
+}
+
+/**
  * Ask `getLoginInfo`: encrypted unless told otherwise, unencrypted after an answer of 19000, again every
  * {@link RETRY_EVERY_MS} while the server answers 500-504 (for up to {@link RETRY_FOR_MS}).
  *
@@ -234,10 +252,13 @@ async function fetchLoginInfo(ctx, { encrypt, sleep, timeoutMs, retryEveryMs, re
         const { login, inner } = unseal(body, enk);
         if (!login) {
             const said = inner?.error_message || body?.error_message;
-            throw new ZaloApiError(
+            const refused = new ZaloApiError(
                 `Đăng nhập thất bại${said ? `: ${said}` : ""}`,
                 errorCodeOf(inner) ?? errorCodeOf(body),
             );
+            refused.loginRefused = true;
+            refused.serverText = said ?? null;
+            throw refused;
         }
         return login;
     }
@@ -288,6 +309,8 @@ function unseal(body, enk) {
  * @param {(ownId: string|null) => ({load: Function, save: Function}|null)} [opts.drStoreFor] - where the
  *   disaster-recovery values of an account live; asked with `opts.ownId` before the login (the first call
  *   carries what was stored) and with the id the server returns once it is known (the values are saved there)
+ * @param {(ownId: string|null) => ({load: Function, save: Function}|null)} [opts.clientCheckStoreFor] - where the last
+ *   value of the sign-in check's setting lives (./client-check.js), asked as `drStoreFor` is
  * @param {string|null} [opts.ownId] - the account this session is believed to belong to
  * @param {string|null} [opts.viewerKey]
  * @param {(ms: number) => Promise<void>} [opts.sleep] - injectable for tests
@@ -297,7 +320,8 @@ function unseal(body, enk) {
  * @param {boolean} [opts.upkeep] - start the timers of {@link startUpkeep} (default true)
  * @returns {Promise<object>} the session object `createApi` builds
  * @throws {Error} `Missing required params` for an incomplete session; `Đăng nhập thất bại` when the server
- *   refuses it (with the server's code on `.code`)
+ *   refuses it (with the server's code on `.code`; `.reason` is `CLIENT_CHECK_REQUIRED` when it refused while the
+ *   check of ./client-check.js is on)
  */
 export async function loginWithSession(
     creds,
@@ -306,6 +330,7 @@ export async function loginWithSession(
         apiVersion,
         zaloOptions = {},
         drStoreFor = null,
+        clientCheckStoreFor = null,
         ownId = null,
         viewerKey = null,
         sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -332,11 +357,26 @@ export async function loginWithSession(
     const encrypt = encryptionFrom(first.settings, true);
     const dr1 = drConfigOf(first.settings);
 
-    const loginInfo = await fetchLoginInfo(ctx, { encrypt, sleep, timeoutMs, retryEveryMs, retryForMs });
+    let loginInfo;
+    try {
+        loginInfo = await fetchLoginInfo(ctx, { encrypt, sleep, timeoutMs, retryEveryMs, retryForMs });
+    } catch (error) {
+        throw refusedUnderCheck(error, {
+            store: clientCheckStoreFor?.(ownId) ?? null,
+            settings: first.settings,
+            apiVersion,
+        });
+    }
 
+    /** Record what the session's settings say about the sign-in check (./client-check.js). */
+    const noteCheck = (id, settings) => {
+        const seen = clientCheckOf(settings, { whole: true });
+        if (seen) clientCheckStoreFor?.(id)?.save(seen);
+    };
     const second = await fetchServerInfo(ctx, { timeoutMs, dr: dr1 ?? stored, floatMenuPos: true });
     const dr = drConfigOf(second.settings) ?? dr1;
     if (dr) drStoreFor?.(String(loginInfo.uid ?? ownId ?? ""))?.save(dr);
+    noteCheck(String(loginInfo.uid ?? ownId ?? ""), second.settings);
 
     ctx.secretKey = loginInfo.zpw_enk;
     ctx.uid = loginInfo.uid;
@@ -368,6 +408,7 @@ export async function loginWithSession(
                     ctx.extraVer = fresh.extra_ver;
                     const latest = drConfigOf(fresh.settings);
                     if (latest) store?.save(latest);
+                    noteCheck(uid, fresh.settings);
                 },
             }),
         );

@@ -4,7 +4,7 @@
  */
 import { parseRawData } from "./cached-message.js";
 import { personNameFields, senderNameFields } from "./contact-names.js";
-import { LIVE_GROUP_EVENT_PREFIX, getMessageForAction, newestMessages } from "./db.js";
+import { LIVE_GROUP_EVENT_PREFIX, getMessageForAction, newestMessages, unreadWithMentions } from "./db.js";
 import { isKnownFriend } from "./typing.js";
 
 /** The longest preview text, in characters. */
@@ -85,22 +85,17 @@ function mentionKind(row, ownId) {
 }
 
 /**
- * The newest unread message that names the account or everyone, or null: the newest rows are read until all unread ones
- * were seen.
+ * The newest unread message that names the account or everyone, or null.
  *
+ * @param {string} threadId
+ * @param {string} ownId
+ * @param {{lastReadMsgId: string|null}} read
  * @returns {{msgId: string, kind: "me"|"all"}|null}
  */
-function unreadMention(rows, ownId, read) {
-    let left = read.unreadAfter;
-    const mark = BigInt(read.lastReadMsgId);
-    for (const row of rows) {
-        if (left <= 0) return null;
-        if (!/^\d+$/.test(row.msgId) || BigInt(row.msgId) <= mark) continue;
-        if (row.type === "deleted" || String(row.senderId ?? "") === String(ownId)) continue;
-        if (parseRawData(row.raw_data).countUnread === 0) continue;
+function unreadMention(threadId, ownId, read) {
+    for (const row of unreadWithMentions(threadId, read.lastReadMsgId, ownId)) {
         const kind = mentionKind(row, ownId);
         if (kind) return { msgId: String(row.msgId), kind };
-        left--;
     }
     return null;
 }
@@ -140,7 +135,7 @@ export function conversationDetails(t, { ownId, read, rowsOf = newestMessages, b
         ...(block && { blockSharing: { on: true, byMe: block.byMe ?? null } }),
         ...(unread !== null && { unreadCount: unread }),
         ...(unread !== null &&
-            t.type === "group" && { mentioned: unread > 0 && unreadMention(rowsOf(id), ownId, read) !== null }),
+            t.type === "group" && { mentioned: unread > 0 && unreadMention(id, ownId, read) !== null }),
         ...(typeof t.pinned === "boolean" && { pinned: t.pinned }),
     };
 }
@@ -150,15 +145,15 @@ export function conversationDetails(t, { ownId, read, rowsOf = newestMessages, b
  * unread message that names the account (groups), to jump to.
  *
  * @param {object} t - a row of recentConversations
- * @param {{ownId: string, read?: object, rowsOf?: typeof newestMessages, isFriend?: (id: string) => boolean|null}} o
+ * @param {{ownId: string, read?: object, isFriend?: (id: string) => boolean|null}} o
  * @returns {{isFriend?: boolean, mention?: {msgId: string, kind: "me"|"all"}}}
  */
-export function listMarks(t, { ownId, read, rowsOf = newestMessages, isFriend = isKnownFriend }) {
+export function listMarks(t, { ownId, read, isFriend = isKnownFriend }) {
     const id = String(t.threadId);
     if (t.type !== "group") {
         const friend = id === String(ownId) ? null : isFriend(id);
         return friend === null ? {} : { isFriend: friend };
     }
-    const mention = read?.unreadAfter > 0 ? unreadMention(rowsOf(id), ownId, read) : null;
+    const mention = read?.unreadAfter > 0 ? unreadMention(id, ownId, read) : null;
     return mention ? { mention } : {};
 }

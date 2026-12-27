@@ -8,6 +8,8 @@
  * | `DB_BUSY`           | the account's message database was busy (another writer held it) |
  * | `ACCOUNT_HELD`      | another process or machine holds the account (its daemon, another sync) |
  * | `NOT_SIGNED_IN`     | the account has no usable login |
+ * | `CLIENT_CHECK_REQUIRED` | a sign-in was refused while Zalo asks for a check this client cannot pass |
+ * | `UPDATE_NEEDED`     | what the phone sent cannot be read by this version (Zalo changed the sync) |
  * | `PHONE_REJECTED`    | the person refused the sync on the phone |
  * | `PHONE_CANCELLED`   | the person cancelled the sync on the phone |
  * | `PHONE_BUSY`        | the phone is syncing or backing up something else |
@@ -30,12 +32,14 @@
 const PATTERNS = [
     // What the phone said (src/zalo/transfer-sync/transfer.js) comes first: "signed out" there is the phone, not this
     // account's login.
+    ["CLIENT_CHECK_REQUIRED", /a check (that )?this client cannot pass/i],
     ["PHONE_REJECTED", /you rejected the sync request|declined on the phone/i],
     ["PHONE_CANCELLED", /sync request was cancelled on your phone/i],
     ["PHONE_BUSY", /your phone is busy/i],
     ["PHONE_LOW_STORAGE", /your phone is low on storage/i],
     ["PHONE_SIGNED_OUT", /your phone is signed out of Zalo/i],
     ["PHONE_OUTDATED", /protocol version is not supported/i],
+    ["UPDATE_NEEDED", /could not be decoded|update zalo-agent-cli/i],
     ["PHONE_IDLE", /your phone went idle/i],
     ["NO_SPACE", /ENOSPC|no space left|SQLITE_FULL|database or disk is full/i],
     ["DB_BUSY", /database is locked|SQLITE_BUSY|database is busy/i],

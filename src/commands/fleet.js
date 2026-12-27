@@ -76,6 +76,7 @@ import { hostUsageAsync } from "../core/storage-quota.js";
 import { createAccessApi } from "../core/access-api.js";
 import { resolvePublicUrl, resolveTrustedProxies, validatePublicUrl } from "../core/deploy-policy.js";
 import {
+    canTakeBack,
     clearKickMarker,
     endedByMarker,
     kickFile,
@@ -135,7 +136,8 @@ function isHostName(host) {
  * @returns {Array<{ ownId: string, name: string }>}
  */
 /**
- * `--take-back`: forget the kick of each named account, so its next start logs in again (never every account at once).
+ * `--take-back`: forget the kick (or the sign-in refused under Zalo's check) of each named account, so its next start
+ * logs in again (never every account at once).
  *
  * @param {string[]} ids - the accounts named on the command line
  * @param {string[]} ownIds - the same, as registered
@@ -147,9 +149,9 @@ function takeBackAccounts(ids, ownIds) {
     }
     for (const id of ownIds) {
         const file = kickFile(getAccountDir(id));
-        if (!readKickMarker(file)) continue;
+        if (!canTakeBack(getAccountDir(id))) continue;
         clearKickMarker(file);
-        console.error(`  ● ${id}: taken back (its kick is forgotten; it logs in on this start)`);
+        console.error(`  ● ${id}: taken back (it logs in on this start)`);
     }
 }
 
@@ -978,6 +980,7 @@ export function registerFleetCommands(program) {
                         kicked: ended === "kicked",
                         revoked: ended === "signed_out",
                         locked: ended === "locked",
+                        clientCheck: ended === "client_check_required",
                     };
                 },
                 relay: (ownId, path, params) => callViaDaemon(getAccountDir(ownId), path, params),
@@ -985,7 +988,7 @@ export function registerFleetCommands(program) {
                 // the daemon): its kick is forgotten first, so the new daemon logs in (src/core/kick-marker.js).
                 takeBack: (ownId) => {
                     const file = kickFile(getAccountDir(ownId));
-                    if (!readKickMarker(file)) return false;
+                    if (!canTakeBack(getAccountDir(ownId))) return false;
                     clearKickMarker(file);
                     return true;
                 },

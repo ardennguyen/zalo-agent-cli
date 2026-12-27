@@ -24,6 +24,7 @@
  *    the maintenance gate instead of retrying.
  *  - everything else (drops, silence, sleep) is the supervisor's.
  */
+import { isClientCheckRefusal } from "../zalo/client-check.js";
 import { classifyServerError, errorCodeOf } from "../zalo/errors.js";
 import { EXIT_CODE } from "./exit-codes.js";
 import { checkMaintenance, maintenanceKeysOf, waitOutMaintenance } from "../zalo/maintenance.js";
@@ -62,16 +63,18 @@ export const MAX_REFUSED_LOGINS = 3;
 
 /**
  * What a failed login means, in words the daemon can act on. `locked`: Zalo locked or restricted the Zalo account
- * itself (210, 212: `invalid-account`), which no login fixes.
+ * itself (210, 212: `invalid-account`), which no login fixes. `client-check`: refused while Zalo asks for a check
+ * this client cannot pass (src/zalo/client-check.js): that may be the reason, so it is not tried again.
  *
  * @param {unknown} err
- * @returns {"kicked"|"maintenance"|"locked"|"refused"|"other"}
+ * @returns {"kicked"|"maintenance"|"locked"|"client-check"|"refused"|"other"}
  */
 export function classifyLoginFailure(err) {
     const c = classifyServerError(errorCodeOf(err));
     if (c.kind === "kicked") return "kicked";
     if (c.kind === "maintenance") return "maintenance";
     if (c.kind === "invalid-account") return "locked";
+    if (isClientCheckRefusal(err)) return "client-check";
     if (c.kind === "session-invalid") return "refused";
     // No number: a refused login only says so in words, and so does a dead network.
     return REVOKED_LOGIN.test(String(err?.message ?? "")) ? "refused" : "other";
@@ -104,6 +107,8 @@ const sleepFor = (ms, signal) =>
  * @param {(err: unknown) => void} [opts.onLocked] - Zalo locked or restricted the account itself (a login answered 210
  *   or 212): hold the daemon `locked` (at the first such answer: logging in again does not help); `onRevoked` when
  *   absent
+ * @param {(err: unknown) => void} [opts.onClientCheck] - a login was refused while Zalo asks for a check this client
+ *   cannot pass: hold the daemon `client_check_required` at the first such answer; `onRevoked` when absent
  * @param {() => boolean} opts.isStopping
  * @param {{noteSocketState: (state: string) => void}} [opts.health]
  * @param {string} [opts.anomalyFile] - where the retry history is kept between runs
@@ -131,6 +136,7 @@ export function createSocketHost({
     onKicked,
     onRevoked,
     onLocked = null,
+    onClientCheck = null,
     isStopping,
     health,
     anomalyFile,
@@ -372,6 +378,12 @@ export function createSocketHost({
                         // Zalo locked or restricted the account itself: no login fixes it, so no second try.
                         log("error", `Zalo locked or restricted this account: ${err?.message ?? err}`);
                         (onLocked ?? onRevoked)(err);
+                        return;
+                    }
+                    if (kind === "client-check") {
+                        // One try, then a person decides.
+                        log("error", `The login was refused, and is not tried again: ${err?.message ?? err}`);
+                        (onClientCheck ?? onRevoked)(err);
                         return;
                     }
                     if (kind === "refused") {

@@ -10,8 +10,10 @@
 // ── making a session ───────────────────────────────────────────────────────
 export { AREAS, createApi } from "./api.js";
 export { buildSessionOptions, createProxyFetch, openQrSession, openSession, readImageMetadata } from "./client.js";
+export { CLIENT_CHECK_REQUIRED, createClientCheckStore, isClientCheckRefusal } from "./client-check.js";
 export { createDrStore, loginWithSession, stopUpkeep } from "./login.js";
 export { qrLogin } from "./qr-login.js";
+export { DeviceLinkError } from "./trust-errors.js";
 export { TRUST_FILE, createTrustStore } from "./trust-store.js";
 export { generateDeviceFingerprint } from "./device-fingerprint.js";
 export {

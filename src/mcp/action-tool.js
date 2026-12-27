@@ -58,7 +58,7 @@ export const ticketInput = () =>
  * @param {string} _which - the actions it applies to (kept for the callers; the text is the same for all)
  * @returns {import("zod").ZodOptional<import("zod").ZodBoolean>}
  */
-export const dryRunInput = (_which) => z.boolean().optional().describe("true: say what would happen, send nothing");
+export const dryRunInput = (_which) => z.boolean().optional().describe("Say what would happen, send nothing");
 
 /** True for an input the caller left out or left empty. */
 function missing(v) {

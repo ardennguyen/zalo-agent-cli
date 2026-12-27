@@ -1756,7 +1756,7 @@ export function registerTools(
                         .strict()
                         .optional()
                         .describe("VietQR transfer image; `text` replaces its caption"),
-                    threadType: z.enum(["dm", "group"]).optional().describe("Omit to use the stored type"),
+                    threadType: z.enum(["dm", "group"]).optional().describe("Omit: the stored type"),
                     quoteMsgId: z.string().optional().describe("msgId of a cached message to quote (needs `text`)"),
                     format: z
                         .enum(["markdown", "plain"])
@@ -2499,7 +2499,7 @@ export function registerTools(
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
-                threadType: z.enum(["dm", "group"]).optional().describe("Omit to use the stored type"),
+                threadType: z.enum(["dm", "group"]).optional().describe("Omit: the stored type"),
                 limit: z.number().int().min(1).optional().describe("Page size (omit for all)"),
                 scan: z
                     .number()
@@ -3003,7 +3003,7 @@ export function registerTools(
     );
 
     // The threadType parameter of the message actions, worded as the send's is.
-    const threadTypeSchema = z.enum(["dm", "group"]).optional().describe("Omit to use the stored type");
+    const threadTypeSchema = z.enum(["dm", "group"]).optional().describe("Omit: the stored type");
     const cliMsgIdSchema = z
         .string()
         .min(1)

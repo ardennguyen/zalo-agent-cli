@@ -379,9 +379,9 @@ function fakeRunners(impl = {}) {
     const calls = [];
     const runners = {};
     for (const stage of ["messages", "reactions"]) {
-        runners[stage] = async (params, onEvent, signal) => {
+        runners[stage] = async (params, onEvent, signal, internal) => {
             calls.push({ stage, params });
-            return impl[stage] ? impl[stage](params, onEvent, signal) : { stage, ok: true };
+            return impl[stage] ? impl[stage](params, onEvent, signal, internal) : { stage, ok: true };
         };
     }
     return { runners, calls };

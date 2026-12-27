@@ -20,7 +20,7 @@ import {
 } from "../../src/core/db.js";
 import { forwardContent } from "../../src/core/cached-message.js";
 import { messageDetails, messageExtras, withDetails } from "../../src/core/message-extras.js";
-import { classifyLiveMessage } from "../../src/zalo/transfer-sync/message-types.js";
+import { classifyLiveMessage, classifySyncMessage } from "../../src/zalo/transfer-sync/message-types.js";
 import { buildForwardReference } from "../../src/zalo/custom/forward.js";
 import { normalizeMessage } from "../../src/commands/mcp.js";
 import { tool } from "./support/mcp-send-harness.js";
@@ -63,6 +63,28 @@ function stored(over) {
         has_attachment: info.hasAttachment,
     });
     return getMessageForAction(d.msgId);
+}
+let ids = 200;
+const nextId = () => String(++ids);
+/** Stores it under an id of its own, for a test that stores several. */
+const storedNew = (over) => stored({ msgId: nextId(), ...over });
+
+/** The same for a message restored from the phone: its attachment as the phone sends it. */
+function restored(msgType, attach, content = "a line") {
+    const msgId = nextId();
+    const info = classifySyncMessage({ msgType, content, meta: { attachsList: [attach] } });
+    insertMessage({
+        msgId,
+        threadId: "7",
+        senderId: "200",
+        senderName: "Lan",
+        text: info.text,
+        timestamp: SENT_AT,
+        type: info.type,
+        raw_data: info.raw,
+        has_attachment: info.hasAttachment,
+    });
+    return getMessageForAction(msgId);
 }
 const live = (over) => normalizeMessage({ threadId: "7", type: 1, isSelf: false, data: data(over) });
 
@@ -119,6 +141,95 @@ describe("fields a message has only when set", () => {
         const due = messageExtras(stored({ msgId: "102", ...line(3) })).reminder;
         assert.deepEqual([due.act, due.title, due.startTime, due.repeat], ["due", "Họp", SENT_AT, 1]);
         assert.equal(messageExtras(stored({ msgId: "103", ...line(1, "action.open.chat") })).reminder, undefined);
+    });
+
+    it("a reminder's id keeps every digit, and a pinned message's line is no reminder", () => {
+        const line = (actionType, actionData) => ({
+            action: "msginfo.actionlist",
+            params: JSON.stringify({ actions: [{ actionType, actionData }] }),
+        });
+        const long = line("action.open.calendar.event", '{"eventId":100000000000000003}');
+        assert.equal(messageExtras(restored(24, long)).reminder.reminderId, "100000000000000003");
+        const pinned = line("action.open.grouptopic.detail", '{"topicId":62,"topicType":2}');
+        assert.deepEqual(messageExtras(restored(20, pinned)), {});
+    });
+
+    describe("a poll's line", () => {
+        const params = { pollId: 81, question: "Lunch?", dName: "Lan", msg: { en: "%1$s closed the poll: %2$s" } };
+        const news = (action, over = params) => ({
+            msgType: "group.poll",
+            content: { title: "", action, params: JSON.stringify(over) },
+        });
+        const button = { actionType: "action.groupchat.open.polldetail", actionData: '{"pollId":"81"}' };
+
+        it("names the poll and what happened, live and restored", () => {
+            const acts = { create: "created", vote: "voted", update: "changed", close: "locked", share: "shared" };
+            for (const [action, act] of Object.entries(acts)) {
+                assert.deepEqual(messageExtras(storedNew(news(action))).poll, { pollId: "81", act }, action);
+                assert.deepEqual(live(news(action)).poll, { pollId: "81", act }, action);
+                const row = restored(26, { action, params: JSON.stringify({ pollId: "81", actions: [button] }) });
+                assert.deepEqual(messageExtras(row).poll, { pollId: "81", act }, action);
+            }
+        });
+
+        it("act is null for an action not known, for none, and for a poll pinned", () => {
+            assert.deepEqual(messageExtras(storedNew(news("reopen"))).poll, { pollId: "81", act: null });
+            const bare = restored(26, { params: JSON.stringify({ actions: [button] }) });
+            assert.deepEqual(messageExtras(bare).poll, { pollId: "81", act: null });
+            const pin = restored(20, {
+                action: "msginfo.actionlist",
+                params: JSON.stringify({ actions: [button], msg: { en: "%1$s pinned the poll %2$s." } }),
+            });
+            assert.deepEqual(messageExtras(pin), { poll: { pollId: "81", act: null } });
+        });
+
+        it("no field without an id, whatever the words say", () => {
+            assert.equal(messageExtras(storedNew(news("create", { question: "poll 81" }))).poll, undefined);
+            assert.equal(messageExtras(storedNew({ content: "Lan created a new poll: 81" })).poll, undefined);
+        });
+    });
+
+    describe("a note's line", () => {
+        const names = [
+            { uid: 200, dpn: "Lan", type: 0, ts: 0 },
+            { uid: 0, dpn: "Door code", type: 1, ts: 0 },
+        ];
+        const line = (en, actionData = { topicId: 71, topicType: 0 }, over = {}) => ({
+            title: "Lan ...",
+            action: "msginfo.actionlist",
+            params: JSON.stringify({
+                msg: { en, vi: "" },
+                highLightsV2: names,
+                actions: [
+                    { actionType: "action.open.grouptopic.detail", actionData: JSON.stringify(actionData), ...over },
+                ],
+            }),
+        });
+        const CREATED = "%1$s created a note %2$s.";
+
+        it("names the note and its title, live and restored, and is no reminder", () => {
+            const want = { note: { noteId: "71", act: "created", title: "Door code" } };
+            assert.deepEqual(messageExtras(storedNew({ content: line(CREATED) })), want);
+            assert.deepEqual(live({ content: line(CREATED) }).note, want.note);
+            assert.deepEqual(messageExtras(restored(20, line(CREATED))), want);
+        });
+
+        it("act is null when the line says something else of the note", () => {
+            const row = storedNew({ content: line("%1$s unpinned the note %2$s.") });
+            assert.deepEqual(messageExtras(row), { note: { noteId: "71", act: null, title: "Door code" } });
+        });
+
+        it("no field for a reminder, another item, the list of pins, or a line without an id", () => {
+            const noteIn = (content) => messageExtras(storedNew({ content })).note;
+            assert.equal(noteIn(line("%1$s created a new time reminder %2$s.", { topicId: 71 })), undefined);
+            assert.equal(noteIn(line("%1$s changed the reminder %2$s.")), undefined);
+            assert.equal(noteIn(line(CREATED, { topicId: 71, topicType: 0, mode: 1 })), undefined);
+            assert.equal(noteIn(line("%1$s unpinned message %2$s.", { topicId: 71, topicType: 2 })), undefined);
+            const pins = { actionType: "action.open.pinboard" };
+            assert.equal(noteIn(line("%1$s edited pin list.", { topicId: 71, topicType: 0 }, pins)), undefined);
+            assert.equal(noteIn(line(CREATED, { topicType: 0 })), undefined);
+            assert.equal(noteIn("Lan created a note 71."), undefined);
+        });
     });
 
     it("a message Zalo does not count leaves the unread count alone", () => {
@@ -201,6 +312,20 @@ describe("details: the parts a screen draws", () => {
         assert.deepEqual(messageDetails(row), {
             contact: { userId: "400", name: "Minh", phone: "0901234567", avatar: null, qr: null },
         });
+    });
+
+    it("a bank card says it is one; the message holds no account data, so every part is null", () => {
+        const page = { data_url: "https://card.example.invalid/page", version: 1 };
+        const params = JSON.stringify({ item: page, pcItem: page, customMsg: { msg: { en: "[Bank account]" } } });
+        const none = { bank: null, bin: null, accountNumber: null, holderName: null, amount: null };
+        const want = { bank: { ...none, content: null, qr: null } };
+        const card = { title: "", action: "zinstant.bankcard", params };
+        const row = storedNew({ msgType: "chat.webcontent", content: card });
+        assert.deepEqual(messageDetails(row), want);
+        assert.deepEqual(messageExtras(row), {}, "only with details");
+        assert.deepEqual(messageDetails(restored(24, card)), want);
+        const other = { title: "", action: "zinstant.other", params };
+        assert.deepEqual(messageDetails(storedNew({ msgType: "chat.webcontent", content: other })), {});
     });
 
     it("text has no parts; a live message gets them from its row, and one that is not cached stays as it is", () => {

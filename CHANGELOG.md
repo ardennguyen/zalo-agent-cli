@@ -9,6 +9,20 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.6.0] — 2026-12-27
+
+#### Added
+
+- **A poll's or a note's line in a chat names it:** `poll` (`pollId`, `act`: `created`, `voted`, `changed`, `locked`,
+  `shared`) and `note` (`noteId`, `act`, `title`) on the rows of `zalo_get_history` and `msg history --json` and on
+  live messages. `act` is null when the line does not say one of these.
+- **A bank card says it is one:** with `details`, `bank` (`bank`, `bin`, `accountNumber`, `holderName`, `amount`,
+  `content`, `qr`). Every part is null for now: the message holds only the address of the page that draws the card.
+
+#### Fixed
+
+- A line about a note or a pinned message is no longer given as a `reminder`, and a long reminder id keeps every digit.
+
 ## [4.5.0] — 2026-12-27
 
 #### Added
@@ -2029,7 +2043,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.5.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.6.0...v3.0-dev
+[4.6.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.6.0
 [4.5.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.5.0
 [4.4.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.4.0
 [4.3.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.3.1

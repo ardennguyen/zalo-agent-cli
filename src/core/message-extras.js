@@ -12,6 +12,7 @@ import { mediaPlainSize } from "./keystore/media-seal.js";
 import { isLineStyle } from "../zalo/format/ranges.js";
 import { URGENCY_LEVELS } from "../zalo/format/urgency.js";
 import { jpegTwinUrl } from "../utils/jpeg-twin.js";
+import { preParse } from "../zalo/kernel/json-ids.js";
 
 /** Kinds whose size a reader wants before it fetches them. */
 const SIZED_KINDS = new Set(["file", "video", "audio"]);
@@ -194,6 +195,85 @@ const REMINDER_ACTS = Object.freeze({
     9: "no_response",
 });
 
+/** The ids a button's data names; some have more digits than a number keeps, and Zalo writes them as numbers. */
+const BUTTON_IDS = Object.freeze(["topicId", "reminderId", "id", "eventId", "pollId", "creatorId", "creatorUid"]);
+
+/**
+ * A system line's parts, wherever the message keeps them: the sentence's own record and its buttons.
+ *
+ * @param {object} raw - the row's record
+ * @returns {{params: object, line: object, buttons: object[]}}
+ */
+function systemLine(raw) {
+    const att = Array.isArray(raw.attachments) ? raw.attachments[0] : null;
+    const params = objectOf(raw.content?.params ?? att?.params);
+    const line = params.customMsg && typeof params.customMsg === "object" ? params.customMsg : params;
+    const buttons = [line.action, line.actions, params.action, params.actions].find(Array.isArray) ?? [];
+    return { params, line, buttons };
+}
+
+const buttonData = (button) => objectOf(preParse(button?.actionData, BUTTON_IDS));
+
+/** What the button of a poll's line opens. */
+const POLL_OPENER = "action.groupchat.open.polldetail";
+
+/** What a poll's line says happened, by the message's own action. */
+const POLL_ACTS = new Map([
+    ["create", "created"],
+    ["vote", "voted"],
+    ["update", "changed"],
+    ["close", "locked"],
+    ["share", "shared"],
+]);
+
+/**
+ * The poll a line is about: one made, voted in, changed, locked or shared, or (`act` null) pinned or unpinned.
+ *
+ * @param {object} row - a `messages` row
+ * @param {object} raw - its record
+ * @returns {{pollId: string, act: string|null}|null}
+ */
+function pollOf(row, raw) {
+    const { params, buttons } = systemLine(raw);
+    const button = buttons.find((b) => b?.actionType === POLL_OPENER);
+    const news = row.type === "poll_event";
+    const pollId = (news ? idOf(params.pollId) : null) ?? idOf(buttonData(button).pollId);
+    if (!pollId) return null;
+    const att = Array.isArray(raw.attachments) ? raw.attachments[0] : null;
+    return { pollId, act: (news && POLL_ACTS.get(raw.content?.action ?? att?.action)) || null };
+}
+
+/** What the button of a board item's line opens; the item's type is beside its id. */
+const TOPIC_OPENER = "action.open.grouptopic.detail";
+/** Zalo's type of a written board item: a note, and at times a reminder. */
+const WRITTEN_TOPIC = 0;
+/** Zalo's sentence for a new note. The names in a sentence are kept apart from it, so nobody's words are read here. */
+const NOTE_CREATED = "%1$s created a note %2$s.";
+
+/** A button's board item type: null where it names none, or says by `mode` that it is a reminder's. */
+const topicTypeOf = (data) =>
+    data.mode === undefined && data.topicType !== undefined && data.topicType !== null ? Number(data.topicType) : null;
+
+/**
+ * The note a line is about. The button gives its id; the sentence Zalo wrote says that the item is a note. `act` is null
+ * for a line that says something else of it (unpinned). The title is as the line shows it: Zalo cuts a long one.
+ *
+ * @param {object} raw - the row's record
+ * @returns {{noteId: string, act: string|null, title: string|null}|null}
+ */
+function noteOf(raw) {
+    const { line, buttons } = systemLine(raw);
+    const data = buttonData(buttons.find((b) => b?.actionType === TOPIC_OPENER));
+    const noteId = idOf(data.topicId);
+    const sentence = line.msg?.en;
+    if (!noteId || topicTypeOf(data) !== WRITTEN_TOPIC) return null;
+    if (typeof sentence !== "string" || !/\bnote\b/.test(sentence)) return null;
+    // Of the names put into the sentence, a person's has type 0; a time has type 1 as the title does, with a `ts`.
+    const names = Array.isArray(line.highLightsV2) ? line.highLightsV2 : [];
+    const title = names.find((h) => Number(h?.type) === 1 && !(Number(h.ts) > 0));
+    return { noteId, act: sentence === NOTE_CREATED ? "created" : null, title: textOf(title?.dpn) };
+}
+
 /** One reminder's row of the local board, or null. */
 function cachedReminder(id) {
     try {
@@ -213,12 +293,10 @@ function cachedReminder(id) {
  *   emoji: string|null, creatorId: string|null}|null}
  */
 export function reminderOf(raw, read = cachedReminder) {
-    const att = Array.isArray(raw.attachments) ? raw.attachments[0] : null;
-    const params = objectOf(raw.content?.params ?? att?.params);
-    const line = params.customMsg && typeof params.customMsg === "object" ? params.customMsg : params;
-    const buttons = [line.action, line.actions, params.action, params.actions].find(Array.isArray) ?? [];
-    const button = buttons.find((b) => REMINDER_OPENERS.has(b?.actionType));
-    const data = objectOf(button?.actionData);
+    const { line, buttons } = systemLine(raw);
+    const data = buttonData(buttons.find((b) => REMINDER_OPENERS.has(b?.actionType)));
+    // The same button opens a note, a link and a pinned message: their type says so.
+    if ([1, 2, 3].includes(topicTypeOf(data)) || noteOf(raw)) return null;
     const id = [data.topicId, data.reminderId, data.id, data.eventId].map(idOf).find(Boolean);
     if (!id) return null;
     const known = read(id);
@@ -242,6 +320,8 @@ const urgencyName = (level) => Object.keys(URGENCY_LEVELS).find((k) => URGENCY_L
 const VISUAL_KINDS = new Set(["photo", "gif", "doodle", "video"]);
 /** A shared contact's card: a person's, and an official account's. */
 const CONTACT_ACTIONS = new Set(["recommened.user", "recommened.vip"]);
+/** A bank account's card. */
+const BANK_CARD_ACTION = "zinstant.bankcard";
 
 /** An http address, the JPEG copy of a JPEG XL picture instead of it; null for anything else. */
 const shownUrl = (v) => (typeof v === "string" && /^https?:\/\//i.test(v) ? (jpegTwinUrl(v) ?? v) : null);
@@ -302,6 +382,20 @@ function linkOf(att, params) {
     };
 }
 
+/**
+ * A bank account's card. The message holds no account data: only the address of a page of Zalo's that draws the card,
+ * which is not fetched here. So every part is null, and the field says that this is such a card.
+ */
+const bankOf = () => ({
+    bank: null,
+    bin: null,
+    accountNumber: null,
+    holderName: null,
+    amount: null,
+    content: null,
+    qr: null,
+});
+
 /** Where a shared location is. */
 function locationOf(att, params) {
     const lat = Number(params.latitude ?? params.lat ?? NaN);
@@ -311,11 +405,11 @@ function locationOf(att, params) {
 }
 
 /**
- * The parts of a message a screen draws: `media` (a picture, GIF, doodle or video), `file`, `link`, `contact` or
- * `location`, whichever it is; null for what Zalo left out. Addresses are Zalo's own and stop working after a while.
+ * The parts of a message a screen draws: `media` (a picture, GIF, doodle or video), `file`, `link`, `contact`,
+ * `location` or `bank`, whichever it is; null for what Zalo left out. Addresses are Zalo's own and stop working after a while.
  *
  * @param {object} row - a `messages` row
- * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object}}
+ * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object, bank?: object}}
  */
 export function messageDetails(row) {
     if (!row || row.type === "deleted") return {};
@@ -329,6 +423,7 @@ export function messageDetails(row) {
     if (VISUAL_KINDS.has(kind)) [name, part] = ["media", mediaOf(kind, att, params)];
     else if (kind === "file") [name, part] = ["file", fileOf(att, params)];
     else if (kind === "location") [name, part] = ["location", locationOf(att, params)];
+    else if (att.action === BANK_CARD_ACTION) [name, part] = ["bank", bankOf()];
     else if (CONTACT_ACTIONS.has(att.action)) [name, part] = ["contact", contactOf(raw, att)];
     else if (kind === "link" && !callOf(att)) [name, part] = ["link", linkOf(att, params)];
     return part ? { [name]: part } : {};
@@ -378,12 +473,13 @@ export function addDetails(m, row) {
  * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles`,
  * `mentions`, `album` and `phoneCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
  * when Zalo does not count it as unread), `expiresAt` (epoch ms: Zalo hides the message from then on), `undecryptable`
- * (true: encrypted, stored without its text) and `reminder` ({@link reminderOf}).
+ * (true: encrypted, stored without its text), and what a line of the board is about: `poll` ({@link pollOf}), `note`
+ * ({@link noteOf}) or `reminder` ({@link reminderOf}).
  *
  * @param {object} row - a `messages` row
  * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], mentions?: object[],
  *   album?: object, phoneCall?: object, forwarded?: boolean, urgency?: string, countUnread?: boolean,
- *   expiresAt?: number, undecryptable?: boolean, reminder?: object}}
+ *   expiresAt?: number, undecryptable?: boolean, poll?: object, note?: object, reminder?: object}}
  */
 export function messageExtras(row) {
     if (!row || row.type === "deleted") return {};
@@ -417,6 +513,10 @@ export function messageExtras(row) {
     if (raw.countUnread === 0) out.countUnread = false;
     // End-to-end encrypted: stored without its text.
     if (raw.undecryptable === true) out.undecryptable = true;
+    const poll = pollOf(row, raw);
+    if (poll) out.poll = poll;
+    const note = noteOf(raw);
+    if (note) out.note = note;
     const reminder = reminderOf(raw);
     if (reminder) out.reminder = reminder;
     // Zalo's rule: a message with an auto-delete period is gone that long after it was sent.

@@ -12,7 +12,7 @@ export default {
                 path: "/api/group/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "11",
                 },
@@ -53,7 +53,7 @@ export default {
                 path: "/api/group/asyncfile/msg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -124,7 +124,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -165,7 +165,7 @@ export default {
                 path: "/api/message/asyncfile/msg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -235,7 +235,7 @@ export default {
                 path: "/api/message/photo_original/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -276,7 +276,7 @@ export default {
                 path: "/api/message/photo_original/send",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -344,7 +344,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -385,7 +385,7 @@ export default {
                 path: "/api/message/asyncfile/msg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -455,7 +455,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -496,7 +496,7 @@ export default {
                 path: "/api/message/asyncfile/msg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -566,7 +566,7 @@ export default {
                 path: "/api/group/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "11",
                 },
@@ -607,7 +607,7 @@ export default {
                 path: "/api/group/asyncfile/msg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -675,7 +675,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -716,7 +716,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -757,7 +757,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -798,7 +798,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -839,7 +839,7 @@ export default {
                 path: "/api/message/asyncfile/msg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -909,7 +909,7 @@ export default {
                 path: "/api/message/upthumb",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -944,7 +944,7 @@ export default {
                 path: "/api/message/gif",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "1",
                 },
@@ -1019,7 +1019,7 @@ export default {
                 path: "/api/message/upthumb",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1054,7 +1054,7 @@ export default {
                 path: "/api/message/gif",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "1",
                 },
@@ -1115,7 +1115,7 @@ export default {
                 path: "/api/message/gif",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "1",
                 },
@@ -1176,7 +1176,7 @@ export default {
                 path: "/api/message/gif",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "1",
                 },
@@ -1252,7 +1252,7 @@ export default {
                 path: "/api/message/photo_original/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -1293,7 +1293,7 @@ export default {
                 path: "/api/message/photo_original/send",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1361,7 +1361,7 @@ export default {
                 path: "/api/group/photo_original/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "11",
                 },
@@ -1402,7 +1402,7 @@ export default {
                 path: "/api/group/photo_original/send",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1505,7 +1505,7 @@ export default {
                 path: "/api/message/photo_original/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -1546,7 +1546,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -1587,7 +1587,7 @@ export default {
                 path: "/api/message/upthumb",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1622,7 +1622,7 @@ export default {
                 path: "/api/message/photo_original/send",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1676,7 +1676,7 @@ export default {
                 path: "/api/message/asyncfile/msg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1732,7 +1732,7 @@ export default {
                 path: "/api/message/gif",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "1",
                 },
@@ -1815,7 +1815,7 @@ export default {
                 path: "/api/group/photo_original/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "11",
                 },
@@ -1856,7 +1856,7 @@ export default {
                 path: "/api/group/photo_original/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "11",
                 },
@@ -1897,7 +1897,7 @@ export default {
                 path: "/api/group/photo_original/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "11",
                 },
@@ -1938,7 +1938,7 @@ export default {
                 path: "/api/group/photo_original/send",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2004,7 +2004,7 @@ export default {
                 path: "/api/group/photo_original/send",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2070,7 +2070,7 @@ export default {
                 path: "/api/group/photo_original/send",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2158,7 +2158,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2199,7 +2199,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2240,7 +2240,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2289,7 +2289,7 @@ export default {
                 path: "/api/message/photo_original/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2330,7 +2330,7 @@ export default {
                 path: "/api/message/photo_original/send",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2398,7 +2398,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2439,7 +2439,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2480,7 +2480,7 @@ export default {
                 path: "/api/message/asyncfile/msg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2550,7 +2550,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2591,7 +2591,7 @@ export default {
                 path: "/api/message/asyncfile/msg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2661,7 +2661,7 @@ export default {
                 path: "/api/message/video/file/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2702,7 +2702,7 @@ export default {
                 path: "/api/message/video/thumb/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2743,7 +2743,7 @@ export default {
                 path: "/api/message/renewlink",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2775,7 +2775,7 @@ export default {
                 path: "/api/message/renewlink",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2807,7 +2807,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2852,7 +2852,7 @@ export default {
                 path: "/api/message/photo_original/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },
@@ -2893,7 +2893,7 @@ export default {
                 path: "/api/message/asyncfile/upload",
                 queryOrder: ["zpw_ver", "zpw_type", "params", "type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                     type: "2",
                 },

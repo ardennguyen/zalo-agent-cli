@@ -12,7 +12,7 @@ export default {
                 path: "/api/message/sticker/category/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -48,7 +48,7 @@ export default {
                 path: "/api/message/sticker/category/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -82,7 +82,7 @@ export default {
                 path: "/api/message/sticker/category/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -116,7 +116,7 @@ export default {
                 path: "/api/message/sticker/category/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -150,7 +150,7 @@ export default {
                 path: "/api/message/sticker/category/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -184,7 +184,7 @@ export default {
                 path: "/api/message/sticker/suggest/stickers",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -219,7 +219,7 @@ export default {
                 path: "/api/message/sticker/suggest/stickers",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -256,7 +256,7 @@ export default {
                 path: "/api/message/sticker/suggest/stickers",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -293,7 +293,7 @@ export default {
                 path: "/api/message/sticker/suggest/stickers",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -330,7 +330,7 @@ export default {
                 path: "/api/message/sticker/suggest/stickers",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -367,7 +367,7 @@ export default {
                 path: "/api/message/sticker/suggest/stickers",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -402,7 +402,7 @@ export default {
                 path: "/api/message/sticker/suggest/stickers",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -437,7 +437,7 @@ export default {
                 path: "/api/message/sticker/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -463,7 +463,7 @@ export default {
                 path: "/api/message/sticker/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -501,7 +501,7 @@ export default {
                 path: "/api/message/sticker/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -533,7 +533,7 @@ export default {
                 path: "/api/message/sticker/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -565,7 +565,7 @@ export default {
                 path: "/api/message/sticker/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -597,7 +597,7 @@ export default {
                 path: "/api/message/sticker/sticker_detail",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -629,7 +629,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -681,7 +681,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -733,7 +733,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -785,7 +785,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -821,7 +821,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -857,7 +857,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -893,7 +893,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -929,7 +929,7 @@ export default {
                 path: "/api/message/scanurl",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -964,7 +964,7 @@ export default {
                 path: "/api/message/scanurl",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -999,7 +999,7 @@ export default {
                 path: "/api/message/scanurl",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1034,7 +1034,7 @@ export default {
                 path: "/api/message/scanurl",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1069,7 +1069,7 @@ export default {
                 path: "/api/message/scanurl",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1104,7 +1104,7 @@ export default {
                 path: "/api/message/sticker/search",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1145,7 +1145,7 @@ export default {
                 path: "/api/message/sticker/search",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1182,7 +1182,7 @@ export default {
                 path: "/api/message/sticker/search",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1219,7 +1219,7 @@ export default {
                 path: "/api/message/sticker/search",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1256,7 +1256,7 @@ export default {
                 path: "/api/message/sticker/search",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1293,7 +1293,7 @@ export default {
                 path: "/api/message/sticker/search",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1328,7 +1328,7 @@ export default {
                 path: "/api/transfer/card",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1369,7 +1369,7 @@ export default {
                 path: "/api/transfer/card",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1410,7 +1410,7 @@ export default {
                 path: "/api/transfer/card",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1451,7 +1451,7 @@ export default {
                 path: "/api/transfer/card",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1492,7 +1492,7 @@ export default {
                 path: "/api/transfer/card",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1533,7 +1533,7 @@ export default {
                 path: "/api/transfer/card",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1574,7 +1574,7 @@ export default {
                 path: "/api/friend/mget-qr",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1601,7 +1601,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1643,7 +1643,7 @@ export default {
                 path: "/api/friend/mget-qr",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1678,7 +1678,7 @@ export default {
                 path: "/api/friend/mget-qr",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1713,7 +1713,7 @@ export default {
                 path: "/api/friend/mget-qr",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1748,7 +1748,7 @@ export default {
                 path: "/api/friend/mget-qr",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1783,7 +1783,7 @@ export default {
                 path: "/api/friend/mget-qr",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1810,7 +1810,7 @@ export default {
                 path: "/api/group/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1851,7 +1851,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1886,7 +1886,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1923,7 +1923,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1960,7 +1960,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -1997,7 +1997,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2034,7 +2034,7 @@ export default {
                 path: "/api/group/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2069,7 +2069,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2097,7 +2097,7 @@ export default {
                 path: "/api/message/link",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2159,7 +2159,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2195,7 +2195,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2231,7 +2231,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2267,7 +2267,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2303,7 +2303,7 @@ export default {
                 path: "/api/message/parselink",
                 queryOrder: ["zpw_ver", "zpw_type", "params"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2331,7 +2331,7 @@ export default {
                 path: "/api/group/sendlink",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2395,7 +2395,7 @@ export default {
                 path: "/api/message/sms",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2434,7 +2434,7 @@ export default {
                 path: "/api/message/sms",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2473,7 +2473,7 @@ export default {
                 path: "/api/message/sms",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2512,7 +2512,7 @@ export default {
                 path: "/api/message/sms",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2551,7 +2551,7 @@ export default {
                 path: "/api/message/sms",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2594,7 +2594,7 @@ export default {
                 path: "/api/group/mention",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2654,7 +2654,7 @@ export default {
                 path: "/api/message/sms",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2697,7 +2697,7 @@ export default {
                 path: "/api/group/sendmsg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2741,7 +2741,7 @@ export default {
                 path: "/api/message/quote",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2804,7 +2804,7 @@ export default {
                 path: "/api/group/quote",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2871,7 +2871,7 @@ export default {
                 path: "/api/group/quote",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -2944,7 +2944,7 @@ export default {
                 path: "/api/message/quote",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3010,7 +3010,7 @@ export default {
                 path: "/api/group/quote",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3078,7 +3078,7 @@ export default {
                 path: "/api/message/sms",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3123,7 +3123,7 @@ export default {
                 path: "/api/group/sendmsg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3169,7 +3169,7 @@ export default {
                 path: "/api/message/sms",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3212,7 +3212,7 @@ export default {
                 path: "/api/message/sms",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3258,7 +3258,7 @@ export default {
                 path: "/api/group/sendmsg",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3305,7 +3305,7 @@ export default {
                 path: "/api/group/mention",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3363,7 +3363,7 @@ export default {
                 path: "/api/report/abuse-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3400,7 +3400,7 @@ export default {
                 path: "/api/report/abuse-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3438,7 +3438,7 @@ export default {
                 path: "/api/report/abuse-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3476,7 +3476,7 @@ export default {
                 path: "/api/report/abuse-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: null,
@@ -3524,7 +3524,7 @@ export default {
                 path: "/api/report/abuse-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3561,7 +3561,7 @@ export default {
                 path: "/api/report/abuse-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3598,7 +3598,7 @@ export default {
                 path: "/api/report/abuse-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3635,7 +3635,7 @@ export default {
                 path: "/api/report/abuse-v2",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3672,7 +3672,7 @@ export default {
                 path: "/api/social/profile/reportabuse",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3709,7 +3709,7 @@ export default {
                 path: "/api/social/profile/reportabuse",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3746,7 +3746,7 @@ export default {
                 path: "/api/message/sticker",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3789,7 +3789,7 @@ export default {
                 path: "/api/message/sticker",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3831,7 +3831,7 @@ export default {
                 path: "/api/message/sticker",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3873,7 +3873,7 @@ export default {
                 path: "/api/message/sticker",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3915,7 +3915,7 @@ export default {
                 path: "/api/message/sticker",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -3957,7 +3957,7 @@ export default {
                 path: "/api/group/sticker",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4007,7 +4007,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4042,7 +4042,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4079,7 +4079,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4116,7 +4116,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4153,7 +4153,7 @@ export default {
                 path: "/api/message/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4190,7 +4190,7 @@ export default {
                 path: "/api/group/typing",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4238,7 +4238,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4295,7 +4295,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4351,7 +4351,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4407,7 +4407,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4463,7 +4463,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4519,7 +4519,7 @@ export default {
                 path: "/api/group/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4569,7 +4569,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4612,7 +4612,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4654,7 +4654,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4696,7 +4696,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4738,7 +4738,7 @@ export default {
                 path: "/api/message/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {
@@ -4780,7 +4780,7 @@ export default {
                 path: "/api/group/forward",
                 queryOrder: ["zpw_ver", "zpw_type"],
                 query: {
-                    zpw_ver: "699",
+                    zpw_ver: "700",
                     zpw_type: "30",
                 },
                 params: {

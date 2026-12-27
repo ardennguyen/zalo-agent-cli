@@ -90,6 +90,7 @@ describe("a reply never waits for Zalo", () => {
         insertMessage(message("1", PEER, PEER));
         insertMessage(message("2", MEMBER, GROUP));
         const cache = new ThreadNameCache();
+        cache._ready = true;
         cache.set(PEER, { type: "dm", name: "Old" });
         noteAliasSnapshot(new Map([[PEER, "Biet Danh"]]));
         const call = tools(api, cache);

@@ -21,6 +21,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   with Zalo's `alias` control, and a read that failed is tried again up to three times.
 - **`clientEvents`: `account_state_changed` with `aliases` comes once the new names are stored,** no longer before, and
   `names` says that contact names or Zalo names changed.
+- **The protocol version announced to Zalo is 700** (`zpw_ver`, `client_version`; `ZALO_API_VERSION` still overrides).
+- **The built-in loaders of the restore's decryption module and of the trusted-device sign-in module know Zalo's newest
+  build of them.** Its calls take new optional values and its memory functions moved to other numbers. The loaders find
+  them by signature now, so the QR sign-in of an account with a trusted device keeps working when Zalo's sign-in page
+  moves to that build, and a shape they do not know is refused with a clear error.
 
 #### Fixed
 

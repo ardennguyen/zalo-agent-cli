@@ -143,7 +143,8 @@ describe("the PIN check and its lockout", () => {
         set.verifyPin("1111");
         const state = JSON.parse(readFileSync(join(stateDir, "hidden-pin-lockout.json"), "utf8"));
         assert.deepEqual(Object.keys(state).sort(), ["failures", "lastFailureAt"]);
-        assert.doesNotMatch(JSON.stringify(state), /1111/);
+        // Without the time, whose digits may hold the PIN's by chance.
+        assert.doesNotMatch(JSON.stringify({ ...state, lastFailureAt: 0 }), /1111/);
     });
 });
 

@@ -10,7 +10,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { getMessageForAction, getReadStates, initDb, insertMessage, recordReadWatermark } from "../../src/core/db.js";
+import {
+    getMessageForAction,
+    getReadStates,
+    initDb,
+    insertMessage,
+    recordReadWatermark,
+    upsertReminder,
+} from "../../src/core/db.js";
 import { forwardContent } from "../../src/core/cached-message.js";
 import { messageDetails, messageExtras, withDetails } from "../../src/core/message-extras.js";
 import { classifyLiveMessage } from "../../src/zalo/transfer-sync/message-types.js";
@@ -82,6 +89,36 @@ describe("fields a message has only when set", () => {
     it("a plain message has none of them, and a reply to a story is not a forward", () => {
         assert.deepEqual(messageExtras(stored()), {});
         assert.deepEqual(messageExtras(stored({ msgId: "102", reference: { type: 1, data: "{}" } })), {});
+    });
+
+    it("an encrypted message kept without its text says so", () => {
+        const row = { type: "text", text: "", timestamp: SENT_AT, raw_data: JSON.stringify({ undecryptable: true }) };
+        assert.deepEqual(messageExtras(row), { undecryptable: true });
+    });
+
+    it("a reminder's line names the reminder its button opens; the cached board fills in what it leaves out", () => {
+        const line = (mode, actionType = "action.open.grouptopic.detail") => ({
+            msgType: "chat.ecard",
+            content: {
+                title: "",
+                params: JSON.stringify({
+                    action: [{ actionType, actionData: JSON.stringify({ topicId: "61", mode }) }],
+                }),
+            },
+        });
+        assert.deepEqual(messageExtras(stored(line(1))).reminder, {
+            reminderId: "61",
+            act: "created",
+            title: null,
+            startTime: null,
+            repeat: null,
+            emoji: null,
+            creatorId: null,
+        });
+        upsertReminder({ reminderId: "61", threadId: "7", title: "Họp", startTime: SENT_AT, repeatMode: 1 });
+        const due = messageExtras(stored({ msgId: "102", ...line(3) })).reminder;
+        assert.deepEqual([due.act, due.title, due.startTime, due.repeat], ["due", "Họp", SENT_AT, 1]);
+        assert.equal(messageExtras(stored({ msgId: "103", ...line(1, "action.open.chat") })).reminder, undefined);
     });
 
     it("a message Zalo does not count leaves the unread count alone", () => {

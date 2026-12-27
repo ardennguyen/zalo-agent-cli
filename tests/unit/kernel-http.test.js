@@ -369,7 +369,17 @@ describe("decodeReply", () => {
         const inData = { error_code: 5, error_message: "raw", data: { error_message_localize: JSON.stringify(words) } };
         assert.deepEqual(await caught({ language: "en" }, inData), ["You are blocked", 5, undefined]);
         for (const [code, reason] of [
-            [124, "strangers_refused"],
+            [122, "strangers_refused"],
+            [120, "stranger_banned"],
+            [124, "request_pending"],
+            [206, "file_to_stranger"],
+            [205, "file_to_page"],
+            [204, "file_type"],
+            [182, "group_locked"],
+            [166, "not_authorized"],
+            [164, "not_member"],
+            [211, "old_app"],
+            [268, "pins_full"],
             [221, "rate_limited"],
             [129, "spam_flagged"],
             [803, "banned"],
@@ -377,6 +387,26 @@ describe("decodeReply", () => {
             const [message, , said] = await caught({}, { error_code: code, error_message: "no" });
             assert.deepEqual([message, said], [`no (${reason}, code ${code})`, reason]);
         }
+    });
+
+    it("says when replies to a stranger start again, where Zalo says it", async () => {
+        const caught = (envelope) =>
+            decodeReply(ctx, json(envelope)).then(
+                () => assert.fail("expected a rejection"),
+                (e) => [e.message, e.reason, e.until],
+            );
+        const until = "2027-01-01T00:00:00.000Z";
+        const data = JSON.stringify({ bannedExpireTimestamp: Date.parse(until) });
+        assert.deepEqual(await caught({ error_code: 804, error_message: "no", data }), [
+            `no (stranger_quota, code 804, until ${until})`,
+            "stranger_quota",
+            until,
+        ]);
+        assert.deepEqual(await caught({ error_code: 804, error_message: "no" }), [
+            "no (stranger_quota, code 804)",
+            "stranger_quota",
+            undefined,
+        ]);
     });
 
     it("keeps the error envelope's data on .data, outer and inner, and leaves .data off when there is none", async () => {

@@ -7,7 +7,8 @@
  * The sentences are Vietnamese, as the phone's own copy of the same lines is.
  */
 import { parseRawData } from "./cached-message.js";
-import { nameFor, personNameFields } from "./contact-names.js";
+import { nameFor } from "./contact-names.js";
+import { lastSenderNameIn } from "./db.js";
 
 /** The row type of a change of the conversation itself (auto-delete, block sharing). */
 export const CONVERSATION_EVENT_TYPE = "conv_event";
@@ -72,10 +73,10 @@ export function pinnedItem(data) {
     };
 }
 
-/** A person of an event: `{userId, displayName}`, alias first. */
-const personOf = (id, name = null) => ({
+/** A person of an event: `{userId, displayName}`, alias first, else the name their messages there carried. */
+const personOf = (id, threadId, name = null) => ({
     userId: String(id),
-    displayName: personNameFields(id, name ? { dName: name } : null).displayName,
+    displayName: nameFor(id, name) ?? lastSenderNameIn(threadId, id) ?? null,
 });
 
 /**
@@ -91,20 +92,20 @@ export function isNewOwner(type, data) {
 }
 
 /** The data of a stored group event. */
-function groupEventData(stored, ownId) {
+function groupEventData(stored, threadId, ownId) {
     const d = stored?.data ?? {};
     const kind = isNewOwner(stored?.type, d) ? "owner_changed" : KINDS[stored?.type];
     if (!kind) return null;
     const by = text(d.sourceId ?? d.actorId);
     const out = {
         kind,
-        by: by ? personOf(by) : null,
+        by: by ? personOf(by, threadId) : null,
         byMe: by !== null && by === String(ownId ?? ""),
     };
     if (MEMBER_KINDS.has(kind)) {
         out.members = (Array.isArray(d.updateMembers) ? d.updateMembers : [])
             .filter((m) => m?.id)
-            .map((m) => personOf(m.id, text(m.dName)));
+            .map((m) => personOf(m.id, threadId, text(m.dName)));
     }
     if (kind === "renamed" && text(d.groupName)) out.name = text(d.groupName);
     if (kind === "setting" && stored.setting) {
@@ -127,13 +128,13 @@ function groupEventData(stored, ownId) {
 export function chatEventOf(row, ownId = null) {
     if (row?.type !== "group_event" && row?.type !== CONVERSATION_EVENT_TYPE) return null;
     const raw = parseRawData(row.raw_data);
-    if (row.type === "group_event") return groupEventData(raw.groupEvent, ownId);
+    if (row.type === "group_event") return groupEventData(raw.groupEvent, row.threadId, ownId);
     const e = raw.convEvent;
     if (!e?.kind) return null;
     const by = text(e.by);
     return {
         kind: e.kind,
-        by: by ? personOf(by) : null,
+        by: by ? personOf(by, row.threadId) : null,
         byMe: by !== null && by === String(ownId ?? ""),
         on: Boolean(e.on),
         ...(e.kind === "auto_delete" && { ttl: Number(e.ttl) || 0 }),

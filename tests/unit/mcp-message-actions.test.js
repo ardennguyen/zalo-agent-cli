@@ -249,6 +249,54 @@ describe("zalo_undo", () => {
         assert.equal(api.calls[0].type, THREAD_GROUP);
     });
 
+    it("recalls several, asked once, one after the other; one refused does not stop the rest", async () => {
+        const second = { msgId: "7100000000094", cliMsgId: "1700000000094" };
+        insertMessage({
+            msgId: second.msgId,
+            threadId: PEER,
+            senderId: OWN,
+            text: "second",
+            timestamp: 1700000000600,
+            type: "text",
+            raw_data: JSON.stringify({ cliMsgId: second.cliMsgId }),
+        });
+        const args = { msgIds: [DM_MSG.msgId, second.msgId, DM_MSG.msgId], threadId: PEER };
+        const api = recordingApi();
+        const held = await call("zalo_undo", args, api);
+        assert.match(held.content[0].text, /recall 2 messages for everyone/);
+        assert.equal(api.calls.length, 0);
+        api.undo = async (payload) => {
+            api.calls.push(payload.msgId);
+            if (payload.msgId === DM_MSG.msgId) throw new Error("too old (old_app, code 211)");
+        };
+        const r = payloadOf(await call("zalo_undo", { ...args, confirm: true }, api));
+        assert.deepEqual(api.calls, [DM_MSG.msgId, second.msgId]);
+        assert.deepEqual(r, {
+            success: false,
+            threadId: PEER,
+            threadType: "dm",
+            results: [
+                { msgId: DM_MSG.msgId, success: false, error: "too old (old_app, code 211)" },
+                { msgId: second.msgId, success: true },
+            ],
+        });
+    });
+
+    it("several: one it does not know stops them all, and msgId with msgIds is refused", async () => {
+        const api = recordingApi();
+        const unknown = await call(
+            "zalo_undo",
+            { msgIds: [DM_MSG.msgId, UNCACHED], threadId: PEER, confirm: true },
+            api,
+        );
+        assert.match(unknown.content[0].text, new RegExp(`^Error: Message ${UNCACHED}: |Message ${UNCACHED}: `));
+        const both = await call("zalo_undo", { msgId: UNCACHED, msgIds: [UNCACHED], threadId: PEER }, api);
+        assert.equal(both.isError, true);
+        const none = await call("zalo_undo", { threadId: PEER }, api);
+        assert.equal(none.isError, true);
+        assert.deepEqual(api.calls, []);
+    });
+
     it("an explicit cliMsgId recalls a message the cache never saw", async () => {
         // The one way to recall something this server did not capture: the
         // id zalo_send_message handed back.
@@ -260,6 +308,32 @@ describe("zalo_undo", () => {
         );
         assert.equal(r.isError, undefined);
         assert.deepEqual(api.calls[0].payload, { msgId: UNCACHED, cliMsgId: "1700000000777" });
+    });
+});
+
+describe("zalo_send_message contact card with the phone number", () => {
+    const cardApi = (phoneNumber) => {
+        const api = recordingApi();
+        api.getUserInfo = async () => ({ changed_profiles: { [MEMBER]: { phoneNumber } } });
+        api.sendCard = async (card) => (api.calls.push(card), { msgId: "1" });
+        return api;
+    };
+    const args = { threadId: PEER, cardUserId: MEMBER, cardPhone: true };
+
+    it("looks the number up itself and does not repeat it in the reply", async () => {
+        const api = cardApi("0901234567");
+        const r = await call("zalo_send_message", args, api);
+        assert.deepEqual(api.calls, [{ userId: MEMBER, phoneNumber: "0901234567" }]);
+        assert.equal(payloadOf(r).cardPhone, true);
+        assert.doesNotMatch(r.content[0].text, /0901234567/);
+    });
+
+    it("sends nothing when this account does not see the number", async () => {
+        const api = cardApi("");
+        const r = await call("zalo_send_message", args, api);
+        assert.equal(r.isError, true);
+        assert.match(r.content[0].text, /CARD_NO_PHONE: /);
+        assert.deepEqual(api.calls, []);
     });
 });
 

@@ -427,3 +427,38 @@ it("real stdio transport returns a tracked sync job without polluting JSON-RPC s
     assert.equal(result.result.messagesSaved, 5);
     assert.equal(result.result.days, 7);
 });
+
+it("zalo_sync resend asks the phone again only while the job waits for it, and says how long to wait", async () => {
+    let control;
+    let finish;
+    let left = 0;
+    const lock = createStageLock();
+    const jobs = createSyncJobs({
+        runners: {
+            messages: (_params, _event, _signal, internal) => {
+                control = internal.control;
+                return new Promise((resolve) => (finish = resolve));
+            },
+        },
+        lock,
+    });
+    const { call } = tools(jobs);
+    const { jobId } = payload(await call("zalo_sync", request));
+    await tick();
+    const early = await call("zalo_sync", { resend: jobId });
+    assert.equal(early.isError, true);
+    assert.match(early.content[0].text, /RESEND_NOT_WAITING: /);
+    let asked = 0;
+    control.resend = () => {
+        if (!left) asked++;
+        return { waiting: true, waitMs: left };
+    };
+    assert.equal(payload(await call("zalo_sync", { resend: jobId })).jobId, jobId);
+    assert.equal(asked, 1);
+    left = 8200;
+    assert.match((await call("zalo_sync", { resend: jobId })).content[0].text, /RESEND_TOO_SOON: .* 9 s/);
+    assert.equal(asked, 1);
+    finish({ reason: "complete" });
+    await tick();
+    assert.match((await call("zalo_sync", { resend: jobId })).content[0].text, /RESEND_NOT_WAITING: /);
+});

@@ -262,7 +262,7 @@ export function createDaemonPresence({
             } else if (next === "client-check-required") {
                 health?.noteClientCheck?.(lockedCode);
                 accountState?.note?.("client_check_required", {
-                    reason: "a sign-in was refused while Zalo asks for a check only its own app can pass",
+                    reason: "a sign-in was refused while Zalo asks for a check this client cannot pass",
                     ...(lockedCode !== null ? { code: lockedCode } : {}),
                 });
             }
@@ -488,7 +488,7 @@ export function createDaemonPresence({
         },
 
         /**
-         * A sign-in was refused while Zalo asks for a check only its own app can pass (src/zalo/client-check.js). As
+         * A sign-in was refused while Zalo asks for a check this client cannot pass (src/zalo/client-check.js). As
          * {@link lock}: the daemon stays up in `client-check-required` (requests are refused `CLIENT_CHECK_REQUIRED`)
          * and this returns true; false: end it with exit 4.
          *

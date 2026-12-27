@@ -1,7 +1,7 @@
 /**
  * `login_notice`: something about the account's sign-in that its owner should know, while the session goes on as it is.
  *
- *   CLIENT_CHECK_ENFORCED    Zalo's server turned on a check at sign-in that only its own app can pass
+ *   CLIENT_CHECK_ENFORCED    Zalo's server turned on a check at sign-in that this client cannot pass
  *                            (src/zalo/client-check.js). Everything goes on as before; a new sign-in may be refused.
  *   CLIENT_CHECK_CHANGED     another setting of that check changed, or came or went; nothing to do. Both carry
  *                            `changes`: `[{setting, from, to}]`
@@ -20,10 +20,10 @@ import { clientCheckStoreFor, watchClientCheck } from "./client-check.js";
 /** The codes, and what each one says. */
 export const LOGIN_NOTICES = Object.freeze({
     CLIENT_CHECK_ENFORCED:
-        "Zalo has turned on a check at sign-in that only its own app can pass. This session keeps working and sign-in " +
+        "Zalo has turned on a check at sign-in that this client cannot pass. This session keeps working and sign-in " +
         "goes on as before, but a new sign-in may be refused: do not log out without need",
     CLIENT_CHECK_CHANGED:
-        "Zalo changed its settings of the sign-in check that only its own app can pass; nothing to do",
+        "Zalo changed its settings of the sign-in check that this client cannot pass; nothing to do",
     DEVICE_REMOVED:
         "this device was removed from the account's trusted devices (on the phone). The session goes on until Zalo ends " +
         "it; if you did not remove it, check the account's devices on the phone, then add the account again by QR",

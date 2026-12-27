@@ -63,8 +63,8 @@ export const MAX_REFUSED_LOGINS = 3;
 
 /**
  * What a failed login means, in words the daemon can act on. `locked`: Zalo locked or restricted the Zalo account
- * itself (210, 212: `invalid-account`), which no login fixes. `client-check`: refused while Zalo asks for a check only
- * its own app can pass (src/zalo/client-check.js): that may be the reason, so it is not tried again.
+ * itself (210, 212: `invalid-account`), which no login fixes. `client-check`: refused while Zalo asks for a check
+ * this client cannot pass (src/zalo/client-check.js): that may be the reason, so it is not tried again.
  *
  * @param {unknown} err
  * @returns {"kicked"|"maintenance"|"locked"|"client-check"|"refused"|"other"}

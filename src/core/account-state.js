@@ -15,7 +15,7 @@
  *   locked         Zalo locked or restricted the Zalo account itself (its login answer 210 or 212): the daemon stays up
  *                  and refuses every request (ACCOUNT_LOCKED) until a person acts (with Zalo, then a new login)
  *   client_check_required
- *                  Zalo refused a sign-in while its server asks for a check only its own app can pass: the daemon made
+ *                  Zalo refused a sign-in while its server asks for a check this client cannot pass: the daemon made
  *                  one try, stays up and refuses every request (CLIENT_CHECK_REQUIRED) until a person acts; the saved
  *                  login and device are kept
  *   maintenance    Zalo is in maintenance; the daemon waits for it
@@ -178,7 +178,7 @@ export const ACCOUNT_STATE_ADVICE = Object.freeze({
         "Zalo locked or restricted this Zalo account; its owner contacts Zalo support, then adds the account again by " +
         "QR. Requests are refused until then",
     client_check_required:
-        "Zalo refused a sign-in while it asks for a check only its own app can pass, which may be the reason. The saved " +
+        "Zalo refused a sign-in while it asks for a check this client cannot pass, which may be the reason. The saved " +
         "login and device are kept. Look for a newer zalo-agent-cli, then try once more with a take-back (`fleet " +
         "restart <account> --take-back`, or ZALO_TAKE_BACK=1); if another browser signed in to this account instead, " +
         "add it again by QR. Requests are refused until then",

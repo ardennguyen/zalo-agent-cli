@@ -1,5 +1,5 @@
 /**
- * The sign-in check only Zalo's own app can pass (src/zalo/client-check.js), and the notices a daemon's owner gets
+ * The sign-in check this client cannot pass (src/zalo/client-check.js), and the notices a daemon's owner gets
  * about the sign-in (src/core/login-notice.js).
  *
  * What must hold: the setting is read and remembered, a refusal under it is named once with the login kept, nothing is

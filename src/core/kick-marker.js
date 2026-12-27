@@ -14,7 +14,7 @@
  * itself (its login answer 210: the account is locked, or 212: its identity is not valid; src/zalo/errors.js
  * `invalid-account`): the daemon is `locked`, held off Zalo until a person acts, and a new login (a QR add) clears it.
  *
- * With `via` {@link CLIENT_CHECK_VIA} it says that a sign-in was refused while Zalo asks for a check only its own app can
+ * With `via` {@link CLIENT_CHECK_VIA} it says that a sign-in was refused while Zalo asks for a check this client cannot
  * pass (src/zalo/client-check.js): the daemon is `client_check_required`, held off Zalo until a take-back or a new login.
  */
 
@@ -125,7 +125,7 @@ export function writeLockedMarker(file, { code = null, at = Date.now() } = {}) {
 }
 
 /**
- * Record that a sign-in was refused while Zalo asks for a check only its own app can pass. Best effort, like the kick.
+ * Record that a sign-in was refused while Zalo asks for a check this client cannot pass. Best effort, like the kick.
  * @param {string} file - the revoked marker's path ({@link revokedFile})
  * @param {{ code?: number|null, at?: number }} [o] - `code`: Zalo's code, when it gave one
  * @returns {boolean} whether it was written

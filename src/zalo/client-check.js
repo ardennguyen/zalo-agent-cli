@@ -1,5 +1,5 @@
 /**
- * The server settings of a check at sign-in that only Zalo's own app can pass.
+ * The server settings of a check at sign-in that this client cannot pass.
  *
  * The check is off by default. This client sends nothing for it, neither an answer nor a word that it is missing: a
  * browser's sign-in sends nothing either, also while the check is on. So the setting being on does not mean that a
@@ -16,7 +16,7 @@ export const CLIENT_CHECK_REQUIRED = "CLIENT_CHECK_REQUIRED";
 
 /** What it means, for a person. */
 export const CLIENT_CHECK_TEXT =
-    "Zalo refused this sign-in. It has turned on a check that only its own app can pass, and that may be the reason. " +
+    "Zalo refused this sign-in. It has turned on a check that this client cannot pass, and that may be the reason. " +
     "Automatic sign-in is paused. The saved login and device are kept.";
 
 /** How many refused sign-ins are remembered. */

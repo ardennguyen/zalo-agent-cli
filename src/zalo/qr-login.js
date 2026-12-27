@@ -664,7 +664,7 @@ export function qrLogin({
                         userAgent,
                         language: "vi",
                         trusted: result.trusted,
-                        // The sign-in page's settings of the check only Zalo's own app can pass; null: none (today).
+                        // The sign-in page's settings of the check this client cannot pass; null: none (today).
                         signInPage: result.signInPage,
                         uid: result.uid,
                         deviceReused,

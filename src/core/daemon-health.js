@@ -162,7 +162,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
             setState("locked");
         },
         /**
-         * A sign-in was refused while Zalo asks for a check only its own app can pass: the daemon stays up, a person acts.
+         * A sign-in was refused while Zalo asks for a check this client cannot pass: the daemon stays up, a person acts.
          * @param {number|null} [code] - Zalo's code, when it gave one
          */
         noteClientCheck(code = null) {
@@ -272,7 +272,7 @@ export function createDaemonHealth({ kind, accountId, version, now = Date.now })
                 );
             if (socketState === "client-check-required")
                 warnings.push(
-                    "Zalo refused a sign-in while it asks for a check only its own app can pass, which may be the reason; " +
+                    "Zalo refused a sign-in while it asks for a check this client cannot pass, which may be the reason; " +
                         "sign-in is paused, the saved login and device are kept",
                 );
             for (const code of loginNotices) {

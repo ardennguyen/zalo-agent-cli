@@ -439,7 +439,7 @@ describe("socket host", () => {
             }
         });
 
-        it("a login refused while Zalo asks for its own check is tried once, and reported as that", async () => {
+        it("a login refused while Zalo's sign-in check is on is tried once, and reported as that", async () => {
             const refusal = Object.assign(loginError("Đăng nhập thất bại", 102), { reason: "CLIENT_CHECK_REQUIRED" });
             assert.equal(classifyLoginFailure(refusal), "client-check");
             let told = null;

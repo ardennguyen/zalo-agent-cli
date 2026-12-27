@@ -538,7 +538,7 @@ describe("daemon presence: locked (Zalo locked or restricted the account itself)
     });
 });
 
-describe("daemon presence: a sign-in refused while Zalo asks for a check only its own app can pass", () => {
+describe("daemon presence: a sign-in refused while Zalo asks for a check this client cannot pass", () => {
     const refusal = () =>
         Object.assign(new Error("Đăng nhập thất bại"), { code: 102, reason: "CLIENT_CHECK_REQUIRED" });
 
@@ -555,7 +555,7 @@ describe("daemon presence: a sign-in refused while Zalo asks for a check only it
         for (const cls of ["none", "socket", "wait"]) {
             await assert.rejects(
                 d.dp.admit({ cls }),
-                (e) => e.code === "CLIENT_CHECK_REQUIRED" && /only its own app can pass/.test(e.message),
+                (e) => e.code === "CLIENT_CHECK_REQUIRED" && /this client cannot pass/.test(e.message),
             );
         }
         await assert.rejects(d.dp.serve({ action: "resume" }), (e) => e.code === "CLIENT_CHECK_REQUIRED");
@@ -839,7 +839,7 @@ describe("health and account_state know yielded and signed-out", () => {
             assert.equal(accountStateOfHealth(health.snapshot()), "client_check_required");
             health.setSource("loginNotices", () => ["CLIENT_CHECK_ENFORCED", "DEVICE_REMOVED"]);
             const { warnings } = health.snapshot();
-            assert.equal(warnings.filter((w) => /only its own app can pass/.test(w)).length, 1, "said once");
+            assert.equal(warnings.filter((w) => /this client cannot pass/.test(w)).length, 1, "said once");
             assert.ok(warnings.some((w) => /removed from the account's trusted devices/.test(w)));
             assert.match(
                 describeAccountState({ accountId: OWN, state: "locked", previous: "connected" }),

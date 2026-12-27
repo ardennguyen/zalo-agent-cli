@@ -181,7 +181,7 @@ const HELD = new Set(["maintenance", "relogin", "kicked"]);
  *    is there, newer than any kick marker); the account is added again by QR
  *  - `locked` with no daemon: it ended because Zalo locked or restricted the Zalo account itself (its revoked marker
  *    says so, with Zalo's code); a person acts (with Zalo, then a new login)
- *  - `client_check_required`: a sign-in was refused while Zalo asks for a check only its own app can pass, whether its
+ *  - `client_check_required`: a sign-in was refused while Zalo asks for a check this client cannot pass, whether its
  *    daemon still answers (it stays up and refuses requests, `CLIENT_CHECK_REQUIRED`) or ended (its marker says so)
  *  - `unresponsive`: a daemon runs (its lock is held) but does not answer on its loopback channel
  *  - `down`: it answers, and its Zalo socket has been down at least `downForSec`
@@ -246,7 +246,7 @@ export const STATE_ADVICE = Object.freeze({
         "Zalo locked or restricted this Zalo account (its login answered 210 or 212); its owner contacts Zalo support, " +
         "then adds the account again by QR (requests are refused until then; a restart does not help)",
     client_check_required:
-        "Zalo refused a sign-in while it asks for a check only its own app can pass, which may be the reason. The saved " +
+        "Zalo refused a sign-in while it asks for a check this client cannot pass, which may be the reason. The saved " +
         "login and device are kept. Look for a newer zalo-agent-cli, then try once more with a take-back (`fleet " +
         "restart <account> --take-back`, or ZALO_TAKE_BACK=1); if another browser signed in to this account instead, " +
         "add it again by QR. Requests are refused until then",

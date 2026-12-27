@@ -110,7 +110,7 @@ export function registerPresenceCommands(program) {
                     );
                 if (result.state === "client-check-required")
                     info(
-                        "Zalo refused a sign-in while it asks for a check only its own app can pass, which may be the " +
+                        "Zalo refused a sign-in while it asks for a check this client cannot pass, which may be the " +
                             "reason: sign-in is paused, the saved login and device are kept.",
                     );
                 const holds = Object.entries(result.holds ?? {});

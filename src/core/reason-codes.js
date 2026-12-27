@@ -8,7 +8,7 @@
  * | `DB_BUSY`           | the account's message database was busy (another writer held it) |
  * | `ACCOUNT_HELD`      | another process or machine holds the account (its daemon, another sync) |
  * | `NOT_SIGNED_IN`     | the account has no usable login |
- * | `CLIENT_CHECK_REQUIRED` | a sign-in was refused while Zalo asks for a check only its own app can pass |
+ * | `CLIENT_CHECK_REQUIRED` | a sign-in was refused while Zalo asks for a check this client cannot pass |
  * | `UPDATE_NEEDED`     | what the phone sent cannot be read by this version (Zalo changed the sync) |
  * | `PHONE_REJECTED`    | the person refused the sync on the phone |
  * | `PHONE_CANCELLED`   | the person cancelled the sync on the phone |
@@ -32,7 +32,7 @@
 const PATTERNS = [
     // What the phone said (src/zalo/transfer-sync/transfer.js) comes first: "signed out" there is the phone, not this
     // account's login.
-    ["CLIENT_CHECK_REQUIRED", /a check (that )?only its own app can pass/i],
+    ["CLIENT_CHECK_REQUIRED", /a check (that )?this client cannot pass/i],
     ["PHONE_REJECTED", /you rejected the sync request|declined on the phone/i],
     ["PHONE_CANCELLED", /sync request was cancelled on your phone/i],
     ["PHONE_BUSY", /your phone is busy/i],

@@ -11,7 +11,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Added
 
-- **Ready for a sign-in check that only Zalo's own app can pass.** Zalo's server has settings for it, off by default. They
+- **Ready for a sign-in check that this client cannot pass.** Zalo's server has settings for it, off by default. They
   are recorded per account at every sign-in and settings refresh (each key with its value, first seen and last change;
   `/status` `clientCheck`, `client-check.json`), and a change is told once. The check being on stops nothing. Only when
   Zalo refuses a sign-in while it is on is automatic sign-in paused, after one try instead of three: the daemon stays up

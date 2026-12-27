@@ -873,7 +873,7 @@ export function registerMCPCommands(program) {
                 const why = {
                     kicked: "Another session took this account",
                     locked: `Zalo locked or restricted this Zalo account (code ${heldStart.code ?? "?"})`,
-                    client_check_required: "Zalo refused a sign-in while it asks for a check only its own app can pass",
+                    client_check_required: "Zalo refused a sign-in while it asks for a check this client cannot pass",
                 }[heldStart.state];
                 console.error(
                     `[mcp] ${why ?? "Zalo refused this account's saved login"} ` +

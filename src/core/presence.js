@@ -27,7 +27,7 @@
  *    up so its API, its status and a QR re-add keep working. Only a new login (a restart after the QR) ends it.
  *  - **Locked.** Zalo locked or restricted the Zalo account itself (a login answered 210 or 212): `locked`. As signed
  *    out: every hold is refused (code `ACCOUNT_LOCKED`), nothing retries, the daemon stays up; a new login ends it.
- *  - **Client check required.** A sign-in was refused while Zalo asks for a check only its own app can pass
+ *  - **Client check required.** A sign-in was refused while Zalo asks for a check this client cannot pass
  *    (src/zalo/client-check.js): `client-check-required`. As signed out (code `CLIENT_CHECK_REQUIRED`): one try, then
  *    nothing retries, the saved login and device are kept, and a take-back or a new login ends it.
  *  - **Kicked, bots only.** Another session took the account and the daemon stays up for its Zalo Bots alone (owner,
@@ -85,7 +85,7 @@ export const REFUSALS = Object.freeze({
     "client-check-required": {
         code: "CLIENT_CHECK_REQUIRED",
         message:
-            "Zalo refused this account's sign-in while it asks for a check only its own app can pass, which may be the " +
+            "Zalo refused this account's sign-in while it asks for a check this client cannot pass, which may be the " +
             "reason. Automatic sign-in is paused; the saved login and device are kept. Look for a newer " +
             "zalo-agent-cli, then try once more with a take-back (`zalo-agent fleet restart <account> --take-back`, or " +
             "ZALO_TAKE_BACK=1); if another browser signed in to this account instead, add it again by QR.",
@@ -623,13 +623,13 @@ export function createPresence({
         },
 
         /**
-         * A sign-in was refused while Zalo asks for a check only its own app can pass: as {@link noteSignedOut}, every
+         * A sign-in was refused while Zalo asks for a check this client cannot pass: as {@link noteSignedOut}, every
          * hold ends, nothing retries, and every new hold is refused (`CLIENT_CHECK_REQUIRED`); the daemon stays up.
          */
         noteClientCheck() {
             if (!holdOff("client-check-required", "client check required")) return;
             log(
-                "presence: a sign-in was refused while Zalo's own check is on; sign-in is paused, waiting for a person",
+                "presence: a sign-in was refused while Zalo's sign-in check is on; sign-in is paused, waiting for a person",
             );
         },
 

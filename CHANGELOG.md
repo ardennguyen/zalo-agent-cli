@@ -9,6 +9,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **`zalo_coverage` no longer walks the whole history to count the messages that could not be read.** On a cache of 2.5
+  million messages it held the event loop for 12 s with nothing to count; now it takes about 1 ms.
+
 ## [4.6.0] — 2026-12-27
 
 #### Added

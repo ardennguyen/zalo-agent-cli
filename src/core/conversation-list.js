@@ -3,8 +3,8 @@
  * same fields, read from the local cache with no request, each left out when the cache does not know it.
  */
 import { parseRawData } from "./cached-message.js";
-import { senderNameFields } from "./contact-names.js";
-import { LIVE_GROUP_EVENT_PREFIX, newestMessages } from "./db.js";
+import { personNameFields, senderNameFields } from "./contact-names.js";
+import { LIVE_GROUP_EVENT_PREFIX, getMessageForAction, newestMessages } from "./db.js";
 import { isKnownFriend } from "./typing.js";
 
 /** The longest preview text, in characters. */
@@ -13,16 +13,38 @@ export const PREVIEW_CHARS = 120;
 const MENTION_ALL = "-1";
 
 /**
+ * How a removed message was removed, from its tombstone (./db.js); `recall` when the record does not say.
+ *
+ * @param {object} row - a cached row of type `deleted`
+ * @returns {{removed: "recall"|"delete-for-me"|"delete-for-everyone", removedBy?: object|null}} `removedBy`: the
+ *   group's owner or admin who deleted it for everyone
+ */
+export function removalOf(row) {
+    const raw = parseRawData(row.raw_data);
+    if (raw.removedAs !== "delete-for-everyone") {
+        return { removed: raw.removedAs === "delete-for-me" ? "delete-for-me" : "recall" };
+    }
+    const userId = raw.removedBy ?? null;
+    return {
+        removed: "delete-for-everyone",
+        removedBy: userId ? { userId, ...personNameFields(userId, null) } : null,
+    };
+}
+
+/**
  * The message a conversation's row shows: its newest one, as Zalo picks it (a system line of somebody leaving or being
  * removed, and a message deleted for this account only, are passed over; a recalled one is shown as recalled).
  *
  * @param {Iterable<object>} rows - the conversation's cached rows, newest first
  * @param {string} ownId
+ * @param {number} [now]
  * @returns {{msgId: string, senderId: string|null, senderName: string|null, fromMe: boolean, type: string,
- *   text: string, at: string|null}|null} `text`: one line, at most {@link PREVIEW_CHARS} characters, the type's name
- *   for a message without words
+ *   text: string, at: string|null, removed?: string, removedBy?: object|null, expired?: true, undecryptable?: true}|null}
+ *   `text`: one line, at most {@link PREVIEW_CHARS} characters, the type's name for a message without words; `removed`
+ *   and `removedBy` as {@link removalOf}; `expired`: its auto-delete time has passed; `undecryptable`: encrypted, its
+ *   text was never known
  */
-export function previewOf(rows, ownId) {
+export function previewOf(rows, ownId, now = Date.now()) {
     for (const row of rows) {
         // The listener's own record of a group event, which Zalo's list does not preview.
         if (String(row.msgId).startsWith(LIVE_GROUP_EVENT_PREFIX)) continue;
@@ -33,9 +55,12 @@ export function previewOf(rows, ownId) {
             .replace(/\s+/g, " ")
             .trim();
         const words = type !== "text" && (!line || /^\[[^\]]*\]$/.test(line)) ? null : line;
-        const chars = [...(gone ? "recalled" : (words ?? type))];
-        const senderId = row.senderId ? String(row.senderId) : null;
+        const raw = parseRawData(row.raw_data);
         const at = Number(row.timestamp);
+        // Zalo hides a message with an auto-delete time that long after it was sent.
+        const expired = !gone && Number(raw.ttl) > 0 && at > 0 && at + Number(raw.ttl) <= now;
+        const chars = [...(gone ? "recalled" : expired ? "expired" : (words ?? type))];
+        const senderId = row.senderId ? String(row.senderId) : null;
         return {
             msgId: String(row.msgId),
             senderId,
@@ -44,6 +69,9 @@ export function previewOf(rows, ownId) {
             type,
             text: chars.length > PREVIEW_CHARS ? `${chars.slice(0, PREVIEW_CHARS - 1).join("")}…` : chars.join(""),
             at: at > 0 ? new Date(at).toISOString() : null,
+            ...(gone && removalOf(row)),
+            ...(expired && { expired }),
+            ...(!gone && raw.undecryptable === true && { undecryptable: true }),
         };
     }
     return null;
@@ -78,19 +106,38 @@ function unreadMention(rows, ownId, read) {
 }
 
 /**
+ * Whether the conversation's newest message is known (the phone's conversation list named it) and not cached: its row
+ * then shows an older one, or none.
+ *
+ * @param {object} t - a `threads` row
+ * @param {object|undefined} newest - its newest cached row
+ * @returns {boolean}
+ */
+function newestIsMissing(t, newest) {
+    const known = String(t.lastGlobalId ?? "");
+    if (!/^[1-9]\d*$/.test(known) || String(newest?.msgId ?? "") === known) return false;
+    return !(Number(newest?.timestamp) >= Number(t.lastUpdate)) && getMessageForAction(known) === null;
+}
+
+/**
  * The list fields of one conversation, only the known ones.
  *
  * @param {object} t - a row of recentConversations (`threadId`, `type`, `pinned`)
- * @param {{ownId: string, read?: {unreadAfter: number|null, lastReadMsgId: string|null}, rowsOf?: typeof newestMessages}} o
- *   `read`: its entry of db.js getReadStates
- * @returns {{lastMessage?: object, unreadCount?: number, mentioned?: boolean, pinned?: boolean}}
+ * @param {{ownId: string, read?: {unreadAfter: number|null, lastReadMsgId: string|null}, rowsOf?: typeof newestMessages, blocked?: Map<string, {byMe: boolean|null}>|null}} o
+ *   `read`: its entry of db.js getReadStates; `blocked`: the conversations that block sharing (./block-sharing.js)
+ * @returns {{lastMessage?: object, unreadCount?: number, mentioned?: boolean, pinned?: boolean, notSynced?: true,
+ *   blockSharing?: {on: true, byMe: boolean|null}}} `notSynced`: its newest message is known but not cached
  */
-export function conversationDetails(t, { ownId, read, rowsOf = newestMessages }) {
+export function conversationDetails(t, { ownId, read, rowsOf = newestMessages, blocked = null }) {
     const id = String(t.threadId);
     const lastMessage = previewOf(rowsOf(id), ownId);
     const unread = Number.isInteger(read?.unreadAfter) ? read.unreadAfter : null;
+    const block = blocked?.get(id);
+    const [newest] = t.lastGlobalId ? rowsOf(id) : [];
     return {
         ...(lastMessage && { lastMessage }),
+        ...(newestIsMissing(t, newest) && { notSynced: true }),
+        ...(block && { blockSharing: { on: true, byMe: block.byMe ?? null } }),
         ...(unread !== null && { unreadCount: unread }),
         ...(unread !== null &&
             t.type === "group" && { mentioned: unread > 0 && unreadMention(rowsOf(id), ownId, read) !== null }),

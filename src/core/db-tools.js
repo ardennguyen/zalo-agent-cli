@@ -22,6 +22,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Database, dbFileState, openDatabase } from "./sqlite.js";
+import { BLOCK_SHARING_KEY, storedBlockSharing } from "./block-sharing.js";
 import { ROW_MAC_TABLE } from "./row-mac.js";
 
 /** The only pragmas `db query` runs: they describe the schema and change nothing. */
@@ -232,6 +233,24 @@ export function stripHiddenThreads(db, threadIds) {
     return { threads: new Set(ids.map((id) => (/^[gu]\d+$/i.test(id) ? id.slice(1) : id))).size };
 }
 
+/**
+ * The conversations of a copy that block sharing, read from it; the list itself is taken out of the copy.
+ *
+ * @param {import("better-sqlite3-multiple-ciphers").Database} db - the copy, writable
+ * @returns {string[]|null} null when the account's list was never read
+ */
+function takeBlockedThreads(db) {
+    try {
+        const map = storedBlockSharing(
+            (key) => db.prepare("SELECT value FROM sync_state WHERE key = ?").get(key)?.value ?? null,
+        );
+        if (map) db.prepare("DELETE FROM sync_state WHERE key = ?").run(BLOCK_SHARING_KEY);
+        return map ? [...map.keys()] : null;
+    } catch {
+        return null; // a file without the table
+    }
+}
+
 /** A thread id without Zalo's `g`/`u` list prefix. */
 const bareId = (id) => {
     const t = String(id ?? "").trim();
@@ -392,11 +411,17 @@ export function runReadOnlyQuery(file, sql, { limit = null, params = [], exclude
  * @param {{plaintext?: boolean, excludeThreadIds?: string[], exportInfo?: {hiddenIds?: string[]}|null}} [opts] -
  *   `excludeThreadIds`: the hidden threads, left out of the copy (removed from it, then the copy is rebuilt with
  *   `VACUUM`, so no freed page keeps them); `exportInfo`: an export (not a backup) gets the `export_info` and
- *   `export_hidden_threads` tables ({@link markExport}), `hiddenIds` being the hidden threads it holds
+ *   `export_hidden_threads` tables ({@link markExport}), `hiddenIds` being the hidden threads it holds;
+ *   `leaveOutBlocked`: conversations that block sharing are left out too, and `blockedSharing` says how many (null when
+ *   that is not known)
  * @returns {{file: string, bytes: number, encrypted: boolean, keyId: string|null, messages: number, quickCheck: string,
- *   hiddenChats: "excluded"|"included"|null, hiddenThreads: number, ms: number}}
+ *   hiddenChats: "excluded"|"included"|null, hiddenThreads: number, blockedSharing?: number|null, ms: number}}
  */
-export function copyDatabase(file, out, { plaintext = false, excludeThreadIds = [], exportInfo = null } = {}) {
+export function copyDatabase(
+    file,
+    out,
+    { plaintext = false, excludeThreadIds = [], exportInfo = null, leaveOutBlocked = false } = {},
+) {
     const target = resolve(out);
     if (!existsSync(file)) throw new Error(`There is no message database for this account yet (${file}).`);
     if (existsSync(target)) throw new Error(`${target} exists: name a new file (nothing was written).`);
@@ -419,13 +444,21 @@ export function copyDatabase(file, out, { plaintext = false, excludeThreadIds = 
             src.close();
         }
         chmodSync(tmp, 0o600);
-        if (excludeThreadIds?.length || exportInfo) {
+        /** The conversations that block sharing (./block-sharing.js); null when that is not known. */
+        let blocked = null;
+        if (excludeThreadIds?.length || exportInfo || leaveOutBlocked) {
             const w = openDatabase(tmp, { accountDir });
             try {
                 w.pragma("journal_mode = DELETE");
-                if (excludeThreadIds?.length) stripHiddenThreads(w, excludeThreadIds);
-                if (exportInfo) markExport(w, { ...exportInfo, excluded: Boolean(excludeThreadIds?.length) });
-                if (excludeThreadIds?.length) w.exec("VACUUM");
+                if (leaveOutBlocked) blocked = takeBlockedThreads(w);
+                const out = [...(excludeThreadIds ?? []), ...(blocked ?? [])];
+                if (out.length) stripHiddenThreads(w, out);
+                if (exportInfo) {
+                    const gone = new Set((blocked ?? []).map(bareId));
+                    const hiddenIds = (exportInfo.hiddenIds ?? []).filter((id) => !gone.has(bareId(id)));
+                    markExport(w, { ...exportInfo, hiddenIds, excluded: Boolean(excludeThreadIds?.length) });
+                }
+                if (out.length) w.exec("VACUUM");
             } finally {
                 w.close();
             }
@@ -464,6 +497,7 @@ export function copyDatabase(file, out, { plaintext = false, excludeThreadIds = 
             quickCheck,
             hiddenChats: excludeThreadIds?.length ? "excluded" : exportInfo?.hiddenIds?.length ? "included" : null,
             hiddenThreads: excludeThreadIds?.length ? 0 : new Set((exportInfo?.hiddenIds ?? []).map(bareId)).size,
+            ...(leaveOutBlocked && { blockedSharing: blocked === null ? null : blocked.length }),
             ms: Date.now() - started,
         };
     } catch (e) {

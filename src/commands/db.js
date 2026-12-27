@@ -266,6 +266,7 @@ export function registerDbCommands(program) {
                         plaintext: Boolean(opts.plaintext),
                         excludeThreadIds: hidden.ids,
                         exportInfo: { hiddenIds: hidden.hiddenIds },
+                        leaveOutBlocked: true,
                     });
                 }
             } catch (e) {
@@ -286,6 +287,11 @@ export function registerDbCommands(program) {
                     info("Hidden chats are left out (--include-hidden and the PIN add them).");
                 else if (r.hiddenChats === "included")
                     info(`${r.hiddenThreads} hidden chat(s) are in it, marked in the table export_hidden_threads.`);
+                if (r.blockedSharing) info(`${r.blockedSharing} chat(s) that block sharing are left out.`);
+                else if (r.blockedSharing === null)
+                    warning(
+                        "Which chats block sharing is not known here yet (the listener reads it): none was left out.",
+                    );
             });
         });
     addHiddenOptions(exporter);

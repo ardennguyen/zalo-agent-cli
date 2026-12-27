@@ -7,7 +7,7 @@
  * and a restored message in one shape: `attachments`, the first one's `params` as Zalo sent them.
  */
 import { forwardedReference, parseRawData } from "./cached-message.js";
-import { getMessageForAction, getReactionTotals } from "./db.js";
+import { getMessageForAction, getReactionTotals, getReminderById } from "./db.js";
 import { mediaPlainSize } from "./keystore/media-seal.js";
 import { isLineStyle } from "../zalo/format/ranges.js";
 import { URGENCY_LEVELS } from "../zalo/format/urgency.js";
@@ -178,6 +178,63 @@ export function callOf(att) {
     };
 }
 
+/** What the buttons of a reminder's line open: the reminder itself. */
+const REMINDER_OPENERS = new Set(["action.open.grouptopic.detail", "action.open.calendar.event"]);
+
+/** What a reminder's line says happened, by the `mode` of its button. */
+const REMINDER_ACTS = Object.freeze({
+    1: "created",
+    2: "shared",
+    3: "due",
+    4: "updated",
+    5: "updated",
+    6: "removed",
+    7: "accepted",
+    8: "declined",
+    9: "no_response",
+});
+
+/** One reminder's row of the local board, or null. */
+function cachedReminder(id) {
+    try {
+        return getReminderById(id);
+    } catch {
+        return null; // no database open in this process
+    }
+}
+
+/**
+ * The reminder a message is about: Zalo writes a line for one made, changed, due or answered, whose button opens it.
+ * What the line does not say comes from the cached board (`sync-boards`), else is null.
+ *
+ * @param {object} raw - the row's record
+ * @param {(id: string) => object|null} [read] - the cached reminder
+ * @returns {{reminderId: string, act: string|null, title: string|null, startTime: number|null, repeat: number|null,
+ *   emoji: string|null, creatorId: string|null}|null}
+ */
+export function reminderOf(raw, read = cachedReminder) {
+    const att = Array.isArray(raw.attachments) ? raw.attachments[0] : null;
+    const params = objectOf(raw.content?.params ?? att?.params);
+    const line = params.customMsg && typeof params.customMsg === "object" ? params.customMsg : params;
+    const buttons = [line.action, line.actions, params.action, params.actions].find(Array.isArray) ?? [];
+    const button = buttons.find((b) => REMINDER_OPENERS.has(b?.actionType));
+    const data = objectOf(button?.actionData);
+    const id = [data.topicId, data.reminderId, data.id, data.eventId].map(idOf).find(Boolean);
+    if (!id) return null;
+    const known = read(id);
+    const at = [line.highLightsV2, line.highLights].flat().find((h) => Number(h?.ts) > 0);
+    const time = positive(data.startTime) ?? positive(known?.startTime) ?? positive(at?.ts);
+    return {
+        reminderId: id,
+        act: REMINDER_ACTS[data.mode] ?? null,
+        title: textOf(data.title) ?? textOf(known?.title),
+        startTime: time,
+        repeat: data.repeat !== undefined ? Number(data.repeat) || 0 : (known?.repeatMode ?? null),
+        emoji: textOf(data.emoji) ?? textOf(known?.emoji),
+        creatorId: idOf(data.creatorId ?? data.creatorUid) ?? idOf(known?.creatorId),
+    };
+}
+
 /** The name of an urgency level, as `zalo_send_message` takes it. */
 const urgencyName = (level) => Object.keys(URGENCY_LEVELS).find((k) => URGENCY_LEVELS[k] === Number(level));
 
@@ -212,7 +269,7 @@ function fileOf(att, params) {
     return { name, ext, ...(Number(params.fType) === 2 && { folder: true }) };
 }
 
-/** Who a contact card is about. A card of an official account says `official`. */
+/** Who a contact card is about; `qr` is the picture of their QR code. A card of an official account says `official`. */
 function contactOf(raw, att) {
     const about = objectOf(att.description);
     const given = raw.content && typeof raw.content === "object" ? raw.content.params : att.params;
@@ -221,6 +278,7 @@ function contactOf(raw, att) {
         name: textOf(att.title),
         phone: textOf(about.phone),
         avatar: shownUrl(att.thumbUrl),
+        qr: shownUrl(about.qrCodeUrl),
         ...(att.action === "recommened.vip" && { official: true }),
     };
 }
@@ -319,12 +377,13 @@ export function addDetails(m, row) {
  * A cached message's extra fields: `voice` (`url`, what `voice-to-text` takes, `duration` and `wave` as Zalo sent them),
  * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles`,
  * `mentions`, `album` and `phoneCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
- * when Zalo does not count it as unread) and `expiresAt` (epoch ms: Zalo hides the message from then on).
+ * when Zalo does not count it as unread), `expiresAt` (epoch ms: Zalo hides the message from then on), `undecryptable`
+ * (true: encrypted, stored without its text) and `reminder` ({@link reminderOf}).
  *
  * @param {object} row - a `messages` row
  * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], mentions?: object[],
  *   album?: object, phoneCall?: object, forwarded?: boolean, urgency?: string, countUnread?: boolean,
- *   expiresAt?: number}}
+ *   expiresAt?: number, undecryptable?: boolean, reminder?: object}}
  */
 export function messageExtras(row) {
     if (!row || row.type === "deleted") return {};
@@ -356,6 +415,10 @@ export function messageExtras(row) {
     const urgency = urgencyName(raw.urgency);
     if (urgency) out.urgency = urgency;
     if (raw.countUnread === 0) out.countUnread = false;
+    // End-to-end encrypted: stored without its text.
+    if (raw.undecryptable === true) out.undecryptable = true;
+    const reminder = reminderOf(raw);
+    if (reminder) out.reminder = reminder;
     // Zalo's rule: a message with an auto-delete period is gone that long after it was sent.
     if (Number(raw.ttl) > 0 && Number(row.timestamp) > 0) out.expiresAt = Number(row.timestamp) + Number(raw.ttl);
     return out;

@@ -9,7 +9,7 @@
  *
  * | phase | |
  * |---|---|
- * | `waiting-for-phone` | the phone is being asked, or shows the prompt (`askedAt`, `askEndsAt`) |
+ * | `waiting-for-phone` | the phone is being asked, or shows the prompt (`askedAt`, `askEndsAt`; from `resendAt` it may be asked again) |
  * | `preparing` | the phone accepted; the conversation list is coming |
  * | `running` | messages are coming (`percent`) |
  * | `paused` | the phone says Zalo is idle there; it goes on when Zalo is opened on the phone |
@@ -40,7 +40,17 @@ const ENDED = new Set(["done", "nothing-to-do", "cancelled", "failed"]);
  */
 export const progressEnded = (progress) => ENDED.has(progress?.phase);
 
-const NUMBERS = ["percent", "done", "total", "askedAt", "askEndsAt", "confirmedAt", "pausedAt", "updatedAt"];
+const NUMBERS = [
+    "percent",
+    "done",
+    "total",
+    "askedAt",
+    "askEndsAt",
+    "resendAt",
+    "confirmedAt",
+    "pausedAt",
+    "updatedAt",
+];
 
 /**
  * A progress that came over a channel, checked: the known fields only, each a number, a boolean, a short word or null.
@@ -88,6 +98,7 @@ export function closeProgress(progress, phase, reason = null, code = null, now =
         ...progress,
         phase,
         askEndsAt: null,
+        resendAt: null,
         pausedAt: null,
         complete: phase === "done" ? (progress.complete ?? null) : false,
         code: phase === "failed" ? (code ?? progress.code ?? null) : (progress.code ?? null),

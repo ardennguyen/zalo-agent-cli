@@ -24,7 +24,8 @@
  * - **`sticker` / `sync`** (`{version, stickerCates}`): the account's sticker packs changed: `stickers_changed`.
  * - **`poll`**: a poll of the group `idTo` changed: the group's stored board is marked stale, and `poll_changed` reported.
  * - **`conv_settings` / `update_block_sharing`** (`{threadId, isGroup, isEnabled, fromId, ts}`): copying and forwarding a
- *   conversation's content was blocked or allowed: `block_sharing_changed`; nothing is stored.
+ *   conversation's content was blocked or allowed: `block_sharing_changed`; the listener keeps it as a line of the
+ *   conversation (./live-store.js) and ./conversation-state.js keeps which conversations have it.
  *   None of these five was seen live: the field names are Zalo's.
  * - **`my_settings` / `update`**. Zalo merges the changed settings into its store. This reports them as a
  *   `settings_changed` event (`listen --events settings`); nothing is stored.
@@ -45,9 +46,8 @@
  * - **`quick_message` / `create`, `update`, `delete`** (`{items, version}`). The items are the changed quick
  *   messages. This reports a `quick_messages_changed` event; `quick-msg list` reads them.
  * - **`conv_settings` / `update_ttl`** (`{threadId, ttl, fromId, isGroup, ts}`). The conversation's
- *   auto-delete time changed (Zalo also adds a local "auto-delete set" line to the conversation). This client
- *   writes no message rows of its own (AGENTS.md §13): it reports an `auto_delete_changed` event; `conv
- *   auto-delete-status` reads it.
+ *   auto-delete time changed. The listener keeps a line of the conversation that says so, as Zalo does, and it is
+ *   reported as an `auto_delete_changed` event; `conv auto-delete-status` reads the time.
  *
  * Only key names were ever seen for these controls (`unknown-acts.json`), never values, so an event names the fields
  * Zalo reads and carries the control's own data whole under `control`. The device list's signed identity material
@@ -58,7 +58,7 @@
  * `listen` and `mcp start` both build one (AGENTS.md §13); only `listen` prints the events.
  */
 import { removeReminder, upsertReminder } from "./db.js";
-import { markBoardStale } from "./live-store.js";
+import { markBoardStale, storeConversationEventRow } from "./live-store.js";
 import { describeSettingChanges } from "./profile-settings.js";
 import { readControls } from "../zalo/queues/control-queue.js";
 import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
@@ -616,6 +616,7 @@ function queueLost(data) {
  * @param {(line: string) => void} [args.log]
  * @param {typeof removeReminder} [args.remove] - test seam
  * @param {typeof upsertReminder} [args.upsert] - test seam
+ * @param {typeof storeConversationEventRow} [args.storeLine] - test seam
  * @returns {{stop: () => void}}
  */
 export function attachControlEvents({
@@ -625,6 +626,7 @@ export function attachControlEvents({
     log = (line) => console.error(line),
     remove = removeReminder,
     upsert = upsertReminder,
+    storeLine = storeConversationEventRow,
     getApi = () => null,
 }) {
     const say = (line) => {
@@ -661,6 +663,9 @@ export function attachControlEvents({
             say(`could not read a control frame: ${e?.message || e}`);
         }
         for (const ev of events) {
+            if (ev.event === "auto_delete_changed" || ev.event === "block_sharing_changed") {
+                storeLine(ev, { ownId });
+            }
             if (ev.event === "auto_delete_changed") {
                 // The next message here carries the new time (src/zalo/custom/send-settings.js).
                 try {

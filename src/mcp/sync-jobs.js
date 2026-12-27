@@ -66,12 +66,14 @@ function loadJobs(file) {
  *
  * @param {{runners: object, lock: object, file?: string|null}} deps - daemon runners, the shared stage lock, and the
  *   file the jobs are kept in (null: in memory only)
- * @returns {{start: Function, status: Function, cancel: Function, watch: Function}}
+ * @returns {{start: Function, status: Function, cancel: Function, resend: Function, watch: Function}}
  */
 export function createSyncJobs({ runners, lock, file = null }) {
     const jobs = loadJobs(file);
     /** jobId -> AbortController of a running job */
     const stops = new Map();
+    /** jobId -> what its runner lets the owner do meanwhile: `resend`, while the phone's answer is waited for */
+    const controls = new Map();
     /** jobId -> Set of listeners */
     const watchers = new Map();
     const snapshot = (job) => (job ? structuredClone(job) : null);
@@ -136,6 +138,8 @@ export function createSyncJobs({ runners, lock, file = null }) {
             jobs.set(job.jobId, job);
             const stop = new AbortController();
             stops.set(job.jobId, stop);
+            const control = {};
+            controls.set(job.jobId, control);
             persist();
             const initial = snapshot(job);
             Promise.resolve().then(async () => {
@@ -164,6 +168,7 @@ export function createSyncJobs({ runners, lock, file = null }) {
                             changed(job);
                         },
                         stop.signal,
+                        { control },
                     );
                     job.state = stop.signal.aborted && job.cancellable ? "cancelled" : "completed";
                 } catch (error) {
@@ -178,6 +183,7 @@ export function createSyncJobs({ runners, lock, file = null }) {
                         job.progress = closeProgress(job.progress, end, null, job.errorCode);
                     }
                     stops.delete(job.jobId);
+                    controls.delete(job.jobId);
                     release();
                     changed(job);
                 }
@@ -206,6 +212,25 @@ export function createSyncJobs({ runners, lock, file = null }) {
             job.cancelRequested = true;
             stops.get(jobId)?.abort(new Error("cancelled"));
             changed(job);
+            return snapshot(job);
+        },
+        /**
+         * Ask the owner's phone again for a job that waits for its answer (the prompt was missed). The job goes on; its
+         * `progress` gets the new times.
+         *
+         * @param {string} jobId
+         * @returns {object} the job
+         * @throws {Error} starting with RESEND_NOT_WAITING or RESEND_TOO_SOON
+         */
+        resend(jobId) {
+            const job = jobs.get(jobId);
+            if (!job) throw new Error("Unknown sync job: only the last ten are kept.");
+            const r = controls.get(jobId)?.resend?.();
+            if (!r?.waiting) throw new Error("RESEND_NOT_WAITING: this job is not waiting for the phone.");
+            if (r.waitMs > 0) {
+                const s = Math.ceil(r.waitMs / 1000);
+                throw new Error(`RESEND_TOO_SOON: the phone was just asked again; try again in ${s} s.`);
+            }
             return snapshot(job);
         },
         /**

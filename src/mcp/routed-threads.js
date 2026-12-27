@@ -157,6 +157,8 @@ const READ_ACTIONS = new Set([
     "find",
     "search",
     "detail",
+    "packs",
+    "pack",
     "preview",
     "scan",
     "summary",

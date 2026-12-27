@@ -25,6 +25,7 @@ const NUMERIC_INPUTS = {
     quickMessageIds: "'list' shows them",
     bankAccountId: "'accounts' shows them",
     stickerIds: "zalo_sticker 'search' finds them",
+    packId: "'packs' shows them",
 };
 
 /**

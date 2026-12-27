@@ -8,7 +8,7 @@ import { z } from "zod";
 import { findMessageByClientId, getCloudItems, getThreadNames } from "../core/db.js";
 import { CLEANUP_WARNING, applyCloudCleanup, planCloudCleanup } from "../core/cloud-plan.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
-import { searchStickers } from "../core/stickers.js";
+import { searchStickers, stickerPack, stickerPacks } from "../core/stickers.js";
 
 const MB = 1024 * 1024;
 
@@ -28,6 +28,16 @@ export const STICKER_ACTIONS = {
             return { keyword: a.keyword, count: stickerIds.length, stickerIds };
         },
     },
+    packs: {
+        async run(_a, { api }) {
+            const packs = await stickerPacks(api);
+            return { count: packs.length, packs };
+        },
+    },
+    pack: {
+        needs: ["packId"],
+        run: (a, { api }) => stickerPack(api, a.packId),
+    },
     detail: {
         needs: ["stickerIds"],
         async run(a, { api }) {
@@ -40,13 +50,14 @@ export const STICKER_ACTIONS = {
 export const STICKER_META = {
     title: "Find Zalo Stickers",
     description:
-        "Find stickers: search (keyword to sticker ids) and detail (stickerIds). Send one with zalo_send_message `sticker`.",
+        "Find stickers: search (keyword to sticker ids), packs (the account's, in its order), pack (one pack's stickers) and detail (stickerIds). Send one with zalo_send_message `sticker`.",
     inputSchema: z
         .object({
             action: z.enum(Object.keys(STICKER_ACTIONS)).describe("Sticker operation"),
             keyword: z.string().min(1).max(100).optional().describe("search: keyword"),
             details: z.boolean().optional().describe("search: add categoryId, type, url"),
             stickerIds: z.array(z.string().min(1)).min(1).max(50).optional().describe("detail: ids from search"),
+            packId: z.string().min(1).optional().describe("pack: from packs"),
         })
         .strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },

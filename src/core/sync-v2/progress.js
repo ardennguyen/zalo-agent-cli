@@ -29,6 +29,7 @@ export function createSyncProgress({ onChange = () => {}, now = Date.now } = {})
         total: null,
         askedAt: null,
         askEndsAt: null,
+        resendAt: null,
         confirmedAt: null,
         pausedAt: null,
         complete: null,
@@ -53,7 +54,7 @@ export function createSyncProgress({ onChange = () => {}, now = Date.now } = {})
     const accepted = () => {
         mayPrompt = false;
         const phase = p.phase === "waiting-for-phone" ? (asked ? "running" : "preparing") : p.phase;
-        change({ phase, confirmedAt: p.confirmedAt ?? now(), askEndsAt: null });
+        change({ phase, confirmedAt: p.confirmedAt ?? now(), askEndsAt: null, resendAt: null });
     };
     const resume = () => {
         if (p.phase === "paused") change({ phase: before ?? "running", pausedAt: null });
@@ -69,9 +70,10 @@ export function createSyncProgress({ onChange = () => {}, now = Date.now } = {})
          *
          * @param {number} waitMs
          * @param {number} [at] - when it was sent (the phone may have answered before Zalo's own ack was read)
+         * @param {number|null} [resendAt] - from when the phone may be asked again
          */
-        asked(waitMs, at = now()) {
-            if (p.phase === "waiting-for-phone") change({ askedAt: at, askEndsAt: now() + waitMs });
+        asked(waitMs, at = now(), resendAt = null) {
+            if (p.phase === "waiting-for-phone") change({ askedAt: at, askEndsAt: now() + waitMs, resendAt });
             else if (p.askedAt === null) change({ askedAt: at });
         },
         /**
@@ -132,7 +134,7 @@ export function createSyncProgress({ onChange = () => {}, now = Date.now } = {})
          */
         ended(result, { nothing = false } = {}) {
             const reason = result?.reason ?? null;
-            const over = { askEndsAt: null, pausedAt: null, reason };
+            const over = { askEndsAt: null, resendAt: null, pausedAt: null, reason };
             if (reason === "cancelled") return change({ ...over, phase: "cancelled", complete: false });
             if (reason === "empty-window" || (reason === "complete" && nothing))
                 return change({ ...over, phase: "nothing-to-do", complete: true });
@@ -152,6 +154,7 @@ export function createSyncProgress({ onChange = () => {}, now = Date.now } = {})
         failed(error) {
             change({
                 askEndsAt: null,
+                resendAt: null,
                 pausedAt: null,
                 phase: "failed",
                 complete: false,

@@ -212,8 +212,9 @@ export function createSyncRunners({
          * @param {(e: {phase: string, detail?: string}) => void} onEvent
          * @param {AbortSignal} [signal] - aborted by `POST /sync/cancel`: the restore keeps what arrived, releases
          *   its sessions on the phone and returns `reason: "cancelled"`
-         * @param {{tempKey?: string}} [internal] - from this daemon itself, never from the channel: the key of a
-         *   ticked login offer (src/core/after-login.js)
+         * @param {{tempKey?: string, control?: object}} [internal] - from this daemon itself, never from the
+         *   channel: the key of a ticked login offer (src/core/after-login.js); a sync job's handle on the wait for
+         *   the phone (src/mcp/sync-jobs.js `resend`)
          * @returns {Promise<object>} SyncV2.restore() result, as-is
          */
         async messages(params = {}, onEvent = () => {}, signal, internal = {}) {
@@ -237,6 +238,8 @@ export function createSyncRunners({
                 // a channel parameter, and never in the stage's logged parameters).
                 tempKey: typeof internal?.tempKey === "string" ? internal.tempKey : undefined,
                 signal,
+                // Filled by the restore while the phone's answer is waited for (zalo_sync `resend`).
+                control: internal?.control,
                 // See rule 1 in this file's header: the daemon is the tap.
                 liveStore: false,
                 // Explicit, not left to the default: a CLI that owns the

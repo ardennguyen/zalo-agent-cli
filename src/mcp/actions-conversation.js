@@ -338,6 +338,7 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx, extra) {
             const set = ctx.hidden();
             const listed = await readHidden(ctx.api, set);
+            if (a.countOnly) return { count: listed.count, hasPin: listed.hasPin };
             // With a PIN set, the PIN is checked even when nothing is hidden: a wrong one is refused (and counted)
             // whatever the list holds, as Zalo asks it before showing the (possibly empty) list.
             if (!listed.hasPin) return { count: listed.count, hasPin: false, threads: [] };
@@ -441,7 +442,11 @@ export const CONVERSATION_ACTIONS = {
                     onSubmit: async (typed) => {
                         const r = await changeHiddenPin(ctx.api, set, typed);
                         if (r.ok)
-                            return { status: "done", message: "The PIN was saved.", outcome: { hadPin: r.hadPin } };
+                            return {
+                                status: "done",
+                                message: r.hadPin ? "The PIN was changed." : "The PIN was saved.",
+                                outcome: { hadPin: r.hadPin },
+                            };
                         return { status: r.retry ? "retry" : "failed", message: r.message, failure: r.failure };
                     },
                 },
@@ -629,6 +634,7 @@ export const CONVERSATION_META = {
             allowUnknown: allowUnknownInput(),
             durationSeconds: z.number().int().min(-1).optional().describe("mute: seconds (-1 = until unmuted)"),
             ttl: z.enum(Object.keys(AUTO_DELETE_TTLS)).optional().describe("auto_delete: how long"),
+            countOnly: z.boolean().optional().describe("hidden: only how many, and whether a PIN is set (asks no PIN)"),
             pin: z.string().optional().describe("Refused unless allowPinArgument; use the secureUrl"),
             newPin: z.string().optional().describe("Refused unless allowPinArgument"),
             orphans: z.boolean().optional().describe("forget: every conversation no longer the account's"),

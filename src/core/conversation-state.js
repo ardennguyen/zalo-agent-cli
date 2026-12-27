@@ -4,7 +4,7 @@
  * conversations could only show it by asking Zalo five questions per call.
  *
  * - **Read again on every handshake**, at most once per {@link REFRESH_EVERY_MS}, some seconds after it: the lists of
- *   pins, unread marks, archived chats, mutes, labels and auto-delete times, one after the other. All are plain requests:
+ *   pins, unread marks, archived chats, mutes, labels, auto-delete times and block sharing, one after the other. All are plain requests:
  *   the phone is not asked. A list that could not be read changes nothing. Writing the pins in the list's order also
  *   repairs an order an earlier version stored upside down.
  * - **Kept current** by the `601` controls about changes on another device: a mute and an auto-delete time carry their
@@ -17,6 +17,7 @@
  * `{threadId, threadType, ...the changed fields}`, the fields named as {@link conversationStateReader} names them.
  */
 import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
+import { fetchBlockSharing, noteBlockSharing, storeBlockSharing } from "./block-sharing.js";
 import { applyControlEvents, CMD_PUSH_CONTROLS } from "./control-events.js";
 import {
     getConvState,
@@ -37,7 +38,7 @@ const CLOCK_MARGIN_MS = 60_000;
 export const REFRESH_EVERY_MS = 10 * 60_000;
 
 /** The facets, in the order they are read. Pins and unread marks are read together. */
-export const STATE_FACETS = Object.freeze(["pins", "archived", "muted", "labels", "autoDelete"]);
+export const STATE_FACETS = Object.freeze(["pins", "archived", "muted", "labels", "autoDelete", "blockSharing"]);
 
 /** The fields a list row carries when its state is asked for: {@link conversationStateReader}'s, and `listMarks`'. */
 export const STATE_FIELDS = Object.freeze([
@@ -263,6 +264,9 @@ const FACETS = {
             types.set(id, type);
         }
         return { changes: storeFacet("autoDeleteTtl", values, types, { whole: true }) };
+    },
+    async blockSharing(api, once) {
+        return { changes: storeBlockSharing(await once(() => fetchBlockSharing(api))) };
     },
 };
 
@@ -497,6 +501,13 @@ export function createConversationStateSync({
                 moved("autoDelete");
                 const types = new Map([[ev.threadId, ev.threadType]]);
                 tell(storeFacet("autoDeleteTtl", new Map([[ev.threadId, ev.ttl]]), types));
+            } else if (ev.event === "block_sharing_changed") {
+                if (isOld("blockSharing", ev.ts)) continue;
+                moved("blockSharing");
+                // The clients are told by the control itself (src/mcp/client-events.js).
+                const own = getApi()?.getOwnId?.();
+                const byMe = ev.by && own ? String(ev.by) === String(own) : null;
+                noteBlockSharing({ ...ev, on: ev.blocked, byMe });
             }
         }
     };

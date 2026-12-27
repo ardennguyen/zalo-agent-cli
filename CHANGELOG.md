@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.6.0] — 2026-12-27
+
 #### Added
 
 - **A poll's or a note's line in a chat names it:** `poll` (`pollId`, `act`: `created`, `voted`, `changed`, `locked`,
@@ -2041,7 +2043,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.5.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.6.0...v3.0-dev
+[4.6.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.6.0
 [4.5.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.5.0
 [4.4.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.4.0
 [4.3.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.3.1

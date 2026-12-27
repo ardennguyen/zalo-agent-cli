@@ -897,7 +897,7 @@ export function registerListenCommand(program) {
             const socketContext = createSocketContext({ lock: stageLock, monitor: loopMonitor });
             setUserInfoLogger(daemonLog);
             // The owner's aliases, which every line and payload names people by: read at start, on an `alias`
-            // control and every 30 minutes, kept in the account's db. Same in `mcp start` (src/core/contact-names.js).
+            // control and every 7 days, kept in the account's db. Same in `mcp start` (src/core/contact-names.js).
             const daemonAliases = startDaemonAliases({
                 getApi,
                 log: daemonLog,

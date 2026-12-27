@@ -16,7 +16,9 @@
  *    read, {@link startAliasRefresh} keeps it current in a daemon (an `alias` control, then a bounded periodic read);
  *  - the contact book holds the contact names profile reads gave ({@link noteProfiles}: friend lists, profile
  *    lookups, searches), so a message, a mention or a member list names the person the same way without a request;
- *    daemons keep it in the account's database (`user_contact_names`).
+ *    daemons keep it in the account's database (`user_contact_names`);
+ *  - the profile book holds the Zalo name the same reads gave (`user_profile_names`), so a list or a page of messages
+ *    is drawn from the store alone (./stored-names.js).
  *
  * Stored message rows keep the name the message carried (`senderName`, for audit); the alias is applied when a row is
  * shown or returned, never written over it.
@@ -26,16 +28,23 @@ import {
     getThreadType,
     getUserAliases,
     getUserContactNames,
+    getUserProfileNames,
     isDbOpen,
     replaceUserAliases,
     runInTransaction,
     upsertThread,
     writeUserContactNames,
+    writeUserProfileNames,
 } from "./db.js";
 import { eachInTransactions } from "./sync-v2/slices.js";
 
-/** The periodic alias refresh a daemon runs, besides the one an `alias` control triggers. */
-export const ALIAS_REFRESH_MS = 30 * 60 * 1000;
+/**
+ * The periodic alias read a daemon runs, as Zalo does: every 7 days. A change comes with an `alias` control, so the full
+ * list is otherwise read only at start, when none is held, and again after a read that failed.
+ */
+export const ALIAS_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
+/** A read that failed is tried again after these waits, three times as Zalo does (the waits are this client's own). */
+export const ALIAS_RETRY_MS = Object.freeze([30_000, 2 * 60_000, 10 * 60_000]);
 /** An `alias` control is followed by one read after this delay; a burst of controls costs one read. */
 export const ALIAS_CONTROL_DEBOUNCE_MS = 1500;
 
@@ -47,6 +56,8 @@ const book = {
     persist: false,
     contacts: new Map(),
     contactsLoaded: false,
+    profiles: new Map(),
+    profilesLoaded: false,
 };
 const listeners = new Set();
 const contactListeners = new Set();
@@ -63,6 +74,16 @@ function current() {
         book.fresh = false;
         book.contacts = new Map();
         book.contactsLoaded = false;
+        book.profiles = new Map();
+        book.profilesLoaded = false;
+    }
+    if (!book.profilesLoaded && isDbOpen()) {
+        try {
+            book.profiles = getUserProfileNames();
+            book.profilesLoaded = true;
+        } catch {
+            /* an older database without the table yet: filled by the next profile read */
+        }
     }
     if (!book.contactsLoaded && isDbOpen()) {
         try {
@@ -162,6 +183,19 @@ export function contactNameFor(uid) {
 }
 
 /**
+ * The user's own names as the last profile read gave them (the profile book), or null when no profile of theirs was
+ * ever read. A Map lookup: safe on the hot path. Never the name the owner gave them: that is the alias's and the
+ * contact book's to say, so a removed alias cannot live on here.
+ *
+ * @param {string|number|null} uid
+ * @returns {{zaloName: string|null, displayName: string|null}|null}
+ */
+export function profileNamesFor(uid) {
+    if (uid === undefined || uid === null || uid === "") return null;
+    return current().profiles.get(String(uid)) ?? null;
+}
+
+/**
  * The name this account knows a user by, as Zalo shows it: the owner's alias, else the contact name, else null (the
  * caller then uses the user's own name).
  *
@@ -188,13 +222,22 @@ export function noteProfiles(profiles) {
         profiles instanceof Map ? [...profiles] : [...profiles].map((p) => [p?.userId ?? p?.uid ?? p?.id, p]);
     const changes = new Map();
     const shown = new Map();
+    const own = new Map();
     for (const [uid, p] of entries) {
         if (uid === undefined || uid === null || uid === "" || !p || typeof p !== "object") continue;
         const id = String(uid);
         const displayName = str(p.displayName) ?? str(p.display_name) ?? str(p.dName) ?? str(p.dpn);
         const zaloName = str(p.zaloName) ?? str(p.zalo_name);
+        const held = b.profiles.get(id);
+        if (displayName || zaloName) {
+            // The display name only of a profile that has no Zalo name: beside one it is the owner's name for them.
+            const names = { zaloName, displayName: zaloName ? null : displayName };
+            if (held?.zaloName !== names.zaloName || held?.displayName !== names.displayName) own.set(id, names);
+        }
         if (!displayName || !zaloName) continue;
         const name = contactNameOf(p);
+        // Renamed on Zalo, and nothing the owner's side says stands before it: the title follows.
+        if (!name && held?.zaloName && held.zaloName !== zaloName) shown.set(id, zaloName);
         // A display name equal to the owner's alias is the alias itself: it says nothing about a contact name.
         if (name && name === b.aliases.get(id)) continue;
         if ((b.contacts.get(id) ?? null) !== name) {
@@ -202,27 +245,36 @@ export function noteProfiles(profiles) {
             shown.set(id, name ?? zaloName);
         }
     }
-    if (!changes.size) return [];
+    if (own.size) {
+        for (const [id, names] of own) b.profiles.set(id, names);
+        if (b.persist && isDbOpen()) {
+            try {
+                writeUserProfileNames(own);
+            } catch {
+                /* the in-memory book still serves this process */
+            }
+        }
+    }
+    if (!shown.size) return [];
     const next = new Map(b.contacts);
     for (const [id, name] of changes) {
         if (name) next.set(id, name);
         else next.delete(id);
     }
     b.contacts = next;
-    if (b.persist && isDbOpen()) {
+    if (changes.size && b.persist && isDbOpen()) {
         try {
             writeUserContactNames(changes);
         } catch {
             /* the in-memory book still serves this process */
         }
     }
-    const changed = [...changes.keys()];
-    for (const fn of contactListeners) safe(() => fn(changed, shown));
-    return changed;
+    for (const fn of contactListeners) safe(() => fn([...shown.keys()], shown));
+    return [...changes.keys()];
 }
 
 /**
- * Be told when contact names change (stored DM titles, thread-name caches): the ids, and for each the name the
+ * Be told when contact names or Zalo names change (stored DM titles, thread-name caches): the ids, and for each the name the
  * profile read gives without the alias (the contact name, else the Zalo name).
  *
  * @param {(changedIds: string[], names: Map<string, string>) => void} fn
@@ -544,22 +596,27 @@ export async function refreshAliases(api) {
 }
 
 /**
- * A daemon's alias refresher: one read at start, one shortly after each `alias` control (debounced), and one every
- * `intervalMs`. Reads never overlap, the timers are unref'd, and nothing here throws into the caller.
+ * A daemon's alias refresher: one read at start, one shortly after each `alias` control (debounced), one every
+ * `intervalMs`, and after a read that failed again after each of `retryMs`. Reads never overlap, the timers are unref'd, and nothing here throws into the caller.
  *
  * @param {object} opts
  * @param {() => object|null} opts.getApi - the current session (null while re-logging in)
  * @param {number} [opts.intervalMs]
  * @param {number} [opts.debounceMs]
+ * @param {ReadonlyArray<number>} [opts.retryMs]
  * @param {(line: string) => void} [opts.log]
- * @returns {{trigger: (why?: string) => void, refreshNow: (why?: string) => Promise<boolean>, stop: () => void}}
+ * @returns {{trigger: (why?: string) => void, ensure: () => void, refreshNow: (why?: string) => Promise<boolean>,
+ *   stop: () => void}}
  */
 export function startAliasRefresh({
     getApi,
     intervalMs = ALIAS_REFRESH_MS,
     debounceMs = ALIAS_CONTROL_DEBOUNCE_MS,
+    retryMs = ALIAS_RETRY_MS,
     log = () => {},
 } = {}) {
+    let failures = 0;
+    let retry = null;
     let running = null;
     let again = false;
     let pending = null;
@@ -587,7 +644,14 @@ export function startAliasRefresh({
             return true;
         })();
         try {
-            return await running;
+            const read = await running;
+            clearTimeout(retry);
+            if (read) failures = 0;
+            else if (!stopped && failures < retryMs.length) {
+                retry = setTimeout(() => refreshNow("again").catch(() => {}), retryMs[failures++]);
+                retry.unref?.();
+            }
+            return read;
         } finally {
             running = null;
             if (again && !stopped) {
@@ -605,13 +669,26 @@ export function startAliasRefresh({
         }, debounceMs);
         pending.unref?.();
     };
+    let ensuring = null;
+    /** Read the list soon, unless this process holds a complete one by then. */
+    const ensure = () => {
+        if (stopped || ensuring) return;
+        ensuring = setTimeout(() => {
+            ensuring = null;
+            if (!aliasSnapshot()) refreshNow("none held").catch(() => {});
+        }, debounceMs);
+        ensuring.unref?.();
+    };
     const timer = intervalMs > 0 ? setInterval(() => refreshNow("periodic").catch(() => {}), intervalMs) : null;
     timer?.unref?.();
     return {
         trigger,
+        ensure,
         refreshNow,
         stop() {
             stopped = true;
+            clearTimeout(retry);
+            clearTimeout(ensuring);
             if (pending) clearTimeout(pending);
             if (timer) clearInterval(timer);
         },
@@ -642,6 +719,8 @@ export function resetAliasBook() {
     book.persist = false;
     book.contacts = new Map();
     book.contactsLoaded = false;
+    book.profiles = new Map();
+    book.profilesLoaded = false;
     listeners.clear();
     contactListeners.clear();
 }
@@ -663,6 +742,8 @@ function safe(fn) {
  * @param {() => object|null} opts.getApi
  * @param {(line: string) => void} [opts.log]
  * @param {(titles: Map<string, string>) => void} [opts.onRetitled] - e.g. update a thread-name cache
+ * @param {(what: "aliases"|"names", ids: string[]) => void} [opts.onChanged] - names the store shows from now on: a
+ *   client that shows a name reads again (after the read that brought it, never at the control that announced it)
  * @param {(profile: {name: string|null, phone: string|null}) => void} [opts.onOwnProfile] - the account's own name
  *   and phone: read once when the first listener attaches, reread after a `profile` control
  * @param {number} [opts.intervalMs]
@@ -670,7 +751,15 @@ function safe(fn) {
  * @returns {{attach: (listener: object) => void, refreshNow: (why?: string) => Promise<boolean>,
  *   trigger: (why?: string) => void, stop: () => void}}
  */
-export function startDaemonAliases({ getApi, log = () => {}, onRetitled, onOwnProfile, intervalMs, debounceMs } = {}) {
+export function startDaemonAliases({
+    getApi,
+    log = () => {},
+    onRetitled,
+    onChanged,
+    onOwnProfile,
+    intervalMs,
+    debounceMs,
+} = {}) {
     setAliasPersistence(true);
     const refresher = startAliasRefresh({ getApi, log, intervalMs, debounceMs });
     let profileRead = false;
@@ -682,6 +771,7 @@ export function startDaemonAliases({ getApi, log = () => {}, onRetitled, onOwnPr
     };
     const off = onAliasChange((ids, _aliases, { first = false } = {}) => {
         log(first ? `aliases: loaded ${ids.length}` : `aliases: ${ids.length} changed`);
+        safe(() => onChanged?.("aliases", ids));
         let api = null;
         try {
             api = getApi?.() ?? null;
@@ -695,6 +785,7 @@ export function startDaemonAliases({ getApi, log = () => {}, onRetitled, onOwnPr
     // A contact name a profile read changed: the stored 1-1 titles follow it (the alias still wins), as Zalo's do.
     const offContacts = onContactNameChange((ids, names) => {
         const titles = retitleDmTitles(ids, names);
+        safe(() => onChanged?.("names", ids));
         if (titles.size) safe(() => onRetitled?.(titles));
     });
     return {
@@ -705,6 +796,8 @@ export function startDaemonAliases({ getApi, log = () => {}, onRetitled, onOwnPr
             listener?.on?.("profile_change", (change) => {
                 if (change?.act === "update") readProfile("profile control");
             });
+            // No complete list read by this process yet (the read at start failed): read it now.
+            refresher.ensure();
             // Once per daemon, at start, as Zalo reads the signed-in profile: an account that logged in
             // before the phone was kept has none stored yet, and a rename made while the daemon was down is caught.
             if (!profileRead) {

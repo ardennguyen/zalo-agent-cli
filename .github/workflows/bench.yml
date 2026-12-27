@@ -1,0 +1,24 @@
+name: Benchmark
+
+# The list, a page of messages and a search on an invented big account (scripts/bench-big-account.mjs). It builds a
+# database of a million messages, so it runs for performance branches and on request, not on every push.
+on:
+  push:
+    branches: ['perf/**']
+  workflow_dispatch:
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  big-account:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: node scripts/bench-big-account.mjs

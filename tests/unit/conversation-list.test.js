@@ -176,6 +176,47 @@ describe("unread, mentioned, pinned", () => {
         assert.deepEqual(marks("dm", { isFriend: () => null }), {}, "no friend list was read");
     });
 
+    it("the count and the mention are answered by their indexes, without reading a message", () => {
+        msg("1");
+        recordReadWatermark({ threadId: "7", msgId: "1", ts: 1 });
+        msg("2", at(OWN));
+        const db = opened.at(-1);
+        const seen = [];
+        const { prepare } = db;
+        db.prepare = function (sql) {
+            seen.push(sql);
+            return prepare.call(db, sql);
+        };
+        try {
+            assert.equal(details().mentioned, true);
+        } finally {
+            delete db.prepare;
+        }
+        const plan = (sql) =>
+            db
+                .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+                .all("7", 1n, OWN)
+                .map((r) => r.detail)
+                .join(" ");
+        const count = seen.find((q) => q.includes("COUNT(*) AS n FROM messages"));
+        const mentions = seen.find((q) => q.includes('"mentions"'));
+        assert.match(plan(count), /COVERING INDEX idx_messages_unread \(threadId=\? AND <expr>>\?\)/);
+        assert.match(plan(mentions), /INDEX idx_messages_mentions \(threadId=\? AND <expr>>\?\)$/);
+    });
+
+    it("counts what is unread whatever its time: ids alone order it, own, removed and uncounted ones left out", () => {
+        msg("10");
+        recordReadWatermark({ threadId: "7", msgId: "10", ts: 1 });
+        msg("9");
+        msg("11", { timestamp: 1 });
+        msg("12", { senderId: OWN });
+        msg("13", { type: "deleted" });
+        msg("14", { raw_data: { paramsExt: { countUnread: 0 } } });
+        msg("live:15");
+        msg("100");
+        assert.equal(details().unreadCount, 2);
+    });
+
     it("pinned is said only where it is known", () => {
         assert.equal(details("dm", { pinned: true }).pinned, true);
         assert.equal(details("dm", { pinned: false }).pinned, false);

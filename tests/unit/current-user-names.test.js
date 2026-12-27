@@ -18,6 +18,18 @@ import {
 import { refreshLiveMessageIdentities, storeGroupEventRow } from "../../src/core/live-store.js";
 import { addAccount, getAccount, removeAccount, updateAccountName } from "../../src/core/accounts.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { noteAliasSnapshot, noteProfiles, resetAliasBook } from "../../src/core/contact-names.js";
+import { resetAskedNames } from "../../src/core/stored-names.js";
+
+/** What a daemon's reads put in the store: the alias list and one person's profile. */
+const daemonRead = ({ state }) => {
+    noteAliasSnapshot(new Map(state.alias ? [["101", state.alias]] : []));
+    noteProfiles([{ userId: "101", zaloName: state.zaloName, displayName: state.zaloName }]);
+};
+beforeEach(() => {
+    resetAliasBook();
+    resetAskedNames();
+});
 
 const NOISED = "VNOISED0000000000000000000000001";
 before(() => assertSandboxed(CONFIG_DIR));
@@ -331,9 +343,11 @@ describe("current DM names and immutable message snapshots", () => {
             JSON.parse(
                 (await handlers.get("zalo_get_history")({ threadId: "202", threadType: 1, limit: 10 })).content[0].text,
             ).messages[0];
+        daemonRead(api);
         assert.equal((await read()).senderDisplayName, "My Alias");
         api.state.alias = "";
         api.state.zaloName = "Renamed Profile";
+        daemonRead(api);
         const message = await read();
         assert.equal(message.senderDisplayName, "Renamed Profile");
         // No alias: the name shown is the one the message carried.
@@ -379,6 +393,7 @@ describe("current DM names and immutable message snapshots", () => {
             {},
             { get: () => null },
         );
+        daemonRead(api);
         const response = await handlers.get("zalo_get_messages")({ since: 0, limit: 10 });
         const row = JSON.parse(response.content[0].text).messages[0];
         assert.equal(row.senderDisplayName, "My Alias");
@@ -397,10 +412,12 @@ describe("current DM names and immutable message snapshots", () => {
         const read = async () =>
             JSON.parse((await handlers.get("zalo_list_conversations")({ type: "all", limit: 10 })).content[0].text)
                 .conversations;
+        daemonRead(api);
         let conversations = await read();
         assert.equal(conversations.find((c) => c.threadId === "101").name, "My Alias");
         assert.equal(conversations.find((c) => c.threadId === "303").name, "Group Name");
         api.state.alias = "";
+        daemonRead(api);
         conversations = await read();
         assert.equal(conversations.find((c) => c.threadId === "101").name, "Current Profile");
         assert.equal(conversations.find((c) => c.threadId === "101").lastActivity, 1000);

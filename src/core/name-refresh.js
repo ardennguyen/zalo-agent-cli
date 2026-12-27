@@ -12,7 +12,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import {
     describeLookupError,
     isRateLimitError,
@@ -29,6 +29,14 @@ export const PARK_MS = 60 * 60 * 1000;
 const NEXT_TS_SLACK_MS = 100;
 /** Pause between two requests of one refresh. */
 const GAP_MS = 300;
+
+/**
+ * Where an account keeps the uids Zalo is not to be asked about for now.
+ *
+ * @param {string} accountDir
+ * @returns {string}
+ */
+export const parkedFile = (accountDir) => join(accountDir, "sync", "name-refresh-parked.json");
 
 const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 

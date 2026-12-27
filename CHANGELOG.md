@@ -18,6 +18,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Changed
 
+- **The conversation list, a page of messages and the search by name no longer wait for Zalo.** On an account with
+  thousands of conversations and aliases each of these calls read the whole alias list and every shown profile again,
+  for seconds. Names now come from the store; a person it does not know is asked for beside the reply, which then
+  carries `namesPending: true` (`docs/current-user-names.md`). A new table, `user_profile_names`, keeps the Zalo names.
+- **The unread count and the unread mention of a list no longer read the messages.** Two new indexes on `messages`
+  answer them. They are built once, when the database is first opened by this version.
+- **A daemon reads the whole alias list every 7 days instead of every 30 minutes,** as Zalo does: a change still comes
+  with Zalo's `alias` control, and a read that failed is tried again up to three times.
+- **`clientEvents`: `account_state_changed` with `aliases` comes once the new names are stored,** no longer before, and
+  `names` says that contact names or Zalo names changed.
 - **The protocol version announced to Zalo is 700** (`zpw_ver`, `client_version`; `ZALO_API_VERSION` still overrides).
 - **The built-in loaders of the restore's decryption module and of the trusted-device sign-in module know Zalo's newest
   build of them.** Its calls take new optional values and its memory functions moved to other numbers. The loaders find

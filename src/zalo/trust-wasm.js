@@ -23,6 +23,7 @@
  *    device as last time" when a login uses an identity saved by an earlier one.
  */
 import { createRequire } from "node:module";
+import { wasmInterface } from "./transfer-sync/zproto-loader.js";
 
 const require = createRequire(import.meta.url);
 
@@ -40,6 +41,37 @@ export const TRUST_PLATFORM_WEB = 1;
  */
 export function wasmUrlOf(scriptText) {
     return WASM_URL_PATTERN.exec(String(scriptText))?.[0] ?? null;
+}
+
+/** The linking-proof call's signature in the builds known: five byte arrays and the platform, then optional values. */
+const PROOF_SIGNATURES = new Map([
+    ["i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32->", []],
+    // From December 2026: an optional time (a flag and a 64-bit value), an optional byte array, an optional text.
+    ["i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i64,i32,i32,i32,i32->", [0, 0n, 0, 0, 0, 0]],
+]);
+
+/** The module's own allocator and exception slot, exported by number: the numbers move between builds. */
+const ALLOCATOR = { malloc: "i32,i32->i32", free: "i32,i32,i32->", exnStore: "i32->" };
+
+/**
+ * What differs between builds of the module: which numbered exports are its allocator and exception slot (told apart
+ * by signature), and the values that stand for "not given" after the linking proof's known arguments.
+ *
+ * @param {{exports: {name: string, kind: string, sig?: string}[]}} iface - from `wasmInterface`
+ * @returns {{malloc: string, free: string, exnStore: string, proofExtras: (number|bigint)[]}}
+ * @throws when the module has a shape this loader does not know, naming what differs
+ */
+export function trustModuleShape(iface) {
+    const shape = {};
+    for (const [role, sig] of Object.entries(ALLOCATOR)) {
+        const found = iface.exports.filter((e) => /^__wbindgen_export_\d+$/.test(e.name) && e.sig === sig);
+        if (found.length !== 1) throw new Error(`trusted-device module: ${found.length} exports fit ${role}`);
+        shape[role] = found[0].name;
+    }
+    const proof = iface.exports.find((e) => e.name === "zprotoTrustCreateCompanionLinkingProof");
+    const proofExtras = PROOF_SIGNATURES.get(proof?.sig);
+    if (!proofExtras) throw new Error(`trusted-device module: unknown linking proof call (${proof?.sig ?? "missing"})`);
+    return { ...shape, proofExtras };
 }
 
 /**
@@ -61,6 +93,7 @@ export function wasmUrlOf(scriptText) {
  * }>}
  */
 export async function loadTrustWasm(wasmBytes) {
+    const { malloc, free, exnStore, proofExtras } = trustModuleShape(wasmInterface(new Uint8Array(wasmBytes)));
     /** The module's exports: set once it is instantiated, and read by the imports it is instantiated with. */
     // eslint-disable-next-line prefer-const
     let wasm;
@@ -105,14 +138,14 @@ export async function loadTrustWasm(wasmBytes) {
     let lastLength = 0;
     /** Copy bytes into the module's memory; the length is left in `lastLength`. */
     const putBytes = (array) => {
-        const ptr = wasm.__wbindgen_export_2(array.length, 1) >>> 0;
+        const ptr = wasm[malloc](array.length, 1) >>> 0;
         mem().set(array, ptr);
         lastLength = array.length;
         return ptr;
     };
     const putString = (text) => {
         const encoded = encoder.encode(text);
-        const ptr = wasm.__wbindgen_export_2(encoded.length, 1) >>> 0;
+        const ptr = wasm[malloc](encoded.length, 1) >>> 0;
         mem()
             .subarray(ptr, ptr + encoded.length)
             .set(encoded);
@@ -128,7 +161,7 @@ export async function loadTrustWasm(wasmBytes) {
             try {
                 return fn.apply(this, args);
             } catch (error) {
-                wasm.__wbindgen_export_0(add(error));
+                wasm[exnStore](add(error));
             }
         };
 
@@ -148,7 +181,7 @@ export async function loadTrustWasm(wasmBytes) {
         __wbg_call_7cccdd69e0791ae2: guarded((f, thisArg, arg) => add(get(f).call(get(thisArg), get(arg)))),
         __wbg_crypto_574e78ad8b13b65f: (i) => add(get(i).crypto),
         __wbg_done_769e5ede4b31c67b: (i) => get(i).done,
-        __wbg_error_7534b8e9a36f1ab4: (ptr, len) => wasm.__wbindgen_export_1(ptr, len, 1),
+        __wbg_error_7534b8e9a36f1ab4: (ptr, len) => wasm[free](ptr, len, 1),
         __wbg_getRandomValues_b8f5dbd5f3995a9e: guarded((i, array) => get(i).getRandomValues(get(array))),
         __wbg_get_67b2ba62fc30de12: guarded((target, key) => add(Reflect.get(get(target), get(key)))),
         __wbg_get_b9b93047fe3cf45b: (target, index) => add(get(target)[index >>> 0]),
@@ -262,7 +295,7 @@ export async function loadTrustWasm(wasmBytes) {
     const word = (slot, index) => dv().getInt32(slot + index * 4, true);
     const takeBytes = (ptr, len) => {
         const copy = readBytes(ptr, len).slice();
-        wasm.__wbindgen_export_1(ptr, len, 1);
+        wasm[free](ptr, len, 1);
         return copy;
     };
     /** A getter that answers a byte array through the slot. */
@@ -330,7 +363,7 @@ export async function loadTrustWasm(wasmBytes) {
                 }
                 return readString(ptr, len);
             } finally {
-                wasm.__wbindgen_export_1(ptr, len, 1);
+                wasm[free](ptr, len, 1);
             }
         });
 
@@ -347,7 +380,7 @@ export async function loadTrustWasm(wasmBytes) {
                 const ptr = putBytes(array);
                 return [ptr, lastLength];
             });
-            wasm.zprotoTrustCreateCompanionLinkingProof(slot, ...arrays.flat(), platform);
+            wasm.zprotoTrustCreateCompanionLinkingProof(slot, ...arrays.flat(), platform, ...proofExtras);
             if (word(slot, 2)) throw failure(take(word(slot, 1)));
             const handle = word(slot, 0);
             try {
@@ -355,7 +388,7 @@ export async function loadTrustWasm(wasmBytes) {
                 const masterId = withSlot((out) => {
                     wasm.zprototrustcompanionlinkingdata_masterId(out, handle);
                     const text = readString(word(out, 0), word(out, 1));
-                    wasm.__wbindgen_export_1(word(out, 0), word(out, 1), 1);
+                    wasm[free](word(out, 0), word(out, 1), 1);
                     return text;
                 });
                 return {

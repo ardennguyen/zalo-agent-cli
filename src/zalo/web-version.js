@@ -40,7 +40,7 @@ export function scriptUrls(html) {
 }
 
 /**
- * The version a script or page announces (`apiVersion:699`, `apiVersion: 699` or `"apiVersion":699`), or null.
+ * The version a script or page announces (`apiVersion:700`, `apiVersion: 700` or `"apiVersion":700`), or null.
  *
  * @param {string} text
  * @returns {number|null}

@@ -290,6 +290,23 @@ describe("why a sync would help", () => {
         assert.deepEqual(r, [{ code: "UNREADABLE_MESSAGES", count: 2, since: new Date(NOW - 999).toISOString() }]);
     });
 
+    it("counts them from their ids, never by walking every message", () => {
+        const db = initDb(join(SANDBOX_CONFIG_DIR, `sync-reasons-${n++}.sqlite`));
+        const { prepare } = db;
+        let sql;
+        db.prepare = (text) => prepare.call(db, (sql = text));
+        try {
+            assert.deepEqual(countUnreadable(), { count: 0, oldest: null });
+        } finally {
+            db.prepare = prepare;
+        }
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
+        assert.deepEqual(
+            plan.map((step) => /^(SCAN|SEARCH) (\w+)/.exec(step.detail)?.[0]),
+            ["SCAN u", "SEARCH m"],
+        );
+    });
+
     it("says since when the connection has been away, and no limit of its own", () => {
         setSyncState("lastConnectedAt", NOW - 86_400_000);
         assert.equal(syncReasons(NOW).sinceLastConnectedMs, 86_400_000);

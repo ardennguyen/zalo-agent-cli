@@ -11,6 +11,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Added
 
+- **A chat client behind the webhook hears of the account's own messages:** with `webhookOwnMoved: true`
+  (`ZALO_WEBHOOK_OWN_MOVED`, a live policy key, off by default) `mcp start` sends an `own_moved` event (`accountId`,
+  `threadId`, `threadType`, `at`) once one of them is stored or recalled, sent on any device or through the server. Ids
+  only; it needs no `clientEvents`, and agents get nothing new.
 - **Ready for a sign-in check that this client cannot pass.** Zalo's server has settings for it, off by default. They
   are recorded per account at every sign-in and settings refresh (each key with its value, first seen and last change;
   `/status` `clientCheck`, `client-check.json`), and a change is told once. The check being on stops nothing. Only when
@@ -25,6 +29,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Changed
 
+- **The conversation list, a page of messages and the search by name no longer wait for Zalo.** On an account with
+  thousands of conversations and aliases each of these calls read the whole alias list and every shown profile again,
+  for seconds. Names now come from the store; a person it does not know is asked for beside the reply, which then
+  carries `namesPending: true` (`docs/current-user-names.md`). A new table, `user_profile_names`, keeps the Zalo names.
+- **The unread count and the unread mention of a list no longer read the messages.** Two new indexes on `messages`
+  answer them. They are built once, when the database is first opened by this version.
+- **A daemon reads the whole alias list every 7 days instead of every 30 minutes,** as Zalo does: a change still comes
+  with Zalo's `alias` control, and a read that failed is tried again up to three times.
+- **`clientEvents`: `account_state_changed` with `aliases` comes once the new names are stored,** no longer before, and
+  `names` says that contact names or Zalo names changed.
 - **Linking again as the same device checks that it is the same phone and account** before anything is confirmed. On a
   mismatch the login stops, says so, and keeps the saved device. The trusted-device module's errors are plain sentences
   with what to do; one that is not known is shown with its code and ends the login.

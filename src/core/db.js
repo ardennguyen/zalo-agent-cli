@@ -54,6 +54,23 @@ export function configureSearchIndex({ budgetMs, onProgress } = {}) {
  */
 const CLIENT_ID_EXPR = "CASE WHEN json_valid(raw_data) THEN json_extract(raw_data, '$.cliMsgId') END";
 
+/**
+ * A message's id as a number when the message counts as unread for whoever has not read up to it: not removed, not
+ * marked by Zalo as not counting (`countUnread` 0), and with an id of Zalo's own (digits). NULL otherwise. The indexes
+ * below hold it, so a query must use this very text to be answered by them.
+ */
+const COUNTED_ID_EXPR = `(CASE WHEN COALESCE(type, '') != 'deleted'
+  AND instr(COALESCE(raw_data, ''), '"countUnread":0') = 0
+  AND msgId NOT GLOB '*[^0-9]*' AND msgId != '' THEN CAST(msgId AS INTEGER) END)`;
+/** A message that names somebody (`mentions` with an entry, as JSON.stringify writes it). */
+const HAS_MENTIONS_EXPR = `instr(COALESCE(raw_data, ''), '"mentions":[{') > 0`;
+const SQL_INTEGER_MAX = 2n ** 63n - 1n;
+/** A message id as an SQLite integer (a longer one: the largest there is, as CAST gives). */
+const sqlInteger = (id) => {
+    const n = BigInt(id);
+    return n > SQL_INTEGER_MAX ? SQL_INTEGER_MAX : n;
+};
+
 /** A message text as the `text_norm` column holds it: folded, or null when the message has no text. */
 function foldedText(text) {
     return text === undefined || text === null ? null : stripVietnamese(text);
@@ -525,6 +542,19 @@ export function initDb(dbPath) {
     // command that names a person.
     db.exec(
         "CREATE TABLE IF NOT EXISTS user_contact_names (userId TEXT PRIMARY KEY, name TEXT NOT NULL, updatedAt INTEGER)",
+    );
+    // The user's own Zalo name (or the only name the profile had), as the last profile read gave it, so a list or a page
+    // of messages names a person without a request (./stored-names.js). A profile that carries nothing else about names
+    // is a row too: the person was read. Kept by daemons.
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS user_profile_names (userId TEXT PRIMARY KEY, zaloName TEXT, displayName TEXT, updatedAt INTEGER)",
+    );
+    // The unread count of every row of a conversation list, and which unread message names the account: reading (and
+    // decrypting) each unread message took seconds with tens of thousands of them. After the repairs that add columns
+    // and rewrite rows; built once on an existing database, in one pass over the messages.
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(threadId, ${COUNTED_ID_EXPR}, senderId)`);
+    db.exec(
+        `CREATE INDEX IF NOT EXISTS idx_messages_mentions ON messages(threadId, ${COUNTED_ID_EXPR}) WHERE ${HAS_MENTIONS_EXPR}`,
     );
     // Last, after the repairs above: the MAC table and triggers, and (once per database) the MACs of the rows written
     // before they existed.
@@ -1465,21 +1495,23 @@ export function getMessages(threadId, limit = 50, fromTimestamp = null) {
 }
 
 /**
- * A conversation's cached messages, newest first, read a few at a time: for a reader that stops early (a list preview).
+ * A conversation's cached messages, newest first, read a few at a time: for a reader that stops early (a list preview,
+ * which nearly always needs only the first).
  *
  * @param {string} threadId
- * @param {number} [page=20]
+ * @param {number} [first=1] - rows read at first
+ * @param {number} [page=20] - rows read at a time after that
  * @returns {Generator<object>}
  */
-export function* newestMessages(threadId, page = 20) {
+export function* newestMessages(threadId, first = 1, page = 20) {
     if (!db) throw new Error("Database not initialized");
     const read = db.prepare(
         "SELECT * FROM messages WHERE threadId = ? ORDER BY timestamp DESC, msgId DESC LIMIT ? OFFSET ?",
     );
-    for (let from = 0; ; from += page) {
-        const rows = read.all(String(threadId), page, from);
+    for (let from = 0, size = first; ; from += size, size = page) {
+        const rows = read.all(String(threadId), size, from);
         yield* rows;
-        if (rows.length < page) return;
+        if (rows.length < size) return;
     }
 }
 
@@ -3908,6 +3940,57 @@ export function getUserContactNames() {
     return map;
 }
 
+/**
+ * Write the names profile reads gave (./contact-names.js): one row per user, replaced.
+ *
+ * @param {Map<string, {zaloName: string|null, displayName: string|null}>} changes
+ */
+export function writeUserProfileNames(changes) {
+    if (!db) throw new Error("Database not initialized");
+    if (!changes?.size) return;
+    const now = Date.now();
+    const upsert = db.prepare(
+        `INSERT INTO user_profile_names (userId, zaloName, displayName, updatedAt) VALUES (?, ?, ?, ?)
+         ON CONFLICT(userId) DO UPDATE SET zaloName = excluded.zaloName, displayName = excluded.displayName,
+           updatedAt = excluded.updatedAt`,
+    );
+    db.transaction(() => {
+        for (const [id, p] of changes) upsert.run(String(id), p.zaloName ?? null, p.displayName ?? null, now);
+    })();
+}
+
+/**
+ * The names the last profile reads gave.
+ *
+ * @returns {Map<string, {zaloName: string|null, displayName: string|null}>}
+ */
+export function getUserProfileNames() {
+    if (!db) throw new Error("Database not initialized");
+    const map = new Map();
+    for (const r of db.prepare("SELECT userId, zaloName, displayName FROM user_profile_names").all()) {
+        map.set(String(r.userId), { zaloName: r.zaloName, displayName: r.displayName });
+    }
+    return map;
+}
+
+/**
+ * A name some message of this sender carried, or null: any of the first few cached ones, by the sender index. Cheap
+ * for a sender with a hundred thousand messages, where {@link getStoredName} sorts them all to find the newest.
+ *
+ * @param {string|number} userId
+ * @returns {string|null}
+ */
+export function getCarriedName(userId) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db
+        .prepare(
+            `SELECT senderName FROM (SELECT senderName FROM messages WHERE senderId = ? LIMIT 200)
+              WHERE senderName IS NOT NULL AND senderName <> '' LIMIT 1`,
+        )
+        .get(String(userId));
+    return row?.senderName ?? null;
+}
+
 /** Whether a database is open in this process (for display code that also runs before one is). */
 export function isDbOpen() {
     return Boolean(db?.open);
@@ -3971,9 +4054,6 @@ export function recordReadWatermark({ threadId, msgId, ts }) {
     })();
 }
 
-/** How far before the read watermark the unread count starts (see getReadStates). */
-const READ_SLACK_MS = 86_400_000;
-
 /**
  * Where the account stands on reading each conversation: its read watermark,
  * its manual unread mark, and how many messages from others the cache holds
@@ -3996,33 +4076,46 @@ export function getReadStates(threadIds, ownId) {
     const state = db.prepare(
         "SELECT threadId, lastReadMsgId, lastReadTs, unreadMarked FROM conv_state WHERE threadId = ?",
     );
-    const readAt = db.prepare("SELECT timestamp FROM messages WHERE msgId = ? AND threadId = ?");
+    // The index idx_messages_unread alone answers this: no message is read (nor decrypted) to be counted.
     const after = db.prepare(
         `SELECT COUNT(*) AS n FROM messages
-     WHERE threadId = ? AND timestamp >= ? AND msgId NOT GLOB '*[^0-9]*' AND msgId != ''
-       AND CAST(msgId AS INTEGER) > CAST(? AS INTEGER)
-       AND COALESCE(senderId, '') != ? AND COALESCE(type, '') != 'deleted'
-       AND instr(COALESCE(raw_data, ''), '"countUnread":0') = 0`,
+     WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND COALESCE(senderId, '') != ?`,
     );
     const out = new Map();
     for (const threadId of threadIds) {
         const row = state.get(String(threadId));
         if (!row) continue;
         const known = /^\d+$/.test(row.lastReadMsgId ?? "");
-        // Ids grow with time, so nothing after the watermark is much older than it: start the count there (the
-        // index on threadId, timestamp) instead of reading the whole conversation. A day of slack covers clock
-        // differences; a watermark whose message is not cached counts from the start.
-        const from = known
-            ? (Number(readAt.get(row.lastReadMsgId, String(threadId))?.timestamp) || 0) - READ_SLACK_MS
-            : 0;
         out.set(String(threadId), {
             lastReadMsgId: known ? row.lastReadMsgId : null,
             lastReadTs: known ? row.lastReadTs : null,
             unreadMarked: Boolean(row.unreadMarked),
-            unreadAfter: known ? after.get(String(threadId), from, row.lastReadMsgId, String(ownId ?? "")).n : null,
+            unreadAfter: known
+                ? after.get(String(threadId), sqlInteger(row.lastReadMsgId), String(ownId ?? "")).n
+                : null,
         });
     }
     return out;
+}
+
+/**
+ * The unread messages of a conversation that name somebody, newest first: the ones `unreadAfter` counts
+ * ({@link getReadStates}), read by an index that holds only messages with mentions.
+ *
+ * @param {string} threadId
+ * @param {string} lastReadMsgId - the read watermark
+ * @param {string} ownId
+ * @returns {Generator<{msgId: string, raw_data: string}>}
+ */
+export function* unreadWithMentions(threadId, lastReadMsgId, ownId) {
+    if (!db) throw new Error("Database not initialized");
+    yield* db
+        .prepare(
+            `SELECT msgId, raw_data FROM messages
+     WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND ${HAS_MENTIONS_EXPR} AND COALESCE(senderId, '') != ?
+     ORDER BY ${COUNTED_ID_EXPR} DESC`,
+        )
+        .iterate(String(threadId), sqlInteger(lastReadMsgId), String(ownId ?? ""));
 }
 
 /**

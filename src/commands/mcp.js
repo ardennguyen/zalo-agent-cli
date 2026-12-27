@@ -68,6 +68,7 @@ import {
     resolveApproval,
     resolveHiddenChats,
     resolveClientEvents,
+    resolveWebhookOwnMoved,
     resolveOwnMyDocuments,
     resolveMediaDelivery,
     resolveMediaLinkAuth,
@@ -144,6 +145,7 @@ import {
     selfMessageRoute,
 } from "../mcp/self-messages.js";
 import { createClientEvents } from "../mcp/client-events.js";
+import { createOwnMoved } from "../mcp/own-moved.js";
 import {
     PRESENCE_FILE,
     createAgentPresence,
@@ -221,6 +223,7 @@ import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { nameFor, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
+import { onNamesLearned } from "../core/stored-names.js";
 import { startDeferredNames } from "../core/sync-v2/deferred-names.js";
 import { messageExtras } from "../core/message-extras.js";
 
@@ -988,12 +991,15 @@ export function registerMCPCommands(program) {
             const filter = new ThreadFilter(config);
 
             // The owner's aliases, which every reply, buffer line and webhook names people by: kept in the account's
-            // db, reread on an `alias` control and every 30 minutes (src/core/contact-names.js); the name cache's
+            // db, reread on an `alias` control and every 7 days (src/core/contact-names.js); the name cache's
             // init below is the read at start. Same in `listen`.
+            // A chat client hears of a name once the store has it: told from `clientEvents` below, when it is there.
+            let tellNames = () => {};
             const daemonAliases = startDaemonAliases({
                 getApi,
                 log: (line) => console.error(`[mcp] ${line}`),
                 onOwnProfile: (profile) => updateAccountProfile(activeAcc.ownId, profile),
+                onChanged: (what) => tellNames(what),
                 onRetitled: (titles) => {
                     for (const [id, name] of titles) nameCache.set(id, { name, type: "dm" });
                 },
@@ -1850,6 +1856,20 @@ export function registerMCPCommands(program) {
                 nameFor,
                 countOf: (msgIds) => getReactionTotals(msgIds.slice(0, 1)).get(msgIds[0])?.num ?? 0,
             });
+            // Aliases, contact names and Zalo names that changed: the client that shows them reads its lists again.
+            tellNames = (what) => clientEvents.account(what);
+            onNamesLearned(() => tellNames("names"));
+            // For a chat client behind the webhook (`webhookOwnMoved`, off by default): one of the account's own messages
+            // was stored, ids only (src/mcp/own-moved.js).
+            const ownMoved = createOwnMoved({
+                accountId: activeAcc.ownId,
+                enabled: () => resolveWebhookOwnMoved({ config, accountId: activeAcc.ownId }).enabled,
+                watches: (threadId, threadType) => filter.shouldWatch(threadId, threadType),
+                hiddenMode: () => hiddenPolicy.mode,
+                isHidden: (threadId) => hidden.isHidden(threadId),
+                // Read at each event: the delivery is set up (or turned off) apart from this.
+                enqueue: (key, payload) => webhookDelivery?.enqueue(key, payload),
+            });
             // Who is online is told only while the account shows its own status, as Zalo shows it.
             const mayShowOnline = createOnlineGate({ getSettings: () => getApi().getSettings() });
 
@@ -2098,6 +2118,7 @@ export function registerMCPCommands(program) {
                 // `timestamp` kept): the webhook sends it in the recovered lane, behind every live event.
                 // An old gap's messages (`old`) are only stored: nobody is to answer them now (#86).
                 onRecovered: (items, { old = false } = {}) => {
+                    if (!old) ownMoved.recovered(items.map(({ msg }) => msg));
                     for (const { msg, info } of items) {
                         notePollMessage(msg);
                         if (info?.hasAttachment) fetchMedia(String(msg.threadId));
@@ -2305,6 +2326,7 @@ export function registerMCPCommands(program) {
                     // (an agent's tool call, a notice) never reaches the responders; one the owner typed on a device
                     // reaches them in his My Documents (ownMyDocuments, or routing on) or when it calls a responder.
                     if (msg?.isSelf) {
+                        ownMoved.stored(msg);
                         deliverOwn(msg, stored.info);
                         return;
                     }
@@ -2380,6 +2402,7 @@ export function registerMCPCommands(program) {
                     // listed it (bug-reports #3). Self recalls are the agent's own zalo_undo.
                     // A chat client hears of the owner's, made on any device.
                     clientEvents.recall(u, r);
+                    ownMoved.recalled(u, r);
                     if (u?.isSelf) return;
                     const recalled = normalizeUndo(u);
                     if (!recalled) return;
@@ -2401,7 +2424,6 @@ export function registerMCPCommands(program) {
                     clientEvents.friend(event);
                 });
                 // The owner's aliases and profile changed on another device; daemonAliases reads the names again.
-                api.listener.on("alias_change", (c) => clientEvents.account("aliases", c));
                 api.listener.on("profile_change", (c) => clientEvents.account("profile", c));
 
                 api.listener.on("group_event", (event) => {

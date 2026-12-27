@@ -281,7 +281,10 @@ export function createClientEvents({
                 what,
                 ...(changed?.length ? { changed: changed.map(({ setting, value }) => ({ setting, value })) } : {}),
                 catchUp,
-                text: `Changed on another device: ${what.replaceAll("_", " ")}`,
+                text:
+                    what === "names"
+                        ? "Changed: names of people"
+                        : `Changed on another device: ${what.replaceAll("_", " ")}`,
             });
         },
 

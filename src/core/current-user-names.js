@@ -151,6 +151,19 @@ export async function withCurrentSenderNames(api, messages, dmThreadIds = []) {
         ...messages.filter((m) => !bot(m)).map((m) => m.senderId),
         ...peers,
     ]);
+    return labelMessages(messages, peers, names);
+}
+
+/**
+ * The label fields of messages from names already resolved ({@link withCurrentSenderNames}, ./stored-names.js).
+ *
+ * @param {object[]} messages
+ * @param {Set<string>} peers - the 1-1 conversations whose `threadName` is the peer's label
+ * @param {Map<string, {name: string, source: string}>} names
+ * @returns {object[]} copies
+ */
+export function labelMessages(messages, peers, names) {
+    const bot = (m) => isBotId(m?.threadId) || isBotId(m?.msgId);
     return messages.map((m) => {
         if (bot(m)) {
             const raw = "senderZaloName" in m ? m.senderZaloName || null : m.senderName || null;

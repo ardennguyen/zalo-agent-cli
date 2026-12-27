@@ -16,6 +16,8 @@
  * - `clientEvents` (`ZALO_MCP_CLIENT_EVENTS`): what a chat client on this server needs beside the incoming messages: the
  *   messages the account sends itself, live reactions and reads on another device, in the live buffer only
  *   (src/mcp/client-events.js). Off by default. See resolveClientEvents.
+ * - `webhookOwnMoved` (`ZALO_WEBHOOK_OWN_MOVED`): the webhook is told, by ids only, that one of the account's own messages
+ *   was stored (src/mcp/own-moved.js). Off by default. See resolveWebhookOwnMoved.
  * - `preapproveVoiceToText` (`ZALO_MCP_PREAPPROVE_VOICE_TO_TEXT`): `zalo_write` `voice-to-text`, and no other write, runs on
  *   the call's own `confirm: true`. Off by default. See resolvePreapproveVoiceToText.
  * - `readMarks` (`ZALO_MCP_READ_MARKS`): whether the agents and the add-ons working on the account may mark its chats read
@@ -156,6 +158,17 @@ export function resolveOwnMyDocuments(sources = {}) {
  */
 export function resolveClientEvents(sources = {}) {
     return yesNo("ZALO_MCP_CLIENT_EVENTS", "clientEvents", sources);
+}
+
+/**
+ * Whether the webhook gets an `own_moved` event when one of the account's own messages was stored (`webhookOwnMoved`):
+ * the conversation's ids, nothing of the message (src/mcp/own-moved.js). Independent of `clientEvents`.
+ *
+ * @param {{config?: {webhookOwnMoved?: unknown}|null, env?: NodeJS.ProcessEnv, accountId?: string}} [sources]
+ * @returns {{enabled: boolean, source: string}}
+ */
+export function resolveWebhookOwnMoved(sources = {}) {
+    return yesNo("ZALO_WEBHOOK_OWN_MOVED", "webhookOwnMoved", sources);
 }
 
 /**

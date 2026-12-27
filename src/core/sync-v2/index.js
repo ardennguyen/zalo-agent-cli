@@ -57,7 +57,7 @@ import { fillDeferredNames, queueDeferredNames } from "./deferred-names.js";
 import { readUserAliases, currentUserName, resolveCurrentUserNames } from "../current-user-names.js";
 import { sessionSettings } from "../account-limits.js";
 import { noteProfiles } from "../contact-names.js";
-import { refreshProfiles } from "../name-refresh.js";
+import { parkedFile, refreshProfiles } from "../name-refresh.js";
 import { startKeepAlive } from "../../zalo/listener/keepalive.js";
 import { DEVICE_LABEL } from "../../zalo/profile.js";
 import { decodeFrame } from "../../zalo/listener/frames.js";
@@ -686,7 +686,7 @@ export class SyncV2 {
             ? await refreshProfiles(
                   this.api,
                   chosenIds.filter((id) => /^[1-9][0-9]*$/.test(id)),
-                  { stateFile: resolve(this.accountDir, "sync", "name-refresh-parked.json"), log },
+                  { stateFile: parkedFile(this.accountDir), log },
               )
             : { profiles: new Map(), asked: 0, left: 0, parkedSkipped: 0, stoppedBy: null, parkedUntil: null };
         for (const [id, profile] of refresh.profiles) profiles.set(id, profile);

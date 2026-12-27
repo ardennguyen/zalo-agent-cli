@@ -214,6 +214,7 @@ import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { nameFor, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
+import { startDeferredNames } from "../core/sync-v2/deferred-names.js";
 import { messageExtras } from "../core/message-extras.js";
 
 // __ZALO_PKG_VERSION__ is substituted by esbuild in the published bundle (scripts/build.mjs); undefined from source.
@@ -989,6 +990,16 @@ export function registerMCPCommands(program) {
             } catch (e) {
                 console.error("[mcp] Thread name cache init failed (non-fatal):", e.message);
             }
+            // Senders and 1-1 conversations a restore could not name (Zalo was limiting lookups): filled in from here,
+            // not only by the next restore (src/core/sync-v2/deferred-names.js).
+            startDeferredNames({
+                getApi,
+                accountDir: getAccountDir(activeAcc.ownId),
+                log: (line) => console.error(`[mcp] ${line}`),
+                onMoved: (moved) => {
+                    for (const [id, name] of moved) if (name) nameCache.set(id, { name, type: "dm" });
+                },
+            });
             // The account's hidden chats (src/core/hidden-chats.js), read once now and kept current from the 601
             // `hidden_chat` controls below; the deployment's hiddenChats policy decides what agents see of them.
             const hidden = hiddenChatsFor(activeAcc.ownId, { stateDir: accountDir });

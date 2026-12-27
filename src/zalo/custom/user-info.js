@@ -240,6 +240,10 @@ export async function runPacedBatches(ids, opts) {
         maxConsecutiveFailures = MAX_CONSECUTIVE_FAILURES,
         sleep = pacing.sleep,
         signal,
+        // A caller with a rest of its own (src/core/sync-v2/deferred-names.js): the limit it meets, and the one it
+        // keeps to, are not the process-wide one of getUserInfo.
+        resting = lookupsCoolingDown,
+        onLimit = noteLookupRateLimit,
     } = opts;
     const log = typeof opts.log === "function" ? opts.log : (m) => sink?.(m);
     const list = Array.isArray(ids) ? ids : [];
@@ -250,7 +254,7 @@ export async function runPacedBatches(ids, opts) {
     for (let b = 0; b < total; b++) {
         if (b > 0 && gapMs > 0) await sleep(gapMs);
         // Cancelled, or resting after a rate limit: nothing more is asked, and nothing is said per batch.
-        const why = signal?.aborted ? "cancelled" : lookupsCoolingDown() ? "cooling-down" : null;
+        const why = signal?.aborted ? "cancelled" : resting() ? "cooling-down" : null;
         if (why) {
             out.stoppedBy = why;
             out.skippedIds = list.length - b * batchSize;
@@ -268,7 +272,7 @@ export async function runPacedBatches(ids, opts) {
                 // Never retried: the cool-down starts, said once for the whole process.
                 out.stoppedBy = "rate-limit";
                 out.skippedIds = Math.max(0, list.length - (b + 1) * batchSize);
-                noteLookupRateLimit(`${label}: ${describeLookupError(e)}`, log);
+                onLimit(`${label}: ${describeLookupError(e)}`, log);
                 break;
             }
             log(`${label}: batch ${b + 1}/${total} (${batch.length} id(s)) failed: ${describeLookupError(e)}`);

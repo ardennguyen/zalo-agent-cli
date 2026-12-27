@@ -71,11 +71,17 @@ function makeGidDecrypt(api) {
  * @param {object} api - logged-in session
  * @param {string[]} globalIds - the 32-char ids (partition without the `oneone/` prefix)
  * @param {(m: string) => void} [log]
- * @param {{signal?: AbortSignal, names?: boolean}} [o] - `signal` stops between requests; `names: false` resolves the
+ * @param {{signal?: AbortSignal, names?: boolean, pace?: object}} [o] - `pace`: more options for the paced batches
+ *   (./user-info.js `runPacedBatches`); `signal` stops between requests; `names: false` resolves the
  *   ids only (the names are then empty), for a caller that looks the names up later with {@link lookupUserNames}
  * @returns {Promise<Map<string, {id: string, name: string, zaloName: string}>>} globalId -> {id, name, zaloName}
  */
-export async function resolveNonFriendDms(api, globalIds, log = () => {}, { signal, names: withNames = true } = {}) {
+export async function resolveNonFriendDms(
+    api,
+    globalIds,
+    log = () => {},
+    { signal, names: withNames = true, pace = {} } = {},
+) {
     const out = new Map();
     if (!globalIds || !globalIds.length) return out;
 
@@ -93,6 +99,7 @@ export async function resolveNonFriendDms(api, globalIds, log = () => {}, { sign
         label: "gid/decrypt",
         log,
         signal,
+        ...pace,
         call: (batch) => retrying(() => gidDecrypt(batch)),
     });
     for (const map of decrypted.results) {

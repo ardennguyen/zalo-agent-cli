@@ -251,10 +251,11 @@ describe("MCP input schemas", () => {
             // from the caller choosing it, as zalo_send_message's threadType was.
             assert.equal(parsed.threadType, undefined, `${name}: threadType is inferred from the cache`);
             assert.equal(parsed.cliMsgId, undefined, `${name}: cliMsgId is looked up in the cache`);
-            assert.throws(() => s.parse({ threadId: "t1", ...extra }), `${name} without msgId`);
             assert.throws(() => s.parse({ msgId: "m1", ...extra }), `${name} without threadId`);
             assert.throws(() => s.parse({ msgId: "m1", threadId: "t1", cliMsgId: "", ...extra }));
         }
+        // zalo_undo takes msgId or msgIds, and its handler refuses a call with neither.
+        assert.throws(() => schemaOf("zalo_react").parse({ threadId: "t1", reaction: "/-strong" }), "without msgId");
         assert.throws(() => schemaOf("zalo_react").parse({ msgId: "m1", threadId: "t1" }), "a reaction needs a code");
         assert.throws(() => schemaOf("zalo_react").parse({ msgId: "m1", threadId: "t1", reaction: "" }));
     });

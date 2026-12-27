@@ -102,6 +102,7 @@ export const CHANNEL_ROUTES = new Set([
     "/send-attachments",
     "/stop",
     "/sync/cancel",
+    "/sync/resend",
     "/wait",
     "/mark-read",
     "/status",
@@ -534,7 +535,9 @@ export function startDaemonChannel({
         // the runner puts its own house in order (a restore keeps what arrived and
         // releases its sessions on the phone) and ends with a `cancelled` result.
         const controller = new AbortController();
-        const active = { stage, controller };
+        // What the runner lets a caller do meanwhile: a restore fills `resend` while it waits for the phone's answer.
+        const control = {};
+        const active = { stage, controller, control };
         activeStages.add(active);
         res.on("close", () => {
             gone = true;
@@ -544,7 +547,9 @@ export function startDaemonChannel({
         onLog?.(`running the ${stage} sync stage on this daemon's socket`);
         try {
             const params = body.params && typeof body.params === "object" ? body.params : {};
-            const result = await run(params, (event) => write({ t: "event", event }), controller.signal);
+            const result = await run(params, (event) => write({ t: "event", event }), controller.signal, {
+                control,
+            });
             write({ t: "done", result });
             onLog?.(`the ${stage} sync stage finished`);
         } catch (e) {
@@ -574,6 +579,18 @@ export function startDaemonChannel({
             a.controller.abort();
         }
         return reply(200, { ok: true, stage: running[0].stage });
+    };
+
+    /**
+     * Ask the phone again for the restore that waits for its answer (`/sync/resend`): only on the owner's request, and
+     * only while this daemon runs such a restore. `waitMs` above 0: asked too recently, nothing was sent.
+     */
+    const resendToPhone = () => {
+        const active = [...activeStages].find((a) => a.stage === "messages");
+        const r = active?.control.resend?.();
+        if (!r?.waiting) return { waiting: false };
+        if (!(r.waitMs > 0)) onLog?.("asking the phone again for the messages sync stage");
+        return { waiting: true, waitMs: r.waitMs ?? 0 };
     };
 
     /** Trigger a graceful shutdown over the loopback channel (`--stop`). */
@@ -695,6 +712,7 @@ export function startDaemonChannel({
         if (!body) return; // already answered, or the request went away
         if (req.url === "/stop") return serveStop(body, reply);
         if (req.url === "/sync/cancel") return serveCancel(body, reply);
+        if (req.url === "/sync/resend") return serveCall(resendToPhone, "resend", body, reply);
         if (req.url === "/wait") return serveWait(body, res, reply);
         if (req.url === "/mark-read") return serveMarkRead(body, reply);
         if (req.url === "/status") return serveStatus(body, reply);

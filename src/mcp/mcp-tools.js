@@ -1704,7 +1704,7 @@ export function registerTools(
                         ),
                     link: z.string().url().optional().describe("URL sent as a link preview card"),
                     cardUserId: z.string().min(1).optional().describe("User id whose contact card to send"),
-                    cardPhone: z.boolean().optional().describe("With `cardUserId`: put their phone number on the card"),
+                    cardPhone: z.boolean().optional().describe("With `cardUserId`: with their phone number"),
                     sticker: z
                         .string()
                         .min(1)
@@ -1756,7 +1756,7 @@ export function registerTools(
                         .strict()
                         .optional()
                         .describe("VietQR transfer image; `text` replaces its caption"),
-                    threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
+                    threadType: z.enum(["dm", "group"]).optional().describe("Omit to use the stored type"),
                     quoteMsgId: z.string().optional().describe("msgId of a cached message to quote (needs `text`)"),
                     format: z
                         .enum(["markdown", "plain"])
@@ -2499,7 +2499,7 @@ export function registerTools(
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
-                threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
+                threadType: z.enum(["dm", "group"]).optional().describe("Omit to use the stored type"),
                 limit: z.number().int().min(1).optional().describe("Page size (omit for all)"),
                 scan: z
                     .number()
@@ -3003,7 +3003,7 @@ export function registerTools(
     );
 
     // The threadType parameter of the message actions, worded as the send's is.
-    const threadTypeSchema = z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type");
+    const threadTypeSchema = z.enum(["dm", "group"]).optional().describe("Omit to use the stored type");
     const cliMsgIdSchema = z
         .string()
         .min(1)
@@ -3084,19 +3084,19 @@ export function registerTools(
         {
             title: "Recall a Zalo Message",
             description:
-                "Recall one of your own messages for everyone (Zalo allows it only for a while after sending). Guarded: `dryRun`, `confirm`. Needs `msgId` (or `msgIds`) and `cliMsgId` (from the send reply or the cache). To delete from your own view, or as a group admin, use zalo_delete_message.",
+                "Recall one of your own messages for everyone (Zalo allows it only for a while after sending). Guarded: `dryRun`, `confirm`. Needs `msgId` and `cliMsgId` (from the send reply or the cache). To delete from your own view, or as a group admin, use zalo_delete_message.",
             inputSchema: z.object({
                 msgId: z
                     .string()
                     .min(1)
                     .optional()
-                    .describe("msgId of your message (from zalo_send_message or zalo_get_history)"),
+                    .describe("Your message (from zalo_send_message or zalo_get_history)"),
                 msgIds: z
                     .array(z.string().min(1))
                     .min(1)
                     .max(200)
                     .optional()
-                    .describe("Instead of `msgId`: several cached ones of the conversation"),
+                    .describe("Instead of `msgId`: several cached ones"),
                 threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
                 threadType: threadTypeSchema,
                 cliMsgId: cliMsgIdSchema,
@@ -3388,7 +3388,7 @@ export function registerTools(
                         .string()
                         .uuid()
                         .optional()
-                        .describe("Ask the phone again for this waiting job (from its `progress.resendAt`)"),
+                        .describe("Waiting job: ask the phone again (from `progress.resendAt`)"),
                     stage: z
                         .enum(SYNC_STAGES)
                         .default("messages")

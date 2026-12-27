@@ -28,14 +28,15 @@ after(() =>
 );
 
 /** A controller with jobs on a real server; each started child is a promise the test settles. */
-async function rig({ maxRunning = 2 } = {}) {
+async function rig({ maxRunning = 2, askPhoneAgain } = {}) {
     const started = [];
     const events = [];
     const jobs = createFleetJobs({
-        startCli: (args) => {
+        askPhoneAgain,
+        startCli: (args, { onProgress } = {}) => {
             let settle;
             const done = new Promise((r) => (settle = r));
-            const child = { args, settle, cancelled: false };
+            const child = { args, settle, onProgress, cancelled: false };
             started.push(child);
             return {
                 done,
@@ -254,6 +255,39 @@ describe("account jobs", () => {
         const again = await call(`/accounts/${A}/jobs/${j.body.id}/cancel`, { method: "POST" });
         assert.equal(again.status, 409);
         assert.equal(again.body.code, "JOB_ENDED");
+    });
+
+    it("resend has the phone asked again, only while this job waits for it", async () => {
+        const asked = [];
+        let answer = { ok: true, waiting: true, waitMs: 0 };
+        const { call, started, settled } = await rig({
+            askPhoneAgain: async (ownId) => {
+                asked.push(ownId);
+                if (answer instanceof Error) throw answer;
+                return answer;
+            },
+        });
+        const j = await call(`/accounts/${A}/jobs`, { method: "POST", body: { kind: "sync" } });
+        const resend = async () => {
+            const r = await call(`/accounts/${A}/jobs/${j.body.id}/resend`, { method: "POST" });
+            return [r.status, r.body.code ?? r.body.id, r.body.waitMs];
+        };
+        assert.deepEqual(await resend(), [409, "RESEND_NOT_WAITING", undefined]);
+        assert.deepEqual(asked, [], "a restore of someone else is left alone");
+        const waiting = { phase: "waiting-for-phone", askedAt: 1000, askEndsAt: 2000, resendAt: 1000 };
+        started[0].onProgress({ type: "progress", progress: waiting });
+        assert.deepEqual(await resend(), [202, j.body.id, undefined]);
+        assert.deepEqual(asked, [A]);
+        answer = { ok: true, waiting: true, waitMs: 8200 };
+        assert.deepEqual(await resend(), [409, "RESEND_TOO_SOON", 8200]);
+        for (const gone of [{ ok: true, waiting: false }, { ok: false, error: "too old" }, null, new Error("no")]) {
+            answer = gone;
+            assert.deepEqual(await resend(), [409, "RESEND_NOT_WAITING", undefined]);
+        }
+        assert.equal((await call(`/accounts/${A}/jobs/${j.body.id}/resend`)).status, 405);
+        started[0].settle({ code: 0, stdout: "{}", stderr: "" });
+        await settled();
+        assert.deepEqual(await resend(), [409, "JOB_ENDED", undefined]);
     });
 });
 

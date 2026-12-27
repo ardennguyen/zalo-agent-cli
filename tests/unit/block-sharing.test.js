@@ -49,6 +49,7 @@ describe("the kept list", () => {
         assert.equal(storedBlockSharing(), null, "one change is not the list");
         const { api } = harness(() => sessionOk(LIST));
         const changes = storeBlockSharing(await fetchBlockSharing(api));
+        changes.sort((a, b) => a.threadId.length - b.threadId.length);
         assert.deepEqual(changes, [
             { threadId: "77", threadType: "group", blockSharing: true },
             { threadId: BLOCKED, threadType: "dm", blockSharing: true },

@@ -35,6 +35,7 @@ how many transactions it took and the longest one.
 then `done`, `nothing-to-do`, `cancelled` or `failed`), `percent` with `done` and `total`
 (the conversations the phone has answered for; `null` until it is known, never a guess),
 `askedAt` and `askEndsAt` (when the phone was asked, and when that request ends),
+`resendAt` (from when `zalo_sync` with only `resend: <jobId>` may ask it again),
 `confirmedAt`, `pausedAt`, `complete` and `code`; times are epoch ms. The media and boards
 stages count files and conversations the same way.
 

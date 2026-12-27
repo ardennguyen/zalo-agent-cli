@@ -55,7 +55,7 @@ Guarded actions are marked (G). Required arguments follow each action.
 
 | Action | Notes |
 |---|---|
-| `pinned`, `archived`, `muted`, `hidden`, `auto_delete_status` | list them (`hidden` needs the PIN page) |
+| `pinned`, `archived`, `muted`, `hidden`, `auto_delete_status` | list them (`hidden` needs the PIN page; with `countOnly: true` only the count and whether a PIN is set, no PIN) |
 | `pin` / `unpin`, `archive` / `unarchive` | |
 | `mute` / `unmute` | `durationSeconds` (-1 = until unmuted) |
 | `read` / `unread` | `read` marks seen on Zalo for every device (`markOnly` removes only the unread mark); only when asked |

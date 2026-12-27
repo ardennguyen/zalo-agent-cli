@@ -9,6 +9,38 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **What happened in a conversation, as data.** A `group_event` row of `zalo_get_history` and `msg history --json` carries
+  `event` (`kind`, `by`, `byMe`, and the members, name, setting or pinned item), and its text is a full sentence also for
+  settings, pins, the avatar, the join link and a new owner. Auto-delete and block sharing turned on or off are kept as
+  rows of a new type, `conv_event`. Only for what the listener heard live.
+- **Conversations that block sharing are respected.** `zalo_list_conversations` and `conv recent --json` mark them
+  (`blockSharing: {on, byMe}`); forwarding from one is refused with `SHARING_BLOCKED`, and an export leaves them out and
+  says how many (`blockedSharing`).
+- **Recall several messages at once:** `zalo_undo` `msgIds`, asked once, with a result for each. `RECALL_TOO_MANY` and
+  `RECALL_TOO_LATE` refuse before anything is sent; `limits` has `recall.messages` and `select.messages`.
+- **Sticker packs:** `zalo_sticker` `packs` (the account's, in its order) and `pack` (one pack's stickers).
+- **Ask the phone again:** `zalo_sync` `{resend: <jobId>}`, and `POST .../jobs/<id>/resend` for an account job, while a
+  restore waits for the phone; `progress.resendAt` says from when. `PHONE_OUTDATED` is the code for a phone whose Zalo is
+  too old to sync.
+- **A contact card with the phone number:** `cardPhone: true` with `cardUserId`; `CARD_NO_PHONE` when Zalo does not show
+  the number to this account. A received card's `contact` has `qr`, the address of its QR picture.
+- **More on a conversation's last message:** `removed` with `removedBy`, `expired`, `undecryptable`; and `notSynced` on a
+  conversation whose newest message Zalo knows and the cache does not hold. History marks `undecryptable` messages too.
+- **A reminder in a chat names its reminder:** `reminder` (`reminderId`, `act`, and what the cached board knows).
+- **`zalo_lookup_user` says when Zalo warns about a stranger:** `abnormal` (`caution` or `danger`).
+- **`zalo_conversation` `hidden` with `countOnly: true`:** how many chats are hidden and whether a PIN is set, without
+  asking for the PIN.
+
+#### Changed
+
+- **A refusal by Zalo has a more exact word.** `strangers_refused` is now only code 122; 120 is `stranger_banned`, 124
+  `request_pending`, 206 `file_to_stranger`. New: `file_to_page` (205), `file_type` (204), `group_locked` (182),
+  `not_authorized` (166), `not_member` (164), `old_app` (211), `pins_full` (268), and `stranger_quota` (804) with the
+  time it ends when Zalo says it.
+- The page that sets or changes the PIN of hidden chats has clearer words, in Vietnamese and English.
+
 ## [4.4.0] — 2026-12-26
 
 The slow download queue was reported and first fixed by [@kenshei](https://github.com/kenshei) (#124).

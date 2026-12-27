@@ -534,6 +534,30 @@ describe("the sync routes", () => {
         assert.equal(signalState.aborted, false, "an earlier cancel leaves a later stage running");
     });
 
+    it("asks the phone again only through the restore that waits for it, and passes on how long to wait", async () => {
+        const gate = deferred();
+        let handle;
+        await syncDaemon(dir, {
+            messages: (_p, _e, _s, internal) => {
+                handle = internal.control;
+                return gate.promise;
+            },
+        });
+        const resend = () => callViaDaemon(dir, "/sync/resend", {});
+        assert.deepEqual(await resend(), { ok: true, waiting: false }, "nothing runs");
+        const running = syncViaDaemon(dir, { stage: "messages" });
+        await new Promise((r) => setTimeout(r, 50));
+        assert.deepEqual(await resend(), { ok: true, waiting: false }, "it runs, but waits for nobody");
+        let asked = 0;
+        handle.resend = () => ({ waiting: true, waitMs: asked++ ? 9000 : 0 });
+        assert.deepEqual(await resend(), { ok: true, waiting: true, waitMs: 0 });
+        assert.deepEqual(await resend(), { ok: true, waiting: true, waitMs: 9000 });
+        assert.equal(asked, 2);
+        gate.resolve({});
+        await running;
+        assert.deepEqual(await resend(), { ok: true, waiting: false }, "it has ended");
+    });
+
     it("a cancel after a stage has finished finds nothing running (the finished stage is not kept)", async () => {
         await syncDaemon(dir, { messages: () => ({ messagesSaved: 1 }) });
         assert.equal((await syncViaDaemon(dir, { stage: "messages" })).ok, true);

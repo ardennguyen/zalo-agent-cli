@@ -50,7 +50,7 @@ export const STICKER_ACTIONS = {
 export const STICKER_META = {
     title: "Find Zalo Stickers",
     description:
-        "Find stickers: search (keyword to sticker ids), packs (the account's, in its order), pack (one pack's stickers) and detail (stickerIds). Send one with zalo_send_message `sticker`.",
+        "Find stickers: search (keyword to sticker ids), packs, pack (its stickers) and detail (stickerIds). Send one with zalo_send_message `sticker`.",
     inputSchema: z
         .object({
             action: z.enum(Object.keys(STICKER_ACTIONS)).describe("Sticker operation"),

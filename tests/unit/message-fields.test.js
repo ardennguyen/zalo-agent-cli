@@ -199,7 +199,7 @@ describe("details: the parts a screen draws", () => {
             },
         });
         assert.deepEqual(messageDetails(row), {
-            contact: { userId: "400", name: "Minh", phone: "0901234567", avatar: null },
+            contact: { userId: "400", name: "Minh", phone: "0901234567", avatar: null, qr: null },
         });
     });
 

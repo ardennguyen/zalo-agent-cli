@@ -634,7 +634,7 @@ export const CONVERSATION_META = {
             allowUnknown: allowUnknownInput(),
             durationSeconds: z.number().int().min(-1).optional().describe("mute: seconds (-1 = until unmuted)"),
             ttl: z.enum(Object.keys(AUTO_DELETE_TTLS)).optional().describe("auto_delete: how long"),
-            countOnly: z.boolean().optional().describe("hidden: only how many, and whether a PIN is set (asks no PIN)"),
+            countOnly: z.boolean().optional().describe("hidden: only `{hasPin, count}`, asks no PIN"),
             pin: z.string().optional().describe("Refused unless allowPinArgument; use the secureUrl"),
             newPin: z.string().optional().describe("Refused unless allowPinArgument"),
             orphans: z.boolean().optional().describe("forget: every conversation no longer the account's"),

@@ -288,11 +288,8 @@ const part = async (name, fn) => {
 const listed = await part("which conversations", () => recentConversations(200, "all"));
 const ids = listed.map((t) => String(t.threadId));
 const reads = await part("read states and unread counts", () => db.getReadStates(ids, OWN));
-await part("newest message of each (20 rows read)", () => {
+await part("newest message of each", () => {
     for (const t of ids) db.newestMessages(t).next();
-});
-await part("newest message of each (1 row read)", () => {
-    for (const t of ids) db.newestMessages(t, 1).next();
 });
 await part("previews and mentions", () => {
     for (const t of listed) conversationDetails(t, { ownId: OWN, read: reads.get(String(t.threadId)) });

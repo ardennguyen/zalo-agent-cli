@@ -47,7 +47,8 @@ import { isPinEvent } from "../zalo/listener/friend-events.js";
 import { stepPause } from "./sync-v2/slices.js";
 import { emitConversationGone } from "./conversation-gone.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
-import { aliasSnapshot, nameFor } from "./contact-names.js";
+import { aliasSnapshot, nameFor, profileNamesFor } from "./contact-names.js";
+import { storedUserName } from "./stored-names.js";
 import { exitReasonOf } from "./group-exit.js";
 import {
     CONVERSATION_EVENT_TYPE,
@@ -298,9 +299,15 @@ export async function refreshLiveMessageIdentities(api, msg, opts = {}) {
             // The daemon's held alias snapshot (./contact-names.js), when it has one: a full alias-list read per
             // incoming DM is what this used to cost. An aliased peer needs no request at all.
             const aliases = aliasSnapshot() ?? undefined;
+            // Nor does a person whose profile was read before, unless this message carries another name of theirs.
+            const carried = msg.isSelf ? null : String(msg.data?.dName ?? "").trim();
+            const profile = aliases ? profileNamesFor(peerId) : null;
+            const known = profile && (!carried || !profile.zaloName || profile.zaloName === carried);
             const names = aliases?.has(peerId)
                 ? new Map([[peerId, { name: aliases.get(peerId), source: "alias" }]])
-                : await resolveCurrentUserNames(api, [peerId], { aliases, log: opts.log });
+                : known
+                  ? new Map([[peerId, storedUserName(peerId)]])
+                  : await resolveCurrentUserNames(api, [peerId], { aliases, log: opts.log });
             const current = names.get(peerId);
             if (current && current.source !== "uid" && current.name) {
                 dmName = current.name;

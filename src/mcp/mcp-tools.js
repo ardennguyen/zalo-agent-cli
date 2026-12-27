@@ -184,7 +184,9 @@ import {
     resolvePreapproveVoiceToText,
     resolveReadMarks,
 } from "../core/deploy-policy.js";
-import { resolveCurrentUserNames, withCurrentSenderNames } from "../core/current-user-names.js";
+import { resolveCurrentUserNames } from "../core/current-user-names.js";
+import { askNames, storedUserName, withStoredSenderNames } from "../core/stored-names.js";
+import { parkedFile } from "../core/name-refresh.js";
 import {
     aliasFor,
     aliasSnapshot,
@@ -1503,6 +1505,16 @@ export function registerTools(
     // Hidden chats (src/core/hidden-chats.js), shown by the deployment's hiddenChats policy (src/core/deploy-policy.js):
     // `exclude` (default) leaves them out of every list, search, history and event; `contentless` turns an event in
     // one into `{event, hidden: true}`; `include` shows them.
+    /** Where the people Zalo is not to be asked about for now are kept. */
+    const parkedNames = () => (accountDir ? parkedFile(accountDir) : null);
+    /** Messages with their senders named from the store; what it cannot name is asked beside the reply. */
+    const namedMessages = (messages, dmIds, o = {}) =>
+        withStoredSenderNames(api, messages, dmIds, { stateFile: parkedNames(), ...o });
+    /** The same as a reply's fields: `namesPending` when a name in it may change shortly. */
+    const namedPage = (messages, dmIds, o) => {
+        const named = namedMessages(messages, dmIds, o);
+        return { messages: named.messages, ...(named.pending && { namesPending: true }) };
+    };
     const hiddenSet = () => hiddenChatsFor(ownIdOf(api) ?? "", { stateDir: accountDir ?? null });
     const hiddenMode = () => resolveHiddenChats({ config, accountId: ownIdOf(api) ?? undefined }).mode;
     const hiddenIds = () => (hiddenMode() === "include" ? [] : [...hiddenSet().ids]);
@@ -1637,7 +1649,7 @@ export function registerTools(
                 const dmIds = result.messages
                     .filter((m) => (nameCache?.get(m.threadId)?.type || buffer.getThreadType?.(m.threadId)) === "dm")
                     .map((m) => m.threadId);
-                result.messages = await withCurrentSenderNames(api, result.messages, dmIds);
+                result.messages = namedMessages(result.messages, dmIds).messages;
                 // Whether the human already read each one, from its
                 // conversation's read watermark (src/core/read-state.js).
                 const watermarks = new Map();
@@ -2388,12 +2400,11 @@ export function registerTools(
                 // Unread is per consumer: after what this consumer marked read.
                 const stats = withoutHidden(buffer.getStats(buffer.readCursor(consumer)), hiddenSet(), hiddenMode());
                 // A Zalo Bot conversation's person has a bot-scoped id: named from the store, never looked up.
-                const dmNames = await resolveCurrentUserNames(
-                    api,
-                    stats
-                        .filter((t) => buffer.getThreadType(t.threadId) === "dm" && !isBotId(t.threadId))
-                        .map((t) => t.threadId),
-                );
+                const dmIds = stats
+                    .filter((t) => buffer.getThreadType(t.threadId) === "dm" && !isBotId(t.threadId))
+                    .map((t) => String(t.threadId));
+                const dmNames = new Map(dmIds.map((id) => [id, storedUserName(id)]));
+                askNames(api, dmIds, { stateFile: parkedNames() });
                 const botNames = botThreadNames(stats.map((t) => t.threadId));
                 const reads = readStatesOf(
                     api,
@@ -2445,7 +2456,8 @@ export function registerTools(
                 if (!nameCache?.ready) {
                     return err("Thread name cache not initialized yet. Try again shortly.");
                 }
-                await nameCache.refreshUsers?.(api);
+                // By the names the store holds now (an alias set a moment ago): no request, however many friends.
+                nameCache.relabelUsers?.();
                 // Over-fetch by the hidden count, so a left-out conversation does not shorten the list. The account's
                 // Zalo Bot conversations (`zb:`, named in the store) are found by name too.
                 const over = limit ? limit + hiddenIds().length : null;
@@ -2590,11 +2602,7 @@ export function registerTools(
                         source: "cache",
                         around: String(around),
                         count: messages.length,
-                        messages: await withCurrentSenderNames(
-                            api,
-                            messages,
-                            threadType === THREAD_USER ? [threadId] : [],
-                        ),
+                        ...namedPage(messages, threadType === THREAD_USER ? [threadId] : []),
                         // Older ones: `before` with the first timestamp; newer ones: `since` with the last.
                         hasMore: page.hasOlder,
                         hasNewer: page.hasNewer,
@@ -2623,11 +2631,7 @@ export function registerTools(
                         accountIds(api),
                     );
                     page.threadType = threadType === THREAD_USER ? "dm" : "group";
-                    page.messages = await withCurrentSenderNames(
-                        api,
-                        page.messages,
-                        threadType === THREAD_USER ? [threadId] : [],
-                    );
+                    Object.assign(page, namedPage(page.messages, threadType === THREAD_USER ? [threadId] : []));
                     return ok(page);
                 } catch (e) {
                     return err(`The local cache could not be read: ${e.message}`);
@@ -2640,11 +2644,11 @@ export function registerTools(
                 // the listener saw and whatever a transfer sync restored.
                 const cached = cacheHistory(threadId, limit, before, nameCache, accountIds(api), details);
                 if (cached) {
-                    cached.messages = await withCurrentSenderNames(
-                        api,
-                        cached.messages,
-                        threadType === THREAD_USER ? [threadId] : [],
-                    );
+                    // The newest page is the conversation being opened: its person's profile is read again beside
+                    // it when it is old, as Zalo does.
+                    const dm = threadType === THREAD_USER ? [threadId] : [];
+                    const opened = before === undefined ? (dm[0] ?? null) : null;
+                    Object.assign(cached, namedPage(cached.messages, dm, { opened }));
                     return ok(cached);
                 }
 
@@ -2720,11 +2724,7 @@ export function registerTools(
                     // Which Zalo path answered: a group's cloud-message store, or the socket stream.
                     via: fetched.source,
                     count: allMessages.length,
-                    messages: await withCurrentSenderNames(
-                        api,
-                        allMessages,
-                        threadType === THREAD_USER ? [threadId] : [],
-                    ),
+                    ...namedPage(allMessages, threadType === THREAD_USER ? [threadId] : []),
                     cursor,
                     hasMore: Boolean(fetched.more) || (fetched.source === "socket" && allMessages.length >= limit),
                     filtered: fetched.filtered === true,
@@ -3280,10 +3280,11 @@ export function registerTools(
             try {
                 const threads = recentConversations(limit, type, { excludeThreadIds: hiddenIds() });
                 // A Zalo Bot conversation (`zb:`) keeps its stored name: its person's id is the bot's, never looked up.
-                const dmNames = await resolveCurrentUserNames(
-                    api,
-                    threads.filter((t) => t.type !== "group" && !isBotId(t.threadId)).map((t) => String(t.threadId)),
-                );
+                const dmIds = threads
+                    .filter((t) => t.type !== "group" && !isBotId(t.threadId))
+                    .map((t) => String(t.threadId));
+                const dmNames = new Map(dmIds.map((id) => [id, storedUserName(id)]));
+                const namesPending = askNames(api, dmIds, { stateFile: parkedNames() });
                 const reads = readStatesOf(
                     api,
                     threads.map((t) => String(t.threadId)),
@@ -3294,7 +3295,7 @@ export function registerTools(
                     const isGroup = t.type === "group";
                     const ts = Number(t.lastUpdate) || null;
                     const id = String(t.threadId);
-                    // A profile that could not be read (a deleted account) names the person by their id: that is no
+                    // A person no profile was read of (yet, or a deleted account) goes by their id here: that is no
                     // name, so the stored one (the title, `contacts`, the last name their messages carried) comes next.
                     const current = dmNames.get(id);
                     const avatarUrl = nameCache?.avatarOf?.(id);
@@ -3329,6 +3330,7 @@ export function registerTools(
                     conversations,
                     total: conversations.length,
                     source: "cache",
+                    ...(namesPending && { namesPending }),
                     ...(conversations.length === 0 && {
                         note:
                             "The local cache holds no conversations yet. This server records them as messages " +

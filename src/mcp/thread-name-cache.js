@@ -1,5 +1,6 @@
 import { readUserAliases, resolveCurrentUserNames } from "../core/current-user-names.js";
 import { noteProfiles, pickName } from "../core/contact-names.js";
+import { storedUserName } from "../core/stored-names.js";
 import { rememberFriends } from "../core/typing.js";
 import { goneGroupMap, noteGroupInfo } from "../core/group-exit.js";
 import { recordGroupInfoMembers } from "../core/known-ids.js";
@@ -219,6 +220,15 @@ export class ThreadNameCache {
         const aliases = await readUserAliases(api);
         const names = await resolveCurrentUserNames(api, ids, { aliases, profiles });
         for (const [id, current] of names) this.set(id, { name: current.name, type: "dm" });
+    }
+
+    /** Name the 1-1 conversations as the store does now (alias, contact name, Zalo name): no request. */
+    relabelUsers() {
+        for (const [id, v] of this._cache) {
+            if (v.type !== "dm") continue;
+            const { name, source } = storedUserName(id);
+            if (source !== "uid" && name !== v.name) this._cache.set(id, { ...v, name });
+        }
     }
 
     /**

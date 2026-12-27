@@ -145,14 +145,18 @@ export function wasmInterface(bytes) {
     };
 }
 
-/** The exports the loader calls, by name, with their signatures. */
+/** The exports the loader calls, by name, with their signature (a list where builds differ and each is known). */
 const REQUIRED_EXPORTS = {
     __wbindgen_add_to_stack_pointer: "i32->i32",
     zprotoEd25519GenerateKeyPair: "i32->",
     zprotoed25519keypair_publicKey: "i32->i32",
     zprotoed25519keypair_privateKey: "i32->i32",
     __wbg_zprotoed25519keypair_free: "i32,i32->",
-    zprotoSync2DecryptMetadata: "i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32->",
+    // Four byte arrays and an optional text; builds from December 2026 take one more optional byte array (a shared key).
+    zprotoSync2DecryptMetadata: [
+        "i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32->",
+        "i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32->",
+    ],
     zprotosyncmetadatadecrypted_plaintext: "i32->i32",
     zprotosyncmetadatadecrypted_sessionRecord: "i32->i32",
     __wbg_zprotosyncmetadatadecrypted_free: "i32,i32->",
@@ -180,6 +184,7 @@ const IMPORTS = [
     ["__wbindgen_object_drop_ref", "i32->", (c) => (i) => void c.take(i)],
     ["__wbindgen_object_clone_ref", "i32->i32", (c) => (i) => c.add(c.get(i))],
     ["__wbindgen_string_new", "i32,i32->i32", (c) => (ptr, len) => c.add(c.readString(ptr, len))],
+    ["__wbindgen_error_new", "i32,i32->i32", (c) => (ptr, len) => c.add(new Error(c.readString(ptr, len)))],
     ["__wbindgen_number_new", "f64->i32", (c) => (n) => c.add(n)],
     ["__wbindgen_memory", "->i32", (c) => () => c.add(c.wasm().memory)],
     ["__wbindgen_is_object", "i32->i32", (c) => (i) => typeof c.get(i) === "object" && c.get(i) !== null],
@@ -324,7 +329,8 @@ export function checkZprotoInterface(bytes, module) {
     for (const [name, sig] of Object.entries(REQUIRED_EXPORTS)) {
         const e = exports.get(name);
         if (!e) problems.push(`export ${name} missing`);
-        else if (e.sig !== sig) problems.push(`export ${name} ${e.sig}, expected ${sig}`);
+        else if (![sig].flat().includes(e.sig))
+            problems.push(`export ${name} ${e.sig}, expected ${[sig].flat().join(" or ")}`);
     }
     const allocator = {};
     for (const [role, { names, sig }] of Object.entries(ALLOCATOR_ROLES)) {
@@ -472,8 +478,9 @@ export async function instantiateZproto(module, { allocator, importSigs }) {
         decryptMetadata(chunk, ikPub, ikPriv, ekPriv) {
             const ptr = withSlot((slot) => {
                 const args = [chunk, ikPub, ikPriv, ekPriv].flatMap(putBytes);
-                // The fifth argument, an optional text, is not given: a null pointer.
-                wasm.zprotoSync2DecryptMetadata(slot, ...args, 0, 0);
+                // The optional arguments after the four byte arrays are not given: null pointers.
+                const none = new Array(wasm.zprotoSync2DecryptMetadata.length - 1 - args.length).fill(0);
+                wasm.zprotoSync2DecryptMetadata(slot, ...args, ...none);
                 return resultOf(slot);
             });
             try {

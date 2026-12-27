@@ -94,7 +94,7 @@ describe("the app keeps the version and reads it again in the background", () =>
 
     it("is off in the offline suites, with ZALO_API_VERSION set, or when turned off", () => {
         assert.equal(autoApiVersionOn({ ZALO_SANDBOX_ACTIVE: "1" }), false);
-        assert.equal(autoApiVersionOn({ ZALO_API_VERSION: "699" }), false);
+        assert.equal(autoApiVersionOn({ ZALO_API_VERSION: "700" }), false);
         assert.equal(autoApiVersionOn({ ZALO_API_VERSION_AUTO: "0" }), false);
         assert.equal(autoApiVersionOn({}), true);
     });

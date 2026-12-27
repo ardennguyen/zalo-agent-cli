@@ -423,6 +423,17 @@ describe("our loader on a module of the interface it knows", () => {
         }
     });
 
+    it("runs a build whose metadata call takes an optional shared key, and answers the error import it brought", async () => {
+        const own = await loadOwnZproto(
+            fakeZprotoWasm({ sharedKey: true, extraImports: [{ name: "__wbindgen_error_new", sig: "i32,i32->i32" }] }),
+        );
+        assert.equal(own.ok, true, own.reason);
+        const chunk = Buffer.from("metadata");
+        const out = own.zproto.decryptMetadata(chunk, Buffer.alloc(33, 5), Buffer.alloc(32), Buffer.alloc(32));
+        assert.deepEqual(out.plaintext, chunk);
+        assert.deepEqual(out.sessionRecord, Buffer.alloc(33, 5));
+    });
+
     it("an error the module answers is thrown as an Error", async () => {
         const own = await loadOwnZproto(fakeZprotoWasm());
         assert.throws(() => own.zproto.decryptMessage(Buffer.alloc(0), Buffer.from("r")), Error);

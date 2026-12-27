@@ -22,8 +22,7 @@ export const LOGIN_NOTICES = Object.freeze({
     CLIENT_CHECK_ENFORCED:
         "Zalo has turned on a check at sign-in that this client cannot pass. This session keeps working and sign-in " +
         "goes on as before, but a new sign-in may be refused: do not log out without need",
-    CLIENT_CHECK_CHANGED:
-        "Zalo changed its settings of the sign-in check that this client cannot pass; nothing to do",
+    CLIENT_CHECK_CHANGED: "Zalo changed its settings of the sign-in check that this client cannot pass; nothing to do",
     DEVICE_REMOVED:
         "this device was removed from the account's trusted devices (on the phone). The session goes on until Zalo ends " +
         "it; if you did not remove it, check the account's devices on the phone, then add the account again by QR",

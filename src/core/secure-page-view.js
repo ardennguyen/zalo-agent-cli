@@ -20,12 +20,13 @@ export const SECURE_TEXT = Object.freeze({
         approvePin: "Hidden-chat PIN (to approve)",
         pin: "Hidden-chat PIN",
         currentPin: "Current PIN",
-        newPin: "New PIN (4 digits)",
+        newPin: "New PIN",
         newPin2: "New PIN again",
         approve: "Approve",
         decline: "Decline",
         unlock: "Unlock",
-        save: "Save",
+        changePin: "Change PIN",
+        setPin: "Set PIN",
         cancel: "Cancel",
         closeNote: "You can close this page.",
         footer: "This link works once and expires at {time} UTC. Nothing typed here is shown to the AI agent.",
@@ -54,8 +55,8 @@ export const SECURE_TEXT = Object.freeze({
         pinWhat: "Request",
         pinChangeHeading: "Change the hidden-chat PIN",
         pinSetHeading: "Set a hidden-chat PIN",
-        pinChangeLead: "Type the current PIN, then the new 4-digit PIN twice.",
-        pinSetLead: "Type the new 4-digit PIN twice.",
+        pinChangeLead: "The PIN is 4 digits. Remember it: it opens your hidden chats.",
+        pinSetLead: "The PIN is 4 digits. Remember it: it opens your hidden chats.",
         choose: "Choose Approve or Decline.",
         approvedTitle: "Approved",
         approvedText: "Approved. The agent can go on now.",
@@ -63,6 +64,7 @@ export const SECURE_TEXT = Object.freeze({
         unlockedText: "Unlocked. The agent can go on now.",
         savedTitle: "PIN saved",
         savedText: "The PIN was saved.",
+        changedText: "The PIN was changed.",
         doneTitle: "Done",
         doneText: "Done. The agent can go on now.",
         notDoneTitle: "Not done",
@@ -95,13 +97,14 @@ export const SECURE_TEXT = Object.freeze({
         approverPassword: "Mật khẩu xác nhận",
         approvePin: "Mã PIN trò chuyện ẩn (để duyệt)",
         pin: "Mã PIN trò chuyện ẩn",
-        currentPin: "Mã PIN hiện tại",
-        newPin: "Mã PIN mới (4 chữ số)",
-        newPin2: "Nhập lại mã PIN mới",
+        currentPin: "Nhập mã PIN cũ",
+        newPin: "Nhập mã PIN mới",
+        newPin2: "Xác nhận lại mã PIN mới",
         approve: "Đồng ý",
         decline: "Từ chối",
         unlock: "Mở khóa",
-        save: "Lưu",
+        changePin: "Đổi mã PIN",
+        setPin: "Đặt mã PIN",
         cancel: "Hủy",
         closeNote: "Bạn có thể đóng trang này.",
         footer:
@@ -133,17 +136,18 @@ export const SECURE_TEXT = Object.freeze({
         account: "Tài khoản",
         pinHeading: "Nhập mã PIN trò chuyện ẩn",
         pinWhat: "Yêu cầu",
-        pinChangeHeading: "Đổi mã PIN trò chuyện ẩn",
-        pinSetHeading: "Đặt mã PIN trò chuyện ẩn",
-        pinChangeLead: "Nhập mã PIN hiện tại, rồi nhập mã PIN mới gồm 4 chữ số hai lần.",
-        pinSetLead: "Nhập mã PIN mới gồm 4 chữ số hai lần.",
+        pinChangeHeading: "Đổi mã PIN cho trò chuyện ẩn",
+        pinSetHeading: "Đặt mã PIN cho trò chuyện ẩn",
+        pinChangeLead: "Mã PIN gồm 4 chữ số. Ghi nhớ mã PIN để xem lại trò chuyện.",
+        pinSetLead: "Mã PIN gồm 4 chữ số. Ghi nhớ mã PIN để xem lại trò chuyện.",
         choose: "Hãy chọn Đồng ý hoặc Từ chối.",
         approvedTitle: "Đã đồng ý",
         approvedText: "Đã đồng ý. Trợ lý AI có thể tiếp tục.",
         unlockedTitle: "Đã mở khóa",
         unlockedText: "Đã mở khóa. Trợ lý AI có thể tiếp tục.",
         savedTitle: "Đã lưu mã PIN",
-        savedText: "Mã PIN đã được lưu.",
+        savedText: "Đặt mã PIN thành công.",
+        changedText: "Đổi mã PIN thành công.",
         doneTitle: "Hoàn tất",
         doneText: "Đã xong. Trợ lý AI có thể tiếp tục.",
         notDoneTitle: "Chưa thực hiện",
@@ -221,13 +225,13 @@ export function failureVi(failure) {
                 "`conv hidden-pin`).";
         else if (reason === "shape") line = "Mã PIN gồm 4 chữ số.";
         else if (reason === "locked")
-            line = `Nhập sai mã PIN quá nhiều lần: hãy thử lại sau ${secs(retryAfterMs)} giây.`;
+            line = `Nhập sai quá số lần quy định. Vui lòng nhập lại sau ${secs(retryAfterMs)} giây.`;
         else if (reason === "wrong" || reason === undefined)
             line =
-                `Sai mã PIN (${times(failures)}).` +
+                `Mã PIN không đúng (${times(failures)}). Vui lòng thử lại.` +
                 (retryAfterMs ? ` Hãy đợi ${secs(retryAfterMs)} giây trước khi thử lại.` : "");
         else return null;
-        return secret === "current-pin" ? `Mã PIN hiện tại: ${line}` : line;
+        return secret === "current-pin" ? `Mã PIN cũ: ${line}` : line;
     }
     return null;
 }
@@ -382,7 +386,7 @@ export function formView(ticket, notice = null, { lang = null, pageLang = null }
             (ticket.hasPin ? pinInput("pin", pair("currentPin")) : "") +
             pinInput("newPin", pair("newPin")) +
             pinInput("newPin2", pair("newPin2")) +
-            buttons("save", "cancel", true);
+            buttons(ticket.hasPin ? "changePin" : "setPin", "cancel", true);
     } else {
         heading = pair("pinHeading");
         if (!lead) {
@@ -443,7 +447,7 @@ export function successText(ticket, status, message = null) {
     const done = asPair(ticket.view?.done);
     const [titleKey, textKey] =
         ticket.kind === "pin-change"
-            ? ["savedTitle", "savedText"]
+            ? ["savedTitle", ticket.hasPin ? "changedText" : "savedText"]
             : ticket.kind === "pin"
               ? ["unlockedTitle", "unlockedText"]
               : status === "done"

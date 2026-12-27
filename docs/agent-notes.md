@@ -1066,7 +1066,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | a Zalo user | `userId` | a message's author is `senderId` (a userId); `@[userId]` mentions. Dropped in 3.0: `uid` (group members) |
 | a message's author, as an input | `senderId` | `zalo_search_messages` and `zalo_delete_message`; never `uidFrom` |
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
-| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
+| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)`, `packId` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
 | a phone call in a chat | `phoneCall` | `{missed, reason, video, duration}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
 | what a message shows | `media`, `file`, `link`, `contact`, `location`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |

@@ -54,6 +54,7 @@ import { runNameWrites } from "./store-core.js";
 import { assertLeaseCurrent } from "../fleet-lease.js";
 import { fillDeferredNames, queueDeferredNames } from "./deferred-names.js";
 import { readUserAliases, currentUserName, resolveCurrentUserNames } from "../current-user-names.js";
+import { sessionSettings } from "../account-limits.js";
 import { noteProfiles } from "../contact-names.js";
 import { refreshProfiles } from "../name-refresh.js";
 import { startKeepAlive } from "../../zalo/listener/keepalive.js";
@@ -124,6 +125,8 @@ const PER_SHARD_BUDGET_MS = 30000;
 export const REQUEST_RETRY_DELAYS_MS = Object.freeze([2_000, 5_000]);
 /** How long a session may be waited for before the restore says what it is still missing. */
 const STALL_NOTE_MS = 60_000;
+/** Seconds between two askings of the phone by the owner, when Zalo's settings do not say. */
+const RESEND_AFTER_S = 10;
 /**
  * How many message sessions are asked for ahead of the ones being consumed.
  *
@@ -800,6 +803,8 @@ export class SyncV2 {
      * @param {number} [opts.pollMs] how often a wait looks at its session (default 300; tests only)
      * @param {string} [opts.tempKey] the `temp_key` of a `transfer_after_login` control, to ask for the sync without a
      *   tap on the phone (Y8); empty by default
+     * @param {{resend?: (() => {waiting: boolean, waitMs?: number})|null}} [opts.control] filled while the phone's
+     *   answer is waited for: `resend()` asks the phone again, or says that nothing waits, or how long to wait first
      * @param {AbortSignal} [opts.signal] cancel the run: it stops asking, keeps what already arrived, releases every
      *   open session with reason 0 (cancelled) and resolves with `reason: "cancelled"`
      * @param {boolean} [opts.fullResync] forget what earlier runs settled and ask for every conversation in full
@@ -1389,6 +1394,51 @@ export class SyncV2 {
             }
         };
 
+        /**
+         * Ask for the conversation list, the request the phone prompts for, and wait for it. While the phone has not
+         * answered, the caller may have it asked again (`opts.control.resend`): as Zalo does, that is a new session,
+         * and the one before it is given up.
+         *
+         * @returns {Promise<{ek: object, why: string, session: object}>} `why`: {@link waitDone}'s
+         */
+        const askForList = async (req) => {
+            let nextAt = 0;
+            for (;;) {
+                const askedAt = Date.now();
+                const sent = await requestSession("conv", [], req, tempKey, []);
+                // Without the conversation list there is nothing to keep: an unanswered request ends the run here.
+                if (sent.unanswered) throw sent.unanswered;
+                const session = sessions.get(sent.sid);
+                if (sent.socketClosed) return { ek: sent.ek, why: "socket-closed", session };
+                progress.asked(waitMs, askedAt, Math.max(nextAt, askedAt));
+                let again = false;
+                const waiting = () => !session.done && !isConfirmed(session.statuses);
+                if (opts.control) {
+                    opts.control.resend = () => {
+                        if (!waiting()) return { waiting: false };
+                        const left = again ? resendAfterMs : nextAt - Date.now();
+                        if (left > 0) return { waiting: true, waitMs: left };
+                        again = true;
+                        return { waiting: true, waitMs: 0 };
+                    };
+                }
+                let why;
+                try {
+                    why = await waitDone(sent.sid, waitMs, () => again && waiting());
+                } finally {
+                    if (opts.control) opts.control.resend = null;
+                }
+                if (why === "cancelled") throw cancelError();
+                if (why !== "halted") return { ek: sent.ek, why, session };
+                session.abandoned = true;
+                session.disposeReason ??= DISPOSE_REASON.CANCELLED;
+                nextAt = Date.now() + resendAfterMs;
+                onStatus({ phase: "conversation", detail: "asking your phone again" });
+            }
+        };
+        const crossSetting = sessionSettings(this.api).features?.cross_setting;
+        const resendAfterMs = 1000 * (Number(crossSetting?.retrySendCf) || RESEND_AFTER_S);
+
         const ik = zproto.generateKeyPair();
         let conversations = 0,
             messagesSaved = 0,
@@ -1599,16 +1649,7 @@ export class SyncV2 {
                 batchSize: 2000,
                 queries: [{ partition: "", from: win.from, to: win.to, limit: 2147483647 }],
             };
-            const convAskedAt = Date.now();
-            const convSent = await requestSession("conv", [], convRequest, tempKey, []);
-            // Without the conversation list there is nothing to keep: an unanswered request ends the run here.
-            if (convSent.unanswered) throw convSent.unanswered;
-            if (!convSent.socketClosed) progress.asked(waitMs, convAskedAt);
-            let ekConv = convSent.ek;
-            let convId = convSent.sid;
-            let convWhy = convSent.socketClosed ? "socket-closed" : await waitDone(convId, waitMs);
-            if (convWhy === "cancelled") throw cancelError();
-            let convSession = sessions.get(convId);
+            let { ek: ekConv, why: convWhy, session: convSession } = await askForList(convRequest);
             confirmed = isConfirmed(convSession.statuses);
 
             // A socket that dies here loses the conversation list outright --
@@ -1627,15 +1668,7 @@ export class SyncV2 {
                 // A new socket starts with the dead one's sessions released with reason 3, counting from 0.
                 await channel.releaseAbandoned();
                 channel.resetUssidx(0);
-                const retrySent = await requestSession("conv", [], convRequest, tempKey, []);
-                if (retrySent.unanswered) throw retrySent.unanswered;
-                if (!retrySent.socketClosed) progress.asked(waitMs);
-                const retryId = retrySent.sid;
-                ekConv = retrySent.ek;
-                convWhy = retrySent.socketClosed ? "socket-closed" : await waitDone(retryId, waitMs);
-                if (convWhy === "cancelled") throw cancelError();
-                convSession = sessions.get(retryId);
-                convId = retryId;
+                ({ ek: ekConv, why: convWhy, session: convSession } = await askForList(convRequest));
                 confirmed = confirmed || isConfirmed(convSession.statuses);
             }
 

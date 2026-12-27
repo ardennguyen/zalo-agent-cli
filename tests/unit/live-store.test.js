@@ -1201,8 +1201,11 @@ describe("group events become the system line a sync would restore", () => {
         );
         // The creator "joins" a group as it is made.
         assert.equal(textOf(membership("join", { sourceId: "72", creatorId: "72", ...at(5) })), "[group_event join]");
-        // A new owner arrives among the deputies.
-        assert.equal(textOf(membership("add_admin", { creatorId: "72", ...at(6) })), "[group_event add_admin]");
+        // A new owner arrives as a deputy, alone.
+        assert.equal(
+            textOf(membership("add_admin", { creatorId: "72", ...at(6) })),
+            "New Person đã trở thành trưởng nhóm",
+        );
         // A person with no name among them.
         assert.equal(
             textOf(membership("join", { updateMembers: [{ id: "72", dName: "New Person" }, { id: "73" }], ...at(7) })),

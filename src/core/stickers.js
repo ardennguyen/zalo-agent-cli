@@ -2,6 +2,7 @@
  * One exact sticker, as Zalo sends it: its id, its category and its type, all three from the sticker's own record.
  * A send names the type, and it is not the same for every sticker, so a missing one is looked up and never assumed.
  */
+import { callRead } from "../zalo/reads.js";
 
 /**
  * A sticker's `{id, cateId, type}` from what is known of it; Zalo's record of the sticker fills in what is not.
@@ -27,6 +28,71 @@ export async function fullSticker(api, known) {
     return found;
 }
 
+const text = (v) => (v === undefined || v === null || v === "" ? null : String(v));
+
+/** A sticker of Zalo's answer, as a picker shows it and a send names it. */
+const shownSticker = (s) => ({
+    stickerId: text(s?.sticker_id ?? s?.stickerId ?? s?.id),
+    categoryId: text(s?.cate_id ?? s?.cateId),
+    type: Number(s?.type) > 0 ? Number(s.type) : null,
+    url: text(s?.stickerWebpUrl || s?.url || s?.stickerUrl),
+});
+
+/** How many packs are read at once, and how long a pack's name is kept. */
+const PACKS_AT_ONCE = 5;
+const PACK_KEEP_MS = 6 * 3_600_000;
+/** packId -> `{pack, at}`: a name and a picture, the same for every account. */
+const packs = new Map();
+
+/** A pack's `{packId, name, icon}`, or null when Zalo no longer has it. */
+async function packInfo(api, packId, now = Date.now()) {
+    const kept = packs.get(packId);
+    if (kept && now - kept.at < PACK_KEEP_MS) return kept.pack;
+    const d = await callRead(api, "sticker-category", { cid: Number(packId) });
+    const pack = d?.id ? { packId, name: text(d.name), icon: text(d.iconUrl) } : null;
+    packs.set(packId, { pack, at: now });
+    return pack;
+}
+
+/**
+ * The account's sticker packs, in its own order. A pack Zalo no longer has is left out; one it did not answer for has
+ * no name and no icon.
+ *
+ * @param {object} api
+ * @returns {Promise<Array<{packId: string, name: string|null, icon: string|null}>>}
+ */
+export async function stickerPacks(api) {
+    const res = await callRead(api, "sticker-personalized");
+    const ids = (Array.isArray(res?.sticker_cates) ? res.sticker_cates : [])
+        .map((c) => text(typeof c === "object" ? c?.id : c))
+        .filter(Boolean);
+    const out = new Array(ids.length);
+    const queue = ids.entries();
+    const worker = async () => {
+        for (const [i, packId] of queue) {
+            out[i] = await packInfo(api, packId).catch(() => ({ packId, name: null, icon: null }));
+        }
+    };
+    await Promise.all(Array.from({ length: PACKS_AT_ONCE }, worker));
+    return out.filter(Boolean);
+}
+
+/**
+ * One sticker pack and its stickers.
+ *
+ * @param {object} api
+ * @param {string} packId
+ * @returns {Promise<{packId: string, name: string|null, count: number, stickers: object[]}>}
+ * @throws {Error} starting with STICKER_PACK_GONE when Zalo no longer has it
+ */
+export async function stickerPack(api, packId) {
+    const pack = await packInfo(api, packId);
+    if (!pack) throw new Error(`STICKER_PACK_GONE: Zalo no longer has sticker pack ${packId}.`);
+    const found = await api.getStickerCategoryDetail(Number(packId));
+    const stickers = (Array.isArray(found) ? found : []).map(shownSticker).filter((s) => s.stickerId !== null);
+    return { packId, name: pack.name, count: stickers.length, stickers };
+}
+
 /** How many stickers a detailed search asks for. */
 export const STICKER_SEARCH_LIMIT = 50;
 
@@ -41,15 +107,7 @@ export const STICKER_SEARCH_LIMIT = 50;
  */
 export async function searchStickers(api, keyword, limit = STICKER_SEARCH_LIMIT) {
     const found = await api.searchSticker(keyword, limit);
-    const text = (v) => (v === undefined || v === null || v === "" ? null : String(v));
-    return (Array.isArray(found) ? found : [])
-        .map((s) => ({
-            stickerId: text(s?.sticker_id ?? s?.stickerId ?? s?.id),
-            categoryId: text(s?.cate_id ?? s?.cateId),
-            type: Number(s?.type) > 0 ? Number(s.type) : null,
-            url: text(s?.stickerWebpUrl || s?.url || s?.stickerUrl),
-        }))
-        .filter((s) => s.stickerId !== null);
+    return (Array.isArray(found) ? found : []).map(shownSticker).filter((s) => s.stickerId !== null);
 }
 
 /**

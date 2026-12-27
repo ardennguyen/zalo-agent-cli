@@ -28,6 +28,7 @@ import {
     getGroupGone,
     clearGroupGone,
     clearSyncState,
+    getSyncState,
     setSyncState,
     setMessageStatus,
     raiseOwnStatusUpTo,
@@ -48,6 +49,13 @@ import { emitConversationGone } from "./conversation-gone.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
 import { aliasSnapshot, nameFor } from "./contact-names.js";
 import { exitReasonOf } from "./group-exit.js";
+import {
+    CONVERSATION_EVENT_TYPE,
+    TOLD_SETTINGS,
+    conversationEvent,
+    groupChangeSentence,
+    isNewOwner,
+} from "./chat-events.js";
 import { recordGroupEventMembers } from "./known-ids.js";
 
 /** THREAD_TYPE.User */
@@ -936,7 +944,7 @@ const NAMES_COUNTED_FROM = 5;
 /**
  * The sentence for a live membership event, in Zalo's own words ("A được B thêm vào nhóm"), or null when Zalo shows
  * none or the event does not say who it is about: no people in it (someone who left quietly), a group's creator joining
- * it, the owner in a list of deputies. The people come from `updateMembers[]`, our own account first; the event names
+ * it, the owner in a list of deputies (alone there, they are the new owner). The people come from `updateMembers[]`, our own account first; the event names
  * who did it by uid only, and one whose name is not known is left out.
  *
  * @param {string} type - the event type, lower case
@@ -948,6 +956,10 @@ export function groupEventSentence(type, data, { threadId, ownId = null }) {
     if (!MEMBERSHIP_EVENTS.has(type)) return null;
     const own = (id) => ownId !== null && String(id) === String(ownId);
     const creator = data?.creatorId ? String(data.creatorId) : "";
+    if (isNewOwner(type, data)) {
+        const name = own(creator) ? "Bạn" : nameFor(creator, data.updateMembers[0].dName);
+        return name ? `${name} đã trở thành trưởng nhóm` : null;
+    }
     const people = (Array.isArray(data?.updateMembers) ? data.updateMembers : [])
         .filter((m) => m?.id && !(type === "add_admin" && String(m.id) === creator))
         .sort((a, b) => Number(own(b.id)) - Number(own(a.id)));
@@ -977,6 +989,79 @@ export function groupEventSentence(type, data, { threadId, ownId = null }) {
 }
 
 /**
+ * Which setting a group's `update_setting` changed: the event carries them all, so they are compared with the ones the
+ * last event of the group carried. Null when that is not known, or another setting changed.
+ *
+ * @param {string} threadId
+ * @param {object} data - the event's data
+ * @returns {{name: string, on: boolean}|null}
+ */
+function changedSetting(threadId, data) {
+    const now = data?.groupSetting;
+    if (!now || typeof now !== "object") return null;
+    const key = `groupSetting:${threadId}`;
+    let before = {};
+    try {
+        before = JSON.parse(getSyncState(key) ?? "{}") ?? {};
+    } catch {
+        /* unreadable: as if this were the first */
+    }
+    const told = Object.fromEntries(
+        TOLD_SETTINGS.filter((s) => now[s] !== undefined && now[s] !== null).map((s) => [s, Number(now[s])]),
+    );
+    setSyncState(key, JSON.stringify({ ...before, ...told }));
+    const name = Object.keys(told).find((s) => before[s] !== undefined && before[s] !== told[s]);
+    return name ? { name, on: told[name] === 1 } : null;
+}
+
+/** Who did a group event, as its sentence starts: "Bạn", a name, or null when it is not known. */
+function eventActor(data, threadId, ownId) {
+    const by = data?.sourceId ?? data?.actorId;
+    if (by === undefined || by === null || by === "") return null;
+    if (ownId !== null && String(by) === String(ownId)) return "Bạn";
+    return nameFor(by) ?? lastSenderNameIn(threadId, by);
+}
+
+/**
+ * Keep a changed auto-delete time or block of sharing as a line of its conversation, as Zalo shows one. It gets the
+ * listener's own kind of id (LIVE_GROUP_EVENT_PREFIX), so it is never taken for a message, and the same change told
+ * twice is one row. A conversation the cache does not know gets none, nor does a change from before its deletion.
+ *
+ * @param {object} ev - an event of ./control-events.js
+ * @param {{ownId?: string|null}} [opts]
+ * @returns {{stored: boolean, msgId?: string, reason?: string}}
+ */
+export function storeConversationEventRow(ev, { ownId = null } = {}) {
+    const threadId = ev?.threadId ? String(ev.threadId) : null;
+    if (!threadId) return { stored: false, reason: "no thread" };
+    try {
+        if (!getThreadType(threadId)) return { stored: false, reason: "an unknown conversation" };
+        const line = conversationEvent(ev, { ownId, nameOf: (id) => nameFor(id) ?? lastSenderNameIn(threadId, id) });
+        if (!line) return { stored: false, reason: "not a line of the conversation" };
+        const ts = Number(ev.ts);
+        if (!(ts > 0)) return { stored: false, reason: "no time" };
+        const cutoff = getThreadDeleteMarker(threadId);
+        if (cutoff !== null && ts <= cutoff)
+            return { stored: false, reason: "from before the conversation's deletion" };
+        const msgId = `${LIVE_GROUP_EVENT_PREFIX}${threadId}:${ts}:${line.event.kind}`;
+        insertMessage({
+            msgId,
+            threadId,
+            senderId: line.event.by ?? "",
+            senderName: "",
+            text: line.text,
+            timestamp: ts,
+            type: CONVERSATION_EVENT_TYPE,
+            raw_data: { src: "listen", msgType: `conv.${line.event.kind}`, convEvent: line.event },
+            has_attachment: false,
+        });
+        return { stored: true, msgId };
+    } catch (e) {
+        return { stored: false, reason: e.message };
+    }
+}
+
+/**
  * Store a live group event as the `group_event` row a sync would store.
  *
  * Written under a `ge:` id, because the event carries no message id (see
@@ -1001,6 +1086,7 @@ export function storeGroupEventRow(event, { ownId = null } = {}) {
         const msgId = `${LIVE_GROUP_EVENT_PREFIX}${threadId}:${ts}:${type}`;
         const groupName = typeof d.groupName === "string" ? d.groupName.trim() : "";
         const isRename = type === "update" && Boolean(groupName);
+        const setting = type === "update_setting" ? changedSetting(String(threadId), d) : null;
         upsertThread({
             threadId: String(threadId),
             type: "group",
@@ -1014,18 +1100,17 @@ export function storeGroupEventRow(event, { ownId = null } = {}) {
             senderId: String(d.sourceId || d.actorId || d.creatorId || ""),
             senderName: "",
             // The sync's text is the phone's localized sentence, which the event
-            // does not carry. A membership change names its people, so say who;
-            // for the rest say what happened rather than invent the wording.
+            // does not carry: the same words, written here (./chat-events.js has those not about members).
             text:
-                type === "update" && d.groupName
-                    ? `[group_event update: ${d.groupName}]`
-                    : (groupEventSentence(type, d, { threadId: String(threadId), ownId }) ?? `[group_event ${type}]`),
+                groupEventSentence(type, d, { threadId: String(threadId), ownId }) ??
+                groupChangeSentence(type, d, { actor: eventActor(d, String(threadId), ownId), setting }) ??
+                `[group_event ${type}]`,
             timestamp: ts,
             type: "group_event",
             raw_data: {
                 src: "listen",
                 msgType: `group.${type}`,
-                groupEvent: { type, isSelf: Boolean(event.isSelf), data: d },
+                groupEvent: { type, isSelf: Boolean(event.isSelf), data: d, ...(setting && { setting }) },
             },
             has_attachment: false,
         });

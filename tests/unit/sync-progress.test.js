@@ -37,6 +37,19 @@ describe("the progress of a restore", () => {
         assert.equal(s.percent, null);
     });
 
+    it("from when the phone may be asked again, only while it is waited for", () => {
+        const f = follow();
+        f.p.asked(600_000, 1_000_000, 1_010_000);
+        assert.equal(cleanProgress(f.now()).resendAt, 1_010_000);
+        f.p.phoneStatus("confirmed");
+        assert.equal(f.now().resendAt, null);
+    });
+
+    it("a sync the phone is too old for has its own code", () => {
+        const refused = "Zalo refused the sync request: this client's protocol version is not supported (-1)";
+        assert.equal(reasonCode("failed", refused), "PHONE_OUTDATED");
+    });
+
     it("confirmed, the list, then a percent counted from the conversations answered for", () => {
         const f = follow();
         f.p.asked(600_000);

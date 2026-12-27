@@ -504,7 +504,8 @@ describe("groups on the wire (wire-groups)", () => {
                     error: { inner: { error_code: code, error_message: "fake" } },
                 });
                 // Red if the code were lost or turned into text: mcp-tools reads e.code for exactly these.
-                assert.deepEqual(rec.own.error, { message: "fake", code }, `${method} ${code}`);
+                const message = code === 166 ? "fake (not_authorized, code 166)" : "fake";
+                assert.deepEqual(rec.own.error, { message, code }, `${method} ${code}`);
             }
         });
     });

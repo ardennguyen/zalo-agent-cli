@@ -12,6 +12,9 @@
  *                                   429 JOBS_BUSY when the host runs its maximum
  *     GET  /jobs/<jobId>            one job
  *     POST /jobs/<jobId>/cancel     stop a running job (SIGINT: the commands stop cleanly and a re-run resumes)
+ *     POST /jobs/<jobId>/resend     ask the phone again while the job waits for its answer: 202 with the job, 409
+ *                                   RESEND_TOO_SOON {waitMs} or RESEND_NOT_WAITING. The account's daemon asks; a
+ *                                   sync that runs on a socket of its own (no daemon) cannot be told to
  *
  * Kinds:
  *
@@ -231,6 +234,8 @@ export function parseJobResult(stdout) {
  * @param {object} args
  * @param {(args: string[]) => {done: Promise<{code: number, stdout: string, stderr: string}>, cancel: () => void}} args.startCli
  *   run this CLI as a child; `cancel` interrupts it
+ * @param {(ownId: string) => Promise<{waiting?: boolean, waitMs?: number}|null>} [args.askPhoneAgain] - has the
+ *   account's daemon ask the phone again for its waiting restore; null without a daemon
  * @param {(event: object) => void} [args.publish] - the controller's SSE and webhook
  * @param {(line: string) => void} [args.log]
  * @param {() => number} [args.now]
@@ -239,6 +244,7 @@ export function parseJobResult(stdout) {
  */
 export function createFleetJobs({
     startCli,
+    askPhoneAgain = async () => null,
     publish = () => {},
     log = () => {},
     now = Date.now,
@@ -331,6 +337,22 @@ export function createFleetJobs({
         publish({ event: "job", accountId: job.accountId, job: view(job) });
     }
 
+    /** Have the phone asked again for a job that waits for its answer, and answer the request. */
+    async function resend(job, res, ctx) {
+        const refuse = (code, error, more = {}) => send(res, 409, { error, code, ...more, job: view(job) });
+        const notWaiting = "the job is not waiting for the phone";
+        // The job's own progress decides first: the daemon may hold a restore someone else started.
+        if (job.progress?.phase !== "waiting-for-phone") return refuse("RESEND_NOT_WAITING", notWaiting);
+        const r = await askPhoneAgain(job.accountId).catch(() => null);
+        if (!r?.waiting) return refuse("RESEND_NOT_WAITING", notWaiting);
+        if (r.waitMs > 0) {
+            const s = Math.ceil(r.waitMs / 1000);
+            return refuse("RESEND_TOO_SOON", `the phone was just asked; try again in ${s} s`, { waitMs: r.waitMs });
+        }
+        log(`[fleet] job ${job.id} asks the phone again (${ctx.who} ${ctx.ip})`);
+        send(res, 202, view(job));
+    }
+
     /**
      * Serve `/jobs[...]` for an account the controller has already checked.
      *
@@ -342,9 +364,9 @@ export function createFleetJobs({
      * @returns {boolean} false for a path that is not a jobs route
      */
     function handle(ownId, rest, req, res, ctx) {
-        const m = /^\/jobs(?:\/([^/]+)(\/cancel)?)?$/.exec(rest);
+        const m = /^\/jobs(?:\/([^/]+)(\/cancel|\/resend)?)?$/.exec(rest);
         if (!m) return false;
-        const [, jobId, cancel] = m;
+        const [, jobId, action] = m;
         if (!jobId) {
             if (req.method === "GET") {
                 send(res, 200, { accountId: ownId, jobs: (byAccount.get(ownId) ?? []).map(view) });
@@ -420,7 +442,7 @@ export function createFleetJobs({
             send(res, 404, { error: "no such job for this account", code: "JOB_NOT_FOUND" });
             return true;
         }
-        if (!cancel) {
+        if (!action) {
             if (req.method !== "GET") {
                 send(res, 405, { error: "GET only", code: "METHOD_NOT_ALLOWED" });
                 return true;
@@ -435,6 +457,10 @@ export function createFleetJobs({
         const entry = live.get(jobId);
         if (!entry) {
             send(res, 409, { error: "the job has ended", code: "JOB_ENDED", job: view(job) });
+            return true;
+        }
+        if (action === "/resend") {
+            void resend(job, res, ctx);
             return true;
         }
         entry.cancelled = true;

@@ -48,7 +48,7 @@ carries a bullet, delete it here; when the list is empty, delete this file.
 - `zalo_label` `create`: the default color is the first palette color no label uses; a name another label already has
   (ignoring case and diacritics) is refused. `create`, `rename` and `delete` reply `{labelId, text, color, emoji}` with
   the new version; when the list changed meanwhile they read it again and retry once.
-- `zalo_read` `sticker-category` reads one sticker category (zalo_sticker only searches and details).
+- `zalo_read` `sticker-category` reads one sticker category (as `zalo_sticker` `pack`).
 - `zalo_group` `settings` flags are the CLI's `group settings --<flag>` / `--no-<flag>`.
 - Per-action levels of the Behaviour rules for the board tools: `zalo_reminder` list, info, responses read; create and
   answer are answering (`reply`); edit, remove change what is there (`full`). `zalo_note` list reads; create is `reply`; edit,

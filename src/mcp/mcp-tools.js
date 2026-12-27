@@ -89,7 +89,7 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinOfRow } from "../core/message-pin.js";
-import { assertWithin } from "../core/account-limits.js";
+import { assertRecall, assertWithin } from "../core/account-limits.js";
 import { addPollOptions, createPoll, newPollError, pollVoters } from "../core/polls.js";
 import {
     PIN_ITEM_KINDS,
@@ -107,7 +107,10 @@ import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefus
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
 import { mutualGroupsOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
-import { conversationDetails, listMarks } from "../core/conversation-list.js";
+import { chatEventOf } from "../core/chat-events.js";
+import { storedBlockSharing } from "../core/block-sharing.js";
+import { strangerWarning } from "../core/stranger-rank.js";
+import { conversationDetails, listMarks, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
 import "../core/local-reads.js";
@@ -375,6 +378,38 @@ function sendModes(val) {
         val.bankCard && "bankCard",
         val.qrTransfer && "qrTransfer",
     ].filter(Boolean);
+}
+
+/** When a cached message of a conversation was sent (epoch ms), or null. */
+function cachedSentAt(threadId, msgId) {
+    try {
+        const row = getMessageForAction(msgId);
+        return row && String(row.threadId) === String(threadId) ? Number(row.timestamp) || null : null;
+    } catch {
+        return null; // no db open in this process
+    }
+}
+
+/**
+ * The phone number to put on a contact card, as Zalo shows it to this account.
+ *
+ * @param {object} api
+ * @param {string} userId
+ * @returns {Promise<string>}
+ * @throws {Error} starting with CARD_NO_PHONE when this account does not see the number
+ */
+async function cardPhoneOf(api, userId) {
+    const own = String(userId) === ownIdOf(api);
+    const info = own ? await api.fetchAccountInfo() : await api.getUserInfo(userId);
+    const profile = own ? (info?.profile ?? info) : (info?.changed_profiles ?? info?.unchanged_profiles)?.[userId];
+    const phone = String(profile?.phoneNumber ?? "").trim();
+    if (!phone) {
+        throw new Error(
+            "CARD_NO_PHONE: Zalo does not show this person's phone number to this account. Nothing was sent; " +
+                "leave out `cardPhone` to send the card without it.",
+        );
+    }
+    return phone;
 }
 
 /** How a refusal tells an agent to supply a message's cliMsgId itself. */
@@ -712,6 +747,8 @@ function cachedHistoryRow(m, cloudOwnId = null, details = false, account = { own
         ...(m.type === "deleted" && removalOf(m)),
         ...messageExtras(m),
     };
+    const event = chatEventOf(m, account.ownId);
+    if (event) row.event = event;
     return details ? addDetails(row, m) : row;
 }
 
@@ -759,28 +796,6 @@ function inCloudIndex(m, ownId) {
         return lookupCloudBackup(m.msgId, messageZKey(m, ownId)).found;
     } catch {
         return false; // no index to ask
-    }
-}
-
-/**
- * How a removed message was removed, from its tombstone (src/core/db.js); `recall` when the record does not say.
- *
- * @param {object} m - a cached row
- * @returns {{removed: "recall"|"delete-for-me"|"delete-for-everyone", removedBy?: object}}
- */
-function removalOf(m) {
-    try {
-        const raw = typeof m.raw_data === "string" ? JSON.parse(m.raw_data) : m.raw_data;
-        if (raw?.removedAs !== "delete-for-everyone") {
-            return { removed: raw?.removedAs === "delete-for-me" ? "delete-for-me" : "recall" };
-        }
-        const userId = raw.removedBy ?? null;
-        return {
-            removed: "delete-for-everyone",
-            removedBy: userId ? { userId, ...personNameFields(userId, null) } : null,
-        };
-    } catch {
-        return { removed: "recall" };
     }
 }
 
@@ -1689,6 +1704,7 @@ export function registerTools(
                         ),
                     link: z.string().url().optional().describe("URL sent as a link preview card"),
                     cardUserId: z.string().min(1).optional().describe("User id whose contact card to send"),
+                    cardPhone: z.boolean().optional().describe("With `cardUserId`: with their phone number"),
                     sticker: z
                         .string()
                         .min(1)
@@ -1740,7 +1756,7 @@ export function registerTools(
                         .strict()
                         .optional()
                         .describe("VietQR transfer image; `text` replaces its caption"),
-                    threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
+                    threadType: z.enum(["dm", "group"]).optional().describe("Omit: the stored type"),
                     quoteMsgId: z.string().optional().describe("msgId of a cached message to quote (needs `text`)"),
                     format: z
                         .enum(["markdown", "plain"])
@@ -1803,6 +1819,7 @@ export function registerTools(
                     (val) => !["important", "urgent"].includes(val.urgency) || quotable(val),
                     `\`urgency\` ${TEXT_ONLY}`,
                 )
+                .refine((val) => !val.cardPhone || Boolean(val.cardUserId), "cardPhone goes with cardUserId")
                 .refine(
                     (val) => !(val.text && val.cardUserId),
                     "A contact card carries no text: send the text as its own message",
@@ -1837,6 +1854,7 @@ export function registerTools(
                     files,
                     link,
                     cardUserId,
+                    cardPhone,
                     sticker,
                     stickerId,
                     voiceUrl,
@@ -2099,13 +2117,19 @@ export function registerTools(
                     }
 
                     if (cardUserId) {
-                        const result = await api.sendCard({ userId: cardUserId }, threadId, Number(threadType));
+                        const phoneNumber = cardPhone ? await cardPhoneOf(api, cardUserId) : null;
+                        const result = await api.sendCard(
+                            { userId: cardUserId, ...(phoneNumber && { phoneNumber }) },
+                            threadId,
+                            Number(threadType),
+                        );
                         const messageId = result?.msgId ?? result?.message?.msgId ?? null;
                         const cliMsgId = result?.cliMsgId ?? result?.message?.cliMsgId ?? null;
                         return ok({
                             success: true,
                             kind: "card",
                             cardUserId,
+                            ...(phoneNumber && { cardPhone: true }),
                             msgId: messageId,
                             ...(cliMsgId !== null && { cliMsgId: String(cliMsgId) }),
                             threadType: threadTypeName(threadType),
@@ -2475,7 +2499,7 @@ export function registerTools(
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
-                threadType: z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type"),
+                threadType: z.enum(["dm", "group"]).optional().describe("Omit: the stored type"),
                 limit: z.number().int().min(1).optional().describe("Page size (omit for all)"),
                 scan: z
                     .number()
@@ -2979,7 +3003,7 @@ export function registerTools(
     );
 
     // The threadType parameter of the message actions, worded as the send's is.
-    const threadTypeSchema = z.enum(["dm", "group"]).optional().describe("dm or group; omit to use the stored type");
+    const threadTypeSchema = z.enum(["dm", "group"]).optional().describe("Omit: the stored type");
     const cliMsgIdSchema = z
         .string()
         .min(1)
@@ -3062,7 +3086,17 @@ export function registerTools(
             description:
                 "Recall one of your own messages for everyone (Zalo allows it only for a while after sending). Guarded: `dryRun`, `confirm`. Needs `msgId` and `cliMsgId` (from the send reply or the cache). To delete from your own view, or as a group admin, use zalo_delete_message.",
             inputSchema: z.object({
-                msgId: z.string().min(1).describe("msgId of your message (from zalo_send_message or zalo_get_history)"),
+                msgId: z
+                    .string()
+                    .min(1)
+                    .optional()
+                    .describe("Your message (from zalo_send_message or zalo_get_history)"),
+                msgIds: z
+                    .array(z.string().min(1))
+                    .min(1)
+                    .max(200)
+                    .optional()
+                    .describe("Instead of `msgId`: several cached ones"),
                 threadId: z.string().min(1).describe("The message's conversation; `me` = My Documents"),
                 threadType: threadTypeSchema,
                 cliMsgId: cliMsgIdSchema,
@@ -3071,46 +3105,75 @@ export function registerTools(
                 dryRun: dryRunInput("the recall"),
             }),
         },
-        async ({ msgId, threadId: threadIdIn, threadType: threadTypeIn, cliMsgId, confirm, dryRun, ticket }, extra) => {
+        async (
+            { msgId, msgIds, threadId: threadIdIn, threadType: threadTypeIn, cliMsgId, confirm, dryRun, ticket },
+            extra,
+        ) => {
+            if (Boolean(msgId) === Boolean(msgIds)) return err("Give msgId, or msgIds for several messages.");
+            if (msgIds && cliMsgId)
+                return err("cliMsgId goes with one msgId; several messages take theirs from the cache.");
             const thread = actionThread(api, threadIdIn, threadTypeIn);
             if (thread.error) {
                 console.error("[mcp-tools] zalo_undo refused:", thread.error);
                 return err(thread.error);
             }
             const { threadId, threadType } = thread;
+            const ids = msgIds ? [...new Set(msgIds)] : [msgId];
+            /** One message's recall; `target` is its {cliMsgId}. */
+            const recall = async (id, target) => {
+                // A group recall carries the group's own visibility, from the thread cache or Zalo, as `msg undo`.
+                const payload = await undoPayload(
+                    api,
+                    { msgId: id, cliMsgId: target.cliMsgId },
+                    threadId,
+                    Number(threadType),
+                    { cache: nameCache },
+                );
+                await api.undo(payload, threadId, Number(threadType));
+            };
             try {
                 // `msg undo`'s own resolution: the caller's id, else the cache's.
-                const target = recallCliMsgId({ msgId, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT });
-                if (target.error) {
-                    console.error("[mcp-tools] zalo_undo refused:", target.error);
-                    return err(target.error);
+                const targets = ids.map((id) =>
+                    recallCliMsgId({ msgId: id, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT }),
+                );
+                const unknown = targets.findIndex((t) => t.error);
+                if (unknown >= 0) {
+                    const why = `${msgIds ? `Message ${ids[unknown]}: ` : ""}${targets[unknown].error}`;
+                    console.error("[mcp-tools] zalo_undo refused:", why);
+                    return err(why);
                 }
+                assertRecall(
+                    api,
+                    ids.map((id) => cachedSentAt(threadId, id)),
+                );
                 const held = await gate(
                     "msg.undo",
-                    { msgId, threadId, cliMsgId: target.cliMsgId },
+                    msgIds ? { msgIds: ids, threadId } : { msgId, threadId, cliMsgId: targets[0].cliMsgId },
                     { confirm, dryRun, ticket },
                     extra,
                 );
                 if (held) return held;
-                // A group recall carries the group's own visibility, from the thread cache or Zalo, as `msg undo`.
-                const payload = await undoPayload(
-                    api,
-                    { msgId, cliMsgId: target.cliMsgId },
-                    threadId,
-                    Number(threadType),
-                    {
-                        cache: nameCache,
-                    },
-                );
-                await api.undo(payload, threadId, Number(threadType));
-                return ok({
-                    success: true,
-                    msgId,
-                    cliMsgId: target.cliMsgId,
+                const where = {
                     threadId,
                     threadType: threadTypeName(threadType),
                     ...(thread.notice && { notice: thread.notice }),
-                });
+                };
+                if (!msgIds) {
+                    await recall(msgId, targets[0]);
+                    return ok({ success: true, msgId, cliMsgId: targets[0].cliMsgId, ...where });
+                }
+                // One after the other, as Zalo has no request for several; one refused does not stop the rest.
+                const results = [];
+                for (const [i, id] of ids.entries()) {
+                    try {
+                        await recall(id, targets[i]);
+                        results.push({ msgId: id, success: true });
+                    } catch (e) {
+                        console.error("[mcp-tools] zalo_undo error:", e.message);
+                        results.push({ msgId: id, success: false, error: e.message });
+                    }
+                }
+                return ok({ success: results.every((r) => r.success), ...where, results });
             } catch (e) {
                 console.error("[mcp-tools] zalo_undo error:", e.message);
                 return err(e.message);
@@ -3226,6 +3289,7 @@ export function registerTools(
                     threads.map((t) => String(t.threadId)),
                 );
                 const stateOf = include?.includes("state") ? conversationStateReader() : null;
+                const blocked = storedBlockSharing();
                 const conversations = threads.map((t) => {
                     const isGroup = t.type === "group";
                     const ts = Number(t.lastUpdate) || null;
@@ -3247,7 +3311,7 @@ export function registerTools(
                         lastActivity: ts,
                         lastActivityAt: ts ? new Date(ts).toISOString() : null,
                         readState: describeReadState(reads.get(id)),
-                        ...conversationDetails(t, { ownId: ownIdOf(api), read: reads.get(id) }),
+                        ...conversationDetails(t, { ownId: ownIdOf(api), read: reads.get(id), blocked }),
                         ...stateOf?.(id),
                         ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id) })),
                         ...(avatarUrl && { avatarUrl }),
@@ -3320,6 +3384,11 @@ export function registerTools(
                         .describe(
                             "Cancel this running job (messages, media stop at once; others report cancelRequested)",
                         ),
+                    resend: z
+                        .string()
+                        .uuid()
+                        .optional()
+                        .describe("Waiting job: ask the phone again (from `progress.resendAt`)"),
                     stage: z
                         .enum(SYNC_STAGES)
                         .default("messages")
@@ -3371,7 +3440,7 @@ export function registerTools(
                     "Choose days or from, not both",
                 )
                 .refine(
-                    (value) => value.cancelJobId !== undefined || value.requestId !== undefined,
+                    (value) => [value.cancelJobId, value.requestId, value.resend].some((v) => v !== undefined),
                     "requestId is required to start a sync",
                 )
                 .refine((value) => {
@@ -3395,10 +3464,11 @@ export function registerTools(
                 }, "An option was given for a stage it does not apply to: each option's description names its stages"),
             annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
         },
-        async ({ cancelJobId, ...args }, ctx) => {
+        async ({ cancelJobId, resend, ...args }, ctx) => {
             try {
                 if (!syncJobs) throw new Error("Sync is unavailable in this server; restart with a compatible engine.");
                 if (cancelJobId) return ok(syncJobs.cancel(cancelJobId));
+                if (resend) return ok(syncJobs.resend(resend));
                 const job = syncJobs.start(args);
                 // A client that declared the tasks extension gets the job as a task (polled with tasks/get, stopped
                 // with tasks/cancel); every other client polls zalo_sync_status.
@@ -3633,6 +3703,7 @@ export function registerTools(
                     displayName: personNameFields(userId, changed).displayName ?? (cachedDisplayName(userId) || null),
                     avatar: changed?.avatar || null,
                     mutualGroups: await shared(userId),
+                    ...(await strangerWarning(api, userId, changed)),
                     profile: changed || info || null,
                 });
             } catch (e) {

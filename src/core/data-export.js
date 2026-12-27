@@ -94,7 +94,8 @@ export function sweepExportTemps(dir) {
  *   folder by default: private)
  * @param {{N: number, r: number, p: number}} [args.kdf]
  * @returns {Promise<{file: string, bytes: number, encryption: string, messages: number, hiddenChats: string,
- *   hiddenThreads: number, kdf?: object}>}
+ *   hiddenThreads: number, blockedSharing: number|null, kdf?: object}>} `blockedSharing`: how many conversations were
+ *   left out because they block sharing, null when that is not known
  */
 export async function buildExport({
     dbFile,
@@ -114,6 +115,7 @@ export async function buildExport({
         messages: r.messages,
         hiddenChats: excludeThreadIds.length ? "excluded" : hiddenIds.length ? "included" : "none",
         hiddenThreads: r.hiddenThreads,
+        blockedSharing: r.blockedSharing,
         ...extra,
     });
     if (encryption === "plaintext" || encryption === "account") {
@@ -121,6 +123,7 @@ export async function buildExport({
             plaintext: encryption === "plaintext",
             excludeThreadIds,
             exportInfo,
+            leaveOutBlocked: true,
         });
         return summary(r);
     }
@@ -134,7 +137,7 @@ export async function buildExport({
     sweepExportTemps(dir);
     const tmp = join(dir, `${TEMP_PREFIX}${process.pid}-${randomBytes(6).toString("hex")}.db`);
     try {
-        const r = copyDatabase(dbFile, tmp, { plaintext: true, excludeThreadIds, exportInfo });
+        const r = copyDatabase(dbFile, tmp, { plaintext: true, excludeThreadIds, exportInfo, leaveOutBlocked: true });
         const enc = await encryptExportFile(tmp, out, password, kdf ? { kdf } : {});
         return summary(r, { kdf: enc.kdf });
     } finally {
@@ -235,6 +238,7 @@ export function createExportApi({
                   messages: job.result.messages,
                   hiddenChats: job.result.hiddenChats,
                   hiddenThreads: job.result.hiddenThreads,
+                  blockedSharing: job.result.blockedSharing,
                   ...(job.result.kdf ? { kdf: job.result.kdf } : {}),
               }
             : {}),

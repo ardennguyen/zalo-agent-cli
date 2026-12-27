@@ -34,7 +34,8 @@ các lô được lưu ở đâu, bao nhiêu transaction và transaction dài nh
 (`waiting-for-phone`, `preparing`, `running`, `paused` khi Zalo trên điện thoại đang nghỉ,
 rồi `done`, `nothing-to-do`, `cancelled` hoặc `failed`), `percent` cùng `done` và `total`
 (số hội thoại điện thoại đã trả lời; `null` khi chưa biết, không bao giờ đoán), `askedAt`
-và `askEndsAt` (lúc hỏi điện thoại và lúc yêu cầu đó hết hạn), `confirmedAt`, `pausedAt`,
+và `askEndsAt` (lúc hỏi điện thoại và lúc yêu cầu đó hết hạn), `resendAt` (từ lúc nào có thể
+hỏi lại bằng `zalo_sync` chỉ với `resend: <jobId>`), `confirmedAt`, `pausedAt`,
 `complete` và `code`; thời gian là epoch ms. Các bước media và boards đếm tệp và hội thoại
 theo cùng cách.
 

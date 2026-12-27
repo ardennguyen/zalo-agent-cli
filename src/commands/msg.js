@@ -45,6 +45,7 @@ import {
 import { addDetails, messageExtras, withReactions } from "../core/message-extras.js";
 import { withReceipts } from "../core/message-receipts.js";
 import { findSticker, fullSticker, searchStickers } from "../core/stickers.js";
+import { chatEventOf } from "../core/chat-events.js";
 import { forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { fetchMemberNames } from "../core/group-members.js";
@@ -328,6 +329,7 @@ function accountIds(api, ownId) {
  */
 function cachedHistoryRow(m, details = false, account = { ownId: null }) {
     const mediaCloud = cloudPlaceOf(m, account);
+    const event = chatEventOf(m, account.ownId);
     return {
         msgId: m.msgId,
         threadId: m.threadId,
@@ -339,6 +341,7 @@ function cachedHistoryRow(m, details = false, account = { ownId: null }) {
         mediaCached: Boolean(m.localPath),
         ...(m.has_attachment && { hasAttachment: true }),
         ...(mediaCloud && { mediaCloud }),
+        ...(event && { event }),
         ...rowFields(m, details),
     };
 }

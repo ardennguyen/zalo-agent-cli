@@ -6,6 +6,7 @@
  * uploaded and nothing needs to be downloaded first. When that address no longer works, a downloaded copy is uploaded
  * instead (the caller's `resendLocal`: the CLI and the daemon upload in different ways).
  */
+import { assertSharingAllowed } from "./block-sharing.js";
 import { cachedCliMsgId, forwardContent, parseRawData, resolveSenderUid } from "./cached-message.js";
 import { getThreadType } from "./db.js";
 import { mediaPlainSize } from "./keystore/media-seal.js";
@@ -290,9 +291,10 @@ function refusal(row) {
  *   `resendLocal` uploads the downloaded copy; null when there is none
  * @returns {Promise<{kind: string, sent: Array<{msgId: string, cliMsgId: string|null}>, uploaded?: true,
  *   result: object}>} `uploaded`: the address no longer worked and the downloaded copy went instead
- * @throws {Error} when the message cannot be forwarded, or Zalo refuses it
+ * @throws {Error} when the message cannot be forwarded, its conversation blocks sharing, or Zalo refuses it
  */
 export async function forwardCached(api, row, { threadId, type, ownId, resendLocal }) {
+    await assertSharingAllowed(api, row.threadId);
     const { action, rawParams } = partsOf(row);
     // A shared contact is stored as a link; only its action says otherwise. Zalo sends it again as a new card.
     if (action === "recommened.user") {

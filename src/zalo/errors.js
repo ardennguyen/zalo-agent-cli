@@ -148,7 +148,18 @@ const REASONS = new Map([
     [119, "blocked"], // the other person blocked this account
     [215, "blocked"],
     [136, "you_blocked_them"],
-    ...[120, 122, 124, 206].map((code) => [code, "strangers_refused"]),
+    [120, "stranger_banned"], // this account may not write to strangers for now
+    [122, "strangers_refused"], // the person takes no messages from strangers
+    [124, "request_pending"], // the friend request is not accepted yet
+    [206, "file_to_stranger"],
+    [205, "file_to_page"],
+    [204, "file_type"],
+    [804, "stranger_quota"], // no more replies to this person until a time the answer may name
+    [164, "not_member"],
+    [166, "not_authorized"],
+    [182, "group_locked"],
+    [211, "old_app"], // the other side's Zalo is too old for it
+    [268, "pins_full"],
     [125, "not_allowed"],
     [126, "account_deactivated"],
     ...[127, 221].map((code) => [code, "rate_limited"]),
@@ -192,8 +203,28 @@ function localizedText(value, language) {
 }
 
 /**
+ * When a `stranger_quota` refusal ends: the `bannedExpireTimestamp` (ms) of its `data`, which may be JSON text.
+ *
+ * @param {unknown} data - the envelope's `data`
+ * @returns {string|null} ISO time, null when the answer names none
+ */
+function quotaEnd(data) {
+    let d = data;
+    if (typeof d === "string") {
+        try {
+            d = JSON.parse(d);
+        } catch {
+            return null;
+        }
+    }
+    const at = new Date(Number(d?.bannedExpireTimestamp) || NaN);
+    return Number.isNaN(at.getTime()) || at.getTime() <= 0 ? null : at.toISOString();
+}
+
+/**
  * The error of an answer that says no: Zalo's own words, in the session's language when it sent them so, and for a
  * refusal with a stable reason also that word and the number, `<words> (blocked, code 119)`, with the word on `.reason`.
+ * One that ends by itself says when, `<words> (stranger_quota, code 804, until <ISO time>)`, also on `.until`.
  *
  * @param {{error_code?: number|string, error_message?: string|null, error_message_localized?: object|string,
  *   data?: any}} env - the envelope
@@ -208,12 +239,14 @@ export function errorFromEnvelope(env, language) {
         env?.error_message ??
         `Zalo answered error ${env?.error_code}`;
     const reason = errorReason(n);
+    const until = reason === "stranger_quota" ? quotaEnd(env?.data) : null;
     const err = new ZaloApiError(
-        reason ? `${words} (${reason}, code ${n})` : words,
+        reason ? `${words} (${reason}, code ${n}${until ? `, until ${until}` : ""})` : words,
         Number.isFinite(n) ? n : null,
         env?.data ?? undefined,
     );
     if (reason) err.reason = reason;
+    if (until) err.until = until;
     return err;
 }
 

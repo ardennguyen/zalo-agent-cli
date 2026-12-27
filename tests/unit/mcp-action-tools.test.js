@@ -79,7 +79,7 @@ after(() => {
 /**
  * A fake session. A method call is recorded in `calls` and answered from `answers` (a value, an Error to throw, or a
  * function of the arguments). The actions built on Zalo's transport (pin, archive, the seen receipt, group settings,
- * invite info) reach `polyfill`, recorded in `http`.
+ * invite info) reach `polyfill`, recorded in `http` and answered with `answers.http`.
  */
 function fakeApi(answers = {}) {
     const calls = [];
@@ -102,7 +102,7 @@ function fakeApi(answers = {}) {
                     headers: { get: () => null },
                     json: async () => ({
                         error_code: 0,
-                        data: sealSession(KEY, JSON.stringify({ error_code: 0, data: { ok: 1 } })),
+                        data: sealSession(KEY, JSON.stringify({ error_code: 0, data: answers.http ?? { ok: 1 } })),
                     }),
                 };
             },
@@ -119,6 +119,7 @@ function fakeApi(answers = {}) {
             group: host("group"),
             group_cloud_message: host("gcm"),
             friend: host("friend"),
+            sticker: host("sticker"),
         },
     };
     const api = new Proxy(base, {
@@ -316,6 +317,13 @@ const HAPPY = {
             { searchSticker: [{ sticker_id: 7, cate_id: 8, type: 1 }] },
         ],
         ["detail", { stickerIds: ["1"] }, "getStickersDetail"],
+        ["packs", {}, "http"],
+        [
+            "pack",
+            { packId: "9" },
+            "getStickerCategoryDetail",
+            { http: { id: 9, name: "Mèo" }, getStickerCategoryDetail: [{ id: 7, cateId: 9, type: 1 }] },
+        ],
     ],
     zalo_link: [
         ["preview", { url: "https://example.com/a" }, "parseLink", { parseLink: { data: { title: "T" } } }],

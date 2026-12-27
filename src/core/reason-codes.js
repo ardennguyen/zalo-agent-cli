@@ -14,6 +14,7 @@
  * | `PHONE_LOW_STORAGE` | the phone has no room to prepare the sync |
  * | `PHONE_IDLE`        | Zalo went idle on the phone and stopped answering |
  * | `PHONE_SIGNED_OUT`  | the phone is signed out of Zalo (not this account's login here: `NOT_SIGNED_IN`) |
+ * | `PHONE_OUTDATED`    | Zalo on the phone (or this engine) is too old for this sync |
  * | `PHONE_NOT_CONFIRMED` | nobody confirmed on the phone before the request ended |
  * | `NO_SPACE`          | the disk on this side is full |
  * | `RATE_LIMITED`      | Zalo asked to slow down |
@@ -34,6 +35,7 @@ const PATTERNS = [
     ["PHONE_BUSY", /your phone is busy/i],
     ["PHONE_LOW_STORAGE", /your phone is low on storage/i],
     ["PHONE_SIGNED_OUT", /your phone is signed out of Zalo/i],
+    ["PHONE_OUTDATED", /protocol version is not supported/i],
     ["PHONE_IDLE", /your phone went idle/i],
     ["NO_SPACE", /ENOSPC|no space left|SQLITE_FULL|database or disk is full/i],
     ["DB_BUSY", /database is locked|SQLITE_BUSY|database is busy/i],

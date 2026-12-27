@@ -445,6 +445,41 @@ describe("a restore against the fake phone", () => {
             assert.equal(lastRun().unfinished, false, "nobody confirmed: nothing was left half done");
         });
 
+        it("the phone is asked again as a new request, not twice within the pause, and never once it answered", async () => {
+            const ctl = new AbortController();
+            const control = {};
+            const answers = [];
+            const asks = [];
+            const { result, phone } = await run(
+                { outcome: "silent" },
+                {
+                    signal: ctl.signal,
+                    control,
+                    waitMs: 600_000,
+                    onStatus: (e) => {
+                        const at = e.progress?.askedAt;
+                        if (!at || asks.some((p) => p.askedAt === at)) return;
+                        asks.push(e.progress);
+                        // After the request is written down: the wait for the phone starts on this turn.
+                        setImmediate(() => {
+                            answers.push(control.resend?.());
+                            if (asks.length === 2) ctl.abort();
+                            else answers.push(control.resend?.());
+                        });
+                    },
+                },
+            );
+            assert.equal(result.reason, "cancelled");
+            assert.deepEqual(answers[0], { waiting: true, waitMs: 0 }, "the first time at once");
+            assert.ok(answers[1].waitMs > 0, "a second tap asks nothing more");
+            assert.ok(answers[2].waitMs > 5000, "then only after the pause");
+            assert.equal(phone.requests.length, 2);
+            assert.notEqual(phone.requests[0].syncId, phone.requests[1].syncId);
+            assert.ok(asks[1].resendAt > asks[1].askedAt);
+            assert.equal(phone.releases.length, 2, "both sessions are released at the end");
+            assert.equal(control.resend, null, "nothing to ask again once the run is over");
+        });
+
         it("a signal that was already stopped asks for nothing at all", async () => {
             const ctl = new AbortController();
             ctl.abort();

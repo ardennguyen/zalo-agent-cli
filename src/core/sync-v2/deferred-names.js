@@ -28,7 +28,7 @@ import {
     rekeyOpaqueDm,
     upsertThread,
 } from "../db.js";
-import { fillInSlices } from "./slices.js";
+import { fillInSlices, stepPause } from "./slices.js";
 import { callRead } from "../../zalo/reads.js";
 
 /** Ids one step of the fill-in asks for; what it brought is stored before the next. */
@@ -167,6 +167,7 @@ export async function fillDeferredNames(
     // In steps, each kept as it is done: a limit (or a stop) part way loses nothing. Within one, at most FILL_CHUNK
     // rows of one sender per transaction (./slices.js): one sender can have tens of thousands of rows.
     for (let at = 0; at < queued.opaque.length && !resting(); at += LOOKUP_STEP) {
+        if (at) await stepPause(); // the slices hand the loop back within a step, not between two
         const step = queued.opaque.slice(at, at + LOOKUP_STEP);
         const users = await resolveUsers(api, step, log, { signal, names: false, pace });
         const found = step.map((id) => [id, users.get(id)]).filter(([, u]) => numeric(u));
@@ -187,6 +188,7 @@ export async function fillDeferredNames(
     const titles = new Set(untitled);
     const wanted = [...new Set([...titles, ...uidsLeft])].filter((id) => !nameless.has(id));
     for (let at = 0; at < wanted.length && !resting(); at += LOOKUP_STEP) {
+        if (at) await stepPause();
         const step = wanted.slice(at, at + LOOKUP_STEP);
         const names = lookupNames ? await lookupNames(step) : await namesOf(api, step, log, signal, pace);
         const named = step.map((uid) => [uid, names.get(uid)]).filter(([, name]) => name);

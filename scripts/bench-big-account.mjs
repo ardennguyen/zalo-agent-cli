@@ -195,7 +195,7 @@ const api = {
 };
 const requests = () => Object.values(asked).reduce((a, b) => a + b, 0);
 
-const round = (x) => Math.round(x * 10) / 10;
+const round = (x) => Math.round(x * 100) / 100;
 const time = async (fn) => {
     const t0 = performance.now();
     const value = await fn();
@@ -298,6 +298,28 @@ await part("marks (mentions again)", () => {
     for (const t of listed) listMarks(t, { ownId: OWN, read: reads.get(String(t.threadId)) });
 });
 daemon.stop();
+
+/** What the two unread indexes cost: the first open of a database that has none, and a message stored with and without. */
+const INDEXES = ["idx_messages_unread", "idx_messages_mentions"];
+const store = (from) => {
+    for (let i = from; i < from + 2000; i++) {
+        const t = threads[i % threads.length];
+        db.insertMessage({
+            msgId: String(8_000_000_000_000 + i),
+            threadId: t.id,
+            senderId: t.id,
+            senderName: "Ten Zalo",
+            text: "xin chao",
+            timestamp: START + (N.messages + i) * STEP_MS,
+            type: "text",
+            raw_data: { src: "listen", cliMsgId: String(i) },
+        });
+    }
+};
+const cost = { "store a message, with the indexes": round((await time(() => store(0))).ms / 2000) };
+for (const name of INDEXES) open.exec(`DROP INDEX ${name}`);
+cost["store a message, without"] = round((await time(() => store(2000))).ms / 2000);
+cost["first open of an older database"] = round((await time(reopen)).ms);
 console.error = quiet;
 
 const unread = [...reads.values()].map((r) => r.unreadAfter ?? 0);
@@ -309,6 +331,7 @@ const out = {
     startMs: round(started.ms),
     calls: results,
     parts,
+    cost,
 };
 if (values.json) console.log(JSON.stringify(out, null, 2));
 else {
@@ -316,5 +339,6 @@ else {
     console.log(`open ${out.openMs} ms, names read at start ${out.startMs} ms`);
     console.table(results);
     console.table(parts);
+    console.table(cost);
 }
 process.exit(values.check && missed ? 1 : 0);

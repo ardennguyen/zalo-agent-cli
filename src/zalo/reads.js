@@ -16,6 +16,7 @@
  */
 import { CallError, CallUsageError, arg, buildCall, list, num, runCall } from "./web-call.js";
 import { errorCodeOf } from "./errors.js";
+import { callEndpoint } from "./kernel/endpoint.js";
 import { sealParams } from "./kernel/http.js";
 import { readAllPages } from "./paging.js";
 
@@ -78,6 +79,7 @@ const NEWEST_PAGE_ID = String(2n ** 63n - 1n);
  *   listener recorded on this machine (`voice-transcript`), or an answer composed from several reads (`account-status`,
  *   which makes its own calls). `host` and `path` are "local" and "-"; the application registers the answer
  *   ({@link registerLocalRead})
+ * @property {boolean} [swapHosts] - an HTTP 4xx/5xx is asked again of the service map's next host, as Zalo does
  * @property {string[]} [bigIdKeys] - ids of the reply read as text (./kernel/json-ids.js)
  * @property {(data: any) => any} [transform] - the reply as this read answers it
  * @property {boolean} verified - whether a live account has answered it
@@ -448,6 +450,7 @@ export const READS = {
     "group-media": {
         host: "media_store",
         path: "/api/mediastore/list",
+        swapHosts: true,
         cmd: 11841,
         what: "A group's gallery at Zalo, newest first: its photos and videos, files or links, also from before this login (a group whose gallery Zalo does not keep answers none)",
         args: [arg("groupId", "string", "group id", true), ...GALLERY_PAGE_ARGS],
@@ -459,6 +462,7 @@ export const READS = {
     "group-media-recent": {
         host: "media_store",
         path: "/api/mediastore/preview",
+        swapHosts: true,
         cmd: 11843,
         method: "post",
         what: "The newest items of a group's gallery in one answer, photos, videos, files and links together",
@@ -478,6 +482,7 @@ export const READS = {
     "mydocs-media": {
         host: "media_store_send2me",
         path: "/api/media/oneone/list",
+        swapHosts: true,
         cmd: 12220,
         what: "The gallery of My Documents at Zalo, newest first: its photos and videos, files or links",
         args: GALLERY_PAGE_ARGS,
@@ -489,6 +494,7 @@ export const READS = {
     "mydocs-media-recent": {
         host: "media_store_send2me",
         path: "/api/media/oneone/preview",
+        swapHosts: true,
         cmd: 12221,
         method: "post",
         what: "The newest items of My Documents' gallery in one answer, photos, videos, files and links together",
@@ -727,7 +733,9 @@ export async function callRead(api, name, args = {}) {
         }
         return def.local(args, api);
     }
-    return runCall(api, buildRead(api, name, args));
+    // The arguments are checked first, whichever way the request goes out.
+    const req = buildRead(api, name, args);
+    return def.swapHosts ? callEndpoint(api, def, args) : runCall(api, req);
 }
 
 /** Whether a page's "more" flag (a boolean or 0/1) says there is more. */

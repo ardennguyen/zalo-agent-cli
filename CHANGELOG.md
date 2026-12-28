@@ -31,6 +31,17 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   `POST /zalo/admin/accounts/<ownId>/export` exports a stopped account's data; the controller hands out the file.
   Hidden chats are always left out of such an export. The usage of a stopped account whose data opens only after a
   Zalo login (the dkey layer) is `409 DATA_LOCKED`.
+- **A conversation's photos and videos, files or links, a page at a time.** `zalo_get_history` takes `gallery`: `media`,
+  `file` or `link`. The answer is newest first, 50 a page (`limit`), with each message's details, and `cursor` goes back as
+  `lastMsgId` for the next page. `senderId`, a period, `query` (a file's name, a link's title or host, accents ignored)
+  and `ext` (types of file) narrow it. Links are cards and every text or caption with an address in it.
+  - The stored messages come first, from two new indexes the running server builds once in the background, so a long
+    stretch of plain text costs nothing. Only past the oldest of them is Zalo asked, one request a page: the gallery it
+    keeps of some groups and of My Documents, else the conversation's older messages. An item only Zalo has carries
+    `onlyOnZalo: true`.
+  - `end` says why nothing follows: `all` (every one was read), `phone` (older ones are only on the phone, as in every
+    1-1 conversation) or `cleared` (they are from before the conversation was deleted). A request that fails hides
+    nothing: the stored items come back with `hasMore: true`, a `note` and `retryAfterMs`.
 - `db export --no-login` never starts a Zalo session: which chats are hidden comes from the list kept on this machine.
 - **What kind of account a 1-1 conversation is with.** `accountKind` (`person`, `official`, `bot`, `myDocuments`) and, on a
   verified Official Account, `accountVerified: true`, in `zalo_list_conversations` with `include: ["state"]`,
@@ -45,6 +56,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **My Documents, Official Accounts and Zalo Bots are not strangers**, as Zalo has it. The conversation list no longer says
   `isFriend: false` of them, nor of a `zb:` conversation; `msg typing` and `zalo_conversation` `typing` send there instead
   of refusing, to an Official Account or a bot as to a page; and no stranger's rank is asked for them.
+- **The gallery reads ask Zalo's next host when one answers HTTP 4xx or 5xx**, as Zalo does: `group-media`,
+  `mydocs-media` and their `-recent` reads. My Documents' files were answered 404 by the first host. After "too many
+  requests" (429) no other host is asked, by these reads or by the one of who is online.
 - **Media kept outside the account's folder is counted, and only the account's own.** With `media.downloadDir` in
   `mcp-config.json`, or in the account's own config, `db usage`, `db purge`, `fleet purge` and the sums per user and
   tenant measured the account's own folder, and its MCP server only the other one. Now all of them, `listen` and the

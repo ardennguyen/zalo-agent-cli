@@ -26,6 +26,7 @@ Names are alias first: the owner's alias, else the name his contacts show, else 
 - `{threadId}` reads the local cache (everything the listener and sync stored, possibly the full history), and asks Zalo only when the cache has nothing for the thread.
 - Without `limit` you get every message: a long chat is a large reply, so pass `limit` and page back with `before` (the previous reply's `cursor`; on the server path `lastMsgId`).
 - A period: `since`/`until` (epoch ms) or `last` (`12h`, `7d`, `2w`, `3m`, `1y`), oldest first; follow `nextSince` while `hasMore`.
+- Its photos and videos, files or links: `gallery` (`media`, `file`, `link`), newest first, 50 a page; pass `cursor` back as `lastMsgId` while `hasMore`, also after an empty page. Narrow with `senderId`, a period, `query` (file name, link title or host) and `ext` (`["pdf"]`). `end: "phone"`: older ones are only on the owner's phone. With `retryAfterMs`, wait that long and repeat the call.
 - Zalo keeps no server history of a DM; for a DM only `scan` asks Zalo, from the old-message stream.
 - `filtered: true`: older messages exist that only a phone-backed sync restores (see the zalo-sync-media skill).
 - Your account's own messages carry `sentBy: {agent, name, sub}` when an agent sent them.

@@ -2694,6 +2694,12 @@ was done (items are the audit's ZP numbers):
   kind is the word `media`, `file` or `link` (the refused tries sent numbers), the list of My Documents has its own
   host, and a 1-1 conversation has no such list. No live account has answered them yet, so they are `verified: false`;
   Zalo switches the group gallery on by server setting. Owed: one run of each on the test account.
+- **A conversation's gallery (2026-12-28, `src/core/gallery.js`).** On a live account `group-media` answered and
+  `mydocs-media` with kind `file` was HTTP 404. Path, method and parameters are Zalo's; what differed is that Zalo asks
+  the next host of the service map after any HTTP 4xx/5xx, so these reads have `swapHosts` now. Whether a second host
+  answers is not proven yet; when none does, the conversation's older messages are read instead. Zalo lists GIFs in no
+  gallery; ours keeps them with the photos. The two indexes are partial (only the messages listed), and are built by
+  the search index's worker, never when a database opens; until then a page walks at most 4,000 messages.
 
 ## Controls with no handler: handled, or known to need nothing (v3.0, 2026-11-10)
 

@@ -162,7 +162,7 @@ import {
     sentRequestsFrom,
     suggestionsFrom,
 } from "../core/friend-requests.js";
-import { errorCodeOf } from "../zalo/errors.js";
+import { errorCodeOf, isRefusal } from "../zalo/errors.js";
 import { photoLimit } from "../zalo/photo-limit.js";
 import { watchUploads } from "../zalo/upload-watch.js";
 import {
@@ -2013,8 +2013,11 @@ export function registerTools(
                 };
                 // One rule for every caption, as Zalo has it: a caption has no styles, so styled words go out first as a
                 // message of their own (split like any text), then the content without a caption. `wordsOut` holds what
-                // Zalo answered for them: if the content then fails, the error says that they are out already.
+                // Zalo answered for them: if the content then fails, the error says that they are out already. Beside files
+                // they wait until those are uploaded (`beforeSend`), so an upload that breaks has sent nothing.
                 let wordsOut = null;
+                /** Which of the call's files went out before a failure: their places among the files given, and their ids. */
+                let filesOut = [];
                 const sendWords = async (caption, first = {}) => {
                     const parts = splitMessage(caption, undefined, { later: laterMark(who) });
                     const answers = await sendParts(parts, (part, i) =>
@@ -2139,12 +2142,9 @@ export function registerTools(
                         // first as its own text, with the tags, and the video follows without one. So does a styled one.
                         const videoCaption = captionOf(text ?? "");
                         const captionApart = videoCaption.mentions.length > 0 || videoCaption.styles.length > 0;
-                        const sendCaptionApart = async () => {
-                            if (captionApart) await sendWords(videoCaption);
-                        };
                         const videoMsg = captionApart ? "" : videoCaption.text;
                         if (isUrl(video.source) && isUrl(video.thumbnail)) {
-                            await sendCaptionApart();
+                            if (captionApart) await sendWords(videoCaption);
                             const result = await api.sendVideo(
                                 {
                                     videoUrl: video.source,
@@ -2167,11 +2167,11 @@ export function registerTools(
                         // download or inline bytes), removed afterwards.
                         const items = isUrl(video.thumbnail) ? [video.source] : [video.source, video.thumbnail];
                         const out = await toolCtx.files.run(items, "video", async ([file, thumb]) => {
-                            await sendCaptionApart();
                             const result = await api.sendVideoFile(
                                 {
                                     file: file.path,
                                     msg: videoMsg,
+                                    ...(captionApart && { beforeSend: () => sendWords(videoCaption) }),
                                     ...(thumb ? { thumbnailFile: thumb.path } : { thumbnailUrl: video.thumbnail }),
                                     ...size,
                                 },
@@ -2214,11 +2214,11 @@ export function registerTools(
                                 ? captionOf(text)
                                 : { text: marked(qrTransferCaption(bin, { ...qrTransfer, bankName: bankName(bin) })) };
                             const apart = caption.styles?.length > 0;
-                            if (apart) await sendWords(caption);
                             const result = await api.sendMessage(
                                 {
                                     msg: apart ? "" : caption.text,
                                     attachments: [qrPath],
+                                    ...(apart && { beforeSend: () => sendWords(caption) }),
                                     ...(!apart && caption.mentions?.length > 0 && { mentions: caption.mentions }),
                                 },
                                 threadId,
@@ -2310,7 +2310,6 @@ export function registerTools(
                             caption.styles.length > 0 ||
                             Object.keys(first).length > 0;
                         const long = Boolean(caption.text) && apart && splitMessage(caption).length > 1;
-                        if (long) await sendWords(caption, first);
                         const words = long ? { text: "", styles: [], mentions: [] } : caption;
                         // Which file each sent attachment is: files and photos in the order given, GIFs last
                         // (src/zalo/api/upload.js). An uploaded file goes once its own message is recorded; a file
@@ -2334,6 +2333,7 @@ export function registerTools(
                                     msg: words.text,
                                     attachments: absPaths,
                                     ...(asFiles.length > 0 && { asFiles }),
+                                    ...(long && { beforeSend: () => sendWords(caption, first) }),
                                     ...(words.styles.length > 0 && { styles: words.styles }),
                                     ...(words.mentions.length > 0 && { mentions: words.mentions }),
                                     ...(!long && {
@@ -2348,6 +2348,7 @@ export function registerTools(
                             if (e?.partial?.message) wordsOut = [idsOfAnswer(e.partial.message)];
                             const partial = e?.partial?.attachment ?? [];
                             consumeSent(partial);
+                            filesOut = partial.map((r, j) => ({ index: order[j], ...idsOfAnswer(r) }));
                             if (partial.length && e instanceof Error) {
                                 e.message +=
                                     ` (${partial.length} of ${got.length} file(s) went out before this; the uploads ` +
@@ -2522,14 +2523,26 @@ export function registerTools(
                     const why = withUserIdHint(e, threadId, threadType);
                     // What went out before the failure is the agent's own all the same: its echo is not news to it.
                     const out = wordsOut ?? (e?.sent ?? []).map((r) => idsOfAnswer(r?.message ?? r));
-                    const outIds = out.flatMap((w) => [w.msgId, w.cliMsgId]).filter(Boolean);
+                    const outIds = [...out, ...filesOut].flatMap((w) => [w.msgId, w.cliMsgId]).filter(Boolean);
                     if (outIds.length) {
                         buffer?.agentSends?.remember?.(outIds);
                         buffer?.sentBy?.record?.(outIds, who, threadId);
                     }
-                    if (!wordsOut) return err(why);
+                    // The same as data, for a program that sends the rest again: `text` is "part" when only the first of
+                    // several messages of words went, `unsure` when Zalo never said whether the one that failed did.
+                    const wentOut = {
+                        text: wordsOut ? true : out.length > 0 ? "part" : false,
+                        files: filesOut,
+                        unsure: e?.partial?.unsure ?? (out.length > 0 && !isRefusal(e)),
+                        ...(out.length > 0 && { parts: out }),
+                    };
+                    const fail = (words) =>
+                        e?.partial?.began || out.length + filesOut.length > 0
+                            ? { ...err(words), structuredContent: { error: words, wentOut } }
+                            : err(words);
+                    if (!wordsOut) return fail(why);
                     const ids = wordsOut.map((w) => w.msgId ?? "unknown").join(", ");
-                    return err(
+                    return fail(
                         `${why} (the text went out before this as its own message, msgId ${ids}: send only the rest again, without the text)`,
                     );
                 }

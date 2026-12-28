@@ -291,6 +291,20 @@ export class ZaloApiError extends Error {
     }
 }
 
+/**
+ * Whether an error is Zalo's own no, so that what was asked for did not happen. Anything else (a connection that broke,
+ * no answer in time, a server error, a reply that does not open) leaves open whether Zalo did it.
+ *
+ * @param {any} err - also one that wraps Zalo's in its `cause`
+ * @returns {boolean}
+ */
+export function isRefusal(err) {
+    let e = err;
+    for (let i = 0; i < 5 && e && !(e instanceof ZaloApiError); i++) e = e.cause;
+    if (!(e instanceof ZaloApiError)) return false;
+    return e.code !== null || (Number(e.status) >= 400 && Number(e.status) < 500);
+}
+
 /** The QR login was abandoned on purpose (the caller's `abort()`). */
 export class QrLoginAborted extends ZaloApiError {
     /** @param {string} [message] */

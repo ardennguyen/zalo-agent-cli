@@ -58,6 +58,14 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Changed
 
+- **Files are uploaded before anything of their message goes out.** The words beside them (also a reply's, a video's and a
+  bank QR's) went first, so an upload that broke left them in the conversation alone, and sending again sent them twice; a
+  GIF was uploaded after the other files had gone out. Now an upload that breaks, or is stopped, has sent nothing. The order in
+  the conversation is the same: words, photos and files, GIFs. The progress of an upload reaches its total when the first message goes out, not when
+  the last byte is taken, and from then on a cancelled call no longer stops the send.
+- **A send that breaks half way says as data what went out:** `structuredContent.wentOut` of the error, beside the sentence:
+  `text` (`true`, `false`, or `"part"` of a long one), `files` (`index` among the call's files, with the ids) and `unsure` when Zalo
+  never said whether the message that failed went out: look in the conversation before sending that one again.
 - **A photo or GIF over Zalo's photo limit goes as a file,** as Zalo does it (10 MB unless the account's settings say otherwise), and
   the photos of an album are read into memory one at a time.
 

@@ -523,10 +523,22 @@ function registerSecurityCommands(account, program) {
                     unreadable: m.unreadable,
                 };
                 output(
-                    { ownId: id, rekeyed: true, resealed: res.resealed, keys: res.keys, databases, media },
+                    {
+                        ownId: id,
+                        rekeyed: true,
+                        resealed: res.resealed,
+                        skipped: res.skipped,
+                        keys: res.keys,
+                        databases,
+                        media,
+                    },
                     json(),
                     () => {
                         success(`Account ${id}: new keys, ${res.resealed} file(s) re-sealed`);
+                        for (const name of res.skipped)
+                            warning(
+                                `  ${name}: no key of the account opens it (damaged, or its key is gone); left as it is`,
+                            );
                         for (const d of databases) {
                             info(`  ${d.kind}: ${d.state}${d.currentKey ? ", under the new key" : ""}`);
                         }

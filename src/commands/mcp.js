@@ -2311,6 +2311,7 @@ export function registerMCPCommands(program) {
                     // buffered as one for an agent to read.
                     if (stored.removal) {
                         const r = stored.removal;
+                        if (againWhenBusy(r, tries, (n) => onMessage(msg, n))) return;
                         clientEvents.deleted(msg, r);
                         if (r.stored && r.conversation)
                             console.error(
@@ -2325,6 +2326,7 @@ export function registerMCPCommands(program) {
                         console.error(`[mcp] message not stored${later ? " yet" : ""}: ${stored.reason}`);
                         return;
                     }
+                    if (stored.removed) return;
                     refreshLiveMessageIdentities(api, msg, {
                         onSelfName,
                         nameCache,
@@ -2404,8 +2406,9 @@ export function registerMCPCommands(program) {
                 // Never stored; only a chat client hears of it (`clientEvents`).
                 api.listener.on("typing", (t) => clientEvents.typing(t));
 
-                api.listener.on("undo", (u) => {
+                api.listener.on("undo", function onUndo(u, tries = 0) {
                     const r = storeLiveUndo(u);
+                    if (againWhenBusy(r, tries, (n) => onUndo(u, n))) return;
                     if (!r.stored && r.reason) console.error(`[mcp] recall not applied: ${r.reason}`);
                     // The cache is updated above whatever happens next; this is what an agent
                     // sees. A recall used to stop at the cache, so a waiter on

@@ -120,7 +120,13 @@ import {
     setSyncState,
 } from "./db.js";
 import { refreshAfterLoss } from "./state-refresh.js";
-import { isRemovalMessage, storeHistoryMessage, storeLiveDelete, storeLiveUndo } from "./live-store.js";
+import {
+    isRemovalMessage,
+    removeEvenWhenBusy,
+    storeHistoryMessage,
+    storeLiveDelete,
+    storeLiveUndo,
+} from "./live-store.js";
 import { IDLE_EVICTED_REASON, IDLE_GAP_REASON } from "./listener-lifecycle.js";
 import {
     DEFAULT_DRAIN_TIMEOUT_MS,
@@ -623,12 +629,12 @@ export function createSelfHeal({
                 // An old gap's pages repeat recalls applied long ago; the row keeps what the first one noted.
                 const target = out.old ? getMessageById(String(undo.data?.content?.globalMsgId ?? "")) : null;
                 if (target?.type === "deleted") out.untouched++;
-                else if (storeUndo(undo).stored) out.removals++;
+                else if (removeEvenWhenBusy(() => storeUndo(undo)).stored) out.removals++;
                 return;
             }
             const msg = isGroup ? new GroupMessage(ownId, row) : new UserMessage(ownId, row);
             if (isRemovalMessage(msg.data)) {
-                if (storeLiveDelete(msg).stored) out.removals++;
+                if (removeEvenWhenBusy(() => storeLiveDelete(msg)).stored) out.removals++;
                 return;
             }
             const r = storeHistoryMessage(msg, { src: "offline" });

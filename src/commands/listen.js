@@ -1180,25 +1180,29 @@ export function registerListenCommand(program) {
                         // message, which would have a webhook receiver acting on
                         // a msgId that names only the notification.
                         if (isRemovalMessage(msg.data)) {
-                            const r = storeLiveDelete(msg);
-                            // Someone (a group's owner or admin) deleted it for the whole conversation.
-                            const { everyone, removedBy } = deletedForEveryone(msg.data);
-                            if (!mute) {
-                                emitEvent(
-                                    {
-                                        event: everyone ? "deleted_for_everyone" : "deleted_for_me",
-                                        threadId: msg.threadId,
-                                        msgId: r.msgId ?? null,
-                                        ...(everyone && { removedBy }),
-                                        applied: r.stored,
-                                    },
-                                    r.stored
-                                        ? `${everyone ? `Deleted for everyone by ${removedBy ?? "?"}` : "Deleted for me"}: ${r.msgId} in ${msg.threadId}` +
-                                              (r.mediaRemoved ? " (media removed)" : "")
-                                        : `Delete for me could not be applied: ${r.reason}`,
-                                );
-                            }
-                            if (!r.stored) console.error(`[listen] delete-for-me not applied: ${r.reason}`);
+                            const remove = (tries) => {
+                                const r = storeLiveDelete(msg);
+                                if (againWhenBusy(r, tries, remove)) return;
+                                // Someone (a group's owner or admin) deleted it for the whole conversation.
+                                const { everyone, removedBy } = deletedForEveryone(msg.data);
+                                if (!mute) {
+                                    emitEvent(
+                                        {
+                                            event: everyone ? "deleted_for_everyone" : "deleted_for_me",
+                                            threadId: msg.threadId,
+                                            msgId: r.msgId ?? null,
+                                            ...(everyone && { removedBy }),
+                                            applied: r.stored,
+                                        },
+                                        r.stored
+                                            ? `${everyone ? `Deleted for everyone by ${removedBy ?? "?"}` : "Deleted for me"}: ${r.msgId} in ${msg.threadId}` +
+                                                  (r.mediaRemoved ? " (media removed)" : "")
+                                            : `Delete for me could not be applied: ${r.reason}`,
+                                    );
+                                }
+                                if (!r.stored) console.error(`[listen] delete-for-me not applied: ${r.reason}`);
+                            };
+                            remove(0);
                             heartbeat();
                             return;
                         }
@@ -1221,6 +1225,7 @@ export function registerListenCommand(program) {
                                 console.error(`[listen] message not stored${later ? " yet" : ""}: ${stored.reason}`);
                                 return;
                             }
+                            if (stored.removed) return;
                             notePollMessage(msg);
                             refreshLiveMessageIdentities(api, msg, {
                                 onSelfName: (name) => updateAccountName(activeAcc.ownId, name),
@@ -1443,8 +1448,9 @@ export function registerListenCommand(program) {
                 // withdrawing a message; a cache that keeps the text readable
                 // afterwards is retaining something they took back. This is the
                 // one event that must never be opt-in.
-                api.listener.on("undo", (u) => {
+                api.listener.on("undo", function onUndo(u, tries = 0) {
                     const r = storeLiveUndo(u);
+                    if (againWhenBusy(r, tries, (n) => onUndo(u, n))) return;
                     // The recalled id comes from content, not from the
                     // notification's own msgId -- printing the latter named a
                     // message nobody had ever seen.

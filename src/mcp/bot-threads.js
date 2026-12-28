@@ -35,6 +35,7 @@ export const BOT_UNSUPPORTED_SEND = Object.freeze([
     "quoteMsgId",
     "link",
     "captions",
+    "folder",
     "cardUserId",
     "video",
     "gif",

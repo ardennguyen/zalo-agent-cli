@@ -44,7 +44,7 @@ export const confirmInput = (which) => z.boolean().optional().describe(`true: go
  * @returns {import("zod").ZodOptional<import("zod").ZodString>}
  */
 export const ticketInput = () =>
-    z.string().min(1).max(64).optional().describe("From a confirmationRequired or pinRequired reply");
+    z.string().min(1).max(64).optional().describe("From a confirmationRequired/pinRequired reply");
 
 /**
  * `dryRun` for the same tools: a preview that sends nothing.

@@ -1742,7 +1742,7 @@ export function registerTools(
             title: "Get Zalo Messages",
             description:
                 "Read new incoming messages (DMs and groups) from the live buffer, oldest first, that this consumer has not marked read; call zalo_mark_read with the reply's `cursor` once handled (or pass it as `since`). To block: zalo_wait_for_message. " +
-                'Each message: `msgId` (pass it as `msgId` or `quoteMsgId` to other tools), `threadId`, `threadType`, `senderId`, `senderName`, `senderDisplayName` (alias, else phonebook, contact or Zalo name, else uid), `text`, `timestamp` (ms), `type`, `readOnZalo`. A recall is `type` "undo" naming the recalled `msgId`. ' +
+                'Each message: `msgId` (pass it as `msgId` or `quoteMsgId` to other tools), `threadId`, `threadType`, `senderId`, `senderName`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp` (ms), `type`, `readOnZalo`. A recall is `type` "undo" naming the recalled `msgId`. ' +
                 SYSTEM_EVENTS_NOTE +
                 "Returns `{ messages, cursor, hasMore }`.",
             inputSchema: z.object({
@@ -1855,6 +1855,7 @@ export function registerTools(
                             "Files/images: {fileId} (zalo_file upload), {url, name?}, {data, name, mimeType?} (base64, small) or a local path",
                         ),
                     captions: z.array(z.string()).optional().describe("One per photo, in `files` order"),
+                    folder: z.boolean().optional().describe("Each .zip is a whole folder"),
                     link: z.string().url().optional().describe("URL sent as a link preview card"),
                     cardUserId: z.string().min(1).optional().describe("User id whose contact card to send"),
                     cardPhone: z.boolean().optional().describe("With `cardUserId`: with their phone number"),
@@ -1991,6 +1992,7 @@ export function registerTools(
                     (val) => !val.captions || val.captions.length <= (val.files?.length ?? 0) + (val.filePath ? 1 : 0),
                     "`captions` go with `files`, at most one for each",
                 )
+                .refine((val) => !val.folder || val.files || val.filePath, "`folder` goes with `files`")
                 .refine(
                     (val) => !val.captions?.some((c) => Buffer.byteLength(c) > PHOTO_CAPTION_BYTES),
                     `A photo's caption is at most ${PHOTO_CAPTION_BYTES} bytes`,
@@ -2026,6 +2028,7 @@ export function registerTools(
                     filePath,
                     files,
                     captions,
+                    folder,
                     link,
                     cardUserId,
                     cardPhone,
@@ -2400,6 +2403,8 @@ export function registerTools(
                             return err(
                                 `File ${noCaption + 1} is no photo or goes as a file: it has no caption. Nothing was sent.`,
                             );
+                        if (folder && got.some((f) => !/\.zip$/i.test(f.path)))
+                            return err("`folder` goes with .zip files only. Nothing was sent.");
                         const first = {
                             ...(fileQuote.quote && { quote: fileQuote.quote }),
                             ...(urgency && { urgency }),
@@ -2445,6 +2450,7 @@ export function registerTools(
                                             : path,
                                     ),
                                     ...(asFiles.length > 0 && { asFiles }),
+                                    ...(folder && { folders: absPaths }),
                                     ...firstly(long ? () => sendWords(caption, first) : null),
                                     ...(words.styles.length > 0 && { styles: words.styles }),
                                     ...(words.mentions.length > 0 && { mentions: words.mentions }),
@@ -2930,7 +2936,7 @@ export function registerTools(
         {
             title: "Get Zalo Message History",
             description:
-                "Messages of one conversation: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook, contact or Zalo name, else uid), `text`, `timestamp`, `type` and, where they have them, `reactions`, `voice`, `fileSize`, `sticker`, `styles` (then `markdown`: the text with its lists and styles), `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
+                "Messages of one conversation: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type` and, where they have them, `reactions`, `voice`, `fileSize`, `sticker`, `styles` (then `markdown`: the text with its lists and styles), `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
@@ -4029,7 +4035,7 @@ export function registerTools(
         {
             title: "Zalo Sync Status",
             description:
-                "Progress and result of a zalo_sync job (`jobId`, or the latest). `progress`: `phase`, `percent` (null while unknown), `askEndsAt` (when the phone's prompt ends), `code`. `completed` means the runner returned: read `result.reason` (partial, timeout, socket loss). States: running, completed, failed, cancelled, interrupted; the last ten jobs are kept across restarts.",
+                "Progress and result of a zalo_sync job (`jobId`, or the latest). `progress`: `phase`, `percent` (null while unknown), `askEndsAt` (when the phone's prompt ends), `code`. `completed` means the runner returned: read `result.reason` (partial, timeout, socket loss). States: running, completed, failed, cancelled, interrupted.",
             inputSchema: z
                 .object({
                     jobId: z.string().uuid().optional().describe("jobId from zalo_sync (omit for the latest)"),

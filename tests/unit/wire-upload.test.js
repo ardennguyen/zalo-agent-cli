@@ -54,6 +54,7 @@ import { FILES, IMAGES } from "../fixtures/index.js";
 import { jpegWithMetadata } from "../helpers/metadata-images.js";
 import { stripImageMetadata } from "../../src/zalo/strip-metadata.js";
 import { installFakeZalo } from "./fake-zalo-session.js";
+import { zipOf } from "./support/zip.js";
 
 const USER = "1000000000000000001";
 const GROUP = "2000000000000000002";
@@ -1162,6 +1163,19 @@ describe("wire: attachments", () => {
         assert.equal(chunk.parts[0].sha256, sha256(original));
         assert.equal(ofKind(rec.own.requests, "photo").length, 0);
         assert.equal(ofKind(rec.own.requests, "file")[0].params.extension, "jpg");
+    });
+
+    it("a .zip named in folders goes as a whole folder, saying what is in it", async () => {
+        const zip = join(DIR, "Trip.zip");
+        writeFileSync(zip, zipOf(["a/", "a/1.jpg", "b.txt"]));
+        const rec = await wire.run("sendMessage", [{ msg: "", attachments: [zip], folders: [zip] }, USER, 0], {
+            replies: replies(),
+            during: playFileDone(reg, ["Trip.zip"], "callback"),
+        });
+        assert.equal(rec.own.error, null);
+        const { fType, fileCount, fdata, fileName, extension } = ofKind(rec.own.requests, "file")[0].params;
+        assert.deepEqual([fType, fileCount, fileName, extension], [2, 2, "Trip.zip", "zip"]);
+        assert.deepEqual(JSON.parse(fdata), { type: 1, cntImg: 1, total: 2, ver: 2 });
     });
 
     it("a video's local thumbnail goes up without its metadata", async () => {

@@ -552,6 +552,19 @@ describe("zalo_send_message: one rule for every caption", () => {
         await assert.rejects(send(bad, { files: [png], captions: ["ă".repeat(1001)] }), /at most 2000 bytes/);
     });
 
+    it("folder: each .zip goes as a whole folder; nothing else can", async () => {
+        const zip = join(dir, "Trip.zip");
+        writeFileSync(zip, "zip");
+        const fa = api();
+        const r = await send(fa, { files: [zip], folder: true });
+        assert.equal(r.isError, false, r.text);
+        assert.deepEqual(fa.calls[0].args[0].folders, [zip]);
+        const refused = await send(fa, { files: [zip, pdf], folder: true });
+        assert.match(refused.text, /\.zip files only/);
+        assert.equal(fa.calls.length, 1);
+        await assert.rejects(send(fa, { text: "hi", folder: true }), /goes with `files`/);
+    });
+
     it("a send of files that breaks says as data what went out: the words, which files, and whether it is sure", async () => {
         const gif = join(dir, "g.gif");
         writeFileSync(gif, "x");

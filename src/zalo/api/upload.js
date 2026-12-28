@@ -64,6 +64,7 @@ import { stripImageMetadata } from "../strip-metadata.js";
 import { settingsForSend } from "../custom/send-settings.js";
 import { albumLayout } from "../format/album-layout.js";
 import { photoLimit } from "../photo-limit.js";
+import { folderFields } from "../folder-zip.js";
 import { uploadWatcher } from "../upload-watch.js";
 
 /** The chunk size when the server names none we can use. */
@@ -254,13 +255,15 @@ const photoBytes = async (file) => stripImageMetadata(await readFile(file));
  * @param {string[]} files
  * @param {ReturnType<typeof uploadSettings>} cfg
  * @param {Iterable<string>} [asFiles] - the photos and GIFs among them to send as files
+ * @param {Iterable<string>} [folders] - the .zip files among them to send as folders
  * @returns {Promise<Array<{file: string, fileName: string, ext: string, size: number, route: string,
  *   fileType: string, width?: number, height?: number, metadataStripped?: boolean}>>} a photo's `size` is without its
  *   metadata; its bytes are read again when its turn comes ({@link photoBytes}), so an album is never held whole
  * @throws {ZaloApiError} for the first file that fails
  */
-async function inspect(ctx, files, cfg, asFiles = []) {
+async function inspect(ctx, files, cfg, asFiles = [], folders = []) {
     const plain = new Set(asFiles);
+    const whole = new Set(folders);
     const out = [];
     for (const file of files) {
         if (typeof file !== "string" || !file) throw new ZaloApiError("Invalid source type");
@@ -289,6 +292,7 @@ async function inspect(ctx, files, cfg, asFiles = []) {
             throw new ZaloApiError(`File ${fileName} size exceed maximum size of ${cfg.maxMb}MB`);
         }
         if (item.size === 0) throw new ZaloApiError(`File ${fileName} is empty`);
+        if (whole.has(file)) item.folder = await folderFields(file);
         if (route === "photo") {
             const clean = await photoBytes(file);
             item.size = clean.bytes.length;
@@ -1065,8 +1069,9 @@ export function uploadMethods(s) {
      *
      * @param {{msg?: string, attachments: string|Array<string|{path: string, caption?: string, mentions?: object[]}>,
      *   quote?: object, mentions?: object[], styles?: object[], urgency?: number, ttl?: number, asFiles?: string[],
-     *   beforeSend?: () => Promise<unknown>}} message - `attachments` are local file paths, a photo's or a GIF's with
-     *   words of its own if it has some (`msg` then goes before them); `asFiles` names the photos and GIFs among them that go as files;
+     *   folders?: string[], beforeSend?: () => Promise<unknown>}} message - `attachments` are local file paths, a photo's or a GIF's with
+     *   words of its own if it has some (`msg` then goes before them); `asFiles` names the photos and GIFs among them that go as files,
+     *   `folders` the .zip files that are whole folders (../folder-zip.js);
      *   `beforeSend` runs once everything is uploaded, before the first message: words the caller sends itself
      * @param {string} threadId - the user or group to send to
      * @param {number} [type] - 0 a user, 1 a group
@@ -1081,7 +1086,7 @@ export function uploadMethods(s) {
         const files = list.map((f) => (typeof f?.path === "string" ? f.path : f));
         const group = Number(type) === THREAD_TYPE.GROUP;
         const thread = String(threadId);
-        const items = await inspect(s.ctx, files, cfg, message.asFiles);
+        const items = await inspect(s.ctx, files, cfg, message.asFiles, message.folders);
 
         const caption = typeof message.msg === "string" ? message.msg : "";
         const asDesc = items.length === 1 && items[0].route === "photo" && !list[0]?.caption;
@@ -1104,7 +1109,7 @@ export function uploadMethods(s) {
             await message.beforeSend?.();
             if (!wordsFirst) return;
             const text = { ...message };
-            for (const key of ["attachments", "asFiles", "captionApart", "beforeSend"]) delete text[key];
+            for (const key of ["attachments", "asFiles", "folders", "captionApart", "beforeSend"]) delete text[key];
             const sent = await s.api.sendMessage(text, threadId, type);
             responses.message = sent?.message ?? null;
         };
@@ -1200,9 +1205,7 @@ export function uploadMethods(s) {
                     totalSize: item.size,
                     fileName: item.fileName,
                     clientId,
-                    fType: 1,
-                    fileCount: 0,
-                    fdata: "{}",
+                    ...(item.folder ?? { fType: 1, fileCount: 0, fdata: "{}" }),
                     ...threadParam(thread, group),
                     fileUrl: urls.fileUrl,
                     zsource: -1,

@@ -38,6 +38,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`account-status` `limits.autoDelete.groupMembers`:** the largest group messages may disappear in.
 - **A caption for each photo:** `zalo_send_message` `captions`, in the order of `files`, for photos and GIFs, in an album too (2000 bytes each);
   `text` still goes before them all. In the library `attachments` takes `{path, caption, mentions}` beside a path.
+- **A whole folder:** `zalo_send_message` with `folder: true` sends each .zip of `files` as a folder, which opens as one on the other side and says how many files it has.
 - **`zalo_sticker` `recent`: the stickers and GIFs the account sent last,** on any of its devices, 12 at most, from the cache. A sticker
   sent as a picture is among them (`kind: "photo"`), and forwarding one now keeps it a sticker.
 - **The picture of a group that has none.** Zalo draws it from the group's first members. `zalo_list_conversations` gives them as

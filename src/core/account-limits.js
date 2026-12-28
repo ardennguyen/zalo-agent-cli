@@ -9,6 +9,8 @@
  * The checks before a request ({@link assertWithin}) use the same numbers, so a limit Zalo changes needs no release.
  */
 
+import { photoLimit } from "../zalo/photo-limit.js";
+
 /** The live settings' value, or the default. */
 const from = (live, fallback) =>
     live === null ? { value: fallback, source: "default" } : { value: live, source: "zalo" };
@@ -108,6 +110,12 @@ function autoDeleteTimes(durations, row, pkgId) {
     return { value: (general ?? AUTO_DELETE_MS).filter((t) => allowed.includes(t)), source: "zalo" };
 }
 
+/** The largest photo that goes as one, in bytes. */
+function photoBytes(share) {
+    const { mb, known } = photoLimit(share);
+    return { value: mb * 1024 * 1024, source: known ? "zalo" : "default" };
+}
+
 /** Original photos: a switch in the settings, and a paid zCloud plan. */
 function originalPhotos(enabled, zcloudPaid) {
     const on = count(enabled);
@@ -169,7 +177,11 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
                     : { ...UNKNOWN },
             count: from(num(f.sharefile?.max_file), 9),
         },
-        photo: { original: originalPhotos(f.file_photo_limit?.enable_upload_original, zcloudPaid) },
+        photo: {
+            // A photo over this goes as a file.
+            bytes: photoBytes(f.sharefile),
+            original: originalPhotos(f.file_photo_limit?.enable_upload_original, zcloudPaid),
+        },
         pins: {
             main: from(num(s.common?.limit_pin_messages), 5),
             other: from(num(f.pin_setting?.maxPinOther), 5),

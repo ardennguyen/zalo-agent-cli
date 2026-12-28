@@ -60,6 +60,7 @@ import { FORWARD_TYPE, mentionsOf } from "./messages.js";
 import { stripImageMetadata } from "../strip-metadata.js";
 import { settingsForSend } from "../custom/send-settings.js";
 import { albumLayout } from "../format/album-layout.js";
+import { photoLimit } from "../photo-limit.js";
 import { uploadWatcher } from "../upload-watch.js";
 
 /** The chunk size when the server names none we can use. */
@@ -132,7 +133,7 @@ function routeOf(ext) {
  * The upload settings of the session, with the defaults.
  *
  * @param {object} ctx
- * @returns {{maxFile: number|null, maxBytes: number|null, maxMb: number|null, denied: string[], chunkSize: number,
+ * @returns {{maxFile: number|null, maxBytes: number|null, maxMb: number|null, photoBytes: number, denied: string[], chunkSize: number,
  *   waitMs: number, replaySeconds: number[], replay: boolean}}
  */
 export function uploadSettings(ctx) {
@@ -149,6 +150,7 @@ export function uploadSettings(ctx) {
         maxFile: Number.isFinite(Number(share.max_file)) ? Number(share.max_file) : null,
         maxMb: Number.isFinite(maxMb) ? maxMb : null,
         maxBytes: Number.isFinite(maxMb) ? maxMb * 1024 * 1024 : null,
+        photoBytes: photoLimit(share).mb * 1024 * 1024,
         denied: Array.isArray(share.restricted_ext_file) ? share.restricted_ext_file.map(String) : [],
         chunkSize: Number.isFinite(chunk) && chunk >= MIN_CHUNK_SIZE ? Math.floor(chunk) : DEFAULT_CHUNK_SIZE,
         waitMs: Number.isFinite(wait) ? wait : DEFAULT_WAIT_MS,
@@ -238,6 +240,9 @@ async function readRange(file, start, length) {
     }
 }
 
+/** A photo's bytes without its metadata. */
+const photoBytes = async (file) => stripImageMetadata(await readFile(file));
+
 /**
  * Look at every file before anything is sent: it exists, its extension is allowed, its size is within the limit.
  * Messages are the ones the engine has always shown.
@@ -245,12 +250,14 @@ async function readRange(file, start, length) {
  * @param {object} ctx
  * @param {string[]} files
  * @param {ReturnType<typeof uploadSettings>} cfg
+ * @param {Iterable<string>} [asFiles] - the photos and GIFs among them to send as files
  * @returns {Promise<Array<{file: string, fileName: string, ext: string, size: number, route: string,
- *   fileType: string, width?: number, height?: number, bytes?: Buffer, metadataStripped?: boolean}>>} a photo
- *   carries its `bytes` with the metadata stripped, and `size` is theirs
+ *   fileType: string, width?: number, height?: number, metadataStripped?: boolean}>>} a photo's `size` is without its
+ *   metadata; its bytes are read again when its turn comes ({@link photoBytes}), so an album is never held whole
  * @throws {ZaloApiError} for the first file that fails
  */
-async function inspect(ctx, files, cfg) {
+async function inspect(ctx, files, cfg, asFiles = []) {
+    const plain = new Set(asFiles);
     const out = [];
     for (const file of files) {
         if (typeof file !== "string" || !file) throw new ZaloApiError("Invalid source type");
@@ -264,7 +271,10 @@ async function inspect(ctx, files, cfg) {
         const ext = extOf(file);
         const fileName = path.basename(file);
         if (cfg.denied.includes(ext)) throw new ZaloApiError(`File extension "${ext}" is not allowed`);
-        const { route, fileType } = routeOf(ext);
+        const natural = routeOf(ext);
+        // A photo or GIF Zalo does not take as one goes as a file, and is never read into memory.
+        const isFile = natural.route !== "file" && (plain.has(file) || st.size > cfg.photoBytes);
+        const { route, fileType } = isFile ? { route: "file", fileType: "others" } : natural;
         const item = { file, fileName, ext, size: st.size, route, fileType };
         if (route === "photo" || route === "gif") {
             const meta = await imageMeta(ctx, file);
@@ -277,8 +287,7 @@ async function inspect(ctx, files, cfg) {
         }
         if (item.size === 0) throw new ZaloApiError(`File ${fileName} is empty`);
         if (route === "photo") {
-            const clean = stripImageMetadata(await readFile(file));
-            item.bytes = clean.bytes;
+            const clean = await photoBytes(file);
             item.size = clean.bytes.length;
             item.metadataStripped = clean.stripped;
         }
@@ -657,12 +666,12 @@ async function uploadChunks(s, item, { group, threadId, cfg, signal, watch }) {
         chunkId: 0,
         ...threadParam(threadId, group),
     };
+    const photo = route === "photo" ? (await photoBytes(item.file)).bytes : null;
+    if (photo && photo.length !== item.size) throw new ZaloApiError(`${item.fileName} changed while it was being sent`);
     const argsOf = async (chunkId) => {
         const start = (chunkId - 1) * cfg.chunkSize;
         const length = Math.min(cfg.chunkSize, item.size - start);
-        const bytes = item.bytes
-            ? item.bytes.subarray(start, start + length)
-            : await readRange(item.file, start, length);
+        const bytes = photo ? photo.subarray(start, start + length) : await readRange(item.file, start, length);
         return { params: { ...base, chunkId }, fileName: item.fileName, bytes };
     };
     // Chunks are read one after another, so they go out in chunkId order however the reads interleave.
@@ -1027,7 +1036,8 @@ export function uploadMethods(s) {
      * Send local files to a conversation, with an optional caption: the `attachments` half of `sendMessage`.
      *
      * @param {{msg?: string, attachments: string|string[], quote?: object, mentions?: object[], styles?: object[],
-     *   urgency?: number, ttl?: number}} message - `attachments` are local file paths
+     *   urgency?: number, ttl?: number, asFiles?: string[]}} message - `attachments` are local file paths; `asFiles`
+     *   names the photos and GIFs among them that go as files
      * @param {string} threadId - the user or group to send to
      * @param {number} [type] - 0 a user, 1 a group
      * @returns {Promise<{message: object|null, attachment: object[]}>} `message` is the caption's own send, when it
@@ -1039,7 +1049,7 @@ export function uploadMethods(s) {
         const files = checkList(message?.attachments, threadId, cfg);
         const group = Number(type) === THREAD_TYPE.GROUP;
         const thread = String(threadId);
-        const items = await inspect(s.ctx, files, cfg);
+        const items = await inspect(s.ctx, files, cfg, message.asFiles);
 
         const caption = typeof message.msg === "string" ? message.msg : "";
         const asDesc = items.length === 1 && items[0].route === "photo";
@@ -1053,6 +1063,7 @@ export function uploadMethods(s) {
         if (caption.length > 0 && (!asDesc || apart)) {
             const text = { ...message };
             delete text.attachments;
+            delete text.asFiles;
             delete text.captionApart;
             const sent = await s.api.sendMessage(text, threadId, type);
             responses.message = sent?.message ?? null;

@@ -42,7 +42,18 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A person's profile:** `zalo_lookup_user` also gives `cover`, `photos` (`{total, urls}`, those the person shares), `isBlocked`, and for an
   Official Account `official` (category, address, hotline, open time, website, description, `noMessages` when it takes none). `zalo_friend` `biz`
   names the `category` (`{id, vi, en}`). No request more than before.
+- **Large files in parts.** `POST /zalo/files/parts` opens an upload of a known size, `PUT /zalo/files/parts/<fileId>?offset=N`
+  adds to it, `GET` says how far it is and `DELETE` drops it, all with the server's own bearer. What arrived is kept when the
+  connection breaks off and over a restart, so a file of a gigabyte goes on where it stopped. It counts in full against
+  `uploads.quota` from its start, at least 1 GB of the disk stays free, 60 may be open at once, and one nobody went on with is removed
+  after 6 hours. With `asFile: true` a photo or GIF is sent as a file, untouched.
+- **`zalo_read` `account-status` says the largest photo:** `limits.photo.bytes`.
 - **Until when Zalo keeps a file:** `file.keptUntil` (epoch ms) in a message's `details`: 14 days after it was sent, 7 for one over 100 MB.
+
+#### Changed
+
+- **A photo or GIF over Zalo's photo limit goes as a file,** as Zalo does it (10 MB unless the account's settings say otherwise), and
+  the photos of an album are read into memory one at a time.
 
 #### Fixed
 

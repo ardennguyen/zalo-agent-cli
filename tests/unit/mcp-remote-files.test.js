@@ -43,7 +43,12 @@ function fakeApi({ sendFails = null } = {}) {
         getOwnId: () => OWN,
         sendMessage: async (content, threadId) => {
             const files = (content.attachments ?? []).map(snap);
-            calls.push({ method: "sendMessage", threadId, files });
+            calls.push({
+                method: "sendMessage",
+                threadId,
+                files,
+                ...(content.asFiles && { asFiles: content.asFiles }),
+            });
             // One row per file, as Zalo answers: `sendFails` (a count) lets that many go out, then fails like Zalo.
             const rows = files.map((f, i) => ({ msgId: `9000${i + 1}`, cliMsgId: `8000${i + 1}` }));
             if (sendFails !== null) {
@@ -620,6 +625,50 @@ describe("over HTTP: upload, then send by fileId (fake session)", () => {
         });
         assert.equal(sent.msg.result.isError, undefined);
         assert.deepEqual([calls.at(-1).files[0].name, calls.at(-1).files[0].bytes], ["big.zip", "ZIPBYTES"]);
+    });
+
+    it("/zalo/files/parts takes a file in parts, needs the bearer, and a wrong place says where to go on", async () => {
+        const auth = { authorization: `Bearer ${AUTH}` };
+        const opening = JSON.stringify({ name: "photo.jpg", size: 10, asFile: true });
+        const json = { ...auth, "content-type": "application/json" };
+        assert.equal((await request(port, "/zalo/files/parts", { method: "POST", body: opening })).status, 401);
+        const begun = await request(port, "/zalo/files/parts", { method: "POST", body: opening, headers: json });
+        assert.equal(begun.status, 201, begun.body.toString());
+        const { fileId, offset, partBytes } = JSON.parse(begun.body);
+        assert.equal(offset, 0);
+        assert.ok(partBytes > 0);
+        const at = `/zalo/files/parts/${fileId}`;
+        assert.equal((await request(port, `${at}?offset=0`, { method: "PUT", body: "01234" })).status, 401);
+        const one = await request(port, `${at}?offset=0`, { method: "PUT", body: "01234", headers: auth });
+        assert.deepEqual([one.status, JSON.parse(one.body).offset], [200, 5]);
+        const wrong = await request(port, `${at}?offset=0`, { method: "PUT", body: "01234", headers: auth });
+        assert.deepEqual(
+            [wrong.status, JSON.parse(wrong.body).error, JSON.parse(wrong.body).offset],
+            [409, "offset", 5],
+        );
+        assert.equal(JSON.parse((await request(port, at, { method: "GET", headers: auth })).body).offset, 5);
+        const two = await request(port, `${at}?offset=5`, { method: "PUT", body: "56789", headers: auth });
+        assert.equal(JSON.parse(two.body).done, true);
+        const sent = await rpc(port, "zalo_send_message", {
+            threadId: "1234567",
+            threadType: "group",
+            files: [{ fileId }],
+        });
+        assert.equal(sent.msg.result.isError, undefined, sent.msg.result.content[0].text);
+        assert.deepEqual([calls.at(-1).files[0].name, calls.at(-1).files[0].bytes], ["photo.jpg", "0123456789"]);
+        assert.equal(calls.at(-1).asFiles?.length, 1, "the photo goes as a file");
+    });
+
+    it("/zalo/files/parts: too large is 413, no opening 400, dropped is gone", async () => {
+        const headers = { authorization: `Bearer ${AUTH}`, "content-type": "application/json" };
+        const begin = (body) => request(port, "/zalo/files/parts", { method: "POST", body, headers });
+        assert.equal((await begin(JSON.stringify({ name: "a.bin", size: 1001 }))).status, 413);
+        assert.equal((await begin("{}")).status, 400);
+        const { fileId } = JSON.parse((await begin(JSON.stringify({ name: "a.bin", size: 9 }))).body);
+        const at = `/zalo/files/parts/${fileId}`;
+        assert.equal((await request(port, at, { method: "DELETE", headers })).status, 204);
+        assert.equal((await request(port, at, { method: "GET", headers })).status, 404);
+        assert.equal((await request(port, `${at}?offset=0`, { method: "PUT", body: "x", headers })).status, 404);
     });
 
     it("an upload over uploads.maxBytes is 413, and over the quota 507", async () => {

@@ -838,7 +838,6 @@ Assume the workload: Vietnamese business conversations, mixed with product and p
 | High-volume classification, routing, summarizing | Gemini (Vertex, region-pinned) or a **batch** tier | Cheaper per token at volume, quality is sufficient for non-customer-facing text, and a pinned region is an easy residency story |
 | Anything touching data that must not leave the box | **Ollama, on a separate machine** | The only zero-egress option. Use it for redaction and classification, then send the redacted text onward |
 | Internal dev/ops automation against this repo | **Claude Code** | The right tool for agentic repo work, but sign it into the **company** account, and do not make it the request handler for a chat bot |
-| Orchestration across several of the above | **OpenClaw**, if you already run it | `skills/zalo-cli/SKILL.md` carries `metadata: {"openclaw": {"requires": {"bins": ["zalo-agent"]}, "os": ["darwin", "linux"]}}`, so this CLI is a declared OpenClaw target. It adds routing and local control; it adds no model quality of its own. Note the declared OS list is darwin/linux |
 
 **The hybrid worth building:** a local small model on a separate box redacts and classifies, the hosted model answers the ones that need real Vietnamese, and everything is logged locally. It bounds both cost and egress, and it degrades gracefully: if the API is unreachable, the classifier can still route to a human.
 
@@ -879,7 +878,7 @@ Today, in descending order of how much control you actually get:
 | **`notify.*`** | `ZaloNotifier`: message a group when no agent is connected | **Half-dead.** `setAgentConnected()` is never called, so `_agentConnected` stays `false`: with `notify.enabled` and `notify.thread` set, every matching message is batched to that group whether or not a bot is polling. It also sends through the startup session (§1.1) |
 | **`auto-reply` commands** | Zalo's own server-side auto-reply rules | **Works, but it is not an LLM.** Static text, `--scope` all, friends or strangers, or the friends in a `--uids` list. Good as a fallback ("we've received your message"), not as the bot |
 
-The `skills/` directory holds **Agent Skills for the AI agent that calls the tools** ([skills.md](skills.md)): they teach Claude Code, Codex, Antigravity or OpenClaw how to use the MCP tools (and `zalo-cli`, which holds the command reference, the CLI). They are not a runtime prompt for your chat bot. Do not confuse them; they have opposite audiences.
+The `skills/` directory holds **Agent Skills for the AI agent that calls the tools** ([skills.md](skills.md)): they teach Claude Code, Codex or Antigravity how to use the MCP tools (and `zalo-cli`, which holds the command reference, the CLI). They are not a runtime prompt for your chat bot. Do not confuse them; they have opposite audiences.
 
 ### 7.3 Keeping it inside its remit
 

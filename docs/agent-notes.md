@@ -2797,8 +2797,8 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   for the `zalo_*` MCP tools, frontmatter `name` = the folder name, a `description` that says when to use it, short
   `references/*.md` only where a list is long. They ship in npm (`files`), `zalo-mcp init --skills` installs them into
   `.claude/skills` (Claude Code) and `.agents/skills` (Codex, Antigravity), and a later engine serves them over MCP
-  with the skills extension. `zalo-cli` is the skill for shell use; it carries the OpenClaw `metadata`, so ClawHub
-  publishes that folder (slug `zalo-agent`).
+  with the skills extension. `zalo-cli` is the skill for shell use. No skill is published to ClawHub
+  (owner, 2026-12-28: support removed).
 - **`zalo-cli` is never served over MCP** (owner, 2026-12-22: keep the task skills, but the CLI skill over MCP would
   repeat the `zalo_*` tools as shell commands). Its frontmatter metadata says `"mcp": "false"`;
   `src/mcp/server-extensions.js` (`servedOverMcp`, `mcpSkillFiles`) leaves such a skill out of `skills/list` and

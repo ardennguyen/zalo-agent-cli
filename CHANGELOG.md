@@ -43,6 +43,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   on. `GET /zalo/admin/usage` still answers, with the reason in the account's `error`.
 - The quota purge no longer deletes messages for bytes that the media it just removed has freed already.
 
+#### Removed
+
+- **ClawHub is not supported any more.** The skill `zalo-cli` is not published there, and its OpenClaw metadata is gone. It
+  still ships in the npm package: `zalo-mcp init --skills claude --cli` installs it.
+
 ## [4.8.0] — 2026-12-28
 
 #### Added

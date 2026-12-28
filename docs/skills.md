@@ -14,7 +14,7 @@ The package ships small [Agent Skills](https://agentskills.io) in `skills/`: one
 | `zalo-routing-agents` | several agents on one account: `zalo_inbox`, call levels and `forMsgId`, marks, guidelines, handoff |
 | `zalo-official` | the official APIs through `zalo_official`: OA, ZBS, Social API, Zalo Bot |
 | `zalo-account-settings` | the account's profile, auto-replies, quick messages, catalog, bank accounts |
-| `zalo-cli` | using the `zalo-agent` CLI from a shell, with the full command reference in its `references/` (also the OpenClaw / ClawHub skill). Not for MCP clients: not served over MCP, installed only with `--cli` |
+| `zalo-cli` | using the `zalo-agent` CLI from a shell, with the full command reference in its `references/`. Not for MCP clients: not served over MCP, installed only with `--cli` |
 
 ## Install
 
@@ -37,7 +37,6 @@ By hand, copy the folders you want:
 | Claude Code | `.claude/skills/<name>/` | `~/.claude/skills/<name>/` |
 | Codex | `.agents/skills/<name>/` | `~/.agents/skills/<name>/` |
 | Antigravity | `.agents/skills/<name>/` | `~/.gemini/config/skills/<name>/` or `~/.agents/skills/<name>/` |
-| OpenClaw | its skills folder: `zalo-cli` (published to ClawHub as `zalo-agent`, from `skills/zalo-cli`) | |
 
 Antigravity shares one 20,000-token budget among skills, subagents, workflows and MCP tools, and evicts the largest first: install only the skills its agent needs (`--only`).
 

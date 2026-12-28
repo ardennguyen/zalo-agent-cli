@@ -14,7 +14,7 @@ Gói kèm theo các [Agent Skill](https://agentskills.io) nhỏ trong `skills/`:
 | `zalo-routing-agents` | nhiều agent trên một tài khoản: `zalo_inbox`, mức quyền của lời gọi và `forMsgId`, dấu, quy tắc, chuyển tin |
 | `zalo-official` | các API chính thức qua `zalo_official`: OA, ZBS, Social API, Zalo Bot |
 | `zalo-account-settings` | hồ sơ của tài khoản, trả lời tự động, tin nhắn nhanh, danh mục sản phẩm, tài khoản ngân hàng |
-| `zalo-cli` | dùng CLI `zalo-agent` trong shell, kèm tham chiếu lệnh đầy đủ trong `references/` (cũng là skill cho OpenClaw / ClawHub). Không dành cho client MCP: không được đưa qua MCP, chỉ cài khi có `--cli` |
+| `zalo-cli` | dùng CLI `zalo-agent` trong shell, kèm tham chiếu lệnh đầy đủ trong `references/`. Không dành cho client MCP: không được đưa qua MCP, chỉ cài khi có `--cli` |
 
 ## Cài đặt
 
@@ -37,7 +37,6 @@ Chép tay các thư mục cần dùng:
 | Claude Code | `.claude/skills/<tên>/` | `~/.claude/skills/<tên>/` |
 | Codex | `.agents/skills/<tên>/` | `~/.agents/skills/<tên>/` |
 | Antigravity | `.agents/skills/<tên>/` | `~/.gemini/config/skills/<tên>/` hoặc `~/.agents/skills/<tên>/` |
-| OpenClaw | thư mục skill của nó: `zalo-cli` (đăng trên ClawHub với tên `zalo-agent`, từ `skills/zalo-cli`) | |
 
 Antigravity dùng chung một ngân sách 20.000 token cho skill, subagent, workflow và MCP tool, và bỏ mục lớn nhất trước: chỉ cài các skill agent của nó cần (`--only`).
 

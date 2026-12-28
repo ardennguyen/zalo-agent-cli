@@ -75,6 +75,7 @@ import {
     hasStore,
     mayHaveOlder,
 } from "../core/history-fetch.js";
+import { GALLERIES, galleryPage } from "../core/gallery.js";
 import {
     cachedCliMsgId,
     cachedMessageById,
@@ -1355,8 +1356,14 @@ export function registerTools(
             }
         },
         // The store is a bot conversation's only history (the Bot API keeps none).
-        history: async ({ threadId, limit, before }) => {
+        history: async ({ threadId, limit, before, gallery, lastMsgId, senderId, since, until, query, ext }) => {
             try {
+                if (gallery !== undefined) {
+                    if (!GALLERIES.includes(gallery)) return err(`\`gallery\` is one of: ${GALLERIES.join(", ")}`);
+                    const type = buffer?.getThreadType?.(String(threadId)) === "group" ? 1 : THREAD_USER;
+                    const q = { kind: gallery, limit, cursor: lastMsgId, senderId, since, until, query, ext };
+                    return ok(await galleryAnswer(String(threadId), type, q, { store: false }));
+                }
                 const rows = getMessages(String(threadId), Number.isInteger(limit) ? limit : 50, before ?? null);
                 return ok({
                     threadId,
@@ -2665,13 +2672,43 @@ export function registerTools(
         return page;
     }
 
+    /**
+     * One page of a conversation's gallery (src/core/gallery.js) as zalo_get_history answers it: messages with their
+     * details, newest first. `store: false` reads only what is stored (a Zalo Bot's conversation).
+     */
+    async function galleryAnswer(threadId, threadType, q, { store = true, stored = false } = {}) {
+        const page = await galleryPage(store ? api : null, { ...q, threadId, threadType }, { stageLock, stored });
+        const cloudOwnId = cloudOwner(ownIdOf(api));
+        const messages = page.items.map((item) => {
+            const { row, details, ...onlyThere } = item;
+            return { ...(row ? cachedHistoryRow(row, cloudOwnId, true, accountIds(api)) : onlyThere), ...details };
+        });
+        const { failed } = page;
+        return {
+            threadId: String(threadId),
+            threadType: threadTypeName(threadType),
+            source: "cache",
+            gallery: q.kind,
+            count: messages.length,
+            ...namedPage(withReactions(messages), threadType === THREAD_USER ? [threadId] : []),
+            // Pass `cursor` back as `lastMsgId` for the next page, also after an empty one while `hasMore`.
+            cursor: page.cursor,
+            hasMore: page.hasMore,
+            ...(page.end && { end: page.end }),
+            ...(failed && {
+                retryAfterMs: failed.retryAfterMs,
+                note: `Older items could not be read from Zalo: ${failed.message}. The stored ones are complete so far.`,
+            }),
+        };
+    }
+
     // --- zalo_get_history ---
     tools.registerTool(
         "zalo_get_history",
         {
             title: "Get Zalo Message History",
             description:
-                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles` (then `markdown`: the text with its lists and styles), `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
+                "Messages of one conversation: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type` and, where they have them, `reactions`, `voice`, `fileSize`, `sticker`, `styles` (then `markdown`: the text with its lists and styles), `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
@@ -2680,10 +2717,10 @@ export function registerTools(
                 scan: z
                     .number()
                     .int()
-                    .min(1)
+                    .min(0)
                     .optional()
                     .describe("Server path, empty cache: how many old socket messages to scan"),
-                lastMsgId: z.string().optional().nullable().describe("Server path: previous `cursor`"),
+                lastMsgId: z.string().optional().nullable().describe("Server path or `gallery`: previous `cursor`"),
                 before: z.number().int().positive().optional().describe("Older than this epoch ms (previous `cursor`)"),
                 since: z
                     .number()
@@ -2694,6 +2731,13 @@ export function registerTools(
                 until: z.number().int().positive().optional().describe("At or before this epoch ms"),
                 last: z.string().optional().describe("Period ending now: 12h, 7d, 2w, 3m, 1y"),
                 around: z.string().optional().describe("Messages on both sides of this msgId (`limit` in all, 50)"),
+                gallery: z
+                    .enum(GALLERIES)
+                    .optional()
+                    .describe("Only these, newest first, 50 a page (`scan` 0: stored ones only)"),
+                senderId: z.string().optional().describe("With `gallery`: sender"),
+                query: z.string().optional().describe("With `gallery`: file name, link title or host"),
+                ext: z.array(z.string()).optional().describe("With `gallery`: file types, e.g. pdf"),
                 details: detailsInput(),
             }),
         },
@@ -2709,6 +2753,10 @@ export function registerTools(
                 until,
                 last,
                 around,
+                gallery,
+                senderId,
+                query,
+                ext,
                 details = false,
             },
             ctx,
@@ -2720,6 +2768,35 @@ export function registerTools(
             const threadTypeIn = self ? "dm" : threadTypeInRaw;
             if (isHiddenThread(threadId)) return err(HIDDEN_THREAD);
             const threadType = resolveThreadType(threadId, threadTypeIn);
+            if (gallery !== undefined) {
+                if (before !== undefined || around !== undefined || scan) {
+                    return err(
+                        "`gallery` goes with `limit`, `lastMsgId`, `senderId`, `query`, `ext` and a period only.",
+                    );
+                }
+                try {
+                    const from = last !== undefined ? parsePeriod(last) : (since ?? null);
+                    return ok(
+                        await galleryAnswer(
+                            threadId,
+                            threadType,
+                            {
+                                kind: gallery,
+                                limit: limitIn,
+                                cursor: lastMsgId,
+                                senderId,
+                                since: from,
+                                until: until ?? null,
+                                query,
+                                ext,
+                            },
+                            { stored: scan === 0 },
+                        ),
+                    );
+                } catch (e) {
+                    return err(e.message);
+                }
+            }
             // No limit: every message. A limit is a page.
             const limit = limitIn ?? Infinity;
             if (around !== undefined) {

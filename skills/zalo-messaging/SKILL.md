@@ -63,6 +63,7 @@ Special entries in the same list:
 | link preview card | `link` |
 | contact card | `cardUserId` (`cardPhone: true` adds the phone number, when Zalo shows it to this account) |
 | sticker | `sticker`: a keyword (first match; `zalo_sticker` `search` lists them) |
+| GIF | `gif`: one entry of `zalo_sticker` `gifs` (trending, or by `keyword`), as it is |
 | voice | `voiceUrl`, or `voice` (an .aac or .m4a file as above) |
 | video | `video: {source, thumbnail, durationMs?, width?, height?}` |
 | bank card | `bankCard: {bank, accountNumber, holderName}` (`zalo_bank` `banks` lists the banks) |

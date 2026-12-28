@@ -309,7 +309,7 @@ const HAPPY = {
         ["apply", { threadIds: ["4444"], confirm: true }, null],
     ],
     zalo_sticker: [
-        ["search", { keyword: "mèo" }, "getStickers", { getStickers: [1, 2] }],
+        ["search", { keyword: "mèo" }, "searchSticker", { searchSticker: [{ sticker_id: 7, cate_id: 8, type: 1 }] }],
         [
             "search",
             { keyword: "mèo", details: true },
@@ -318,6 +318,8 @@ const HAPPY = {
         ],
         ["detail", { stickerIds: ["1"] }, "getStickersDetail"],
         ["packs", {}, "http"],
+        ["gifs", {}, "http"],
+        ["gifs", { keyword: "mèo", offset: 10, limit: 20 }, "http"],
         [
             "pack",
             { packId: "9" },

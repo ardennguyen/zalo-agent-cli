@@ -93,21 +93,61 @@ export async function stickerPack(api, packId) {
     return { packId, name: pack.name, count: stickers.length, stickers };
 }
 
-/** How many stickers a detailed search asks for. */
-export const STICKER_SEARCH_LIMIT = 50;
+/** How many stickers a search asks for, as Zalo's own search box does. */
+export const STICKER_SEARCH_LIMIT = 40;
+
+/** stickerId -> its picture's address: the same for every account, and it does not change. */
+const pictures = new Map();
+const PICTURES_KEPT = 3000;
+
+function keepPicture(sticker) {
+    if (!sticker.stickerId || !sticker.url) return;
+    pictures.delete(sticker.stickerId);
+    pictures.set(sticker.stickerId, sticker.url);
+    if (pictures.size > PICTURES_KEPT) pictures.delete(pictures.keys().next().value);
+}
+
+/** Forget every known picture (tests). */
+export function forgetStickerPictures() {
+    pictures.clear();
+}
 
 /**
- * The stickers Zalo finds for a keyword, with what a picker shows and a send names.
+ * Stickers with the address of each one's picture, which Zalo's search answer does not name. A known one is not asked
+ * for again; two or more of one pack are read with their pack, in one request; the rest one by one.
+ */
+async function withPictures(api, stickers) {
+    stickers.forEach(keepPicture);
+    const missing = () => stickers.filter((s) => !pictures.has(s.stickerId));
+    const byPack = new Map();
+    for (const s of missing()) {
+        if (s.categoryId !== null) byPack.set(s.categoryId, (byPack.get(s.categoryId) ?? 0) + 1);
+    }
+    const shared = [...byPack].filter(([, n]) => n > 1).map(([packId]) => packId);
+    await Promise.all(
+        shared.map(async (packId) => {
+            const found = await api.getStickerCategoryDetail(Number(packId)).catch(() => []);
+            (Array.isArray(found) ? found : []).map(shownSticker).forEach(keepPicture);
+        }),
+    );
+    const alone = missing().map((s) => Number(s.stickerId));
+    if (alone.length) ((await api.getStickersDetail(alone)) ?? []).map(shownSticker).forEach(keepPicture);
+    return stickers.map((s) => ({ ...s, url: pictures.get(s.stickerId) ?? null }));
+}
+
+/**
+ * The stickers Zalo's search box finds for a keyword, with what a picker shows and a send names.
  *
  * @param {object} api
  * @param {string} keyword
- * @param {number} [limit]
+ * @param {{limit?: number, pictures?: boolean}} [options] - `pictures: false`: without asking for their pictures
  * @returns {Promise<Array<{stickerId: string, categoryId: string|null, type: number|null, url: string|null}>>} `url`:
- *   its picture, where Zalo's answer names one
+ *   its picture, null when Zalo does not say it
  */
-export async function searchStickers(api, keyword, limit = STICKER_SEARCH_LIMIT) {
+export async function searchStickers(api, keyword, { limit = STICKER_SEARCH_LIMIT, pictures: wanted = true } = {}) {
     const found = await api.searchSticker(keyword, limit);
-    return (Array.isArray(found) ? found : []).map(shownSticker).filter((s) => s.stickerId !== null);
+    const stickers = (Array.isArray(found) ? found : []).map(shownSticker).filter((s) => s.stickerId !== null);
+    return wanted ? withPictures(api, stickers) : stickers;
 }
 
 /**

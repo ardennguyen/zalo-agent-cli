@@ -1,13 +1,14 @@
 /**
- * Sticker packs (src/core/stickers.js) and Zalo's warning about a stranger (src/core/stranger-rank.js), as Zalo answers
+ * Sticker packs and sticker search (src/core/stickers.js), the GIF feeds (src/core/gifs.js) and Zalo's warning about a stranger (src/core/stranger-rank.js), as Zalo answers
  * them. Every id and name is made up.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
-import { before, describe, it } from "node:test";
+import { before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { harness, sent, sessionOk } from "../helpers/web-call.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { stickerPack, stickerPacks } from "../../src/core/stickers.js";
+import { findGifs } from "../../src/core/gifs.js";
+import { forgetStickerPictures, searchStickers, stickerPack, stickerPacks } from "../../src/core/stickers.js";
 import { strangerWarning } from "../../src/core/stranger-rank.js";
 
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
@@ -42,6 +43,103 @@ describe("sticker packs", () => {
             stickers: [{ stickerId: "7", categoryId: "501", type: 3, url: "https://s.example/7" }],
         });
         await assert.rejects(stickerPack(api, "502"), /^Error: STICKER_PACK_GONE: /);
+    });
+});
+
+describe("sticker search", () => {
+    beforeEach(forgetStickerPictures);
+
+    /** Zalo's search answer names no picture; stickers 1 and 2 are of pack 50, 3 is alone in pack 60. */
+    const api = (over = {}) => {
+        const asked = [];
+        const picture = (id, cateId) => ({ id, cateId, type: 7, stickerWebpUrl: `https://s.example/${id}` });
+        return {
+            asked,
+            async searchSticker(...args) {
+                asked.push(["search", ...args]);
+                return [
+                    { sticker_id: 1, cate_id: 50, type: 7 },
+                    { sticker_id: 3, cate_id: 60, type: 7 },
+                    { sticker_id: 2, cate_id: 50, type: 7 },
+                ];
+            },
+            async getStickerCategoryDetail(cid) {
+                asked.push(["pack", cid]);
+                return [picture(1, cid), picture(2, cid), picture(9, cid)];
+            },
+            async getStickersDetail(ids) {
+                asked.push(["detail", ids]);
+                return ids.map((id) => picture(id, 60));
+            },
+            ...over,
+        };
+    };
+
+    // Red on 4.8: every `url` was null, because Zalo's search answer has none.
+    it("gives each found sticker its picture, one request for a pack and none for a known picture", async () => {
+        const a = api();
+        const found = await searchStickers(a, "mèo");
+        assert.deepEqual(found, [
+            { stickerId: "1", categoryId: "50", type: 7, url: "https://s.example/1" },
+            { stickerId: "3", categoryId: "60", type: 7, url: "https://s.example/3" },
+            { stickerId: "2", categoryId: "50", type: 7, url: "https://s.example/2" },
+        ]);
+        assert.deepEqual(a.asked, [
+            ["search", "mèo", 40],
+            ["pack", 50],
+            ["detail", [3]],
+        ]);
+        assert.deepEqual(await searchStickers(a, "mèo"), found);
+        assert.deepEqual(a.asked.slice(3), [["search", "mèo", 40]]);
+    });
+
+    it("asks one by one for what a refused pack did not give, and leaves out only the picture of what is unknown", async () => {
+        const a = api({
+            getStickerCategoryDetail: async () => {
+                throw new Error("refused");
+            },
+            getStickersDetail: async () => [{ id: 1, cateId: 50, type: 7, stickerUrl: "https://s.example/1.png" }],
+        });
+        assert.deepEqual(
+            (await searchStickers(a, "mèo")).map((s) => s.url),
+            ["https://s.example/1.png", null, null],
+        );
+    });
+});
+
+describe("GIF feeds", () => {
+    const gif = (id, over = {}) => ({
+        id,
+        original: { url: `https://g.example/${id}/o.gif`, width: "480", height: "270" },
+        normal: { url: `https://g.example/${id}/n.gif`, width: "200", height: "112" },
+        preview: { url: `https://g.example/${id}/p.jpg` },
+        ...over,
+    });
+    const last = (h) => ({ path: h.calls.at(-1).path, ...sent(h.calls.at(-1)) });
+
+    it("trending: 50 at first, then 10 from the last page's end; an empty page is the end", async () => {
+        const h = harness((call) => sessionOk({ data_list: sent(call).offset ? [] : [gif("a"), gif("b")] }));
+        const first = await findGifs(h.api);
+        assert.deepEqual(first.gifs[0], {
+            gifId: "a",
+            url: "https://g.example/a/o.gif",
+            thumb: "https://g.example/a/n.gif",
+            preview: "https://g.example/a/p.jpg",
+            width: 480,
+            height: 270,
+        });
+        assert.equal(first.nextOffset, 2);
+        assert.equal(last(h).path, "/api/message/giphy/trending");
+        assert.deepEqual([last(h).offset, last(h).limit], [0, 50]);
+        assert.deepEqual(await findGifs(h.api, { offset: first.nextOffset }), { gifs: [], nextOffset: null });
+        assert.deepEqual([last(h).offset, last(h).limit], [2, 10]);
+    });
+
+    it("a word is searched, trimmed; a GIF without an address or a size is left out but counted in the page", async () => {
+        const h = harness(() => sessionOk({ data_list: [gif("a", { original: {} }), gif("b")] }));
+        const r = await findGifs(h.api, { keyword: "  mèo ", offset: 10 });
+        assert.deepEqual(last(h), { path: "/api/message/giphy/search", keyword: "mèo", offset: 10, limit: 10 });
+        assert.deepEqual([r.gifs.map((g) => g.gifId), r.nextOffset], [["b"], 12]);
     });
 });
 

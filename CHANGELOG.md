@@ -32,6 +32,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   Hidden chats are always left out of such an export. The usage of a stopped account whose data opens only after a
   Zalo login (the dkey layer) is `409 DATA_LOCKED`.
 - `db export --no-login` never starts a Zalo session: which chats are hidden comes from the list kept on this machine.
+- **GIFs, found and sent as Zalo's picker does.** `zalo_sticker` `gifs` lists the trending GIFs, or those for a `keyword`,
+  page by page (`offset` takes the last `nextOffset`), and `zalo_send_message` takes one as `gif`, to a person or a
+  group. Nothing is uploaded, and the message is stored and shown as a GIF. A GIF carries no text, quote or urgency:
+  Zalo's own GIF send has no place for them. For a script: `read run gif-search` and `write run gif-send`.
 
 #### Fixed
 
@@ -49,6 +53,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   mended. `GET /zalo/admin/usage` still answers, with the reason in the account's `error`.
 - **A file that a newer message still uses stays.** The quota purge and the age rules deleted a photo with its oldest
   message, also when it had been forwarded since. They also leave a file alone that was sealed for another account.
+- **Sticker search finds what Zalo's own search box finds.** `zalo_sticker` `search` and `msg sticker-list` asked Zalo for
+  the stickers it suggests while a text is typed, which is nothing for most words. With `details` they asked the right
+  question, but the stickers came without a picture. Each now has its `url`: stickers of one pack are read in one request,
+  and a known picture is not asked for again. A search gives at most 40 stickers, as in Zalo.
 - The quota purge no longer deletes messages for bytes that the media it just removed has freed already.
 
 #### Removed

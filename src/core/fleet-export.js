@@ -164,7 +164,7 @@ export function createFleetExports({ runCli, isRunning, trustedProxies = [], ttl
         },
         /** Wait for the exports being built (tests). */
         idle: async () => {
-            for (const api of apis.values()) await api.idle();
+            for (const exports of apis.values()) await exports.idle();
         },
     };
 }

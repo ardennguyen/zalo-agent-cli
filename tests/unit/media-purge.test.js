@@ -152,7 +152,7 @@ describe("media purge: what goes and what stays", () => {
     it("crosses pages in order: 450 files on one instant and their neighbors", async () => {
         const a = account(5);
         for (let i = 0; i < 450; i++) a.add(`same${i}`, D0 + DAY);
-        const r = await a.purge({ before: "2026-01-03" });
+        const r = await a.purge({ before: "2026-01-03", maxBytes: 1000 * KB });
         assert.equal(r.files, 452);
         assert.deepEqual(a.left(), [2, 3, 4]);
     });

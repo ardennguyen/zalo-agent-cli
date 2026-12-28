@@ -161,6 +161,13 @@ describe("the limits of an account", () => {
         );
     });
 
+    it("the largest photo that goes as one: the larger of the settings' two numbers, else 10 MB", () => {
+        const of = (sharefile) => accountLimits({ features: { sharefile } }).photo.bytes;
+        assert.deepEqual(of({ max_size_photo: 12 }), live(12 * 1024 * 1024));
+        assert.deepEqual(of({ max_size_photo: 12, max_resize_photo: 20 }), live(20 * 1024 * 1024));
+        assert.deepEqual(of({}), assumed(10 * 1024 * 1024));
+    });
+
     it("says default for what the settings leave out, and null for what only a plan could tell", () => {
         for (const empty of [{}, null, { features: { quick_message: { max_keyword_length: 0 } } }]) {
             const l = accountLimits(empty, { pkgId: 1 });

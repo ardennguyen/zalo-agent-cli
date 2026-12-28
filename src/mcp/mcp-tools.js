@@ -2283,6 +2283,7 @@ export function registerTools(
                         const apart =
                             got.length > 1 ||
                             !PHOTO_FILE.test(got[0].path) ||
+                            got[0].asFile === true ||
                             caption.styles.length > 0 ||
                             Object.keys(first).length > 0;
                         const long = Boolean(caption.text) && apart && splitMessage(caption).length > 1;
@@ -2291,10 +2292,12 @@ export function registerTools(
                         // Which file each sent attachment is: files and photos in the order given, GIFs last
                         // (src/zalo/api/upload.js). An uploaded file goes once its own message is recorded; a file
                         // whose send failed is kept, so the caller can send it again with the same fileId.
+                        const isGif = (f) => /\.gif$/i.test(f.path) && !f.asFile;
                         const order = [
-                            ...got.map((f, i) => i).filter((i) => !/\.gif$/i.test(got[i].path)),
-                            ...got.map((f, i) => i).filter((i) => /\.gif$/i.test(got[i].path)),
+                            ...got.map((f, i) => i).filter((i) => !isGif(got[i])),
+                            ...got.map((f, i) => i).filter((i) => isGif(got[i])),
                         ];
+                        const asFiles = got.filter((f) => f.asFile).map((f) => f.path);
                         const consumeSent = (rows) =>
                             (Array.isArray(rows) ? rows : rows ? [rows] : []).forEach((r, j) => {
                                 const f = got[order[j]];
@@ -2307,6 +2310,7 @@ export function registerTools(
                                 {
                                     msg: words.text,
                                     attachments: absPaths,
+                                    ...(asFiles.length > 0 && { asFiles }),
                                     ...(words.styles.length > 0 && { styles: words.styles }),
                                     ...(words.mentions.length > 0 && { mentions: words.mentions }),
                                     ...(!long && {

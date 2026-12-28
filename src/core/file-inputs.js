@@ -116,7 +116,8 @@ function decodeData(raw, label, budget) {
  * @param {string} [ctx.label] - how the refusal names the input ("files", "video.source")
  * @param {Function} [ctx.lookup] - dns.lookup's shape (tests)
  * @returns {Promise<{files: Array<{path: string, name: string, mimeType: string|null, size: number,
- *   from: "path"|"fileId"|"url"|"data"}>, cleanup: () => void}>}
+ *   from: "path"|"fileId"|"url"|"data", asFile?: boolean}>, cleanup: () => void}>} `asFile`: a photo or GIF its
+ *   uploader wants sent as a file
  * @throws {FileInputError}
  */
 export async function materializeFiles(items, { store, policy, remote, label = "files", lookup }) {
@@ -195,6 +196,7 @@ export async function materializeFiles(items, { store, policy, remote, label = "
                     size: got.size,
                     from: "fileId",
                     fileId: id,
+                    ...(got.asFile ? { asFile: true } : {}),
                 });
                 continue;
             }

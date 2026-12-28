@@ -1001,6 +1001,21 @@ describe("wire: attachments", () => {
         assert.deepEqual([up.own.result[0].totalSize, up.own.result[0].hdSize], [clean.length, clean.length]);
     });
 
+    it("a photo named in asFiles goes as a file, its bytes as they are, with the words before it", async () => {
+        const original = readFileSync(made.exifPhoto);
+        const rec = await wire.run(
+            "sendMessage",
+            [{ msg: "", attachments: [made.exifPhoto], asFiles: [made.exifPhoto] }, USER, 0],
+            { replies: replies(), during: playFileDone(reg, ["camera.jpg"], "callback") },
+        );
+        assert.equal(rec.own.error, null);
+        const [chunk] = ofKind(rec.own.requests, "chunk");
+        assert.equal(chunk.path, "/api/message/asyncfile/upload");
+        assert.equal(chunk.parts[0].sha256, sha256(original));
+        assert.equal(ofKind(rec.own.requests, "photo").length, 0);
+        assert.equal(ofKind(rec.own.requests, "file")[0].params.extension, "jpg");
+    });
+
     it("a video's local thumbnail goes up without its metadata", async () => {
         const clean = stripImageMetadata(readFileSync(made.exifPhoto)).bytes;
         const rec = await wire.run(

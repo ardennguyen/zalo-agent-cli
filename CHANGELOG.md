@@ -30,10 +30,18 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
-- **Media kept outside the account's folder is counted.** With `media.downloadDir` in `mcp-config.json`, or in the
-  account's own config, `db usage`, `db purge`, `fleet purge` and the sums per user and tenant measured the account's
-  own folder instead, so a quota could look unused. A config file that cannot be read now stops the `db` and `fleet`
-  commands that measure or purge.
+- **Media kept outside the account's folder is counted, and only the account's own.** With `media.downloadDir` in
+  `mcp-config.json`, or in the account's own config, `db usage`, `db purge`, `fleet purge` and the sums per user and
+  tenant measured the account's own folder, and its MCP server only the other one. Now all of them, `listen` and the
+  fleet controller count both: the MCP server saves into `media.downloadDir`, every other command into the account's
+  folder. In a folder that several accounts use, each account counts the files sealed for it, so a sum counts the folder
+  once and one account's files never use up another's quota. A plaintext file there (from 2.x, not sealed yet) counts
+  for nobody.
+- **A config file that cannot be read never leads to a deletion.** The `db` and `fleet` commands that measure or purge
+  refuse that account, and so does the quota pass of `listen`. In a limit it shares with other accounts, the sum is not
+  known: the grace period stands still, nothing is deleted for it, the log names the account, and every other limit goes
+  on. `GET /zalo/admin/usage` still answers, with the reason in the account's `error`.
+- The quota purge no longer deletes messages for bytes that the media it just removed has freed already.
 
 ## [4.8.0] — 2026-12-28
 

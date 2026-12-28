@@ -769,7 +769,21 @@ takes over the file of the row it replaces (`insertMessage`), so a file can chan
 extra files (`_<n>_` names: a restored message's second attachment, `sync-media --thumbs`) are in no row; the sealed
 header's account and full message id tie them to it, the name alone does not. The quota purge still leaves them behind.
 After it the folders are measured again (for a stopped account the saved usage is
-dropped first), because a console plans the next deletion by that figure and an old one would delete twice.
+dropped first), because a console plans the next deletion by that figure and an old one would delete twice. For the same
+reason a caller that lost a daemon's purge and asks again with the same bounds within an hour gets the lost one's
+report. That memory is the daemon's: after a restart, or when only the last answer was lost, a retry is a new purge with
+the whole byte target.
+
+**Whose media a figure counts: `src/core/media-usage.js`, the one rule.** An account's files can be in two places at
+once: `mcp start` saves into `media.downloadDir`, everything else (`listen`, `sync-media`, `msg media`) into
+`accounts/<ownId>/media`. Both count, each tree once (real paths; the same folder and nested ones collapse). A folder
+outside the account's may be shared, so there a file counts for the account its sealed header names (`acct`, no key
+needed); one that names nobody counts only when no other account on the host uses that folder. Counting whole folders per
+account counted a shared one once per member, and the purge then deleted a member's media and messages for a sum that was
+under its limit. Two rules follow for new code: a figure somebody deletes by is too low in doubt, never too high; and no
+measurement falls back to another folder because a config does not parse (`measureUsage` throws, a shared sum becomes
+unknown and keeps its clock). A saved usage carries `mediaRule`; one without it (4.8 and older) is measured again when
+the account has a second folder.
 
 Also moved here from AGENTS.md §1 to keep that file under its size budget: the unofficial-API disclaimer is
 deliberately suppressed for `oa` commands.

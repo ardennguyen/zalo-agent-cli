@@ -35,6 +35,7 @@ import {
     rmSync,
     writeSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { writeFileAtomic } from "../../zalo/kernel/atomic-file.js";
@@ -175,6 +176,35 @@ export function readMediaHeader(file) {
         return { meta: h.meta, kids: h.slots.map((s) => s.kid), dataOffset: h.dataOffset };
     } finally {
         closeSync(fd);
+    }
+}
+
+/**
+ * The account a sealed file names, read with async calls and without a key (a daemon asks it of every file in a folder
+ * several accounts share).
+ *
+ * @param {string} file
+ * @returns {Promise<string|null>} null: not sealed, damaged, or it names none
+ */
+export async function mediaFileAccount(file) {
+    const handle = await open(file, "r");
+    try {
+        const head = Buffer.alloc(4096);
+        const { bytesRead } = await handle.read(head, 0, head.length, 0);
+        if (bytesRead < PREFIX || !isSealedMedia(head) || head[8] !== MEDIA_VERSION) return null;
+        const len = head.readUInt32BE(9);
+        if (len < 2 || len > MAX_STATIC) return null;
+        let json = head.subarray(PREFIX, Math.min(bytesRead, PREFIX + len));
+        if (json.length < len) {
+            json = Buffer.alloc(len);
+            if ((await handle.read(json, 0, len, PREFIX)).bytesRead < len) return null;
+        }
+        const { acct } = JSON.parse(json.toString("utf8"));
+        return acct === undefined || acct === null ? null : String(acct);
+    } catch {
+        return null;
+    } finally {
+        await handle.close();
     }
 }
 

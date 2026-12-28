@@ -799,13 +799,15 @@ export function registerListenCommand(program) {
                 const out = { event, accountId: String(accountId), ...rest };
                 emitEvent(out, describeConversationGone(out));
             });
-            // The usage, kept in memory and walked in the background (never on this loop), as `mcp start` keeps it.
+            // The usage, kept in memory and walked in the background (never on this loop), as `mcp start` keeps it. No
+            // mediaRoot: `listen` saves into the account's own folder, but a server run for it may have saved into
+            // `media.downloadDir`, so the account's config says which folders count (src/core/media-usage.js).
             const usageCache = startUsageCache({
                 ownId: activeAcc.ownId,
                 dbBytes: () => dbUsedBytes(),
                 log: (l) => console.error(`[listen] ${l}`),
             });
-            const usageNow = createUsageAnswer({ ownId: activeAcc.ownId, mediaRoot: null });
+            const usageNow = createUsageAnswer({ ownId: activeAcc.ownId });
             const storageJobs = startStorageJobs({
                 ownId: activeAcc.ownId,
                 emit: (event) => emitEvent(event, describeQuotaEvent(event)),

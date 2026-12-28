@@ -17,7 +17,12 @@ import { CONFIG_DIR, getAccountDir } from "../../src/core/credentials.js";
 import { callViaDaemon, startDaemonChannel } from "../../src/core/daemon-channel.js";
 import { exportDir } from "../../src/core/data-export.js";
 import { createFleetController } from "../../src/core/fleet-controller.js";
-import { STARTED_REASON, createFleetExports } from "../../src/core/fleet-export.js";
+import {
+    HIDDEN_REASON,
+    HIDDEN_UNKNOWN_REASON,
+    STARTED_REASON,
+    createFleetExports,
+} from "../../src/core/fleet-export.js";
 import { createAccountUsage } from "../../src/core/fleet-usage.js";
 import { buildControllerApp } from "../../src/core/fleet-serve.js";
 import { HiddenChats } from "../../src/core/hidden-chats.js";
@@ -218,6 +223,60 @@ describe("an export the account's own server overtook", () => {
             const job = (await s.call(`/export/${jobId}`)).body;
             assert.deepEqual([job.state, job.endedBecause, job.error], ["revoked", STARTED_REASON, undefined]);
         }
+    });
+
+    it("a build that ends well just after the account started gives no link, and its file goes", async () => {
+        const s = await rig({
+            child: (args, r) => {
+                serverStarts(r);
+                const out = args[args.indexOf("--out") + 1];
+                mkdirSync(exportDir(getAccountDir(r.id)), { recursive: true });
+                writeFileSync(out, "the export file");
+                return { code: 0, stdout: JSON.stringify({ file: out, bytes: 15, messages: 3 }), stderr: "" };
+            },
+        });
+        const { jobId } = (await s.call("/export", { method: "POST", body: secret })).body;
+        await s.exports.idle();
+        const job = (await s.call(`/export/${jobId}`)).body;
+        assert.deepEqual([job.state, job.endedBecause, job.download], ["revoked", STARTED_REASON, undefined]);
+        assert.deepEqual(readdirSync(exportDir(getAccountDir(s.id))), []);
+    });
+});
+
+describe("an export whose chats are hidden later", () => {
+    const hide = (s, ids) =>
+        new HiddenChats({ accountId: s.id, stateDir: getAccountDir(s.id) }).setFromServer({
+            pin: "",
+            threads: ids.map((thread_id) => ({ thread_id, is_group: 0 })),
+        });
+    const ready = async (s) => {
+        const { jobId } = (await s.call("/export", { method: "POST", body: secret })).body;
+        await s.exports.idle();
+        const { path } = (await s.call(`/export/${jobId}`)).body.download;
+        return { jobId, path };
+    };
+
+    it("a chat hidden since then ends it before the next byte; one left out already, or shown again, does not", async () => {
+        const s = await rig({ hidden: ["111", "222"] });
+        const { jobId, path } = await ready(s);
+        hide(s, ["222"]);
+        const part = await s.fetch(path, { headers: { Range: "bytes=0-2" } });
+        assert.deepEqual([part.status, await part.text()], [206, "the"]);
+        hide(s, ["222", "333"]);
+        assert.equal((await s.fetch(path)).status, 410);
+        assert.deepEqual(readdirSync(exportDir(getAccountDir(s.id))), []);
+        const job = (await s.call(`/export/${jobId}`)).body;
+        assert.deepEqual([job.state, job.endedBecause, job.download], ["revoked", HIDDEN_REASON, undefined]);
+    });
+
+    it("a list that cannot be read ends it too", async () => {
+        const s = await rig({ hidden: ["111"] });
+        const { jobId, path } = await ready(s);
+        writeFileSync(join(getAccountDir(s.id), "hidden-threads.json"), "{ broken");
+        const job = (await s.call(`/export/${jobId}`)).body;
+        assert.deepEqual([job.state, job.endedBecause], ["revoked", HIDDEN_UNKNOWN_REASON]);
+        assert.equal((await s.fetch(path)).status, 410);
+        assert.deepEqual(readdirSync(exportDir(getAccountDir(s.id))), []);
     });
 });
 

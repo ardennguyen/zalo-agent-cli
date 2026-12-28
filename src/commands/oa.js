@@ -98,6 +98,13 @@ export function registerOACommands(program) {
                 error("No app secret: set ZALO_OA_APP_SECRET, run this on a terminal to be asked, or pass --secret.");
                 return;
             }
+            try {
+                // Before the browser opens: a file that cannot be opened would only fail once the login's code is spent.
+                loadOACreds(opts.oaId);
+            } catch (e) {
+                error(e.message);
+                return;
+            }
             const flow = startOAuthLogin({
                 appId: opts.appId,
                 secretKey,

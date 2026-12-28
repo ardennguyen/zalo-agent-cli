@@ -331,7 +331,7 @@ zalo-agent zbs quota --oa-id shop2
 
 ## Credentials
 
-Stored: `~/.zalo-agent/oa-credentials.json` (mode 0600, written atomically under a lock; `--oa-dir` / `ZALO_OA_DIR` moves it). Unlike the personal account's files it is **not** sealed by 3.0's at-rest encryption (docs/security.md §1).
+Stored: `~/.zalo-agent/oa-credentials.json` (mode 0600, written atomically under a lock; `--oa-dir` / `ZALO_OA_DIR` moves it). It is encrypted under the folder's own `keyring.json` and the machine's key provider (docs/security.md): back both files up together. An error that the file "cannot be opened or sealed" means the keyring or the provider is missing; the file is untouched. Never delete it: tell the user what the error says.
 
 One record per `--oa-id`: `appId`, `secretKey`, `accessToken`, `refreshToken`, `expiresIn`, `expiresAt`, `oaId`, `updatedAt`, and `webhookUrl` / `verifyFile` / `verifyMeta` when `oa init` set them.
 

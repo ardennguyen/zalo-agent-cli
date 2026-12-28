@@ -227,7 +227,8 @@ program.parseAsync().catch((e) => {
         e?.name === "RegistryError" ||
         e?.code === TEST_FAKE_API_REFUSED ||
         e?.name === "KeystoreError" ||
-        e?.name === "SealError"
+        e?.name === "SealError" ||
+        e?.code === "credentials_locked"
     ) {
         error(e.message);
         process.exit(1);

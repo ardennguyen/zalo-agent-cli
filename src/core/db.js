@@ -2034,6 +2034,24 @@ export function getOldestCachedTimestamp(threadId) {
 }
 
 /**
+ * The oldest cached message of a conversation that Zalo knows by its id (a row made here has another kind of id): where
+ * a request for older ones starts.
+ *
+ * @param {string} threadId
+ * @returns {string|null}
+ */
+export function getOldestCachedMsgId(threadId) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db
+        .prepare(
+            "SELECT msgId FROM messages WHERE threadId = ? AND msgId != '' AND msgId NOT GLOB '*[^0-9]*' " +
+                "ORDER BY timestamp ASC, msgId ASC LIMIT 1",
+        )
+        .get(String(threadId));
+    return row ? String(row.msgId) : null;
+}
+
+/**
  * Search cached messages by text across one or all conversations, newest first. Accent-insensitive: the keyword and
  * the text are folded alike (src/utils/vn-text.js), so "duoc" finds "được". Kept for callers that want a plain
  * array; {@link searchMessageRows} and src/core/search.js give pages, tabs, snippets and the exact mode.

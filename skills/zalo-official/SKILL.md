@@ -20,6 +20,7 @@ These are Zalo's sanctioned APIs on the owner's official logins: the OA's OAuth 
 - `--oa-id <id>` picks one of several stored OAs (default `default`); `--bot <name>` one of several Zalo Bots.
 - Files: a command that takes a file names it in `fileArgs`, e.g. `{"file-path": {"fileId": "f_..."}}` for `oa upload image`; give `{fileId}`, `{url}` or `{data, name}` (a path only on the server's machine).
 - Guarded commands (deletions, `oa purchase confirm-order` which charges money, `oa call consent-request` which Zalo charges per request) take `dryRun`, `confirm` and `ticket`; see the zalo-guarded-actions skill.
+- A send that Zalo may charge for (a message more than 48 hours after the person's last interaction, a group message, any `zbs` send) carries `cost`. Tell the user before the first one; `dryRun: true` shows the cost and sends nothing.
 - The logins are the owner's, on the CLI only: `oa login`, `oa setup`, `oa init`, `social setup`, `social login`, `bot login`, `bot webhook set`, and the long-running `oa listen`. If a call fails for a missing or expired login, tell him which command to run.
 
 ## Official Account (`oa …`)

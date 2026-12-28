@@ -19,6 +19,7 @@ import { profileMethods } from "./api/profile.js";
 import { businessMethods } from "./api/business.js";
 import { boardMethods } from "./api/boards.js";
 import { createListener } from "./listener/listener.js";
+import { tookClientId } from "./send-watch.js";
 
 /**
  * @typedef {object} Session
@@ -82,6 +83,7 @@ export function createApi(ctx, serviceMap, wsUrls, opts = {}) {
             const next = createClientIds(now);
             return () => {
                 const id = next();
+                tookClientId(id);
                 // The app's hook (`api.onClientId`): it learns every id this session sends with, to tell its own
                 // sends from the owner's on another device. A hook that throws never fails the send.
                 try {

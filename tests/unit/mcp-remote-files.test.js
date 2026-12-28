@@ -632,6 +632,9 @@ describe("over HTTP: upload, then send by fileId (fake session)", () => {
         const opening = JSON.stringify({ name: "photo.jpg", size: 10, asFile: true });
         const json = { ...auth, "content-type": "application/json" };
         assert.equal((await request(port, "/zalo/files/parts", { method: "POST", body: opening })).status, 401);
+        const long = JSON.stringify({ name: "a", size: 1, more: "x".repeat(200_000) });
+        const tooLong = await request(port, "/zalo/files/parts", { method: "POST", body: long, headers: json });
+        assert.equal(tooLong.status, 400, "answered, not cut off");
         const begun = await request(port, "/zalo/files/parts", { method: "POST", body: opening, headers: json });
         assert.equal(begun.status, 201, begun.body.toString());
         const { fileId, offset, partBytes } = JSON.parse(begun.body);

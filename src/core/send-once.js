@@ -1,0 +1,150 @@
+/**
+ * A send that carries its caller's own id (`clientId`) goes out at most once: the same id again gives the first call's
+ * answer, waits for it while it still runs, and sends nothing.
+ *
+ * The record is written before the request leaves, in the account's database, so it holds over a restart of the server.
+ * What it cannot know is whether Zalo took a request that got no answer (the connection broke, the server stopped). Then
+ * the account's own message, once it is back from Zalo, settles it; until then a repeat is refused as SEND_UNSURE and
+ * never sent.
+ *
+ * Kept for {@link SEND_ONCE_MS}, per account and caller. Not covered: an id used again after that, the same words under
+ * another id, and a power cut that loses the last moments of the database.
+ */
+import { createHash } from "node:crypto";
+import { dropSend, findMessageByClientId, getSend, isDbOpen, putSend, sweepSends } from "./db.js";
+import { isRefusal } from "../zalo/errors.js";
+import { watchClientIds } from "../zalo/send-watch.js";
+
+/** How long an id is remembered. */
+export const SEND_ONCE_MS = 24 * 60 * 60_000;
+/** The shape of a caller's id. */
+export const CLIENT_ID_SHAPE = /^[\w.:-]{1,40}$/;
+
+/** What of a reply is kept: ids and kinds, never the words. */
+const KEPT = ["success", "kind", "msgId", "cliMsgId", "threadId", "threadType", "splitInto", "parts", "sent"];
+
+const hashOf = (text) =>
+    createHash("sha256")
+        .update(String(text ?? ""))
+        .digest("hex");
+
+/** Where records go while no database is open: this process only. */
+const inMemory = new Map();
+const store = {
+    get: (key) => (isDbOpen() ? getSend(key) : (inMemory.get(key) ?? null)),
+    put: (key, rec) => (isDbOpen() ? putSend(key, rec) : inMemory.set(key, { ...rec })),
+    drop: (key) => (isDbOpen() ? dropSend(key) : inMemory.delete(key)),
+    sweep: (before) => {
+        if (isDbOpen()) return sweepSends(before);
+        for (const [k, r] of inMemory) if (r.at < before) inMemory.delete(k);
+    },
+};
+
+/** Sends still running in this process: key -> their answer. */
+const running = new Map();
+
+/**
+ * Whether nothing of a failed send went out: no request left, or Zalo itself said no. A failure while files were still
+ * going up says so (`partial.began` false).
+ */
+function wentNowhere(e, out, ids, asked = null) {
+    if (out > 0 || e?.partial?.attachment?.length || e?.partial?.message) return false;
+    if (asked !== null) return !asked;
+    if (e?.partial?.began === false) return true;
+    return !ids.length || isRefusal(e);
+}
+
+/**
+ * A caller's id for one send, and what the send says of itself while it runs.
+ *
+ * @typedef {object} Attempt
+ * @property {(n: number) => void} expects - how many messages the send makes, when that is known
+ * @property {(e: unknown, out?: number, asked?: boolean|null) => void} failed - it threw, after `out` of its messages were
+ *   out; `asked`: whether the one that failed may have reached Zalo, from a sender that knows (a Zalo Bot's)
+ */
+
+/**
+ * Run a send once for its id.
+ *
+ * @template R
+ * @param {{key: string, threadId: string, text?: string}} id - `key`: the caller and its id
+ * @param {(attempt: Attempt) => Promise<R>} send
+ * @param {{read: (r: R) => {ok: boolean, body: object|null, error: string|null}, repeat: (body: object) => R,
+ *   refuse: (message: string) => R, now?: () => number}} as - how the tool's replies are read and made
+ * @returns {Promise<R>}
+ */
+export async function sendOnce({ key, threadId, text }, send, { read, repeat, refuse, now = Date.now }) {
+    const words = hashOf(text);
+    const mine = (r) => r.threadId === String(threadId) && r.words === words;
+    const other = () =>
+        refuse(
+            "CLIENT_ID_USED: this `clientId` belongs to another message; give each message its own. Nothing was sent.",
+        );
+    for (let live; (live = running.get(key));) {
+        if (!mine(live)) return other();
+        await live.done;
+    }
+    store.sweep(now() - SEND_ONCE_MS);
+    const before = store.get(key);
+    if (before) {
+        if (!mine(before)) return other();
+        if (before.state === "done") return repeat({ ...before.reply, repeated: true });
+        if (before.state === "failed") return refuse(before.reply.error);
+        return settle(key, before, { repeat, refuse });
+    }
+    const rec = { threadId: String(threadId), words, state: "unsure", ids: [], expected: null, reply: null, at: now() };
+    let end;
+    running.set(key, { ...rec, done: new Promise((r) => (end = r)) });
+    try {
+        store.put(key, rec);
+        let failure = null;
+        const attempt = {
+            expects: (n) => (rec.expected = n),
+            failed: (e, out = 0, asked = null) => (failure = { e, out, asked }),
+        };
+        const note = (clientId) => {
+            const ids = [...rec.ids, String(clientId)];
+            store.put(key, { ...rec, ids });
+            rec.ids = ids;
+        };
+        let answer;
+        try {
+            answer = await watchClientIds(note, () => send(attempt));
+        } catch (e) {
+            if (wentNowhere(e, 0, rec.ids)) store.drop(key);
+            throw e;
+        }
+        const { ok, body, error } = read(answer);
+        if (ok) {
+            const reply = Object.fromEntries(KEPT.filter((k) => body?.[k] !== undefined).map((k) => [k, body[k]]));
+            store.put(key, { ...rec, state: "done", reply });
+        } else if (!failure || wentNowhere(failure.e, failure.out, rec.ids, failure.asked)) {
+            // Nothing went out: the same id may be tried again.
+            store.drop(key);
+        } else if (failure.out > 0 || failure.e?.partial?.attachment?.length) {
+            store.put(key, { ...rec, state: "failed", reply: { error } });
+        }
+        return answer;
+    } finally {
+        running.delete(key);
+        end();
+    }
+}
+
+/** A send nobody answered: out when all its messages came back from Zalo, else not known. */
+function settle(key, rec, { repeat, refuse }) {
+    const back = rec.ids
+        .map((clientId) => ({ clientId, row: isDbOpen() ? findMessageByClientId(clientId, rec.threadId) : null }))
+        .filter((m) => m.row?.msgId)
+        .map((m) => ({ msgId: String(m.row.msgId), cliMsgId: m.clientId }));
+    if (rec.expected && back.length >= rec.expected) {
+        const reply = { success: true, ...back[0], ...(back.length > 1 && { splitInto: back.length, parts: back }) };
+        store.put(key, { ...rec, state: "done", reply });
+        return repeat({ ...reply, repeated: true });
+    }
+    const seen = back.length ? ` Of it, ${back.map((b) => b.msgId).join(", ")} is there.` : "";
+    return refuse(
+        "SEND_UNSURE: this message was given to Zalo, which did not say whether it took it, so it is not sent again." +
+            `${seen} Look in the conversation; if it is not there, send it as a new message (another \`clientId\`).`,
+    );
+}

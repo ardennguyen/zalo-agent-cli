@@ -103,11 +103,18 @@ function mimeOf(req) {
 async function openingOf(req) {
     const chunks = [];
     let n = 0;
-    for await (const c of req) {
-        n += c.length;
-        if (n > OPENING_BYTES) return null;
-        chunks.push(c);
-    }
+    // Not `for await`: leaving one early closes the connection, and the refusal with it.
+    const whole = await new Promise((resolve) => {
+        req.on("data", (c) => {
+            n += c.length;
+            if (n > OPENING_BYTES) resolve(false);
+            else chunks.push(c);
+        });
+        req.on("end", () => resolve(true));
+        req.on("close", () => resolve(false));
+        req.on("error", () => resolve(false));
+    });
+    if (!whole) return null;
     try {
         const v = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         return v && typeof v === "object" && typeof v.name === "string" && v.name.trim() && v.name.length <= 200

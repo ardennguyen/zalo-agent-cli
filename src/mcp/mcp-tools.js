@@ -103,6 +103,7 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { forwardAlbum, forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinOfRow } from "../core/message-pin.js";
+import { CLIENT_ID_SHAPE, sendOnce } from "../core/send-once.js";
 import { CONVERSATION_HELD } from "../core/conversation-holds.js";
 import { assertRecall, assertWithin, sessionSettings } from "../core/account-limits.js";
 import { addPollOptions, createPoll, newPollError, pollVoters } from "../core/polls.js";
@@ -162,7 +163,7 @@ import {
     sentRequestsFrom,
     suggestionsFrom,
 } from "../core/friend-requests.js";
-import { errorCodeOf } from "../zalo/errors.js";
+import { ZaloApiError, errorCodeOf } from "../zalo/errors.js";
 import { photoLimit } from "../zalo/photo-limit.js";
 import { watchUploads } from "../zalo/upload-watch.js";
 import {
@@ -637,6 +638,21 @@ function ok(result) {
 function err(message) {
     return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
 }
+
+/** How a send tool's replies are read and made, for a send with its caller's id (src/core/send-once.js). */
+const SEND_REPLIES = {
+    read: (r) => {
+        const text = r?.content?.[0]?.text ?? "";
+        if (r?.isError) return { ok: false, body: null, error: text.replace(/^Error: /, "") };
+        try {
+            return { ok: true, body: JSON.parse(text), error: null };
+        } catch {
+            return { ok: true, body: { success: true }, error: null };
+        }
+    },
+    repeat: ok,
+    refuse: err,
+};
 
 /** The ids Zalo answered one send with, as a reply lists them (`parts`). */
 const idsOfAnswer = (r) => ({
@@ -1153,6 +1169,18 @@ export function registerTools(
     const laterMark = (who) =>
         who && mustMark(who, routingNow()) ? (part) => prefixMark(part, AI_MARK, { separate: true }) : null;
 
+    /** The conversation a send names, `me` as My Documents' own id. */
+    const sentThread = (a) =>
+        isBotId(String(a.threadId)) ? a.threadId : (actionThread(api, a.threadId, a.threadType).threadId ?? a.threadId);
+    /** Refuse the next message of a send of several when a person has taken the conversation meanwhile. */
+    const heldMeanwhile = (who, threadId, named) => {
+        if (router?.access(who, String(threadId), "reply", named).code === CONVERSATION_HELD)
+            // As a refusal of Zalo's: what this stops was surely not sent.
+            throw new ZaloApiError(
+                `${CONVERSATION_HELD}: a person took this conversation over while the message was going out`,
+                CONVERSATION_HELD,
+            );
+    };
     // A send tool's handler, run through the daemon's record of the agents' own sends (src/mcp/self-messages.js), the
     // record of which agent sent it (sentBy), and the access decision for its conversation (src/core/access.js): a send
     // answering a message (`forMsgId`) goes where that sender's rule lets it; one answering none, where the
@@ -1176,7 +1204,20 @@ export function registerTools(
                         return err(`${d.code}: ${d.message}`);
                     }
                 }
-                const result = await handler(...args, who);
+                const send = (attempt) => handler(...args, who, attempt);
+                const clientId = args[0]?.clientId;
+                const result =
+                    clientId === undefined || clientId === null
+                        ? await send(null)
+                        : await sendOnce(
+                              {
+                                  key: `${who.key}|${clientId}`,
+                                  threadId: sentThread(args[0]),
+                                  text: args[0].text,
+                              },
+                              send,
+                              SEND_REPLIES,
+                          );
                 if (buffer?.sentBy && !result?.isError) {
                     const ids = idsOfResult(result);
                     if (ids.ids.length) buffer.sentBy.record(ids.ids, who, ids.threadId ?? args[0]?.threadId ?? null);
@@ -1290,7 +1331,7 @@ export function registerTools(
     // The account's Zalo Bot conversations (`zb:` ids, ./bot-threads.js): installed first so it runs first. A send goes
     // to the bot (src/core/zbot/channel.js), with the agent's mark, the routing guard and the sentBy record of any send;
     // it needs no Zalo socket, so it never wakes a parked one.
-    const botSend = trackAgentSend(async (args, _extra, who = null) => {
+    const botSend = trackAgentSend(async (args, _extra, who = null, attempt = null) => {
         const bots = buffer?.bots ?? null;
         if (!bots) return err("BOT_UNKNOWN: this server runs no Zalo Bot");
         const refusal = botSendRefusal(args);
@@ -1331,6 +1372,16 @@ export function registerTools(
                 files: files.map((f) => ({ path: f.path, name: f.name })),
                 voiceUrl: args.voiceUrl,
                 sticker: args.sticker,
+                beforeNext: () => {
+                    try {
+                        heldMeanwhile(who, args.threadId, {
+                            forMsgId: args.forMsgId ?? null,
+                            callId: args.callId ?? null,
+                        });
+                    } catch (e) {
+                        throw new BotSendError(CONVERSATION_HELD, e.message.replace(`${CONVERSATION_HELD}: `, ""));
+                    }
+                },
                 sentBy: who?.agent ? { agent: who.agent.slug, name: who.agent.name } : null,
                 // The person this send answers (its `forMsgId`'s sender): in a group the follow-up is his.
                 forSenderId: args.forMsgId
@@ -1352,6 +1403,7 @@ export function registerTools(
             const out = await toolCtx.files.run(items, "files", go);
             return out?.fileError ? err(out.fileError) : out;
         } catch (e) {
+            attempt?.failed(e, e?.sent?.length ?? 0, !(e instanceof BotSendError) || e.code === "BOT_UNAVAILABLE");
             if (e instanceof BotSendError) return err(`${e.code}: ${e.message}`);
             console.error("[mcp-tools] bot send error:", e.message);
             return err(e.message);
@@ -1771,6 +1823,11 @@ export function registerTools(
                 .object({
                     allowUnknown: allowUnknownInput(),
                     threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
+                    clientId: z
+                        .string()
+                        .regex(CLIENT_ID_SHAPE)
+                        .optional()
+                        .describe("Your own id for this message: repeated within 24 h, it is never sent twice"),
                     text: z
                         .string()
                         .min(1)
@@ -1977,6 +2034,7 @@ export function registerTools(
                 },
                 _extra,
                 who = null,
+                attempt = null,
             ) => {
                 // `me` (or the own uid) is My Documents, always a 1-1 -- resolved
                 // before anything else reads the thread id, as `msg send me` is.
@@ -2015,10 +2073,13 @@ export function registerTools(
                 // message of their own (split like any text), then the content without a caption. `wordsOut` holds what
                 // Zalo answered for them: if the content then fails, the error says that they are out already.
                 let wordsOut = null;
+                /** Before each message after the first: a person may have taken the conversation meanwhile. */
+                const mayGoOn = () => heldMeanwhile(who, threadId, { forMsgId, callId });
                 const sendWords = async (caption, first = {}) => {
                     const parts = splitMessage(caption, undefined, { later: laterMark(who) });
-                    const answers = await sendParts(parts, (part, i) =>
-                        api.sendMessage(
+                    const answers = await sendParts(parts, (part, i) => {
+                        if (i > 0) mayGoOn();
+                        return api.sendMessage(
                             {
                                 msg: part.text,
                                 ...(part.mentions.length > 0 && { mentions: part.mentions }),
@@ -2027,9 +2088,10 @@ export function registerTools(
                             },
                             threadId,
                             Number(threadType),
-                        ),
-                    );
+                        );
+                    });
                     wordsOut = answers.map((r) => idsOfAnswer(r?.message ?? r));
+                    mayGoOn();
                 };
                 /** The reply's `parts` when words went first: every message sent, in order. */
                 const partsWith = (last) => (wordsOut ? { parts: [...wordsOut, idsOfAnswer(last)] } : {});
@@ -2097,6 +2159,7 @@ export function registerTools(
                 try {
                     // The kinds `msg sticker`, `send-voice`, `send-video`, `send-bank` and `send-qr-transfer` send,
                     // through the same session calls.
+                    if (sticker || stickerId || gif || voiceUrl || cardUserId || bankCard) attempt?.expects(1);
                     if (sticker || stickerId) {
                         const stickerObj = stickerId
                             ? await fullSticker(api, { id: stickerId })
@@ -2480,9 +2543,11 @@ export function registerTools(
 
                     for (const w of warnings) console.error("[mcp-tools] zalo_send_message warning:", w);
 
-                    const results = await sendParts(parts, (part, index) =>
-                        api.sendMessage(contentOf(part, index), threadId, Number(threadType)),
-                    );
+                    attempt?.expects(parts.length);
+                    const results = await sendParts(parts, (part, index) => {
+                        if (index > 0) mayGoOn();
+                        return api.sendMessage(contentOf(part, index), threadId, Number(threadType));
+                    });
                     const result = results[0];
                     const messageId = result?.message?.msgId ?? result?.msgId ?? null;
                     // `msg react`, `msg undo` and a later quote all key off cliMsgId,
@@ -2522,12 +2587,18 @@ export function registerTools(
                     const why = withUserIdHint(e, threadId, threadType);
                     // What went out before the failure is the agent's own all the same: its echo is not news to it.
                     const out = wordsOut ?? (e?.sent ?? []).map((r) => idsOfAnswer(r?.message ?? r));
+                    attempt?.failed(e, out.length);
                     const outIds = out.flatMap((w) => [w.msgId, w.cliMsgId]).filter(Boolean);
                     if (outIds.length) {
                         buffer?.agentSends?.remember?.(outIds);
                         buffer?.sentBy?.record?.(outIds, who, threadId);
                     }
-                    if (!wordsOut) return err(why);
+                    if (!wordsOut)
+                        return err(
+                            out.length
+                                ? `${why} (went out: msgId ${out.map((w) => w.msgId ?? "unknown").join(", ")})`
+                                : why,
+                        );
                     const ids = wordsOut.map((w) => w.msgId ?? "unknown").join(", ");
                     return err(
                         `${why} (the text went out before this as its own message, msgId ${ids}: send only the rest again, without the text)`,

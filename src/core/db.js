@@ -562,6 +562,10 @@ export function initDb(dbPath) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS starred_messages (msgId TEXT PRIMARY KEY, threadId TEXT NOT NULL, starredAt INTEGER NOT NULL)",
     );
+    // The sends that carry their caller's own id (./send-once.js): ids, times and a hash, never the words.
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS sends_once (key TEXT PRIMARY KEY, threadId TEXT NOT NULL, record TEXT NOT NULL, at INTEGER NOT NULL)",
+    );
     // The unread count of every row of a conversation list, and which unread message names the account: reading (and
     // decrypting) each unread message took seconds with tens of thousands of them. After the repairs that add columns
     // and rewrite rows; built once on an existing database, in one pass over the messages.
@@ -3240,6 +3244,7 @@ export function purgeThreadSideRows(threadId) {
         const run = (sql) => db.prepare(sql).run(id).changes;
         run("DELETE FROM receipts WHERE threadId = ?");
         run("DELETE FROM starred_messages WHERE threadId = ?");
+        run("DELETE FROM sends_once WHERE threadId = ?");
         return {
             reactions: run("DELETE FROM reactions WHERE threadId = ?"),
             boardItems: run("DELETE FROM board_items WHERE threadId = ?"),
@@ -3330,6 +3335,7 @@ export function forgetThread(threadId) {
         run("convState", "DELETE FROM conv_state WHERE threadId = ?");
         db.prepare("DELETE FROM receipts WHERE threadId = ?").run(id);
         db.prepare("DELETE FROM starred_messages WHERE threadId = ?").run(id);
+        db.prepare("DELETE FROM sends_once WHERE threadId = ?").run(id);
         run("threads", "DELETE FROM threads WHERE threadId = ?");
     })();
     return counts;
@@ -3826,6 +3832,36 @@ export function getReceipts(threadId) {
     return db
         .prepare("SELECT userId, seenMsgId, deliveredMsgId, updatedAt FROM receipts WHERE threadId = ?")
         .all(String(threadId));
+}
+
+/** What is kept of a send that carries its caller's id (./send-once.js), or null. @param {string} key */
+export function getSend(key) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db.prepare("SELECT threadId, record, at FROM sends_once WHERE key = ?").get(key);
+    return row ? { ...JSON.parse(row.record), threadId: row.threadId, at: Number(row.at) } : null;
+}
+
+/** Keep it, in place of what was kept. @param {string} key @param {{threadId: string, at: number}} send */
+export function putSend(key, { threadId, at, ...record }) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("INSERT OR REPLACE INTO sends_once (key, threadId, record, at) VALUES (?, ?, ?, ?)").run(
+        key,
+        String(threadId),
+        JSON.stringify(record),
+        at,
+    );
+}
+
+/** Forget one. @param {string} key */
+export function dropSend(key) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("DELETE FROM sends_once WHERE key = ?").run(key);
+}
+
+/** Forget those kept from before a time. @param {number} before - epoch ms */
+export function sweepSends(before) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("DELETE FROM sends_once WHERE at < ?").run(before);
 }
 
 /**

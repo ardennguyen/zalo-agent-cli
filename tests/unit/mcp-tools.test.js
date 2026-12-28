@@ -832,6 +832,12 @@ describe("MCP tools read the local cache", () => {
             assert.equal(res.isError, undefined, res.content[0].text);
             assert.equal(payloadOf(res).mimeType, "image/gif");
             assert.deepEqual(res.content[1], { type: "image", data: gif.toString("base64"), mimeType: "image/gif" });
+            // A sticker has no link or file of its own: asked for one, its picture answers all the same.
+            for (const deliver of ["link", "tempfile"]) {
+                const asked = await server.call("zalo_view_media", { msgId: "m1", deliver });
+                assert.equal(payloadOf(asked).delivery, "inline");
+                assert.equal(asked.content[1].mimeType, "image/gif");
+            }
             body = Buffer.from('{"v":"5.7.4","layers":[]}');
             const lottie = await server.call("zalo_view_media", { msgId: "m1", open: false });
             assert.equal(lottie.isError, true);

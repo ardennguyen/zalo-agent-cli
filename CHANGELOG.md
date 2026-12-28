@@ -9,6 +9,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **`zalo_view_media` gives a sticker to a client that asks for a link or a file.** A sticker is fetched and not stored, so it
+  has neither; the call was refused. Its picture now comes inline instead, where the server allows inline media.
+
 ## [4.9.0] — 2026-12-28
 
 #### Changed

@@ -3058,12 +3058,12 @@ export function registerTools(
                 const accountId = String(ownIdOf(api) ?? "");
                 const policy = resolveMediaDelivery({ config, accountId: accountId || undefined });
                 const stdio = server?.statelessHttp !== true;
-                const choose = (size, mime) =>
+                const choose = (size, mime, requested = deliver ?? null) =>
                     chooseDelivery({
                         kind,
                         size,
                         mime,
-                        requested: deliver ?? null,
+                        requested,
                         open,
                         policy,
                         stdio,
@@ -3074,7 +3074,12 @@ export function registerTools(
                 if (kind === "sticker" && !row?.localPath) {
                     const sticker = await stickerPicture(api, row, buffered);
                     if (sticker.error) return err(sticker.error);
-                    const pick = choose(sticker.bytes.length, sticker.mime);
+                    let pick = choose(sticker.bytes.length, sticker.mime);
+                    // Asked for as a link or a file, there is none to give: the picture itself answers, where inline is allowed.
+                    if (!pick.error && pick.mode !== "inline" && deliver && deliver !== "inline") {
+                        const inline = choose(sticker.bytes.length, sticker.mime, "inline");
+                        if (!inline.error) pick = inline;
+                    }
                     if (pick.error) return err(pick.error);
                     if (pick.mode !== "inline") {
                         return err(

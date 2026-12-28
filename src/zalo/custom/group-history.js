@@ -18,6 +18,11 @@
  *   carries `src: 3` (load more). No observed response ever carried messages,
  *   `hasMore` or `isOld`, so paging is implemented to that specification and
  *   is NOT yet verified against the live server.
+ * - Scrolling up past the messages this device holds asks for one page older
+ *   than the oldest of them ({@link getOlderGroupMessages}): `src: 3`, on
+ *   `getrecentv2` until an answer says `isOld`. An empty page that says more
+ *   follows is asked again once (`src: 2`) from its `lastMsgId`. My Documents
+ *   is read the same way. A 1-1 conversation has no such store: nothing is asked.
  * - The response's `data` is a JSON string. Bare numbers in `uidFrom`,
  *   `uidTo`, `uid` and `ownerId` are quoted before parsing it, because uids
  *   run past 2^53.
@@ -47,10 +52,14 @@ export const CM_PAGE_SIZE = 50;
 
 /** The cloud-load `src`: opening a conversation, and loading more (scrolling up). */
 const SRC_OPEN = 1;
+const SRC_RETRY = 2;
 const SRC_LOAD_MORE = 3;
 /** The `src` of a jump to a message, and its `msgJump`: the messages on both sides of it. */
 const SRC_JUMP = -1;
 const JUMP_AROUND = 1;
+
+/** Requests one scroll up makes at most: the page, and once more when it came back empty and says more follows. */
+const OLDER_TRIES = 2;
 
 /** Pause between pages. Zalo rate-limits hard (see src/core/sync-v2/board.js). */
 const PAGE_DELAY_MS = 150;
@@ -194,6 +203,55 @@ export async function getStoredMessagesAround(
         .map((d) => messageOf(d, ownId))
         .sort(newestFirst);
     return { groupMsgs, more: Number(page.hasMore) > 0 ? 1 : 0, filtered: Number(page.isFiltered) > 0 };
+}
+
+/**
+ * The page of a group's (or My Documents') messages older than one: what Zalo asks for when a person scrolls up past
+ * the messages the device holds.
+ *
+ * @param {object} api - a logged-in session
+ * @param {string} threadId - the group's id, or the My Documents one; a leading "g" is stripped
+ * @param {string} fromMsgId - the oldest message held; only older ones are asked for
+ * @param {object} [opts]
+ * @param {boolean} [opts.old=false] - an earlier answer for this conversation said `isOld`
+ * @param {number} [opts.delayMs=150] - pause before the second request
+ * @returns {Promise<{groupMsgs: Array<object>, more: 0|1, filtered: boolean, old: boolean, cursor: string}>} newest
+ *   first; `more` is 1 when the store says older ones follow; `filtered` is true when Zalo withholds what is older (it
+ *   serves only messages since this login); `old` and `cursor` are where the next page goes on when this one is empty
+ * @throws {Error} when `fromMsgId` is not a message id, the session has no such service, or the store reports an error
+ */
+export async function getOlderGroupMessages(api, threadId, fromMsgId, { old = false, delayMs = PAGE_DELAY_MS } = {}) {
+    if (msgIdOf(fromMsgId) === null) throw new Error(`Not a msgId: ${fromMsgId}`);
+    const host = storeHost(api);
+    const groupId = String(threadId).replace(/^g/, "");
+    const ownId = String(api.getContext().uid ?? "");
+    let cursor = String(fromMsgId);
+    for (let tries = 1; ; tries++) {
+        const src = tries === 1 ? SRC_LOAD_MORE : SRC_RETRY;
+        const page = await fetchPage(api, host, { groupId, globalMsgId: cursor, src, old });
+        const rows = Array.isArray(page.groupMsgs) ? page.groupMsgs : [];
+        if (page.error && !rows.length) throw new Error(`Zalo's group message store answered error ${page.error}`);
+        const seen = new Set();
+        const groupMsgs = rows
+            .filter((d) => isMessage(d) && !seen.has(String(d.msgId)) && seen.add(String(d.msgId)))
+            .map((d) => messageOf(d, ownId))
+            .sort(newestFirst);
+        const filtered = !groupMsgs.length && Number(page.isFiltered) > 0;
+        const hasMore = !filtered && Number(page.hasMore) > 0;
+        const nowOld = Number(page.isOld) > 0;
+        const last = msgIdOf(page.lastMsgId);
+        const moved = last !== null && last > 0n && last < BigInt(cursor);
+        // The same request again would get the same answer: only a new position, or the store of older messages, is one.
+        const another = moved || (nowOld && !old);
+        if (moved) cursor = last.toString();
+        old = nowOld;
+        if (groupMsgs.length || !hasMore || !another || tries >= OLDER_TRIES) {
+            // An empty page with nowhere to go on from is the end, whatever it says.
+            const more = hasMore && (groupMsgs.length > 0 || another) ? 1 : 0;
+            return { groupMsgs, more, filtered, old, cursor };
+        }
+        if (delayMs) await sleep(delayMs);
+    }
 }
 
 /**

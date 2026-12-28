@@ -17,7 +17,7 @@
 import { SANDBOX_HOME, SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { createHash } from "node:crypto";
@@ -121,7 +121,7 @@ describe("saveOACreds / loadOACreds", () => {
 
     it("stores the secret key nowhere unless explicitly saved", () => {
         saveOACreds({ accessToken: "a", appId: "123" });
-        assert.doesNotMatch(readFileSync(OA_FILE, "utf-8"), /secret/i);
+        assert.deepEqual(Object.keys(loadOACreds()).sort(), ["accessToken", "appId", "updatedAt"]);
     });
 });
 

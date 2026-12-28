@@ -72,12 +72,13 @@ export function createWebhookServer(oaId, { oaSecret } = {}) {
     return createServer(async (req, res) => {
         // Domain verification: what Zalo handed out, saved by the wizard (read per request: it may be saved after
         // the server starts)
-        const creds = loadOACreds(oaId);
+        let creds = null;
         try {
+            creds = loadOACreds(oaId);
             const verification = domainVerification({ file: creds?.verifyFile, meta: creds?.verifyMeta });
             if (verification?.(req, res)) return;
         } catch {
-            // a saved file that is gone: answer as if nothing were configured
+            // a saved file that is gone or cannot be opened: answer as if nothing were configured
         }
         if (req.method === "GET" && req.url === "/") {
             res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
@@ -90,7 +91,7 @@ export function createWebhookServer(oaId, { oaSecret } = {}) {
             if (raw === null) return;
             if (oaSecret) {
                 const check = verifyZaloSignature(raw, signatureFromHeaders(req.headers), oaSecret, {
-                    appId: loadOACreds(oaId)?.appId,
+                    appId: creds?.appId,
                 });
                 if (!check.ok) {
                     warning(`Rejected an event: ${check.reason}`);
@@ -189,7 +190,13 @@ export function registerOAInitCommand(oaCommand, program) {
 
             // ─── Step 1: Credentials ─────────────────────────────────
 
-            const existingCreds = loadOACreds(opts.oaId);
+            let existingCreds;
+            try {
+                existingCreds = loadOACreds(opts.oaId);
+            } catch (e) {
+                error(e.message);
+                return;
+            }
             let appId = opts.appId;
             // The flag, else ZALO_OA_APP_SECRET (a flag shows in the process list), else asked below.
             let secretKey = opts.secret || process.env.ZALO_OA_APP_SECRET?.trim() || undefined;

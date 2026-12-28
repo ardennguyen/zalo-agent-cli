@@ -142,7 +142,7 @@ Làm theo hướng dẫn trên trình duyệt để cấp quyền cho ứng dụ
 zalo-mcp oa login --app-id <ID> --secret <KEY> --callback-host https://your-domain.com
 ```
 
-> **Lưu trữ:** `~/.zalo-agent/oa-credentials.json` (quyền `0600`) — lưu ý đây là **thư mục hoàn toàn khác** với `~/.zalo-agent-cli/` của tài khoản cá nhân.
+> **Lưu trữ:** `~/.zalo-agent/oa-credentials.json` (được mã hóa, quyền `0600`) — lưu ý đây là **thư mục hoàn toàn khác** với `~/.zalo-agent-cli/` của tài khoản cá nhân.
 > Access token của OA hết hạn sau ~25 giờ; lệnh gọi gặp token hết hạn sẽ tự làm mới một lần bằng refresh token đã lưu, và `zalo-mcp oa refresh` làm mới bất kỳ lúc nào. `zbs …` (ZBS Template Message) dùng chung lần đăng nhập này.
 
 Hướng dẫn chi tiết về OA, cách mở webhook và bảng mã lỗi: [docs/official-account.vi.md](docs/official-account.vi.md) / [English](docs/official-account.md).

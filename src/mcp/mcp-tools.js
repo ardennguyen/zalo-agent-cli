@@ -20,6 +20,7 @@ import { withUserIdHint } from "../core/user-id-hint.js";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { officialMeta, officialTool } from "./official-tool.js";
+import { allowedOfficialLogins } from "./official-logins.js";
 import { openFile } from "../utils/open-file.js";
 import {
     getMessages,
@@ -65,7 +66,14 @@ import { SNIFF_HEAD_BYTES, sniffMediaType } from "../core/media-type.js";
 import { describeZaloError } from "../core/sync-v2/board.js";
 import { boardPage, groupReminderPage } from "../zalo/api/boards.js";
 import { allAliases, allBoardItems, allReminders } from "../core/list-all.js";
-import { AROUND_LIMIT, cachedAround, fetchAndCacheHistory } from "../core/history-fetch.js";
+import {
+    AROUND_LIMIT,
+    cachedAround,
+    fetchAndCacheHistory,
+    fetchOlder,
+    hasStore,
+    mayHaveOlder,
+} from "../core/history-fetch.js";
 import {
     cachedCliMsgId,
     cachedMessageById,
@@ -2501,6 +2509,58 @@ export function registerTools(
         },
     );
 
+    /**
+     * The page of a group (or My Documents) before a time, where the cache runs out: as when a person scrolls up past
+     * the oldest message held, one page is asked of Zalo, stored, and read back from the cache.
+     */
+    async function olderPage({ threadId, threadType, limit, before, details, cached }) {
+        // One stage at a time on this account, as for every other history fetch.
+        const release = stageLock ? stageLock.tryAcquire("history") : () => {};
+        let older = null;
+        let failed = null;
+        if (release) {
+            try {
+                older = await fetchOlder(api, threadId, threadType);
+            } catch (e) {
+                failed = e.message;
+            } finally {
+                release();
+            }
+        } else {
+            failed = `A ${stageLock.current("history")?.stage || "sync"} stage is running on this socket. Try again when it finishes.`;
+        }
+        // What the cache holds is still an answer.
+        if (failed && !cached) throw new Error(failed);
+        const page = (older?.added
+            ? cacheHistory(threadId, limit, before, nameCache, accountIds(api), details)
+            : cached) ?? {
+            threadId: String(threadId),
+            source: "cache",
+            count: 0,
+            messages: [],
+            cursor: before,
+            hasMore: false,
+        };
+        Object.assign(page, namedPage(page.messages, threadType === THREAD_USER ? [threadId] : []));
+        page.hasMore = page.hasMore || failed !== null || older.hasMore;
+        if (older?.end === "withheld") page.filtered = true;
+        const note = failed
+            ? `Older messages could not be read from Zalo: ${failed}`
+            : older.end === "withheld"
+              ? "Zalo serves a conversation's messages only since this login; older ones are withheld. `zalo-agent " +
+                "sync` restores them from the owner's phone (it asks for a tap)."
+              : older.end === "kept-out"
+                ? "Nothing new came: Zalo's older messages are ones this device already holds or no longer keeps (the " +
+                  "conversation was deleted here, or the storage rules purged them)."
+                : older.end === "none"
+                  ? "Zalo has no older messages of this conversation."
+                  : page.count === 0
+                    ? "Nothing from before that time yet: call again with the same `before` to go further back."
+                    : null;
+        if (note) page.note = note;
+        return page;
+    }
+
     // --- zalo_get_history ---
     tools.registerTool(
         "zalo_get_history",
@@ -2520,12 +2580,7 @@ export function registerTools(
                     .optional()
                     .describe("Server path, empty cache: how many old socket messages to scan"),
                 lastMsgId: z.string().optional().nullable().describe("Server path: previous `cursor`"),
-                before: z
-                    .number()
-                    .int()
-                    .positive()
-                    .optional()
-                    .describe("Cache path: older than this epoch ms (previous `cursor`)"),
+                before: z.number().int().positive().optional().describe("Older than this epoch ms (previous `cursor`)"),
                 since: z
                     .number()
                     .int()
@@ -2643,12 +2698,25 @@ export function registerTools(
                 // request on current accounts, while the cache holds whatever
                 // the listener saw and whatever a transfer sync restored.
                 const cached = cacheHistory(threadId, limit, before, nameCache, accountIds(api), details);
+                // Zalo keeps the messages of a group and of My Documents: whether older ones than the cache holds
+                // may be had there.
+                let askable = false;
+                let store = !cached?.hasMore && hasStore(api, threadId, threadType);
+                try {
+                    askable = store && mayHaveOlder(api, threadId, threadType);
+                } catch {
+                    store = false; // no db open in this process: nothing to page from or store into
+                }
+                if (store && before !== undefined && !scan && !lastMsgId) {
+                    return ok(await olderPage({ threadId, threadType, limit, before, details, cached }));
+                }
                 if (cached) {
                     // The newest page is the conversation being opened: its person's profile is read again beside
                     // it when it is old, as Zalo does.
                     const dm = threadType === THREAD_USER ? [threadId] : [];
                     const opened = before === undefined ? (dm[0] ?? null) : null;
                     Object.assign(cached, namedPage(cached.messages, dm, { opened }));
+                    if (askable) cached.olderOnZalo = true;
                     return ok(cached);
                 }
 
@@ -2731,7 +2799,10 @@ export function registerTools(
                     ...(fetched.source === "none" && threadType === THREAD_USER
                         ? {
                               note:
-                                  "Nothing is cached for this conversation, and Zalo keeps no server history for a " +
+                                  (before === undefined
+                                      ? "Nothing is cached for this conversation"
+                                      : "Nothing older of this conversation is cached") +
+                                  ", and Zalo keeps no server history for a " +
                                   "1-1 conversation. `scan` asks the socket's old-message stream; `zalo-agent sync` " +
                                   "restores from the owner's phone (it asks for a tap).",
                           }
@@ -5059,6 +5130,7 @@ export function registerTools(
         "zalo_official",
         officialMeta(),
         officialTool(toolCtx, {
+            logins: () => allowedOfficialLogins(ownIdOf(api)),
             accountBots: accountDir
                 ? {
                       slugs: () => Object.keys(accountBots(accountDir)),

@@ -17,6 +17,7 @@ Since 3.0.0 the files that hold a secret are encrypted on disk. This page says w
 | `accounts/<ownId>/policy.json`, `<config-dir>/users/<userId>.json`, `<config-dir>/tenants/<tenantId>.json` | the runtime policy (§7) | boot |
 | `<config-dir>/admin/admin-token.json` | the SHA-256 of the admin API token (`policy token --rotate`), under its own keyring | boot |
 | `media/_conversations.json` | thread id to name, beside the media folders | data |
+| `<oa dir>/oa-credentials.json` (default `~/.zalo-agent/`) | the Official Account logins: app secret, access and refresh tokens ([official-account.md](official-account.md)), under the folder's own `keyring.json` | boot |
 
 **The message database** `accounts/<ownId>/zalo.db` (messages, conversations, contacts, the search index) is encrypted as a whole with SQLCipher v4 (AES-256-CBC with an HMAC-SHA512 per page, `cipher=sqlcipher, legacy=4`), keyed with a raw 256-bit subkey of the account's **data** key (`sqlcipher`), with `secure_delete` on so a deleted row is overwritten. Its write-ahead log (`zalo.db-wal`) is encrypted page by page as well. Opened without the key, by `sqlite3`, `better-sqlite3`, DB Browser for SQLite or a bot, it is `file is not a database`.
 
@@ -37,7 +38,7 @@ Each small file is a container: a magic `ZACSEAL`, a version, a JSON header (acc
 - `daemon-channel.json`: a loopback token regenerated on every daemon start (0600); a copy is useless once the daemon stops.
 - `accounts/<ownId>/oauth-state.json` (0600): the MCP server's OAuth clients and connections, with hashes only (of each registered client's secret and each current refresh token), never a token or a secret.
 - `dr-config.json`, `sock-anomaly.json`, `kicked.json`, `unknown-acts.json`, `hidden-pin-lockout.json`, `approver-lockout.json`, `quota-state.json`: numbers, times and codes, no secret. `policy-audit.log`: keys and revs, never a value or a credential.
-- The Official Account's `~/.zalo-agent/oa-credentials.json`: a separate API with its own directory, not covered by this release.
+- `~/.zalo-agent/social-credentials.json`, the Social API login (`social login`): app secret and tokens in plain text at 0600. Keep that folder on an encrypted disk, readable by the service account only.
 
 ## 2. How the keys are arranged
 

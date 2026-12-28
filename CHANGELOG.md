@@ -9,6 +9,31 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **Older messages of a group over MCP.** `zalo_get_history` with `before` past the oldest cached message now asks Zalo
+  for one older page, stores it and returns it, as Zalo does when you scroll up (groups and My Documents; Zalo keeps no
+  history of 1-1 chats). `hasMore` says whether to go on, `note` why it stopped, and `olderOnZalo: true` on an answer
+  from the cache that there may be more. Until now such a call fetched the group's newest messages again.
+- **`zalo_official` says when a send can cost money:** `cost` in the command list and in the answer, for messages of an
+  Official Account, group messages and ZBS templates. `dryRun: true` on them shows it and sends nothing.
+- **`ZALO_OFFICIAL_LOGINS`** (`ZALO_OFFICIAL_LOGINS_<ownId>` for one account): which stored official logins an account's
+  `zalo_official` may use, e.g. `oa:shop1,bot:helper`, or `none`.
+
+#### Changed
+
+- **The Official Account login file is encrypted.** `oa-credentials.json` (app secret, access and refresh tokens) is
+  sealed with the machine's key provider, like the personal account's files. A plain file is sealed the first time a
+  command reads it; nothing is lost and no plain copy stays. Before you update:
+  - **An older version cannot read the sealed file.** Stop and update every program that uses the folder. To go back,
+    move `oa-credentials.json` and `keyring.json` away and run `oa login` on the older version.
+  - **A Linux server without a desktop keyring needs a key provider** (`docs/security.md` §4). Without one the `oa` and
+    `zbs` commands stop with an error and leave the file as it is. Cron jobs need the same key settings.
+  - **Back up `keyring.json` together with the file.**
+- **On a host that serves several users, `zalo_official` reaches no stored login until the operator assigns it** with
+  `ZALO_OFFICIAL_LOGINS_<ownId>`. Every account's agent could use every Official Account of the machine. A host counts as
+  one when it has files in `users/` or `tenants/`; on your own machine nothing changes.
+
 #### Fixed
 
 - **The look for plaintext media no longer slows every request after a start.** It opened every media file with no rest

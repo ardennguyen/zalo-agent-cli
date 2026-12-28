@@ -549,6 +549,11 @@ export function initDb(dbPath) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS user_profile_names (userId TEXT PRIMARY KEY, zaloName TEXT, displayName TEXT, updatedAt INTEGER)",
     );
+    // Each user's profile `type`, as the last profile read gave it: what tells a person from an Official Account and a
+    // bot (./account-kind.js). Kept by daemons.
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS user_profile_types (userId TEXT PRIMARY KEY, type INTEGER NOT NULL, updatedAt INTEGER)",
+    );
     // The unread count of every row of a conversation list, and which unread message names the account: reading (and
     // decrypting) each unread message took seconds with tens of thousands of them. After the repairs that add columns
     // and rewrite rows; built once on an existing database, in one pass over the messages.
@@ -4079,6 +4084,35 @@ export function getUserProfileNames() {
         map.set(String(r.userId), { zaloName: r.zaloName, displayName: r.displayName });
     }
     return map;
+}
+
+/**
+ * Write the profile types reads gave (./contact-names.js): one row per user, replaced.
+ *
+ * @param {Map<string, number>} changes
+ */
+export function writeUserProfileTypes(changes) {
+    if (!db) throw new Error("Database not initialized");
+    if (!changes?.size) return;
+    const now = Date.now();
+    const upsert = db.prepare(
+        `INSERT INTO user_profile_types (userId, type, updatedAt) VALUES (?, ?, ?)
+         ON CONFLICT(userId) DO UPDATE SET type = excluded.type, updatedAt = excluded.updatedAt`,
+    );
+    db.transaction(() => {
+        for (const [id, type] of changes) upsert.run(String(id), type, now);
+    })();
+}
+
+/**
+ * The profile types the last profile reads gave.
+ *
+ * @returns {Map<string, number>} userId -> `type`
+ */
+export function getUserProfileTypes() {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db.prepare("SELECT userId, type FROM user_profile_types").all();
+    return new Map(rows.map((r) => [String(r.userId), Number(r.type)]));
 }
 
 /**

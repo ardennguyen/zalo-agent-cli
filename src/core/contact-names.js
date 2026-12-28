@@ -29,12 +29,14 @@ import {
     getUserAliases,
     getUserContactNames,
     getUserProfileNames,
+    getUserProfileTypes,
     isDbOpen,
     replaceUserAliases,
     runInTransaction,
     upsertThread,
     writeUserContactNames,
     writeUserProfileNames,
+    writeUserProfileTypes,
 } from "./db.js";
 import { eachInTransactions } from "./sync-v2/slices.js";
 
@@ -58,6 +60,8 @@ const book = {
     contactsLoaded: false,
     profiles: new Map(),
     profilesLoaded: false,
+    types: new Map(),
+    typesLoaded: false,
 };
 const listeners = new Set();
 const contactListeners = new Set();
@@ -76,6 +80,16 @@ function current() {
         book.contactsLoaded = false;
         book.profiles = new Map();
         book.profilesLoaded = false;
+        book.types = new Map();
+        book.typesLoaded = false;
+    }
+    if (!book.typesLoaded && isDbOpen()) {
+        try {
+            book.types = getUserProfileTypes();
+            book.typesLoaded = true;
+        } catch {
+            /* an older database without the table yet: filled by the next profile read */
+        }
     }
     if (!book.profilesLoaded && isDbOpen()) {
         try {
@@ -196,6 +210,18 @@ export function profileNamesFor(uid) {
 }
 
 /**
+ * The `type` the last profile read gave a user (./account-kind.js says what it means), or null when none did. A Map
+ * lookup: safe on the hot path.
+ *
+ * @param {string|number|null} uid
+ * @returns {number|null}
+ */
+export function profileTypeFor(uid) {
+    if (uid === undefined || uid === null || uid === "") return null;
+    return current().types.get(String(uid)) ?? null;
+}
+
+/**
  * The name this account knows a user by, as Zalo shows it: the owner's alias, else the contact name, else null (the
  * caller then uses the user's own name).
  *
@@ -207,7 +233,8 @@ export function preferredNameFor(uid) {
 }
 
 /**
- * Take what profile reads said about users' names into the contact book. A profile carrying both a display name and
+ * Take what profile reads said about users' names into the contact book, and the `type` that says what kind of account
+ * each is. A profile carrying both a display name and
  * a Zalo name sets the user's contact name (the display name, when it differs from the Zalo name and is not the
  * owner's alias) or clears it (the two are the same); a profile without both names says nothing. Daemons persist the
  * changes; listeners are told which users changed.
@@ -223,9 +250,11 @@ export function noteProfiles(profiles) {
     const changes = new Map();
     const shown = new Map();
     const own = new Map();
+    const types = new Map();
     for (const [uid, p] of entries) {
         if (uid === undefined || uid === null || uid === "" || !p || typeof p !== "object") continue;
         const id = String(uid);
+        if (Number.isInteger(p.type) && b.types.get(id) !== p.type) types.set(id, p.type);
         const displayName = str(p.displayName) ?? str(p.display_name) ?? str(p.dName) ?? str(p.dpn);
         const zaloName = str(p.zaloName) ?? str(p.zalo_name);
         const held = b.profiles.get(id);
@@ -243,6 +272,16 @@ export function noteProfiles(profiles) {
         if ((b.contacts.get(id) ?? null) !== name) {
             changes.set(id, name);
             shown.set(id, name ?? zaloName);
+        }
+    }
+    if (types.size) {
+        for (const [id, type] of types) b.types.set(id, type);
+        if (b.persist && isDbOpen()) {
+            try {
+                writeUserProfileTypes(types);
+            } catch {
+                /* the in-memory book still serves this process */
+            }
         }
     }
     if (own.size) {
@@ -574,6 +613,13 @@ export function setAliasPersistence(on = true) {
 }
 
 /**
+ * Whether this process keeps what it learns about people in the account's database (a daemon does).
+ *
+ * @returns {boolean}
+ */
+export const booksPersisted = () => book.persist;
+
+/**
  * Be told when aliases change (thread-name caches, stored DM titles).
  *
  * @param {(changedIds: string[], aliases: Map<string, string>) => void} fn
@@ -721,6 +767,8 @@ export function resetAliasBook() {
     book.contactsLoaded = false;
     book.profiles = new Map();
     book.profilesLoaded = false;
+    book.types = new Map();
+    book.typesLoaded = false;
     listeners.clear();
     contactListeners.clear();
 }

@@ -1,0 +1,209 @@
+/**
+ * What kind of account a 1-1 is with (src/core/account-kind.js), and what follows from it: My Documents, an Official
+ * Account and a bot are neither friends nor strangers. Every id and name is made up.
+ */
+import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { accountKind, accountKindFields, kindOfType, selfChatId } from "../../src/core/account-kind.js";
+import { noteProfiles, resetAliasBook, setAliasPersistence } from "../../src/core/contact-names.js";
+import { listMarks } from "../../src/core/conversation-list.js";
+import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { closeDb, initDb, upsertThread } from "../../src/core/db.js";
+import { isOAProfile } from "../../src/core/last-online.js";
+import { JOIN_MS, onNamesLearned, resetAskedNames } from "../../src/core/stored-names.js";
+import { strangerWarning } from "../../src/core/stranger-rank.js";
+import { rememberFriends, sendTyping } from "../../src/core/typing.js";
+import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { resetLookupCoolDown } from "../../src/zalo/custom/user-info.js";
+
+const OWN = "1001";
+const SELF_CHAT = "1002";
+const PERSON = "2001";
+const PAGE = "2002";
+const VERIFIED = "2003";
+const BOT = "2004";
+const UNKNOWN = "2005";
+const TYPES = { [PERSON]: 0, [PAGE]: 1, [VERIFIED]: 5, [BOT]: 8 };
+
+let path;
+let seq = 0;
+const reopen = () => {
+    closeDb();
+    resetAliasBook();
+    initDb(path);
+};
+const profile = (id, type) => ({ userId: id, zaloName: `Zalo ${id}`, displayName: `Zalo ${id}`, type });
+const learn = () => noteProfiles(Object.entries(TYPES).map(([id, type]) => profile(id, type)));
+/** A session that records what it was asked. */
+function session({ loggedIn = true, users = {} } = {}) {
+    const calls = [];
+    return {
+        calls,
+        getOwnId: () => OWN,
+        getContext: () => {
+            if (!loggedIn) throw new Error("signing in again");
+            return { loginInfo: { send2me_id: SELF_CHAT }, settings: { features: {} } };
+        },
+        sendTypingEvent: async (...args) => calls.push(["typing", ...args]),
+        getUserInfo: async (ids) => {
+            const list = [ids].flat().map(String);
+            calls.push(["profiles", ...list]);
+            return {
+                changed_profiles: Object.fromEntries(list.map((id) => [id, users[id] ?? profile(id, TYPES[id])])),
+            };
+        },
+    };
+}
+
+before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
+beforeEach(() => {
+    resetAskedNames();
+    resetLookupCoolDown();
+    path = join(SANDBOX_CONFIG_DIR, `account-kind-${process.pid}-${seq++}.sqlite`);
+    reopen();
+    rememberFriends([{ userId: "3001" }]);
+});
+afterEach(() => {
+    resetAskedNames();
+    closeDb();
+});
+after(() => rememberFriends(null));
+
+describe("the kind a profile's type says", () => {
+    it("a person, an Official Account, a verified one, a bot; nothing for no type", () => {
+        const kinds = (types) => types.map((t) => kindOfType(t).kind);
+        assert.deepEqual(kinds([0, 1, 2, 5, 7]), ["person", "official", "official", "official", "official"]);
+        assert.deepEqual(kinds([8, 9, 16]), ["bot", "bot", "bot"]);
+        assert.deepEqual(kinds([undefined, null, "", "x"]), [null, null, null, null]);
+        // The third binary digit from the left: 5 is 101, 6 is 110, 10 is 1010.
+        assert.deepEqual(
+            [0, 1, 3, 4, 5, 6, 7, 8, 10].filter((t) => kindOfType(t).verified),
+            [5, 7, 10],
+        );
+    });
+
+    it("an Official Account and a bot are asked about as pages, a person is not", () => {
+        assert.deepEqual([{ type: 1 }, { type: 8 }, { type: 0 }, {}, null].map(isOAProfile), [
+            true,
+            true,
+            false,
+            false,
+            false,
+        ]);
+    });
+});
+
+describe("the kind of an account", () => {
+    it("My Documents by the login's id, whatever its profile says; the others by the last profile read", () => {
+        const api = session();
+        learn();
+        noteProfiles([profile(SELF_CHAT, 0)]);
+        assert.equal(accountKind(SELF_CHAT, { api }).kind, "myDocuments");
+        assert.deepEqual(accountKindFields(PERSON, { api }), { accountKind: "person" });
+        assert.deepEqual(accountKindFields(VERIFIED, { api }), { accountKind: "official", accountVerified: true });
+        assert.deepEqual(accountKindFields(UNKNOWN, { api }), {}, "not known: nothing said");
+        assert.deepEqual(accountKindFields(UNKNOWN, { api, profile: { type: 8 } }), { accountKind: "bot" });
+    });
+
+    it("lives through a restart, also while the session signs in again", () => {
+        setAliasPersistence(true);
+        learn();
+        assert.equal(selfChatId(session()), SELF_CHAT);
+        reopen();
+        const kinds = [SELF_CHAT, PERSON, PAGE, BOT, UNKNOWN].map(
+            (id) => accountKind(id, { api: session({ loggedIn: false }) }).kind,
+        );
+        assert.deepEqual(kinds, ["myDocuments", "person", "official", "bot", null]);
+    });
+});
+
+describe("neither friend nor stranger", () => {
+    it("a row of the list says the kind, and `isFriend` only of a person", () => {
+        const api = session();
+        learn();
+        const marks = (threadId) => listMarks({ threadId, type: "dm" }, { ownId: OWN, api });
+        assert.deepEqual(marks(SELF_CHAT), { accountKind: "myDocuments" });
+        assert.deepEqual(marks(PAGE), { accountKind: "official" });
+        assert.deepEqual(marks(VERIFIED), { accountKind: "official", accountVerified: true });
+        assert.deepEqual(marks(BOT), { accountKind: "bot" });
+        assert.deepEqual(marks("zb:shop:77"), {});
+        assert.deepEqual(marks(PERSON), { accountKind: "person", isFriend: false });
+        assert.deepEqual(marks(UNKNOWN), { isFriend: false });
+    });
+
+    it("typing goes to the three, to an Official Account and a bot as to a page; still not to a stranger", async () => {
+        const api = session();
+        learn();
+        const check = async (threadId) => (await sendTyping(api, { threadId, type: 0, ownId: OWN })).friendCheck;
+        assert.equal(await check(SELF_CHAT), "myDocuments");
+        assert.equal(await check(PAGE), "official");
+        assert.equal(await check(BOT), "bot");
+        assert.deepEqual(api.calls, [
+            ["typing", SELF_CHAT, 0],
+            ["typing", PAGE, 0, 5],
+            ["typing", BOT, 0, 5],
+        ]);
+        await assert.rejects(check(PERSON), /not a friend/);
+        await assert.rejects(check(UNKNOWN), /not a friend/);
+        assert.equal(api.calls.length, 3);
+    });
+
+    it("no stranger's rank is asked for them", async () => {
+        const api = new Proxy(session(), {
+            get: (t, k) => t[k] ?? (() => assert.fail(`asked: ${String(k)}`)),
+        });
+        for (const type of [1, 8]) assert.deepEqual(await strangerWarning(api, UNKNOWN, { type }), {});
+        assert.deepEqual(await strangerWarning(api, SELF_CHAT), {});
+    });
+});
+
+describe("the MCP replies", () => {
+    const tools = (api) => {
+        const handlers = new Map();
+        registerTools({ registerTool: (n, _m, h) => handlers.set(n, h) }, api, {}, {}, {}, { get: () => null });
+        return async (name, args) => JSON.parse((await handlers.get(name)(args)).content[0].text);
+    };
+    const settled = () => new Promise((r) => setTimeout(r, JOIN_MS + 60));
+
+    it("a list with state asks once, together, for the kinds nobody said, and tells who shows them", async () => {
+        const api = session();
+        const told = [];
+        onNamesLearned((ids) => told.push(...ids));
+        for (const id of [PERSON, PAGE]) upsertThread({ threadId: id, type: "dm", name: `T${id}`, lastUpdate: 1 });
+        // Named by a version that did not keep the type.
+        noteProfiles([PERSON, PAGE].map((id) => ({ userId: id, zaloName: `Zalo ${id}` })));
+        const list = async (args) =>
+            Object.fromEntries(
+                (await tools(api)("zalo_list_conversations", { type: "all", ...args })).conversations.map((c) => [
+                    c.threadId,
+                    c.accountKind,
+                ]),
+            );
+        await list({});
+        await settled();
+        assert.deepEqual(api.calls, [], "without state nothing is asked");
+        assert.deepEqual(await list({ include: ["state"] }), { [PERSON]: undefined, [PAGE]: undefined });
+        await settled();
+        assert.deepEqual(told.sort(), [PERSON, PAGE]);
+        assert.deepEqual(await list({ include: ["state"] }), { [PERSON]: "person", [PAGE]: "official" });
+        await settled();
+        assert.equal(api.calls.length, 1);
+    });
+
+    it("a profile without a type is not asked for it again", async () => {
+        const api = session({ users: { [UNKNOWN]: { userId: UNKNOWN, zaloName: "Zalo" } } });
+        upsertThread({ threadId: UNKNOWN, type: "dm", name: "T", lastUpdate: 1 });
+        for (let i = 0; i < 3; i++) {
+            await tools(api)("zalo_list_conversations", { type: "all", include: ["state"] });
+            await settled();
+        }
+        assert.equal(api.calls.length, 1);
+    });
+
+    it("zalo_lookup_user says it", async () => {
+        const r = await tools(session())("zalo_lookup_user", { userId: VERIFIED });
+        assert.deepEqual([r.accountKind, r.accountVerified, r.abnormal], ["official", true, undefined]);
+    });
+});

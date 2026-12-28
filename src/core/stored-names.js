@@ -7,6 +7,7 @@
  *
  *  - a person no profile was ever read of, once for all callers together ({@link askNames}); one whose profile Zalo
  *    does not give is left alone for {@link MISSING_REST_MS};
+ *  - a person whose kind of account no profile said yet (./account-kind.js), once per process, when a list shows kinds;
  *  - the other person of a 1-1 that is opened, when last asked more than {@link OPENED_FRESH_MS} ago;
  *  - Zalo's "too many requests" (221) leaves the people of that request alone for an hour, their stored names shown
  *    (./name-refresh.js, which a restore uses too, with the same parked list).
@@ -16,7 +17,7 @@
  * says so (`namesPending`), so a client can read once more.
  */
 import { getCarriedName, getDbGeneration } from "./db.js";
-import { noteProfiles, pickName, profileNamesFor } from "./contact-names.js";
+import { noteProfiles, pickName, profileNamesFor, profileTypeFor } from "./contact-names.js";
 import { labelMessages } from "./current-user-names.js";
 import { refreshProfiles } from "./name-refresh.js";
 import { userInfoLog } from "../zalo/custom/user-info.js";
@@ -31,7 +32,15 @@ const FAILED_REST_MS = 10 * 60_000;
 /** Callers within this time share one request; also the pause between two requests. */
 export const JOIN_MS = 300;
 
-const state = { generation: -1, askedAt: new Map(), restUntil: new Map(), queue: new Set(), asking: new Set() };
+const state = {
+    generation: -1,
+    askedAt: new Map(),
+    restUntil: new Map(),
+    // Whose profile came in this process: one without a `type` is not asked for it again.
+    kindAsked: new Set(),
+    queue: new Set(),
+    asking: new Set(),
+};
 let timer = null;
 const learned = new Set();
 
@@ -43,6 +52,7 @@ function current() {
             generation,
             askedAt: new Map(),
             restUntil: new Map(),
+            kindAsked: new Set(),
             queue: new Set(),
             asking: new Set(),
         });
@@ -69,12 +79,17 @@ export function storedUserName(uid) {
  *
  * @param {object} api - current session (a proxy that throws while signing in again is fine)
  * @param {Iterable<string>} uids - people shown: only those without a stored profile are asked
- * @param {{opened?: string|null, stateFile?: string|null, log?: (line: string) => void, now?: () => number}} [o] -
- *   `opened`: the peer of a 1-1 just opened, asked again past {@link OPENED_FRESH_MS}; `stateFile`: the account's
+ * @param {{opened?: string|null, kinds?: boolean, stateFile?: string|null, log?: (line: string) => void, now?: () => number}} [o] -
+ *   `opened`: the peer of a 1-1 just opened, asked again past {@link OPENED_FRESH_MS}; `kinds`: also those
+ *   whose kind of account is not known; `stateFile`: the account's
  *   parked people
  * @returns {boolean} whether any of them is being asked about now: their names may change shortly
  */
-export function askNames(api, uids, { opened = null, stateFile = null, log = userInfoLog, now = Date.now } = {}) {
+export function askNames(
+    api,
+    uids,
+    { opened = null, kinds = false, stateFile = null, log = userInfoLog, now = Date.now } = {},
+) {
     const s = current();
     const at = now();
     let pending = false;
@@ -87,7 +102,8 @@ export function askNames(api, uids, { opened = null, stateFile = null, log = use
     };
     for (const uid of uids) {
         const id = String(uid ?? "");
-        if (isUserId(id)) want(id, !profileNamesFor(id));
+        const noKind = () => kinds && profileTypeFor(id) === null && !s.kindAsked.has(id);
+        if (isUserId(id)) want(id, !profileNamesFor(id) || noKind());
     }
     const peer = String(opened ?? "");
     if (isUserId(peer)) want(peer, !(at - s.askedAt.get(peer) < OPENED_FRESH_MS));
@@ -96,7 +112,7 @@ export function askNames(api, uids, { opened = null, stateFile = null, log = use
 }
 
 /**
- * Be told when a lookup made beside a reply named people the store had no profile of: whoever shows them reads again. A
+ * Be told when a lookup made beside a reply told a name or a kind of account the store did not have: whoever shows them reads again. A
  * name that changed is told by `onContactNameChange` (./contact-names.js).
  *
  * @param {(ids: string[]) => void} fn
@@ -126,13 +142,15 @@ async function run(api, o) {
         const r = await refreshProfiles(api, ids, { stateFile: o.stateFile, log: o.log, now: o.now });
         // The database of another account was opened meanwhile: these names are not its.
         if (getDbGeneration() !== generation) return;
-        const unknown = ids.filter((id) => !profileNamesFor(id));
+        const known = (id) => Number(profileNamesFor(id) !== null) + Number(profileTypeFor(id) !== null);
+        const before = new Map(ids.map((id) => [id, known(id)]));
         noteProfiles(r.profiles);
-        const named = unknown.filter((id) => profileNamesFor(id));
+        const named = ids.filter((id) => known(id) > before.get(id));
         if (named.length) for (const fn of learned) fn(named);
         const at = o.now();
         for (const id of ids) {
             s.askedAt.set(id, at);
+            if (r.profiles.has(id)) s.kindAsked.add(id);
             if (r.profiles.has(id) && profileNamesFor(id)) s.restUntil.delete(id);
             else s.restUntil.set(id, r.parkedUntil ?? at + (r.stoppedBy ? FAILED_REST_MS : MISSING_REST_MS));
         }

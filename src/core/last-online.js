@@ -19,6 +19,7 @@
  * `friend online` (cmd 11290) is not used: it answers 404.
  */
 import { getLastOnline, upsertLastOnline } from "./db.js";
+import { ACCOUNT_KIND, kindOfType } from "./account-kind.js";
 import { settingValue } from "./profile-settings.js";
 import { onlineStatusOf } from "../zalo/listener/dispatch.js";
 
@@ -70,13 +71,14 @@ export function clearLastOnlineMemory() {
 }
 
 /**
- * Whether a profile is an Official Account, as Zalo reads one: a user id with `type` 1 or more.
+ * Whether a profile is asked about as an Official Account, as Zalo does for one and for a bot (./account-kind.js).
  *
  * @param {object|null|undefined} profile
  * @returns {boolean}
  */
 export function isOAProfile(profile) {
-    return Number(profile?.type) >= 1;
+    const { kind } = kindOfType(profile?.type);
+    return kind === ACCOUNT_KIND.OFFICIAL || kind === ACCOUNT_KIND.BOT;
 }
 
 /** A profile out of `getUserInfo`'s answer, keyed by uid (with or without a `_<version>` suffix). */

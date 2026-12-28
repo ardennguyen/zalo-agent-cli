@@ -316,6 +316,7 @@ const HAPPY = {
             "searchSticker",
             { searchSticker: [{ sticker_id: 7, cate_id: 8, type: 1 }] },
         ],
+        ["suggest", { keyword: "xin chào" }, "getStickers", { getStickers: [1, 2] }],
         ["detail", { stickerIds: ["1"] }, "getStickersDetail"],
         ["packs", {}, "http"],
         ["gifs", {}, "http"],

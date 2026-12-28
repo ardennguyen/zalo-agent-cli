@@ -56,7 +56,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **Sticker search finds what Zalo's own search box finds.** `zalo_sticker` `search` and `msg sticker-list` asked Zalo for
   the stickers it suggests while a text is typed, which is nothing for most words. With `details` they asked the right
   question, but the stickers came without a picture. Each now has its `url`: stickers of one pack are read in one request,
-  and a known picture is not asked for again. A search gives at most 40 stickers, as in Zalo.
+  and a known picture is not asked for again. A search gives at most 40 stickers, as in Zalo. What Zalo suggests while
+  a text is typed is now `zalo_sticker` `suggest`.
 - The quota purge no longer deletes messages for bytes that the media it just removed has freed already.
 
 #### Removed

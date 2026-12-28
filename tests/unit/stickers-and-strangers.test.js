@@ -8,7 +8,13 @@ import assert from "node:assert/strict";
 import { harness, sent, sessionOk } from "../helpers/web-call.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { findGifs } from "../../src/core/gifs.js";
-import { forgetStickerPictures, searchStickers, stickerPack, stickerPacks } from "../../src/core/stickers.js";
+import {
+    forgetStickerPictures,
+    searchStickers,
+    stickerPack,
+    stickerPacks,
+    suggestedStickers,
+} from "../../src/core/stickers.js";
 import { strangerWarning } from "../../src/core/stranger-rank.js";
 
 before(() => assertSandboxed(CONFIG_DIR, SANDBOX_CONFIG_DIR));
@@ -91,6 +97,18 @@ describe("sticker search", () => {
         ]);
         assert.deepEqual(await searchStickers(a, "mèo"), found);
         assert.deepEqual(a.asked.slice(3), [["search", "mèo", 40]]);
+    });
+
+    it("suggestions while typing are Zalo's other list, with their pictures too", async () => {
+        const a = api({ getStickers: async () => [4, 5] });
+        assert.deepEqual(
+            (await suggestedStickers(a, "xin chào")).map((s) => [s.stickerId, s.url]),
+            [
+                ["4", "https://s.example/4"],
+                ["5", "https://s.example/5"],
+            ],
+        );
+        assert.deepEqual(a.asked, [["detail", [4, 5]]]);
     });
 
     it("asks one by one for what a refused pack did not give, and leaves out only the picture of what is unknown", async () => {

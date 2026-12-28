@@ -151,6 +151,19 @@ export async function searchStickers(api, keyword, { limit = STICKER_SEARCH_LIMI
 }
 
 /**
+ * The stickers Zalo suggests while a text is typed, with their pictures: far fewer words have any than in a search.
+ *
+ * @param {object} api
+ * @param {string} keyword
+ * @returns {Promise<Array<{stickerId: string, categoryId: null, type: null, url: string|null}>>}
+ */
+export async function suggestedStickers(api, keyword) {
+    const ids = await api.getStickers(keyword);
+    const stickers = (Array.isArray(ids) ? ids : []).map((id) => shownSticker({ id })).filter((s) => s.stickerId);
+    return withPictures(api, stickers);
+}
+
+/**
  * The first sticker Zalo finds for a keyword, or null.
  *
  * @param {object} api

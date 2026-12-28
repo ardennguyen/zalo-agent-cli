@@ -664,26 +664,34 @@ export function registerConvCommands(program, deps = {}) {
         });
     });
 
-    conv.command("hide <threadIds...>")
-        .description("Hide conversation(s) behind the hidden-chat PIN (a PIN must be set first: `conv hidden-pin`)")
-        .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0")
-        .action(async (threadIds, opts) => {
-            const acc = activeOrExit();
-            try {
-                const set = await hiddenSetForCli(acc.ownId, null);
-                await set.refresh(zaloApi());
-                // Zalo asks for a PIN before the first hide: a hidden chat with no PIN is hidden from nobody.
-                if (!set.hasPin) {
-                    error("No hidden-chat PIN is set: set one with `zalo-agent conv hidden-pin` first, then hide.");
-                    process.exit(1);
-                }
-                const result = await zaloApi().setHiddenConversations(true, threadIds, Number(opts.type));
-                for (const id of threadIds) set.ids.add(String(id));
-                output(result, program.opts().json, () => success(`Hidden ${threadIds.length} conversation(s)`));
-            } catch (e) {
-                error(`Hide failed: ${e.message}`);
-            }
-        });
+    addHiddenOptions(
+        conv
+            .command("hide <threadIds...>")
+            .description(
+                "Hide conversation(s) behind the hidden-chat PIN, which it asks (set one first: `conv hidden-pin`)",
+            )
+            .option("-t, --type <n>", "Thread type: 0=User, 1=Group", "0"),
+        { include: false },
+    ).action(async (threadIds, opts) => {
+        const json = program.opts().json;
+        const acc = activeOrExit();
+        const set = await hiddenSetForCli(acc.ownId, null);
+        try {
+            await set.refresh(zaloApi());
+        } catch (e) {
+            error(`Hide failed: ${e.message}`);
+            return;
+        }
+        // With no PIN set it stops here too: a hidden chat with no PIN is hidden from nobody.
+        await unlockOrExit(set, { pinStdin: Boolean(opts.pinStdin), json });
+        try {
+            const result = await zaloApi().setHiddenConversations(true, threadIds, Number(opts.type));
+            for (const id of threadIds) set.ids.add(String(id));
+            output(result, json, () => success(`Hidden ${threadIds.length} conversation(s)`));
+        } catch (e) {
+            error(`Hide failed: ${e.message}`);
+        }
+    });
 
     addHiddenOptions(
         conv

@@ -1490,6 +1490,27 @@ export function getThreadDeleteMarker(threadId) {
     return Number.isFinite(at) && at > 0 ? at : null;
 }
 
+/**
+ * Whether the account wrote in a conversation since it was last deleted: one of its own messages here, or the phone's
+ * copy said so.
+ *
+ * @param {string} threadId
+ * @param {string} ownId
+ * @returns {boolean}
+ */
+export function hasOwnMessage(threadId, ownId) {
+    if (!db) throw new Error("Database not initialized");
+    const id = String(threadId);
+    const row = db.prepare("SELECT respondedByMe, deleteMarkerAt FROM threads WHERE threadId = ?").get(id);
+    const since = Number(row?.deleteMarkerAt) || 0;
+    if (!since && row?.respondedByMe) return true;
+    return Boolean(
+        db
+            .prepare("SELECT 1 FROM messages WHERE senderId IN ('0', ?) AND threadId = ? AND timestamp > ? LIMIT 1")
+            .get(String(ownId), id, since),
+    );
+}
+
 export function getMessages(threadId, limit = 50, fromTimestamp = null) {
     if (!db) throw new Error("Database not initialized");
 

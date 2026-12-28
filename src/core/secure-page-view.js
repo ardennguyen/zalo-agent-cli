@@ -11,6 +11,7 @@
  * Every dynamic value (an app's name, an account's name, a server-made sentence) is escaped where it is written.
  */
 
+import { pinRefusal, waitClock } from "./hidden-chats.js";
 import { ICONS, PAGE_LANGS, bi, esc, renderPage } from "../utils/page-kit.js";
 
 /** The words of the pages that do not depend on a ticket. */
@@ -224,12 +225,9 @@ export function failureVi(failure) {
                 "Tài khoản này chưa đặt mã PIN trò chuyện ẩn; hãy đặt mã trước (trên điện thoại, hoặc bằng " +
                 "`conv hidden-pin`).";
         else if (reason === "shape") line = "Mã PIN gồm 4 chữ số.";
-        else if (reason === "locked")
-            line = `Nhập sai quá số lần quy định. Vui lòng nhập lại sau ${secs(retryAfterMs)} giây.`;
-        else if (reason === "wrong" || reason === undefined)
-            line =
-                `Mã PIN không đúng (${times(failures)}). Vui lòng thử lại.` +
-                (retryAfterMs ? ` Hãy đợi ${secs(retryAfterMs)} giây trước khi thử lại.` : "");
+        else if (reason === "locked" || (reason === "wrong" && retryAfterMs))
+            line = `Nhập sai quá số lần quy định. Vui lòng nhập lại sau ${waitClock(retryAfterMs)}`;
+        else if (reason === "wrong" || reason === undefined) line = "Mã PIN không đúng. Vui lòng thử lại.";
         else return null;
         return secret === "current-pin" ? `Mã PIN cũ: ${line}` : line;
     }
@@ -255,6 +253,22 @@ export function noticeOf(result) {
 export function couldNotNotice(why) {
     return { en: EN.couldNot.replace("{why}", () => why), vi: VI.couldNot.replace("{why}", () => why) };
 }
+
+/** The notice of a PIN that is locked, with the time left. */
+const lockedNotice = (retryAfterMs) => noticeOf(pinRefusal({ reason: "locked", retryAfterMs }));
+
+/**
+ * Counts the wait of a locked PIN down on the page, its fields closed meanwhile, and opens them again when it is over.
+ * Counted from the time left, so a wrong clock on the reader's device does not matter.
+ */
+export const LOCK_SCRIPT =
+    "(()=>{const p=document.querySelector('[data-lock-ms]');if(!p)return;const end=Date.now()+Number(p.dataset.lockMs);" +
+    "const parts=[...document.querySelectorAll('input[type=password],button[value=approve]')];" +
+    "parts.forEach((e)=>{e.disabled=true});const tick=()=>{const s=Math.ceil((end-Date.now())/1000);" +
+    "if(s<=0){clearInterval(t);p.remove();parts.forEach((e)=>{e.disabled=false});parts[0]?.focus();return}" +
+    "const c=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');" +
+    "(p.children.length?[...p.children]:[p]).forEach((e)=>{e.textContent=e.textContent.replace(/\\d+:\\d\\d/,c)})};" +
+    "const t=setInterval(tick,1000);tick()})();";
 
 /** The "nothing to check this with" notice. */
 export const NO_CHECK_NOTICE = Object.freeze(pair("noCheck"));
@@ -330,10 +344,11 @@ function accountValue(name, id) {
  * @param {{en: string, vi: string}|null} [notice] - why the form is shown again
  * @param {{lang?: "en"|"vi"|null, pageLang?: "en"|"vi"|null}} [o] - `lang`: the language the link asked for, kept on
  *   the form's answer; `pageLang`: the language the page opens in (the link's, else the browser's), for the texts
- *   that cannot carry both (a select's options)
+ *   that cannot carry both (a select's options); `lockedMs`: how long the PIN stays locked, counted down on the page
  * @returns {{title: {en: string, vi: string}, body: string, cardClass: string, style?: string, script?: string}}
  */
-export function formView(ticket, notice = null, { lang = null, pageLang = null } = {}) {
+export function formView(ticket, notice = null, { lang = null, pageLang = null, lockedMs = 0 } = {}) {
+    if (lockedMs > 0) notice ??= lockedNotice(lockedMs);
     const shown = PAGE_LANGS.includes(pageLang) ? pageLang : (lang ?? "en");
     const view = ticket.view && typeof ticket.view === "object" ? ticket.view : {};
     let heading;
@@ -403,14 +418,19 @@ export function formView(ticket, notice = null, { lang = null, pageLang = null }
         `<div class="badge">${badge}</div><h1>${say(heading)}</h1>` +
         (lead ? `<p class="sub">${say(lead)}</p>` : "") +
         (facts ? `<dl class="facts">${facts}</dl>` : "") +
-        (notice ? `<p class="msg" role="alert">${say(notice)}</p>` : "") +
+        (notice
+            ? `<p class="msg" role="alert"${lockedMs > 0 ? ` data-lock-ms="${Math.ceil(lockedMs)}"` : ""}>${say(notice)}</p>`
+            : "") +
         `<form method="post" action="${esc(ticket.token)}${lang ? `?lang=${lang}` : ""}">${fields}</form>` +
         `<p class="fine">${bi(EN.footer.replace("{time}", time), VI.footer.replace("{time}", time))}</p>`;
     return {
         title: heading,
         body,
         cardClass: "wide",
-        ...(withPicker ? { style: PICKER_STYLE, script: OPTION_LANG_SCRIPT } : {}),
+        ...(withPicker && { style: PICKER_STYLE }),
+        ...((withPicker || lockedMs > 0) && {
+            script: (withPicker ? OPTION_LANG_SCRIPT : "") + (lockedMs > 0 ? LOCK_SCRIPT : ""),
+        }),
     };
 }
 

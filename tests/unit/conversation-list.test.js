@@ -176,6 +176,18 @@ describe("unread, mentioned, pinned", () => {
         assert.deepEqual(marks("dm", { isFriend: () => null }), {}, "no friend list was read");
     });
 
+    it("`answered`: a stranger this account wrote to, by a message here or as the phone's copy says", () => {
+        const marks = (threadId, friend = false) =>
+            listMarks({ threadId, type: "dm" }, { ownId: OWN, isFriend: () => friend });
+        msg("1");
+        assert.deepEqual(marks("7"), { isFriend: false });
+        msg("2", { senderId: OWN });
+        assert.deepEqual(marks("7"), { isFriend: false, answered: true });
+        assert.deepEqual(marks("7", true), { isFriend: true }, "said of strangers only");
+        upsertThread({ threadId: "8", type: "dm", name: "Lan", lastUpdate: 1, respondedByMe: true });
+        assert.deepEqual(marks("8"), { isFriend: false, answered: true });
+    });
+
     it("the count and the mention are answered by their indexes, without reading a message", () => {
         msg("1");
         recordReadWatermark({ threadId: "7", msgId: "1", ts: 1 });

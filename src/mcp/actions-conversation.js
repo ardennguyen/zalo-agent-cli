@@ -28,7 +28,7 @@ import {
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { fileIdSchema, withFiles } from "./file-input.js";
 import { allowUnknownInput } from "./known-id-guard.js";
-import { pinFailure, pinFailureLine, withoutHidden } from "../core/hidden-chats.js";
+import { pinFailureLine, pinRefusal, withoutHidden } from "../core/hidden-chats.js";
 import { changeHiddenPin, readHidden, resetHiddenPinAndDelete } from "../core/hidden-chat-actions.js";
 import { askOnSecurePage } from "../core/secure-page.js";
 import { resolveAllowPinArgument, resolveApproval } from "../core/deploy-policy.js";
@@ -100,7 +100,7 @@ const PIN_INPUT_OFF =
  *
  * @returns {Promise<{ok: true} | {error: string} | {needsReply: object}>}
  */
-async function pinGate(a, ctx, extra, { action, target, description, lead = null }) {
+async function pinGate(a, ctx, extra, { action, target, description, lead = null, heading = null }) {
     const set = ctx.hidden();
     await set.refresh(ctx.api);
     if (!set.hasPin) return { error: pinFailureLine({ reason: "no-pin" }) };
@@ -129,15 +129,12 @@ async function pinGate(a, ctx, extra, { action, target, description, lead = null
             kind: "pin",
             title: "Zalo hidden chats",
             description,
-            ...(lead && { view: { lead } }),
+            ...(lead && { view: { lead, heading } }),
+            lockedMs: () => set.lockoutStatus().retryAfterMs,
             onSubmit: ({ pin }) => {
                 const r = set.verifyPin(pin);
                 if (r.ok) return { status: "approved", message: "Unlocked. The agent can go on now." };
-                return {
-                    status: r.reason === "locked" ? "failed" : "retry",
-                    message: pinFailureLine(r),
-                    failure: pinFailure(r),
-                };
+                return pinRefusal(r);
             },
         },
     });
@@ -368,15 +365,24 @@ export const CONVERSATION_ACTIONS = {
     },
     hide: {
         needs: ["threadIds"],
-        async run(a, ctx) {
+        async run(a, ctx, extra) {
             const type = oneType(ctx, a.threadIds, a.threadType);
             if (type?.error) throw new Error(type.error);
-            const set = ctx.hidden();
-            await set.refresh(ctx.api);
-            // Zalo asks for a PIN before the first hide: a hidden chat with no PIN would be hidden from nobody.
-            if (!set.hasPin) throw new Error(`${pinFailureLine({ reason: "no-pin" })} Then hide them.`);
+            // As in Zalo: a PIN has to be set first (without one a chat would be hidden from nobody), and it is asked.
+            const held = await pinGate(a, ctx, extra, {
+                action: "conv.hide",
+                target: { threadIds: a.threadIds },
+                description: `Hide ${a.threadIds.length} conversation(s). Type the PIN to allow it.`,
+                heading: { en: "Enter your PIN to hide the conversation", vi: "Nhập mã PIN để ẩn trò chuyện" },
+                lead: {
+                    en: `${a.threadIds.length} conversation(s) will be hidden behind your PIN.`,
+                    vi: `${a.threadIds.length} cuộc trò chuyện sẽ được ẩn sau mã PIN của bạn.`,
+                },
+            });
+            if (held.needsReply) return held;
+            if (held.error) throw new Error(held.error);
             await ctx.api.setHiddenConversations(true, a.threadIds, type);
-            for (const id of a.threadIds) set.ids.add(String(id));
+            for (const id of a.threadIds) ctx.hidden().ids.add(String(id));
             return { success: true, threadIds: a.threadIds, threadType: ctx.threadTypeName(type) };
         },
     },
@@ -440,6 +446,7 @@ export const CONVERSATION_ACTIONS = {
                     description: set.hasPin
                         ? "Type the current PIN, then the new 4-digit PIN twice."
                         : "Type the new 4-digit PIN twice.",
+                    lockedMs: () => (set.hasPin ? set.lockoutStatus().retryAfterMs : 0),
                     onSubmit: async (typed) => {
                         const r = await changeHiddenPin(ctx.api, set, typed);
                         if (r.ok)

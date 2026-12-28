@@ -190,7 +190,7 @@ const HAPPY = {
         ["block_sharing", { threadId: PEER, enabled: true }, "http"],
         ["unread", { threadId: PEER }, "addUnreadMark"],
         ["hidden", {}, "getHiddenConversations"],
-        ["hide", { threadIds: [PEER, "778"] }, "setHiddenConversations", HIDDEN_WITH_PIN],
+        ["hide", { threadIds: [PEER, "778"], pin: "1234" }, "setHiddenConversations", HIDDEN_WITH_PIN, PIN_INPUT],
         [
             "unhide",
             { threadIds: [PEER], confirm: true, pin: "1234" },

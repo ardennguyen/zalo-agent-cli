@@ -5,7 +5,13 @@
 import { accountKind, canBeStranger } from "./account-kind.js";
 import { parseRawData } from "./cached-message.js";
 import { personNameFields, senderNameFields } from "./contact-names.js";
-import { LIVE_GROUP_EVENT_PREFIX, getMessageForAction, newestMessages, unreadWithMentions } from "./db.js";
+import {
+    LIVE_GROUP_EVENT_PREFIX,
+    getMessageForAction,
+    hasOwnMessage,
+    newestMessages,
+    unreadWithMentions,
+} from "./db.js";
 import { isKnownFriend } from "./typing.js";
 import { isBotId } from "./zbot/ingest.js";
 
@@ -147,11 +153,13 @@ export function conversationDetails(t, { ownId, read, rowsOf = newestMessages, b
  * and, for a person, whether they are a friend; the unread message that names the account (groups), to jump to.
  * `isFriend` is never said of My Documents, an Official Account or a bot: Zalo has them neither as friends nor as
  * strangers. Nor of a conversation of the account's own Zalo Bot (`zb:`), whose person has no id on the account.
+ * `answered`: the account wrote to this stranger, on any device; Zalo then lists them with the other conversations.
  *
  * @param {object} t - a row of recentConversations
  * @param {{ownId: string, read?: object, isFriend?: (id: string) => boolean|null, api?: object|null}} o -
  *   `api`: current session, to know My Documents by its login
- * @returns {{accountKind?: string, accountVerified?: true, isFriend?: boolean, mention?: {msgId: string, kind: "me"|"all"}}}
+ * @returns {{accountKind?: string, accountVerified?: true, isFriend?: boolean, answered?: true,
+ *   mention?: {msgId: string, kind: "me"|"all"}}}
  */
 export function listMarks(t, { ownId, read, isFriend = isKnownFriend, api = null }) {
     const id = String(t.threadId);
@@ -163,6 +171,7 @@ export function listMarks(t, { ownId, read, isFriend = isKnownFriend, api = null
             ...(kind && { accountKind: kind }),
             ...(verified && { accountVerified: true }),
             ...(friend !== null && { isFriend: friend }),
+            ...(friend === false && hasOwnMessage(id, ownId) && { answered: true }),
         };
     }
     const mention = read?.unreadAfter > 0 ? unreadMention(id, ownId, read) : null;

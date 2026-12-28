@@ -24,7 +24,7 @@ import {
     effectiveHiddenMode,
     hiddenEventView,
     hiddenKey,
-    pinBackoffMs,
+    pinFailureLine,
     withoutHidden,
 } from "../../src/core/hidden-chats.js";
 import { changeHiddenPin, resetHiddenPinAndDelete } from "../../src/core/hidden-chat-actions.js";
@@ -115,7 +115,7 @@ describe("the hidden set", () => {
 });
 
 describe("the PIN check and its lockout", () => {
-    it("a right PIN passes; a wrong one counts; the 7th wrong waits a growing back-off; a success resets", () => {
+    it("a right PIN passes; six wrong ones lock it 3 minutes, six more 6 minutes; a right one resets", () => {
         let now = 1_000_000;
         const set = new HiddenChats({ stateDir: mkdtempSync(join(dir, "lock-")), now: () => now }).setFromServer(RAW);
         assert.deepEqual(set.verifyPin(TEST_PIN), { ok: true });
@@ -126,15 +126,18 @@ describe("the PIN check and its lockout", () => {
         }
         const sixth = set.verifyPin("0000");
         assert.equal(sixth.failures, PIN_FREE_TRIES);
-        assert.equal(sixth.retryAfterMs, pinBackoffMs(PIN_FREE_TRIES));
+        assert.equal(sixth.retryAfterMs, 180_000);
+        assert.equal(pinFailureLine(sixth), "Too many wrong PINs: try again in 03:00.");
         // Locked: even the right PIN is not checked until the wait is over.
         assert.equal(set.verifyPin(TEST_PIN).reason, "locked");
-        now += pinBackoffMs(PIN_FREE_TRIES);
-        const seventh = set.verifyPin("0000");
-        assert.equal(seventh.retryAfterMs, 2 * pinBackoffMs(PIN_FREE_TRIES), "the back-off grows");
-        now += seventh.retryAfterMs;
+        now += 180_000;
+        const waits = Array.from({ length: PIN_FREE_TRIES }, () => set.verifyPin("0000").retryAfterMs);
+        assert.deepEqual(waits, [0, 0, 0, 0, 0, 360_000], "six more tries, then a longer lock");
+        now += 360_000;
         assert.deepEqual(set.verifyPin(TEST_PIN), { ok: true });
-        assert.equal(set.lockoutStatus().failures, 0);
+        assert.deepEqual([set.lockoutStatus().failures, set.verifyPin("0000").retryAfterMs], [0, 0]);
+        for (let i = 1; i < PIN_FREE_TRIES; i++) set.verifyPin("0000");
+        assert.equal(set.lockoutStatus().retryAfterMs, 180_000, "the first lock's length again");
     });
 
     it("the lockout state file holds counts and times only", () => {
@@ -142,9 +145,8 @@ describe("the PIN check and its lockout", () => {
         const set = new HiddenChats({ stateDir }).setFromServer(RAW);
         set.verifyPin("1111");
         const state = JSON.parse(readFileSync(join(stateDir, "hidden-pin-lockout.json"), "utf8"));
-        assert.deepEqual(Object.keys(state).sort(), ["failures", "lastFailureAt"]);
-        // Without the time, whose digits may hold the PIN's by chance.
-        assert.doesNotMatch(JSON.stringify({ ...state, lastFailureAt: 0 }), /1111/);
+        assert.deepEqual(Object.keys(state).sort(), ["failures", "lockedUntil", "locks"]);
+        assert.doesNotMatch(JSON.stringify(state), /1111/);
     });
 });
 

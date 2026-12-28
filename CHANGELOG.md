@@ -27,6 +27,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   until then. Who Zalo gives nothing about is not asked for again for a day. A group joined meanwhile is read once.
 - **Report a person with pictures:** `zalo_conversation` `report` takes `files` (each a fileId from `zalo_file`, or a path), beside `msgIds`. Too many pictures (5), one over
   1 MB or over 2560 pixels a side is refused before anything is sent, by the account's own limits; `msg report --image` checks the same.
+- **Hidden chats ask the PIN before a chat is hidden**, as they do before one is shown: `zalo_conversation` `hide` answers `pinRequired` with a `secureUrl`, then takes the `ticket`, and `conv hide`
+  asks it (`--pin-stdin`). Six wrong PINs in a row lock it for 3 minutes, six more for 6, then 9, until a right one (it was one try per growing wait); the PIN page counts the time down and stays open.
+- **Who is typing:** the `typing` event says `onComputer`, `folder` for a folder on its way and `ended` when the sending was stopped; photos on their way as an album are no longer called a file.
+- **Conversation list:** `answered` on a stranger this account wrote to on any device (with `include: ["state"]`), and `hidden: true` on a hidden chat where the policy lists it.
 - **A pin to the top:** `zalo_note` `pin_top` (and `msg pin-top`) moves a pinned message, or a group's pinned note, poll or reminder, to the first place, for everyone.
 - **Pins:** a voice message, a sticker, a place, a contact and a photo shown as a sticker can be pinned too (`msg pin`, `zalo_note` `pin_message`).
 - **Reply to a part of a message:** `zalo_send_message` takes `quotePart` (`{start, len}`, UTF-16 offsets in the quoted text) beside `quoteMsgId`, for a text and

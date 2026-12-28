@@ -3672,6 +3672,7 @@ export function registerTools(
                 );
                 const stateOf = include?.includes("state") ? conversationStateReader() : null;
                 const blocked = storedBlockSharing();
+                const hidden = hiddenSet();
                 const conversations = threads.map((t) => {
                     const isGroup = t.type === "group";
                     const ts = Number(t.lastUpdate) || null;
@@ -3700,6 +3701,8 @@ export function registerTools(
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         ...(!avatarUrl && face?.avatarMembers && { avatarMembers: face.avatarMembers }),
+                        // Listed because the policy shows hidden chats: marked, so a page can keep it apart.
+                        ...(hidden.isHidden(id) && { hidden: true }),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                         // A group Zalo's own group list no longer has (left, removed or disbanded while no listener

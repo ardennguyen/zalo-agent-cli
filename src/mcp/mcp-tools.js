@@ -72,10 +72,12 @@ import {
     AROUND_LIMIT,
     cachedAround,
     fetchAndCacheHistory,
+    fetchNewer,
     fetchOlder,
     hasStore,
     mayHaveOlder,
 } from "../core/history-fetch.js";
+import { holeAbove, holeBelow } from "../core/history-holes.js";
 import { GALLERIES, galleryPage } from "../core/gallery.js";
 import {
     cachedCliMsgId,
@@ -927,9 +929,10 @@ function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache
  * @param {object} [nameCache]
  * @param {{ownId: string|null, selfIds?: string[]}} [account] - {@link accountIds}
  * @param {boolean} [details] - {@link cachedHistoryRow}
+ * @param {number|null} [floor] - epoch ms: nothing older, for others may be missing there (src/core/history-holes.js)
  * @returns {object|null} tool payload, or null when the cache is empty/unopened
  */
-function cacheHistory(threadId, limit, before, nameCache, account = { ownId: null }, details = false) {
+function cacheHistory(threadId, limit, before, nameCache, account = { ownId: null }, details = false, floor = null) {
     const { ownId } = account;
     let rows;
     try {
@@ -938,6 +941,9 @@ function cacheHistory(threadId, limit, before, nameCache, account = { ownId: nul
         return null; // no db open in this process — server path it is
     }
     if (!rows || rows.length === 0) return null;
+    const read = rows.length;
+    if (floor !== null) rows = rows.filter((m) => Number(m.timestamp) >= floor);
+    if (rows.length === 0) return null;
 
     const cloudOwnId = cloudOwner(ownId);
     const messages = withReactions(
@@ -956,7 +962,7 @@ function cacheHistory(threadId, limit, before, nameCache, account = { ownId: nul
         messages,
         // Oldest returned timestamp: pass it back as `before` for the next page.
         cursor: messages.length ? messages[0].timestamp : (before ?? null),
-        hasMore: Number.isFinite(limit) && rows.length >= limit,
+        hasMore: Number.isFinite(limit) && read >= limit && rows.length === read,
     };
 }
 
@@ -2632,7 +2638,7 @@ export function registerTools(
         let failed = null;
         if (release) {
             try {
-                older = await fetchOlder(api, threadId, threadType);
+                older = await fetchOlder(api, threadId, threadType, { before });
             } catch (e) {
                 failed = e.message;
             } finally {
@@ -2643,8 +2649,9 @@ export function registerTools(
         }
         // What the cache holds is still an answer.
         if (failed && !cached) throw new Error(failed);
-        const page = (older?.added
-            ? cacheHistory(threadId, limit, before, nameCache, accountIds(api), details)
+        const floor = Number.isFinite(limit) ? (holeBelow(threadId, before)?.to.ts ?? null) : null;
+        const page = (older?.added || older?.filled
+            ? cacheHistory(threadId, limit, before, nameCache, accountIds(api), details, floor)
             : cached) ?? {
             threadId: String(threadId),
             source: "cache",
@@ -2670,6 +2677,50 @@ export function registerTools(
                     ? "Nothing from before that time yet: call again with the same `before` to go further back."
                     : null;
         if (note) page.note = note;
+        return page;
+    }
+
+    /**
+     * A period of a conversation, a page at a time from its oldest message. Where others may be missing between two stored
+     * ones (src/core/history-holes.js), one page is asked of Zalo, stored, and read back from the cache: as when a person
+     * scrolls down from an old message they went to.
+     */
+    async function rangePage({ threadId, threadType, since, until, limit, details }) {
+        const read = (to) =>
+            cacheHistoryRange(threadId, { since, until: to, limit, details }, nameCache, accountIds(api));
+        const holeHere = () => {
+            if (!Number.isFinite(limit) || !hasStore(api, threadId, threadType)) return null;
+            const h = holeAbove(threadId, since);
+            return h && (until === null || until > h.from.ts) ? h : null;
+        };
+        let hole = holeHere();
+        if (!hole) return read(until);
+        let page = read(hole.from.ts);
+        let failed = null;
+        if (!page.hasMore && page.count < limit) {
+            const release = stageLock ? stageLock.tryAcquire("history") : () => {};
+            if (release) {
+                try {
+                    await fetchNewer(api, threadId, threadType, hole);
+                } catch (e) {
+                    failed = e.message;
+                } finally {
+                    release();
+                }
+            } else {
+                failed = `A ${stageLock.current("history")?.stage || "sync"} stage is running on this socket. Try again when it finishes.`;
+            }
+            hole = holeHere();
+            page = read(hole ? hole.from.ts : until);
+        }
+        if (!hole) return page;
+        page.until = until;
+        if (!page.hasMore) {
+            page.hasMore = true;
+            page.nextSince = Math.max(since ?? 0, hole.from.ts + 1);
+        }
+        delete page.note;
+        if (failed) page.note = `The messages that follow could not be read from Zalo: ${failed}`;
         return page;
     }
 
@@ -2810,9 +2861,9 @@ export function registerTools(
                 }
                 const count = limitIn ?? AROUND_LIMIT;
                 // Zalo's store first, as Zalo jumps to an old message: the cache may hold that message and not its
-                // neighbors. What the store does not serve is still answered from the cache.
+                // neighbors. What the store does not serve is still answered from the cache. `scan` 0: the cache only.
                 let failed = null;
-                const release = stageLock ? stageLock.tryAcquire("history") : () => {};
+                const release = scan === 0 ? null : stageLock ? stageLock.tryAcquire("history") : () => {};
                 if (release) {
                     try {
                         await fetchAndCacheHistory(api, threadId, threadType, { limit: count, aroundMsgId: around });
@@ -2825,8 +2876,23 @@ export function registerTools(
                 try {
                     const page = cachedAround(threadId, around, count);
                     if (!page) {
+                        const missing = `Message ${around} of this conversation is not cached`;
+                        // Asked only whether it is here: that it is not is an answer.
+                        if (scan === 0) {
+                            return ok({
+                                threadId: String(threadId),
+                                threadType: threadTypeName(threadType),
+                                source: "cache",
+                                around: String(around),
+                                count: 0,
+                                messages: [],
+                                hasMore: false,
+                                hasNewer: false,
+                                note: `${missing}.`,
+                            });
+                        }
                         return err(
-                            `Message ${around} of this conversation is not cached${failed ? ` (${failed})` : ""}, and ` +
+                            `${failed ? "" : "MESSAGE_NOT_FOUND: "}${missing}${failed ? ` (${failed})` : ""}, and ` +
                                 "Zalo did not return it. `zalo-agent sync` restores older ones from the owner's phone.",
                         );
                     }
@@ -2838,6 +2904,10 @@ export function registerTools(
                     withReceipts(messages, { threadId, ownId: ownIdOf(api), details });
                     const info = nameCache?.get(String(threadId));
                     if (info) for (const m of messages) m.threadName = info.name;
+                    // Zalo may have older ones than the oldest held: `before` asks for them.
+                    const askable =
+                        !page.hasOlder &&
+                        mayHaveOlder(api, threadId, threadType, { before: Number(page.rows[0].timestamp) });
                     return ok({
                         threadId: String(threadId),
                         threadType: threadTypeName(threadType),
@@ -2848,6 +2918,7 @@ export function registerTools(
                         // Older ones: `before` with the first timestamp; newer ones: `since` with the last.
                         hasMore: page.hasOlder,
                         hasNewer: page.hasNewer,
+                        ...(askable && { olderOnZalo: true }),
                     });
                 } catch (e) {
                     return err(`The local cache could not be read: ${e.message}`);
@@ -2866,12 +2937,7 @@ export function registerTools(
                 const to = until ?? null;
                 if (from !== null && to !== null && from > to) return err("`since` is after `until`.");
                 try {
-                    const page = cacheHistoryRange(
-                        threadId,
-                        { since: from, until: to, limit, details },
-                        nameCache,
-                        accountIds(api),
-                    );
+                    const page = await rangePage({ threadId, threadType, since: from, until: to, limit, details });
                     page.threadType = threadType === THREAD_USER ? "dm" : "group";
                     Object.assign(page, namedPage(page.messages, threadType === THREAD_USER ? [threadId] : []));
                     return ok(page);
@@ -2884,13 +2950,16 @@ export function registerTools(
                 // answers: Zalo returns an empty set for the socket history
                 // request on current accounts, while the cache holds whatever
                 // the listener saw and whatever a transfer sync restored.
-                const cached = cacheHistory(threadId, limit, before, nameCache, accountIds(api), details);
+                // A page of them ends where others may be missing (src/core/history-holes.js).
+                const hole = Number.isFinite(limit) && !lastMsgId ? holeBelow(threadId, before ?? null) : null;
+                const floor = hole ? hole.to.ts : null;
+                const cached = cacheHistory(threadId, limit, before, nameCache, accountIds(api), details, floor);
                 // Zalo keeps the messages of a group and of My Documents: whether older ones than the cache holds
                 // may be had there.
                 let askable = false;
                 let store = !cached?.hasMore && hasStore(api, threadId, threadType);
                 try {
-                    askable = store && mayHaveOlder(api, threadId, threadType);
+                    askable = store && mayHaveOlder(api, threadId, threadType, { before: before ?? null });
                 } catch {
                     store = false; // no db open in this process: nothing to page from or store into
                 }

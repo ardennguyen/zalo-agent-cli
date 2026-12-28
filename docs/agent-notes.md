@@ -2020,7 +2020,10 @@ feature (their request shape is untested). Nine more were in the first table and
 answers them with 404 or an error: `cm/getpath`, `cm/mget`, `cm/rgetv2`, `group/analyse`,
 `message/get_backupmsginfo`, the sticker `category/list` and `recommended`, and the GIF by-category and by-dictionary
 reads. A known method is not evidence that an endpoint is alive. The group-history reads we use (`getrecentv2`,
-`getoldv2`) are the ones seen answering live.
+`getoldv2`) are the ones seen answering live. `zalo_get_history` `around` and the scroll down from an old message use
+`rgetv2` (`msgJump` 1 and 0) since 4.1 and the version after 4.9; no live answer to it is recorded yet, so a refusal of the
+first falls back to `getrecentv2` from just after the message (`pageAround`, `src/core/history-fetch.js`). A refused scroll down
+ends the page with a `note`. The holes a jump leaves are in `src/core/history-holes.js`.
 
 **What the live check corrected.** `check-update` answers 1001 ("Item not found") to this client's version, which is an
 answer (no update information), not a failure. `server-settings` replies with plain JSON, not the session envelope, which

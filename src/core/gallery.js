@@ -22,6 +22,7 @@ import { callRead } from "../zalo/reads.js";
 import { CallUsageError } from "../zalo/web-call.js";
 import { galleryRows, getMessageById, getOldestCachedTimestamp, getThreadDeleteMarker, removedForMe } from "./db.js";
 import { fetchOlder, hasStore, mayHaveOlder, olderEnd } from "./history-fetch.js";
+import { holeBelow } from "./history-holes.js";
 import { messageDetails } from "./message-extras.js";
 
 /** What a gallery lists. */
@@ -241,9 +242,25 @@ async function oneAtATime(own, step) {
 
 const tooMany = (e) => errorCodeOf(e) === RATE_LIMITED_CODE || Number(e?.status) === 429;
 
+/** Where a page goes on, or a period ends, as a time: everything newer was given. */
+const goneTo = (q) => {
+    const at = Math.min(q.after?.timestamp ?? Infinity, q.until === null ? Infinity : q.until + 1);
+    return Number.isFinite(at) ? at : null;
+};
+
+/**
+ * Where the stored messages may lack others in between (./history-holes.js), as a time: nothing older is given before
+ * they were read. Zalo's own gallery names every item, so once it answered there is nothing to wait for.
+ */
+function floorOf(api, q, walk) {
+    if (walk.items.size || !api || !hasStore(api, q.threadId, q.threadType)) return null;
+    return holeBelow(q.threadId, goneTo(q))?.to.ts ?? null;
+}
+
 /** Everything held from a place on: the stored messages, and between them what only Zalo's gallery has. */
-function heldPage(q, walk, own, now) {
-    const stored = storedPage(q, now);
+function heldPage(q, walk, own, now, floor = null) {
+    const from = floor === null ? q : { ...q, since: Math.max(floor, q.since ?? 0) };
+    const stored = storedPage(from, now);
     const extra = walk.items.size
         ? missingHere(
               [...walk.items.values()],
@@ -286,9 +303,9 @@ function whatIsLeft(api, q, walk) {
     if (!walk.end)
         return from !== null && walk.oldest <= from ? { step: null, end: "all" } : { step: "gallery", end: null };
     if (walk.end === "all") return { step: null, end: "all" };
-    const oldest = from === null ? null : getOldestCachedTimestamp(q.threadId);
+    const oldest = from === null ? null : (floorOf(api, q, walk) ?? getOldestCachedTimestamp(q.threadId));
     if (oldest !== null && oldest <= from) return { step: null, end: "all" };
-    if (mayHaveOlder(api, q.threadId, q.threadType)) return { step: "messages", end: null };
+    if (mayHaveOlder(api, q.threadId, q.threadType, { before: goneTo(q) })) return { step: "messages", end: null };
     const end = olderEnd(api, q.threadId);
     return { step: null, end: end === "withheld" ? "phone" : end === "kept-out" ? "cleared" : "all" };
 }
@@ -327,7 +344,7 @@ async function askMessages(api, q, stageLock) {
     const release = stageLock ? stageLock.tryAcquire("history") : () => {};
     if (!release) throw Object.assign(new Error("another history or sync step is running"), { retryAfterMs: BUSY_MS });
     try {
-        await fetchOlder(api, q.threadId, q.threadType);
+        await fetchOlder(api, q.threadId, q.threadType, { before: goneTo(q) });
     } finally {
         release();
     }
@@ -379,12 +396,13 @@ export async function galleryPage(api, q, { stageLock = null, now = Date.now(), 
             ...over,
         };
     };
-    const held = heldPage(ask, walk, own, now);
+    const heldNow = () => heldPage(ask, walk, own, now, stored ? null : floorOf(api, ask, walk));
+    const held = heldNow();
     if (stored || held.items.length || held.more || whatIsLeft(api, ask, walk).step === null) return answer(held);
 
     return oneAtATime(own, async () => {
         // What another page brought meanwhile.
-        const again = heldPage(ask, walk, own, now);
+        const again = heldNow();
         const { step } = whatIsLeft(api, ask, walk);
         if (again.items.length || again.more || step === null) return answer(again);
         const wait = (resting.get(own) ?? 0) - Date.now();
@@ -396,9 +414,12 @@ export async function galleryPage(api, q, { stageLock = null, now = Date.now(), 
         try {
             if (step === "messages") {
                 await askMessages(api, ask, stageLock);
-                return answer(heldPage(ask, walk, own, now));
+                return answer(heldNow());
             }
+            const waited = floorOf(api, ask, walk) !== null;
             const items = (await askGallery(api, ask, walk, own)).sort((a, b) => (isAfter(a, b) ? 1 : -1));
+            // The stored ones that waited for this answer belong between its items.
+            if (waited) return answer(heldNow());
             const oldest = items.at(-1);
             const last =
                 oldest && (!ask.after || isAfter(oldest, ask.after))

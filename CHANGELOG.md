@@ -9,6 +9,24 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **`zalo_get_history` `around` with `scan: 0` answers from the cache alone, at once.** A client that jumps to an old message
+  shows it without waiting for Zalo when it is stored, and asks without `scan` only when it is not (`count: 0`). An `around` reply says `olderOnZalo: true` when Zalo may have
+  older ones than those held, and an error that begins with `MESSAGE_NOT_FOUND` says that the message is nowhere to be had,
+  apart from one that says Zalo could not be asked. Where Zalo refuses the request for the messages on both sides of one,
+  the page that ends with it is asked for instead.
+
+#### Fixed
+
+- **Nothing is passed over after a jump to an old message.** The messages around it were stored far from the newest ones,
+  and paging back (`before`) or on (`since` with a `limit`) then went straight from the one stretch to the other, as if
+  nothing lay between them. The place is now remembered (also over a restart). A reader who comes to it, from either side,
+  gets the messages that lie there: one page asked of Zalo, stored, and given. When Zalo has none, or withholds them, the two
+  stretches are read as neighbors; when it cannot be asked, the page ends there with `hasMore: true` and a `note`.
+  A `gallery` waits at such a place too, so an item from between is not left out. Nothing changes for a 1-1 conversation:
+  Zalo keeps no history of it.
+
 ## [4.9.0] — 2026-12-28
 
 #### Changed

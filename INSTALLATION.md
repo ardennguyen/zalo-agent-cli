@@ -313,7 +313,7 @@ This engine source registers **39 MCP tools** in `src/mcp/mcp-tools.js`: 38 for 
 | `zalo_sync_status` | Read progress and final result; completed does not mean a partial restore became complete |
 | `zalo_search_messages` | Search message text across the local SQLite cache (`zalo.db`), zero network calls |
 | `zalo_lookup_user` | Look up a Zalo user by phone, username, userId, or inspect the logged-in account (`self: true`) |
-| `zalo_forward_message` | Forward a cached message (`msgId`) to another DM or group (`msg forward` parity) |
+| `zalo_forward_message` | Forward a cached message (`msgId`), or an album as one (`msgIds`), to another DM or group (`msg forward` parity) |
 | `zalo_delete_message` | Delete a message from own view (`everyone: false`) or for everyone in a group (`everyone: true`) |
 | `zalo_reminder` | Create, list, inspect, view responses, answer, edit, or remove reminders in a DM or group |
 | `zalo_note` | Create/edit/remove group notes, list group board items, or pin/unpin a note, poll, reminder or cached message |

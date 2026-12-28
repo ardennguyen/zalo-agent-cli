@@ -1115,7 +1115,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | a Zalo user | `userId` | a message's author is `senderId` (a userId); `@[userId]` mentions. Dropped in 3.0: `uid` (group members) |
 | a message's author, as an input | `senderId` | `zalo_search_messages` and `zalo_delete_message`; never `uidFrom` |
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
-| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)`, `packId` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
+| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)`, `packId`, and `gifId` inside `gif` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
 | a phone call in a chat | `phoneCall` | `{missed, reason, video, duration}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
 | what a message shows | `media`, `file`, `link`, `contact`, `location`, `bank`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
@@ -2208,7 +2208,7 @@ stay unverified here; another account may have the flag.
 | Endpoint | Result |
 |---|---|
 | `convlabel/manage/{add,update,delete,reorder}` | built (`label-add`, `label-update`, `label-delete`, `label-reorder`) and all four seen working live on a throwaway label; the account's settings select exactly these (`update_label_version` 2) |
-| `message/gif`, `group/gif` | built (`gif-send`, `gif-send-group`), seen working in the disposable group and in the Companion DM; the arguments are what the GIF picker's result carries |
+| `message/gif`, `group/gif` | built (`gif-send`, `gif-send-group`), seen working in the disposable group and in the Companion DM; the arguments are what the GIF picker's result carries. `sendGif` (4.9.0, `zalo_send_message` `gif`) sends the same with `src` 1 (the picker over the message box) and the conversation's `ttl`; Zalo's GIF send has no field for a text or a quote |
 | `friendboard/reorder` | built (`pin-reorder-1on1`), seen working on the Companion DM (two pins reordered, then removed) |
 | `aifeatures/voice2text` | built (`voice-to-text`): the answer is only a request id; the text arrives as a `601` control `voice2text/convert_finish {req_id, err, text, url, has_more}` (the first real unknown action `unknown-acts.json` ever caught). `src/core/voice-text.js` keeps it in `voice-text.json` (both daemons, identically), and the local read `voice-transcript` returns it. Seen end to end |
 | `conv/blocksharing/{getConvers,updateConvers}` | the list read answers; the write answers 829 "zBusiness accounts only" on this account |

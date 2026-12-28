@@ -90,6 +90,26 @@ describe("zalo_send_message: the other kinds of content", () => {
         );
     });
 
+    it("gif: an entry of zalo_sticker `gifs` goes out as it is, and takes no text", async () => {
+        const gif = {
+            url: "https://g.test/o.gif",
+            thumb: "https://g.test/n.gif",
+            width: 480,
+            height: 270,
+            gifId: "c9",
+        };
+        const fa = fakeApi();
+        const r = await send(fa, { gif: { ...gif, preview: "https://g.test/p.gif" } });
+        assert.equal(r.isError, false, r.text);
+        assert.equal(r.body.kind, "gif");
+        assert.deepEqual(fa.calls, [{ method: "sendGif", args: [gif, "777", 0] }]);
+        const s = tools(fa.api).schema("zalo_send_message");
+        assert.equal(s.safeParse({ threadId: "777", gif, text: "hi" }).success, false, "no text with a GIF");
+        assert.equal(s.safeParse({ threadId: "777", gif, sticker: "a" }).success, false, "one kind per call");
+        const local = { ...gif, url: "file:///etc/passwd" };
+        assert.equal(s.safeParse({ threadId: "777", gif: local }).success, false, "a web address only");
+    });
+
     it("voiceUrl and video go out through sendVoice and sendVideo, the video with its caption", async () => {
         const fa = fakeApi();
         await send(fa, { voiceUrl: "https://cdn.test.invalid/a.m4a" });

@@ -50,6 +50,7 @@ import {
     storeGroupEventRow,
 } from "../../src/core/live-store.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { messageExtras } from "../../src/core/message-extras.js";
 
 assertSandboxed(CONFIG_DIR);
 const ROOT = mkdtempSync(join(tmpdir(), "zalo-live-test-"));
@@ -599,6 +600,22 @@ describe("removal — recall for everyone", () => {
         assert.equal(raw.originalType, "photo");
         assert.equal(raw.removedAs, "recall");
         assert.ok(raw.removedAt > 0);
+    });
+
+    it("a recalled picture keeps its place in its album, and nothing else of it", () => {
+        const params = { is_group_layout: 1, group_layout_id: "77", id_in_group: 1, total_item_in_group: 3 };
+        const content = { href: "https://photo-stal-3.zdn.vn/a.jpg", params: JSON.stringify(params) };
+        storeLiveMessage(liveMsg({}, { msgId: "m3", msgType: "chat.photo", content }));
+        const row = () => getMessages("t1").find((r) => r.msgId === "m3");
+        const album = { id: "77", index: 1, count: 3 };
+        assert.deepEqual(messageExtras(row()).album, album);
+        storeLiveUndo(undoEvent({ globalMsgId: "m3" }));
+        assert.equal(row().type, "deleted");
+        assert.deepEqual(messageExtras(row()), { album });
+        assert.doesNotMatch(row().raw_data, /zdn\.vn/);
+        // The same recall again, from the offline queue.
+        storeLiveUndo(undoEvent({ globalMsgId: "m3" }));
+        assert.deepEqual(messageExtras(row()), { album });
     });
 });
 

@@ -106,8 +106,8 @@ function recordingApi({ send2me = SEND2ME, fail = null } = {}) {
             calls.push({ fn: "sendMessage", content, threadId, type });
             return { message: { msgId: "7100000000900", cliMsgId: "1700000000900" } };
         },
-        addReaction: async (icon, dest) => {
-            calls.push({ fn: "addReaction", icon, dest });
+        addReaction: async (icon, dest, count) => {
+            calls.push({ fn: "addReaction", icon, dest, ...(count > 1 && { count }) });
             if (fail) throw fail;
             return { msgIds: [1] };
         },
@@ -200,6 +200,44 @@ describe("zalo_react", () => {
         for (const args of [at, { ...at, reaction: ":>", remove: true }])
             assert.equal((await call("zalo_react", args, api)).isError, true);
         assert.equal(api.calls.length, 1);
+    });
+
+    it("`count` gives it several times, and the pictures of an album are one call", async () => {
+        const second = { msgId: "7100000000095", cliMsgId: "1700000000095" };
+        insertMessage({
+            msgId: second.msgId,
+            threadId: GROUP,
+            senderId: OWN,
+            text: "[photo]",
+            timestamp: 1700000000700,
+            type: "photo",
+            raw_data: JSON.stringify({ cliMsgId: second.cliMsgId }),
+        });
+        const api = recordingApi();
+        const many = await call(
+            "zalo_react",
+            { msgId: GROUP_MSG.msgId, threadId: GROUP, reaction: "/-heart", count: 4 },
+            api,
+        );
+        assert.equal(api.calls[0].count, 4);
+        assert.equal(payloadOf(many).count, 4);
+        const msgIds = [GROUP_MSG.msgId, second.msgId];
+        const album = await call("zalo_react", { msgIds, threadId: GROUP, reaction: "/-heart" }, api);
+        assert.equal(api.calls.length, 2, "one call for the album");
+        assert.deepEqual(api.calls[1].dest.data, [
+            { msgId: GROUP_MSG.msgId, cliMsgId: GROUP_MSG.cliMsgId, msgType: 1 },
+            { msgId: second.msgId, cliMsgId: second.cliMsgId, msgType: 2 },
+        ]);
+        assert.deepEqual(payloadOf(album).msgIds, msgIds);
+        for (const args of [
+            { msgIds: [GROUP_MSG.msgId, UNCACHED], reaction: ":>" },
+            { msgIds, msgId: second.msgId, reaction: ":>" },
+            { msgIds, reaction: ":>", cliMsgId: "1" },
+            { reaction: ":>" },
+            { msgId: second.msgId, remove: true, count: 2 },
+        ])
+            assert.equal((await call("zalo_react", { threadId: GROUP, ...args }, api)).isError, true);
+        assert.equal(api.calls.length, 2, "none of the refused reached Zalo");
     });
 
     it("`me` reacts in My Documents, as a 1-1", async () => {

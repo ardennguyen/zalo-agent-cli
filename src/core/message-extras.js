@@ -6,6 +6,7 @@
  * Everything is read from the row's own record (`raw_data`, src/zalo/transfer-sync/message-types.js), which keeps a live
  * and a restored message in one shape: `attachments`, the first one's `params` as Zalo sent them.
  */
+import { albumOf } from "./album.js";
 import { forwardedReference, parseRawData } from "./cached-message.js";
 import { getMessageForAction, getReactionTotals, getReminderById } from "./db.js";
 import { mediaPlainSize } from "./keystore/media-seal.js";
@@ -121,23 +122,6 @@ export function mentionRanges(raw, text) {
         }))
         .filter((m) => Number.isInteger(m.start) && Number.isInteger(m.len))
         .filter((m) => m.start >= 0 && m.len > 0 && m.start + m.len <= text.length);
-}
-
-/**
- * The album a picture or video was sent in, as Zalo groups them: `id` is the same for all of one album (of one sender),
- * `index` is the item's place in it from 0, `count` how many were sent. Null when it was sent on its own.
- *
- * @param {object} raw - the row's record
- * @returns {{id: string, index: number|null, count: number}|null}
- */
-function albumOf(raw) {
-    const att = Array.isArray(raw.attachments) ? raw.attachments[0] : null;
-    const params = objectOf(raw.content?.params ?? att?.params);
-    const count = Number(params.total_item_in_group);
-    const id = params.group_layout_id;
-    if (!Number(params.is_group_layout) || !(count > 1) || !id) return null;
-    const index = Number(params.id_in_group ?? NaN);
-    return { id: String(id), index: Number.isInteger(index) && index >= 0 ? index : null, count };
 }
 
 /** The bubbles of a one-to-one call, by action (Zalo's spelling), and whether each is of a call nobody took. */
@@ -475,7 +459,7 @@ export function addDetails(m, row) {
  * `markdown` (a styled text with its lists and styles written in), `mentions`, `album` and `phoneCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
  * when Zalo does not count it as unread), `expiresAt` (epoch ms: Zalo hides the message from then on), `undecryptable`
  * (true: encrypted, stored without its text), and what a line of the board is about: `poll` ({@link pollOf}), `note`
- * ({@link noteOf}) or `reminder` ({@link reminderOf}).
+ * ({@link noteOf}) or `reminder` ({@link reminderOf}). A removed message has only its `album`: Zalo keeps its place there.
  *
  * @param {object} row - a `messages` row
  * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], markdown?: string, mentions?: object[],
@@ -483,8 +467,12 @@ export function addDetails(m, row) {
  *   expiresAt?: number, undecryptable?: boolean, poll?: object, note?: object, reminder?: object}}
  */
 export function messageExtras(row) {
-    if (!row || row.type === "deleted") return {};
+    if (!row) return {};
     const raw = recordOf(row);
+    if (row.type === "deleted") {
+        const album = albumOf(raw);
+        return album ? { album } : {};
+    }
     const att = (Array.isArray(raw.attachments) ? raw.attachments : [])[0] ?? null;
     const out = {};
     if ((att?.kind === "voice" || row.type === "voice") && typeof att?.url === "string") {
@@ -536,12 +524,13 @@ export function messageExtras(row) {
  *
  * @template {{msgId?: unknown, type?: string}} T
  * @param {T[]} messages - changed in place
+ * @param {{details?: boolean, ownId?: string|null}} [opts] - `details`: also who gave what, and what `ownId` gave
  * @returns {T[]} the same messages
  */
-export function withReactions(messages) {
+export function withReactions(messages, { details = false, ownId = null } = {}) {
     let totals;
     try {
-        totals = getReactionTotals(messages.map((m) => String(m.msgId ?? "")).filter(Boolean));
+        totals = getReactionTotals(messages.map((m) => String(m.msgId ?? "")).filter(Boolean), { who: details, ownId });
     } catch {
         return messages; // no database open in this process
     }

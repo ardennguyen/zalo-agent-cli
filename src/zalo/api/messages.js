@@ -4,8 +4,8 @@
  *
  * - `sendText(message, threadId, type)`: the text half of the composed `sendMessage` (src/zalo/api.js routes a
  *   message without attachments here). Plain, styled, mention (groups only), quote (1-1 and group), urgency.
- * - `sendCard`, `sendSticker` (+ `searchSticker`, `getStickers`, `getStickersDetail`, `getStickerCategoryDetail`),
- *   `sendLink` (+ `parseLink`), `sendVoice`, `sendVideo` (both by hosted URL, over the forward endpoint),
+ * - `sendCard`, `sendGif`, `sendSticker` (+ `searchSticker`, `getStickers`, `getStickersDetail`,
+ *   `getStickerCategoryDetail`), `sendLink` (+ `parseLink`), `sendVoice`, `sendVideo` (both by hosted URL, over the forward endpoint),
  *   `sendBankCard`, `sendTypingEvent`, `sendFileEvent`, `sendReport`, `scanURL`.
  *
  * Wire facts this follows where they differ from the previous engine (each is pinned by a golden record in
@@ -41,6 +41,9 @@ const NO_TTL = 0;
 
 /** `zsource` values (Zalo's send-source tracker; -1 is "not tracked"). */
 const ZSOURCE = Object.freeze({ UNTRACKED: -1, STICKER_SUGGESTION: 101, FORWARD_VIDEO: 704 });
+
+/** `src` of a GIF sent from the picker over the message box. */
+const GIF_SRC_PICKER = 1;
 
 /** `msgType` of the forward endpoint, by what is forwarded. */
 export const FORWARD_TYPE = Object.freeze({
@@ -123,6 +126,8 @@ export const ENDPOINTS = Object.freeze({
     qr: post("friend", "/api/friend/mget-qr", 12128),
     sticker: post("chat", "/api/message/sticker", 11154),
     groupSticker: post("group", "/api/group/sticker", 11165),
+    gif: post("file", "/api/message/gif", 11292),
+    groupGif: post("file", "/api/group/gif", 11194),
     searchSticker: get("sticker", "/api/message/sticker/search", 11747),
     stickerSuggest: get("sticker", "/api/message/sticker/suggest/stickers", 11741),
     stickerDetail: get("sticker", "/api/message/sticker/sticker_detail", 11279),
@@ -441,6 +446,36 @@ export function messageMethods(s) {
     }
 
     /**
+     * Send a GIF Zalo's picker found, by its address: nothing is uploaded. Zalo's GIF send has no text and no quote.
+     *
+     * @param {{url: string, thumb: string, width: number, height: number, gifId?: string|null, ttl?: number}} gif - the
+     *   original's address and size, the address of the copy the picker plays, and Zalo's id of the GIF
+     * @param {string} threadId
+     * @param {number} [type] - 0 a person, 1 a group
+     * @returns {Promise<{msgId: string, cliMsgId: string}>}
+     * @throws {ZaloApiError} for a missing address, size or thread, before any request
+     */
+    async function sendGif(gif, threadId, type = THREAD_TYPE.USER) {
+        if (!threadId) throw new ZaloApiError("Missing threadId");
+        if (!gif?.url || !gif.thumb) throw new ZaloApiError("Missing GIF address");
+        const width = Number(gif.width);
+        const height = Number(gif.height);
+        if (!(width > 0) || !(height > 0)) throw new ZaloApiError("Missing GIF width and height");
+        const group = isGroupType(type);
+        const { ttl, visibility } = await settingsForSend(s, threadId, group, gif.ttl);
+        const clientId = String(s.nextClientId());
+        const params = { thumb: gif.thumb, width, height, msg: "", type: 0, href: gif.url };
+        if (gif.gifId) params.contentId = String(gif.gifId);
+        if (group) params.visibility = visibility;
+        params.src = GIF_SRC_PICKER;
+        params.ttl = ttl;
+        if (group) params.grid = threadId;
+        else params.toid = threadId;
+        params.clientId = clientId;
+        return stamp(await s.call(group ? ENDPOINTS.groupGif : ENDPOINTS.gif, { params }), clientId);
+    }
+
+    /**
      * Search stickers by keyword.
      *
      * @param {string} keyword
@@ -756,6 +791,7 @@ export function messageMethods(s) {
         sendText,
         sendCard,
         sendSticker,
+        sendGif,
         searchSticker,
         getStickers,
         getStickersDetail,

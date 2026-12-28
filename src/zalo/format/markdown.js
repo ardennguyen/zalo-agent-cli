@@ -295,7 +295,7 @@ export function convertInline(src, { simple = false, depth = 0 } = {}) {
                 // An opener has text hugging it on the inside; `_` also must not be inside a word.
                 const opens =
                     !isSpace(after) &&
-                    !(c === "_" && isWord(before)) &&
+                    !(c === "_" && !simple && isWord(before)) &&
                     !(c === "~" && run.length !== 2) &&
                     !(simple && run === "_");
                 if (opens) {
@@ -349,7 +349,7 @@ function findCloser(src, from, run, tagsOf, simple) {
         if (src[j] !== ch) continue;
         let len = 1;
         while (src[j + len] === ch) len++;
-        if (len === run.length && !isSpace(src[j - 1]) && !(ch === "_" && isWord(src[j + len]))) return j;
+        if (len === run.length && !isSpace(src[j - 1]) && !(ch === "_" && !simple && isWord(src[j + len]))) return j;
         // `**bold *and italic* still bold**`: a nested shorter run opens and closes inside; step over it.
         j += len - 1;
     }
@@ -435,7 +435,7 @@ function spreadTags(lines, { fenced = new Set(), simple = false } = {}) {
 
 /**
  * The marks of `msg send --md`: `**bold**`, `*italic*`, `***both***`, `__underline__`, `~~strike~~` and the tags. Lists,
- * headings, links, code and backslashes stay as typed, unlike in {@link markdownToZalo}.
+ * headings, links, code and backslashes stay as typed, unlike in {@link markdownToZalo}, and `__` counts inside a word.
  *
  * @param {string} text
  * @returns {{ text: string, styles: Array<{ start: number, len: number, st: string }> }}

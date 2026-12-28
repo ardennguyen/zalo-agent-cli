@@ -403,7 +403,7 @@ zalo-agent zbs quota --oa-id shop2
 - File credential: được mã hóa trên đĩa bằng bộ cung cấp khóa của máy, `chmod 600` (chỉ owner đọc được)
 - Access token gửi trong header `access_token`, không bao giờ nằm trên URL
 - Chữ ký webhook: `sha256(app_id + body + timestamp + OA secret key)` theo tài liệu Zalo, so sánh thời gian hằng định
-- Lệnh xóa dữ liệu hoặc trả tiền cần `--yes`
+- Lệnh xóa hoặc gỡ, `oa purchase confirm-order` và `oa call consent-request` cần `--yes`; tin nhắn có thể tính phí thì không hỏi
 - Webhook body size limit: tối đa 1 MB
 - OAuth: PKCE kèm `state`; callback bind `127.0.0.1` (local) hoặc `0.0.0.0` (VPS mode)
 - Không hardcode secret — tất cả lấy từ CLI flag, `ZALO_OA_APP_SECRET` / `ZALO_SOCIAL_APP_SECRET`, dấu nhắc không hiện ký tự, hoặc file credential; thư mục OA được tạo với quyền `0700`

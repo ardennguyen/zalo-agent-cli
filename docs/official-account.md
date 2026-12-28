@@ -403,7 +403,7 @@ zalo-agent zbs quota --oa-id shop2
 - Credentials file: encrypted at rest under the machine's key provider, `chmod 600` (owner-only)
 - Access token sent in the `access_token` header, never in the URL
 - Webhook signature: `sha256(app_id + body + timestamp + OA secret key)` per Zalo's docs, compared in constant time
-- Destructive and paying commands need `--yes`
+- Commands that delete or remove, `oa purchase confirm-order` and `oa call consent-request` need `--yes`; a message that can cost money does not ask
 - Webhook body size limit: 1 MB max
 - OAuth: PKCE with `state`; the callback binds `127.0.0.1` (local) or `0.0.0.0` (VPS mode)
 - No hardcoded secrets — all secrets come from CLI flags, `ZALO_OA_APP_SECRET` / `ZALO_SOCIAL_APP_SECRET`, a prompt that does not echo, or the credential file; the OA folder is created `0700`

@@ -42,14 +42,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **Numbered lists.** Consecutive lines typed 1., 2., 3. become Zalo's own numbered list in `zalo_send_message` and
   `msg send --markdown` (and for a Zalo Bot), with lists inside their items. Any other number stays as you typed it, and
   so do the numbers of a caption and of a text too long for one message, since Zalo counts each message from 1.
-- **A `> quote` is indented**, one level for each `>` (before, the `>` was removed and nothing showed). A line written
-  under a list item is indented under it, a list goes three levels deep under the first as in Zalo, and a code block
+- **A `> quote` is indented**, one level for each `>` (before, the `>` was removed and nothing showed). A line that
+  starts with two spaces under a list item is indented under it, a list goes three levels deep under the first as in Zalo, and a code block
   keeps its indent.
 - **One rule for every caption, as Zalo has it** (`zalo_send_message`): Markdown in the caption of a video, a link or a
   transfer QR is converted too, not only in that of files. A caption has no styles at Zalo, so styled words go out first
-  as a message of their own, then the content without a caption; words without styles stay the caption. The reply's
-  `msgId` is the content's and `parts` lists every message sent. `styles` and `format: "markdown"` are now taken with a
-  link and a QR. When the content fails after its words went out, the error says so and gives their `msgId`.
+  as a message of their own, then the content without a caption; words without styles stay the caption (of several files,
+  or of a file that is not a photo, they go first as before). For a video, a link and a QR the reply's `msgId` is the
+  content's and `parts` lists every message sent; for files `sent` lists the files, and `msgId` is that of the first
+  message sent. `styles` and `format: "markdown"` are now taken with a link and a QR. When the content fails after its
+  words went out, the error says so and gives their `msgId`.
 - **The Official Account login file is encrypted.** `oa-credentials.json` (app secret, access and refresh tokens) is
   sealed with the machine's key provider, like the personal account's files. A plain file is sealed the first time a
   command reads it; nothing is lost and no plain copy stays. Before you update:

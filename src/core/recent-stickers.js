@@ -71,8 +71,8 @@ export function recentStickers(ownId, excludeThreadIds = []) {
         const found = out.has(String(row.threadId)) ? null : recentOf(row);
         if (!found || seen.has(found.key)) continue;
         seen.add(found.key);
-        const { key: _key, ...shown } = found;
-        list.push(shown);
+        delete found.key;
+        list.push(found);
     }
     return list;
 }

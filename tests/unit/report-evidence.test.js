@@ -76,8 +76,9 @@ describe("reportPictures", () => {
 
     it("refuses too many, one too large or too wide, and what is no picture", () => {
         const ok = file("b.png", png(10, 10));
-        assert.throws(() => reportPictures(session({}), Array(6).fill(ok)), /at most 5 pictures/);
-        assert.throws(() => reportPictures(session({ max_img_attach: 1 }), [ok, ok]), /at most 1 pictures/);
+        assert.throws(() => reportPictures(session({}), ["1", "2", "3", "4", "5", "6"]), /at most 5 pictures/);
+        assert.throws(() => reportPictures(session({ max_img_attach: 1 }), [ok, "2"]), /at most 1 pictures/);
+        assert.equal(reportPictures(session({}), [ok, ok]).length, 1, "the same one goes once");
         assert.throws(() => reportPictures(session({ max_img_file_size: 20 }), [ok]), /larger than 20 bytes/);
         assert.throws(() => reportPictures(session({}), [file("c.png", png(2561, 10))]), /larger than 2560x2560/);
         assert.throws(() => reportPictures(session({}), [file("d.txt", "x")]), /not a jpg, png or webp/);

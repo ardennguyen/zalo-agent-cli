@@ -103,7 +103,7 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { forwardAlbum, forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinOfRow } from "../core/message-pin.js";
-import { assertRecall, assertWithin } from "../core/account-limits.js";
+import { assertRecall, assertWithin, sessionSettings } from "../core/account-limits.js";
 import { addPollOptions, createPoll, newPollError, pollVoters } from "../core/polls.js";
 import {
     PIN_ITEM_KINDS,
@@ -162,6 +162,7 @@ import {
     suggestionsFrom,
 } from "../core/friend-requests.js";
 import { errorCodeOf } from "../zalo/errors.js";
+import { photoLimit } from "../zalo/photo-limit.js";
 import { watchUploads } from "../zalo/upload-watch.js";
 import {
     NOT_A_MEMBER_CODES,
@@ -2281,7 +2282,10 @@ export function registerTools(
                     const fileWarnings = [];
                     const fileQuote = rawFiles.length > 0 ? await quoteOf(fileWarnings) : {};
                     if (fileQuote.error) return err(fileQuote.error);
-                    const sendFiles = async (got) => {
+                    const sendFiles = async (given) => {
+                        // A photo or GIF over Zalo's size for one goes as a file (src/zalo/api/upload.js), in a file's place.
+                        const most = photoLimit(sessionSettings(api).features?.sharefile).mb * 1024 * 1024;
+                        const got = given.map((f) => (f.size > most ? { ...f, asFile: true } : f));
                         const absPaths = got.map((f) => f.path);
                         const caption = captionOf(text);
                         const first = {

@@ -353,7 +353,7 @@ export class UploadStore {
         for (const p of this.#openParts()) {
             if (t - p.touchedAt > STALE_SCRATCH_MS && !this.writers.has(p.fileId)) this.#dropParts(p.fileId);
         }
-        for (const sub of [".partial", ".tmp"]) {
+        for (const sub of [".partial", ".tmp", ".parts"]) {
             const root = join(this.dir, sub);
             let names = [];
             try {
@@ -362,6 +362,8 @@ export class UploadStore {
                 continue;
             }
             for (const n of names) {
+                // One a crash left without its record; the others were looked at above.
+                if (sub === ".parts" && this.#part(n)) continue;
                 try {
                     if (t - statSync(join(root, n)).mtimeMs > STALE_SCRATCH_MS)
                         rmSync(join(root, n), { recursive: true, force: true });
@@ -541,7 +543,8 @@ export class UploadStore {
             );
         this.#ensure();
         const free = this.freeBytes();
-        if (free !== null && size > free - DISK_RESERVE_BYTES)
+        const toCome = this.#openParts().reduce((n, p) => n + p.size - p.offset, 0);
+        if (free !== null && size > free - DISK_RESERVE_BYTES - toCome)
             throw new UploadError("the server's disk has no room for this file", "DISK");
         const fileId = newFileId();
         const dir = this.#partsDir(fileId);

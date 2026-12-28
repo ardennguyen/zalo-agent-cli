@@ -122,6 +122,7 @@ export const FAILS_OFFLINE = {
     "group unpin-item":
         "needs the item among the group's pins, a raw request the fake replies do not cover (tests/unit/msg-pin.test.js)",
     "sync-cloud": "needs the account's zCloud viewer key, which only a real zCloud subscription hands out",
+    "conv hide": "needs the hidden-chat PIN typed by a person (no terminal and no --pin-stdin here: exit 2)",
     "conv unhide": "needs the hidden-chat PIN typed by a person (no terminal and no --pin-stdin here: exit 2)",
     "conv hidden-pin": "needs the hidden-chat PINs typed by a person (no terminal and no --pin-stdin here: exit 2)",
 };
@@ -208,6 +209,7 @@ const argvTable = () => ({
     "file info": [FAKE_FILE_ID],
     "file delete": [FAKE_FILE_ID],
     "msg unpin": [msgs.main, FAKE_PEER_ID],
+    "msg pin-top": [msgs.main, FAKE_PEER_ID],
     "msg report": [FAKE_PEER_ID, "--reason", "annoy"],
     "msg send-bank": [FAKE_PEER_ID, "0123456789", "--bank", "vcb"],
     "msg send-qr-transfer": [FAKE_PEER_ID, "0123456789", "--bank", "vcb"],
@@ -285,6 +287,12 @@ const repliesTable = () => ({
     "label reorder": { getLabels: FAKE_LABELS },
     "label delete": { getLabels: FAKE_LABELS },
     // The conversation's pin list holds the message, so there is a pin to take off.
+    "msg pin-top": {
+        getFriendBoardList: {
+            version: 1,
+            data: [{ id: "1", type: PINNED_MESSAGE_TOPIC, params: JSON.stringify({ global_msg_id: msgs.main }) }],
+        },
+    },
     "msg unpin": {
         getFriendBoardList: {
             version: 1,

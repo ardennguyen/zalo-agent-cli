@@ -333,6 +333,9 @@ describe("UploadStore: an upload in parts", () => {
         for (let i = 0; i < MAX_OPEN_PARTS; i++) open(many, { size: 1 });
         assert.throws(() => open(many, { size: 1 }), { code: "TOO_MANY" });
 
+        const two = new UploadStore(freshDir("parts-disk-two"), { freeBytes: () => DISK_RESERVE_BYTES + 15 });
+        open(two);
+        assert.throws(() => open(two), { code: "DISK" }, "what the open ones still bring counts");
         const full = new UploadStore(freshDir("parts-disk"), { freeBytes: () => DISK_RESERVE_BYTES + 9 });
         assert.throws(() => open(full, { size: 10 }), { code: "DISK" });
         open(full, { size: 9 });

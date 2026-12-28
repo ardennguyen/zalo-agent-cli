@@ -23,7 +23,7 @@ const PICTURE_TYPE = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "ima
 export function reportPictures(api, paths) {
     assertWithin(api, { reportPictures: paths });
     const { pictureBytes, pictureSide } = accountLimits(sessionSettings(api)).report;
-    return paths.map((path) => {
+    return [...new Set(paths)].map((path) => {
         const name = basename(path);
         const refuse = (why) => new Error(`${name} ${why}. Nothing was sent.`);
         const type = PICTURE_TYPE[extname(path).toLowerCase()];

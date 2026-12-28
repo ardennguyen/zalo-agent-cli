@@ -32,6 +32,7 @@ import { FILE_ID_SHAPE, UPLOAD_TOKEN_SHAPE, UploadError } from "./upload-store.j
 /** The path prefix of the upload routes. */
 export const UPLOAD_PATH_PREFIX = "/zalo/files";
 const PARTS_SHAPE = /^\/zalo\/files\/parts(?:\/([^/?#]+))?\/?(?:\?.*)?$/;
+const MIME_SHAPE = /^[\w.+-]{1,60}\/[\w.+-]{1,100}$/;
 /** The most an upload's opening JSON may weigh. */
 const OPENING_BYTES = 8 * 1024;
 const PATH_SHAPE = /^\/zalo\/files(?:\/u\/([^/?#]*))?\/?(?:\?.*)?$/;
@@ -133,7 +134,7 @@ async function handleParts(req, res, fileId, { s, p, log }) {
             const begun = s.beginParts({
                 name: o.name.trim(),
                 size: o.size,
-                mimeType: typeof o.mimeType === "string" ? o.mimeType.slice(0, 100) : null,
+                mimeType: MIME_SHAPE.test(o.mimeType) ? o.mimeType.toLowerCase() : null,
                 asFile: o.asFile === true,
                 maxBytes: p.maxBytes,
                 quotaBytes: p.quotaBytes,

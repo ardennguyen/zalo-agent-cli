@@ -202,13 +202,13 @@ export function readMediaHeader(file) {
 }
 
 /**
- * The account a sealed file names, read with async calls and without a key (a daemon asks it of every file in a folder
+ * What a sealed file's header says, read with async calls and without a key (a daemon asks it of every file in a folder
  * several accounts share).
  *
  * @param {string} file
- * @returns {Promise<string|null>} null: not sealed, damaged, or it names none
+ * @returns {Promise<object|null>} null: not sealed, or damaged
  */
-export async function mediaFileAccount(file) {
+export async function mediaFileMeta(file) {
     const handle = await open(file, "r");
     /** {@link readAt} with async calls. */
     const read = async (len, pos) => {
@@ -227,13 +227,23 @@ export async function mediaFileAccount(file) {
         const prefix = head.subarray(0, PREFIX);
         const need = staticLength(prefix) + 2 * SLOT;
         const rest = head.length >= PREFIX + need ? head.subarray(PREFIX, PREFIX + need) : await read(need, PREFIX);
-        const { acct } = parseHeader(prefix, rest).meta;
-        return acct === undefined || acct === null ? null : String(acct);
+        return parseHeader(prefix, rest).meta;
     } catch {
         return null;
     } finally {
         await handle.close();
     }
+}
+
+/**
+ * The account a sealed file names ({@link mediaFileMeta}).
+ *
+ * @param {string} file
+ * @returns {Promise<string|null>} null: not sealed, damaged, or it names none
+ */
+export async function mediaFileAccount(file) {
+    const acct = (await mediaFileMeta(file))?.acct;
+    return acct === undefined || acct === null ? null : String(acct);
 }
 
 const wrapAad = (staticHash, kid) => Buffer.concat([Buffer.from("zacmedia/dek\0"), staticHash, Buffer.from(kid)]);

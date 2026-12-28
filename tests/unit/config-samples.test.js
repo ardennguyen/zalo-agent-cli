@@ -646,9 +646,9 @@ describe("storage samples", () => {
             assert.equal(verifyOnReadMode(cfg), cfg.rowMac?.verifyOnRead, "rowMac.verifyOnRead is set and valid");
             assert.doesNotMatch(read("storage", file), /"(key|secret|passphrase)"\s*:\s*"[A-Za-z0-9+/=]{40,}"/);
             // Retention and quota: every key set, each to a value the policy schema takes (no "none" mode).
-            for (const key of ["messages", "media", "outboxDead", "purgeEvery"])
+            for (const key of ["messages", "media", "leftovers", "outboxDead", "purgeEvery"])
                 assert.ok(cfg.retention?.[key], `retention.${key} is set`);
-            for (const key of ["graceDays", "warnAt", "purgeOrder"])
+            for (const key of ["graceDays", "warnAt", "purgeOrder", "purgeMessages", "keepMediaDays"])
                 assert.ok(key in (cfg.quota ?? {}), `quota.${key} is set`);
             assert.ok("limit" in (cfg.quota?.account ?? {}), "quota.account.limit is set (null: no limit)");
             // What a left, removed-from, blocked-from or disbanded group's history becomes: set, at its default.

@@ -47,6 +47,7 @@
  * `listen` and `mcp start` both build one (AGENTS.md §13: any asymmetry between them is a defect).
  */
 import { getCloudItemByZKey, getSyncState, setSyncState } from "./db.js";
+import { noteCloudIndexCurrent } from "./cloud-proof.js";
 import { applyQueuePage, syncCloudIndex } from "./sync-v2/zcloud.js";
 import { cloudKeyOf, ownIdOf, removalKeysOf, selfChatIdOf } from "../zalo/zcloud.js";
 
@@ -186,7 +187,10 @@ export function createCloudVerifier({
         if (forced) {
             if (lastForcedAt !== null && now() - lastForcedAt < throttleMs) return "throttled";
         } else {
-            if (notice.lastNoiseId && notice.lastNoiseId === saved) return "current";
+            if (notice.lastNoiseId && notice.lastNoiseId === saved) {
+                noteCloudIndexCurrent(now());
+                return "current";
+            }
             if (lastStartedAt !== null && now() - lastStartedAt < throttleMs) return "throttled";
         }
         const release = lock.tryAcquire("cloud-verify");

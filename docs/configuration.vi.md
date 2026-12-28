@@ -113,10 +113,13 @@ trước: mặc định, `storage.json` (cấp trên cùng, rồi `accounts.<own
 | `quota.tenant.limit`, `quota.tenant.accounts` | không có | chỉ trong chính sách của tenant: một giới hạn chung cho các tài khoản được liệt kê. Trên một host, engine chỉ cộng các tài khoản nó chạy. Một tài khoản thành viên có daemon đang tắt được đo lại ở mỗi lần kiểm tra theo đúng cách daemon đo (số trang đang dùng của cơ sở dữ liệu, đọc bằng chính khóa của nó từ một bản sao tạm, cộng thư mục media), chứ không lấy con số daemon của nó để lại lần cuối; nếu cơ sở dữ liệu không mở được thì dùng kích thước file, và log của daemon ghi rõ đã dùng cách nào. Không ghi gì vào thư mục của tài khoản đó. Với tenant trải trên nhiều host thì console là nguồn sự thật (nó đọc `/zalo/admin/usage` và các sự kiện, rồi đẩy giới hạn cho từng tài khoản) |
 | `quota.graceDays` | `45` | số ngày giữ lại sau khi vượt trước khi xóa |
 | `quota.warnAt` | `0.8` | tỉ lệ của giới hạn thì gửi `warn` |
-| `quota.purgeOrder` | `media-first` | file media cũ nhất trước, rồi tin nhắn cũ nhất |
+| `quota.purgeOrder` | `media-first` | media đã lưu bị xóa trước, còn tin nhắn chỉ bị xóa khi bật `quota.purgeMessages` |
+| `quota.purgeMessages` | `false` | `true`: khi vượt giới hạn và media cũ đã hết, tin nhắn cũ nhất cũng bị xóa. `false`: hạn mức không bao giờ xóa tin nhắn |
+| `quota.keepMediaDays` | `14` | lần xóa theo hạn mức không đụng tới N ngày gần nhất, cả media lẫn tin nhắn; `0`: không bảo vệ như vậy. `db purge-media` và các quy tắc `retention.*` không xét khóa này |
 | `quota.minFree` | `2GB` | dung lượng trống luôn chừa lại trên ổ đĩa chứa dữ liệu và media của tài khoản: số byte, hoặc `"2GB"`, hoặc `0` để tắt. `ZALO_STORAGE_MIN_FREE` thắng nó, rồi tới chính sách chạy, rồi `storage.json`. Xem [chừa chỗ trước khi tải](#chừa-chỗ-trước-khi-tải-quotaminfree) |
 | `retention.messages` | `keep` | `keep`, hoặc `<N>d`: tin nhắn từ N ngày tuổi trở lên bị xóa |
 | `retention.media` | `keep` | `keep`, hoặc `<N>d`: file media của tin nhắn từ N ngày tuổi trở lên bị xóa (tin nhắn vẫn giữ) |
+| `retention.leftovers` | `keep` | `keep`, hoặc `<N>d`: file đã lưu mà không tin nhắn nào dùng bị xóa khi file từ N ngày tuổi trở lên. Xem [file không tin nhắn nào dùng](#file-không-tin-nhắn-nào-dùng-retentionleftovers) |
 | `retention.outboxDead` | `30d` | lượt gửi webhook đã chết bị xóa sau thời gian này |
 | `retention.purgeEvery` | `6h` | daemon kiểm tra bao lâu một lần (ít nhất `1m`); `fleet purge` (chạy theo timer) yêu cầu daemon nào chưa kiểm tra trong khoảng gấp đôi thời gian này chạy ngay, và tự xóa cho tài khoản không có daemon |
 | `quota.user.limit` | không có | trong chính sách tenant (mặc định cho mỗi người dùng) hoặc của người dùng: phần của người dùng, cộng trên các tài khoản nó sở hữu ở máy này; vượt mức thì mỗi tài khoản nhả phần của mình trong lượng vượt như với tenant (sự kiện mang `scope: "user"`, `userId`) |
@@ -124,15 +127,46 @@ trước: mặc định, `storage.json` (cấp trên cùng, rồi `accounts.<own
 
 **Vượt giới hạn thì vẫn tiếp tục lưu đệm.** Daemon gửi sự kiện `storage_quota` tới webhook (`listen` in ra, và
 `mcp start` còn đưa chúng tới client MCP dưới dạng sự kiện hệ thống trong `zalo_get_messages` / `zalo_wait_for_message`):
-`{event: "storage_quota", accountId, scope: "account"|"tenant", tenantId?, level, usedBytes, limitBytes, overSince,
-purgeAt}` với `level` là `warn`, `over`, `grace_ending` (`daysLeft` 7 và 1), `purged` (`freedBytes`, `media`,
+`{event: "storage_quota", accountId, scope: "account"|"tenant", tenantId?, level, usedBytes, limitBytes, overReason,
+overSince, purgeAt}` với `level` là `warn`, `over`, `grace_ending` (`daysLeft` 7 và 1), `purged` (`freedBytes`, `media`,
 `messages`) và `ok` (đã về dưới giới hạn: nâng giới hạn hoặc gia hạn sẽ xóa đồng hồ ân hạn). Sau `quota.graceDays` nó
-xóa media cũ nhất, rồi tin nhắn cũ nhất (kèm mục tìm kiếm, reaction và row MAC; các trang được `secure_delete` ghi
-đè số 0 và WAL được checkpoint) cho tới khi dung lượng bằng hoặc dưới giới hạn; mỗi tài khoản của tenant nhường phần
-vượt tương ứng với dung lượng của nó. Một lần xóa nâng mốc lưu giữ (retention floor) của cơ sở dữ liệu: không lần sync
-hay lấy lịch sử nào lưu lại tin nhắn ở hoặc trước mốc đó. File cơ sở dữ liệu giữ nguyên kích thước (SQLite dùng lại
+giải phóng dung lượng bằng media đã lưu cho tới khi bằng hoặc dưới giới hạn; mỗi tài khoản của tenant nhường phần vượt
+tương ứng với dung lượng của nó. File cũng có trong zCloud của tài khoản đi trước, rồi tới các file khác, trong mỗi nhóm
+cũ nhất trước, và media của tin nhắn không có ngày đi cuối cùng. `quota.keepMediaDays` (14) ngày gần nhất được giữ lại,
+và mọi tin nhắn cũng vậy, trừ khi bật `quota.purgeMessages`: khi đó tin nhắn cũ nhất bị xóa tiếp (kèm mục tìm kiếm,
+reaction và row MAC; các trang được `secure_delete` ghi đè số 0 và WAL được checkpoint). Lần xóa như vậy nâng mốc lưu giữ
+(retention floor) của cơ sở dữ liệu: không lần sync hay lấy lịch sử nào lưu lại tin nhắn ở hoặc trước mốc đó.
+
+**Một tài khoản có thể vẫn vượt giới hạn.** Khi những gì được phép xóa không đủ, `level` vẫn là `over`, việc lưu đệm vẫn
+tiếp tục, thêm một sự kiện `over` được gửi, và `overReason` nói lý do:
+
+| `overReason` | Ý nghĩa |
+|---|---|
+| `grace` | thời gian ân hạn chưa hết; chưa xóa gì |
+| `recent-media` | media còn lại thuộc `quota.keepMediaDays` ngày gần nhất |
+| `messages` | không còn media nào được phép xóa, và tin nhắn được giữ (`quota.purgeMessages` đang tắt) |
+| `recent-messages` | khi bật `quota.purgeMessages`: những gì còn lại thuộc các ngày gần nhất |
+| `other-accounts` | giới hạn dùng chung: tài khoản này đã nhường phần của mình, các tài khoản khác thì chưa |
+
+**Cũng có trong zCloud** được xác định từ những gì máy này đã biết, không hỏi Zalo: tài khoản có gói zCloud trả phí (theo
+lần đọc gần nhất), khóa cloud của nó được lưu ở đây, chỉ mục cục bộ (`sync-cloud`) đã khớp với Zalo trong 30 ngày qua, và
+chỉ mục có đúng mục của tin nhắn này kèm kích thước, checksum và khóa. Nếu không thì thứ tự chỉ theo tuổi. `db purge-media`
+dùng cùng thứ tự đó, trong phạm vi ngày và số byte của nó.
+
+File cơ sở dữ liệu giữ nguyên kích thước (SQLite dùng lại
 các trang đã giải phóng); dung lượng tính theo các trang đang dùng. `zalo-agent db usage` (và `zalo_profile` `usage` qua MCP) cho xem tất cả,
 `db purge --dry-run` đếm những gì đến hạn, và `db purge --yes` chạy ngay (qua daemon nếu có daemon đang chạy).
+
+#### File không tin nhắn nào dùng (`retention.leftovers`)
+
+Một file đã lưu có thể mất tin nhắn của nó: một lượt tải ghi hai lần, một lần xóa bị ngắt giữa chừng. Những file như vậy
+vẫn tính vào dung lượng. Daemon đếm chúng nhiều nhất mỗi ngày một lần, từng thư mục một và có nghỉ giữa chừng
+(`fleet purge` làm việc này cho tài khoản đã dừng), và mọi câu trả lời về dung lượng cho xem lần đếm gần nhất:
+`leftover: {files, bytes, measuredAt}`, là `null` khi chưa đếm lần nào. Mặc định không xóa gì.
+`retention.leftovers: "30d"` xóa những file từ 30 ngày tuổi trở lên, trước mọi thứ khác; `db purge --dry-run` đếm chúng.
+File được niêm phong cho tài khoản khác thì giữ nguyên, và ngoài thư mục riêng của tài khoản (`media.downloadDir`) chỉ
+file niêm phong cho chính tài khoản này mới được tính hay bị xóa. Khi bộ đệm tin nhắn trống, hoặc hơn một nửa số file đã
+lưu không thuộc tin nhắn nào, thì không xóa gì: khi đó chính bộ đệm mới là thứ bị thiếu.
 
 #### Chừa chỗ trước khi tải (`quota.minFree`)
 

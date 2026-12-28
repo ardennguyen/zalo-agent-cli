@@ -754,8 +754,17 @@ purged media file from being fetched again), and only the process holding `daemo
 takes the lock itself otherwise. A purge raises `sync_state.retentionFloor`; `insertMessage` and
 `insertMessageIfAbsent` refuse any row at or before it, so a later sync or history fetch cannot restore what was
 purged. The row MACs and search entries go with each row through their delete triggers, so `db verify` stays clean.
-Over a quota, caching goes on (zCloud's model): the purge runs only after `quota.graceDays` (45), oldest media first,
-then oldest messages, until usage (the database's pages in use, media files, the outbox) is at or under the limit.
+Over a quota, caching goes on (zCloud's model): the purge runs only after `quota.graceDays` (45), until usage (the
+database's pages in use, media files, the outbox) is at or under the limit. Since 4.9.0 it takes media only, as Zalo
+frees space: never the last 14 days, never a message unless `quota.purgeMessages` is on, and what stays over says why
+(`overReason`). Files also in zCloud go first; `src/core/cloud-proof.js` decides that from local data alone (plan, cloud
+key, an index that was equal to Zalo's within 30 days, the item under the message's whole key). A miss proves nothing:
+the file is then only later in line. `noteCloudPlan` is called where the plan is read anyway; add it to a new reader.
+
+**Leftover files** (`src/core/media-leftovers.js`): marked by "folder/name" from the database, only the rest is opened. Do
+not decide by path alone (links, a moved folder), and keep the two refusals (an empty cache, more than half left over):
+with a lost or half-restored database the files are the only copy.
+
 A tenant spread over several hosts is summed per host only: the console reads `/zalo/admin/usage` and pushes
 per-account caps.
 

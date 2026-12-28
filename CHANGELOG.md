@@ -11,6 +11,20 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [4.9.0] — 2026-12-28
 
+#### Changed
+
+These defaults apply to every account that has a storage limit (`quota.account.limit`, or a user's or tenant's). Without
+one, nothing changes.
+
+- **A storage limit no longer deletes messages.** After the grace period it frees space with stored photos and files only.
+  Until now the oldest messages followed. An account that has no more to give stays `over`, keeps caching, and says why in
+  `overReason` (in `db usage`, the usage answers and the `storage_quota` events). To have messages deleted again:
+  `quota.purgeMessages: true`.
+- **A storage limit never deletes anything of the last 14 days** (`quota.keepMediaDays: 14`; `0` turns it off, as before).
+- **What goes first:** files that are also in the account's zCloud, then the others, the oldest first in each, and media of
+  messages without a date last. `db purge-media` uses the same order (without the media that has no date). Nothing is asked
+  of Zalo for it; without a paid zCloud plan, a stored cloud key or a current index the order is by age, as before.
+
 #### Added
 
 - **Free space without losing a message: `db purge-media --before <day> --max-bytes <n>`**, and the account job
@@ -32,6 +46,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   Hidden chats are always left out of such an export. The usage of a stopped account whose data opens only after a
   Zalo login (the dkey layer) is `409 DATA_LOCKED`.
 - `db export --no-login` never starts a Zalo session: which chats are hidden comes from the list kept on this machine.
+- **Files no message uses are counted**, at most once a day: `leftover: {files, bytes, measuredAt}` in `db usage`, the
+  `usage` of `zalo_profile` and the usage answers of the admin API (`null` before the first count). They are kept, unless
+  `retention.leftovers` names an age (`"30d"`): then the daemon, `db purge` and `fleet purge` delete the older ones.
 
 #### Fixed
 

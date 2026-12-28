@@ -61,6 +61,19 @@ function current() {
     return state;
 }
 
+/**
+ * People as the picture of a group draws them ({@link askNames} with `pictures` for what is not known yet).
+ *
+ * @param {string[]} uids - from ./group-picture.js
+ * @returns {{userId: string, name: string|null, avatarUrl: string|null}[]}
+ */
+export function picturePeople(uids) {
+    return uids.map((userId) => {
+        const { name, source } = storedUserName(userId);
+        return { userId, name: source === "uid" ? null : name, avatarUrl: pictureOf(userId) };
+    });
+}
+
 const isUserId = (id) => /^[1-9][0-9]*$/.test(id);
 
 /**
@@ -80,16 +93,16 @@ export function storedUserName(uid) {
  *
  * @param {object} api - current session (a proxy that throws while signing in again is fine)
  * @param {Iterable<string>} uids - people shown: only those without a stored profile are asked
- * @param {{opened?: string|null, kinds?: boolean, stateFile?: string|null, log?: (line: string) => void, now?: () => number}} [o] -
+ * @param {{opened?: string|null, kinds?: boolean, pictures?: boolean, stateFile?: string|null, log?: (line: string) => void, now?: () => number}} [o] -
  *   `opened`: the peer of a 1-1 just opened, asked again past {@link OPENED_FRESH_MS}; `kinds`: also those
- *   whose kind of account is not known; `stateFile`: the account's
+ *   whose kind of account is not known; `pictures`: also, once, those whose picture is not known; `stateFile`: the account's
  *   parked people
  * @returns {boolean} whether any of them is being asked about now: their names may change shortly
  */
 export function askNames(
     api,
     uids,
-    { opened = null, kinds = false, stateFile = null, log = userInfoLog, now = Date.now } = {},
+    { opened = null, kinds = false, pictures = false, stateFile = null, log = userInfoLog, now = Date.now } = {},
 ) {
     const s = current();
     const at = now();
@@ -104,7 +117,8 @@ export function askNames(
     for (const uid of uids) {
         const id = String(uid ?? "");
         const noKind = () => kinds && profileTypeFor(id) === null && !s.kindAsked.has(id);
-        if (isUserId(id)) want(id, !profileNamesFor(id) || noKind());
+        const noPicture = () => pictures && !pictureOf(id) && !s.askedAt.has(id);
+        if (isUserId(id)) want(id, !profileNamesFor(id) || noKind() || noPicture());
     }
     const peer = String(opened ?? "");
     if (isUserId(peer)) want(peer, !(at - s.askedAt.get(peer) < OPENED_FRESH_MS));

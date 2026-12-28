@@ -118,7 +118,7 @@ import { cloudPlaceOf } from "../core/cloud-place.js";
 import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
-import { mutualGroupsOrError } from "../core/mutual-groups.js";
+import { groupFace, mutualGroupsOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { chatEventOf } from "../core/chat-events.js";
 import { storedBlockSharing } from "../core/block-sharing.js";
@@ -3636,7 +3636,17 @@ export function registerTools(
                     .map((t) => String(t.threadId));
                 const dmNames = new Map(dmIds.map((id) => [id, storedUserName(id)]));
                 const kinds = include?.includes("state") ?? false;
-                const namesPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() });
+                const ownId = ownIdOf(api);
+                // A group without a picture is drawn from its first members (src/core/group-picture.js). Those the
+                // store does not know are asked about together, beside the reply, never one request for each row.
+                const faces = new Map(
+                    threads
+                        .filter((t) => t.type === "group" && !t.gone)
+                        .map((t) => [String(t.threadId), groupFace(t.threadId, ownId)]),
+                );
+                const drawn = [...faces.values()].flatMap((f) => (f.avatarMembers ?? []).map((m) => m.userId));
+                const dmPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() });
+                const namesPending = askNames(api, drawn, { pictures: true, stateFile: parkedNames() }) || dmPending;
                 const reads = readStatesOf(
                     api,
                     threads.map((t) => String(t.threadId)),
@@ -3651,7 +3661,8 @@ export function registerTools(
                     // name, so the stored one (the title, `contacts`, the last name their messages carried) comes next.
                     const current = dmNames.get(id);
                     const avatarUrl = pictureOf(id, { group: isGroup }) ?? nameCache?.avatarOf?.(id);
-                    const members = isGroup ? Number(nameCache?.get(id)?.memberCount) : 0;
+                    const face = faces.get(id);
+                    const members = isGroup ? (face?.memberCount ?? Number(nameCache?.get(id)?.memberCount)) : 0;
                     return {
                         threadId: id,
                         threadType: isGroup ? "group" : "dm",
@@ -3669,6 +3680,7 @@ export function registerTools(
                         ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id), api })),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
+                        ...(!avatarUrl && face?.avatarMembers && { avatarMembers: face.avatarMembers }),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                         // A group Zalo's own group list no longer has (left, removed or disbanded while no listener
@@ -5318,7 +5330,14 @@ export function registerTools(
                                     "a group id (a 1-1 conversation's id is the other person's uid).",
                             );
                         }
-                        return ok({ action, ...info });
+                        const { avatarMembers } = info.avatar ? {} : groupFace(gid, ownIdOf(api) || null);
+                        if (avatarMembers)
+                            askNames(
+                                api,
+                                avatarMembers.map((m) => m.userId),
+                                { pictures: true, stateFile: parkedNames() },
+                            );
+                        return ok({ action, ...info, ...(avatarMembers && { avatarMembers }) });
                     }
                     case "create": {
                         const made = createdGroupFrom(await api.createGroup({ name: groupName, members }), members);

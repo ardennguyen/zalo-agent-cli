@@ -224,6 +224,7 @@ import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { nameFor, noteGroupPictures, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
+import { noteMemberEvent } from "../core/group-picture.js";
 import { onNamesLearned } from "../core/stored-names.js";
 import { startDeferredNames } from "../core/sync-v2/deferred-names.js";
 import { messageExtras } from "../core/message-extras.js";
@@ -2463,6 +2464,7 @@ export function registerMCPCommands(program) {
                         return;
                     }
                     storeGroupEventRow(event, { ownId: activeAcc.ownId });
+                    noteMemberEvent(event);
                     if (event?.data?.fullAvt || event?.data?.avt)
                         noteGroupPictures({ [String(event.threadId)]: event.data });
                     const groupName = typeof event?.data?.groupName === "string" ? event.data.groupName.trim() : "";

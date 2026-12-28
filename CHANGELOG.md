@@ -18,6 +18,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   the page that ends with it is asked for instead.
 - **A file's `details` say its address.** `file.url` is the one Zalo sent with the message, as pictures already have theirs
   (`null` when it sent none). It is not fetched or renewed, and only those who can read the message get it, with `details: true`.
+- **The picture of a group that has none.** Zalo draws it from the group's first members. `zalo_list_conversations` gives them as
+  `avatarMembers` (`userId`, `name`, `avatarUrl`), and so do `zalo_group` `info` and `invite_boxes` with `details`, and the groups in
+  `zalo_friend` `common_groups`, which now also have `avatarUrl` and `memberCount`. Up to four members: all of them. More: three, the
+  owner first and this account left out unless it is the owner; the fourth place is for `memberCount`. The members come from the
+  group lists that are read anyway and follow the live member events, `memberCount` too. People the store does not know yet are asked about
+  together, beside the reply (`namesPending`), and `name` and `avatarUrl` are `null` until then.
 
 #### Fixed
 

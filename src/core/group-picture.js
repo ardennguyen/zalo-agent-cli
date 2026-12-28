@@ -1,0 +1,120 @@
+/**
+ * The picture of a group that has none of its own: Zalo draws it from the group's first members, with the number of
+ * members in the last place when there are more than four.
+ *
+ * Nothing is asked for it. Every group read lists the members (`memVerList`) with the owner, the admins and the count;
+ * the first of them are kept here, in Zalo's order, and the live member events of a group keep them true. The names and
+ * pictures of those people come from the store (./contact-names.js, ./pictures.js).
+ */
+import { getDbGeneration } from "./db.js";
+
+/** The places in such a picture. */
+export const PICTURE_PLACES = 4;
+/** Members kept of each group: enough to fill the places again after some of the first have left. */
+const KEPT = 24;
+
+const book = { generation: -1, groups: new Map() };
+
+/** The book for the database open now: another account's groups are not this one's. */
+function current() {
+    const generation = getDbGeneration();
+    if (book.generation !== generation) Object.assign(book, { generation, groups: new Map() });
+    return book.groups;
+}
+
+const idOf = (v) => {
+    const id = String(v ?? "").split("_")[0];
+    return id && id !== "0" && id !== "-1" ? id : null;
+};
+const listOf = (v) => (Array.isArray(v) ? v : []);
+const count = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+
+/**
+ * Take the members a group read lists: the owner first, then the admins, then the others as Zalo gives them.
+ *
+ * @param {object|null|undefined} infoMap - `gridInfoMap`: group id -> its info; one without a member list says nothing
+ */
+export function noteGroupMembers(infoMap) {
+    if (!infoMap || typeof infoMap !== "object") return;
+    const groups = current();
+    for (const [groupId, g] of Object.entries(infoMap)) {
+        const listed = new Set(listOf(g?.memVerList).map(idOf).filter(Boolean));
+        if (!listed.size) continue;
+        const creatorId = idOf(g.creatorId);
+        const first = [creatorId, ...listOf(g.adminIds).map(idOf)].filter((id) => listed.has(id));
+        groups.set(String(groupId), {
+            ids: [...new Set([...first, ...listed])].slice(0, KEPT),
+            total: count(g.totalMember) || listed.size,
+            creatorId,
+        });
+    }
+}
+
+/**
+ * Follow a live member event of a group already read: who came, who went, the new owner, and the count it gives.
+ *
+ * @param {object} event - the listener's `group_event`
+ */
+export function noteMemberEvent(event) {
+    const d = event?.data;
+    const held = current().get(String(event?.threadId ?? ""));
+    if (!held || !d) return;
+    const people = listOf(d.updateMembers)
+        .map((m) => idOf(m?.id ?? m))
+        .filter(Boolean);
+    const act = String(event.act ?? event.type ?? "");
+    const total = count(d.totalMembers);
+    if (act === "join") {
+        const fresh = people.filter((id) => !held.ids.includes(id));
+        held.total = total || held.total + fresh.length;
+        // Behind members not kept, so not among the first.
+        if (held.ids.length < KEPT) held.ids = [...held.ids, ...fresh].slice(0, KEPT);
+    } else if (["leave", "remove_member", "block_member"].includes(act)) {
+        held.ids = held.ids.filter((id) => !people.includes(id));
+        // Who is blocked is told as removed as well: counted once.
+        held.total = total || Math.max(1, held.total - (act === "block_member" ? 0 : people.length));
+    } else if (["add_admin", "remove_admin"].includes(act)) {
+        const owner = idOf(d.creatorId);
+        if (owner && owner !== held.creatorId) {
+            held.creatorId = owner;
+            held.ids = [owner, ...held.ids.filter((id) => id !== owner)].slice(0, KEPT);
+        }
+    }
+}
+
+/**
+ * How many members a group has, by the last read or event.
+ *
+ * @param {string} groupId
+ * @returns {number|null} null when it was not read
+ */
+export const groupSize = (groupId) => current().get(String(groupId))?.total ?? null;
+
+/**
+ * The members in the picture, in the order of their places. Up to four members: all of them. More: three, the owner
+ * first and without this account (unless it is the owner), and the last place shows the number.
+ *
+ * @param {{ids: string[], total: number, creatorId: string|null}} group - `ids`: the members known, the first ones first
+ * @param {string|null} ownId
+ * @returns {string[]}
+ */
+export function pickPictureMembers({ ids, total, creatorId }, ownId) {
+    if (!ids.length || !total) return [];
+    if (total <= PICTURE_PLACES) return ids.slice(0, PICTURE_PLACES);
+    const places = PICTURE_PLACES - 1;
+    if (ids.length <= places) return [...ids];
+    const ordered = ids.includes(creatorId) ? [creatorId, ...ids.filter((id) => id !== creatorId)] : ids;
+    return (creatorId === ownId ? ordered : ordered.filter((id) => id !== ownId)).slice(0, places);
+}
+
+/**
+ * {@link pickPictureMembers} of a group that was read; empty when it was not.
+ *
+ * @param {string} groupId
+ * @param {string|null} ownId
+ * @returns {string[]}
+ */
+export function pictureMembersOf(groupId, ownId) {
+    const held = current().get(String(groupId));
+    return held ? pickPictureMembers(held, ownId ? String(ownId) : null) : [];
+}

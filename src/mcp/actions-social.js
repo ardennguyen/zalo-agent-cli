@@ -18,7 +18,8 @@ import { SEND_SOURCE_NAMES, blockedFrom, toIso } from "../core/friend-requests.j
 import { callReadAll } from "../zalo/reads.js";
 import { avatarOf } from "../core/people-details.js";
 import { planDisperse, runDisperse } from "../core/group-departure.js";
-import { groupNames } from "../core/mutual-groups.js";
+import { groupFace, groupNames } from "../core/mutual-groups.js";
+import { pickPictureMembers } from "../core/group-picture.js";
 import { fileInput, singleFileCheck, withSingleFile } from "./file-input.js";
 
 /** The session's own uid, or "". */
@@ -144,7 +145,11 @@ export const FRIEND_EXTRA_ACTIONS = {
                 userId,
                 count: groupIds.length,
                 groupIds,
-                groups: groupIds.map((groupId) => ({ groupId, name: names.get(groupId) ?? null })),
+                groups: groupIds.map((groupId) => ({
+                    groupId,
+                    name: names.get(groupId) ?? null,
+                    ...groupFace(groupId, ownOf(api) || null),
+                })),
             }));
             return { shared };
         },
@@ -192,13 +197,33 @@ function settingChanges(settings) {
 /** Who put a person on a group's waiting list (`{uid, dpn}`), or null when they asked to join themselves. */
 const addedBy = (u) => (u?.uid ? { userId: String(u.uid), ...personNameFields(u.uid, u) } : null);
 
+/** The members who make the picture of a group that has none (src/core/group-picture.js), as an invitation lists them. */
+function invitedGroupMembers(group, ownId) {
+    const people = new Map(
+        (Array.isArray(group.currentMems) ? group.currentMems : []).filter((m) => m?.id).map((m) => [String(m.id), m]),
+    );
+    const creatorId = group.creatorId ? String(group.creatorId) : null;
+    const picked = pickPictureMembers(
+        { ids: [...people.keys()], total: Number(group.totalMember) || 0, creatorId },
+        ownId,
+    );
+    return picked.map((userId) => ({
+        userId,
+        name: nameFor(userId, people.get(userId).dName) ?? null,
+        avatarUrl: avatarOf(people.get(userId)),
+    }));
+}
+
 /** What `details` adds to an invitation: the group's picture and size, who invited, and when it runs out. */
-function invitationDetails(inv) {
+function invitationDetails(inv, ownId) {
     const group = inv.groupInfo ?? {};
     const inviter = inv.inviterInfo ?? {};
     const inviterId = inviter.id ?? inviter.uid;
+    const avatar = group.fullAvt || group.avt || null;
+    const members = avatar ? [] : invitedGroupMembers(group, ownId);
     return {
-        avatar: group.fullAvt || group.avt || null,
+        avatar,
+        ...(members.length > 0 && { avatarMembers: members }),
         totalMember: group.totalMember ?? null,
         inviterId: inviterId ? String(inviterId) : null,
         inviterAvatar: avatarOf(inviter),
@@ -411,7 +436,7 @@ export const GROUP_EXTRA_ACTIONS = {
                 name: inv.groupInfo?.name ?? null,
                 // Alias first, as Zalo shows the inviter (src/core/contact-names.js).
                 inviterName: nameFor(inv.inviterInfo?.id ?? inv.inviterInfo?.uid, inv.inviterInfo?.dName),
-                ...(a.details && invitationDetails(inv)),
+                ...(a.details && invitationDetails(inv, ownOf(api) || null)),
             }));
             return {
                 count: invitations.length,

@@ -8,6 +8,9 @@
  */
 import { callRead } from "../zalo/reads.js";
 import { getGroupInfoWatched } from "./group-exit.js";
+import { groupSize, pictureMembersOf } from "./group-picture.js";
+import { pictureOf } from "./pictures.js";
+import { picturePeople } from "./stored-names.js";
 
 /** Group ids per group-info request when naming them. */
 const NAME_BATCH = 50;
@@ -36,6 +39,25 @@ export async function groupNames(api, groupIds, { ownId = null } = {}) {
         }
     }
     return nameOf;
+}
+
+/**
+ * What a row shows of a group beside its name, from what the last group read said: its picture, how many members it
+ * has, and for one without a picture the members who make it (./group-picture.js). A request is never made for it.
+ *
+ * @param {string} groupId
+ * @param {string|null} ownId
+ * @returns {{avatarUrl?: string, memberCount?: number, avatarMembers?: object[]}} what is known
+ */
+export function groupFace(groupId, ownId) {
+    const avatarUrl = pictureOf(groupId, { group: true });
+    const memberCount = groupSize(groupId);
+    const members = avatarUrl ? [] : pictureMembersOf(groupId, ownId);
+    return {
+        ...(avatarUrl && { avatarUrl }),
+        ...(memberCount && { memberCount }),
+        ...(members.length > 0 && { avatarMembers: picturePeople(members) }),
+    };
 }
 
 /**

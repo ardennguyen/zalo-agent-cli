@@ -51,8 +51,15 @@ describe("policy schema", () => {
             hiddenChats: "contentless",
             approval: { secret: "pin", deliver: "webhook" },
             media: { linkAuth: "Bearer", deliver: { video: "inline" }, capability: { maxClients: 5, ttl: "20m" } },
-            quota: { account: { limit: "2GB" }, graceDays: 45, warnAt: 0.8, purgeOrder: "media-first" },
-            retention: { messages: "90", media: "keep", outboxDead: "30d", purgeEvery: "6h" },
+            quota: {
+                account: { limit: "2GB" },
+                graceDays: 45,
+                warnAt: 0.8,
+                purgeOrder: "media-first",
+                purgeMessages: false,
+                keepMediaDays: 14,
+            },
+            retention: { messages: "90", media: "keep", leftovers: "30d", outboxDead: "30d", purgeEvery: "6h" },
             webhook: "https://crm.example.com/hook",
             webhookBatchSize: 10,
         });

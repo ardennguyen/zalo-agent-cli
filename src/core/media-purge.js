@@ -9,7 +9,8 @@
  *   as a message of its own, with its own file, so there are few: a restored message with several attachments, and the
  *   thumbnails of `sync-media --thumbs`, which nothing here shows. No row names them; the sealed header does, with the
  *   account and the whole message id. The file name (the end of the id) only says which headers to read, never decides.
- * - **The purge** ({@link purgeOldestMedia}) removes files of messages before a day, oldest first, and stops once
+ * - **The purge** ({@link purgeOldestMedia}) removes files of messages before a day, those that are also in the account's
+ *   zCloud first (./cloud-proof.js), then the rest, the oldest first in each, and stops once
  *   `maxBytes` are freed (the file that reaches it is the last one). It never removes a message, never looks at a quota,
  *   its grace clock or a retention rule, and moves none of them. What stays of a removed file is what the quota purge
  *   leaves: the message, without `localPath`, with `mediaPrunedAt`, so no automatic download fetches it again.
@@ -35,6 +36,7 @@ import * as cacheDb from "./db.js";
 import { readMediaHeader } from "./keystore/media-seal.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { checkMediaPurge } from "./media-purge-args.js";
+import { cloudProof } from "./cloud-proof.js";
 import { beginMediaPurge, recordedMediaPurge } from "./media-purge-ledger.js";
 import { anothersFile } from "./media-usage.js";
 import { accountMCPConfig } from "../mcp/mcp-config.js";
@@ -261,6 +263,9 @@ export async function purgeOldestMedia({
     const undated = new Set(db.undatedMediaPaths().map(pathKey));
     const arrived = new Map(); // path key -> the messages stored since the start that point at it
     const extrasOf = extrasFinder(ownId, pause);
+    // Only when something can be proven are the files walked twice.
+    const inCloud = cloudProof(ownId, { db, now });
+    const tried = new Set(); // path key -> settled while the files in the cloud were taken
     const waiting = new Map(); // path key -> the older rows of a shared file, until its newest one is reached
 
     /** Whether a message this purge does not count uses the file: one without a date, or one stored since the start. */
@@ -337,13 +342,21 @@ export async function purgeOldestMedia({
     let after = null;
     let sliceStart = performance.now();
     let told = 0;
+    let cloudOnly = inCloud !== null;
     walk: for (;;) {
         const rows = stopped() ? [] : db.storedMediaOldestFirst({ after, before: beforeMs, limit: PAGE });
+        if (!rows.length && cloudOnly && !stopped()) {
+            cloudOnly = false;
+            after = null;
+            waiting.clear();
+            continue;
+        }
         if (!rows.length) break;
         after = rows[rows.length - 1];
         for (const row of rows) {
             if (freed() >= maxBytes || stopped()) break walk;
             const k = pathKey(row.localPath);
+            if (tried.has(k)) continue;
             let group = [row];
             if (uses.has(k)) {
                 group = [...(waiting.get(k) ?? []), row];
@@ -353,10 +366,16 @@ export async function purgeOldestMedia({
                 }
                 waiting.delete(k);
             }
-            for (const file of new Set(group.map((r) => r.localPath))) {
+            const proven = !cloudOnly || group.every((r) => inCloud(r.msgId));
+            for (const file of proven ? new Set(group.map((r) => r.localPath)) : []) {
                 const users = group.filter((r) => r.localPath === file);
                 const extras = [];
                 for (const r of users) extras.push(...(await extrasOf(r)));
+                if (cloudOnly) {
+                    // The cloud keeps one file of a message: with extra ones beside it, it is not all there.
+                    if (extras.length) continue;
+                    tried.add(k);
+                }
                 remove(file, users, extras);
             }
             if (performance.now() - sliceStart >= STORE_SLICE_MS) {

@@ -45,6 +45,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
+import { noteCloudPlan } from "./cloud-proof.js";
 import { classifyLoginOffer, collectControls, readLoginOffer } from "./sync-v2/auto-sync.js";
 import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
 import { readControls } from "../zalo/queues/control-queue.js";
@@ -458,7 +459,8 @@ export function attachAfterLogin({
             if (c.actType !== "personal_cloud") continue;
             if (c.ts !== null && now() - c.ts > PLAN_EVENT_MAX_AGE_MS) continue;
             if (c.act === "pcloud_setup_completed") reason = "setup-completed";
-            else if (c.act === "pcloud_change_plan" && reason !== "setup-completed")
+            if (c.act === "pcloud_change_plan") noteCloudPlan(c.data?.plan);
+            if (c.act === "pcloud_change_plan" && reason !== "setup-completed")
                 reason = PAID_PLANS.has(Number(c.data?.plan)) ? "plan-paid" : null;
         }
         if (!reason) return;

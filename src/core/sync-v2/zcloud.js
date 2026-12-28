@@ -34,6 +34,7 @@ import {
     threadClearOf,
     verifyCloudQueue,
 } from "../../zalo/zcloud.js";
+import { noteCloudIndexCurrent } from "../cloud-proof.js";
 import { clearConversationUpTo, conversationDeleteCut } from "../live-store.js";
 
 /** An entry's time as Zalo orders and compares them: the message's own, else the entry's. */
@@ -301,6 +302,7 @@ export async function syncCloudIndex(opts = {}) {
         stats.lastNoiseId = cursor;
         onPage({ cursor, page: stats.pages, complete: false });
     }
+    if (stats.complete && !stats.failed && !dryRun) noteCloudIndexCurrent(startedAt);
     if (full && stats.complete && !stats.failed && !dryRun) stats.swept = sweepCloudItemsNotSeenSince(startedAt);
     for (const seen of byThread.values()) {
         if (dryRun) {

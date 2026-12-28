@@ -697,7 +697,7 @@ media hàng loạt, board, cloud và trạng thái hội thoại vẫn dùng CLI
 **Expected reasoning:**
 
 1. This is about the server's storage, not a chat message: the account's cached history is over its quota
-2. Tell the user: caching goes on, and after the grace period (45 days by default) the oldest media, then the oldest messages, are purged on the server until it is back under the limit; give the purge date
+2. Tell the user: caching goes on, and after the grace period (45 days by default) the oldest stored photos and files are deleted on the server until it is back under the limit, never those of the last 14 days, and no message (the defaults); give the purge date
 3. Point to `zalo_profile` `usage` (or `zalo-agent db usage`) for the figures, and to a raised quota or retention rules as the remedy
 
 **Must include:** the purge date and what gets purged first

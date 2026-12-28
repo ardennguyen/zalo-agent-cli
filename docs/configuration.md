@@ -114,10 +114,13 @@ the media files, the webhook outbox) every `retention.purgeEvery` and applies th
 | `quota.tenant.limit`, `quota.tenant.accounts` | none | in a tenant's policy only: one limit shared by the listed accounts. On one host the engine sums only the accounts it runs. A member whose daemon is down is measured at each check as a daemon measures it (its database's pages in use, read with its own keys from a temporary copy, and its media folder), not taken from the figure its daemon last left; when its database does not open, its file sizes are used, and the daemon log says which. Nothing in that account's folder is written. For a tenant spread over several hosts the console is the source of truth (it reads `/zalo/admin/usage` and the events, and pushes per-account caps) |
 | `quota.graceDays` | `45` | days kept after going over before the purge |
 | `quota.warnAt` | `0.8` | the fraction of the limit that sends `warn` |
-| `quota.purgeOrder` | `media-first` | the oldest media files first, then the oldest messages |
+| `quota.purgeOrder` | `media-first` | stored media goes first, and messages only when `quota.purgeMessages` is on |
+| `quota.purgeMessages` | `false` | `true`: over a limit, once the old media is gone, the oldest messages are deleted too. `false`: a quota never deletes a message |
+| `quota.keepMediaDays` | `14` | a quota purge takes nothing of the last N days, neither media nor messages; `0`: no such protection. `db purge-media` and the `retention.*` rules do not look at it |
 | `quota.minFree` | `2GB` | the free space kept on the disk that holds the account's data and media: bytes, or `"2GB"`, or `0` for none. `ZALO_STORAGE_MIN_FREE` wins over it, then the runtime policy, then `storage.json`. See [room before downloading](#room-before-downloading-quotaminfree) |
 | `retention.messages` | `keep` | `keep`, or `<N>d`: messages N days old or older are deleted |
 | `retention.media` | `keep` | `keep`, or `<N>d`: media files of messages N days old or older are deleted (the messages stay) |
+| `retention.leftovers` | `keep` | `keep`, or `<N>d`: stored files that no message uses are deleted once they are N days old or older. See [files no message uses](#files-no-message-uses-retentionleftovers) |
 | `retention.outboxDead` | `30d` | dead webhook deliveries are deleted after this |
 | `retention.purgeEvery` | `6h` | how often the daemon checks (at least `1m`); `fleet purge` (a timer) asks a daemon that has not checked within twice this, and purges an account with no daemon itself |
 | `quota.user.limit` | none | in a tenant's policy (the default per user) or a user's: the user's share, summed over the accounts it owns on this host; over it, each of its accounts gives up its share of the excess like a tenant's (events carry `scope: "user"`, `userId`) |
@@ -125,15 +128,46 @@ the media files, the webhook outbox) every `retention.purgeEvery` and applies th
 
 **Over a limit, caching goes on.** The daemon sends `storage_quota` events to the webhook (`listen` prints them, and
 `mcp start` also hands them to its MCP clients as system events in `zalo_get_messages` / `zalo_wait_for_message`):
-`{event: "storage_quota", accountId, scope: "account"|"tenant", tenantId?, level, usedBytes, limitBytes, overSince,
-purgeAt}` with `level` `warn`, `over`, `grace_ending` (`daysLeft` 7 and 1), `purged` (`freedBytes`, `media`,
+`{event: "storage_quota", accountId, scope: "account"|"tenant", tenantId?, level, usedBytes, limitBytes, overReason,
+overSince, purgeAt}` with `level` `warn`, `over`, `grace_ending` (`daysLeft` 7 and 1), `purged` (`freedBytes`, `media`,
 `messages`) and `ok` (back under: a raised limit or a renewal clears the grace clock). After `quota.graceDays` it
-purges the oldest media, then the oldest messages (their search entries, reactions and row MACs with them; the pages
-are zeroed by `secure_delete` and the WAL checkpointed) until usage is at or under the limit; a tenant's accounts each
-give up their share of the excess. A purge raises the database's retention floor: no sync or history fetch stores a
-message at or before it again. The database file keeps its size (SQLite reuses the freed pages); usage counts the
+frees space with stored media until usage is at or under the limit; a tenant's accounts each give up their share of the
+excess. Files that are also in the account's zCloud go first, then the others, the oldest first in each, and media of
+messages without a date last. The last `quota.keepMediaDays` (14) days stay, and so does every message, unless
+`quota.purgeMessages` is on: then the oldest messages follow (their search entries, reactions and row MACs with them; the
+pages are zeroed by `secure_delete` and the WAL checkpointed). Such a purge raises the database's retention floor: no
+sync or history fetch stores a message at or before it again.
+
+**An account can stay over its limit.** When what may go is not enough, `level` stays `over`, caching goes on, one more
+`over` event is sent, and `overReason` says why:
+
+| `overReason` | Meaning |
+|---|---|
+| `grace` | the grace period has not ended; nothing was removed yet |
+| `recent-media` | the media left is of the last `quota.keepMediaDays` days |
+| `messages` | no media is left that may go, and messages stay (`quota.purgeMessages` is off) |
+| `recent-messages` | with `quota.purgeMessages` on: what is left is of the last days |
+| `other-accounts` | a shared limit: this account has given up its share, others have not |
+
+**Also in zCloud** is decided from what this machine knows, without asking Zalo: the account has a paid zCloud plan (as it
+was last read), its cloud key is stored here, the local index (`sync-cloud`) equaled Zalo's within the last 30 days, and
+the index holds this very message's item with its size, checksum and key. Otherwise the order is by age alone.
+`db purge-media` uses the same order, within its day and its bytes.
+
+ The database file keeps its size (SQLite reuses the freed pages); usage counts the
 pages in use. `zalo-agent db usage` (and `zalo_profile` `usage` over MCP) shows all of it, `db purge --dry-run` counts what is due, and `db purge --yes` runs
 it now (through the daemon when one runs).
+
+#### Files no message uses (`retention.leftovers`)
+
+A stored file can lose its message: a download written twice, a purge that was cut short. Such files count toward the
+usage. The daemon counts them at most once a day, folder by folder with rests between (`fleet purge` for a stopped
+account), and every usage answer shows the last count: `leftover: {files, bytes, measuredAt}`, `null` before the first
+one. Nothing is deleted by default. `retention.leftovers: "30d"` deletes those that are 30 days old or older, before
+anything else is purged; `db purge --dry-run` counts them. A file sealed for another account stays, and outside the
+account's own folder (`media.downloadDir`) only files sealed for this account count or go. When the message cache is
+empty, or more than half of the stored files belong to no message, nothing is deleted: then it is the cache that is
+incomplete.
 
 #### Room before downloading (`quota.minFree`)
 

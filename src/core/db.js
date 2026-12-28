@@ -2440,9 +2440,47 @@ export function storedMediaNewestFirst({ below = null, limit }) {
  * @returns {string[]}
  */
 export function undatedMediaPaths() {
+    return undatedMedia().map((r) => r.localPath);
+}
+
+/**
+ * The messages that have a file and no date.
+ *
+ * @returns {Array<{msgId: string, timestamp: number|null, localPath: string}>}
+ */
+export function undatedMedia() {
     if (!db) throw new Error("Database not initialized");
-    const read = (where) => db.prepare(`SELECT localPath FROM messages WHERE localPath IS NOT NULL AND ${where}`).all();
-    return [...read("timestamp IS NULL"), ...read("timestamp <= 0")].map((r) => r.localPath);
+    const read = (where) =>
+        db.prepare(`SELECT msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND ${where}`).all();
+    return [...read("timestamp IS NULL"), ...read("timestamp <= 0")];
+}
+
+/**
+ * Whether a message from a time on has a stored file.
+ *
+ * @param {number} since - epoch ms
+ * @returns {boolean}
+ */
+export function hasStoredMediaSince(since) {
+    if (!db) throw new Error("Database not initialized");
+    return Boolean(
+        db.prepare("SELECT 1 FROM messages WHERE localPath IS NOT NULL AND timestamp >= ? LIMIT 1").get(Number(since)),
+    );
+}
+
+/** Whether the cache holds any message at all. */
+export function hasMessages() {
+    if (!db) throw new Error("Database not initialized");
+    return Boolean(db.prepare("SELECT 1 FROM messages LIMIT 1").get());
+}
+
+/** The files the local zCloud index points at. */
+export function cloudItemPaths() {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare("SELECT localPath FROM cloud_items WHERE localPath IS NOT NULL")
+        .all()
+        .map((r) => String(r.localPath));
 }
 
 /**

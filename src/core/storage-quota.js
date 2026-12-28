@@ -17,11 +17,17 @@
  * - **Over the limit, caching goes on.** The state turns `over` (with `overSince`) and `storage_quota` events go to the
  *   webhook: `warn` (at `quota.warnAt`), `over`, `grace_ending` (7 days and 1 day before the purge), `purged`, and `ok`
  *   when usage is back under the limit (a raised limit, a renewal), which clears the grace clock.
- * - **After `quota.graceDays`** the purge removes the oldest media first, then the oldest messages (their search entries
- *   and row MACs go with them, `secure_delete` zeroes the pages, the WAL is checkpointed) until usage is at or under
- *   the limit. For a tenant, each account gives up its share of the excess, in proportion to its usage.
+ * - **After `quota.graceDays`** the purge removes stored media until usage is at or under the limit, as Zalo frees space:
+ *   files that are also in the account's zCloud first (./cloud-proof.js), then the rest, the oldest first in each, and
+ *   media without a date last. Never a file of the last `quota.keepMediaDays` (14) days, and never a message, unless
+ *   `quota.purgeMessages` is on: then the oldest messages follow (their search entries and row MACs go with them,
+ *   `secure_delete` zeroes the pages, the WAL is checkpointed), those of the last days again excepted. An account that
+ *   stays over its limit says why (`overReason`). For a tenant, each account gives up its share of the excess, in
+ *   proportion to its usage.
  * - **Age rules** (optional): `retention.messages` / `retention.media` = `keep` | `<N>d`, and `retention.outboxDead`
  *   (dead webhook deliveries, 30 days). The same purge applies them on the same timer (`retention.purgeEvery`, 6h).
+ * - **Leftover files** (no message uses them) are counted once a day, and removed only with `retention.leftovers`
+ *   (./media-leftovers.js).
  * - **The floor.** A purge raises `sync_state.retentionFloor`; no writer stores a message at or before it again, so a
  *   sync or a history fetch cannot bring back what was purged (src/core/db.js).
  *
@@ -58,6 +64,8 @@ import {
     otherMediaRoots,
 } from "./media-usage.js";
 import { accountMCPConfig } from "../mcp/mcp-config.js";
+import { cloudProof } from "./cloud-proof.js";
+import { createLeftoverJob, leftoverOf } from "./media-leftovers.js";
 import { policyFor } from "./policy-layer.js";
 import { parseBytes, parseDays } from "./policy-schema.js";
 import { durationMs, resolveUploads } from "./deploy-policy.js";
@@ -77,6 +85,8 @@ export const QUOTA_DEFAULTS = Object.freeze({
     graceDays: 45,
     warnAt: 0.8,
     purgeOrder: "media-first",
+    purgeMessages: false,
+    keepMediaDays: 14,
     outboxDeadDays: 30,
     purgeEveryMs: 6 * 3_600_000,
 });
@@ -752,6 +762,7 @@ const limitOf = (value) => {
  * @param {string} ownId
  * @param {{policy?: object|null}} [opts] - `policy`: pin the live policy (tests); null for none
  * @returns {{accountLimit: number|null, source: string, graceDays: number, warnAt: number, purgeOrder: string,
+ *   purgeMessages: boolean, keepMediaDays: number,
  *   tenants: Array<{id: string, limit: number|null, accounts: string[]}>,
  *   user: {id: string, limit: number, accounts: string[]}|null}}
  */
@@ -764,12 +775,23 @@ export function resolveQuota(ownId, { policy } = {}) {
     const [warn] = pick([lq.warnAt, "policy"], [file.warnAt, "storage.json"]);
     const graceDays = Number.isInteger(Number(grace)) && Number(grace) >= 0 ? Number(grace) : QUOTA_DEFAULTS.graceDays;
     const warnAt = Number(warn) > 0 && Number(warn) <= 1 ? Number(warn) : QUOTA_DEFAULTS.warnAt;
+    const [messages, from] = pick([lq.purgeMessages, "policy"], [file.purgeMessages, "storage.json"]);
+    const [keep, keepFrom] = pick([lq.keepMediaDays, "policy"], [file.keepMediaDays, "storage.json"]);
+    // A value that is not understood deletes nothing more than the default does.
+    const bad = (src, key, v, what) => console.error(`[quota] ${src} quota.${key} ${JSON.stringify(v)} is not ${what}`);
+    if (messages !== undefined && typeof messages !== "boolean")
+        bad(from, "purgeMessages", messages, "true or false; messages stay");
+    const wholeDays = Number.isInteger(keep) && keep >= 0;
+    if (keep !== undefined && !wholeDays)
+        bad(keepFrom, "keepMediaDays", keep, `a whole number of days; ${QUOTA_DEFAULTS.keepMediaDays} are kept`);
     return {
         accountLimit: limitOf(limit),
         source,
         graceDays,
         warnAt,
         purgeOrder: "media-first",
+        purgeMessages: messages === true,
+        keepMediaDays: wholeDays ? keep : QUOTA_DEFAULTS.keepMediaDays,
         tenants: tenantQuotas(ownId),
         user: userQuota(ownId),
     };
@@ -909,7 +931,8 @@ function tenantQuotas(ownId) {
  *
  * @param {string} ownId
  * @param {{env?: NodeJS.ProcessEnv, policy?: object|null}} [opts]
- * @returns {{messagesDays: number|null, mediaDays: number|null, outboxDeadDays: number, purgeEveryMs: number,
+ * @returns {{messagesDays: number|null, mediaDays: number|null, leftoverDays: number|null, outboxDeadDays: number,
+ *   purgeEveryMs: number,
  *   sources: Record<string, string>}} `null` days: keep
  */
 export function resolveRetention(ownId, { env = process.env, policy } = {}) {
@@ -935,6 +958,7 @@ export function resolveRetention(ownId, { env = process.env, policy } = {}) {
     };
     const messagesDays = rule("messages", "ZALO_RETENTION_MESSAGES") ?? null;
     const mediaDays = rule("media", "ZALO_RETENTION_MEDIA") ?? null;
+    const leftoverDays = rule("leftovers") ?? null;
     const outbox = rule("outboxDead");
     const [every, everySrc] = pick([lr.purgeEvery, "policy"], [file.purgeEvery, "storage.json"]);
     sources.purgeEvery = everySrc;
@@ -942,6 +966,7 @@ export function resolveRetention(ownId, { env = process.env, policy } = {}) {
     return {
         messagesDays,
         mediaDays,
+        leftoverDays,
         outboxDeadDays: outbox ?? QUOTA_DEFAULTS.outboxDeadDays,
         purgeEveryMs: everyMs && everyMs >= 60_000 ? everyMs : QUOTA_DEFAULTS.purgeEveryMs,
         sources,
@@ -1073,47 +1098,68 @@ function* fileUses(db) {
 }
 
 /**
- * Remove downloaded media files, oldest first, until `wanted` bytes are freed (or all of them, `wanted` Infinity), or
- * every file of a message older than `before`. Each file's message keeps its row; the prune marker keeps it from being
- * fetched again. A file several messages use goes with the newest of them, and stays when that one is not to go; a file
- * of another account stays. Rows and file go together: the check and the removal are one transaction.
+ * Remove the media files of messages older than `before`, until `wanted` bytes are freed (or all of them, `wanted`
+ * Infinity): those `inCloud` proves first, then the rest, the oldest first in each; with `undated`, files of messages
+ * without a date at the very end, when the file itself is from before that time. Each file's message keeps its row; the
+ * prune marker keeps it from being fetched again. A file several messages use goes with the newest of them, and stays
+ * when one of them is not to go; a file of another account stays. Rows and file go together: the check and the removal
+ * are one transaction.
  */
-function* purgeMedia(db, { ownId, before = null, wanted = Infinity, dryRun, now, usageCache = null, uses }) {
-    const out = { files: 0, bytes: 0 };
-    const rows = db.getDownloadedMediaBefore(before);
+function* purgeMedia(
+    db,
+    { ownId, before, wanted = Infinity, dryRun, now, usageCache = null, uses, inCloud = null, undated = false },
+) {
+    const out = { files: 0, bytes: 0, inCloud: 0 };
+    const at = (r) => Number(r.timestamp) || 0;
+    const dated = db.getDownloadedMediaBefore(before).filter((r) => at(r) > 0);
+    const phases = [
+        ...(inCloud ? [{ rows: dated, cloud: true }] : []),
+        { rows: dated },
+        ...(undated ? [{ rows: db.undatedMedia(), undated: true }] : []),
+    ];
     const slice = sliceClock();
+    const gone = new Set();
     /** The messages that lose this file with `row`, or null when it stays (for now, or for good). */
-    const usersOf = (row) => {
-        const users = uses(row.localPath) ? db.messagesWithFile(row.localPath) : [row];
-        const at = (r) => Number(r.timestamp) || 0;
+    const usersOf = (row, phase) => {
+        const others = uses(row.localPath) ? db.messagesWithFile(row.localPath) : [];
+        const users = [row, ...others.filter((r) => r.msgId !== row.msgId)];
         const newer = (r) => at(r) > at(row) || (at(r) === at(row) && r.msgId > row.msgId);
-        const stays = (r) => before !== null && !(at(r) < before && at(r) > 0);
-        return users.some((r) => newer(r) || stays(r)) ? null : users;
+        const goes = (r) =>
+            (at(r) > 0 ? at(r) < before : Boolean(phase.undated)) &&
+            (phase.undated || !newer(r)) &&
+            (!phase.cloud || inCloud(r.msgId));
+        return users.every(goes) ? users : null;
     };
-    for (const row of rows) {
-        if (out.bytes >= wanted) break;
-        if (slice.due()) yield;
-        const size = fileSize(row.localPath);
-        try {
-            if (anothersFile(row.localPath, ownId)) continue;
-            if (dryRun) {
-                if (!usersOf(row)) continue;
-            } else {
-                db.runInTransaction(() => {
-                    // The write first: it takes the database's one write lock, so no use is added after the check.
-                    const same = db.clearMessageLocalPath(row.msgId, now, row.localPath).changes > 0;
-                    const users = same && usersOf(row);
-                    if (!users) throw new Error("in use");
-                    for (const r of users) db.clearMessageLocalPath(r.msgId, now, row.localPath);
-                    rmSync(row.localPath, { force: true });
-                });
+    for (const phase of phases) {
+        for (const row of phase.rows) {
+            if (out.bytes >= wanted) return out;
+            if (slice.due()) yield;
+            if (gone.has(row.localPath) || (phase.cloud && !inCloud(row.msgId))) continue;
+            const size = fileSize(row.localPath);
+            try {
+                if (anothersFile(row.localPath, ownId)) continue;
+                if (phase.undated && !(statSync(row.localPath).mtimeMs < before)) continue;
+                if (dryRun) {
+                    if (!usersOf(row, phase)) continue;
+                } else {
+                    db.runInTransaction(() => {
+                        // The write first: it takes the database's one write lock, so no use is added after the check.
+                        const same = db.clearMessageLocalPath(row.msgId, now, row.localPath).changes > 0;
+                        const users = same && usersOf(row, phase);
+                        if (!users) throw new Error("in use");
+                        for (const r of users) db.clearMessageLocalPath(r.msgId, now, row.localPath);
+                        rmSync(row.localPath, { force: true });
+                    });
+                }
+            } catch {
+                continue; // the row still points at its file
             }
-        } catch {
-            continue; // the row still points at its file
+            gone.add(row.localPath);
+            out.files++;
+            out.bytes += size;
+            if (phase.cloud) out.inCloud++;
+            if (!dryRun) usageCache?.adjust("media", -size);
         }
-        out.files++;
-        out.bytes += size;
-        if (!dryRun) usageCache?.adjust("media", -size);
     }
     return out;
 }
@@ -1138,9 +1184,10 @@ function* removeFiles(db, files, { ownId, uses, usageCache = null }) {
 }
 
 /**
- * Remove the oldest messages, a chunk of whole timestamps at a time, until `wanted` bytes of the database are freed.
+ * Remove the oldest messages, a chunk of whole timestamps at a time, until `wanted` bytes of the database are freed, but
+ * none from `before` on (their media would go with them).
  */
-function* purgeOldestMessages(db, { ownId, uses, wanted, dryRun, chunk = PURGE_CHUNK, usageCache = null }) {
+function* purgeOldestMessages(db, { ownId, uses, before, wanted, dryRun, chunk = PURGE_CHUNK, usageCache = null }) {
     const out = { rows: 0, mediaFiles: 0, floor: db.getRetentionFloor() };
     if (dryRun) {
         // Estimate with the average row: count the oldest rows that would cover `wanted`.
@@ -1148,8 +1195,9 @@ function* purgeOldestMessages(db, { ownId, uses, wanted, dryRun, chunk = PURGE_C
         if (!total) return out;
         const perRow = Math.max(1, db.dbUsedBytes() / total);
         const n = Math.min(total, Math.ceil(wanted / perRow));
-        const cutoff = db.nthOldestMessageTimestamp(n);
-        if (cutoff === null) return out;
+        const oldest = db.nthOldestMessageTimestamp(n);
+        if (oldest === null) return out;
+        const cutoff = Math.min(oldest, before - 1);
         const c = db.countMessagesThrough(cutoff);
         return { rows: c.rows, mediaFiles: c.files, floor: cutoff, estimated: true };
     }
@@ -1163,7 +1211,10 @@ function* purgeOldestMessages(db, { ownId, uses, wanted, dryRun, chunk = PURGE_C
         const used = db.dbUsedBytes();
         const left = wanted - (start - used);
         const rows = Math.max(1, Math.min(chunk, total, Math.ceil(left / Math.max(1, used / total))));
-        const r = db.purgeMessagesThrough(db.nthOldestMessageTimestamp(rows));
+        const through = Math.min(db.nthOldestMessageTimestamp(rows), before - 1);
+        // Nothing older is left: a purge that removes nothing must not raise the retention floor either.
+        if (!db.countMessagesThrough(through).rows) break;
+        const r = db.purgeMessagesThrough(through);
         if (!r.rows) break;
         total -= r.rows;
         out.rows += r.rows;
@@ -1309,7 +1360,7 @@ function* storagePass({
         dryRun,
         usageBefore: before,
         retention: { media: { files: 0, bytes: 0 }, messages: { rows: 0, mediaFiles: 0 }, outboxDead: 0 },
-        quota: { media: { files: 0, bytes: 0 }, messages: { rows: 0, mediaFiles: 0 } },
+        quota: { media: { files: 0, bytes: 0, inCloud: 0 }, messages: { rows: 0, mediaFiles: 0 } },
         goneGroups: goneReport ?? { groups: 0, messages: 0, files: 0 },
         events: [],
     };
@@ -1418,7 +1469,7 @@ function* storagePass({
     const steps = scopes.map((s) => {
         const used = s.used();
         // A sum that is not known: its clock stays as it was, and it deletes nothing.
-        if (used === null) return { s, step: null };
+        if (used === null) return { s, step: null, own: null };
         const step = stepQuota({
             prev: prevOf(s),
             used,
@@ -1427,16 +1478,18 @@ function* storagePass({
             warnAt: quota.warnAt,
             now,
         });
+        let own = null;
         if (step.purgeDue) {
             // This account's own cap: the account limit, or for a tenant its share of the excess.
-            if (s.scope === "account") target = Math.min(target, s.limit);
+            if (s.scope === "account") own = s.limit;
             else {
                 const excess = used - s.limit;
                 const share = used > 0 ? Math.ceil((excess * usage.total) / used) : excess;
-                target = Math.min(target, Math.max(0, usage.total - share));
+                own = Math.max(0, usage.total - share);
             }
+            target = Math.min(target, own);
         }
-        return { s, step };
+        return { s, step, own };
     });
     // A scope that has no limit any more was cleared: announce it once.
     for (const [key, prev] of [
@@ -1454,17 +1507,22 @@ function* storagePass({
         }
     }
 
-    // 3. The purge itself, once a grace period has run out: media first, then message content.
+    // 3. The purge itself, once a grace period has run out: media, and message content only where that is switched on.
+    const keptFrom = quota.keepMediaDays > 0 ? now - quota.keepMediaDays * DAY_MS : Number.MAX_SAFE_INTEGER;
     if (Number.isFinite(target) && usage.total > target) {
         const want = usage.total - target;
         const uses = yield* fileUse();
-        report.quota.media = yield* purgeMedia(db, { ownId, uses, wanted: want, dryRun, now, usageCache });
+        const inCloud = cloudProof(ownId, { db, now });
+        const how = { ownId, uses, before: keptFrom, wanted: want, dryRun, now, usageCache, inCloud, undated: true };
+        report.quota.media = yield* purgeMedia(db, how);
         if (!dryRun) usage = measure();
         // Never more than was asked for: a purged file the figure did not count (./media-usage.js) freed its bytes too.
         const unfreed = want - report.quota.media.bytes;
         const left = dryRun ? unfreed : Math.min(unfreed, usage.total - target);
-        if (left > 0)
-            report.quota.messages = yield* purgeOldestMessages(db, { ownId, uses, wanted: left, dryRun, usageCache });
+        if (left > 0 && quota.purgeMessages) {
+            const o = { ownId, uses, before: keptFrom, wanted: left, dryRun, usageCache };
+            report.quota.messages = yield* purgeOldestMessages(db, o);
+        }
     }
     const freed =
         report.goneGroups.messages +
@@ -1485,7 +1543,14 @@ function* storagePass({
         else if (s.scope === "user") nextState.users[s.userId] = clock;
         else nextState.tenants[s.tenantId] = clock;
     };
-    for (const { s, step } of steps) {
+    /** Why a scope is over its limit after the purge that was due. */
+    const reasonOver = (s, own) => {
+        if (s.scope !== "account" && usage.total <= own) return "other-accounts";
+        if (usage.media >= usage.total - own && quota.keepMediaDays > 0 && db.hasStoredMediaSince(keptFrom))
+            return "recent-media";
+        return quota.purgeMessages ? "recent-messages" : "messages";
+    };
+    for (const { s, step, own } of steps) {
         if (!step) {
             keepClock(s, prevOf(s));
             continue;
@@ -1505,7 +1570,13 @@ function* storagePass({
             next = again.next;
             events = [...events, ...again.events.filter((e) => e.level === "ok")];
         }
-        keepClock(s, next);
+        const overReason = next.level !== "over" ? null : own === null ? "grace" : dryRun ? null : reasonOver(s, own);
+        // The purge was due and could not reach the limit: said once more, with the reason.
+        if (own !== null && overReason && !next.notified.includes("stuck")) {
+            next = { ...next, notified: [...next.notified, "stuck"] };
+            if (!events.some((e) => e.level === "over")) events = [...events, { level: "over" }];
+        }
+        keepClock(s, { ...next, overReason });
         for (const e of events) {
             report.events.push({
                 ...e,
@@ -1514,6 +1585,7 @@ function* storagePass({
                 ...(s.userId ? { userId: s.userId } : {}),
                 usedBytes: s.used(),
                 limitBytes: s.limit,
+                overReason,
                 overSince: next.overSince ? new Date(next.overSince).toISOString() : null,
                 purgeAt: next.purgeAt ? new Date(next.purgeAt).toISOString() : null,
             });
@@ -1598,6 +1670,8 @@ export function hostUsage(ownIds, { statfs = statfsSync, now = Date.now(), measu
             method,
             limitBytes: quota.accountLimit,
             level: state.account?.level ?? null,
+            overReason: state.account?.overReason ?? null,
+            leftover: leftoverOf(id),
             ...(usage.error ? { error: usage.error } : {}),
         });
         if (user) {
@@ -1694,18 +1768,23 @@ export function describeStorage(ownId, { mediaRoot, dbBytes = null, config = nul
     const retention = resolveRetention(ownId);
     return {
         usage,
+        leftover: leftoverOf(ownId),
         quota: {
             accountLimit: quota.accountLimit,
             percent: quota.accountLimit ? Math.round((usage.total / quota.accountLimit) * 1000) / 10 : null,
             level: state.account?.level ?? (quota.accountLimit ? null : "ok"),
             overSince: state.account?.overSince ? new Date(state.account.overSince).toISOString() : null,
             purgeAt: state.account?.purgeAt ? new Date(state.account.purgeAt).toISOString() : null,
+            overReason: state.account?.overReason ?? null,
             graceDays: quota.graceDays,
             warnAt: quota.warnAt,
+            purgeMessages: quota.purgeMessages,
+            keepMediaDays: quota.keepMediaDays,
             tenants: quota.tenants.map((t) => ({
                 id: t.id,
                 limit: t.limit,
                 level: state.tenants?.[t.id]?.level ?? null,
+                overReason: state.tenants?.[t.id]?.overReason ?? null,
                 overSince: state.tenants?.[t.id]?.overSince
                     ? new Date(state.tenants[t.id].overSince).toISOString()
                     : null,
@@ -1715,6 +1794,7 @@ export function describeStorage(ownId, { mediaRoot, dbBytes = null, config = nul
                       id: quota.user.id,
                       limit: quota.user.limit,
                       level: state.users?.[quota.user.id]?.level ?? null,
+                      overReason: state.users?.[quota.user.id]?.overReason ?? null,
                       overSince: state.users?.[quota.user.id]?.overSince
                           ? new Date(state.users[quota.user.id].overSince).toISOString()
                           : null,
@@ -1724,6 +1804,7 @@ export function describeStorage(ownId, { mediaRoot, dbBytes = null, config = nul
         retention: {
             messages: retention.messagesDays ? `${retention.messagesDays}d` : "keep",
             media: retention.mediaDays ? `${retention.mediaDays}d` : "keep",
+            leftovers: retention.leftoverDays ? `${retention.leftoverDays}d` : "keep",
             outboxDead: `${retention.outboxDeadDays}d`,
             purgeEvery: `${Math.round(retention.purgeEveryMs / 60_000)}m`,
         },
@@ -1777,6 +1858,19 @@ export function describeUploads(dir, ownId, config = null) {
 }
 
 /**
+ * The leftover files of an account (./media-leftovers.js) by the retention rules in effect, in the process that holds
+ * its daemon.lock and its open database.
+ *
+ * @param {{ownId: string, mediaRoot?: string|null, usageCache?: object|null, log?: (line: string) => void,
+ *   policy?: object|null, stopped?: () => boolean}} args
+ * @returns {ReturnType<typeof createLeftoverJob>}
+ */
+export function storageLeftovers({ ownId, mediaRoot, usageCache, log, policy, stopped }) {
+    const days = () => resolveRetention(ownId, { policy }).leftoverDays;
+    return createLeftoverJob({ ownId, mediaRoot, usageCache, log, stopped, days });
+}
+
+/**
  * The daemon's timer: one pass shortly after start, then every `retention.purgeEvery`; `reschedule()` after a policy
  * change, `runNow()` for `db purge` over the daemon channel.
  *
@@ -1821,8 +1915,12 @@ export function startStorageJobs({
                 args.log?.(`[storage] measuring the other members failed: ${e.message}`);
             }
         }
-        return runStoragePassSliced({ ...args, dryRun, goneGroups, peers });
+        // Leftovers first, where their clean-up is on: nothing anybody can see makes room before a photo does.
+        const leftovers = await leftoverJob.clean({ dryRun });
+        const report = await runStoragePassSliced({ ...args, dryRun, goneGroups, peers });
+        return { ...report, leftovers };
     };
+    const leftoverJob = storageLeftovers({ ...args, stopped: () => stopped });
     const tick = async () => {
         // Gone groups first, sliced: the socket is served on this thread (each one a group_gone event).
         try {
@@ -1835,6 +1933,8 @@ export function startStorageJobs({
         } catch (e) {
             args.log?.(`[storage] the quota/retention pass failed: ${e.message}`);
         }
+        // Beside the purges, and not waited for: it only reads, for minutes on a slow disk.
+        if (!configProblem()) void leftoverJob.count();
         schedule(resolveRetention(args.ownId).purgeEveryMs);
     };
     const schedule = (ms) => {
@@ -1870,6 +1970,15 @@ export function quotaSystemEvent(e) {
     return { type: "storage_quota", ...e, text: describeQuotaEvent(e) };
 }
 
+/** Why an account is still over its limit after the purge that was due (`overReason`), for a person. */
+export const OVER_REASONS = Object.freeze({
+    grace: "nothing is removed before the grace period ends",
+    messages: "no stored file is left to remove, and messages are kept (quota.purgeMessages is off)",
+    "recent-media": "the files left are of the last days, which are kept (quota.keepMediaDays)",
+    "recent-messages": "what is left is of the last days, which are kept (quota.keepMediaDays)",
+    "other-accounts": "this account has given up its share; the other accounts of this limit have not",
+});
+
 /**
  * One `storage_quota` event as a line for a person (the daemon's log, `listen`'s output).
  *
@@ -1888,7 +1997,9 @@ export function describeQuotaEvent(e) {
         case "warn":
             return `Storage: ${who} is near its limit (${use})`;
         case "over":
-            return `Storage: ${who} is over its limit (${use}); caching goes on, and the oldest data is purged at ${e.purgeAt}`;
+            return e.overReason && e.overReason !== "grace"
+                ? `Storage: ${who} stays over its limit (${use}): ${OVER_REASONS[e.overReason] ?? e.overReason}`
+                : `Storage: ${who} is over its limit (${use}); caching goes on, and the oldest stored files are purged at ${e.purgeAt}`;
         case "grace_ending":
             return `Storage: ${who} is still over its limit (${use}); the purge starts in ${e.daysLeft} day(s), at ${e.purgeAt}`;
         case "purged":

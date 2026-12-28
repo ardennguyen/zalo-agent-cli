@@ -34,7 +34,13 @@ import { getAccountDbPath, getAccountDir } from "../core/credentials.js";
 import { callViaDaemon } from "../core/daemon-channel.js";
 import { closeDb, dbUsedBytes, initDb, verifyMessageRows } from "../core/db.js";
 import { acquireLock, releaseLock } from "../core/lock.js";
-import { describeQuotaEvent, describeStorage, runStoragePass } from "../core/storage-quota.js";
+import {
+    OVER_REASONS,
+    describeQuotaEvent,
+    describeStorage,
+    runStoragePass,
+    storageLeftovers,
+} from "../core/storage-quota.js";
 import { purgeDeadDeliveries } from "../core/webhook-outbox.js";
 import { copyDatabase, runReadOnlyQuery } from "../core/db-tools.js";
 import { JOB_PROGRESS_MARK } from "../core/fleet-jobs.js";
@@ -424,6 +430,18 @@ export function registerDbCommands(program) {
                               (q.purgeAt ? `; over since ${q.overSince}, purge at ${q.purgeAt}` : "")
                         : "Limit: none for this account",
                 );
+                if (q.level === "over" && q.overReason)
+                    info(`Still over: ${OVER_REASONS[q.overReason] ?? q.overReason}`);
+                if (q.accountLimit || q.user || q.tenants.length)
+                    info(
+                        `Over a limit: ${q.purgeMessages ? "stored files go first, then the oldest messages" : "only stored files go, never a message"}` +
+                            (q.keepMediaDays ? `; the last ${q.keepMediaDays} days stay` : ""),
+                    );
+                if (r.leftover)
+                    info(
+                        `Files no message uses: ${r.leftover.files}, ${mib(r.leftover.bytes)} (${r.leftover.measuredAt}); ` +
+                            (r.retention.leftovers === "keep" ? "kept" : `removed after ${r.retention.leftovers}`),
+                    );
                 for (const t of q.tenants)
                     info(`Tenant ${t.id}: limit ${mib(t.limit)}, ${t.level ?? "not checked yet"}`);
                 info(
@@ -439,7 +457,7 @@ export function registerDbCommands(program) {
     const purge = db
         .command("purge")
         .description(
-            "Purge what the quota and retention rules make due (oldest media, then oldest messages); asks first: --yes",
+            "Purge what the quota and retention rules make due (the oldest stored files; messages only where a rule says so); asks first: --yes",
         )
         .option("--dry-run", "Count what would be purged, and purge nothing")
         .action(async (opts) => {
@@ -459,12 +477,15 @@ export function registerDbCommands(program) {
                 }
                 try {
                     initDb(file);
+                    const { mediaRoot } = accountStorageConfig(ownId);
+                    const leftovers = await storageLeftovers({ ownId, mediaRoot }).clean({ dryRun });
                     report = runStoragePass({
                         ownId,
-                        mediaRoot: accountStorageConfig(ownId).mediaRoot,
+                        mediaRoot,
                         dryRun,
                         purgeOutboxDead: (cutoff) => purgeDeadDeliveries(accountDir, cutoff),
                     });
+                    report.leftovers = leftovers;
                 } catch (e) {
                     fail(e);
                 } finally {
@@ -488,7 +509,10 @@ export function registerDbCommands(program) {
                         `${verb} ${r.goneGroups.messages} message(s) of ${r.goneGroups.groups} gone group(s) ` +
                             "kept until groups.onLeave became purge",
                     );
-                if (!media && !msgs && !r.goneGroups?.groups)
+                if (r.leftovers?.files)
+                    info(`${verb} ${r.leftovers.files} leftover file(s) no message uses, ${mib(r.leftovers.bytes)}`);
+                if (r.leftovers?.reason) warning(`Leftover files stay: ${r.leftovers.reason}.`);
+                if (!media && !msgs && !r.goneGroups?.groups && !r.leftovers?.files)
                     info("Nothing is due: no age rule removes anything and no grace period has ended.");
             });
         });

@@ -106,14 +106,18 @@ one, nothing changes.
   - The same for `storage.json` and the files of the runtime policy (the account's, a tenant's, its user's). One that could
     not be read counted as empty, so a purge used 45 days of grace and 14 days of media although the file said more. Now
     every purge refuses (`CONFIG_UNREADABLE`), also when `quota.graceDays` or `quota.keepMediaDays` in `storage.json`
-    is no whole number of days. A policy file that breaks while a daemon runs keeps counting as it was last read.
+    is no whole number of days. A policy file that breaks while a daemon runs keeps counting as it was last read,
+    and one that could not be read is tried again at the next purge, without a restart.
   - A left group's history is kept while the file that may say `groups.onLeave: "keep"` cannot be read, and when the value
     is neither `purge` nor `keep`. Before, it was deleted.
   - A `retention.outboxDead` in `storage.json` that is not understood keeps the dead webhook deliveries, as the log said.
 - **`account security rekey` keeps the account's policy and bots.** Their files stayed under the old keys, which the
-  command then deletes, so the policy counted as empty and the account's Zalo Bots were gone.
+  command then deletes, so the policy counted as empty and the account's Zalo Bots were gone. A sealed file that no key opens is left as it is and named (`skipped`); one that
+  cannot be read stops the command with the old keys in place, and the next run finishes.
 - **A live message is not lost when the database is busy.** When another writer held it for more than 5 seconds, the message
   was dropped with a line in the log. Now it is stored a second later, for up to 30 tries.
+  A recall or a delete that finds the database busy is tried again too. A message recalled or deleted while it waits is
+  stored as that and shown to no agent, and one that a catch-up brought meanwhile is not shown twice.
 - **A message of a hidden chat cannot be forwarded** with `zalo_forward_message`, by `msgId` or `msgIds`, unless the
   deployment shows hidden chats (`hiddenChats: "include"`).
 - **A file that a newer message still uses stays.** The quota purge and the age rules deleted a photo with its oldest

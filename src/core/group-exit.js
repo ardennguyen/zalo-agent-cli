@@ -69,6 +69,8 @@ const warned = new Set();
  */
 export function resolveGroupOnLeave(ownId, { env = process.env, policy, file } = {}) {
     const id = ownId === undefined || ownId === null ? "" : String(ownId);
+    // Asked first: it reads a file again that could not be read before.
+    const policyUnknown = policy === undefined && policyProblem(id) !== null;
     const live = policy === undefined ? policyFor(id) : policy;
     let storage = file;
     if (storage === undefined) {
@@ -79,7 +81,7 @@ export function resolveGroupOnLeave(ownId, { env = process.env, policy, file } =
         }
     }
     const unknown = (source) => ({ mode: "keep", source: `${source} cannot be read` });
-    if (policy === undefined && policyProblem(id)) return unknown("policy");
+    if (policyUnknown) return unknown("policy");
     const layers = [
         [live?.groups?.onLeave, "policy:groups.onLeave"],
         ...(id ? [[env?.[`${ON_LEAVE_ENV}_${id}`], `${ON_LEAVE_ENV}_${id}`]] : []),

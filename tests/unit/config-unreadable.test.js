@@ -7,14 +7,14 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
 import { closeDb, initDb, insertMessage, setMessageLocalPath } from "../../src/core/db.js";
 import { fleetPurge } from "../../src/core/fleet-purge.js";
 import { purgeKeptGoneGroups, resolveGroupOnLeave } from "../../src/core/group-exit.js";
 import { rekeyAccount } from "../../src/core/keystore/index.js";
-import { lockAll } from "../../src/core/keystore/keyring.js";
+import { lockAll, readKeyring } from "../../src/core/keystore/keyring.js";
 import "../../src/core/keystore/stores.js";
 import { createMediaPurgeRunner, purgeMediaHere } from "../../src/core/media-purge.js";
 import { applyPolicy, getPolicy, resetPolicyCache } from "../../src/core/policy-store.js";
@@ -235,6 +235,46 @@ describe("a policy file that cannot be read", () => {
         resetPolicyCache();
         assert.equal(storageRulesProblem(a.id), null);
         assert.equal(getPolicy({ kind: "account", id: a.id }).policy.quota.account.limit, 1000);
+    });
+
+    it("a sealed file no key opens is left and named; one that cannot be read keeps the old keys", (t) => {
+        const a = account();
+        closeDb();
+        const dir = getAccountDir(a.id);
+        const damaged = readFileSync(join(dir, "policy.json"));
+        damaged[damaged.length - 1] ^= 1;
+        writeFileSync(join(dir, "damaged.json"), damaged);
+        assert.deepEqual(rekeyAccount(a.id).skipped, ["damaged.json"]);
+        assert.deepEqual(readFileSync(join(dir, "damaged.json")), damaged);
+        if (process.platform === "win32" || process.getuid() === 0) return t.diagnostic("no unreadable file here");
+        chmodSync(join(dir, "policy.json"), 0);
+        assert.throws(() => rekeyAccount(a.id), { code: "EACCES" });
+        assert.ok(readKeyring(dir).retired.length > 0, "the old keys stay");
+        chmodSync(join(dir, "policy.json"), 0o600);
+        rekeyAccount(a.id);
+        assert.equal(readKeyring(dir).retired.length, 0);
+        lockAll();
+        resetPolicyCache();
+        assert.equal(getPolicy({ kind: "account", id: a.id }).policy.quota.account.limit, 1000);
+    });
+
+    it("what could not be read for a moment is read again, without a restart", () => {
+        const a = account();
+        for (const folder of ["tenants", "users"]) {
+            const path = join(CONFIG_DIR, folder);
+            rmSync(path, { recursive: true, force: true });
+            writeFileSync(path, "in the way"); // the folder cannot be listed
+            resetPolicyCache();
+            assert.throws(() => runStoragePass({ ownId: a.id, dryRun: true, ...quiet }), unreadable, folder);
+            rmSync(path);
+            assert.equal(storageRulesProblem(a.id), null, folder);
+        }
+        const file = join(getAccountDir(a.id), "policy.json");
+        broken(file);
+        assert.equal(resolveGroupOnLeave(a.id).source, "policy cannot be read");
+        writeFileSync(file, JSON.stringify({ groups: { onLeave: "keep" } }));
+        // The first question after it was mended is answered by the file, not by the defaults.
+        assert.deepEqual(resolveGroupOnLeave(a.id), { mode: "keep", source: "policy:groups.onLeave" });
     });
 
     it("one that broke after it was read keeps counting as it was", () => {

@@ -428,33 +428,37 @@ export function attachLoginSession(ownId, api, { log = (l) => console.error(l) }
 
 /**
  * Re-seal the account folder's other sealed files (its policy, its bots, what the message router remembers) under the
- * current keys: with the old keys gone they could never be opened again. A file that does not open now stays as it is.
+ * current keys: with the old keys gone they could never be opened again. A file no key of the account opens (damaged, or
+ * of a key that is gone) stays as it is and is named; any other failure stops the rekey with the old keys in place.
  *
  * @param {{id: string, dir: string}} scope
- * @returns {number} how many
+ * @returns {{resealed: number, skipped: string[]}} `skipped`: file names
  */
 function resealOthers(scope) {
     const current = new Set(readKeyring(scope.dir).keys.map((k) => k.id));
     let resealed = 0;
+    const skipped = [];
     for (const e of readdirSync(scope.dir, { withFileTypes: true })) {
         if (!e.isFile() || !e.name.endsWith(".json")) continue;
         const file = join(scope.dir, e.name);
+        const bytes = readFileSync(file);
+        if (!isSealed(bytes)) continue;
         let spec;
         let plaintext;
         try {
-            const bytes = readFileSync(file);
-            if (!isSealed(bytes)) continue;
             const { kind, use, kid } = readSealedHeader(bytes);
             if (current.has(kid)) continue;
             spec = { kind, use };
             plaintext = openBuffer(scope, spec, bytes);
-        } catch {
+        } catch (err) {
+            if (!(err instanceof SealError) && err.code !== "WRONG_KEY") throw err;
+            skipped.push(e.name);
             continue;
         }
         sealFile(file, scope, spec, plaintext);
         resealed++;
     }
-    return resealed;
+    return { resealed, skipped };
 }
 
 /**
@@ -462,7 +466,7 @@ function resealOthers(scope) {
  * keyring until all of it is done, so an interrupted rekey is finished by running it again.
  *
  * @param {string} ownId
- * @returns {{resealed: number, keys: {boot: string, data: string}}}
+ * @returns {{resealed: number, skipped: string[], keys: {boot: string, data: string}}} `skipped`: sealed files no key opens
  */
 export function rekeyAccount(ownId) {
     const scope = scopeOf(ownId);
@@ -483,10 +487,11 @@ export function rekeyAccount(ownId) {
         sealFile(file, scope, spec, bytes);
         resealed++;
     }
-    resealed += resealOthers(scope);
+    const others = resealOthers(scope);
+    resealed += others.resealed;
     for (const handler of rekeyHandlers) handler(scope.id, { oldKeyId: oldData, newKeyId: keys.data });
     finishRekey(scope);
-    return { resealed, keys };
+    return { resealed, skipped: others.skipped, keys };
 }
 
 /**

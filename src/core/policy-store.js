@@ -581,9 +581,12 @@ setPolicyProvider(
         return Object.keys(p).length ? p : null;
     },
     (ownId) => {
+        // What could not be read is tried again: it may have been for a moment only.
+        const marked = (kind) => [...unreadable.keys()].some((k) => k.startsWith(kind));
+        loadUsers({ force: marked("user") });
+        loadTenants({ force: marked("tenant") });
+        loadAccount(String(ownId), { force: unreadable.has(`account:${ownId}`) });
         const owner = ownerOf(ownId);
-        loadTenants();
-        loadAccount(String(ownId));
         for (const [key, why] of unreadable) {
             if (key.startsWith("account:") && key !== `account:${ownId}`) continue;
             // An account has one owner: another user's file says nothing about it. Any tenant's file may list it.

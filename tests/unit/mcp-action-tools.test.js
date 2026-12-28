@@ -319,6 +319,7 @@ const HAPPY = {
         ["suggest", { keyword: "xin chào" }, "getStickers", { getStickers: [1, 2] }],
         ["detail", { stickerIds: ["1"] }, "getStickersDetail"],
         ["packs", {}, "http"],
+        ["recent", {}, null],
         ["gifs", {}, "http"],
         ["gifs", { keyword: "mèo", offset: 10, limit: 20 }, "http"],
         [

@@ -2,10 +2,12 @@
  * What a row of the conversation list shows besides its name: `zalo_list_conversations` and `conv recent --json` add the
  * same fields, read from the local cache with no request, each left out when the cache does not know it.
  */
+import { accountKind, canBeStranger } from "./account-kind.js";
 import { parseRawData } from "./cached-message.js";
 import { personNameFields, senderNameFields } from "./contact-names.js";
 import { LIVE_GROUP_EVENT_PREFIX, getMessageForAction, newestMessages, unreadWithMentions } from "./db.js";
 import { isKnownFriend } from "./typing.js";
+import { isBotId } from "./zbot/ingest.js";
 
 /** The longest preview text, in characters. */
 export const PREVIEW_CHARS = 120;
@@ -141,18 +143,27 @@ export function conversationDetails(t, { ownId, read, rowsOf = newestMessages, b
 }
 
 /**
- * What a chat list marks on a row beside its state, only what is known: whether the person is a friend (1-1), and the
- * unread message that names the account (groups), to jump to.
+ * What a chat list marks on a row beside its state, only what is known: what kind of account the other side of a 1-1 is
+ * and, for a person, whether they are a friend; the unread message that names the account (groups), to jump to.
+ * `isFriend` is never said of My Documents, an Official Account or a bot: Zalo has them neither as friends nor as
+ * strangers. Nor of a conversation of the account's own Zalo Bot (`zb:`), whose person has no id on the account.
  *
  * @param {object} t - a row of recentConversations
- * @param {{ownId: string, read?: object, isFriend?: (id: string) => boolean|null}} o
- * @returns {{isFriend?: boolean, mention?: {msgId: string, kind: "me"|"all"}}}
+ * @param {{ownId: string, read?: object, isFriend?: (id: string) => boolean|null, api?: object|null}} o -
+ *   `api`: current session, to know My Documents by its login
+ * @returns {{accountKind?: string, accountVerified?: true, isFriend?: boolean, mention?: {msgId: string, kind: "me"|"all"}}}
  */
-export function listMarks(t, { ownId, read, isFriend = isKnownFriend }) {
+export function listMarks(t, { ownId, read, isFriend = isKnownFriend, api = null }) {
     const id = String(t.threadId);
     if (t.type !== "group") {
-        const friend = id === String(ownId) ? null : isFriend(id);
-        return friend === null ? {} : { isFriend: friend };
+        if (isBotId(id)) return {};
+        const { kind, verified } = accountKind(id, { api });
+        const friend = id === String(ownId) || !canBeStranger(kind) ? null : isFriend(id);
+        return {
+            ...(kind && { accountKind: kind }),
+            ...(verified && { accountVerified: true }),
+            ...(friend !== null && { isFriend: friend }),
+        };
     }
     const mention = read?.unreadAfter > 0 ? unreadMention(id, ownId, read) : null;
     return mention ? { mention } : {};

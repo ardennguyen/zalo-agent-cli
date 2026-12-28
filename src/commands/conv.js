@@ -193,7 +193,12 @@ export function registerConvCommands(program, deps = {}) {
                             blocked,
                         }),
                         ...stateOf?.(t.threadId),
-                        ...(stateOf && listMarks(t, { ownId: activeAcc.ownId, read: reads.get(String(t.threadId)) })),
+                        ...(stateOf &&
+                            listMarks(t, {
+                                ownId: activeAcc.ownId,
+                                read: reads.get(String(t.threadId)),
+                                api: { getContext: () => getApi().getContext() },
+                            })),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                     }));

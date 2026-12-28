@@ -14,8 +14,10 @@ import {
     getReadStates,
     initDb,
     insertMessage,
+    recordReactionMark,
     recordReadWatermark,
     upsertConvState,
+    upsertReaction,
     upsertThread,
 } from "../../src/core/db.js";
 import { PREVIEW_CHARS, conversationDetails, listMarks, previewOf } from "../../src/core/conversation-list.js";
@@ -174,6 +176,47 @@ describe("unread, mentioned, pinned", () => {
         assert.deepEqual(marks(), { mention: { msgId: "4", kind: "me" } });
         assert.deepEqual(marks("dm", { isFriend: () => false }), { isFriend: false });
         assert.deepEqual(marks("dm", { isFriend: () => null }), {}, "no friend list was read");
+    });
+
+    it("the highest mark among the unread messages from others, whichever is the last", () => {
+        const marks = () =>
+            listMarks({ threadId: "7", type: "group" }, { ownId: OWN, read: getReadStates(["7"], OWN).get("7") });
+        msg("1", { raw_data: { urgency: 2 } });
+        recordReadWatermark({ threadId: "7", msgId: "1", ts: 1 });
+        msg("2");
+        assert.deepEqual(marks(), {});
+        msg("3", { raw_data: { urgency: 1 } });
+        msg("4", { senderId: OWN, raw_data: { urgency: 2 } });
+        msg("5");
+        assert.deepEqual(marks(), { urgent: "important" });
+        msg("6", { raw_data: { urgency: 2 } });
+        assert.deepEqual(marks(), { urgent: "urgent" });
+        recordReadWatermark({ threadId: "7", msgId: "6", ts: 2 });
+        assert.deepEqual(marks(), {});
+    });
+
+    it("the newest reaction to a message of the account, until it was seen on any device", () => {
+        const marks = () =>
+            listMarks({ threadId: "7", type: "group" }, { ownId: OWN, read: getReadStates(["7"], OWN).get("7") });
+        const react = (msgId, userId, timestamp) =>
+            upsertReaction({ msgId, threadId: "7", userId, icon: "/-heart", timestamp });
+        msg("1", { senderId: OWN });
+        msg("2");
+        react("1", "200", 5000);
+        assert.deepEqual(marks(), {}, "no push said it is new");
+        recordReactionMark({ threadId: "7", column: "reactUnreadId", msgId: "90" });
+        const reaction = { msgId: "1", userId: "200", name: null, icon: "/-heart", at: new Date(5000).toISOString() };
+        assert.deepEqual(marks(), { reaction });
+        react("2", "200", 6000);
+        react("1", OWN, 7000);
+        assert.deepEqual(marks(), { reaction }, "to its own messages, from others");
+        recordReactionMark({ threadId: "7", column: "reactSeenId", msgId: "90" });
+        assert.deepEqual(marks(), {});
+        react("1", "300", 8000);
+        recordReactionMark({ threadId: "7", column: "reactUnreadId", msgId: "91" });
+        assert.equal(marks().reaction.userId, "300");
+        recordReadWatermark({ threadId: "7", msgId: "2", ts: 9000 });
+        assert.deepEqual(marks(), {}, "read what came later");
     });
 
     it("`answered`: a stranger this account wrote to, by a message here or as the phone's copy says", () => {

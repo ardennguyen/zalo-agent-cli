@@ -93,6 +93,12 @@ const settings = () => ({
         important_msg_config: { limit_send_11: 21, gap_send_11: 1234 },
     },
 });
+it("the largest group messages may disappear in, when Zalo names one", () => {
+    const max = (ttl) => accountLimits({ features: { ttl } }).autoDelete.groupMembers;
+    assert.deepEqual(max({ support_group_size: 40 }), { value: 40, source: "zalo" });
+    assert.deepEqual(max({}), { value: null, source: "default" });
+});
+
 describe("important and urgent messages", () => {
     it("a day's most, the time between two, and how many went out since midnight", () => {
         const { marked } = accountLimits(settings(), { markedToday: 4 });

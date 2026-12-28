@@ -13,6 +13,7 @@ import { noteGroupPictures, noteProfiles } from "../../src/core/contact-names.js
 import { initDb, upsertThread } from "../../src/core/db.js";
 import {
     groupSize,
+    isCommunity,
     noteMemberEvent,
     pickPictureMembers,
     pictureMembersOf,
@@ -27,6 +28,7 @@ import {
     resetGroupFaces,
 } from "../../src/core/member-lookup.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { groupsByMember } from "../../src/mcp/thread-name-cache.js";
 
 assertSandboxed(CONFIG_DIR);
 const ROOT = mkdtempSync(join(tmpdir(), "zalo-group-picture-"));
@@ -75,6 +77,31 @@ describe("a group where only its admins write", () => {
         event("update_setting", { groupSetting: { lockSendMsg: 0 } });
         assert.deepEqual(locked(), [false, false, false]);
         assert.equal(sendLocked("8", OWN), false, "a group never read");
+    });
+});
+
+describe("a community, and a group found by a member's name", () => {
+    it("is one by its type, or by an event when it becomes one", () => {
+        read(["1", "3"]);
+        assert.equal(isCommunity("7"), false);
+        event("update", { groupType: 2 });
+        assert.equal(isCommunity("7"), true);
+        read(["1", "3"], { type: 2 });
+        assert.equal(isCommunity("7"), true);
+        assert.equal(isCommunity("8"), false);
+    });
+
+    it("names the member that matched; a group whose own name matches is left to the search by name", () => {
+        noteProfiles(new Map([["1", { userId: "1", zaloName: "Đặng Thu", displayName: "Đặng Thu" }]]));
+        read(["1", "3"]);
+        const names = (name) => ({ get: (id) => (id === "7" ? { name, type: "group" } : null) });
+        assert.deepEqual(groupsByMember(names("Work"), "dang"), [
+            { threadId: "7", name: "Work", type: "group", member: { userId: "1", name: "Đặng Thu" } },
+        ]);
+        assert.deepEqual(groupsByMember(names("Dang's group"), "dang"), []);
+        assert.deepEqual(groupsByMember(names("Work"), "3"), [], "a person without a name is not found by the id");
+        event("leave", { updateMembers: people("1") });
+        assert.deepEqual(groupsByMember(names("Work"), "dang"), []);
     });
 });
 

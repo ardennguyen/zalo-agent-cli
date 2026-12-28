@@ -1,5 +1,6 @@
 import { readUserAliases, resolveCurrentUserNames } from "../core/current-user-names.js";
 import { noteGroupPictures, noteProfiles, pickName } from "../core/contact-names.js";
+import { groupsWithMembers } from "../core/group-picture.js";
 import { storedUserName } from "../core/stored-names.js";
 import { rememberFriends } from "../core/typing.js";
 import { goneGroupMap, noteGroupInfo } from "../core/group-exit.js";
@@ -53,6 +54,40 @@ export function matchThreads(entries, query, type = "all", limit = null) {
         return aNorm.localeCompare(bNorm);
     });
     return Number(limit) > 0 ? results.slice(0, limit) : results;
+}
+
+/**
+ * The groups with a member of this name whose own name does not hold the query, each with who it is: of all members the
+ * group lists gave, those the store can name.
+ *
+ * @param {{get: (id: string) => {name: string}|null}} names - the groups' names
+ * @param {string} query
+ * @returns {Array<{threadId: string, name: string, type: "group", member: {userId: string, name: string}}>} by name
+ */
+export function groupsByMember(names, query) {
+    const wanted = normalizeVietnamese(query);
+    /** Each person once, however many groups they are in: their name when it matches, else null. */
+    const people = new Map();
+    const matched = (userId) => {
+        if (!people.has(userId)) {
+            const { name, source } = storedUserName(userId);
+            const hit = source !== "uid" && normalizeVietnamese(String(name)).includes(wanted);
+            people.set(userId, hit ? { userId, name } : null);
+        }
+        return people.get(userId);
+    };
+    const results = [];
+    for (const [threadId, ids] of groupsWithMembers()) {
+        const info = names.get(threadId);
+        if (!info?.name || normalizeVietnamese(info.name).includes(wanted)) continue;
+        for (const id of ids) {
+            const member = matched(id);
+            if (!member) continue;
+            results.push({ threadId, ...info, member });
+            break;
+        }
+    }
+    return results.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export class ThreadNameCache {

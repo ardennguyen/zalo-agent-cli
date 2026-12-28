@@ -112,12 +112,14 @@ describe("a send with its caller's id", () => {
     });
 
     it("a server that stopped in the middle does not send it again", async () => {
+        // Its own id: this process keeps waiting for a send that never ends.
+        const stopped = { ...id, key: "page|stopped" };
         const s = sender(() => new Promise(() => {}));
-        void sendOnce(id, s.send, as);
+        void sendOnce(stopped, s.send, as);
         await new Promise((r) => setTimeout(r, 5));
         // Another process with the same database: nothing runs there.
         const { sendOnce: later } = await import("../../src/core/send-once.js?restarted");
-        assert.match((await later(id, s.send, as)).error, /^SEND_UNSURE: /);
+        assert.match((await later(stopped, s.send, as)).error, /^SEND_UNSURE: /);
         assert.equal(s.calls.length, 1);
     });
 

@@ -151,6 +151,8 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
         recall: { messages: from(num(f.max_msg_per_recall), 50) },
         select: { messages: from(num(f.limit_selected_item), 100) },
         autoDeleteMs: autoDeleteTimes(f.ttl?.durations, row, pkgId),
+        // The largest group messages may disappear in; null: any. A community has none, whatever its size.
+        autoDelete: { groupMembers: from(num(f.ttl?.support_group_size), null) },
         quickMessages: {
             max: quickMessageCount(quick.max_creation_quantity, row, pkgId),
             keyword: from(num(quick.max_keyword_length), 20),

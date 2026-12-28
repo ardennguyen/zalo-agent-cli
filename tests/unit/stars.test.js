@@ -8,7 +8,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { closeDb, getMessageById, initDb, insertMessage } from "../../src/core/db.js";
+import { closeDb, getMessageById, initDb, insertMessage, upsertReaction } from "../../src/core/db.js";
+import { focusPage } from "../../src/core/focus-lists.js";
 import { canStar, messageDetails } from "../../src/core/message-extras.js";
 import { star, starredAt, starredPage, unstar } from "../../src/core/stars.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
@@ -36,6 +37,59 @@ beforeEach(() => {
 after(() => {
     closeDb();
     rmSync(ROOT, { recursive: true, force: true });
+});
+
+describe("the messages that ask for the account, and its own others reacted to", () => {
+    const OWN = "100";
+    const add = (msgId, senderId, raw = {}, threadId = "7", type = "text") =>
+        insertMessage({
+            msgId,
+            threadId,
+            senderId,
+            text: "x",
+            type,
+            timestamp: Number(msgId),
+            raw_data: JSON.stringify(raw),
+        });
+    const naming = (uid) => ({ mentions: [{ uid, pos: 0, len: 1 }] });
+
+    it("mentions: of the account or everyone from others, and every important or urgent one; newest first", () => {
+        add("11", "200", naming(OWN));
+        add("12", "200", naming("300"));
+        add("13", "0", naming("-1"));
+        add("14", "200", { urgency: 1 }, "8");
+        add("15", "200", naming("-1"), "9");
+        add("16", "200", naming(OWN), "7", "deleted");
+        add("17", "200");
+        const page = (o) => focusPage("mentions", { ownId: OWN, ...o });
+        assert.deepEqual(ids(page()), ["15", "14", "11"]);
+        assert.deepEqual(ids(page({ excludeThreadIds: ["9"] })), ["14", "11"]);
+        assert.deepEqual(ids(page({ threadId: "7" })), ["11"]);
+        const first = page({ limit: 2 });
+        assert.deepEqual([ids(first), first.hasMore], [["15", "14"], true]);
+        const rest = page({ limit: 2, cursor: first.nextCursor });
+        assert.deepEqual([ids(rest), rest.hasMore, rest.nextCursor], [["11"], false, null]);
+        assert.throws(() => page({ cursor: "r1_2" }), /not a nextCursor/);
+    });
+
+    it("reactions: the last reacted to first, never for the account's own tap or another's message", () => {
+        add("11", "0");
+        add("12", OWN);
+        add("13", "200");
+        add("14", OWN);
+        for (const [msgId, userId, timestamp] of [
+            ["11", "200", 900],
+            ["12", "200", 500],
+            ["12", "300", 800],
+            ["13", "300", 950],
+            ["14", OWN, 990],
+        ])
+            upsertReaction({ msgId, threadId: "7", userId, icon: "/-heart", timestamp });
+        const page = (o) => focusPage("reactions", { ownId: OWN, ...o });
+        assert.deepEqual(ids(page()), ["11", "12"]);
+        const first = page({ limit: 1 });
+        assert.deepEqual([ids(first), ids(page({ limit: 1, cursor: first.nextCursor }))], [["11"], ["12"]]);
+    });
 });
 
 describe("starred messages", () => {

@@ -121,6 +121,30 @@ describe("the stored state of a conversation", () => {
         assert.deepEqual(of(G2).labels, []);
     });
 
+    it("says what a mute lets through, while it lasts", async () => {
+        const muted = (id, duration, advanced) => ({
+            id,
+            duration,
+            systemTime: nowS() - 7200,
+            currentTime: nowS(),
+            advanced,
+        });
+        const { sync } = running(
+            account({
+                getMute: async () => ({
+                    chatEntries: [],
+                    groupChatEntries: [
+                        muted(G, -1, { groupMention: 2, reminder: 2 }),
+                        muted(G2, 60, { groupMention: 3, reminder: 1 }),
+                    ],
+                }),
+            }),
+        );
+        await sync.refresh(["muted"]);
+        const of = conversationStateReader();
+        assert.deepEqual([of(G).muteExcept, of(G2).muteExcept], [["me", "reminders"], undefined]);
+    });
+
     it("keeps the pins of both tabs", async () => {
         const { sync } = running(account());
         await sync.refresh(["pins"]);
@@ -266,7 +290,12 @@ describe("mute times", () => {
 
     it("muteDetails names the advanced settings Zalo sends as numbers", () => {
         const entry = { duration: -1, systemTime: 1, advanced: { groupMention: 3, reminder: 2 } };
-        assert.deepEqual(muteDetails(entry), { mutedUntil: -1, mentionsMuted: ["me", "all"], remindersMuted: true });
+        assert.deepEqual(muteDetails(entry), { mutedUntil: -1, mentionsMuted: [], remindersMuted: false });
+        const none = { duration: -1, systemTime: 1, advanced: { groupMention: 1, reminder: 1 } };
+        assert.deepEqual(muteDetails(none).mentionsMuted, ["me", "all"]);
+        assert.equal(muteDetails(none).remindersMuted, true);
+        const me = muteDetails({ duration: -1, systemTime: 1, advanced: { groupMention: 2 } });
+        assert.deepEqual(me.mentionsMuted, ["all"], "a mention of the account is still told");
         assert.deepEqual(muteDetails({ duration: -1 }), { mutedUntil: -1 });
     });
 

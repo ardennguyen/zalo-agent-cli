@@ -164,7 +164,7 @@ export function groupInfoFrom(result, groupId, { details = false } = {}) {
  *
  * @param {object|null|undefined} result
  * @param {string[]} requested - the member ids that were asked for
- * @returns {{groupId: string|null, added: string[], failed: string[], reasons?: Record<string, string>}}
+ * @returns {{groupId: string|null, added: string[], failed: string[], existed?: true, reasons?: Record<string, string>}}
  */
 export function createdGroupFrom(result, requested) {
     const failed = (result?.errorMembers ?? []).map(String);
@@ -173,7 +173,9 @@ export function createdGroupFrom(result, requested) {
         ? given.map(String).filter((id) => requested.includes(id))
         : requested.filter((id) => !failed.includes(id));
     const groupId = result?.groupId ? String(result.groupId) : null;
-    return { groupId, added, failed, ...reasonsIn(result?.error_data) };
+    // Zalo gives the group that already has exactly these people instead of a second one.
+    const existed = Boolean(result?.existGroup);
+    return { groupId, added, failed, ...(existed && { existed }), ...reasonsIn(result?.error_data) };
 }
 
 /**

@@ -28,6 +28,14 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **Important and urgent messages:** `account-status` `limits.marked` has the day's most (`day`, -1: no limit), the time between two to one person (`gapMs`) and how many this account
   sent since midnight in Vietnam (`today`, counted in the cache, so on any device; a message only the phone's copy brought does not say it was one).
 - **Bank logos:** `zalo_bank` `banks` and `accounts` give each bank's `logo`, from Zalo's own list.
+- **More on a row of the conversation list** (`include: ["state"]`): `urgent` (the highest mark among its unread messages), `reaction` (the newest one somebody gave a message of the
+  account that it has not looked at yet: `{msgId, userId, name, icon, at}`), `community`, and `muteExcept` (what a muted group still tells: `me`, `all`, `reminders`).
+- **Two lists over every conversation:** `zalo_search_messages` `focus: "mentions"` (messages that name the account or everyone, or are important or urgent) and `focus: "reactions"`
+  (its own messages others reacted to, with who gave what), from the cache.
+- **A group by a member's name:** `zalo_search_threads` with `members: true` adds the groups with a member of that name (`member: {userId, name}`).
+- **`zalo_group` `create` says `existed: true`** when Zalo gave the group these people already have instead of a new one.
+- **Phone look-ups used up:** the refusal of `zalo_lookup_user` has `structuredContent.retryAt`, until when, if Zalo said it.
+- **`account-status` `limits.autoDelete.groupMembers`:** the largest group messages may disappear in.
 - **`zalo_sticker` `recent`: the stickers and GIFs the account sent last,** on any of its devices, 12 at most, from the cache. A sticker
   sent as a picture is among them (`kind: "photo"`), and forwarding one now keeps it a sticker.
 - **The picture of a group that has none.** Zalo draws it from the group's first members. `zalo_list_conversations` gives them as
@@ -80,6 +88,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   stretches are read as neighbors; when it cannot be asked, the page ends there with `hasMore: true` and a `note`.
   A `gallery` waits at such a place too, so an item from between is not left out. Nothing changes for a 1-1 conversation:
   Zalo keeps no history of it.
+- **`conv muted` says the right way round what a mute silences.** `mentionsMuted` and `remindersMuted` named what the group still tells as silent, and the other way round.
 - **`zalo_view_media` gives a sticker to a client that asks for a link or a file.** A sticker is fetched and not stored, so it
   has neither; the call was refused. Its picture now comes inline instead, where the server allows inline media.
 

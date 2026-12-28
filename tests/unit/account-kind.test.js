@@ -18,6 +18,7 @@ import { JOIN_MS, onNamesLearned, resetAskedNames } from "../../src/core/stored-
 import { strangerWarning } from "../../src/core/stranger-rank.js";
 import { rememberFriends, sendTyping } from "../../src/core/typing.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { ZaloApiError } from "../../src/zalo/errors.js";
 import { resetLookupCoolDown } from "../../src/zalo/custom/user-info.js";
 
 const OWN = "1001";
@@ -216,6 +217,11 @@ describe("the MCP replies", () => {
         registerTools({ registerTool: (n, _m, h) => handlers.set(n, h) }, api, {}, {}, {}, { get: () => null });
         return async (name, args) => JSON.parse((await handlers.get(name)(args)).content[0].text);
     };
+    const rawTools = (api) => {
+        const handlers = new Map();
+        registerTools({ registerTool: (n, _m, h) => handlers.set(n, h) }, api, {}, {}, {}, { get: () => null });
+        return (name, args) => handlers.get(name)(args);
+    };
     const settled = () => new Promise((r) => setTimeout(r, JOIN_MS + 60));
 
     it("a list with state asks once, together, for the kinds nobody said, and tells who shows them", async () => {
@@ -251,6 +257,18 @@ describe("the MCP replies", () => {
             await settled();
         }
         assert.equal(api.calls.length, 1);
+    });
+
+    it("zalo_lookup_user says until when the look-ups by phone are used up", async () => {
+        const retryAt = 1_800_000_000_000;
+        const api = session();
+        const findUser = async () => {
+            throw new ZaloApiError("limit", 312, { expireTs: retryAt });
+        };
+        const limited = new Proxy(api, { get: (t, k) => (k === "findUser" ? findUser : t[k]) });
+        const r = await rawTools(limited)("zalo_lookup_user", { phone: "0900000000" });
+        assert.equal(r.isError, true);
+        assert.deepEqual(r.structuredContent, { code: 312, retryAt });
     });
 
     it("zalo_lookup_user says it", async () => {

@@ -29,6 +29,9 @@ const idOf = (v) => {
 const listOf = (v) => (Array.isArray(v) ? v : []);
 const count = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : 0);
 
+/** A group's `type` when it is a community. */
+const COMMUNITY = 2;
+
 /** Whether a group's settings let only its owner and admins write. */
 const onlyAdminsWrite = (setting) => Number(setting?.lockSendMsg) === 1;
 
@@ -51,6 +54,8 @@ export function noteGroupMembers(infoMap) {
             creatorId,
             adminIds: listOf(g.adminIds).map(idOf).filter(Boolean),
             locked: onlyAdminsWrite(g.setting),
+            community: Number(g.type) === COMMUNITY,
+            members: listed,
         });
     }
 }
@@ -71,6 +76,10 @@ export function noteMemberEvent(event) {
     const total = count(d.totalMembers);
     if (d.groupSetting && typeof d.groupSetting === "object" && d.groupSetting.lockSendMsg !== undefined)
         held.locked = onlyAdminsWrite(d.groupSetting);
+    // A group can become a community, never the other way.
+    if (Number(d.groupType) === COMMUNITY) held.community = true;
+    if (act === "join") for (const id of people) held.members.add(id);
+    if (["leave", "remove_member", "block_member"].includes(act)) for (const id of people) held.members.delete(id);
     if (act === "add_admin") held.adminIds = [...new Set([...held.adminIds, ...people])];
     if (act === "remove_admin") held.adminIds = held.adminIds.filter((id) => !people.includes(id));
     if (act === "join") {
@@ -105,6 +114,17 @@ export const forgetGroupMembers = (groupId) => void current().delete(String(grou
  * @returns {number|null} null when it was not read
  */
 export const groupSize = (groupId) => current().get(String(groupId))?.total ?? null;
+
+/**
+ * Whether a group is a community, by the last read or event; false as well when it is not known.
+ *
+ * @param {string} groupId
+ * @returns {boolean}
+ */
+export const isCommunity = (groupId) => current().get(String(groupId))?.community === true;
+
+/** Every group read, with the ids of all its members known. @returns {[string, Set<string>][]} */
+export const groupsWithMembers = () => [...current()].map(([id, g]) => [id, g.members]);
 
 /**
  * Whether only the owner and the admins may write in a group and this account is neither, by the last read or event.

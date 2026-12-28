@@ -122,6 +122,7 @@ import { cloudPlaceOf } from "../core/cloud-place.js";
 import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
+import { FOCUS_LISTS, focusPage } from "../core/focus-lists.js";
 import { askGroupFaces } from "../core/member-lookup.js";
 import { groupFace, profileExtraOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
@@ -164,6 +165,7 @@ import {
     suggestionsFrom,
 } from "../core/friend-requests.js";
 import { ZaloApiError, errorCodeOf } from "../zalo/errors.js";
+import { PHONE_SEARCH_LIMIT_CODES } from "../zalo/api/people.js";
 import { photoLimit } from "../zalo/photo-limit.js";
 import { watchUploads } from "../zalo/upload-watch.js";
 import {
@@ -184,7 +186,7 @@ import { botSendRefusal, botThreadsMiddleware } from "./bot-threads.js";
 import { isBotId } from "../core/zbot/ingest.js";
 import { accountBotMe, accountBots } from "../core/zbot/account-bots.js";
 import { createBotClient } from "../core/zbot/api.js";
-import { matchThreads } from "./thread-name-cache.js";
+import { groupsByMember, matchThreads } from "./thread-name-cache.js";
 import { BotSendError, splitBotMessage } from "../core/zbot/channel.js";
 import {
     annotateSentBy,
@@ -1736,7 +1738,7 @@ export function registerTools(
             title: "Get Zalo Messages",
             description:
                 "Read new incoming messages (DMs and groups) from the live buffer, oldest first, that this consumer has not marked read; call zalo_mark_read with the reply's `cursor` once handled (or pass it as `since`). To block: zalo_wait_for_message. " +
-                'Each message: `msgId` (pass it as `msgId` or `quoteMsgId` to other tools), `threadId`, `threadType`, `senderId`, `senderName`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp` (ms), `type`, `readOnZalo`. A recall is `type` "undo" naming the recalled `msgId`. ' +
+                'Each message: `msgId` (pass it as `msgId` or `quoteMsgId` to other tools), `threadId`, `threadType`, `senderId`, `senderName`, `senderDisplayName` (alias, else phonebook, contact or Zalo name, else uid), `text`, `timestamp` (ms), `type`, `readOnZalo`. A recall is `type` "undo" naming the recalled `msgId`. ' +
                 SYSTEM_EVENTS_NOTE +
                 "Returns `{ messages, cursor, hasMore }`.",
             inputSchema: z.object({
@@ -2672,11 +2674,12 @@ export function registerTools(
                 "Find conversations by name (fuzzy; ignores case and accents) among cached contacts and groups, to get a `threadId`. By phone or username use zalo_lookup_user.",
             inputSchema: z.object({
                 query: z.string().min(1).describe("Name to search (fuzzy)"),
+                members: z.boolean().optional().describe("Also groups by a member's name"),
                 type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 limit: z.number().int().min(1).optional().describe("Max results (omit for all)"),
             }),
         },
-        async ({ query, type, limit }) => {
+        async ({ query, type, limit, members }) => {
             try {
                 if (!nameCache?.ready) {
                     return err("Thread name cache not initialized yet. Try again shortly.");
@@ -2690,7 +2693,11 @@ export function registerTools(
                     ? matchThreads(cached(() => getBotThreads()) ?? new Map(), query, type)
                     : [];
                 const all = withoutHidden(
-                    [...nameCache.search(query, type, over), ...botHits],
+                    [
+                        ...nameCache.search(query, type, over),
+                        ...botHits,
+                        ...(members && type !== "dm" ? groupsByMember(nameCache, query) : []),
+                    ],
                     hiddenSet(),
                     hiddenMode(),
                 );
@@ -2863,7 +2870,7 @@ export function registerTools(
         {
             title: "Get Zalo Message History",
             description:
-                "Messages of one conversation: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type` and, where they have them, `reactions`, `voice`, `fileSize`, `sticker`, `styles` (then `markdown`: the text with its lists and styles), `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
+                "Messages of one conversation: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook, contact or Zalo name, else uid), `text`, `timestamp`, `type` and, where they have them, `reactions`, `voice`, `fileSize`, `sticker`, `styles` (then `markdown`: the text with its lists and styles), `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
@@ -3990,6 +3997,7 @@ export function registerTools(
             inputSchema: z.object({
                 query: z.string().min(1).optional().describe("Text to find (max 100 chars)"),
                 starred: z.boolean().optional().describe("Instead: starred messages, last starred first"),
+                focus: z.enum(FOCUS_LISTS).optional().describe("Instead: urgent or naming me; mine others reacted to"),
                 threadId: z.string().min(1).optional().describe("Only this conversation"),
                 senderId: z.string().min(1).optional().describe("Only from this user (`senderId`)"),
                 allowUnknown: allowUnknownInput(),
@@ -4016,6 +4024,7 @@ export function registerTools(
         async ({
             query,
             starred,
+            focus,
             threadId,
             senderId,
             since,
@@ -4029,27 +4038,32 @@ export function registerTools(
             counts,
         }) => {
             try {
-                if (starred && (query || senderId || since || until || last || types))
-                    return err("`starred` goes with `threadId`, `limit` and `cursor` only.");
+                if ((starred || focus) && (query || senderId || since || until || last || types || (starred && focus)))
+                    return err(
+                        `\`${starred ? "starred" : "focus"}\` goes with \`threadId\`, \`limit\` and \`cursor\` only.`,
+                    );
                 // A daemon builds its search index beside it: a search that comes meanwhile waits for it, never
                 // building it inline (src/core/search-index.js).
-                if (!starred) await awaitSearchIndex();
+                if (!starred && !focus) await awaitSearchIndex();
+                const listed = { threadId, limit, cursor, excludeThreadIds: hiddenIds() };
                 const page = starred
-                    ? starredPage(canStar, { threadId, limit, cursor, excludeThreadIds: hiddenIds() })
-                    : searchPage({
-                          query,
-                          accents,
-                          threadId,
-                          senderId,
-                          since: last ? parsePeriod(last) : since,
-                          until,
-                          types,
-                          limit,
-                          cursor,
-                          context,
-                          counts,
-                          excludeThreadIds: hiddenIds(),
-                      });
+                    ? starredPage(canStar, listed)
+                    : focus
+                      ? focusPage(focus, { ...listed, ownId: ownIdOf(api) })
+                      : searchPage({
+                            query,
+                            accents,
+                            threadId,
+                            senderId,
+                            since: last ? parsePeriod(last) : since,
+                            until,
+                            types,
+                            limit,
+                            cursor,
+                            context,
+                            counts,
+                            excludeThreadIds: hiddenIds(),
+                        });
                 const threadNames = getThreadNames();
                 const lite = (m) => ({
                     msgId: m.msgId,
@@ -4087,6 +4101,8 @@ export function registerTools(
                         ...(around && { context: { before: around.before.map(lite), after: around.after.map(lite) } }),
                     };
                 });
+                // Who reacted, as the history gives it.
+                if (focus) withReactions(messages, { details: true, ownId: ownIdOf(api) });
                 return ok({
                     query: page.query,
                     accents: page.accents,
@@ -4210,7 +4226,10 @@ export function registerTools(
                 });
             } catch (e) {
                 console.error("[mcp-tools] zalo_lookup_user error:", e.message);
-                return err(e.message);
+                const until = PHONE_SEARCH_LIMIT_CODES.includes(e.code) ? Number(e.data?.expireTs) : 0;
+                return until > 0
+                    ? { ...err(e.message), structuredContent: { code: e.code, retryAt: until } }
+                    : err(e.message);
             }
         },
     );
@@ -5510,6 +5529,7 @@ export function registerTools(
                             name: groupName,
                             added: made.added,
                             failed: made.failed,
+                            ...(made.existed && { existed: true }),
                             ...(made.reasons && { reasons: made.reasons }),
                         });
                     }

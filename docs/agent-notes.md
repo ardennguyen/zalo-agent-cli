@@ -1115,6 +1115,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | conversation type | `threadType` | `"dm"` or `"group"`, in inputs and in replies |
 | one message | `msgId` | every input and every reply; `quoteMsgId` and `lastMsgId` are msgIds with a role, `msgIds` several (zalo_conversation `seen`). Dropped in 3.0: `id` (live messages), `messageId` (send replies) |
 | the sender's own id for a message | `cliMsgId` | returned by a send; react and undo need it |
+| the caller's own id for one send | `clientId` | a repeat under it goes out once (`src/core/send-once.js`) |
 | a file in the account's upload store | `fileId` | `f_` + 24 characters; from `zalo_file` (`upload_begin`, `upload`), `POST /zalo/files` or `file put`; every file input takes `{fileId}` |
 | a Zalo user | `userId` | a message's author is `senderId` (a userId); `@[userId]` mentions. Dropped in 3.0: `uid` (group members) |
 | a message's author, as an input | `senderId` | `zalo_search_messages` and `zalo_delete_message`; never `uidFrom` |

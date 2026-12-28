@@ -111,6 +111,28 @@ describe("a send with its caller's id", () => {
         assert.equal(s.calls.length, 1);
     });
 
+    it("a repeat of one that broke half way says again what went out", async () => {
+        const wentOut = { text: true, files: [{ index: 1, msgId: "10" }], unsure: false };
+        const with3 = {
+            ...as,
+            read: (r) => ({ ok: !r.error, body: r, error: r.error ?? null, data: r.data }),
+            refuse: (error, data) => ({ error, data }),
+        };
+        let calls = 0;
+        const send = async (attempt) => {
+            calls++;
+            tookClientId(1);
+            attempt.failed(new ZaloApiError("no", 114), 2);
+            return { error: "no", data: { wentOut } };
+        };
+        const answers = [await sendOnce(id, send, with3), await sendOnce(id, send, with3)];
+        assert.deepEqual(answers, [
+            { error: "no", data: { wentOut } },
+            { error: "no", data: { wentOut } },
+        ]);
+        assert.equal(calls, 1);
+    });
+
     it("a server that stopped in the middle does not send it again", async () => {
         // Its own id: this process keeps waiting for a send that never ends.
         const stopped = { ...id, key: "page|stopped" };
@@ -190,5 +212,7 @@ describe("zalo_send_message", () => {
         assert.equal(r.isError, true);
         assert.match(r.content[0].text, /CONVERSATION_HELD/);
         assert.match(r.content[0].text, /m1/);
+        const { text, files, unsure, parts } = r.structuredContent.wentOut;
+        assert.deepEqual([text, files, unsure, parts.map((p) => p.msgId)], ["part", [], false, ["m1"]]);
     });
 });

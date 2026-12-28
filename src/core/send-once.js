@@ -69,8 +69,8 @@ function wentNowhere(e, out, ids, asked = null) {
  * @template R
  * @param {{key: string, threadId: string, text?: string}} id - `key`: the caller and its id
  * @param {(attempt: Attempt) => Promise<R>} send
- * @param {{read: (r: R) => {ok: boolean, body: object|null, error: string|null}, repeat: (body: object) => R,
- *   refuse: (message: string) => R, now?: () => number}} as - how the tool's replies are read and made
+ * @param {{read: (r: R) => {ok: boolean, body: object|null, error: string|null, data?: object|null},
+ *   repeat: (body: object) => R, refuse: (message: string, data?: object|null) => R, now?: () => number}} as - how the tool's replies are read and made
  * @returns {Promise<R>}
  */
 export async function sendOnce({ key, threadId, text }, send, { read, repeat, refuse, now = Date.now }) {
@@ -89,7 +89,7 @@ export async function sendOnce({ key, threadId, text }, send, { read, repeat, re
     if (before) {
         if (!mine(before)) return other();
         if (before.state === "done") return repeat({ ...before.reply, repeated: true });
-        if (before.state === "failed") return refuse(before.reply.error);
+        if (before.state === "failed") return refuse(before.reply.error, before.reply.data);
         return settle(key, before, { repeat, refuse });
     }
     const rec = { threadId: String(threadId), words, state: "unsure", ids: [], expected: null, reply: null, at: now() };
@@ -114,7 +114,7 @@ export async function sendOnce({ key, threadId, text }, send, { read, repeat, re
             if (wentNowhere(e, 0, rec.ids)) store.drop(key);
             throw e;
         }
-        const { ok, body, error } = read(answer);
+        const { ok, body, error, data } = read(answer);
         if (ok) {
             const reply = Object.fromEntries(KEPT.filter((k) => body?.[k] !== undefined).map((k) => [k, body[k]]));
             store.put(key, { ...rec, state: "done", reply });
@@ -122,7 +122,7 @@ export async function sendOnce({ key, threadId, text }, send, { read, repeat, re
             // Nothing went out: the same id may be tried again.
             store.drop(key);
         } else if (failure.out > 0 || failure.e?.partial?.attachment?.length) {
-            store.put(key, { ...rec, state: "failed", reply: { error } });
+            store.put(key, { ...rec, state: "failed", reply: { error, data: data ?? null } });
         }
         return answer;
     } finally {

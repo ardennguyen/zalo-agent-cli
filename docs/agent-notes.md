@@ -2982,7 +2982,10 @@ phone sync and the rest was not stored at all, so a list on screen went stale af
 `src/zalo/upload-watch.js`: `watchUploads({onProgress, signal}, fn)` runs a send, and the upload code finds the watcher
 through an `AsyncLocalStorage`, so no send option and no tool input had to be added. `zalo_send_message` uses what MCP
 already has: the call's progress token (`notifications/progress`, in bytes, about a hundred per upload) and its
-cancellation. A stop counts until the first message goes out; what was sent stays sent. `msg send-*` shows a percentage
+cancellation. A stop counts until the first message goes out; what was sent stays sent. Everything is uploaded before
+that message (2026-12-29: words that went first stayed alone when the upload broke, and a retry doubled them), a GIF up to
+its last chunk, which makes its message. `sent` reaches `total` only there, so a watcher can tell "nothing was sent" from
+"a message may be out". After it a failure carries `partial` (`message`, `attachment` in send order, `began`, `unsure`). `msg send-*` shows a percentage
 on a terminal and stops the upload at `--upload-timeout`, so a send reported as failed cannot go out afterwards. A
 sender that hands its file to a running daemon hears no progress: that channel answers once, at the end.
 

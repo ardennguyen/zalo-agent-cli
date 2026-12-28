@@ -60,6 +60,7 @@ function tools(api, syncJobs) {
     const call = async (name, args) => {
         const res = await map.get(name).handler(schema(name).parse(args), {});
         return {
+            raw: res,
             isError: res.isError === true,
             text: res.content[0].text,
             body: res.isError ? null : JSON.parse(res.content[0].text),
@@ -410,7 +411,9 @@ describe("zalo_send_message: one rule for every caption", () => {
         let n = 0;
         const ids = () => ({ msgId: `m${++n}`, cliMsgId: `c${n}` });
         return fakeApi({
-            sendMessage: (content) => {
+            // As the session does: what the caller sends itself goes once the files are uploaded.
+            sendMessage: async (content) => {
+                await content?.beforeSend?.();
                 if (!content?.attachments) return { message: ids(), attachment: [] };
                 const words = content.msg && content.captionApart ? ids() : null;
                 return { message: words, attachment: content.attachments.map(ids) };
@@ -438,8 +441,10 @@ describe("zalo_send_message: one rule for every caption", () => {
             const r = await send(fa, { ...content, text: WORDS });
             assert.equal(r.isError, false, r.text);
             assert.equal(fa.calls.length, 2, kind);
-            assert.deepEqual(fa.calls[0], { method: "sendMessage", args: [STYLED, "777", 0] }, kind);
-            assert.equal(fa.calls[1].args[0].msg || "", "", `${kind}: no caption`);
+            // A QR is a picture to upload: its words are asked for from inside its own call.
+            const words = kind === "QR" ? 1 : 0;
+            assert.deepEqual(fa.calls[words], { method: "sendMessage", args: [STYLED, "777", 0] }, kind);
+            assert.equal(fa.calls[1 - words].args[0].msg || "", "", `${kind}: no caption`);
             assert.equal(r.body.msgId, "m2", kind);
             assert.deepEqual(
                 r.body.parts,
@@ -489,14 +494,17 @@ describe("zalo_send_message: one rule for every caption", () => {
         const fa = api();
         const r = await send(fa, { files: [png, pdf], text: long, urgency: "important" });
         assert.equal(r.isError, false, r.text);
-        const sends = fa.calls.map((c) => c.args[0]);
+        // The call with the files comes first and asks for the words when all is uploaded.
+        const sends = [...fa.calls.slice(1), fa.calls[0]].map((c) => c.args[0]);
         assert.ok(sends.length > 2);
         assert.ok(sends.slice(0, -1).every((c) => !c.attachments && Buffer.byteLength(c.msg) <= 3000));
         assert.deepEqual(
             sends.slice(0, -1).map((c) => c.urgency),
             [1, ...sends.slice(2).map(() => undefined)],
         );
-        assert.deepEqual(sends.at(-1), { msg: "", attachments: [png, pdf] });
+        const { beforeSend, ...files } = sends.at(-1);
+        assert.equal(typeof beforeSend, "function");
+        assert.deepEqual(files, { msg: "", attachments: [png, pdf] });
         assert.equal(r.body.parts.length, sends.length - 1);
         assert.equal(r.body.msgId, "m1");
         const photo = api();
@@ -525,6 +533,88 @@ describe("zalo_send_message: one rule for every caption", () => {
         assert.match(r.text, /text went out before this.*msgId m7:/);
     });
 
+    it("captions: one per photo in the order of the files, as typed; a file has none", async () => {
+        const fa = api();
+        const r = await send(fa, { files: [png, pdf, png], captions: ["one *x*", "", "three"], text: "all" });
+        assert.equal(r.isError, false, r.text);
+        const [content] = fa.calls[0].args;
+        assert.deepEqual(content.attachments, [
+            { path: png, caption: "one *x*" },
+            pdf,
+            { path: png, caption: "three" },
+        ]);
+        assert.equal(content.msg, "all");
+        const bad = api();
+        const refused = await send(bad, { files: [png, pdf], captions: ["", "two"] });
+        assert.match(refused.text, /File 2 .*no caption/);
+        assert.equal(bad.calls.length, 0);
+        await assert.rejects(send(bad, { files: [png], captions: ["a", "b"] }), /at most one for each/);
+        await assert.rejects(send(bad, { files: [png], captions: ["ă".repeat(1001)] }), /at most 2000 bytes/);
+    });
+
+    it("a send of files that breaks says as data what went out: the words, which files, and whether it is sure", async () => {
+        const gif = join(dir, "g.gif");
+        writeFileSync(gif, "x");
+        const failing = (partial) => ({
+            sendMessage: () => {
+                throw Object.assign(new Error("no"), { partial });
+            },
+        });
+        const files = [gif, png, pdf];
+        const nothing = await send(api(failing({ message: null, attachment: [], began: false, unsure: false })), {
+            files,
+            text: "words",
+        });
+        assert.equal(nothing.raw.structuredContent, undefined, "only an upload broke");
+        const some = await send(
+            api(
+                failing({
+                    message: { msgId: "m1" },
+                    attachment: [{ msgId: "m2", cliMsgId: "c2" }, { msgId: "m3" }],
+                    began: true,
+                    unsure: true,
+                }),
+            ),
+            { files, text: "words" },
+        );
+        // The GIF goes last: the two that went are the photo and the file, by their places in the call.
+        assert.deepEqual(some.raw.structuredContent.wentOut, {
+            text: true,
+            files: [
+                { index: 1, msgId: "m2", cliMsgId: "c2" },
+                { index: 2, msgId: "m3" },
+            ],
+            unsure: true,
+            parts: [{ msgId: "m1" }],
+        });
+        assert.match(some.text, /2 of 3 file\(s\) went out before this/);
+    });
+
+    it("words of several messages that break half way are told as a part, with the files still to go", async () => {
+        const long = Array.from({ length: 900 }, (_, i) => `word${i}`).join(" ");
+        let n = 0;
+        const fa = fakeApi({
+            sendMessage: async (content) => {
+                if (!content?.attachments) {
+                    if (++n > 1) throw new Error("no answer");
+                    return { message: { msgId: "m1" }, attachment: [] };
+                }
+                try {
+                    return await content.beforeSend();
+                } catch (e) {
+                    throw Object.assign(e, { partial: { message: null, attachment: [], began: true, unsure: true } });
+                }
+            },
+        });
+        const r = await send(fa, { files: [png, pdf], text: long });
+        assert.deepEqual(r.raw.structuredContent.wentOut, {
+            text: "part",
+            files: [],
+            unsure: true,
+            parts: [{ msgId: "m1" }],
+        });
+    });
+
     it("styles given as ranges follow the same rule for a link and a QR", async () => {
         for (const kind of ["link", "QR"]) {
             globalThis.fetch = image;
@@ -532,7 +622,7 @@ describe("zalo_send_message: one rule for every caption", () => {
             const styles = [{ start: 0, len: 3, st: "c_db342e" }];
             const r = await send(fa, { ...CONTENT[kind], text: "Giá mới", styles });
             assert.equal(r.isError, false, r.text);
-            assert.deepEqual(fa.calls[0].args[0], { msg: "Giá mới", styles });
+            assert.deepEqual(fa.calls[kind === "QR" ? 1 : 0].args[0], { msg: "Giá mới", styles });
             assert.equal(fa.calls.length, 2);
         }
     });

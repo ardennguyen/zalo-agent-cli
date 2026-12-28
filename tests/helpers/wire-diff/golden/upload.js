@@ -19,7 +19,7 @@ export default {
                 params: {
                     totalChunk: 1,
                     fileName: "document.pdf",
-                    clientId: 1700000000001,
+                    clientId: 1700000000000,
                     totalSize: 4674,
                     imei: "00000000-0000-4000-8000-00000000fake-0123456789abcdef0123456789abcdef",
                     chunkId: 1,
@@ -63,7 +63,7 @@ export default {
                     extension: "pdf",
                     totalSize: 4674,
                     fileName: "document.pdf",
-                    clientId: 1700000000001,
+                    clientId: 1700000000000,
                     fType: 1,
                     fileCount: 0,
                     fdata: "{}",
@@ -106,12 +106,12 @@ export default {
         result: {
             message: {
                 msgId: "6100000001",
-                cliMsgId: "1700000000000",
+                cliMsgId: "1700000000001",
             },
             attachment: [
                 {
                     msgId: "6000513510",
-                    cliMsgId: "1700000000001",
+                    cliMsgId: "1700000000000",
                 },
             ],
         },

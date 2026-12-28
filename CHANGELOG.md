@@ -36,6 +36,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`zalo_group` `create` says `existed: true`** when Zalo gave the group these people already have instead of a new one.
 - **Phone look-ups used up:** the refusal of `zalo_lookup_user` has `structuredContent.retryAt`, until when, if Zalo said it.
 - **`account-status` `limits.autoDelete.groupMembers`:** the largest group messages may disappear in.
+- **A caption for each photo:** `zalo_send_message` `captions`, in the order of `files`, for photos and GIFs, in an album too (2000 bytes each);
+  `text` still goes before them all. In the library `attachments` takes `{path, caption, mentions}` beside a path.
 - **`zalo_sticker` `recent`: the stickers and GIFs the account sent last,** on any of its devices, 12 at most, from the cache. A sticker
   sent as a picture is among them (`kind: "photo"`), and forwarding one now keeps it a sticker.
 - **The picture of a group that has none.** Zalo draws it from the group's first members. `zalo_list_conversations` gives them as
@@ -76,6 +78,14 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Changed
 
+- **Files are uploaded before anything of their message goes out.** The words beside them (also a reply's, a video's and a
+  bank QR's) went first, so an upload that broke left them in the conversation alone, and sending again sent them twice; a
+  GIF was uploaded after the other files had gone out. Now an upload that breaks, or is stopped, has sent nothing. The order in
+  the conversation is the same: words, photos and files, GIFs. The progress of an upload reaches its total when the first message goes out, not when
+  the last byte is taken, and from then on a cancelled call no longer stops the send.
+- **A send that breaks half way says as data what went out:** `structuredContent.wentOut` of the error, beside the sentence:
+  `text` (`true`, `false`, or `"part"` of a long one), `files` (`index` among the call's files, with the ids) and `unsure` when Zalo
+  never said whether the message that failed went out: look in the conversation before sending that one again.
 - **A photo or GIF over Zalo's photo limit goes as a file,** as Zalo does it (10 MB unless the account's settings say otherwise), and
   the photos of an album are read into memory one at a time.
 

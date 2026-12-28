@@ -89,7 +89,7 @@ function buffer() {
     };
 }
 
-function tools({ config = {}, stateless = true } = {}) {
+function tools({ config = {}, stateless = true, answers = {} } = {}) {
     const map = new Map();
     const calls = [];
     const api = new Proxy(
@@ -101,6 +101,7 @@ function tools({ config = {}, stateless = true } = {}) {
                 return async () => {
                     calls.push(prop);
                     if (prop === "getHiddenConversations") return RAW;
+                    if (prop in answers) return answers[prop];
                     return {};
                 };
             },
@@ -247,6 +248,17 @@ describe("zalo_conversation's hidden-chat actions over stateless HTTP", () => {
         }
         const again = await t.call("zalo_conversation", { action: "hidden", ticket: p.retryWith.ticket });
         assert.equal(again.isError, true, "a ticket works once");
+    });
+
+    it("a group these people already have is not named when it is a hidden one", async () => {
+        const made = async (groupId) => {
+            const t = tools({ answers: { createGroup: { groupId, sucessMembers: [VISIBLE], existGroup: 1 } } });
+            return (await t.call("zalo_group", { action: "create", name: "Team", userIds: [VISIBLE] })).text;
+        };
+        const hidden = await made(HIDDEN);
+        assert.match(hidden, /already have/);
+        assert.doesNotMatch(hidden, new RegExp(HIDDEN));
+        assert.equal(JSON.parse(await made("7000000000000000001")).existed, true);
     });
 
     it("hide: asks the PIN too, on the page, and hides once it was typed", async () => {

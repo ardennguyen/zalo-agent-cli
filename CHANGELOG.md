@@ -21,7 +21,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A file's `details` say its address.** `file.url` is the one Zalo sent with the message, as pictures already have theirs
   (`null` when it sent none). It is not fetched or renewed, and only those who can read the message get it, with `details: true`.
 - **A message sent at most once:** `zalo_send_message` takes `clientId`, the caller's own id for the message. The same id again within 24 hours, also after a restart of the
-  server, gives the first answer (`repeated: true`), or waits for it, and sends nothing. What Zalo refused may be tried again under the same id. When a connection broke before Zalo
+  server and while a person has the conversation, gives the first answer (`repeated: true`), or waits for it, and sends nothing. The id with other words, files or another quote is refused as `CLIENT_ID_USED`. What Zalo refused, and what broke
+  before Zalo was asked (an upload, a server that stopped meanwhile), may be tried again under the same id. When a connection broke before Zalo
   answered, the repeat is refused as `SEND_UNSURE` until the message itself comes back. It holds per account and caller, for Zalo Bot conversations too; an API key made again under the same name is the same caller.
 - **A hold stops a long message half way:** when a person takes the conversation over (`routing.held`) while a text goes out in parts, the rest is not sent, nor the file or link behind its words; the error names the parts that went.
 - **Cards with stickers and stickers sent as a picture:** with `details` a message has `ecard` (`{kind, title, text, picture, userId, stickers}`; `kind` `friend`, `birthday` or
@@ -35,7 +36,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **Two lists over every conversation:** `zalo_search_messages` `focus: "mentions"` (messages that name the account or everyone, or are important or urgent) and `focus: "reactions"`
   (its own messages others reacted to, with who gave what), from the cache.
 - **A group by a member's name:** `zalo_search_threads` with `members: true` adds the groups with a member of that name (`member: {userId, name}`).
-- **`zalo_group` `create` says `existed: true`** when Zalo gave the group these people already have instead of a new one.
+- **`zalo_group` `create` says `existed: true`** when Zalo gave the group these people already have instead of a new one. A hidden one is not named: the call is refused.
 - **Phone look-ups used up:** the refusal of `zalo_lookup_user` has `structuredContent.retryAt`, until when, if Zalo said it.
 - **`account-status` `limits.autoDelete.groupMembers`:** the largest group messages may disappear in.
 - **A caption for each photo:** `zalo_send_message` `captions`, in the order of `files`, for photos and GIFs, in an album too (2000 bytes each);
@@ -73,7 +74,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`zalo_read` `account-status` says the largest photo:** `limits.photo.bytes`.
 - **A person takes a conversation over:** `routing.held` in an account's live policy lists conversations (`{threadId, since, until}`) in which no AI
   connection writes: every tool that sends, reacts, types, marks as read or changes something there is refused with `CONVERSATION_HELD`, Zalo Bot
-  conversations, the automatic absence text and a friend request to that person included; so is one that names a poll or reminder whose conversation is not known here. The credentials of `routing.unmarkedCredentials` (people) write as before, and so does an
+  conversations, the automatic absence text and a friend request to that person and a label set by `zalo_write` included; so is one that names a poll or reminder whose conversation is not known here, and the refusal says so. The credentials of `routing.unmarkedCredentials` (people) write as before, and so does an
   agent the owner calls himself (by name, a mention, a reply to it, or in My Documents). Messages are delivered and read as always. A hold
   ends by its `until`, by this machine's clock, or when the policy no longer names the conversation.
 - **A guideline that is not used in some conversations:** `except` (conversation ids, at most 200) on an item of `routing.guidelines`.
@@ -81,6 +82,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Changed
 
+- **The first start after the update takes a little longer, once.** Two indexes are built over the stored messages: some seconds for a very large account (about 2 s each for 400,000 messages), in
+  which the server does not answer.
 - **Files are uploaded before anything of their message goes out.** The words beside them (also a reply's, a video's and a
   bank QR's) went first, so an upload that broke left them in the conversation alone, and sending again sent them twice; a
   GIF was uploaded after the other files had gone out. Now an upload that breaks, or is stopped, has sent nothing. The order in

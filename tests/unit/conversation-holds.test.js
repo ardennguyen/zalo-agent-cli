@@ -224,6 +224,8 @@ describe("the tools", () => {
             ["zalo_write", { name: "gif-send", args: { toId: PERSON, href: "https://media.example.com/a.gif" } }],
             ["zalo_write", { name: "group-kickout-multi", args: { groupIds: [GROUP], userId: OTHER } }],
             ["zalo_write", { name: "pin-reorder-1on1", args: { userId: PERSON, topics: [] } }],
+            ["zalo_write", { name: "label-add", args: { text: "x", color: "#0068FF", conversations: [`g${GROUP}`] } }],
+            ["zalo_write", { name: "label-update", args: { id: 1, add: [], remove: [PERSON] } }],
             // Its conversation is not known here, so it may be one a person has.
             ["zalo_poll", { action: "vote", pollId: "77", optionIds: ["1"] }],
         ]) {
@@ -232,6 +234,29 @@ describe("the tools", () => {
             assert.match(r.text, /^(Error: )?CONVERSATION_HELD: /, name);
         }
         assert.deepEqual([sent, wrote], [[], []]);
+        const poll = await run("zalo_poll", { action: "vote", pollId: "77", optionIds: ["1"] });
+        assert.match(poll.text, /it may be the one of poll 77, which is not known here/);
+    });
+
+    it("a repeat of what went out before the hold gives the first answer; anything new is refused", async () => {
+        const r = tools(HELPER, []);
+        const args = { threadId: PERSON, text: "hi", clientId: "h-1" };
+        assert.equal((await r.run("zalo_send_message", args)).refused, false);
+        r.live.held = held(PERSON);
+        const again = await r.run("zalo_send_message", args);
+        assert.deepEqual([again.refused, JSON.parse(again.text).repeated], [false, true]);
+        for (const other of [
+            { ...args, clientId: "h-2" },
+            { threadId: PERSON, text: "hi" },
+        ])
+            assert.match((await r.run("zalo_send_message", other)).text, /CONVERSATION_HELD/);
+        const dev = tools(DEV);
+        assert.match((await dev.run("zalo_send_message", args)).text, /CONVERSATION_HELD/, "not another caller's");
+        assert.deepEqual([r.sent, dev.sent], [[PERSON], []]);
+        // What a hold refused went nowhere: the same id sends it afterwards.
+        r.live.held = [];
+        assert.equal((await r.run("zalo_send_message", { ...args, clientId: "h-2" })).refused, false);
+        assert.equal(r.sent.length, 2);
     });
 
     it("a person's send goes out, and an AI's again once the hold is over", async () => {

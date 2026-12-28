@@ -816,7 +816,9 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   `unmarkedCredentials` (con người), câu trả lời của nhân viên được chuyển tiếp, và lệnh nêu một tin mà chính chủ tài
   khoản gọi agent (từ kích hoạt, nhắc tên, trả lời tin của agent, hoặc mọi tin trong My Documents). Tin nhắn vẫn được
   phân công và chuyển tới như thường. `until` được so với đồng hồ của máy này ở mỗi lệnh; không có thì giữ tới khi danh
-  sách không còn nêu cuộc đó. Việc kiểm tra diễn ra khi lệnh bắt đầu: một lượt tải tệp lên đang chạy không bị cắt.
+  sách không còn nêu cuộc đó. Việc kiểm tra diễn ra khi lệnh bắt đầu và lại một lần nữa
+  trước mỗi tin: một lượt tải tệp lên đang chạy vẫn chạy hết, nhưng tin của nó không được gửi, phần còn lại của một lần gửi
+  nhiều tin cũng vậy.
 - **Trên mỗi tin** agent đọc: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, quy tắc của người gửi
   như khi tin tới agent này: `level` là mức của người gửi, `by` là cách tin tới nó (`trigger`, `rule`, `observe`,
   `absence`, `pass`, `companion`, ...), `forMsgId` là `msgId` của tin; `id` luôn là null (giữ thêm một phiên bản cho

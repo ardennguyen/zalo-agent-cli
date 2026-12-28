@@ -12,6 +12,7 @@
  * name the conversation).
  */
 import { NO_WORK_MESSAGE, NO_WORK_POWER } from "../core/agent-powers.js";
+import { CONVERSATION_HELD } from "../core/conversation-holds.js";
 import { readThreadIds } from "../core/hidden-chats.js";
 import { CONVERSATION_UNCHECKED, GROUP_NOT_OURS } from "./known-id-guard.js";
 
@@ -368,6 +369,11 @@ export function accessRefusal(tool, args, { check, look, limitedCode = null, wor
     for (const t of threads) {
         if (typeof t === "object") {
             if (!limitedCode) continue;
+            if (limitedCode === CONVERSATION_HELD)
+                return (
+                    `${limitedCode}: a person has a conversation of this account, and it may be the one of ${t.unknown}, ` +
+                    "which is not known here. Nothing was done; this says nothing about any other conversation."
+                );
             return (
                 `${limitedCode}: the conversation of ${t.unknown} is not known here, so its rule cannot be checked; ` +
                 "name the conversation (threadId or groupId)."

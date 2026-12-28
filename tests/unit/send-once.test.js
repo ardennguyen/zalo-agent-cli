@@ -3,17 +3,18 @@
  * begins while a long text is going out stops the rest.
  */
 import { assertSandboxed } from "../helpers/sandbox.js";
-import { after, beforeEach, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { closeDb, initDb, insertMessage } from "../../src/core/db.js";
 import { SEND_ONCE_MS, sendOnce } from "../../src/core/send-once.js";
 import { ZaloApiError } from "../../src/zalo/errors.js";
-import { tookClientId } from "../../src/zalo/send-watch.js";
+import { tookClientId, watchClientIds } from "../../src/zalo/send-watch.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { installFakeZalo, loginFake } from "./fake-zalo-session.js";
 
 assertSandboxed(CONFIG_DIR);
 const ROOT = mkdtempSync(join(tmpdir(), "zalo-once-"));
@@ -33,7 +34,7 @@ const as = {
     repeat: (body) => body,
     refuse: (error) => ({ error }),
 };
-const id = { key: "page|a1", threadId: "7", text: "hello" };
+const id = { key: "page|a1", threadId: "7", content: { text: "hello" } };
 /** A send that takes a client id and then does what it is told. */
 const sender = (then) => {
     const calls = [];
@@ -145,17 +146,93 @@ describe("a send with its caller's id", () => {
         assert.equal(s.calls.length, 1);
     });
 
+    it("a server that stopped before Zalo was asked, in an upload say, sent nothing: the id may be used again", async () => {
+        const stopped = { ...id, key: "page|uploading" };
+        void sendOnce(stopped, () => new Promise(() => {}), as);
+        await new Promise((r) => setTimeout(r, 5));
+        const { sendOnce: later } = await import("../../src/core/send-once.js?restarted");
+        const s = sender(async () => ({ success: true, msgId: "9" }));
+        assert.deepEqual(await later(stopped, s.send, as), { success: true, msgId: "9" });
+        // A sender without client ids says itself when Zalo is asked.
+        const bot = { ...id, key: "page|bot" };
+        void sendOnce(bot, (attempt) => (attempt.asks(), new Promise(() => {})), as);
+        await new Promise((r) => setTimeout(r, 5));
+        assert.match((await later(bot, s.send, as)).error, /^SEND_UNSURE: /);
+        assert.equal(s.calls.length, 1);
+    });
+
     it("an id of another message is refused, another caller's is his own, and an old one is forgotten", async () => {
         const s = sender(async () => ({ success: true, msgId: "9" }));
         await sendOnce(id, s.send, { ...as, now: () => 1000 });
         assert.match(
-            (await sendOnce({ ...id, text: "other" }, s.send, { ...as, now: () => 1000 })).error,
+            (
+                await sendOnce({ ...id, content: { text: "hello", files: ["b.pdf"] } }, s.send, {
+                    ...as,
+                    now: () => 1000,
+                })
+            ).error,
             /^CLIENT_ID_USED/,
         );
         await sendOnce({ ...id, key: "agent|a1" }, s.send, { ...as, now: () => 1000 });
         assert.equal(s.calls.length, 2);
         await sendOnce(id, s.send, { ...as, now: () => 1001 + SEND_ONCE_MS });
         assert.equal(s.calls.length, 3);
+    });
+});
+
+describe("what counts as asked of Zalo", () => {
+    const PEER = "3000000000000000101";
+    let fake;
+    let api;
+    before(async () => {
+        process.env.ZALO_JSON_MODE = "1";
+        fake = installFakeZalo();
+        api = await loginFake();
+    });
+    beforeEach(() => fake.clearRoutes());
+    after(() => fake.uninstall());
+
+    /** The client ids told while `send` ran, and how it ended. */
+    const asked = async (send) => {
+        const ids = [];
+        const answer = await watchClientIds((id) => ids.push(String(id)), send).catch((e) => e);
+        return { ids, answer };
+    };
+    const url = "https://media.example.com/clip.mp4";
+    const video = { videoUrl: url, thumbnailUrl: "https://media.example.com/clip.jpg", width: 640, height: 480 };
+    const broken = () => {
+        throw new Error("fetch failed");
+    };
+
+    it("not a video from an address that does not answer; the request that sends it is", async () => {
+        fake.rawRoute((r) => r.method === "HEAD", broken);
+        const none = await asked(() => api.sendVideo(video, PEER, 0));
+        assert.match(none.answer.message, /Unable to get video content/);
+        assert.deepEqual(none.ids, []);
+        fake.route("/api/message/forward", broken);
+        const sent = await asked(() => api.sendVideo({ ...video, fileSize: 10 }, PEER, 0));
+        assert.ok(sent.answer instanceof Error);
+        assert.equal(sent.ids.length, 1);
+        assert.equal(fake.requests.at(-1).params.clientId, sent.ids[0]);
+    });
+
+    it("not an upload that breaks: a video's, a voice message's, a file's", async () => {
+        const dir = mkdtempSync(join(ROOT, "up-"));
+        const file = (name) => {
+            writeFileSync(join(dir, name), "x".repeat(64));
+            return join(dir, name);
+        };
+        for (const send of [
+            () => api.sendVideoFile({ ...video, file: file("a.mp4") }, PEER, 0),
+            () => api.sendVoiceFile({ file: file("a.m4a") }, PEER, 0),
+            () => api.sendMessage({ msg: "words", attachments: [file("a.pdf")] }, PEER, 0),
+        ]) {
+            fake.requests.length = 0;
+            const r = await asked(send);
+            assert.ok(r.answer instanceof Error);
+            assert.ok(fake.calls("/upload").length > 0, "it was going up");
+            assert.deepEqual(r.ids, []);
+        }
     });
 });
 
@@ -219,6 +296,17 @@ describe("zalo_send_message", () => {
         assert.deepEqual(await as("apikey:cc", "Other"), [1, false]);
         assert.deepEqual(await as("oauth:Console", "Console"), [1, false], "an app's own name proves nothing");
         assert.deepEqual(await as("apikey:dd"), [1, false], "a key without a name is itself");
+    });
+
+    it("the same id and words with another file, quote or sticker is another message", async () => {
+        const t = tool();
+        const args = { threadId: "7", threadType: "dm", text: "hi", clientId: "x-3" };
+        await t.call(args);
+        for (const more of [{ files: ["f_1"] }, { quoteMsgId: "5" }, { urgency: "urgent" }])
+            assert.match((await t.call({ ...args, ...more })).content[0].text, /CLIENT_ID_USED/);
+        const again = await t.call({ ...args, forMsgId: "3", allowUnknown: true });
+        assert.equal(JSON.parse(again.content[0].text).repeated, true, "how it is asked for makes no other message");
+        assert.equal(t.sent.length, 1);
     });
 
     it("a text Zalo did not answer is unsure, the first time and again; one it refused is not", async () => {

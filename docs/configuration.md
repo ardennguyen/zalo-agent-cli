@@ -824,8 +824,9 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   credentials of `unmarkedCredentials` (people), a staff member's relayed answer, and a call naming a message by which
   the owner himself called a responder (a trigger, a mention, a reply to it, or any message in My Documents).
   Messages are routed and delivered as always. `until` is compared with this machine's clock at each call; without it the
-  hold lasts until the list no longer names the conversation. The check is made when a call starts: an upload already
-  under way is not cut off.
+  hold lasts until the list no longer names the conversation. The check is made when a call starts and again
+  before each message: an upload under way runs to its end, but what it was for is not sent, nor is the rest of a send of
+  several messages.
 - **On a message** an agent reads: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, its sender's
   rule as it reached this agent: `level` the sender's level, `by` how it reached it (`trigger`, `rule`, `observe`,
   `absence`, `pass`, `companion`, ...), `forMsgId` the message's `msgId`; `id` is always null (kept one release for older

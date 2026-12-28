@@ -3,6 +3,8 @@
  * answer, waits for it while it still runs, and sends nothing.
  *
  * The record is written before the request leaves, in the account's database, so it holds over a restart of the server.
+ * It says from when on Zalo was asked for a message: a server stopped before that (a file was still going up) sent
+ * nothing, and the same id may be tried again.
  * What it cannot know is whether Zalo took a request that got no answer (the connection broke, the server stopped). Then
  * the account's own message, once it is back from Zalo, settles it; until then a repeat is refused as SEND_UNSURE and
  * never sent.
@@ -42,9 +44,14 @@ export function sendKey({ credential, label, agent, sub }, clientId) {
 /** What of a reply is kept: ids and kinds, never the words. */
 const KEPT = ["success", "kind", "msgId", "cliMsgId", "threadId", "threadType", "splitInto", "parts", "sent"];
 
-const hashOf = (text) =>
+/** Objects with their keys in order, so that the same content always reads the same. */
+const inOrder = (_key, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+        : v;
+const hashOf = (content) =>
     createHash("sha256")
-        .update(String(text ?? ""))
+        .update(JSON.stringify(content ?? null, inOrder))
         .digest("hex");
 
 /** Where records go while no database is open: this process only. */
@@ -66,11 +73,11 @@ const running = new Map();
  * Whether nothing of a failed send went out: no request left, or Zalo itself said no. A failure while files were still
  * going up says so (`partial.began` false).
  */
-function wentNowhere(e, out, ids, asked = null) {
+function wentNowhere(e, out, rec, asked = null) {
     if (out > 0 || e?.partial?.attachment?.length || e?.partial?.message) return false;
     if (asked !== null) return !asked;
     if (e?.partial?.began === false) return true;
-    return !ids.length || isRefusal(e);
+    return !rec.asked || isRefusal(e);
 }
 
 /**
@@ -78,6 +85,7 @@ function wentNowhere(e, out, ids, asked = null) {
  *
  * @typedef {object} Attempt
  * @property {(n: number) => void} expects - how many messages the send makes, when that is known
+ * @property {() => void} asks - a message may reach Zalo from here on, from a sender without client ids (a Zalo Bot's)
  * @property {(e: unknown, out?: number, asked?: boolean|null) => void} failed - it threw, after `out` of its messages were
  *   out; `asked`: whether the one that failed may have reached Zalo, from a sender that knows (a Zalo Bot's)
  */
@@ -86,15 +94,16 @@ function wentNowhere(e, out, ids, asked = null) {
  * Run a send once for its id.
  *
  * @template R
- * @param {{key: string, threadId: string, text?: string}} id - `key`: the caller and its id
+ * @param {{key: string, threadId: string, content?: unknown}} id - `key`: the caller and its id; `content`: all that makes
+ *   the message what it is (its words, files, quote), so that the id of another message is told from a repeat
  * @param {(attempt: Attempt) => Promise<R>} send
  * @param {{read: (r: R) => {ok: boolean, body: object|null, error: string|null, data?: object|null},
  *   repeat: (body: object) => R, refuse: (message: string, data?: object|null) => R, now?: () => number}} as - how the tool's replies are read and made
  * @returns {Promise<R>}
  */
-export async function sendOnce({ key, threadId, text }, send, { read, repeat, refuse, now = Date.now }) {
-    const words = hashOf(text);
-    const mine = (r) => r.threadId === String(threadId) && r.words === words;
+export async function sendOnce({ key, threadId, content }, send, { read, repeat, refuse, now = Date.now }) {
+    const hash = hashOf(content);
+    const mine = (r) => r.threadId === String(threadId) && r.content === hash;
     const other = () =>
         refuse(
             "CLIENT_ID_USED: this `clientId` belongs to another message; give each message its own. Nothing was sent.",
@@ -109,9 +118,18 @@ export async function sendOnce({ key, threadId, text }, send, { read, repeat, re
         if (!mine(before)) return other();
         if (before.state === "done") return repeat({ ...before.reply, repeated: true });
         if (before.state === "failed") return refuse(before.reply.error, before.reply.data);
-        return settle(key, before, { repeat, refuse });
+        if (before.asked) return settle(key, before, { repeat, refuse });
     }
-    const rec = { threadId: String(threadId), words, state: "unsure", ids: [], expected: null, reply: null, at: now() };
+    const rec = {
+        threadId: String(threadId),
+        content: hash,
+        state: "unsure",
+        asked: false,
+        ids: [],
+        expected: null,
+        reply: null,
+        at: now(),
+    };
     let end;
     running.set(key, { ...rec, done: new Promise((r) => (end = r)) });
     try {
@@ -119,25 +137,29 @@ export async function sendOnce({ key, threadId, text }, send, { read, repeat, re
         let failure = null;
         const attempt = {
             expects: (n) => (rec.expected = n),
+            asks: () => {
+                store.put(key, { ...rec, asked: true });
+                rec.asked = true;
+            },
             failed: (e, out = 0, asked = null) => (failure = { e, out, asked }),
         };
         const note = (clientId) => {
-            const ids = [...rec.ids, String(clientId)];
-            store.put(key, { ...rec, ids });
-            rec.ids = ids;
+            const ids = [...new Set([...rec.ids, String(clientId)])];
+            store.put(key, { ...rec, ids, asked: true });
+            Object.assign(rec, { ids, asked: true });
         };
         let answer;
         try {
             answer = await watchClientIds(note, () => send(attempt));
         } catch (e) {
-            if (wentNowhere(e, 0, rec.ids)) store.drop(key);
+            if (wentNowhere(e, 0, rec)) store.drop(key);
             throw e;
         }
         const { ok, body, error, data } = read(answer);
         if (ok) {
             const reply = Object.fromEntries(KEPT.filter((k) => body?.[k] !== undefined).map((k) => [k, body[k]]));
             store.put(key, { ...rec, state: "done", reply });
-        } else if (!failure || wentNowhere(failure.e, failure.out, rec.ids, failure.asked)) {
+        } else if (!failure || wentNowhere(failure.e, failure.out, rec, failure.asked)) {
             // Nothing went out: the same id may be tried again.
             store.drop(key);
         } else if (failure.out > 0 || failure.e?.partial?.attachment?.length) {

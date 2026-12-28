@@ -328,8 +328,9 @@ export function pinRefusal(r) {
 }
 
 /**
- * The conversation ids a raw read (`zalo_read`, `read run`) names in its args (`uid`, `groupId`, `threadId`, `tId`, and the id lists
- * `group`/`oneone`/`items`/`data`), so a hidden conversation can be refused before Zalo is asked.
+ * The conversation ids a raw read or write (`zalo_read`, `zalo_write`, `read run`) names in its args (`uid`, `groupId`, `threadId`, `tId`,
+ * the id lists `group`/`oneone`/`items`/`data`, and those a label takes: `conversations`/`add`/`remove`), so a hidden or held
+ * conversation can be refused before Zalo is asked. A group named with Zalo's `g` in front is given by its id.
  *
  * @param {object|undefined} args
  * @returns {string[]}
@@ -346,7 +347,7 @@ export function readThreadIds(args) {
             for (const k of ["tId", "threadId", "id", "uid", "groupId", "toid"]) take(v[k]);
             return;
         }
-        out.push(String(v));
+        out.push(hiddenKey(v));
     };
     for (const k of [
         "uid",
@@ -360,6 +361,9 @@ export function readThreadIds(args) {
         "data",
         "toid",
         "toId",
+        "conversations",
+        "add",
+        "remove",
     ])
         take(args?.[k]);
     return out;

@@ -167,7 +167,7 @@ import {
 import { ZaloApiError, errorCodeOf, isRefusal } from "../zalo/errors.js";
 import { PHONE_SEARCH_LIMIT_CODES } from "../zalo/api/people.js";
 import { photoLimit } from "../zalo/photo-limit.js";
-import { unwatched, watchClientIds } from "../zalo/send-watch.js";
+import { watchClientIds } from "../zalo/send-watch.js";
 import { watchUploads } from "../zalo/upload-watch.js";
 import {
     NOT_A_MEMBER_CODES,
@@ -644,6 +644,13 @@ function ok(result) {
 function err(message) {
     return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
 }
+
+/** The arguments of a send that do not make another message of it: where, for whom, and how it is asked for. */
+const NOT_CONTENT = ["threadId", "threadType", "clientId", "forMsgId", "callId", "consumer", "allowUnknown"];
+
+/** What a send is, for telling a repeat from another message under the same id (src/core/send-once.js). */
+const contentOfSend = (args) =>
+    Object.fromEntries(Object.entries(args).filter(([k, v]) => v !== undefined && !NOT_CONTENT.includes(k)));
 
 /** How a send tool's replies are read and made, for a send with its caller's id (src/core/send-once.js). */
 const SEND_REPLIES = {
@@ -1205,7 +1212,8 @@ export function registerTools(
         (handler, tool = "zalo_send_message") =>
         (...args) => {
             const who = callerOf(args[0]?.consumer ?? null);
-            const run = async () => {
+            /** The refusal of this send, or null: asked only when it is to go out, not for a repeat of one that did. */
+            const refusal = () => {
                 const target = args[0]?.threadId;
                 if (router && target !== undefined && target !== null && target !== "") {
                     const t = String(target);
@@ -1220,11 +1228,16 @@ export function registerTools(
                         return err(`${d.code}: ${d.message}`);
                     }
                 }
-                // Whether a message was asked of Zalo: a failure after that may have sent it (`wentOut.unsure`).
-                const asked = { any: false };
-                const send = (attempt) =>
+                return null;
+            };
+            const run = async () => {
+                // Whether Zalo was asked for a message and has not answered: a failure then may have sent it
+                // (`wentOut.unsure`).
+                const asked = { open: false };
+                const send = async (attempt) =>
+                    refusal() ??
                     watchClientIds(
-                        () => (asked.any = true),
+                        () => (asked.open = true),
                         () => handler(...args, who, attempt, asked),
                     );
                 const clientId = args[0]?.clientId;
@@ -1235,7 +1248,7 @@ export function registerTools(
                               {
                                   key: sendKey(who, clientId),
                                   threadId: sentThread(args[0]),
-                                  text: args[0].text,
+                                  content: contentOfSend(args[0]),
                               },
                               send,
                               SEND_REPLIES,
@@ -1386,6 +1399,7 @@ export function registerTools(
                 ? [args.voice]
                 : [];
         const go = async (files) => {
+            attempt?.asks();
             const r = await bots.send({
                 threadId: args.threadId,
                 text,
@@ -2075,8 +2089,14 @@ export function registerTools(
                 _extra,
                 who = null,
                 attempt = null,
-                asked = { any: false },
+                asked = { open: false },
             ) => {
+                /** One message's answer: Zalo said what became of it. */
+                const answered = async (answer) => {
+                    const r = await answer;
+                    asked.open = false;
+                    return r;
+                };
                 // `me` (or the own uid) is My Documents, always a 1-1 -- resolved
                 // before anything else reads the thread id, as `msg send me` is.
                 const thread = actionThread(api, threadIdIn, threadTypeIn);
@@ -2133,16 +2153,13 @@ export function registerTools(
                     const parts = splitMessage(caption, undefined, { later: laterMark(who) });
                     const answers = await sendParts(parts, (part, i) => {
                         if (i > 0) mayGoOn();
-                        return api.sendMessage(
-                            {
-                                msg: part.text,
-                                ...(part.mentions.length > 0 && { mentions: part.mentions }),
-                                ...(part.styles.length > 0 && { styles: part.styles }),
-                                ...(i === 0 && first),
-                            },
-                            threadId,
-                            Number(threadType),
-                        );
+                        const message = {
+                            msg: part.text,
+                            ...(part.mentions.length > 0 && { mentions: part.mentions }),
+                            ...(part.styles.length > 0 && { styles: part.styles }),
+                            ...(i === 0 && first),
+                        };
+                        return answered(api.sendMessage(message, threadId, Number(threadType)));
                     });
                     wordsOut = answers.map((r) => idsOfAnswer(r?.message ?? r));
                     mayGoOn();
@@ -2234,8 +2251,7 @@ export function registerTools(
                             if (!VOICE_EXTS.has(voiceExtOf(file))) {
                                 return err("A voice message is an .aac or .m4a file; nothing was sent.");
                             }
-                            const upload = () => api.uploadAttachment([file.path], threadId, Number(threadType));
-                            const up = (await unwatched(upload))?.[0];
+                            const up = (await api.uploadAttachment([file.path], threadId, Number(threadType)))?.[0];
                             if (!up?.fileUrl) return err("Zalo gave no address for the voice file; nothing was sent.");
                             const result = await api.sendVoice({ voiceUrl: up.fileUrl }, threadId, Number(threadType));
                             const msgId = result?.msgId ?? result?.message?.msgId ?? null;
@@ -2625,7 +2641,7 @@ export function registerTools(
                     attempt?.expects(parts.length);
                     const results = await sendParts(parts, (part, index) => {
                         if (index > 0) mayGoOn();
-                        return api.sendMessage(contentOf(part, index), threadId, Number(threadType));
+                        return answered(api.sendMessage(contentOf(part, index), threadId, Number(threadType)));
                     });
                     const result = results[0];
                     const messageId = result?.message?.msgId ?? result?.msgId ?? null;
@@ -2677,7 +2693,7 @@ export function registerTools(
                     const wentOut = {
                         text: wordsOut ? true : out.length > 0 ? "part" : false,
                         files: filesOut,
-                        unsure: e?.partial?.unsure ?? ((asked.any || out.length > 0) && !isRefusal(e)),
+                        unsure: asked.open && !isRefusal(e),
                         ...(out.length > 0 && { parts: out }),
                     };
                     const fail = (words) =>
@@ -5627,6 +5643,11 @@ export function registerTools(
                         const made = createdGroupFrom(await api.createGroup({ name: groupName, members }), members);
                         if (!made.groupId)
                             return err("Zalo did not return a group id; the group may not have been created.");
+                        // Which one it is, is not told where hidden chats are not.
+                        if (made.existed && isHiddenThread(made.groupId))
+                            return err(
+                                "No group was made: Zalo gave one these people already have, and this server does not show it.",
+                            );
                         return ok({
                             action,
                             groupId: made.groupId,

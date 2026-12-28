@@ -48,7 +48,7 @@
  *   `s.api.sendMessage`. The reply is `{message, attachment}`, `attachment[i]` carrying the `cliMsgId` it was sent
  *   with, files in the order given and GIFs last.
  *
- * Every message clientId comes from the session's monotonic generator (`s.nextClientId()`), so no two sends of one
+ * Every message clientId comes from the session's monotonic generator (`s.draftClientId()`), so no two sends of one
  * session share one: a photo's upload and its send use the same id.
  *
  * Waits read the session clock (`s.now()`), checked every {@link TICK_MS}, so a test moves them by moving the clock.
@@ -65,6 +65,7 @@ import { settingsForSend } from "../custom/send-settings.js";
 import { albumLayout } from "../format/album-layout.js";
 import { photoLimit } from "../photo-limit.js";
 import { folderFields } from "../folder-zip.js";
+import { tookClientId } from "../send-watch.js";
 import { uploadWatcher } from "../upload-watch.js";
 
 /** The chunk size when the server names none we can use. */
@@ -439,7 +440,10 @@ async function uploadGif(s, g, group, params, watch) {
         if (!finished && (r.code === 0 || r.data?.isFinish)) {
             finished = r.data;
             // Zalo may have made the message already: from here on it counts as sent.
-            if (chunkId < total) watch.sending();
+            if (chunkId < total) {
+                tookClientId(g.clientId);
+                watch.sending();
+            }
         }
     };
     const rest = Array.from({ length: total - 1 }, (_, i) => i + 1);
@@ -448,6 +452,7 @@ async function uploadGif(s, g, group, params, watch) {
         await Promise.all(rest.splice(0, GIF_CHUNKS_IN_FLIGHT).map(send));
     }
     return async () => {
+        tookClientId(g.clientId);
         await send(total);
         return finished ?? last ?? {};
     };
@@ -670,7 +675,7 @@ function awaitUrls(s, { route, id, size, replay, cfg, fileName, upload, signal }
 async function uploadChunks(s, item, { group, threadId, cfg, signal, watch }) {
     const route = item.route;
     const def = chunkEndpoint(route, group, item.upload);
-    const clientId = s.nextClientId();
+    const clientId = s.draftClientId();
     const totalChunk = Math.max(1, Math.ceil(item.size / cfg.chunkSize));
     const base = {
         totalChunk,
@@ -1150,7 +1155,7 @@ export function uploadMethods(s) {
         });
         const gifs = [];
         for (const item of items.filter((it) => it.route === "gif")) {
-            const clientId = s.nextClientId();
+            const clientId = s.draftClientId();
             watch.signal?.throwIfAborted();
             const bytes = await readRange(item.file, 0, item.size);
             const thumb = await s.call(UPTHUMB, { params: { clientId, imei: s.ctx.imei }, bytes });
@@ -1214,6 +1219,7 @@ export function uploadMethods(s) {
                 };
                 def = fileSendEndpoint(group);
             }
+            tookClientId(clientId);
             responses.attachment.push(stamped(await s.call(def, { params }), clientId));
         }
         for (const g of gifs) responses.attachment.push(stamped(await g.finish(), g.clientId));
@@ -1264,7 +1270,7 @@ export function uploadMethods(s) {
         const watch = uploadWatcher(sizeOf(thumb ? [video, thumb] : [video]));
         const where = { group, threadId: thread, cfg, watch };
         // The message's clientId comes first: the uploads draw theirs after it.
-        const clientId = String(s.nextClientId());
+        const clientId = String(s.draftClientId());
 
         // One upload after the other, each waiting for its address before the next begins.
         const giveUp = new AbortController();
@@ -1315,6 +1321,7 @@ export function uploadMethods(s) {
         let sent;
         try {
             await options.beforeSend?.();
+            tookClientId(clientId);
             sent = stamped(await s.call(forwardEndpoint(group), { params }), clientId);
         } catch (e) {
             throw withPartial(e, watch, { message: null, attachment: [] });
@@ -1341,7 +1348,7 @@ export function uploadMethods(s) {
         const { msgType, reference, decorLog, waitMs } = media;
         const group = Number(type) === THREAD_TYPE.GROUP;
         const thread = String(threadId);
-        const clientId = String(s.nextClientId());
+        const clientId = String(s.draftClientId());
         const to = { thread, group, clientId, msgType, waitMs };
         const info = { ...media.info };
         if (renewsOnForward(s.ctx)) {
@@ -1370,6 +1377,7 @@ export function uploadMethods(s) {
         params.clientId = clientId;
         params.msgInfo = JSON.stringify(info);
         if (decorLog) params.decorLog = JSON.stringify(decorLog);
+        tookClientId(clientId);
         return stamped(await s.call(forwardEndpoint(group), { params }), clientId);
     }
 

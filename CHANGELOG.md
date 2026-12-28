@@ -9,8 +9,22 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **Zalo's own tags in a message written as Markdown:** `{red}text{/red}`, `{orange}`, `{yellow}`, `{green}`, `{big}`,
+  `{huge}`, `{small}` and `{underline}`. They hold each other and Markdown, may run over several lines, and one that is
+  not closed stays as typed. The older `{red:text}` still works and may hold another tag. A backslash keeps a character:
+  `\{`, `\*`.
+
+#### Changed
+
+- **A `> quote` is indented**, one level for each `>` (before, the `>` was removed and nothing showed). A line written
+  under a list item is indented under it, a list goes three levels deep under the first as in Zalo, and a code block
+  keeps its indent.
+
 #### Fixed
 
+- A color tag that held another one was cut at the first `}`: `{red:a {big:b} c}` showed `a {big:b c}`.
 - **The look for plaintext media no longer slows every request after a start.** It opened every media file with no rest
   between slices, so an account with a hundred thousand files kept the daemon's thread busy for minutes, on every start.
   It now rests between slices, and once every file was found sealed later starts skip it for 30 days

@@ -62,7 +62,7 @@ export * as zcloud from "./zcloud.js";
 export * as zcloudE2ee from "./zcloud-e2ee.js";
 
 // ── message text ───────────────────────────────────────────────────────────
-export { looksLikeMarkdown, markdownToZalo } from "./format/markdown.js";
+export { looksLikeMarkdown, markdownToZalo, simpleMarkup } from "./format/markdown.js";
 export { expandMentions, parseMentionSpecs } from "./format/mentions.js";
 export { checkRanges } from "./format/ranges.js";
 export { MESSAGE_BYTE_LIMIT, sendParts, splitMessage } from "./format/split-message.js";

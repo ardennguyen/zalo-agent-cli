@@ -20,16 +20,20 @@ export function utcDayStart(day) {
     return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === day ? at : null;
 }
 
+/** A caller's name for one purge it wants: the same name again is the same purge (./media-purge-ledger.js). */
+const OPERATION_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
 /**
  * Check a media purge's arguments.
  *
- * @param {{before?: unknown, maxBytes?: unknown, dryRun?: unknown}} args - `before`: a UTC day, exclusive;
- *   `maxBytes`: a positive whole number (a JSON number, never a string)
+ * @param {{before?: unknown, maxBytes?: unknown, dryRun?: unknown, operationId?: unknown}} args - `before`: a UTC day,
+ *   exclusive; `maxBytes`: a positive whole number (a JSON number, never a string); `operationId`: optional
  * @param {number} [now]
- * @returns {{value: {before: string, beforeMs: number, maxBytes: number, dryRun: boolean}}|{error: string}}
+ * @returns {{value: {before: string, beforeMs: number, maxBytes: number, dryRun: boolean, operationId: string|null}}
+ *   |{error: string}}
  */
 export function checkMediaPurge(args, now = Date.now()) {
-    const { before, maxBytes, dryRun } = args ?? {};
+    const { before, maxBytes, dryRun, operationId = null } = args ?? {};
     const beforeMs = utcDayStart(before);
     if (beforeMs === null || beforeMs <= 0) return { error: "before is required: a UTC day, YYYY-MM-DD (exclusive)" };
     if (beforeMs > now + AHEAD_MS) return { error: "before lies in the future" };
@@ -37,5 +41,7 @@ export function checkMediaPurge(args, now = Date.now()) {
         return { error: "maxBytes is required: a whole number of bytes, 1 or more" };
     if (dryRun !== undefined && dryRun !== null && typeof dryRun !== "boolean")
         return { error: "dryRun is true or false" };
-    return { value: { before, beforeMs, maxBytes, dryRun: dryRun === true } };
+    if (operationId !== null && !(typeof operationId === "string" && OPERATION_ID.test(operationId)))
+        return { error: "operationId is 8 to 64 letters, digits, - or _" };
+    return { value: { before, beforeMs, maxBytes, dryRun: dryRun === true, operationId } };
 }

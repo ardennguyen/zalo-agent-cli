@@ -61,7 +61,7 @@ export function createFleetExports({ runCli, isRunning, trustedProxies = [], ttl
         res.status(code).set({ "Cache-Control": "no-store" }).json(body);
     };
 
-    const build = async (ownId, { out, encryption, password }) => {
+    const build = async (ownId, { out, encryption, password, excludeThreadIds }) => {
         const secret = encryption === "password";
         const r = await runCli(
             [
@@ -75,8 +75,13 @@ export function createFleetExports({ runCli, isRunning, trustedProxies = [], ttl
                 out,
                 ...(secret ? ["--password-stdin"] : ["--plaintext", "--yes"]),
             ],
-            // A JSON string (src/commands/db.js exportPassword): every character arrives as it was accepted.
-            secret ? { input: JSON.stringify(password), env: { ...process.env, ZALO_EXPORT_PASSWORD_JSON: "1" } } : {},
+            // What the job was accepted with (src/commands/db.js exportJob): the chats it leaves out, the ones every
+            // later check goes by, and the password with every character as it was typed. The child reads no list of its
+            // own: a chat shown and hidden again meanwhile would be in the file and pass as left out.
+            {
+                input: JSON.stringify({ hiddenIds: excludeThreadIds, ...(secret ? { password } : {}) }),
+                env: { ...process.env, ZALO_EXPORT_JOB: "1" },
+            },
         );
         let reply = null;
         try {

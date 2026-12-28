@@ -51,11 +51,13 @@ import {
     MEDIA_RULE,
     accountOfFile,
     accountOfFileAsync,
+    anothersFile,
     drain,
     hostMediaRootsSteps,
     mediaWalks,
     otherMediaRoots,
 } from "./media-usage.js";
+import { accountMCPConfig } from "../mcp/mcp-config.js";
 import { policyFor } from "./policy-layer.js";
 import { parseBytes, parseDays } from "./policy-schema.js";
 import { durationMs, resolveUploads } from "./deploy-policy.js";
@@ -311,19 +313,21 @@ export function noteUsageBytes(delta, { ownId, part = "media" } = {}) {
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 /**
- * The usage a daemon saved, when its media was counted by today's rule. 4.8 and older counted one whole folder, which
- * is the same figure only for an account that has no other folder than its own.
+ * The usage a daemon saved, when its media was counted by today's rule. 4.8 and older counted whole folders, which is the
+ * same figure only for an account that saves nowhere but in its own folder, alone.
  *
  * @param {string} ownId
  * @param {object|null} usage - from {@link readQuotaState}
  * @param {string|null} [mediaRoot] - as {@link measureUsage}
+ * @param {() => Map<string, object>} [host] - {@link hostMediaRootsSteps}, read when it is needed
  * @returns {object|null} null: measure it
  */
-function savedUsage(ownId, usage, mediaRoot) {
+function savedUsage(ownId, usage, mediaRoot, host = () => drain(hostMediaRootsSteps())) {
     if (!Number.isFinite(usage?.total)) return null;
     if (usage.mediaRule === MEDIA_RULE) return usage;
     try {
-        return otherMediaRoots(ownId, mediaRoot).length ? null : usage;
+        const walks = mediaWalks(ownId, { mediaRoot, host: host() });
+        return walks.length === 1 && !walks[0].counts ? usage : null;
     } catch {
         return null; // its config cannot be read: which folder that figure counted is not known
     }
@@ -587,11 +591,12 @@ export async function memberUsageAsync(id, { log = () => {}, context = "", scrat
     const dir = getAccountDir(String(id));
     const state = readQuotaState(dir);
     const running = checkLock(dir).locked && Number.isFinite(state.usage?.total);
-    const saved = running ? savedUsage(id, state.usage) : null;
-    if (saved) return { ...saved, method: "daemon" };
     const who = `${context ? `${context}: ` : ""}account ${id}`;
     try {
-        otherMediaRoots(id); // its config reads
+        // Its config reads. Before any figure is taken, a saved one too: another account's data may go by the sum.
+        otherMediaRoots(id);
+        const saved = running ? savedUsage(id, state.usage, undefined, host && (() => host)) : null;
+        if (saved) return { ...saved, method: "daemon" };
         if (running) return withMedia(state.usage, await measureUsageAsync(id, { host }));
     } catch (e) {
         return unknownMember(id, who, e, log);
@@ -692,11 +697,12 @@ export function memberUsage(id, { log = () => {}, context = "", scratch = tmpdir
     const dir = getAccountDir(String(id));
     const state = readQuotaState(dir);
     const running = checkLock(dir).locked && Number.isFinite(state.usage?.total);
-    const saved = running ? savedUsage(id, state.usage) : null;
-    if (saved) return { ...saved, method: "daemon" };
     const who = `${context ? `${context}: ` : ""}account ${id}`;
     try {
-        otherMediaRoots(id); // its config reads
+        // Its config reads. Before any figure is taken, a saved one too: another account's data may go by the sum.
+        otherMediaRoots(id);
+        const saved = running ? savedUsage(id, state.usage, undefined, host && (() => host)) : null;
+        if (saved) return { ...saved, method: "daemon" };
         if (running) return withMedia(state.usage, measureUsage(id, { host }));
     } catch (e) {
         return unknownMember(id, who, e, log);
@@ -1036,25 +1042,74 @@ export function stepQuota({ prev = {}, used, limit, graceDays, warnAt, now }) {
 // ── The purge ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Which downloaded files more than one message points at, read once per pass (a page a step).
+ *
+ * @param {object} db - the db module's functions
+ * @returns {Generator<void, (file: string) => boolean>} whether another message may use the file: one of the rows
+ *   there were, or one stored since
+ */
+function* fileUses(db) {
+    let { last } = db.mediaPointersAfter();
+    const seen = new Set();
+    const many = new Set(db.undatedMediaPaths());
+    let below = null;
+    for (;;) {
+        const rows = db.storedMediaNewestFirst({ below, limit: 200 });
+        if (!rows.length) break;
+        below = rows[rows.length - 1];
+        for (const { localPath } of rows) {
+            if (seen.has(localPath)) many.add(localPath);
+            else seen.add(localPath);
+        }
+        yield;
+    }
+    seen.clear();
+    return (file) => {
+        const since = db.mediaPointersAfter(last);
+        last = since.last;
+        for (const row of since.rows) many.add(row.localPath);
+        return many.has(file);
+    };
+}
+
+/**
  * Remove downloaded media files, oldest first, until `wanted` bytes are freed (or all of them, `wanted` Infinity), or
  * every file of a message older than `before`. Each file's message keeps its row; the prune marker keeps it from being
- * fetched again.
+ * fetched again. A file several messages use goes with the newest of them, and stays when that one is not to go; a file
+ * of another account stays. Rows and file go together: the check and the removal are one transaction.
  */
-function* purgeMedia(db, { before = null, wanted = Infinity, dryRun, now, usageCache = null }) {
+function* purgeMedia(db, { ownId, before = null, wanted = Infinity, dryRun, now, usageCache = null, uses }) {
     const out = { files: 0, bytes: 0 };
     const rows = db.getDownloadedMediaBefore(before);
     const slice = sliceClock();
+    /** The messages that lose this file with `row`, or null when it stays (for now, or for good). */
+    const usersOf = (row) => {
+        const users = uses(row.localPath) ? db.messagesWithFile(row.localPath) : [row];
+        const at = (r) => Number(r.timestamp) || 0;
+        const newer = (r) => at(r) > at(row) || (at(r) === at(row) && r.msgId > row.msgId);
+        const stays = (r) => before !== null && !(at(r) < before && at(r) > 0);
+        return users.some((r) => newer(r) || stays(r)) ? null : users;
+    };
     for (const row of rows) {
         if (out.bytes >= wanted) break;
         if (slice.due()) yield;
         const size = fileSize(row.localPath);
-        if (!dryRun) {
-            try {
-                rmSync(row.localPath, { force: true });
-                db.clearMessageLocalPath(row.msgId, now);
-            } catch {
-                continue;
+        try {
+            if (anothersFile(row.localPath, ownId)) continue;
+            if (dryRun) {
+                if (!usersOf(row)) continue;
+            } else {
+                db.runInTransaction(() => {
+                    // The write first: it takes the database's one write lock, so no use is added after the check.
+                    const same = db.clearMessageLocalPath(row.msgId, now, row.localPath).changes > 0;
+                    const users = same && usersOf(row);
+                    if (!users) throw new Error("in use");
+                    for (const r of users) db.clearMessageLocalPath(r.msgId, now, row.localPath);
+                    rmSync(row.localPath, { force: true });
+                });
             }
+        } catch {
+            continue; // the row still points at its file
         }
         out.files++;
         out.bytes += size;
@@ -1063,17 +1118,19 @@ function* purgeMedia(db, { before = null, wanted = Infinity, dryRun, now, usageC
     return out;
 }
 
-/** Delete message files after their rows went. */
-function* removeFiles(files, usageCache = null) {
+/** Delete message files after their rows went, but none that a message still here uses, nor another account's. */
+function* removeFiles(db, files, { ownId, uses, usageCache = null }) {
     let bytes = 0;
     const slice = sliceClock();
-    for (const f of files) {
+    for (const f of new Set(files)) {
         if (slice.due()) yield;
-        bytes += fileSize(f);
         try {
+            if (anothersFile(f, ownId) || (uses(f) && db.messagesWithFile(f).length)) continue;
+            const size = fileSize(f);
             rmSync(f, { force: true });
+            bytes += size;
         } catch {
-            /* gone already */
+            /* it stays: nothing was freed */
         }
     }
     usageCache?.adjust("media", -bytes);
@@ -1083,7 +1140,7 @@ function* removeFiles(files, usageCache = null) {
 /**
  * Remove the oldest messages, a chunk of whole timestamps at a time, until `wanted` bytes of the database are freed.
  */
-function* purgeOldestMessages(db, { wanted, dryRun, chunk = PURGE_CHUNK, usageCache = null }) {
+function* purgeOldestMessages(db, { ownId, uses, wanted, dryRun, chunk = PURGE_CHUNK, usageCache = null }) {
     const out = { rows: 0, mediaFiles: 0, floor: db.getRetentionFloor() };
     if (dryRun) {
         // Estimate with the average row: count the oldest rows that would cover `wanted`.
@@ -1111,7 +1168,7 @@ function* purgeOldestMessages(db, { wanted, dryRun, chunk = PURGE_CHUNK, usageCa
         total -= r.rows;
         out.rows += r.rows;
         out.mediaFiles += r.files.length;
-        yield* removeFiles(r.files, usageCache);
+        yield* removeFiles(db, r.files, { ownId, uses, usageCache });
         out.floor = r.floor;
         yield;
     }
@@ -1123,7 +1180,7 @@ function* purgeOldestMessages(db, { wanted, dryRun, chunk = PURGE_CHUNK, usageCa
  * transaction: one DELETE over a year of a large account held the loop for tens of seconds. The retention floor
  * rises with each step and stands at `cutoff` at the end.
  */
-function* purgeThrough(db, cutoff, { chunk = PURGE_CHUNK, usageCache = null } = {}) {
+function* purgeThrough(db, cutoff, { ownId, uses, chunk = PURGE_CHUNK, usageCache = null }) {
     const out = { rows: 0, files: [], floor: db.getRetentionFloor() };
     for (;;) {
         const step = db.nthOldestMessageTimestamp(chunk);
@@ -1132,7 +1189,7 @@ function* purgeThrough(db, cutoff, { chunk = PURGE_CHUNK, usageCache = null } = 
         out.rows += r.rows;
         out.files.push(...r.files);
         out.floor = r.floor;
-        yield* removeFiles(r.files, usageCache);
+        yield* removeFiles(db, r.files, { ownId, uses, usageCache });
         if (at === cutoff) break;
         yield;
     }
@@ -1266,9 +1323,17 @@ function* storagePass({
         }
     }
 
+    // Read once, when something may go.
+    let known = null;
+    const fileUse = function* () {
+        return (known ??= yield* fileUses(db));
+    };
+
     // 1. Age rules.
     if (retention.mediaDays) {
         report.retention.media = yield* purgeMedia(db, {
+            ownId,
+            uses: yield* fileUse(),
             before: now - retention.mediaDays * DAY_MS,
             dryRun,
             now,
@@ -1281,7 +1346,7 @@ function* storagePass({
             const c = db.countMessagesThrough(cutoff);
             report.retention.messages = { rows: c.rows, mediaFiles: c.files };
         } else {
-            const r = yield* purgeThrough(db, cutoff, { usageCache });
+            const r = yield* purgeThrough(db, cutoff, { ownId, uses: yield* fileUse(), usageCache });
             report.retention.messages = { rows: r.rows, mediaFiles: r.files.length, floor: r.floor };
         }
     }
@@ -1392,12 +1457,14 @@ function* storagePass({
     // 3. The purge itself, once a grace period has run out: media first, then message content.
     if (Number.isFinite(target) && usage.total > target) {
         const want = usage.total - target;
-        report.quota.media = yield* purgeMedia(db, { wanted: want, dryRun, now, usageCache });
+        const uses = yield* fileUse();
+        report.quota.media = yield* purgeMedia(db, { ownId, uses, wanted: want, dryRun, now, usageCache });
         if (!dryRun) usage = measure();
         // Never more than was asked for: a purged file the figure did not count (./media-usage.js) freed its bytes too.
         const unfreed = want - report.quota.media.bytes;
         const left = dryRun ? unfreed : Math.min(unfreed, usage.total - target);
-        if (left > 0) report.quota.messages = yield* purgeOldestMessages(db, { wanted: left, dryRun, usageCache });
+        if (left > 0)
+            report.quota.messages = yield* purgeOldestMessages(db, { ownId, uses, wanted: left, dryRun, usageCache });
     }
     const freed =
         report.goneGroups.messages +
@@ -1503,7 +1570,7 @@ export function hostUsage(ownIds, { statfs = statfsSync, now = Date.now(), measu
         const id = String(raw);
         const dir = getAccountDir(id);
         const state = readQuotaState(dir);
-        let usage = savedUsage(id, state.usage);
+        let usage = savedUsage(id, state.usage, undefined, () => (host ??= drain(hostMediaRootsSteps())));
         let method;
         if (usage) method = checkLock(dir).locked ? "daemon" : "last";
         else {
@@ -1587,7 +1654,8 @@ export async function hostUsageAsync(ownIds, opts = {}) {
     let host = null;
     for (const raw of ownIds) {
         const id = String(raw);
-        if (savedUsage(id, readQuotaState(getAccountDir(id)).usage)) continue;
+        const saved = readQuotaState(getAccountDir(id)).usage;
+        if (savedUsage(id, saved, undefined, () => (host ??= drain(hostMediaRootsSteps())))) continue;
         host ??= await drainAsync(hostMediaRootsSteps());
         try {
             measured.set(id, await measureUsageAsync(id, { host }));
@@ -1718,11 +1786,16 @@ export function describeUploads(dir, ownId, config = null) {
  *
  * @param {object} args - as {@link runStoragePass}, without `dryRun` and `now`
  * @param {number} [args.firstDelayMs]
+ * @param {() => string|null} [args.configProblem] - why the account's config cannot be read now: no pass runs then
  * @returns {{runNow: (o?: {dryRun?: boolean}) => Promise<object>, reschedule: () => void, stop: () => void,
  *   exclusive: (fn: () => Promise<any>) => Promise<any>}} `exclusive`: run something apart from the passes (a media
  *   purge, ./media-purge.js), so two purges never each free the same excess
  */
-export function startStorageJobs({ firstDelayMs = 60_000, ...args }) {
+export function startStorageJobs({
+    firstDelayMs = 60_000,
+    configProblem = () => accountMCPConfig(args.ownId).problem,
+    ...args
+}) {
     let timer = null;
     let stopped = false;
     let last = Promise.resolve();
@@ -1732,6 +1805,9 @@ export function startStorageJobs({ firstDelayMs = 60_000, ...args }) {
         return run;
     };
     const pass = async ({ dryRun = false, goneGroups = "sync" } = {}) => {
+        // The figures in memory may be of before the config broke: nothing is deleted until it reads again.
+        const problem = configProblem();
+        if (problem) throw Object.assign(new Error(problem), { code: "CONFIG_UNREADABLE" });
         let peers = null;
         if (args.usageCache) {
             try {
@@ -1750,7 +1826,7 @@ export function startStorageJobs({ firstDelayMs = 60_000, ...args }) {
     const tick = async () => {
         // Gone groups first, sliced: the socket is served on this thread (each one a group_gone event).
         try {
-            await purgeKeptGoneGroups(args.ownId);
+            if (!configProblem()) await purgeKeptGoneGroups(args.ownId);
         } catch (e) {
             args.log?.(`[storage] purging gone groups failed: ${e.message}`);
         }

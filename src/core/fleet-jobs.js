@@ -7,7 +7,7 @@
  * Routes, under `/zalo/admin/accounts/<ownId>` (the controller has checked the id and the admin credential):
  *
  *     GET  /jobs                    the account's recent jobs, newest first (the running one included)
- *     POST /jobs {kind, days?, dryRun?, before?, maxBytes?}
+ *     POST /jobs {kind, days?, dryRun?, before?, maxBytes?, operationId?}
  *                                   start one: 202 with the job; 409 JOB_RUNNING while one runs for the account,
  *                                   429 JOBS_BUSY when the host runs its maximum
  *     GET  /jobs/<jobId>            one job
@@ -27,6 +27,10 @@
  *     purge-media  `db purge-media --before <before> --max-bytes <maxBytes> --yes`: the oldest stored media of messages
  *                  before a UTC day, until that many bytes are freed; never a message (both are required; `dryRun`
  *                  counts only). Its progress counts bytes. An account with no daemon is purged without a login.
+ *                  `operationId` is the caller's name for this one purge (8 to 64 letters, digits, - or _; the job's own
+ *                  id without one): sent again, also after a restart, it gives the same purge's result or finishes it,
+ *                  and never frees the target twice. `errorCode` PURGE_UNCONFIRMED: how it ended is not known, and it
+ *                  may still be deleting; ask again with the same id (a job's is in its `params`).
  *     cloud-key    `cloud key setup --confirm`: fetch the account's zCloud key again, on the daemon's socket when one
  *                  runs (the phone answers the registered device without a prompt). No options.
  *
@@ -71,7 +75,8 @@ export const JOB_KINDS = Object.freeze({
         "--max-bytes",
         String(o.maxBytes),
         "--yes",
-        ...(o.dryRun ? ["--dry-run"] : []),
+        // With "=": an id may begin with a dash.
+        ...(o.dryRun ? ["--dry-run"] : [`--operation-id=${o.operationId}`]),
     ],
     "cloud-key": () => ["cloud", "key", "setup", "--confirm"],
 });
@@ -108,7 +113,7 @@ export const PHONE_STATES = Object.freeze(["asking", "waiting", "confirmed", "no
 /**
  * A job's options past `days` and `dryRun`, checked: {value} or {error}. sync: `force` (boolean; needs the message
  * stage), `stages` (a non-empty list of JOB_STAGES). sync-media: `retryDead`, `allHistory`, `fromZcloud` (booleans).
- * purge-media: `before` and `maxBytes`, both required (./media-purge-args.js); no other kind takes them, so a `purge`
+ * purge-media: `before` and `maxBytes`, both required, and `operationId` (./media-purge-args.js); no other kind takes them, so a `purge`
  * sent with them is refused rather than run by the quota's rules.
  *
  * @param {string} kind
@@ -138,8 +143,9 @@ export function jobOptions(kind, body = {}) {
         if (checked.error) return checked;
         value.before = checked.value.before;
         value.maxBytes = checked.value.maxBytes;
-    } else if (body.before !== undefined || body.maxBytes !== undefined) {
-        return { error: "before and maxBytes apply to purge-media only" };
+        if (checked.value.operationId && !checked.value.dryRun) value.operationId = checked.value.operationId;
+    } else if (body.before !== undefined || body.maxBytes !== undefined || body.operationId !== undefined) {
+        return { error: "before, maxBytes and operationId apply to purge-media only" };
     }
     return { value };
 }
@@ -256,6 +262,23 @@ export function parseJobResult(stdout) {
 }
 
 /**
+ * What a media purge's job says when it did not succeed: the command's own words, or, when it ended without any, that
+ * the deletion was not seen to end. The account's daemon deletes, not the child, so a lost child stops nothing by itself.
+ */
+function purgeEnd(job) {
+    const said = typeof job.result?.error === "string" ? job.result : null;
+    if (said) {
+        job.error = said.error.slice(-500);
+        job.errorCode = said.code ?? reasonCode("failed", said.error);
+    } else if (!job.result && !job.params.dryRun) {
+        job.error =
+            "The purge ended without a result, so what became of it is not known: it may still be deleting, within the " +
+            `bytes asked for. Ask again with operation id ${job.params.operationId} to learn its result or finish it.`;
+        job.errorCode = "PURGE_UNCONFIRMED";
+    }
+}
+
+/**
  * @param {object} args
  * @param {(args: string[]) => {done: Promise<{code: number, stdout: string, stderr: string}>, cancel: () => void}} args.startCli
  *   run this CLI as a child; `cancel` interrupts it
@@ -294,10 +317,12 @@ export function createFleetJobs({
         );
     }
 
-    function start(ownId, kind, opts, who) {
+    function start(ownId, kind, asked, who) {
+        const id = randomBytes(9).toString("base64url");
+        const opts = kind === "purge-media" && !asked.dryRun ? { operationId: id, ...asked } : asked;
         const args = ["--json", "--account", ownId, ...JOB_KINDS[kind](opts)];
         const job = {
-            id: randomBytes(9).toString("base64url"),
+            id,
             accountId: ownId,
             kind,
             state: "running",
@@ -352,6 +377,7 @@ export function createFleetJobs({
             const tail = String(r.stderr ?? "").trim();
             job.error = tail ? tail.slice(-500) : null;
             job.errorCode = reasonCode("failed", job.error);
+            if (job.kind === "purge-media") purgeEnd(job);
         }
         // A child that was killed never said how its restore ended.
         if (job.progress) {

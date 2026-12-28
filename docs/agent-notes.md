@@ -767,12 +767,25 @@ parameters on `/purge` it does not know; it answers 404 instead. Unlike the quot
 a newer message points at stays, checked again in the transaction that clears the pointer: the echo of an own message
 takes over the file of the row it replaces (`insertMessage`), so a file can change hands while the purge runs. A message's
 extra files (`_<n>_` names: a restored message's second attachment, `sync-media --thumbs`) are in no row; the sealed
-header's account and full message id tie them to it, the name alone does not. The quota purge still leaves them behind.
+header's account and full message id tie them to it, the name alone does not.
+The quota purge still leaves them behind.
 After it the folders are measured again (for a stopped account the saved usage is
-dropped first), because a console plans the next deletion by that figure and an old one would delete twice. For the same
-reason a caller that lost a daemon's purge and asks again with the same bounds within an hour gets the lost one's
-report. That memory is the daemon's: after a restart, or when only the last answer was lost, a retry is a new purge with
-the whole byte target.
+dropped first), because a console plans the next deletion by that figure and an old one would delete twice.
+
+**A purge asked for again deletes once: the operation id** (`src/core/media-purge-ledger.js`, `media-purges.json` in the
+account's folder). Matching a repeat by its bounds and by whether an answer was made failed three ways: made is not
+received, a count in between took the result's place, a restart forgot it. So the caller names the purge, and the record
+is on disk, written **before** the files go: a run records how far it may get (at most 64 steps), and after a kill what it
+was allowed and did not report counts as freed. It may then delete less than was asked, never more. A record that cannot be
+read or written refuses. A run its caller left (no question for a minute) may be continued under its id; a cancelled one
+may not. A caller that hears nothing says `PURGE_UNCONFIRMED`, never "stopped": the daemon deletes, not the caller.
+A new caller of `/purge-media` keeps one id for one intended deletion and repeats `start` with it.
+
+**What every deletion of stored media checks right before the file goes** (`purgeMedia`, `purgeOldestMessages` and
+`purgeThrough` in `storage-quota.js`, `purgeOldestMedia`): a regular file, not sealed for another account, not used by a
+message the rule does not reach; and the account's config reads (`CONFIG_UNREADABLE`), also when a daemon has older figures
+in memory. The rows and the file go in one transaction. Until 4.9.0 the quota and age rules deleted a forwarded file by its
+oldest message, though a newer one still showed it.
 
 **Whose media a figure counts: `src/core/media-usage.js`, the one rule.** An account's files can be in two places at
 once: `mcp start` saves into `media.downloadDir`, everything else (`listen`, `sync-media`, `msg media`) into
@@ -783,7 +796,8 @@ account counted a shared one once per member, and the purge then deleted a membe
 under its limit. Two rules follow for new code: a figure somebody deletes by is too low in doubt, never too high; and no
 measurement falls back to another folder because a config does not parse (`measureUsage` throws, a shared sum becomes
 unknown and keeps its clock). A saved usage carries `mediaRule`; one without it (4.8 and older) is measured again when
-the account has a second folder.
+the account has a second folder, or another account on the host saves into its own one. A member's saved figure of any rule
+is taken only while its config reads.
 
 Also moved here from AGENTS.md §1 to keep that file under its size budget: the unofficial-API disclaimer is
 deliberately suppressed for `oa` commands.

@@ -150,10 +150,11 @@ describe("db purge-media / db usage --media-days", () => {
         const args = [...at, "--json", "db", "purge-media", "--before", "2026-01-03", "--max-bytes", "5000"];
         const dry = await runCli([...args, "--dry-run"], options);
         assert.deepEqual([json(dry).files, json(dry).bytes, left().length], [2, 2000, 3]);
-        const run = await runCli([...args, "--yes"], options);
+        const run = await runCli([...args, "--yes", "--operation-id=-first-purge"], options);
         assert.equal(run.code, 0, run.all);
         const r = json(run);
         assert.deepEqual([r.files, r.bytes, r.reachedMax, r.via], [2, 2000, false, "local"]);
+        assert.equal(r.operationId, "-first-purge");
         assert.deepEqual(left(), [2]);
         initDb(getAccountDbPath(PM));
         for (let i = 0; i < 3; i++) assert.equal(getMessageById(`p${i}`).text, `photo ${i}`);
@@ -162,6 +163,15 @@ describe("db purge-media / db usage --media-days", () => {
         assert.deepEqual(after.mediaByDay, [{ day: "2026-01-03", bytes: 1000, files: 1 }]);
         assert.equal(after.usage.media, 1000);
         assert.equal(after.lastPurge.freedBytes, 2000);
+    });
+
+    it("the same --operation-id again tells what it did, with other bounds it is refused", async () => {
+        const args = [...at, "--json", "db", "purge-media", "--yes", "--operation-id=-first-purge"];
+        const again = await runCli([...args, "--before", "2026-01-03", "--max-bytes", "5000"], options);
+        assert.deepEqual([json(again).files, json(again).bytes], [2, 2000], again.all);
+        const other = await runCli([...args, "--before", "2026-01-04", "--max-bytes", "5000"], options);
+        assert.deepEqual([other.code, json(other).code], [1, "PURGE_ID_USED"], other.all);
+        assert.deepEqual(left(), [2]);
     });
 });
 

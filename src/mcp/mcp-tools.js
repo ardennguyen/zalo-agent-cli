@@ -1717,7 +1717,7 @@ export function registerTools(
         {
             title: "Send Zalo Message",
             description:
-                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). `styles` and `mentions` give an editor text as ranges. Reply: `quoteMsgId`. `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
+                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). Reply: `quoteMsgId`. `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -1801,7 +1801,9 @@ export function registerTools(
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()
-                        .describe("markdown (default) or plain (sent as written)"),
+                        .describe(
+                            "markdown (default; also `{red}x{/red}`, orange, yellow, green, big, huge, small, underline) or plain (as written)",
+                        ),
                     styles: z
                         .array(
                             z
@@ -1815,7 +1817,7 @@ export function registerTools(
                         .max(2000)
                         .optional()
                         .describe(
-                            "Styles of `text` as zalo_get_history returns them (UTF-16 offsets; implies plain). st, comma-joined: b i u s, c_db342e red, c_f27806 orange, c_f7b503 yellow, c_15a85f green, f_13 small, f_18 large, f_20 very large; whole lines, one range per item: lst_1 bullet, lst_2 numbered, ind_10 to ind_50 indent",
+                            "For an editor: `text`'s styles as zalo_get_history returns them (UTF-16 offsets; implies plain); codes: the zalo-messaging skill",
                         ),
                     mentions: z
                         .array(
@@ -2581,7 +2583,7 @@ export function registerTools(
         {
             title: "Get Zalo Message History",
             description:
-                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles`, `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
+                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles` (then `markdown`: the text with its lists and styles), `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),

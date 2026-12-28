@@ -21,6 +21,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   syntax `zalo_send_message` takes: in `zalo_get_history`, `zalo_get_messages`, `zalo_wait_for_message`, the webhook and
   `msg history --json`. `text` and `styles` do not change, and a message without styles has no such field.
 
+- An assistant learns the tags and `markdown` from the server's instructions, the tool texts and the `zalo-messaging`
+  skill, which has a new page with every mark, code and limit (`references/formatting.md`). On an account with agents and
+  a Zalo Bot, the rule about whose rights an agent acts with now comes before the bot's lines, so a client that cuts the
+  instructions at 4,096 characters keeps it.
+
 #### Changed
 
 - **Numbered lists.** Consecutive lines typed 1., 2., 3. become Zalo's own numbered list in `zalo_send_message` and

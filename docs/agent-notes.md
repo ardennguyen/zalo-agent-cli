@@ -1155,22 +1155,28 @@ bullets or headings, and the tool had no pass at all.
   comes back from Zalo in exactly that shape (checked live, both senders).
 - **`src/zalo/format/markdown.js` is conservative where Markdown is ambiguous**, because most text is not
   Markdown: `snake_case` (an underscore inside a word never opens emphasis), `2 * 3 * 4`, a lone `*`, an
-  unclosed `**` and `5 > 3` stay as written; an emphasis marker must hug its text. Ordered lists keep their
-  numbers as typed, as Zalo does, instead of relying on `lst_2` numbering; links become
+  unclosed `**` and `5 > 3` stay as written; an emphasis marker must hug its text. A numbered
+  list becomes `lst_2` only where Zalo's own count gives the numbers that were typed (`countedLines`: consecutive
+  lines, from 1, in one message); any other number stays typed. Links become
   `text (url)` because Zalo links a bare URL itself. An `@[uid]` mention token passes through whole, so
   `@[123](x)` is not read as a link.
 - **`src/zalo/format/ranges.js` is the other way in** (2026-12-26): `styles` and `mentions` as ranges, in the shape the
   history returns, for a client with its own editor. No conversion runs. A list item or an indent counts only for a line
   it wholly covers, so the assistant's mark on the first line grows that range instead of moving it (`shiftRight`); a
-  numbered list has no start number on the wire, so its numbers start again in the next part of a split text. One photo's
-  or a video's caption and a link carry no styles at Zalo: a styled photo or video caption goes first as its own text.
+  numbered list has no start number on the wire, so its numbers start again in the next part of a split text. A caption
+  carries no styles at Zalo: a styled one goes first as its own text, whatever it belongs to.
+- **`src/zalo/format/to-markdown.js` is the way back** (2026-12-28): `markdown` beside `styles` on a message read, since
+  `text` holds no bullet, number or color. Each line is converted again before it is returned, so what an agent copies
+  back gives the same message; a random round-trip test holds the two files together.
+- **A Zalo Bot takes the same ranges** as `text_styles` (`st` a list, `ind_1` where a message has `ind_10`). Its own
+  `parse_mode` was dropped: a mark in front of a heading, a tag it lacks and a cut inside a mark all broke there.
 - **Order: Markdown, then mentions, then `shiftStyles`.** The ranges are counted before `@[uid]` expands
   to a longer name, and `shiftStyles` (already used by `--md`) moves them across; a range spanning a
   mention grows with it.
 - **Defaults differ on purpose.** The tool defaults to `markdown` (what calls it is a model); the CLI to
   plain (what types into it is a person). `ZALO_SEND_FORMAT` moves either, an explicit `format` /
-  `--markdown` wins. `--md` is unchanged. Not converted: `link` captions (a different endpoint) and
-  `send-image`/`send-file` captions on the CLI; the tool converts a file's caption.
+  `--markdown` wins. `--md` reads the marks inside a line with the same code (`simpleMarkup`). Not converted: the
+  captions of `send-image`, `send-file`, `send-link` and `send-video` on the CLI; the tool converts every caption.
 - **Not verified by machine: how it looks.** The server accepts the ranges and echoes them back as
   `rtf`, which is all a test can see. That the bullets, indent (`ind_10` for a nested item) and heading
   size render as intended is for a person to confirm on a phone.

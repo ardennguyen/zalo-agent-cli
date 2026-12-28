@@ -6,9 +6,14 @@
  * switch is on and the peer is a stranger. This client follows it, using the
  * friend list this process already holds ({@link rememberFriends}: the MCP server loads it on start). A one-shot CLI
  * holds none: the cache is cold, so the indicator is sent and the reply says the check could not be made. Groups are
- * never checked.
+ * never checked, nor are My Documents, an Official Account and a bot: Zalo has none of them as strangers. An account
+ * whose kind is not known is checked as a person.
  */
+import { ACCOUNT_KIND, accountKind, canBeStranger } from "./account-kind.js";
 import { THREAD_TYPE } from "../zalo/enums.js";
+
+/** The destination kind of a page: what Zalo sends for an Official Account and a bot. */
+const DEST_PAGE = 5;
 
 /** The friend ids this process knows, or null while it knows none (cold). */
 let friends = null;
@@ -42,7 +47,8 @@ export function isKnownFriend(userId) {
  * Show the typing indicator in a conversation, unless it is a 1-1 with a stranger.
  *
  * Reply: `{success, threadId, threadType, friendCheck, note?}`; `friendCheck` is "friend", "unknown" (no friend list
- * in this process, sent anyway) or "group" (not checked).
+ * in this process, sent anyway), "group" (not checked), or the kind of an account that is no person: "myDocuments",
+ * "official" or "bot" (not checked).
  *
  * @param {object} api - logged-in session
  * @param {{threadId: string, type: 0|1, ownId?: string, file?: {folder?: boolean, clientId?: string,
@@ -53,8 +59,10 @@ export function isKnownFriend(userId) {
 export async function sendTyping(api, { threadId, type, ownId, file = null, isFriend = isKnownFriend }) {
     const id = String(threadId);
     const group = Number(type) === THREAD_TYPE.GROUP;
+    const { kind } = group ? { kind: null } : accountKind(id, { api });
     let friendCheck = "group";
-    if (!group) {
+    if (!canBeStranger(kind)) friendCheck = kind;
+    else if (!group) {
         const known = ownId && id === String(ownId) ? true : isFriend(id);
         if (known === false) {
             throw new Error(
@@ -66,7 +74,9 @@ export async function sendTyping(api, { threadId, type, ownId, file = null, isFr
     }
     const threadType = group ? THREAD_TYPE.GROUP : THREAD_TYPE.USER;
     if (file) await api.sendFileEvent(id, threadType, file);
-    else await api.sendTypingEvent(id, threadType);
+    else if (kind === ACCOUNT_KIND.OFFICIAL || kind === ACCOUNT_KIND.BOT) {
+        await api.sendTypingEvent(id, threadType, DEST_PAGE);
+    } else await api.sendTypingEvent(id, threadType);
     return {
         success: true,
         threadId: id,

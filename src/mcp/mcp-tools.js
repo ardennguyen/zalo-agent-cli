@@ -117,6 +117,8 @@ import { mutualGroupsOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { chatEventOf } from "../core/chat-events.js";
 import { storedBlockSharing } from "../core/block-sharing.js";
+import { accountKindFields } from "../core/account-kind.js";
+import { pictureOf } from "../core/pictures.js";
 import { strangerWarning } from "../core/stranger-rank.js";
 import { conversationDetails, listMarks, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
@@ -3420,7 +3422,9 @@ export function registerTools(
                 include: z
                     .array(z.enum(["state"]))
                     .optional()
-                    .describe("Adds archived, mutedUntil, labels, markedUnread, autoDeleteTtl, isFriend, mention"),
+                    .describe(
+                        "Adds archived, mutedUntil, labels, markedUnread, autoDeleteTtl, accountKind, isFriend, mention",
+                    ),
             }),
         },
         async ({ type, limit, include }) => {
@@ -3431,7 +3435,8 @@ export function registerTools(
                     .filter((t) => t.type !== "group" && !isBotId(t.threadId))
                     .map((t) => String(t.threadId));
                 const dmNames = new Map(dmIds.map((id) => [id, storedUserName(id)]));
-                const namesPending = askNames(api, dmIds, { stateFile: parkedNames() });
+                const kinds = include?.includes("state") ?? false;
+                const namesPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() });
                 const reads = readStatesOf(
                     api,
                     threads.map((t) => String(t.threadId)),
@@ -3445,7 +3450,7 @@ export function registerTools(
                     // A person no profile was read of (yet, or a deleted account) goes by their id here: that is no
                     // name, so the stored one (the title, `contacts`, the last name their messages carried) comes next.
                     const current = dmNames.get(id);
-                    const avatarUrl = nameCache?.avatarOf?.(id);
+                    const avatarUrl = pictureOf(id, { group: isGroup }) ?? nameCache?.avatarOf?.(id);
                     const members = isGroup ? Number(nameCache?.get(id)?.memberCount) : 0;
                     return {
                         threadId: id,
@@ -3461,7 +3466,7 @@ export function registerTools(
                         readState: describeReadState(reads.get(id)),
                         ...conversationDetails(t, { ownId: ownIdOf(api), read: reads.get(id), blocked }),
                         ...stateOf?.(id),
-                        ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id) })),
+                        ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id), api })),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
@@ -3764,7 +3769,7 @@ export function registerTools(
         {
             title: "Lookup Zalo User",
             description:
-                "Look up a Zalo user by `phone`, `username` or `userId`, or this account's own profile (`self: true`, with `myDocumentsId`). A user's `userId` is also the `threadId` of your DM with them. Replies include `mutualGroups`.",
+                "Look up a Zalo user by `phone`, `username` or `userId`, or this account's own profile (`self: true`, with `myDocumentsId`). `accountKind`: person, official, bot or myDocuments. A user's `userId` is also the `threadId` of your DM with them. Replies include `mutualGroups`.",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -3822,6 +3827,7 @@ export function registerTools(
                         userId: user?.uid || user?.userId || null,
                         // Alias first, as Zalo shows the person to this account (src/core/contact-names.js).
                         ...(await foundUserNames(api, found, user)),
+                        ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
                         mutualGroups: await shared(found),
                         user: user || null,
@@ -3836,6 +3842,7 @@ export function registerTools(
                         userId: user?.uid || user?.userId || null,
                         // Alias first, as Zalo shows the person to this account (src/core/contact-names.js).
                         ...(await foundUserNames(api, found, user)),
+                        ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
                         mutualGroups: await shared(found),
                         user: user || null,
@@ -3852,6 +3859,7 @@ export function registerTools(
                     displayName: personNameFields(userId, changed).displayName ?? (cachedDisplayName(userId) || null),
                     avatar: changed?.avatar || null,
                     mutualGroups: await shared(userId),
+                    ...accountKindFields(userId, { api, profile: changed }),
                     ...(await strangerWarning(api, userId, changed)),
                     profile: changed || info || null,
                 });

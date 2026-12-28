@@ -549,6 +549,14 @@ export function initDb(dbPath) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS user_profile_names (userId TEXT PRIMARY KEY, zaloName TEXT, displayName TEXT, updatedAt INTEGER)",
     );
+    // Each user's profile `type`, as the last profile read gave it: what tells a person from an Official Account and a
+    // bot (./account-kind.js). Kept by daemons.
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS user_profile_types (userId TEXT PRIMARY KEY, type INTEGER NOT NULL, updatedAt INTEGER)",
+    );
+    // The picture's address of each user (bare id) and group (`g<id>`), as the last read that carried it gave it
+    // (./pictures.js). Kept by daemons.
+    db.exec("CREATE TABLE IF NOT EXISTS profile_pictures (id TEXT PRIMARY KEY, url TEXT NOT NULL, updatedAt INTEGER)");
     // The unread count of every row of a conversation list, and which unread message names the account: reading (and
     // decrypting) each unread message took seconds with tens of thousands of them. After the repairs that add columns
     // and rewrite rows; built once on an existing database, in one pass over the messages.
@@ -4098,6 +4106,72 @@ export function getUserProfileNames() {
         map.set(String(r.userId), { zaloName: r.zaloName, displayName: r.displayName });
     }
     return map;
+}
+
+/**
+ * Write the profile types reads gave (./contact-names.js): one row per user, replaced.
+ *
+ * @param {Map<string, number>} changes
+ */
+export function writeUserProfileTypes(changes) {
+    if (!db) throw new Error("Database not initialized");
+    if (!changes?.size) return;
+    const now = Date.now();
+    const upsert = db.prepare(
+        `INSERT INTO user_profile_types (userId, type, updatedAt) VALUES (?, ?, ?)
+         ON CONFLICT(userId) DO UPDATE SET type = excluded.type, updatedAt = excluded.updatedAt`,
+    );
+    db.transaction(() => {
+        for (const [id, type] of changes) upsert.run(String(id), type, now);
+    })();
+}
+
+/**
+ * The profile types the last profile reads gave.
+ *
+ * @returns {Map<string, number>} userId -> `type`
+ */
+export function getUserProfileTypes() {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db.prepare("SELECT userId, type FROM user_profile_types").all();
+    return new Map(rows.map((r) => [String(r.userId), Number(r.type)]));
+}
+
+/**
+ * Write the pictures reads gave (./pictures.js): one row per user or group, replaced; one without a picture goes.
+ *
+ * @param {Map<string, string|null>} changes - id (`g<id>` for a group) -> the address, null for none
+ */
+export function writeProfilePictures(changes) {
+    if (!db) throw new Error("Database not initialized");
+    if (!changes?.size) return;
+    const now = Date.now();
+    const upsert = db.prepare(
+        `INSERT INTO profile_pictures (id, url, updatedAt) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET url = excluded.url, updatedAt = excluded.updatedAt`,
+    );
+    const drop = db.prepare("DELETE FROM profile_pictures WHERE id = ?");
+    db.transaction(() => {
+        for (const [id, url] of changes) {
+            if (url) upsert.run(String(id), url, now);
+            else drop.run(String(id));
+        }
+    })();
+}
+
+/**
+ * The pictures the last reads gave.
+ *
+ * @returns {Map<string, string>} id (`g<id>` for a group) -> the address
+ */
+export function getProfilePictures() {
+    if (!db) throw new Error("Database not initialized");
+    return new Map(
+        db
+            .prepare("SELECT id, url FROM profile_pictures")
+            .all()
+            .map((r) => [String(r.id), r.url]),
+    );
 }
 
 /**

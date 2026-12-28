@@ -3,7 +3,7 @@
  * stickers, reactions, delete, forward, pin.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { withUserIdHint } from "../core/user-id-hint.js";
 import { basename, extname, resolve, join } from "path";
 import { InvalidArgumentError } from "commander";
@@ -64,8 +64,7 @@ import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
 import { findNonMembers } from "../core/known-ids.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { sendTyping } from "../core/typing.js";
-import { reportMessages } from "../core/report-evidence.js";
-import { stripImageMetadata } from "../zalo/strip-metadata.js";
+import { reportMessages, reportPictures } from "../core/report-evidence.js";
 import { leftUnreadReply, seenMessages } from "../core/receipts.js";
 import { cloudPlaceOf } from "../core/cloud-place.js";
 
@@ -231,22 +230,6 @@ function historyRow(data, threadId) {
         has_attachment: info.hasAttachment ? 1 : 0,
         raw_data: info.raw,
     };
-}
-
-/** The picture types a report takes, by extension. */
-const REPORT_IMAGE_TYPE = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
-
-/**
- * A local picture as evidence for a report, without what the camera wrote into it.
- *
- * @param {string} path
- * @returns {{name: string, type: string, bytes: Uint8Array}}
- */
-function reportImage(path) {
-    const type = REPORT_IMAGE_TYPE[extname(path).toLowerCase()];
-    if (!type) throw new Error(`${basename(path)} is not a jpg, png or webp picture. Nothing was sent.`);
-    const bytes = readFileSync(resolve(path));
-    return { name: basename(path), type, bytes: stripImageMetadata(bytes)?.bytes ?? bytes };
 }
 
 /**
@@ -2280,7 +2263,7 @@ export function registerMsgCommands(program) {
                     initDb(getAccountDbPath(getOwnId()));
                     options.messages = reportMessages(threadId, opts.msgId, getOwnId());
                 }
-                if (opts.image) options.images = opts.image.map(reportImage);
+                if (opts.image) options.images = reportPictures(getApi(), opts.image);
                 const result = await getApi().sendReport(options, threadId, type);
                 output(result, program.opts().json, () => success(`Report sent (id ${result?.reportId ?? "?"})`));
             } catch (e) {

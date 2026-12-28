@@ -180,7 +180,12 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
             groups: from(num(invite?.max_invite), 10),
         },
         group: { members: from(num(s.group?.max_member), 100) },
-        report: { messages: from(num(f.report_v2?.max_msg_attach), 10) },
+        report: {
+            messages: from(num(f.report_v2?.max_msg_attach), 10),
+            pictures: from(num(f.report_v2?.max_img_attach), 5),
+            pictureBytes: from(num(f.report_v2?.max_img_file_size), 1_048_576),
+            pictureSide: from(num(f.report_v2?.max_img_dim), 2560),
+        },
         friends: fromRow(count(row.contact?.limit_num_friend)),
         groupsJoined: fromRow(count(row.group?.limit_group_joined)),
         communitiesOwned: fromRow(count(row.group?.quota_community_owner)),
@@ -219,6 +224,7 @@ const CHECKS = {
     inviteGroups: [(l) => l.invite.groups, "One invitation", "groups"],
     autoReplyPeople: [(l) => l.autoReplies.people, "An auto-reply rule", "chosen people"],
     reportMessages: [(l) => l.report.messages, "A report", "messages"],
+    reportPictures: [(l) => l.report.pictures, "A report", "pictures"],
 };
 
 const sizeOf = (check, v) => {

@@ -10,7 +10,7 @@ import { assertWithin } from "../core/account-limits.js";
 import { getMessages, getOrphanThreads, markThreadGone } from "../core/db.js";
 import { emitConversationGone } from "../core/conversation-gone.js";
 import { markConversationRead, seenMessages, unreadMarkAnchor } from "../core/receipts.js";
-import { reportMessages } from "../core/report-evidence.js";
+import { reportMessages, reportPictures } from "../core/report-evidence.js";
 import { sendTyping } from "../core/typing.js";
 import { setBlockSharing } from "../core/block-sharing.js";
 import { pinnedEntries } from "../core/sync-v2/conv-state.js";
@@ -26,6 +26,7 @@ import {
     setConversationPinned,
 } from "../core/conversation-actions.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
+import { fileIdSchema, withFiles } from "./file-input.js";
 import { allowUnknownInput } from "./known-id-guard.js";
 import { pinFailure, pinFailureLine, withoutHidden } from "../core/hidden-chats.js";
 import { changeHiddenPin, readHidden, resetHiddenPinAndDelete } from "../core/hidden-chat-actions.js";
@@ -588,12 +589,18 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
             const options = parseReportReason(a.reason, a.content);
-            if (a.msgIds && ctx.threadTypeName(type) === "group") {
-                throw new Error("msgIds are evidence for a person's report, not a group's.");
+            if ((a.msgIds || a.files) && ctx.threadTypeName(type) === "group") {
+                throw new Error("msgIds and files are evidence for a person's report, not a group's.");
             }
             if (a.msgIds) assertWithin(ctx.api, { reportMessages: a.msgIds });
             if (a.msgIds) options.messages = reportMessages(a.threadId, a.msgIds, ctx.ownId());
-            const res = await ctx.api.sendReport(options, a.threadId, type);
+            const send = () => ctx.api.sendReport(options, a.threadId, type);
+            const res = a.files
+                ? await withFiles(a.files.map(asFileItem), "files", ctx, (paths) => {
+                      options.images = reportPictures(ctx.api, paths);
+                      return send();
+                  })
+                : await send();
             return {
                 success: true,
                 threadId: a.threadId,
@@ -603,6 +610,9 @@ export const CONVERSATION_ACTIONS = {
         },
     },
 };
+
+/** A picture named by one string: an upload's id, else a path. */
+const asFileItem = (v) => (fileIdSchema().safeParse(v).success ? { fileId: v } : v);
 
 /** The conversations `forget` removes: the one named, or every orphan in the cache. */
 function forgetTargets(a) {
@@ -651,6 +661,12 @@ export const CONVERSATION_META = {
                 .max(50)
                 .optional()
                 .describe("seen: cached messages (default: newest); report: theirs (max 10)"),
+            files: z
+                .array(z.string().min(1))
+                .min(1)
+                .max(20)
+                .optional()
+                .describe("report: pictures of a person's, each a fileId (zalo_file) or a local path"),
             enabled: z.boolean().optional().describe("block_sharing: on or off"),
             confirm: confirmInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),
             dryRun: dryRunInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),

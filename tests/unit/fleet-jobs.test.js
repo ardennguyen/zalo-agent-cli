@@ -130,6 +130,64 @@ describe("account jobs", () => {
         }
     });
 
+    it("purge-media runs `db purge-media` with both bounds, answers 202, and shows the bytes freed", async () => {
+        const { call, started, settled } = await rig();
+        const body = { kind: "purge-media", before: "2026-01-02", maxBytes: 42 };
+        const r = await call(`/accounts/${A}/jobs`, { method: "POST", body });
+        assert.equal(r.status, 202);
+        assert.equal(r.body.state, "running");
+        assert.equal(r.body.phonePrompt, false);
+        assert.deepEqual(r.body.params, { before: "2026-01-02", maxBytes: 42 });
+        const args = ["--json", "--account", A, "db", "purge-media", "--before", "2026-01-02", "--max-bytes", "42"];
+        assert.deepEqual(started[0].args, [...args, "--yes"]);
+        started[0].onProgress({ type: "progress", progress: { phase: "running", percent: 50, done: 21, total: 42 } });
+        const at = (await call(`/accounts/${A}/jobs/${r.body.id}`)).body.progress;
+        assert.deepEqual([at.done, at.total, at.percent], [21, 42, 50]);
+        const second = await call(`/accounts/${A}/jobs`, { method: "POST", body });
+        assert.equal(second.body.code, "JOB_RUNNING", "one at a time per account");
+        started[0].settle({ code: 0, stdout: '{"files":1,"bytes":42}', stderr: "" });
+        await settled();
+        const done = (await call(`/accounts/${A}/jobs/${r.body.id}`)).body;
+        assert.deepEqual([done.state, done.result.bytes, done.progress.phase], ["succeeded", 42, "done"]);
+        const dry = await call(`/accounts/${B}/jobs`, { method: "POST", body: { ...body, dryRun: true } });
+        assert.equal(dry.status, 202);
+        assert.equal(started[1].args.at(-1), "--dry-run");
+    });
+
+    it("purge-media with a missing or wrong bound starts nothing: it never means everything", async () => {
+        const { call, started } = await rig();
+        const good = { before: "2026-01-02", maxBytes: 42 };
+        const bad = [
+            {},
+            { before: good.before },
+            { maxBytes: 42 },
+            ...[
+                null,
+                "",
+                "all",
+                "2026-02-30",
+                "2026-1-2",
+                "2026-01-02T00:00:00Z",
+                "9999-01-01",
+                "1970-01-01",
+                20260102,
+                [],
+            ].map((before) => ({ before, maxBytes: 42 })),
+            ...[null, 0, -1, 1.5, "42", "", 1e300, true, [42]].map((maxBytes) => ({ before: good.before, maxBytes })),
+            { ...good, dryRun: "yes" },
+            { ...good, days: 3 },
+            { ...good, force: true },
+        ];
+        for (const b of bad) {
+            const r = await call(`/accounts/${A}/jobs`, { method: "POST", body: { kind: "purge-media", ...b } });
+            assert.equal(r.status, 400, JSON.stringify(b));
+        }
+        // The other purge, sent with these bounds by mistake, would run by the quota's rules.
+        const other = await call(`/accounts/${A}/jobs`, { method: "POST", body: { kind: "purge", ...good } });
+        assert.equal(other.body.code, "INVALID_JOB_OPTIONS");
+        assert.equal(started.length, 0);
+    });
+
     it("a sync can be forced or run only some stages; sync-media can retry dead links and read zCloud", async () => {
         const { call, started } = await rig({ maxRunning: 3 }); // three jobs stay running here: a third slot, not a 429
         const forced = await call(`/accounts/${A}/jobs`, { method: "POST", body: { kind: "sync", force: true } });

@@ -2386,6 +2386,46 @@ export function getDownloadedMediaBefore(before, threadId = null) {
 }
 
 /**
+ * The rows that point at a downloaded file and have a date, a page at a time: what the media purge and its count per day
+ * walk (./media-purge.js). Both orders are searches of the partial index `idx_messages_localpath`, never of the table.
+ */
+export const STORED_MEDIA_SQL = Object.freeze({
+    oldestFirst:
+        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp >= ? " +
+        "AND timestamp < ? AND (timestamp > ? OR rowid > ?) ORDER BY timestamp ASC, rowid ASC LIMIT ?",
+    newestFirst:
+        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp > 0 " +
+        "AND timestamp <= ? AND (timestamp < ? OR rowid < ?) ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+});
+
+/**
+ * A page of the stored media before a time, oldest first.
+ *
+ * @param {{after?: {timestamp: number, r: number}|null, before: number, limit: number}} o - `after`: the last row of
+ *   the page before; `before`: epoch ms, exclusive
+ * @returns {Array<{r: number, msgId: string, timestamp: number, localPath: string}>}
+ */
+export function storedMediaOldestFirst({ after = null, before, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    // Never "no bound": a bound that is not a time is a mistake of the caller's, not a wish for everything.
+    if (!Number.isFinite(before)) throw new Error("the stored media before a time needs that time");
+    const at = after?.timestamp ?? 1;
+    return db.prepare(STORED_MEDIA_SQL.oldestFirst).all(at, before, at, after?.r ?? -1, limit);
+}
+
+/**
+ * A page of the stored media, newest first.
+ *
+ * @param {{below?: {timestamp: number, r: number}|null, limit: number}} o - `below`: the last row of the page before
+ * @returns {Array<{r: number, msgId: string, timestamp: number, localPath: string}>}
+ */
+export function storedMediaNewestFirst({ below = null, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    const at = below?.timestamp ?? Number.MAX_SAFE_INTEGER;
+    return db.prepare(STORED_MEDIA_SQL.newestFirst).all(at, at, below?.r ?? Number.MAX_SAFE_INTEGER, limit);
+}
+
+/**
  * Conversations the account no longer has that are still cached here: a
  * dispersed group, a deleted chat, a group you left or were removed from.
  *

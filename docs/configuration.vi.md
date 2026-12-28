@@ -83,6 +83,8 @@ Ba nơi ghi, cùng một cách kiểm tra:
    mà fleet controller đọc (`quota-state.json`) cũng theo kịp. `usage.measuredAt` (ms tính từ epoch) cho biết lần duyệt thư mục gần nhất, `usage.stale: true` cho biết một lượt
    mới đang chạy; lần gọi đầu tiên sau khi daemon khởi động mà chưa có con số đã lưu thì chờ lượt duyệt đầu tiên.
    `zalo_profile` `usage` và `account status` đọc cùng con số này.
+   `?media=days` thêm `mediaByDay: [{day, bytes, files}]` vào tài khoản: ảnh và tệp đã lưu theo ngày UTC của tin nhắn, cũ
+   nhất trước (một tệp mà nhiều tin nhắn cùng dùng chỉ tính một lần, vào ngày của tin nhắn mới nhất).
 2. **`zalo-agent policy set|unset <key> [<value>] [--tenant <id>|--user <id>] [--if-match <rev>]`** (và `policy get
    [key] [--effective]`): đi qua daemon đang chạy của tài khoản (áp dụng ngay), nếu không thì ghi vào tệp cho lần khởi
    động sau.
@@ -309,7 +311,8 @@ Các route của admin API (cùng thông tin xác thực admin; mọi lần từ
     `webhook.secret.rotate`, ...) và id bị tác động, không bao giờ có giá trị.
 
 Fleet controller có thêm `GET /zalo/admin/usage` (dung lượng của mọi tài khoản, cộng theo người dùng và tenant so với
-giới hạn, và đĩa) và `GET /zalo/admin/routes` (id tài khoản -> port loopback và đường dẫn `/a/<id>`, các rewrite cho
+giới hạn, và đĩa), `GET /zalo/admin/accounts/<ownId>/usage` (của một tài khoản, đang chạy hay đã dừng, cả với
+`?media=days`) và `GET /zalo/admin/routes` (id tài khoản -> port loopback và đường dẫn `/a/<id>`, các rewrite cho
 OAuth discovery, các đường dẫn phải chặn, và với `--domain` là Caddyfile mà `fleet generate --domain` viết) cho một host
 agent quản reverse proxy; bản thân controller không sửa cấu hình proxy nào. Một lần thêm bằng QR
 (`POST /zalo/admin/accounts/qr`) bị từ chối trước khi đăng nhập bắt đầu với người dùng không tồn tại

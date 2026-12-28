@@ -31,7 +31,7 @@ Engine do dự án tự viết theo giao thức của Zalo (từ 3.0, không cò
 > zalo-mcp init --skills agents --scope user   # ~/.agents/skills (Codex, Antigravity)
 > clawhub install zalo-agent               # OpenClaw: skill dùng CLI
 > ```
-> 27 nhóm lệnh · 358 lệnh · listen mode + webhook · 60+ ngân hàng VN · đa tài khoản + proxy
+> 27 nhóm lệnh · 359 lệnh · listen mode + webhook · 60+ ngân hàng VN · đa tài khoản + proxy
 > Xem [docs/skills.vi.md](docs/skills.vi.md) · [Hướng dẫn CLI](docs/cli-guide.md) · [Tham chiếu lệnh đầy đủ](skills/zalo-cli/references/commands.md) · [Eval scenarios](tests/evals/eval-scenarios.md)
 
 > [!NOTE]
@@ -155,7 +155,7 @@ Tất cả lệnh hỗ trợ `--json`. Tài liệu đầy đủ: **[Wiki](https:
 | `catalog` | 11 | zBusiness — danh mục sản phẩm | [zBusiness](https://github.com/ardennguyen/zalo-agent-cli/wiki/zBusiness) |
 | `bank` | 5 | Tài khoản ngân hàng đã lưu, danh sách ngân hàng được hỗ trợ | [Ngân hàng](https://github.com/ardennguyen/zalo-agent-cli/wiki/Ng%C3%A2n-H%C3%A0ng) |
 | `cloud` | 8 | Chỉ mục zCloud cục bộ: tổng quan, kế hoạch dọn dẹp, dọn dẹp (`apply --yes`), tải một mục về; khóa zCloud lấy từ điện thoại (`key status\|devices\|setup\|forget`) | [Tham chiếu lệnh](skills/zalo-cli/references/cloud.md) |
-| `db` | 6 | Cơ sở dữ liệu tin nhắn đã mã hóa: truy vấn SQL chỉ-đọc (`query`), sao lưu mã hóa (`backup`), xuất bản sao (`export`: mã hóa bằng mật khẩu, hoặc `--plaintext` cần `--yes`), kiểm tra toàn vẹn (`verify`), dung lượng và hạn mức (`usage`), dọn theo hạn mức/thời hạn lưu (`purge`); chat ẩn chỉ hiện khi có mã PIN | [Bộ nhớ đệm & Đồng bộ](https://github.com/ardennguyen/zalo-agent-cli/wiki/B%E1%BB%99-Nh%E1%BB%9B-%C4%90%E1%BB%87m-&-%C4%90%E1%BB%93ng-B%E1%BB%99) |
+| `db` | 7 | Cơ sở dữ liệu tin nhắn đã mã hóa: truy vấn SQL chỉ-đọc (`query`), sao lưu mã hóa (`backup`), xuất bản sao (`export`: mã hóa bằng mật khẩu, hoặc `--plaintext` cần `--yes`), kiểm tra toàn vẹn (`verify`), dung lượng và hạn mức (`usage`), dọn theo hạn mức/thời hạn lưu (`purge`), xóa riêng ảnh và tệp cũ nhất (`purge-media`); chat ẩn chỉ hiện khi có mã PIN | [Bộ nhớ đệm & Đồng bộ](https://github.com/ardennguyen/zalo-agent-cli/wiki/B%E1%BB%99-Nh%E1%BB%9B-%C4%90%E1%BB%87m-&-%C4%90%E1%BB%93ng-B%E1%BB%99) |
 | `listen` | 1 | Lắng nghe real-time, webhook, JSONL, ghi vào cache cục bộ | [Lắng nghe](https://github.com/ardennguyen/zalo-agent-cli/wiki/L%E1%BA%AFng-Nghe) |
 | `fleet` | 8 | Chạy nhiều tài khoản trên một máy: bảng cổng, một bảng trạng thái, khởi động/dừng/khởi động lại theo lô (qua systemd khi có unit), dọn dữ liệu theo lịch (`purge`), sinh file systemd/Caddy cho VPS (`generate`), API vòng đời tài khoản kèm thêm tài khoản bằng QR (`serve`) | [Tham chiếu lệnh](skills/zalo-cli/references/fleet.md) |
 | `policy` | 4 | Chính sách runtime đổi được khi server đang chạy (`get`, `set`, `unset`) và token của admin API (`token --rotate`) | [Cấu hình](docs/configuration.vi.md) |
@@ -173,7 +173,7 @@ Xem thêm: [Đa tài khoản & Proxy](https://github.com/ardennguyen/zalo-agent-
 
 - Đăng nhập QR qua HTTP server tự động (browser + terminal), báo ngay khi bị **từ chối trên điện thoại** thay vì treo tới khi mã hết hạn; trang QR báo đăng nhập thành công hay thất bại, và mã hết hạn có nút "Lấy mã mới"
 - Đa tài khoản với proxy riêng biệt (1:1), device fingerprint riêng cho từng tài khoản; chạy **nhiều tài khoản live đồng thời** (mỗi tài khoản một tiến trình `mcp start` hoặc `listen` kèm `--account <ID>`, và truyền `--account <ID>` / `ZALO_ACCOUNT` trên mọi lệnh CLI mà không ghi đè `accounts.json`)
-- **358 lệnh** phủ hết tính năng Zalo cá nhân, cùng API chính thức OA, ZBS, Social API và Zalo Bot
+- **359 lệnh** phủ hết tính năng Zalo cá nhân, cùng API chính thức OA, ZBS, Social API và Zalo Bot
 - **Zalo Bot** (`bot …`, Bot API chính thức) — nhiều bot theo tên, token được niêm phong và không bao giờ hiện ra, gửi văn bản/ảnh/tệp/tin thoại/sticker, long polling, webhook có secret; daemon MCP của tài khoản chạy bot bên cạnh phiên cá nhân (tin bot đến agent, agent trả lời bằng `zalo_send_message`); xem [docs/zalo-bot.vi.md](docs/zalo-bot.vi.md)
 - **Zalo Official Account (OA) API và ZBS Template Message** — OAuth login, tin tư vấn, người dùng, tag, bài viết, nhóm chat GMF, gọi thoại, tin template qua SĐT hoặc UID, webhook listener, multi-OA
 - **MCP server** (stdio + HTTP/HTTPS + OAuth 2.0) — 39 tools cho Claude Code, Gemini và các MCP client: đọc, chờ tin nhắn đến (`zalo_wait_for_message`), gửi (văn bản, đính kèm file/ảnh trên máy, link preview, danh thiếp, vào My Documents, đánh dấu Quan trọng/Khẩn cấp), tìm kiếm tin nhắn trong cache, tra cứu người dùng, gắn/gỡ nhãn hội thoại (`zalo_label`), quản lý bạn bè và lời mời kết bạn (`zalo_friend`), quản trị nhóm đầy đủ (`zalo_group`), cài đặt hội thoại (`zalo_conversation`), hồ sơ (`zalo_profile`), trả lời tự động, tin nhắn nhanh, catalog, tài khoản ngân hàng, chỉ mục zCloud, sticker và link, thả cảm xúc, thu hồi, chuyển tiếp, xóa tin, nhắc hẹn, ghi chú/ghim tin, bình chọn, xem thành viên nhóm, liệt kê hội thoại gần đây và kiểm tra độ đầy đủ của cache; mọi lệnh CLI của tài khoản cá nhân đều có hành động MCP tương ứng
@@ -254,7 +254,7 @@ Its engine is this project's own implementation of Zalo's protocol (since 3.0, n
 > zalo-mcp init --skills agents --scope user     # ~/.agents/skills (Codex, Antigravity)
 > clawhub install zalo-agent                     # OpenClaw: the CLI skill
 > ```
-> 27 command groups · 358 commands · listen mode + webhook · 60+ VN banks · multi-account + proxy
+> 27 command groups · 359 commands · listen mode + webhook · 60+ VN banks · multi-account + proxy
 > See [docs/skills.md](docs/skills.md) · [CLI guide](docs/cli-guide.md) · [Full command reference](skills/zalo-cli/references/commands.md) · [Eval scenarios](tests/evals/eval-scenarios.md)
 
 > [!NOTE]
@@ -344,7 +344,7 @@ Full docs: **[Wiki](https://github.com/ardennguyen/zalo-agent-cli/wiki)** · [Fu
 | `catalog` | 11 | zBusiness catalogs & products | [Catalog](https://github.com/ardennguyen/zalo-agent-cli/wiki/Catalog) |
 | `bank` | 5 | Saved bank accounts, supported banks | [Bank](https://github.com/ardennguyen/zalo-agent-cli/wiki/Bank) |
 | `cloud` | 8 | The local zCloud index: summary, cleanup plan, the cleanup (`apply --yes`), download one item; the zCloud key from the phone (`key status\|devices\|setup\|forget`) | [Command reference](skills/zalo-cli/references/cloud.md) |
-| `db` | 6 | The encrypted message database: read-only SQL (`query`), encrypted backup (`backup`), copies (`export`: password-encrypted, or `--plaintext` with `--yes`), integrity check (`verify`), storage and quota (`usage`), quota/retention purge (`purge`); hidden chats only with the PIN | [Local Cache & Sync](https://github.com/ardennguyen/zalo-agent-cli/wiki/Local-Cache-&-Sync) |
+| `db` | 7 | The encrypted message database: read-only SQL (`query`), encrypted backup (`backup`), copies (`export`: password-encrypted, or `--plaintext` with `--yes`), integrity check (`verify`), storage and quota (`usage`), quota/retention purge (`purge`), the oldest photos and files alone (`purge-media`); hidden chats only with the PIN | [Local Cache & Sync](https://github.com/ardennguyen/zalo-agent-cli/wiki/Local-Cache-&-Sync) |
 | `listen` | 1 | Real-time listener, webhook, JSONL, local cache writes | [Listener](https://github.com/ardennguyen/zalo-agent-cli/wiki/Listener) |
 | `fleet` | 8 | Run many accounts on one machine: port table, one status table, batched start/stop/restart (through systemd when a unit runs the account), a purge for a timer (`purge`), the VPS's systemd/Caddy files (`generate`), the account-lifecycle API with QR add (`serve`) | [Command reference](skills/zalo-cli/references/fleet.md) |
 | `policy` | 4 | The runtime policy a running server takes without a restart (`get`, `set`, `unset`) and the admin API's token (`token --rotate`) | [Configuration](docs/configuration.md) |
@@ -360,7 +360,7 @@ See also: [Multi-Account & Proxy](https://github.com/ardennguyen/zalo-agent-cli/
 
 - QR login over an auto-started HTTP server (browser + terminal), reporting a **decline on the phone** immediately instead of hanging until the code expires; the QR page says whether the login succeeded or failed, and an expired code has a "Get a new code" button
 - Multi-account with a dedicated proxy (1:1) and a per-account device fingerprint; run **multiple live accounts simultaneously** (one `mcp start` or `listen` process per account with `--account <ID>`, plus `--account <ID>` / `ZALO_ACCOUNT` on any CLI command without mutating `accounts.json`)
-- **358 commands** covering the personal-account Zalo surface plus the official OA, ZBS, Social and Zalo Bot APIs
+- **359 commands** covering the personal-account Zalo surface plus the official OA, ZBS, Social and Zalo Bot APIs
 - **Zalo Bot** (`bot …`, the official Bot API) — several bots by name, tokens sealed and never shown, text/photo/file/voice/sticker sends, long polling, a webhook with a secret; an account's MCP daemon runs its bots beside the personal session (bot messages reach the agents, who answer with `zalo_send_message`); see [docs/zalo-bot.md](docs/zalo-bot.md)
 - **Zalo Official Account (OA) API and ZBS Template Message** — OAuth login, consultation messages, users, tags, articles, GMF group chats, voice calls, template messages by phone number or UID, webhook listener, multi-OA
 - **MCP server** (stdio + HTTP/HTTPS + OAuth 2.0) — 39 tools for Claude Code, Gemini and other MCP clients: read, wait for incoming messages (`zalo_wait_for_message`), send (text, local file/image attachments, link previews, contact cards, to My Documents too, marked Important/Urgent), search cached messages, look up users, manage conversation labels (`zalo_label`), friends and friend requests (`zalo_friend`), full group administration (`zalo_group`), conversation settings (`zalo_conversation`), the profile (`zalo_profile`), auto-replies, quick messages, the catalog, bank accounts, the zCloud index, stickers and links, react, recall, forward, delete, reminders, group notes/pins, group polls, list a group's members, list recent conversations, and check how complete the cache is; every personal CLI command has an MCP action

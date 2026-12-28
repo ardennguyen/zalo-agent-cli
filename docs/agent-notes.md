@@ -116,7 +116,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 
 | Invariant | Current | Source of truth | How to check |
 |---|---|---|---|
-| CLI commands | **358** invokable leaves (249 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
+| CLI commands | **359** invokable leaves (250 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
@@ -758,6 +758,14 @@ Over a quota, caching goes on (zCloud's model): the purge runs only after `quota
 then oldest messages, until usage (the database's pages in use, media files, the outbox) is at or under the limit.
 A tenant spread over several hosts is summed per host only: the console reads `/zalo/admin/usage` and pushes
 per-account caps.
+
+**`db purge-media` (2026-12-28) is the same writer, asked for by a console with its own storage levels**
+(`src/core/media-purge.js`): files only, by a day and a number of bytes, blind to every quota clock, no retention floor.
+It leaves what the quota purge leaves (`localPath` NULL, `mediaPrunedAt` set), so every reader already knows the result.
+It has its own channel route, `/purge-media`, because a daemon from before it would have run the whole quota purge for
+parameters on `/purge` it does not know; it answers 404 instead. Unlike the quota purge it checks who else uses a file: one
+a newer message points at stays. After it the folders are measured again (for a stopped account the saved usage is
+dropped first), because a console plans the next deletion by that figure and an old one would delete twice.
 
 Also moved here from AGENTS.md §1 to keep that file under its size budget: the unofficial-API disclaimer is
 deliberately suppressed for `oa` commands.

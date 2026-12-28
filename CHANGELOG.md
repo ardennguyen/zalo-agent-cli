@@ -9,6 +9,25 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **Free space without losing a message: `db purge-media --before <day> --max-bytes <n>`**, and the account job
+  `{"kind": "purge-media", "before": "2026-01-02", "maxBytes": 500000000}` on the fleet controller. It deletes the
+  oldest stored photos and files of messages before a UTC day until so many bytes are freed. Messages and their text
+  stay, and no quota, grace period or retention rule is looked at. A file that a newer message still uses is kept.
+  `--dry-run` (`dryRun: true`) counts. Both arguments are required, and a wrong one is refused.
+- **Stored media by day.** `GET /zalo/admin/usage?media=days` and `db usage --media-days` add
+  `mediaByDay: [{day, bytes, files}]`. Without the parameter the answer is unchanged.
+- **Stopped accounts, on the fleet controller, without logging in to Zalo.** `GET /zalo/admin/accounts/<ownId>/usage`
+  (also with `?media=days`) reads one account's storage, running or stopped, and
+  `POST /zalo/admin/accounts/<ownId>/export` exports a stopped account's data; the controller hands out the file.
+  Hidden chats are always left out of such an export.
+- `db export --no-login` never starts a Zalo session: which chats are hidden comes from the list kept on this machine.
+
+#### Fixed
+
+- `db usage` counted no media when `media.downloadDir` in `mcp-config.json` keeps it outside the account's folder.
+
 ## [4.8.0] — 2026-12-28
 
 #### Added

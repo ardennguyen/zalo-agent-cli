@@ -202,6 +202,7 @@ const CLI_ONLY = {
     "policy token": "makes the admin API's own credential: an operator's step, never handed to an agent",
     "db purge":
         "deletes cached data for good under the quota and retention rules: an operator's step, never an agent's",
+    "db purge-media": "deletes stored photos and files for good: an operator's or a console's step, never an agent's",
     "profile lost-focus": "a client-presence signal, meaningless for a server",
     listen: "the MCP server is itself the listener (zalo_get_messages, zalo_wait_for_message)",
     "mcp start": "starts the MCP server",

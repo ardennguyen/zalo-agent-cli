@@ -1,0 +1,170 @@
+/**
+ * "Export my data" for an account whose daemon is stopped: the export jobs of ./data-export.js, served by the fleet
+ * controller. A running account's own server builds its exports and serves their links; a stopped one has no server, so
+ * here the build is a child of this CLI (`db export --no-login`: the message database only, never a Zalo session) and
+ * the file is handed out by the controller itself, behind its admin credential.
+ *
+ *     POST   /accounts/<ownId>/export {encryption, password?, confirm?}   202 with the job; 409 DAEMON_RUNNING while the
+ *                                                       account runs (its own server exports it)
+ *     GET    /accounts/<ownId>/export[/<jobId>]         the jobs, or one: `state`, and `download.path` once ready
+ *     GET    /accounts/<ownId>/export/<jobId>/file      the file: byte ranges, deleted once it was downloaded whole
+ *     DELETE /accounts/<ownId>/export/<jobId>           delete the file
+ *
+ * - **Hidden chats are always left out** (409 HIDDEN_NEEDS_SESSION when they are asked for): the PIN is checked against
+ *   what Zalo gives a session. Which chats are hidden comes from the list the daemon kept; when none was ever kept,
+ *   nothing is exported (503).
+ * - The file lives in the account's `exports/`, as a daemon's do, so a daemon that starts sweeps it; it is also deleted
+ *   when it expires, when the account is signed out or removed, and by the next start of the controller.
+ */
+import { existsSync, rmSync } from "node:fs";
+import { getAccountDbPath, getAccountDir } from "./credentials.js";
+import { createExportApi, exportDir, sweepExportTemps } from "./data-export.js";
+import { HiddenChats } from "./hidden-chats.js";
+import { MEDIA_PATH_PREFIX, MediaLinks } from "./media-deliver.js";
+import { handleMediaRequest } from "./media-route.js";
+
+/**
+ * @param {object} args
+ * @param {(args: string[], o: {input?: string}) => Promise<{code: number, stdout: string, stderr: string}>} args.runCli
+ *   run this CLI as a child, `input` on its standard input
+ * @param {(ownId: string) => boolean} args.isRunning - whether the account's daemon runs
+ * @param {string[]} [args.trustedProxies] - whose `X-Forwarded-Proto` counts (a password is taken over https only)
+ * @param {number} [args.ttlMs] - how long a file waits for its download
+ * @param {(line: string) => void} [args.log]
+ * @returns {{handle: (ownId: string, rest: string, req: object, res: object, ctx: {who: string, ip: string}) =>
+ *   Promise<void>, revoke: (ownId: string, reason: string) => void, sweep: (ownIds: string[]) => void,
+ *   idle: () => Promise<void>}}
+ */
+export function createFleetExports({ runCli, isRunning, trustedProxies = [], ttlMs, log = () => {} }) {
+    // The links hold the files' lifetime (expiry, whole downloads, revocation); their tokens never leave this process.
+    const links = new MediaLinks().configure({
+        localBaseUrl: "http://127.0.0.1",
+        linkAuth: "capability",
+        rateLimit: 600,
+        trustedProxies,
+        ttlMs,
+        log,
+    });
+    const apis = new Map(); // ownId -> its export jobs
+
+    const send = (res, code, body) => {
+        res.status(code).set({ "Cache-Control": "no-store" }).json(body);
+    };
+
+    const build = async (ownId, { out, encryption, password }) => {
+        const secret = encryption === "password";
+        const r = await runCli(
+            [
+                "--json",
+                "--account",
+                ownId,
+                "db",
+                "export",
+                "--no-login",
+                "--out",
+                out,
+                ...(secret ? ["--password-stdin"] : ["--plaintext", "--yes"]),
+            ],
+            secret ? { input: `${password}\n` } : {},
+        );
+        let reply = null;
+        try {
+            reply = JSON.parse(String(r.stdout).trim());
+        } catch {
+            /* it ended on its own error */
+        }
+        if (r.code !== 0 || !Number.isFinite(reply?.bytes) || !existsSync(out)) {
+            // A child that was killed leaves its decrypted working copy: shred it now, not at the next export.
+            sweepExportTemps(getAccountDir(ownId));
+            rmSync(out, { force: true });
+            const why = reply?.error ?? String(r.stderr ?? "").trim();
+            throw new Error(why.slice(-500) || `the export ended with exit code ${r.code}`);
+        }
+        return { ...reply, hiddenChats: reply.hiddenChats ?? "none" };
+    };
+
+    const apiOf = (ownId) => {
+        let api = apis.get(ownId);
+        if (!api) {
+            const accountDir = getAccountDir(ownId);
+            api = createExportApi({
+                ownId,
+                accountDir,
+                dbFile: getAccountDbPath(ownId),
+                // Read again for each export: the daemon may have run, and changed it, since the last one.
+                loadHidden: async () => new HiddenChats({ accountId: ownId, stateDir: accountDir }),
+                links,
+                trustedProxies,
+                build: (o) => build(ownId, o),
+                jobPath: (jobId) => `/zalo/admin/accounts/${ownId}/export/${jobId}`,
+                download: (job) => ({
+                    path: `/zalo/admin/accounts/${ownId}/export/${job.id}/file`,
+                    expiresAt: new Date(job.link.expiresAt).toISOString(),
+                    auth: "admin",
+                    fileName: job.fileName,
+                }),
+                log,
+            });
+            apis.set(ownId, api);
+        }
+        return api;
+    };
+
+    async function handle(ownId, rest, req, res, { who, ip }) {
+        const m = /^\/export(?:\/([A-Za-z0-9-]+)(\/file)?)?$/.exec(rest);
+        if (!m || m[1] === "hidden-access") return send(res, 404, { error: "not found", code: "NOT_FOUND" });
+        const [, jobId, file] = m;
+        const known = apis.get(ownId);
+        if (file) {
+            if (req.method !== "GET" && req.method !== "HEAD")
+                return send(res, 405, { error: "GET only", code: "METHOD_NOT_ALLOWED" });
+            const job = known?.jobs.get(jobId);
+            if (!job) return send(res, 404, { error: "no such export job here", code: "EXPORT_NOT_FOUND" });
+            if (job.state !== "ready" || !existsSync(job.file))
+                return send(res, 410, { error: `this export has no file (${job.state})`, code: "EXPORT_GONE" });
+            const { method, headers, socket } = req;
+            await handleMediaRequest({ url: `${MEDIA_PATH_PREFIX}${job.link.token}`, method, headers, socket }, res, {
+                links,
+            });
+            return;
+        }
+        if (req.method === "POST" && !jobId) {
+            if (isRunning(ownId))
+                return send(res, 409, {
+                    error: `the account runs: its own server exports it (POST /zalo/admin/export/${ownId} there)`,
+                    code: "DAEMON_RUNNING",
+                });
+            if (req.body?.includeHidden === true)
+                return send(res, 409, {
+                    error: "hidden chats need the PIN, which only a running account can check; nothing was exported",
+                    code: "HIDDEN_NEEDS_SESSION",
+                });
+        } else if (!known) {
+            if (req.method === "GET" && !jobId) return send(res, 200, { jobs: [] });
+            return send(res, 404, { error: "no such export job here", code: "EXPORT_NOT_FOUND" });
+        }
+        return apiOf(ownId).handle(req, res, { who, ip, path: `/export/${ownId}${jobId ? `/${jobId}` : ""}` });
+    }
+
+    return {
+        handle,
+        /** End an account's exports and delete their files (it was signed out or removed). */
+        revoke(ownId, reason) {
+            links.revokeWhere((l) => l.accountId === String(ownId), reason);
+            for (const job of apis.get(ownId)?.jobs.values() ?? [])
+                if (job.state === "building") job.endedBecause = reason;
+        },
+        /** Delete what a controller that was killed left behind, for the accounts whose daemon is stopped. */
+        sweep(ownIds) {
+            for (const id of ownIds) {
+                if (isRunning(id)) continue;
+                rmSync(exportDir(getAccountDir(id)), { recursive: true, force: true });
+                sweepExportTemps(getAccountDir(id));
+            }
+        },
+        /** Wait for the exports being built (tests). */
+        idle: async () => {
+            for (const api of apis.values()) await api.idle();
+        },
+    };
+}

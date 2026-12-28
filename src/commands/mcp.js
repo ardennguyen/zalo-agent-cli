@@ -215,6 +215,7 @@ import {
     startStorageJobs,
     startUsageCache,
 } from "../core/storage-quota.js";
+import { createMediaDays, createMediaPurgeRunner } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, groupGoneSystemEvent, setGroupGoneSink } from "../core/group-exit.js";
 import { daemonConversationGoneSink, setConversationGoneSink } from "../core/conversation-gone.js";
@@ -1273,6 +1274,7 @@ export function registerMCPCommands(program) {
                         trustedProxies,
                         log: (l) => console.error(`[mcp] ${l}`),
                     });
+                    const mediaDaysNow = createMediaDays();
                     const admin = createAdminApi({
                         ownId: activeAcc.ownId,
                         exportApi,
@@ -1281,7 +1283,7 @@ export function registerMCPCommands(program) {
                         mtls: Boolean(adminCa),
                         publicUrl: publicUrl.publicUrl,
                         // From the usage cache: answered at once, `usage.measuredAt` / `usage.stale` say how old.
-                        usage: async () => ({
+                        usage: async ({ mediaDays = false } = {}) => ({
                             accounts: [
                                 {
                                     accountId: activeAcc.ownId,
@@ -1290,6 +1292,7 @@ export function registerMCPCommands(program) {
                                         dbBytes: dbUsedBytes(),
                                         config,
                                     })),
+                                    ...(mediaDays ? { mediaByDay: await mediaDaysNow() } : {}),
                                 },
                             ],
                         }),
@@ -1555,6 +1558,13 @@ export function registerMCPCommands(program) {
                 log: (l) => console.error(`[mcp] ${l}`),
                 purgeOutboxDead: (cutoff) => purgeDeadDeliveries(accountDir, cutoff),
                 usageCache,
+            });
+            // `db purge-media` (src/core/media-purge.js): never beside a quota pass.
+            const mediaPurge = createMediaPurgeRunner({
+                ownId: activeAcc.ownId,
+                usageCache,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[mcp] ${l}`),
             });
             // account_state (src/core/account-state.js): one word per change, to the webhook, the live buffer and
             // /status, the same as `listen`; detail.presence is the mode presence runs in.
@@ -2753,6 +2763,8 @@ export function registerMCPCommands(program) {
                         onPurge: async ({ dryRun }) => ({
                             report: await storageJobs.runNow({ dryRun: dryRun !== false }),
                         }),
+                        // `db purge-media`: the oldest stored media alone.
+                        onMediaPurge: (p) => mediaPurge.serve(p),
                         // `presence status|wake|park|resume`, and the fleet controller's relay.
                         onPresence: (p) => daemonPresence.serve(p),
                         // The console's routing requests (claims, the staff inbox, routing events).

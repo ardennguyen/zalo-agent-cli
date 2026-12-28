@@ -95,6 +95,7 @@ import { createDeliveredReceipts } from "../zalo/receipts.js";
 import { envForAccount, resolveWebhookDelivery, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
 import { checkDiskRoom, describeQuotaEvent, startStorageJobs, startUsageCache } from "../core/storage-quota.js";
+import { createMediaPurgeRunner } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, setGroupGoneSink } from "../core/group-exit.js";
 import { describeConversationGone, setConversationGoneSink } from "../core/conversation-gone.js";
@@ -810,6 +811,13 @@ export function registerListenCommand(program) {
                 log: (l) => console.error(`[listen] ${l}`),
                 purgeOutboxDead: (cutoff) => purgeDeadDeliveries(accountDir, cutoff),
                 usageCache,
+            });
+            // `db purge-media` (src/core/media-purge.js): never beside a quota pass.
+            const mediaPurge = createMediaPurgeRunner({
+                ownId: activeAcc.ownId,
+                usageCache,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[listen] ${l}`),
             });
             // account_state (src/core/account-state.js): one word per change, reported like any other event (stdout,
             // webhook, JSONL) and in /status, the same as `mcp start`; detail.presence is the mode presence runs in.
@@ -1671,6 +1679,8 @@ export function registerListenCommand(program) {
                     onPolicy: servePolicyRequest,
                     // `db purge`: this daemon is the account's one writer, so the purge runs here.
                     onPurge: async ({ dryRun }) => ({ report: await storageJobs.runNow({ dryRun: dryRun !== false }) }),
+                    // `db purge-media`: the oldest stored media alone.
+                    onMediaPurge: (p) => mediaPurge.serve(p),
                     // `presence status|wake|park|resume`, and the fleet controller's relay.
                     onPresence: (p) => daemonPresence.serve(p),
                     // An upload or a sync stage holds the socket (refused while yielded or signed out).

@@ -19,6 +19,9 @@
  *   it, exit 2 without either. Run by the daemon that holds the account (over its channel) when one runs, else here
  *   under daemon.lock: one writer.
  *
+ * - `db purge-media`: the oldest stored media of messages before a day, until so many bytes are freed, and never a
+ *   message (src/core/media-purge.js); guarded and run where `db purge` is.
+ *
  * The others read the local database only: no login (unless the dkey layer needs one to open the key), and none goes
  * through a daemon: a reader beside the daemon's writer is what the database's WAL is for.
  *
@@ -27,13 +30,17 @@
 import { getActive } from "../core/accounts.js";
 import { autoLogin, getApi } from "../core/zalo-client.js";
 import { CONFIRM_EXIT_CODE, guardSubcommand } from "../core/confirm-guard.js";
-import { getAccountDbPath, getAccountDir } from "../core/credentials.js";
+import { MEDIA_DIR, getAccountDbPath, getAccountDir } from "../core/credentials.js";
 import { callViaDaemon } from "../core/daemon-channel.js";
 import { closeDb, dbUsedBytes, initDb, verifyMessageRows } from "../core/db.js";
 import { acquireLock, releaseLock } from "../core/lock.js";
 import { describeQuotaEvent, describeStorage, runStoragePass } from "../core/storage-quota.js";
 import { purgeDeadDeliveries } from "../core/webhook-outbox.js";
 import { copyDatabase, runReadOnlyQuery } from "../core/db-tools.js";
+import { JOB_PROGRESS_MARK } from "../core/fleet-jobs.js";
+import { countedProgress } from "../core/job-progress.js";
+import { checkMediaPurge } from "../core/media-purge-args.js";
+import { MEDIA_PURGE_ROUTE, mediaByDay, purgeMediaHere, purgeMediaViaDaemon } from "../core/media-purge.js";
 import { loadMCPConfig } from "../mcp/mcp-config.js";
 import { buildExport } from "../core/data-export.js";
 import { passwordProblem } from "../core/export-crypt.js";
@@ -82,7 +89,9 @@ async function sessionOrNull(json) {
  *   PIN, the hidden threads (an export marks them)
  */
 async function hiddenScope(opts, ownId, json) {
+    const mayLogin = opts.login !== false;
     if (opts.includeHidden) {
+        if (!mayLogin) fail(new Error("--include-hidden checks the PIN with a login: leave --no-login out."));
         const api = await sessionOrNull(json);
         if (!api) {
             fail(new Error("--include-hidden checks the PIN against Zalo's answer: log in first (zalo-agent login)."));
@@ -93,7 +102,7 @@ async function hiddenScope(opts, ownId, json) {
     let set;
     try {
         set = await hiddenSetForCli(ownId, null, { preferMirror: true });
-        if (!set.known) {
+        if (!set.known && mayLogin) {
             const api = await sessionOrNull(json);
             if (api) await set.ensure(api);
         }
@@ -144,6 +153,20 @@ async function exportPassword(opts, json) {
     const problem = passwordProblem(password);
     if (problem) fail(new Error(`${problem[0].toUpperCase()}${problem.slice(1)}: nothing was written.`));
     return password;
+}
+
+/** Where the account's media goes when it is not under its folder: the flag or the environment, else the MCP config. */
+const mediaRootOf = (config) => MEDIA_DIR || config?.media?.downloadDir || null;
+
+/** For the fleet's account job (ZALO_JOB_PROGRESS=1): how far a media purge is, in bytes, one line on stderr. */
+function purgeProgress({ done, total }) {
+    if (process.env.ZALO_JOB_PROGRESS !== "1") return;
+    const event = { type: "progress", progress: countedProgress(done, total) };
+    try {
+        process.stderr.write(`${JOB_PROGRESS_MARK}${JSON.stringify(event)}\n`);
+    } catch {
+        /* stderr gone: the job still ends with the command's result */
+    }
 }
 
 const mib = (n) => `${(Number(n || 0) / 1024 / 1024).toFixed(1)} MiB`;
@@ -236,6 +259,10 @@ export function registerDbCommands(program) {
             "Encrypt the copy with a password you type (asked twice; it opens anywhere with it, no keyring needed)",
         )
         .option("--password-stdin", "Like --password, reading the password from the first line of standard input")
+        .option(
+            "--no-login",
+            "Never log in to Zalo: which chats are hidden comes from the list kept here (without one, nothing is written)",
+        )
         .action(async (opts) => {
             const jsonMode = program.opts().json;
             const { ownId, file } = accountDb();
@@ -341,15 +368,18 @@ export function registerDbCommands(program) {
         .description(
             "Show the account's storage (database, media, outbox), its quota and retention rules, and its state",
         )
-        .action(() => {
+        .option("--media-days", "Also the stored media of each UTC day: bytes and files")
+        .action(async (opts) => {
             const jsonMode = program.opts().json;
             const { ownId, file } = accountDb();
             let r;
             try {
                 initDb(file);
+                const config = loadMCPConfig();
                 r = {
                     accountId: ownId,
-                    ...describeStorage(ownId, { dbBytes: dbUsedBytes(), config: loadMCPConfig() }),
+                    ...describeStorage(ownId, { mediaRoot: mediaRootOf(config), dbBytes: dbUsedBytes(), config }),
+                    ...(opts.mediaDays ? { mediaByDay: await mediaByDay() } : {}),
                 };
             } catch (e) {
                 fail(e);
@@ -373,6 +403,8 @@ export function registerDbCommands(program) {
                         `dead webhook deliveries ${r.retention.outboxDead}; checked every ${r.retention.purgeEvery}`,
                 );
                 if (r.lastPurge) info(`Last purge: ${r.lastPurge.at}, ${mib(r.lastPurge.freedBytes)} freed`);
+                for (const d of r.mediaByDay ?? [])
+                    info(`  ${d.day}  ${mib(d.bytes).padStart(12)}  ${d.files} file(s)`);
             });
         });
 
@@ -432,11 +464,72 @@ export function registerDbCommands(program) {
             });
         });
 
+    const purgeMedia = db
+        .command("purge-media")
+        .description(
+            "Delete the oldest stored photos and files until so many bytes are freed, never a message; asks first: --yes",
+        )
+        .requiredOption("--before <day>", "Only media of messages before this UTC day (YYYY-MM-DD, exclusive)")
+        .requiredOption("--max-bytes <n>", "Stop once this many bytes are freed")
+        .option("--dry-run", "Count what would be deleted, and delete nothing")
+        .action(async (opts) => {
+            const jsonMode = program.opts().json;
+            const { ownId } = accountDb();
+            // A whole number in plain digits: "1e9", "10MB" or "" is a mistake to refuse, never a guess.
+            const maxBytes = /^[1-9]\d*$/.test(opts.maxBytes) ? Number(opts.maxBytes) : NaN;
+            const args = { before: opts.before, maxBytes, dryRun: Boolean(opts.dryRun) };
+            const checked = checkMediaPurge(args);
+            if (checked.error) fail(new Error(`${checked.error}: nothing was deleted.`));
+            // Ctrl+C (and the job's cancel) ends it after the file at hand; a second one ends the process.
+            let interrupted = false;
+            const interrupt = () => (interrupted = true);
+            process.once("SIGINT", interrupt);
+            const how = { onProgress: purgeProgress, stopped: () => interrupted };
+            let report;
+            let via = "daemon";
+            try {
+                // The daemon holding the account is its one writer: it purges.
+                report = await purgeMediaViaDaemon(
+                    (params) => callViaDaemon(getAccountDir(ownId), MEDIA_PURGE_ROUTE, params),
+                    args,
+                    how,
+                );
+                if (!report) {
+                    via = "local";
+                    report = await purgeMediaHere({
+                        ...args,
+                        ...how,
+                        ownId,
+                        mediaRoot: mediaRootOf(loadMCPConfig()),
+                    });
+                }
+            } catch (e) {
+                fail(e);
+            } finally {
+                process.off("SIGINT", interrupt);
+            }
+            output({ ...report, via }, jsonMode, () => {
+                const r = report;
+                (r.dryRun ? info : success)(
+                    `${r.dryRun ? "Would delete" : "Deleted"} ${r.files} media file(s) of messages before ${r.before}, ` +
+                        `${mib(r.bytes)}; the messages stay`,
+                );
+                if (r.kept) info(`${r.kept} file(s) kept: a newer message or another account uses them`);
+                if (r.failed) warning(`${r.failed} file(s) could not be deleted`);
+                if (r.stopped) warning("Stopped before the end: run it again to go on.");
+            });
+            if (report.stopped) process.exitCode = 130;
+        });
+
     // They read the local database only: no session needed (src/index.js preAction).
-    for (const cmd of [query, backup, exporter, verify, usage, purge]) cmd.zaloLocalOnly = true;
+    for (const cmd of [query, backup, exporter, verify, usage, purge, purgeMedia]) cmd.zaloLocalOnly = true;
     // A purge deletes for good: --yes to run it, --dry-run (its own: it counts) to preview, exit 2 without either.
     guardSubcommand(db, "purge", "db.purge", {
         target: () => ({ ownerId: getActive()?.ownId ?? null }),
+        ownDryRun: true,
+    });
+    guardSubcommand(db, "purge-media", "db.purgeMedia", {
+        target: (opts) => ({ ownerId: getActive()?.ownId ?? null, before: opts.before, maxBytes: opts.maxBytes }),
         ownDryRun: true,
     });
     // A decrypted copy is the whole message history in the clear: --yes to write it, --dry-run to preview.

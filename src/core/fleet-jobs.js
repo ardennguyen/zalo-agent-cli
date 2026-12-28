@@ -7,7 +7,7 @@
  * Routes, under `/zalo/admin/accounts/<ownId>` (the controller has checked the id and the admin credential):
  *
  *     GET  /jobs                    the account's recent jobs, newest first (the running one included)
- *     POST /jobs {kind, days?, dryRun?}
+ *     POST /jobs {kind, days?, dryRun?, before?, maxBytes?}
  *                                   start one: 202 with the job; 409 JOB_RUNNING while one runs for the account,
  *                                   429 JOBS_BUSY when the host runs its maximum
  *     GET  /jobs/<jobId>            one job
@@ -24,6 +24,9 @@
  *                  attachments, with no phone prompt.
  *     sync-media   `sync-media`: download the attachments still missing their file.
  *     purge        `db purge --yes`: what the quota and retention rules make due (`dryRun` counts only).
+ *     purge-media  `db purge-media --before <before> --max-bytes <maxBytes> --yes`: the oldest stored media of messages
+ *                  before a UTC day, until that many bytes are freed; never a message (both are required; `dryRun`
+ *                  counts only). Its progress counts bytes. An account with no daemon is purged without a login.
  *     cloud-key    `cloud key setup --confirm`: fetch the account's zCloud key again, on the daemon's socket when one
  *                  runs (the phone answers the registered device without a prompt). No options.
  *
@@ -35,6 +38,7 @@ import { randomBytes } from "node:crypto";
 import { leaseHeldHere } from "./fleet-lease.js";
 import { reasonCode } from "./reason-codes.js";
 import { cleanProgress, closeProgress } from "./job-progress.js";
+import { checkMediaPurge } from "./media-purge-args.js";
 
 /** The stages of `sync`, by the name of their `--no-<stage>` switch: a sync job's `stages` picks among them. */
 export const JOB_STAGES = Object.freeze(["messages", "reactions", "conv-state", "boards", "cloud", "media"]);
@@ -58,6 +62,17 @@ export const JOB_KINDS = Object.freeze({
         ...(o.fromZcloud ? ["--from-zcloud"] : []),
     ],
     purge: (o) => ["db", "purge", "--yes", ...(o.dryRun ? ["--dry-run"] : [])],
+    // The oldest stored media alone (./media-purge.js): never a message, whatever the quota says.
+    "purge-media": (o) => [
+        "db",
+        "purge-media",
+        "--before",
+        o.before,
+        "--max-bytes",
+        String(o.maxBytes),
+        "--yes",
+        ...(o.dryRun ? ["--dry-run"] : []),
+    ],
     "cloud-key": () => ["cloud", "key", "setup", "--confirm"],
 });
 
@@ -93,6 +108,8 @@ export const PHONE_STATES = Object.freeze(["asking", "waiting", "confirmed", "no
 /**
  * A job's options past `days` and `dryRun`, checked: {value} or {error}. sync: `force` (boolean; needs the message
  * stage), `stages` (a non-empty list of JOB_STAGES). sync-media: `retryDead`, `allHistory`, `fromZcloud` (booleans).
+ * purge-media: `before` and `maxBytes`, both required (./media-purge-args.js); no other kind takes them, so a `purge`
+ * sent with them is refused rather than run by the quota's rules.
  *
  * @param {string} kind
  * @param {object} body
@@ -116,6 +133,14 @@ export function jobOptions(kind, body = {}) {
     }
     if (value.force && value.stages && !value.stages.includes("messages"))
         return { error: "force restores messages: include the messages stage" };
+    if (kind === "purge-media") {
+        const checked = checkMediaPurge(body);
+        if (checked.error) return checked;
+        value.before = checked.value.before;
+        value.maxBytes = checked.value.maxBytes;
+    } else if (body.before !== undefined || body.maxBytes !== undefined) {
+        return { error: "before and maxBytes apply to purge-media only" };
+    }
     return { value };
 }
 

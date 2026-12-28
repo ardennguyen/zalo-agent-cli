@@ -450,6 +450,33 @@ function saveUsage(accountDir, usage) {
     writeQuotaState(accountDir, { ...raw, usage: withoutStale(usage) });
 }
 
+/**
+ * Forget the usage a daemon saved, keeping the rest of the state: {@link hostUsage} then measures the account's files.
+ *
+ * @param {string} ownId
+ */
+export function dropSavedUsage(ownId) {
+    const dir = getAccountDir(String(ownId));
+    if (existsSync(join(dir, QUOTA_STATE_FILE))) writeQuotaState(dir, { ...readQuotaState(dir), usage: null });
+}
+
+/**
+ * Keep what a media purge (./media-purge.js) did: `lastPurge`, and the usage measured after it. The quota clocks are
+ * not touched.
+ *
+ * @param {string} ownId
+ * @param {{freedBytes: number, now?: number, usage?: object|null}} o - `usage`: absent, the saved one stays
+ */
+export function recordMediaPurge(ownId, { freedBytes, now = Date.now(), usage = null }) {
+    const dir = getAccountDir(String(ownId));
+    const state = readQuotaState(dir);
+    writeQuotaState(dir, {
+        ...state,
+        usage: usage ?? state.usage,
+        lastPurge: freedBytes > 0 ? { at: new Date(now).toISOString(), freedBytes } : state.lastPurge,
+    });
+}
+
 /** {@link usedBytesFromCopy} with the copy made by async calls (the files sit on the shared volume). */
 async function usedBytesFromCopyAsync(dir, scratch) {
     const tmp = await mkdtemp(join(scratch, ".usage-"));
@@ -1553,11 +1580,19 @@ export function describeUploads(dir, ownId, config = null) {
  *
  * @param {object} args - as {@link runStoragePass}, without `dryRun` and `now`
  * @param {number} [args.firstDelayMs]
- * @returns {{runNow: (o?: {dryRun?: boolean}) => Promise<object>, reschedule: () => void, stop: () => void}}
+ * @returns {{runNow: (o?: {dryRun?: boolean}) => Promise<object>, reschedule: () => void, stop: () => void,
+ *   exclusive: (fn: () => Promise<any>) => Promise<any>}} `exclusive`: run something apart from the passes (a media
+ *   purge, ./media-purge.js), so two purges never each free the same excess
  */
 export function startStorageJobs({ firstDelayMs = 60_000, ...args }) {
     let timer = null;
     let stopped = false;
+    let last = Promise.resolve();
+    const exclusive = (fn) => {
+        const run = last.then(fn);
+        last = run.catch(() => {});
+        return run;
+    };
     const pass = async ({ dryRun = false, goneGroups = "sync" } = {}) => {
         let peers = null;
         if (args.usageCache) {
@@ -1582,7 +1617,7 @@ export function startStorageJobs({ firstDelayMs = 60_000, ...args }) {
             args.log?.(`[storage] purging gone groups failed: ${e.message}`);
         }
         try {
-            await pass({ goneGroups: "skip" });
+            await exclusive(() => pass({ goneGroups: "skip" }));
         } catch (e) {
             args.log?.(`[storage] the quota/retention pass failed: ${e.message}`);
         }
@@ -1596,7 +1631,8 @@ export function startStorageJobs({ firstDelayMs = 60_000, ...args }) {
     };
     schedule(firstDelayMs);
     return {
-        runNow: (o) => pass(o),
+        runNow: (o) => exclusive(() => pass(o)),
+        exclusive,
         // A changed quota is checked at once; a changed interval counts from now.
         reschedule: () => schedule(1000),
         stop() {

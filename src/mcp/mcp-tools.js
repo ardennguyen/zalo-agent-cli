@@ -89,6 +89,7 @@ import {
     resolveReplyTo,
 } from "../core/cached-message.js";
 import {
+    canStar,
     addDetails,
     messageDetails,
     messageExtras,
@@ -126,6 +127,7 @@ import { storedBlockSharing } from "../core/block-sharing.js";
 import { accountKindFields } from "../core/account-kind.js";
 import { pictureOf } from "../core/pictures.js";
 import { profileFields } from "../core/people-details.js";
+import { star, starredPage, unstar } from "../core/stars.js";
 import { strangerWarning } from "../core/stranger-rank.js";
 import { conversationDetails, listMarks, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
@@ -3888,6 +3890,7 @@ export function registerTools(
                 "Search cached message text (no network), ignoring accents and case ('duoc' finds 'được'). `types` without `query` lists a chat's photos, files or links. Newest first; with `limit`, page with `nextCursor`. Hits carry a `snippet`; `coverage` says how far back the cache reaches.",
             inputSchema: z.object({
                 query: z.string().min(1).optional().describe("Text to find (max 100 chars)"),
+                starred: z.boolean().optional().describe("Instead: starred messages, last starred first"),
                 threadId: z.string().min(1).optional().describe("Only this conversation"),
                 senderId: z.string().min(1).optional().describe("Only from this user (`senderId`)"),
                 allowUnknown: allowUnknownInput(),
@@ -3911,25 +3914,43 @@ export function registerTools(
             }),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         },
-        async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context, counts }) => {
+        async ({
+            query,
+            starred,
+            threadId,
+            senderId,
+            since,
+            until,
+            last,
+            types,
+            accents,
+            limit,
+            cursor,
+            context,
+            counts,
+        }) => {
             try {
+                if (starred && (query || senderId || since || until || last || types))
+                    return err("`starred` goes with `threadId`, `limit` and `cursor` only.");
                 // A daemon builds its search index beside it: a search that comes meanwhile waits for it, never
                 // building it inline (src/core/search-index.js).
-                await awaitSearchIndex();
-                const page = searchPage({
-                    query,
-                    accents,
-                    threadId,
-                    senderId,
-                    since: last ? parsePeriod(last) : since,
-                    until,
-                    types,
-                    limit,
-                    cursor,
-                    context,
-                    counts,
-                    excludeThreadIds: hiddenIds(),
-                });
+                if (!starred) await awaitSearchIndex();
+                const page = starred
+                    ? starredPage(canStar, { threadId, limit, cursor, excludeThreadIds: hiddenIds() })
+                    : searchPage({
+                          query,
+                          accents,
+                          threadId,
+                          senderId,
+                          since: last ? parsePeriod(last) : since,
+                          until,
+                          types,
+                          limit,
+                          cursor,
+                          context,
+                          counts,
+                          excludeThreadIds: hiddenIds(),
+                      });
                 const threadNames = getThreadNames();
                 const lite = (m) => ({
                     msgId: m.msgId,
@@ -4465,7 +4486,7 @@ export function registerTools(
         {
             title: "Zalo Notes & Pins",
             description:
-                "Notes and pins. remove is guarded; list gives a group's notes, pins and polls or a DM's pins; pin_item and unpin_item take a note, poll or reminder of a group, pin_message and unpin_message a cached message of any conversation. Read-only: list.",
+                "Notes and pins. remove is guarded; list gives a group's notes, pins and polls or a DM's pins; pin_item and unpin_item take a note, poll or reminder of a group, pin_message and unpin_message a cached message of any conversation; star and unstar mark one for the owner only. Read-only: list.",
             inputSchema: z.object({
                 action: z
                     .enum([
@@ -4477,6 +4498,8 @@ export function registerTools(
                         "unpin_item",
                         "pin_message",
                         "unpin_message",
+                        "star",
+                        "unstar",
                     ])
                     .describe("What to do"),
                 groupId: z.string().min(1).optional().describe("Not for messages"),
@@ -4486,7 +4509,8 @@ export function registerTools(
                 kind: z.enum(Object.keys(PIN_ITEM_KINDS)).optional().describe("pin_item, unpin_item (note)"),
                 title: z.string().min(1).optional().describe("create, edit"),
                 pin: z.boolean().default(false).describe("create, edit: pin the note"),
-                msgId: z.string().min(1).optional().describe("For pin_message, unpin_message"),
+                msgId: z.string().min(1).optional().describe("The cached message"),
+                msgIds: albumInput().describe("star, unstar: an album's pictures"),
                 page: z.number().int().min(1).max(9999).optional().describe("list: this page only"),
                 count: z.number().int().min(1).max(100).optional().describe("list: per page (20)"),
                 confirm: confirmInput("'remove'"),
@@ -4505,6 +4529,7 @@ export function registerTools(
                 title,
                 pin,
                 msgId,
+                msgIds,
                 page,
                 count,
                 confirm,
@@ -4579,6 +4604,20 @@ export function registerTools(
                         items: result?.items ?? [],
                         count: Array.isArray(result?.items) ? result.items.length : 0,
                     });
+                }
+
+                if (action === "star" || action === "unstar") {
+                    const ids = msgIds ?? (msgId ? [msgId] : []);
+                    if (!ids.length) return err(`msgId is required for action='${action}'.`);
+                    if (action === "unstar") {
+                        unstar(ids);
+                        return ok({ action, success: true, msgIds: ids });
+                    }
+                    const rows = ids.map((id) => getMessageForAction(id));
+                    const not = ids.filter((id, i) => !canStar(rows[i]));
+                    if (not.length)
+                        return err(`Not in the local cache, or a kind that cannot be starred: ${not.join(", ")}.`);
+                    return ok({ action, success: true, msgIds: ids, starredAt: star(rows) });
                 }
 
                 if (action === "pin_message") {

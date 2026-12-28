@@ -13,6 +13,7 @@ import { mediaPlainSize } from "./keystore/media-seal.js";
 import { isLineStyle } from "../zalo/format/ranges.js";
 import { zaloToMarkdown } from "../zalo/format/to-markdown.js";
 import { URGENCY_LEVELS } from "../zalo/format/urgency.js";
+import { starredAt } from "./stars.js";
 import { jpegTwinUrl } from "../utils/jpeg-twin.js";
 import { preParse } from "../zalo/kernel/json-ids.js";
 
@@ -409,12 +410,31 @@ function locationOf(att, params) {
 /**
  * The parts of a message a screen draws: `media` (a picture, GIF, doodle or video), `file`, `link`, `contact`,
  * `location` or `bank`, whichever it is; null for what Zalo left out. Addresses are Zalo's own and stop working after a while.
+ * `starredAt` when the owner starred it (./stars.js).
  *
  * @param {object} row - a `messages` row
- * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object, bank?: object}}
+ * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object, bank?: object, starredAt?: number}}
  */
 export function messageDetails(row) {
     if (!row || row.type === "deleted") return {};
+    const at = row.msgId ? starredAt(row.msgId) : null;
+    return { ...partOf(row), ...(at && { starredAt: at }) };
+}
+
+/**
+ * Whether a cached message can be starred, as Zalo offers it: any but a recalled one, a call and a card of an event.
+ *
+ * @param {object|null} row - a `messages` row
+ * @returns {boolean}
+ */
+export function canStar(row) {
+    if (!row || row.type === "deleted" || row.type === "event") return false;
+    const kept = recordOf(row).attachments;
+    return !(Array.isArray(kept) && kept[0] && callOf(kept[0]));
+}
+
+/** The one part a row's attachment is. */
+function partOf(row) {
     const raw = recordOf(row);
     const att = (Array.isArray(raw.attachments) ? raw.attachments : [])[0];
     if (!att) return {};

@@ -246,6 +246,8 @@ export const BOARD_ACTION_NEEDS = Object.freeze({
         unpin_item: "full",
         pin_message: "full",
         unpin_message: "full",
+        star: "full",
+        unstar: "full",
     }),
     zalo_poll: Object.freeze({
         info: "read",

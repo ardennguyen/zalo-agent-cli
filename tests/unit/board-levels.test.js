@@ -59,7 +59,15 @@ describe("the board tools' levels", () => {
                 edit: "full",
                 remove: "full",
             },
-            zalo_note: { list: "read", create: "reply", edit: "full", pin_message: "full", unpin_message: "full" },
+            zalo_note: {
+                list: "read",
+                create: "reply",
+                edit: "full",
+                pin_message: "full",
+                unpin_message: "full",
+                star: "full",
+                unstar: "full",
+            },
             zalo_poll: {
                 info: "read",
                 create: "reply",

@@ -558,6 +558,10 @@ export function initDb(dbPath) {
     // The picture's address of each user (bare id) and group (`g<id>`), as the last read that carried it gave it
     // (./pictures.js). Kept by daemons.
     db.exec("CREATE TABLE IF NOT EXISTS profile_pictures (id TEXT PRIMARY KEY, url TEXT NOT NULL, updatedAt INTEGER)");
+    // The messages the owner starred (./stars.js): this device's own list, as Zalo keeps it. Ids and times only.
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS starred_messages (msgId TEXT PRIMARY KEY, threadId TEXT NOT NULL, starredAt INTEGER NOT NULL)",
+    );
     // The unread count of every row of a conversation list, and which unread message names the account: reading (and
     // decrypting) each unread message took seconds with tens of thousands of them. After the repairs that add columns
     // and rewrite rows; built once on an existing database, in one pass over the messages.
@@ -3214,6 +3218,7 @@ export function purgeThreadSideRows(threadId) {
             .map((r) => r.localPath);
         const run = (sql) => db.prepare(sql).run(id).changes;
         run("DELETE FROM receipts WHERE threadId = ?");
+        run("DELETE FROM starred_messages WHERE threadId = ?");
         return {
             reactions: run("DELETE FROM reactions WHERE threadId = ?"),
             boardItems: run("DELETE FROM board_items WHERE threadId = ?"),
@@ -3303,6 +3308,7 @@ export function forgetThread(threadId) {
         run("cloudItems", "DELETE FROM cloud_items WHERE threadId = ?");
         run("convState", "DELETE FROM conv_state WHERE threadId = ?");
         db.prepare("DELETE FROM receipts WHERE threadId = ?").run(id);
+        db.prepare("DELETE FROM starred_messages WHERE threadId = ?").run(id);
         run("threads", "DELETE FROM threads WHERE threadId = ?");
     })();
     return counts;
@@ -3799,6 +3805,54 @@ export function getReceipts(threadId) {
     return db
         .prepare("SELECT userId, seenMsgId, deliveredMsgId, updatedAt FROM receipts WHERE threadId = ?")
         .all(String(threadId));
+}
+
+/**
+ * Star messages (./stars.js); one starred before takes the new time.
+ *
+ * @param {{msgId: string, threadId: string}[]} messages
+ * @param {number} at - epoch ms
+ */
+export function addStars(messages, at) {
+    if (!db) throw new Error("Database not initialized");
+    const put = db.prepare("INSERT OR REPLACE INTO starred_messages (msgId, threadId, starredAt) VALUES (?, ?, ?)");
+    db.transaction(() => {
+        for (const m of messages) put.run(String(m.msgId), String(m.threadId), at);
+    })();
+}
+
+/** Take the star off messages. @param {string[]} msgIds */
+export function dropStars(msgIds) {
+    if (!db) throw new Error("Database not initialized");
+    const drop = db.prepare("DELETE FROM starred_messages WHERE msgId = ?");
+    db.transaction(() => {
+        for (const id of msgIds) drop.run(String(id));
+    })();
+}
+
+/** Every star: msgId -> when. @returns {Map<string, number>} */
+export function getStars() {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db.prepare("SELECT msgId, starredAt FROM starred_messages").all();
+    return new Map(rows.map((r) => [String(r.msgId), Number(r.starredAt)]));
+}
+
+/**
+ * The stars, newest first, from after a place in the list.
+ *
+ * @param {{threadId?: string|null, before?: {at: number, msgId: string}|null}} [o]
+ * @returns {{msgId: string, threadId: string, starredAt: number}[]}
+ */
+export function starRows({ threadId = null, before = null } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "SELECT msgId, threadId, starredAt FROM starred_messages " +
+                "WHERE (@threadId IS NULL OR threadId = @threadId) " +
+                "AND (@at IS NULL OR starredAt < @at OR (starredAt = @at AND msgId < @msgId)) " +
+                "ORDER BY starredAt DESC, msgId DESC",
+        )
+        .all({ threadId, at: before?.at ?? null, msgId: before?.msgId ?? null });
 }
 
 /** Sync2.Message.MessageStatus: delivery and read state. */

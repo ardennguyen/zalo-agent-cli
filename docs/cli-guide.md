@@ -80,6 +80,7 @@ zalo-agent msg forward <msgId> <targetId>               # Forward (cached messag
 zalo-agent msg history <threadId> --around <msgId>      # The messages on both sides of one
 zalo-agent msg pin <msgId> [threadId]                   # Pin a cached message (any kind but a call or a recalled one)
 zalo-agent msg unpin <msgId> [threadId]                 # Unpin
+zalo-agent msg pin-top <msgId> [threadId]               # Make a pinned message the first pin, for everyone
 zalo-agent msg history <ID>                             # Every cached message (-n N: the N most recent)
 zalo-agent msg search duoc --last 3m --type text         # Search the local cache: no login, accents ignored (--exact to require them)
 zalo-agent msg search --type media -t <ID> -n 50           # A conversation's photos and videos, newest first (files, links)

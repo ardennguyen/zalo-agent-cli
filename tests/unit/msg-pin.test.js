@@ -427,6 +427,29 @@ describe("msg unpin", () => {
         );
     });
 
+    it("pin-top sends the whole order with the chosen pin first: a group's and a DM's", async () => {
+        const topics = [NOTE, pinnedTopic("910000078", G1), pinnedTopic("910000079", G2)];
+        const group = { "/api/board/pin/list": groupBoard(1790000000222, ...topics) };
+        await checkOffline(["msg", "pin-top", G2.msgId], { responses: group }, (r) => {
+            const { groupId, topics: order, boardVersion } = only(r, "/api/board/pin/update").params;
+            assert.deepEqual([groupId, boardVersion], [GROUP, 1790000000222]);
+            assert.deepEqual(order, [
+                { topicId: "910000079", topicType: 2 },
+                { topicId: "910000077", topicType: 0 },
+                { topicId: "910000078", topicType: 2 },
+            ]);
+        });
+        const dm = { "/api/friendboard/list": { data: [NOTE, pinnedTopic("6", D1)], version: 4 } };
+        await checkOffline(["msg", "pin-top", D1.msgId], { responses: dm }, (r) => {
+            const q = only(r, "/api/friendboard/reorder").params;
+            assert.deepEqual([q.conversationId, q.version, q.topics[0]], [PEER, 4, { topicId: "6", topicType: 2 }]);
+        });
+        const first = { "/api/friendboard/list": { data: [pinnedTopic("6", D1)], version: 4 } };
+        await checkOffline(["msg", "pin-top", D1.msgId], { responses: first }, (r) => {
+            assert.equal(requestsTo(r.requests, "/api/friendboard/reorder").length, 0, "already the first");
+        });
+    });
+
     it("group: a stale board version (183) is refetched and retried once", async () => {
         await checkOffline(
             ["msg", "unpin", G1.msgId],

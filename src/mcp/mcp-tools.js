@@ -112,6 +112,7 @@ import {
     pinMessage,
     unpinBoardItem,
     unpinMessage,
+    pinToTop,
 } from "../zalo/custom/pin.js";
 import { coverageReport, syncReasons } from "../core/coverage.js";
 import { voiceRequestFailure } from "../core/voice-text.js";
@@ -4492,7 +4493,7 @@ export function registerTools(
         {
             title: "Zalo Notes & Pins",
             description:
-                "Notes and pins. remove is guarded; list gives a group's notes, pins and polls or a DM's pins; pin_item and unpin_item take a note, poll or reminder of a group, pin_message and unpin_message a cached message of any conversation; star and unstar mark one for the owner only. Read-only: list.",
+                "Notes and pins. remove is guarded; list gives a group's notes, pins and polls or a DM's pins; pin_item and unpin_item take a note, poll or reminder of a group, pin_message and unpin_message a cached message of any conversation, pin_top puts either first among the pins; star and unstar mark one for the owner only. Read-only: list.",
             inputSchema: z.object({
                 action: z
                     .enum([
@@ -4504,6 +4505,7 @@ export function registerTools(
                         "unpin_item",
                         "pin_message",
                         "unpin_message",
+                        "pin_top",
                         "star",
                         "unstar",
                     ])
@@ -4512,7 +4514,7 @@ export function registerTools(
                 threadId: z.string().min(1).optional().describe("Default: the message's"),
                 threadType: z.enum(["dm", "group"]).optional().describe("Omit to infer"),
                 noteId: z.string().min(1).optional().describe("Its id, from list"),
-                kind: z.enum(Object.keys(PIN_ITEM_KINDS)).optional().describe("pin_item, unpin_item (note)"),
+                kind: z.enum(Object.keys(PIN_ITEM_KINDS)).optional().describe("pin_item, unpin_item, pin_top (note)"),
                 title: z.string().min(1).optional().describe("create, edit"),
                 pin: z.boolean().default(false).describe("create, edit: pin the note"),
                 msgId: z.string().min(1).optional().describe("The cached message"),
@@ -4624,6 +4626,20 @@ export function registerTools(
                     if (not.length)
                         return err(`Not in the local cache, or a kind that cannot be starred: ${not.join(", ")}.`);
                     return ok({ action, success: true, msgIds: ids, starredAt: star(rows) });
+                }
+
+                if (action === "pin_top") {
+                    if (!msgId === !noteId) return err("pin_top takes `msgId`, or `noteId` with its `kind`.");
+                    const cached = msgId ? getMessageForAction(msgId)?.threadId : null;
+                    const target = threadIdIn || groupId || cached;
+                    if (!target) return err("threadId is required: this message is not in the local cache.");
+                    if (cached && String(cached) !== String(target))
+                        return err(`Message ${msgId} belongs to thread ${cached}, not ${target}.`);
+                    const isGroup = Number(resolveThreadType(String(target), threadTypeIn)) === THREAD_GROUP;
+                    const what = { threadId: String(target), isGroup, msgId, itemId: noteId, kind };
+                    const result = await pinToTop(api, what);
+                    if (result.notPinned) return err(`${msgId ?? noteId} is not pinned in ${target}.`);
+                    return ok({ action, success: true, threadId: String(target), ...result });
                 }
 
                 if (action === "pin_message") {

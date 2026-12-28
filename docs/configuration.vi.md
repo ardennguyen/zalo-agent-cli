@@ -794,7 +794,7 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   `list` và `zalo_poll` `info` cần `read`; `zalo_reminder` `create` (trong tin nhắn riêng hay nhóm), `zalo_note`
   `create` và `zalo_poll` `create`, `vote`, `unvote`, `add_options`, `share` cần `reply`, cả `zalo_reminder` `answer`;
   `zalo_reminder` `edit`, `remove`, `zalo_note` `edit`, `remove`, `pin_item`, `unpin_item`, `pin_message`,
-  `unpin_message`, `star`, `unstar` và `zalo_poll` `lock` cần `full` (`remove` và `lock`
+  `unpin_message`, `pin_top`, `star`, `unstar` và `zalo_poll` `lock` cần `full` (`remove` và `lock`
   còn được hỏi lại trước). Mọi tool và danh sách dùng cùng một quyết định: cuộc
   trò chuyện mà lệnh nêu được kiểm ở đó (tin nhắn, bình chọn hay nhắc hẹn nêu không kèm cuộc trò chuyện thì theo cuộc bộ
   nhớ đệm biết; cuộc bộ nhớ đệm không biết bị từ chối trừ khi bên gọi có quyền của chủ, `OUTSIDE_SENDER_RULE`,

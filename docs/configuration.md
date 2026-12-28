@@ -800,7 +800,7 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   (`BOARD_ACTION_NEEDS`, src/mcp/routed-threads.js): `zalo_reminder` `list`, `info`, `responses`, `zalo_note` `list`
   and `zalo_poll` `info` read; `zalo_reminder` `create` (in a DM or a group), `zalo_note` `create` and `zalo_poll`
   `create`, `vote`, `unvote`, `add_options`, `share` are `reply`, as is `zalo_reminder` `answer`; `zalo_reminder`
-  `edit`, `remove`, `zalo_note` `edit`, `remove`, `pin_item`, `unpin_item`, `pin_message`, `unpin_message`, `star`, `unstar` and
+  `edit`, `remove`, `zalo_note` `edit`, `remove`, `pin_item`, `unpin_item`, `pin_message`, `unpin_message`, `pin_top`, `star`, `unstar` and
   `zalo_poll` `lock` are `full` (`remove` and `lock` are also asked about
   first). Every tool and list uses the one decision: a
   conversation the call names is checked there (a message, a poll or a reminder named without it, in the one the cache

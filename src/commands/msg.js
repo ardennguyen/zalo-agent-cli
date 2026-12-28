@@ -50,7 +50,7 @@ import { forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { fetchMemberNames } from "../core/group-members.js";
 import { pinOfRow } from "../core/message-pin.js";
-import { listPins, pinMessage, unpinMessage } from "../zalo/custom/pin.js";
+import { listPins, pinMessage, pinToTop, unpinMessage } from "../zalo/custom/pin.js";
 import { expandMentions, parseMentionSpecs, shiftStyles, ALL_MENTION_UID } from "../zalo/format/mentions.js";
 import { applySelfThreadAlias } from "../utils/my-documents.js";
 import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
@@ -1760,6 +1760,29 @@ export function registerMsgCommands(program) {
                 output(result, program.opts().json, () => success(`Unpinned message ${msgId} in ${conversation}`));
             } catch (e) {
                 refuse(`Unpin failed: ${describeZaloError(e)}`);
+            }
+        });
+
+    msg.command("pin-top <msgId> [threadId]")
+        .description("Move a pinned message to the top of its conversation's pins, for everyone in it")
+        .option("-t, --type <n>", "Thread type: 0=User, 1=Group (default: the cached conversation's kind)", "0")
+        .action(async (msgId, threadId, opts, cmd) => {
+            try {
+                const row = openAccountDb() ? getMessageForAction(msgId) : null;
+                const conversation = threadId || row?.threadId;
+                if (!conversation) {
+                    refuse(`Message ${msgId} is not in the local cache: name its conversation too.`);
+                    return;
+                }
+                const isGroup = threadIsGroup(String(conversation), opts, cmd);
+                const result = await pinToTop(getApi(), { threadId: String(conversation), isGroup, msgId });
+                if (result.notPinned) {
+                    refuse(`Message ${msgId} is not pinned in ${conversation}.`);
+                    return;
+                }
+                output(result, program.opts().json, () => success(`${msgId} is the first pin of ${conversation}`));
+            } catch (e) {
+                refuse(`Not moved: ${describeZaloError(e)}`);
             }
         });
 

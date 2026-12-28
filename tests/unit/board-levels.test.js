@@ -65,6 +65,7 @@ describe("the board tools' levels", () => {
                 edit: "full",
                 pin_message: "full",
                 unpin_message: "full",
+                pin_top: "full",
                 star: "full",
                 unstar: "full",
             },

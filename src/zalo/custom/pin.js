@@ -7,6 +7,7 @@
  *   group pin    POST {group_board}/api/board/topic/createv2
  *   group unpin  GET  {group_board}/api/board/unpinv2
  *   1-1 pin      GET  {friend_board}/api/friendboard/create
+ *   pins' order   POST {group_board}/api/board/pin/update, GET {friend_board}/api/friendboard/reorder
  *   1-1 unpin    GET  {friend_board}/api/friendboard/multi_unpin
  *
  * A pinned message is a board "topic" of type 2 whose `params` name the
@@ -343,6 +344,12 @@ function itemType(kind) {
     return PIN_ITEM_KINDS[kind];
 }
 
+/** The kind of a listed pin: a poll is listed by its poll id, and a reminder as a note that has a start time. */
+function boardItemType(t) {
+    const n = Number(t?.type ?? (t?.poll_id !== undefined ? PIN_ITEM_KINDS.poll : PIN_ITEM_KINDS.note));
+    return n === PIN_ITEM_KINDS.note && Number(t?.startTime) > 0 ? PIN_ITEM_KINDS.reminder : n;
+}
+
 /**
  * Pin a group's note, poll or reminder.
  *
@@ -363,17 +370,64 @@ export async function pinBoardItem(api, { groupId, itemId, kind = "note" }) {
  */
 export async function unpinBoardItem(api, { groupId, itemId, kind = "note" }) {
     const type = itemType(kind);
-    // A pinned poll is listed by its poll id, and a reminder as a note that has a start time.
-    const typeOf = (t) => {
-        const n = Number(t?.type ?? (t?.poll_id !== undefined ? PIN_ITEM_KINDS.poll : PIN_ITEM_KINDS.note));
-        return n === PIN_ITEM_KINDS.note && Number(t?.startTime) > 0 ? PIN_ITEM_KINDS.reminder : n;
-    };
     const find = (topics) => {
         const list = Array.isArray(topics) ? topics : [];
-        const hit = list.find((t) => typeOf(t) === type && String(t?.id ?? t?.poll_id) === String(itemId));
+        const hit = list.find((t) => boardItemType(t) === type && String(t?.id ?? t?.poll_id) === String(itemId));
         return hit ? { ...hit, id: hit.id ?? hit.poll_id } : null;
     };
     return unpinGroupTopic(api, String(groupId), find, type);
+}
+
+/** A pinned topic as the order names it. A pinned poll is listed by its poll id. */
+const orderEntry = (t) => ({
+    topicId: String(t?.id ?? t?.topicId ?? t?.poll_id),
+    topicType: Number(t?.type ?? t?.topicType ?? PIN_ITEM_KINDS.poll),
+});
+
+/**
+ * Move one pin to the top of its conversation's pins, as every member sees them: the whole order goes out, the chosen
+ * one first.
+ *
+ * @param {object} api - a logged-in session
+ * @param {{threadId: string, isGroup: boolean, msgId?: string, itemId?: string|number, kind?: string}} what - the
+ *   pinned message, or a group's note, poll or reminder
+ * @param {boolean} [retry] - read the pins again and retry once on a stale board version
+ * @returns {Promise<{topicId?: string, notPinned?: boolean, already?: boolean}>} `already`: it was the first one
+ */
+export async function pinToTop(api, { threadId, isGroup, msgId, itemId, kind = "note" }, retry = true) {
+    const id = String(threadId);
+    const board = isGroup ? await listGroupPins(api, id) : await api.getFriendBoardList(id);
+    const listed = isGroup ? groupTopics(board) : board?.data;
+    const topics = Array.isArray(listed) ? listed : [];
+    const chosen = msgId
+        ? findPinnedTopic(topics, msgId)
+        : topics.find((t) => boardItemType(t) === itemType(kind) && orderEntry(t).topicId === String(itemId));
+    if (!chosen) return { notPinned: true };
+    const { topicId } = orderEntry(chosen);
+    if (topics[0] === chosen) return { topicId, already: true };
+    const order = [chosen, ...topics.filter((t) => t !== chosen)].map(orderEntry);
+    try {
+        await customCall(api, (ctx, utils) =>
+            isGroup
+                ? postWithParams(utils, `${api.zpwServiceMap.group_board[0]}/api/board/pin/update`, {
+                      groupId: id,
+                      topics: order,
+                      boardVersion: board?.boardVersion ?? 0,
+                  })
+                : getWithParams(utils, `${api.zpwServiceMap.friend_board[0]}/api/friendboard/reorder`, {
+                      conversationId: id,
+                      topics: order,
+                      version: Number(board?.version) || 0,
+                      lang: ctx.language || "vi",
+                      imei: ctx.imei,
+                  }),
+        );
+    } catch (e) {
+        if (retry && Number(e?.code) === INVALID_BOARD_VERSION)
+            return pinToTop(api, { threadId, isGroup, msgId, itemId, kind }, false);
+        throw e;
+    }
+    return { topicId };
 }
 
 /**

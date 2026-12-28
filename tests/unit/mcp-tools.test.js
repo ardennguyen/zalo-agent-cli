@@ -1572,6 +1572,54 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         assert.deepEqual(seen, { opts: { userId: "u9" }, tid: "u2", type: 0 });
     });
 
+    it("zalo_forward_message sends an album as one, and says which picture did not go", async () => {
+        const picture = (msgId) =>
+            insertMessage({
+                msgId,
+                threadId: "g1",
+                senderId: "4200001",
+                senderName: "Anh Minh",
+                text: "[photo]",
+                timestamp: 1600,
+                type: "photo",
+                raw_data: JSON.stringify({
+                    cliMsgId: "1700000000001",
+                    content: { href: `https://x.invalid/${msgId}.jpg` },
+                }),
+            });
+        ["m_a1", "m_a2"].forEach(picture);
+        const infos = [];
+        let refuse = "m_a2";
+        const { server } = register({
+            api: {
+                forwardMedia: async ({ info }) => {
+                    infos.push(info);
+                    if (info.oriUrl.includes(refuse)) throw new Error("refused");
+                    return { msgId: "fwd_1", cliMsgId: "cli_f" };
+                },
+            },
+        });
+        const args = { msgIds: ["m_a1", "m_a2"], threadId: "u2" };
+        const out = payloadOf(await server.call("zalo_forward_message", args));
+        assert.deepEqual([out.success, out.kind], [false, "album"]);
+        assert.deepEqual(out.sent, [{ msgId: "fwd_1", cliMsgId: "cli_f" }]);
+        assert.deepEqual(
+            out.results.map((r) => [r.msgId, r.success]),
+            [
+                ["m_a1", true],
+                ["m_a2", false],
+            ],
+        );
+        assert.equal(infos[0].groupLayoutId, infos[1].groupLayoutId);
+        assert.equal(infos[0].totalItemInGroup, 2);
+        refuse = "m_a";
+        assert.equal((await server.call("zalo_forward_message", args)).isError, true, "nothing went out");
+        infos.length = 0;
+        assert.equal((await server.call("zalo_forward_message", { ...args, msgId: "m_a1" })).isError, true);
+        assert.equal((await server.call("zalo_forward_message", { threadId: "u2" })).isError, true);
+        assert.equal(infos.length, 0);
+    });
+
     it("zalo_reminder dispatches create, list, info, responses, edit, and remove", async () => {
         const calls = [];
         const { server } = register({

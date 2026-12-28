@@ -39,12 +39,22 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`avatarUrl` in `zalo_list_conversations` for everybody**: people who are no friends, Official Accounts, bots and My
   Documents, not only friends and groups. It comes from the profiles and group information that pass by anyway, follows
   a group's new picture as it happens, and is kept over a restart. No request is made for it.
+- **`zalo_react` gives a reaction several times in one request, and reacts to a whole album.** `count` (1 to 10) sends the
+  taps together, as Zalo does; `msgIds` names the pictures of one album, which count as one tap. When Zalo answers "try
+  again" the request is sent once more after a second, and no tap counts twice.
+- **Who gave which reaction.** With `details` (`--details` in the CLI) `reactions` also has `by` (each person's own
+  counts per icon) and `mine` (what this account gave, and the icon it gave last).
+- **`zalo_forward_message` forwards an album as one**: `msgIds` names its pictures and videos, and they stand together in
+  the other conversation. `results` says which of them did not go.
 
 #### Fixed
 
 - **My Documents, Official Accounts and Zalo Bots are not strangers**, as Zalo has it. The conversation list no longer says
   `isFriend: false` of them, nor of a `zb:` conversation; `msg typing` and `zalo_conversation` `typing` send there instead
   of refusing, to an Official Account or a bot as to a page; and no stranger's rank is asked for them.
+- **A recalled picture keeps its `album`**, so a reader can show its place among the others. One recalled before 4.9.0 has
+  lost it.
+- **A picture forwarded alone no longer carries its old album's id**, as Zalo sends it.
 - **Media kept outside the account's folder is counted, and only the account's own.** With `media.downloadDir` in
   `mcp-config.json`, or in the account's own config, `db usage`, `db purge`, `fleet purge` and the sums per user and
   tenant measured the account's own folder, and its MCP server only the other one. Now all of them, `listen` and the

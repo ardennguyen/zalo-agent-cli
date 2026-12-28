@@ -313,7 +313,7 @@ Engine này đăng ký **39 MCP tools** trong `src/mcp/mcp-tools.js`: 38 tool ch
 | `zalo_sync_status` | Xem tiến độ và kết quả đồng bộ |
 | `zalo_search_messages` | Tìm kiếm nội dung văn bản tin nhắn trên toàn bộ cache SQLite cục bộ (`zalo.db`), không gọi mạng |
 | `zalo_lookup_user` | Tra cứu người dùng Zalo theo số điện thoại, username, `userId`, hoặc xem hồ sơ tài khoản đang đăng nhập (`self: true`) |
-| `zalo_forward_message` | Chuyển tiếp một tin nhắn đã có trong cache (`msgId`) sang DM hoặc nhóm khác (tương đương `msg forward`) |
+| `zalo_forward_message` | Chuyển tiếp một tin nhắn đã có trong cache (`msgId`), hoặc cả album (`msgIds`), sang DM hoặc nhóm khác (tương đương `msg forward`) |
 | `zalo_delete_message` | Xóa tin nhắn ở phía bạn (`everyone: false`) hoặc xóa với mọi người trong nhóm (`everyone: true`) |
 | `zalo_reminder` | Tạo, liệt kê, xem chi tiết, xem phản hồi, trả lời, sửa hoặc xóa nhắc hẹn trong DM hoặc nhóm |
 | `zalo_note` | Tạo/sửa/xóa ghi chú nhóm, liệt kê bảng tin nhóm, hoặc ghim/bỏ ghim ghi chú, bình chọn, nhắc hẹn hay tin nhắn trong cache |

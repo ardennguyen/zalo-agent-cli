@@ -75,6 +75,31 @@ describe("reactions are counted as Zalo counts them (#82)", () => {
         assert.deepEqual(Object.keys(total().icons), ["/-heart", "/-strong"]);
     });
 
+    it("`who`: each person's own icons, and mine with the one given last", () => {
+        tap(10, { icon: "/-strong" });
+        tap(11, { userId: "u2" });
+        tap(12);
+        tap(13);
+        tap(14, { icon: "/-strong" });
+        const who = (ownId) => getReactionTotals(["m1"], { who: true, ownId }).get("m1");
+        assert.deepEqual(
+            who("u1")
+                .by.map((p) => p.userId)
+                .sort(),
+            ["u1", "u2"],
+        );
+        assert.deepEqual(who("u1").by.find((p) => p.userId === "u1").icons, { "/-heart": 2, "/-strong": 2 });
+        // Red if `last` is the icon given most, or the one first given last.
+        assert.deepEqual(who("u1").mine, { last: "/-strong", icons: { "/-heart": 2, "/-strong": 2 } });
+        assert.deepEqual(who("u2").mine, { last: "/-heart", icons: { "/-heart": 1 } });
+        assert.equal("mine" in who("u3"), false);
+        assert.equal(who("u1").num, 5);
+        assert.equal("by" in total(), false, "only when asked for");
+        const [m] = withReactions([{ msgId: "m1" }], { details: true, ownId: "u1" });
+        assert.equal(m.reactions.mine.last, "/-strong");
+        assert.equal("by" in withReactions([{ msgId: "m1" }])[0].reactions, false);
+    });
+
     it("a frame delivered twice counts once, also when only one of its ids is known", () => {
         assert.equal(tap(10).changes, 1);
         assert.equal(tap(10).changes, 0);

@@ -806,8 +806,17 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   cuộc trò chuyện Zalo Bot (`zb:`).
 - **Từ chối** (không gì tới Zalo): `CALLER_LEVEL` (mức không cho phép), `OUTSIDE_SENDER_RULE` (ngoài cuộc trò chuyện
   của tin đã nêu, quy tắc của người gửi không tới), `UNKNOWN_MESSAGE` (`forMsgId` đã nêu không được biết ở đây), `FOR_MSG_REQUIRED` (kết nối không phải của chủ, tức agent trên máy chủ không đòi
-  token, không nêu tin nào mà đòi nội dung một cuộc trò chuyện, gửi tin hay thay đổi). Mỗi lần
+  token, không nêu tin nào mà đòi nội dung một cuộc trò chuyện, gửi tin hay thay đổi), `CONVERSATION_HELD` (một người
+  đang nhận cuộc trò chuyện, bên dưới). Mỗi lần
   là một sự kiện `refusedSend` kèm `code`; `NO_WORK_POWER` (agent có `powers.work` tắt, ở trên) là một sự kiện `power`. `CALL_CLOSED` và `OUTSIDE_CALL` không bao giờ được gửi nữa.
+- **Cuộc trò chuyện đã có người nhận: `routing.held`** (4.10.0; chính sách riêng của tài khoản; tối đa 2000) liệt kê
+  `{"threadId": "<id>", "since": "<giờ ISO>", "until": "<giờ ISO>"}`. Khi một cuộc đang được giữ, mọi lệnh của kết nối AI
+  cần mức `reply` hoặc `full` ở đó bị từ chối với `CONVERSATION_HELD`, có nêu tin hay không, kể cả ở cuộc trò chuyện của
+  Zalo Bot (`zb:`), và tin tự động báo vắng không được gửi. Vẫn được: đọc, `zalo_sync`, các thông tin xác thực trong
+  `unmarkedCredentials` (con người), câu trả lời của nhân viên được chuyển tiếp, và lệnh nêu một tin mà chính chủ tài
+  khoản gọi agent (từ kích hoạt, nhắc tên, trả lời tin của agent, hoặc mọi tin trong My Documents). Tin nhắn vẫn được
+  phân công và chuyển tới như thường. `until` được so với đồng hồ của máy này ở mỗi lệnh; không có thì giữ tới khi danh
+  sách không còn nêu cuộc đó. Việc kiểm tra diễn ra khi lệnh bắt đầu: một lượt tải tệp lên đang chạy không bị cắt.
 - **Trên mỗi tin** agent đọc: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, quy tắc của người gửi
   như khi tin tới agent này: `level` là mức của người gửi, `by` là cách tin tới nó (`trigger`, `rule`, `observe`,
   `absence`, `pass`, `companion`, ...), `forMsgId` là `msgId` của tin; `id` luôn là null (giữ thêm một phiên bản cho
@@ -836,7 +845,7 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
 
 **Quy tắc của chủ cho các agent (`routing.guidelines`, tài khoản).** Quy tắc chủ viết cho Trợ lý cũng có thể tới các
 agent khác gắn với tài khoản. Khối này gồm `items` (tối đa 400: `id`, `title`, `text` tối đa 65.536 ký tự, tổng
-1.048.576, `scope`, `routed`), các nhóm quyền của tài khoản `groups` (tối đa 100, theo thứ tự: nhóm đầu tiên khớp với
+1.048.576, `scope`, `routed`, `except`), các nhóm quyền của tài khoản `groups` (tối đa 100, theo thứ tự: nhóm đầu tiên khớp với
 một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người gửi) và `instructionsMax` (mặc định **4000** ký tự, 500 đến
 16.000):
 
@@ -862,7 +871,8 @@ một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người g
 - **Phạm vi**: `all` (cả tài khoản), `agents` (mọi agent gắn với tài khoản), `agent:<slug>` (một agent),
   `chat:<id cuộc trò chuyện>`, `group:<id nhóm quyền>`, và (3.9.0) một **đối tượng** `{who, where}`: `who`
   `{kind: owner | people | labels | everyone, users?, phones?, labels?}` (hoặc chỉ tên loại, `"owner"`; mặc định
-  everyone) và `where` như ở nhóm Hành vi (mặc định any). **`routed`** (mặc định `true`): `false` giữ một quy tắc `all`,
+  everyone) và `where` như ở nhóm Hành vi (mặc định any). **`except`** (4.10.0; id cuộc trò chuyện, tối đa 200, không dùng với
+  quy tắc `chat:`) nêu các cuộc trò chuyện không dùng quy tắc này, kể cả với yêu cầu của chủ tài khoản ở đó. **`routed`** (mặc định `true`): `false` giữ một quy tắc `all`,
   `chat`, `group` hoặc đối tượng chỉ cho Trợ lý; `agents` và `agent:` vốn dành cho các agent. Bản thân Trợ lý (agent loại
   `companion`) không nhận quy tắc qua engine: quy tắc của nó đi cùng cài đặt riêng.
 - **Nhóm quyền**: cùng dạng với các nhóm của `routing.access` nhưng không có `level`: `who` `owner` (chủ:

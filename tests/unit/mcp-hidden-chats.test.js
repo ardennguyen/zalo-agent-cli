@@ -63,6 +63,7 @@ after(async () => {
 beforeEach(() => {
     resetHiddenChatsRegistry();
     rmSync(join(ROOT, "hidden-threads.json"), { force: true });
+    rmSync(join(ROOT, "hidden-pin-lockout.json"), { force: true });
     hiddenChatsFor(OWN, { stateDir: ROOT }).setFromServer(RAW);
 });
 

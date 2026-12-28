@@ -814,8 +814,18 @@ The levels are the account's Behaviour groups, in order, the first that matches 
 - **Refusals** (nothing reaches Zalo): `CALLER_LEVEL` (the level does not allow it), `OUTSIDE_SENDER_RULE` (outside
   the conversation of the message named, its sender's rule does not reach), `UNKNOWN_MESSAGE` (the `forMsgId` named is
   not known here), `FOR_MSG_REQUIRED` (a connection that is not the owner's, an agent on a server that asks for
-  no token, named no message and asked for a conversation's content, a send or a change). Each is a `refusedSend` routing event with its `code`. `NO_WORK_POWER` (an agent whose `powers.work` is off, above) is a `power` event instead. `CALL_CLOSED` and `OUTSIDE_CALL` are never
+  no token, named no message and asked for a conversation's content, a send or a change), `CONVERSATION_HELD` (a person
+  has the conversation, below). Each is a `refusedSend` routing event with its `code`. `NO_WORK_POWER` (an agent whose `powers.work` is off, above) is a `power` event instead. `CALL_CLOSED` and `OUTSIDE_CALL` are never
   sent any more.
+- **A conversation a person has: `routing.held`** (4.10.0; the account's own policy; at most 2000) lists
+  `{"threadId": "<id>", "since": "<ISO time>", "until": "<ISO time>"}`. While one is held, every call of an AI connection
+  that needs `reply` or `full` there is refused with `CONVERSATION_HELD`, naming a message or not, in Zalo Bot
+  conversations (`zb:`) too, and the absence auto-reply is not sent. Still allowed: reading, `zalo_sync`, the
+  credentials of `unmarkedCredentials` (people), a staff member's relayed answer, and a call naming a message by which
+  the owner himself called a responder (a trigger, a mention, a reply to it, or any message in My Documents).
+  Messages are routed and delivered as always. `until` is compared with this machine's clock at each call; without it the
+  hold lasts until the list no longer names the conversation. The check is made when a call starts: an upload already
+  under way is not cut off.
 - **On a message** an agent reads: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, its sender's
   rule as it reached this agent: `level` the sender's level, `by` how it reached it (`trigger`, `rule`, `observe`,
   `absence`, `pass`, `companion`, ...), `forMsgId` the message's `msgId`; `id` is always null (kept one release for older
@@ -844,7 +854,7 @@ The levels are the account's Behaviour groups, in order, the first that matches 
 
 **The owner's guidelines for the agents (`routing.guidelines`, account).** The guidelines the owner writes for his
 assistant can reach the other agents bound to the account too. The block holds `items` (at most 400: `id`, `title`,
-`text` up to 65,536 characters, 1,048,576 in all, `scope`, `routed`), the account's permission groups `groups` (at most
+`text` up to 65,536 characters, 1,048,576 in all, `scope`, `routed`, `except`), the account's permission groups `groups` (at most
 100, in order: the first that matches a conversation is its group, as the assistant matches its senders) and
 `instructionsMax` (default **4000** characters, 500 to 16,000):
 
@@ -870,7 +880,8 @@ assistant can reach the other agents bound to the account too. The block holds `
 - **Scopes**: `all` (the whole account), `agents` (every agent bound to the account), `agent:<slug>` (one agent),
   `chat:<conversation id>`, `group:<permission group id>`, and (3.9.0) an **audience** `{who, where}`: `who`
   `{kind: owner | people | labels | everyone, users?, phones?, labels?}` (or the kind alone, `"owner"`; default
-  everyone) and `where` as on the Behaviour groups (default any). **`routed`** (default `true`): `false` keeps an `all`,
+  everyone) and `where` as on the Behaviour groups (default any). **`except`** (4.10.0; conversation ids, at most 200, not on a `chat:`
+  guideline) names the conversations a guideline is not used in, for the owner's own requests there too. **`routed`** (default `true`): `false` keeps an `all`,
   `chat`, `group` or audience guideline for the assistant only; `agents` and `agent:` are for the agents by definition. The assistant
   itself (an agent of kind `companion`) gets none through the engine: its rules come with its own settings.
 - **Permission groups**: the same shape as the `routing.access` groups without a `level`: `who` `owner` (the owner:

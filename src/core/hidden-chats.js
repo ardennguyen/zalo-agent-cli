@@ -348,7 +348,20 @@ export function readThreadIds(args) {
         }
         out.push(String(v));
     };
-    for (const k of ["uid", "groupId", "threadId", "tId", "group", "oneone", "items", "data", "toid"]) take(args?.[k]);
+    for (const k of [
+        "uid",
+        "groupId",
+        "groupIds",
+        "threadId",
+        "tId",
+        "group",
+        "oneone",
+        "items",
+        "data",
+        "toid",
+        "toId",
+    ])
+        take(args?.[k]);
     return out;
 }
 

@@ -103,6 +103,7 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { forwardAlbum, forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinOfRow } from "../core/message-pin.js";
+import { CONVERSATION_HELD } from "../core/conversation-holds.js";
 import { assertRecall, assertWithin, sessionSettings } from "../core/account-limits.js";
 import { addPollOptions, createPoll, newPollError, pollVoters } from "../core/polls.js";
 import {
@@ -1248,7 +1249,9 @@ export function registerTools(
         const named = { forMsgId: args?.forMsgId ?? null, callId: args?.callId ?? null };
         const check = (t, need, o = {}) => {
             if (name === "zalo_forward_message" && need === "reply") need = "read"; // the source; trackAgentSend the target
-            const d = router.access(who, t, need, { ...named, ...o });
+            // Syncing a conversation writes nothing in it: a hold does not stop it.
+            const local = name === "zalo_sync" || name === "zalo_cloud";
+            const d = router.access(who, t, need, { ...named, ...o, local });
             seen.push({ t, need, d });
             return d;
         };
@@ -1274,7 +1277,13 @@ export function registerTools(
             const d = router.access(who, null, "read", named);
             if (!d.ok && d.code === "UNKNOWN_MESSAGE") return `${d.code}: ${d.message}`;
         }
-        const limitedCode = router.limitedCode?.(who, named) ?? null;
+        // A friend request's words go into the conversation with that person: not while somebody has it.
+        if (name === "zalo_friend" && args?.action === "send" && args.userId) {
+            const d = router.access(who, String(args.userId), "full", named);
+            if (d.code === CONVERSATION_HELD) return `${d.code}: ${d.message}`;
+        }
+        const writes = name !== "zalo_forward_message" && toolNeed(name, args ?? {}) !== "read";
+        const limitedCode = router.limitedCode?.(who, { ...named, writes }) ?? null;
         return accessRefusal(name, args, { check, look, limitedCode, workOff });
     }
 

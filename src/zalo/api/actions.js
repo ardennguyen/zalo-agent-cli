@@ -236,6 +236,12 @@ export const DELETE_GROUP = Object.freeze({
     body: (a) => ({ grid: a.threadId, cliMsgId: a.clientId, msgs: a.msgs, onlyMe: a.onlyMe }),
 });
 
+/** The most reactions one request carries, as Zalo sends them. */
+export const MAX_TAPS_PER_REQUEST = 10;
+/** Zalo's "try again" (src/zalo/errors.js), and how long a reaction waits before it does. */
+const SERVER_BUSY = 112;
+const REACT_RETRY_MS = 1000;
+
 /** A reaction's answer: `msgIds` held as a JSON string is opened, ids as strings. */
 const reactionReply = (data) => (data && typeof data.msgIds === "string" ? { msgIds: idsFromText(data.msgIds) } : data);
 
@@ -525,32 +531,44 @@ export function actionMethods(s) {
     };
 
     /**
-     * React to a message (an empty icon clears this account's reaction).
+     * React to a message (an empty icon clears this account's reaction). One request carries up to
+     * {@link MAX_TAPS_PER_REQUEST} taps, each an entry with its own client id; the pictures of an album are one tap that
+     * names them all. Zalo answers for the request as a whole: no entry has an error of its own. A server that says "try
+     * again" (code 112) is asked once more after a second, with the same client ids, so that no tap can count twice.
      *
      * @param {string|{icon: string, rType: number, source?: number}} icon - an icon code such as `/-heart`
-     * @param {{data: {msgId: string, cliMsgId: string}, threadId: string, type: 0|1}} target - the message and its
-     *   thread; a thread type other than 0 or 1 is refused before any request
+     * @param {{data: object|object[], threadId: string, type: 0|1}} target - the message (`{msgId, cliMsgId,
+     *   msgType?}`), or the pictures of one album, and its thread; a thread type other than 0 or 1 is refused before any
+     *   request
+     * @param {number} [count] - how many taps
      * @returns {Promise<any>} Zalo's answer, `msgIds` as strings when it lists them
      */
-    const addReaction = async (icon, target) => {
+    const addReaction = async (icon, target, count = 1) => {
         const type = threadTypeOf(target?.type, null);
         const { rIcon, rType, source } = reactionOf(icon);
-        const data = target?.data ?? {};
+        if (!Number.isInteger(count) || count < 1 || count > MAX_TAPS_PER_REQUEST) {
+            throw new ZaloApiError(`One request carries 1 to ${MAX_TAPS_PER_REQUEST} reactions`);
+        }
         const message = JSON.stringify({
-            rMsg: [
-                {
-                    gMsgID: String(data.msgId ?? ""),
-                    cMsgID: parseInt(data.cliMsgId),
-                    msgType: Number(data.msgType) || 1,
-                },
-            ],
+            rMsg: [target?.data ?? {}].flat().map((data) => ({
+                gMsgID: String(data.msgId ?? ""),
+                cMsgID: parseInt(data.cliMsgId),
+                msgType: Number(data.msgType) || 1,
+            })),
             rIcon,
             rType,
             source,
         });
         const threadId = type === THREAD_TYPE.GROUP ? bareGroupId(target.threadId) : String(target.threadId);
-        const args = { reactList: [{ message, clientId: s.nextClientId() }], threadId };
-        return s.call(type === THREAD_TYPE.GROUP ? REACT_GROUP : REACT_USER, args);
+        const reactList = Array.from({ length: count }, () => ({ message, clientId: s.nextClientId() }));
+        const send = () => s.call(type === THREAD_TYPE.GROUP ? REACT_GROUP : REACT_USER, { reactList, threadId });
+        try {
+            return await send();
+        } catch (e) {
+            if (e?.code !== SERVER_BUSY) throw e;
+            await new Promise((resolve) => setTimeout(resolve, REACT_RETRY_MS));
+            return send();
+        }
     };
 
     /**

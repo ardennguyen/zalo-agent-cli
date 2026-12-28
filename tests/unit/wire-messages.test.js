@@ -99,6 +99,13 @@ const PREVIEW = {
 const LINK = { replies: { "/parselink": { data: PREVIEW } }, reply: { msgId: MSG_ID } };
 
 const VOICE_URL = `https://${HOSTED_HOST}/v.aac`;
+const GIF = Object.freeze({
+    url: "https://gif.example.invalid/o.gif",
+    thumb: "https://gif.example.invalid/n.gif",
+    width: 480,
+    height: 270,
+    gifId: "gif-1",
+});
 const VIDEO = Object.freeze({
     videoUrl: `https://${HOSTED_HOST}/clip.mp4`,
     thumbnailUrl: `https://${HOSTED_HOST}/clip.jpg`,
@@ -368,6 +375,37 @@ const CASES = [
         check(own) {
             assert.equal(own.requests.length, 0);
             assert.deepEqual(own.error, { message: "Missing sticker cateId", code: null });
+        },
+    },
+    {
+        name: "sendGif/dm",
+        method: "sendGif",
+        args: [GIF, USER, 0],
+        fixture: sent,
+        check(own) {
+            assert.equal(own.requests[0].path, "/api/message/gif");
+            assert.equal(own.requests[0].service, "file");
+            reportsWireId(own, (r) => r.cliMsgId);
+        },
+    },
+    {
+        name: "sendGif/group",
+        method: "sendGif",
+        args: [GIF, GROUP, 1],
+        fixture: sent,
+        check(own) {
+            assert.equal(own.requests[0].path, "/api/group/gif");
+            reportsWireId(own, (r) => r.cliMsgId);
+        },
+    },
+    {
+        name: "sendGif/no-size",
+        method: "sendGif",
+        args: [{ ...GIF, width: 0 }, USER, 0],
+        fixture: sent,
+        check(own) {
+            assert.equal(own.requests.length, 0);
+            assert.deepEqual(own.error, { message: "Missing GIF width and height", code: null });
         },
     },
     {

@@ -261,6 +261,25 @@ describe("details: the parts a screen draws", () => {
         });
     });
 
+    it("a GIF, sent or received, is a GIF with its address, its small copy and its size", () => {
+        const row = stored({
+            msgType: "chat.gif",
+            content: {
+                href: "https://gif.example.invalid/o.gif",
+                thumb: "https://gif.example.invalid/n.gif",
+                action: "recommend.gif",
+                params: JSON.stringify({ width: 480, height: 270 }),
+            },
+        });
+        assert.equal(row.type, "gif");
+        assert.deepEqual(messageDetails(row).media, {
+            url: "https://gif.example.invalid/o.gif",
+            thumb: "https://gif.example.invalid/n.gif",
+            width: 480,
+            height: 270,
+        });
+    });
+
     it("a file: its name with the extension Zalo keeps apart; a folder says so", () => {
         const row = stored({
             msgType: "share.file",
@@ -378,6 +397,7 @@ describe("zalo_send_message refuses what it cannot send", () => {
             { link: "https://example.com" },
             { voiceUrl: "https://example.com/a.m4a" },
             { bankCard: { bank: "vcb", accountNumber: "1" } },
+            { gif: { url: "https://g.test/o.gif", thumb: "https://g.test/n.gif", width: 480, height: 270 } },
             file,
         ]) {
             for (const option of [{ quoteMsgId: "101" }, { urgency: "urgent" }]) {

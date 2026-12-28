@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { dirname } from "node:path";
 import { openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
 import { assertLeaseCurrent } from "./fleet-lease.js";
+import { albumOf } from "./album.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
@@ -3844,10 +3845,15 @@ export function upsertReaction(r) {
  * The reactions on these messages, summed as Zalo shows them: `num` taps in all, `icons` with the taps per icon (most
  * first) and `users`, who reacted. A message without any is not in the map.
  *
+ * With `who`, from the same rows: `by`, each person's own taps per icon (most first), in the order of `users`, and
+ * `mine`, what `ownId` gave with the icon given `last`, when it gave any.
+ *
  * @param {string[]} msgIds
- * @returns {Map<string, {num: number, icons: Record<string, number>, users: string[]}>}
+ * @param {{who?: boolean, ownId?: string|null}} [opts]
+ * @returns {Map<string, {num: number, icons: Record<string, number>, users: string[],
+ *   by?: Array<{userId: string, icons: Record<string, number>}>, mine?: {last: string, icons: Record<string, number>}}>}
  */
-export function getReactionTotals(msgIds) {
+export function getReactionTotals(msgIds, { who = false, ownId = null } = {}) {
     if (!db) throw new Error("Database not initialized");
     const rows = [];
     for (let i = 0; i < msgIds.length; i += 500) {
@@ -3861,15 +3867,27 @@ export function getReactionTotals(msgIds) {
                 .all(...ids),
         );
     }
+    const mostFirst = (icons) => Object.fromEntries(Object.entries(icons).sort((a, b) => b[1] - a[1]));
     const by = new Map();
     for (const r of rows) {
-        const t = by.get(r.msgId) ?? { num: 0, icons: {}, users: [] };
+        const t = by.get(r.msgId) ?? { num: 0, icons: {}, people: new Map(), last: null };
         t.num += r.count;
         t.icons[r.icon] = (t.icons[r.icon] ?? 0) + r.count;
-        if (!t.users.includes(r.userId)) t.users.push(r.userId);
+        const own = t.people.get(r.userId) ?? {};
+        own[r.icon] = (own[r.icon] ?? 0) + r.count;
+        t.people.set(r.userId, own);
+        // The rows come oldest first.
+        if (ownId !== null && r.userId === String(ownId)) t.last = r.icon;
         by.set(r.msgId, t);
     }
-    for (const t of by.values()) t.icons = Object.fromEntries(Object.entries(t.icons).sort((a, b) => b[1] - a[1]));
+    for (const [msgId, t] of by) {
+        const total = { num: t.num, icons: mostFirst(t.icons), users: [...t.people.keys()] };
+        if (who) {
+            total.by = [...t.people].map(([userId, icons]) => ({ userId, icons: mostFirst(icons) }));
+            if (t.last !== null) total.mine = { last: t.last, icons: mostFirst(t.people.get(String(ownId))) };
+        }
+        by.set(msgId, total);
+    }
     return by;
 }
 
@@ -3915,8 +3933,12 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
     // message (params.original_type), so our tombstone is no poorer than
     // the phone's.
     let cliMsgId;
+    let album = null;
     try {
-        cliMsgId = JSON.parse(row.raw_data)?.cliMsgId;
+        const record = JSON.parse(row.raw_data);
+        cliMsgId = record?.cliMsgId;
+        // A recalled picture keeps its place in its album, as Zalo keeps it: the others still stand around it.
+        album = albumOf(record);
     } catch {
         /* 108k legacy rows hold the bare content string, not JSON */
     }
@@ -3927,6 +3949,7 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
         removedAt: Number(at) || Date.now(),
         originalType: row.type,
         cliMsgId: cliMsgId === undefined || cliMsgId === null ? undefined : String(cliMsgId),
+        album: album ?? undefined,
     });
     const hadMedia = row.has_attachment === 1 || !!row.localPath;
 

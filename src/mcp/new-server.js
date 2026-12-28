@@ -23,8 +23,9 @@ export const CACHE_HINTS = Object.freeze({
 
 /**
  * A tools/list result made shorter for the model reading it, saying the same: no `$schema` key on each tool's schemas
- * (the dialect is the protocol's own), and no `minLength: 1` on a string (the server still refuses an empty one, with
- * a reply that says so). 39 tools would repeat both a few hundred times.
+ * (the dialect is the protocol's own), no `minLength: 1` on a string (the server still refuses an empty one, with a
+ * reply that says so), and no bound of a whole number that is only the largest one JavaScript counts to. 39 tools would
+ * repeat them a few hundred times.
  *
  * @param {object} result
  * @returns {object}
@@ -38,6 +39,8 @@ export function compactToolList(result) {
         for (const [k, v] of Object.entries(node)) {
             if (k === "$schema") continue;
             if (k === "minLength" && v === 1 && node.type === "string") continue;
+            if (k === "maximum" && v === Number.MAX_SAFE_INTEGER) continue;
+            if (k === "minimum" && v === Number.MIN_SAFE_INTEGER) continue;
             out[k] = compact(v);
         }
         return out;

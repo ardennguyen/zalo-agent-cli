@@ -43,6 +43,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
     1-1 conversation) or `cleared` (they are from before the conversation was deleted). A request that fails hides
     nothing: the stored items come back with `hasMore: true`, a `note` and `retryAfterMs`.
 - `db export --no-login` never starts a Zalo session: which chats are hidden comes from the list kept on this machine.
+- **GIFs, found and sent as Zalo's picker does.** `zalo_sticker` `gifs` lists the trending GIFs, or those for a `keyword`,
+  page by page (`offset` takes the last `nextOffset`), and `zalo_send_message` takes one as `gif`, to a person or a
+  group. Nothing is uploaded, and the message is stored and shown as a GIF. A GIF carries no text, quote or urgency:
+  Zalo's own GIF send has no place for them. For a script: `read run gif-search` and `write run gif-send`.
 - **What kind of account a 1-1 conversation is with.** `accountKind` (`person`, `official`, `bot`, `myDocuments`) and, on a
   verified Official Account, `accountVerified: true`, in `zalo_list_conversations` with `include: ["state"]`,
   `conv recent --state --json` and `zalo_lookup_user`. Left out while it is not known. The server keeps it with the names,
@@ -50,6 +54,13 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`avatarUrl` in `zalo_list_conversations` for everybody**: people who are no friends, Official Accounts, bots and My
   Documents, not only friends and groups. It comes from the profiles and group information that pass by anyway, follows
   a group's new picture as it happens, and is kept over a restart. No request is made for it.
+- **`zalo_react` gives a reaction several times in one request, and reacts to a whole album.** `count` (1 to 10) sends the
+  taps together, as Zalo does; `msgIds` names the pictures of one album, which count as one tap. When Zalo answers "try
+  again" the request is sent once more after a second, and no tap counts twice.
+- **Who gave which reaction.** With `details` (`--details` in the CLI) `reactions` also has `by` (each person's own
+  counts per icon) and `mine` (what this account gave, and the icon it gave last).
+- **`zalo_forward_message` forwards an album as one**: `msgIds` names its pictures and videos, and they stand together in
+  the other conversation. `results` says which of them did not go.
 
 #### Fixed
 
@@ -59,6 +70,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **The gallery reads ask Zalo's next host when one answers HTTP 4xx or 5xx**, as Zalo does: `group-media`,
   `mydocs-media` and their `-recent` reads. My Documents' files were answered 404 by the first host. After "too many
   requests" (429) no other host is asked, by these reads or by the one of who is online.
+- **A recalled picture keeps its `album`**, so a reader can show its place among the others. One recalled before 4.9.0 has
+  lost it.
+- **A picture forwarded alone no longer carries its old album's id**, as Zalo sends it.
 - **Media kept outside the account's folder is counted, and only the account's own.** With `media.downloadDir` in
   `mcp-config.json`, or in the account's own config, `db usage`, `db purge`, `fleet purge` and the sums per user and
   tenant measured the account's own folder, and its MCP server only the other one. Now all of them, `listen` and the
@@ -73,6 +87,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   mended. `GET /zalo/admin/usage` still answers, with the reason in the account's `error`.
 - **A file that a newer message still uses stays.** The quota purge and the age rules deleted a photo with its oldest
   message, also when it had been forwarded since. They also leave a file alone that was sealed for another account.
+- **Sticker search finds what Zalo's own search box finds.** `zalo_sticker` `search` and `msg sticker-list` asked Zalo for
+  the stickers it suggests while a text is typed, which is nothing for most words. With `details` they asked the right
+  question, but the stickers came without a picture. Each now has its `url`: stickers of one pack are read in one request,
+  and a known picture is not asked for again. A search gives at most 40 stickers, as in Zalo. What Zalo suggests while
+  a text is typed is now `zalo_sticker` `suggest`.
 - The quota purge no longer deletes messages for bytes that the media it just removed has freed already.
 
 #### Removed

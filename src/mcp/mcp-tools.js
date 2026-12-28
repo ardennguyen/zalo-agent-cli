@@ -2708,9 +2708,7 @@ export function registerTools(
                 gallery: z
                     .enum(GALLERIES)
                     .optional()
-                    .describe(
-                        "Only messages with one (50 a page, page with `lastMsgId`; `scan` 0: stored ones only)",
-                    ),
+                    .describe("Only messages with one (50 a page, page with `lastMsgId`; `scan` 0: stored ones only)"),
                 senderId: z.string().optional().describe("With `gallery`: sent by this userId"),
                 query: z.string().max(100).optional().describe("With `gallery` file or link: name, title or host"),
                 ext: z.array(z.string().max(10)).max(20).optional().describe("With `gallery` file: types, e.g. pdf"),

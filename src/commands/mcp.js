@@ -2293,11 +2293,11 @@ export function registerMCPCommands(program) {
                 api.onClientId = (id) => buffer.engineIds.note(id);
                 health.attach(api.listener);
                 daemonAliases.attach(api.listener);
-                const onMessage = (msg, tries = 0) => {
+                api.listener.on("message", function onMessage(msg, tries = 0) {
                     // A message Zalo re-sent (534) that is already stored was buffered when it was stored; self-heal
                     // owns re-pushes, so it is not buffered or posted twice.
                     if (selfHeal.isRepeatedRepush(msg)) return;
-                    if (!tries) undecryptable.note(msg);
+                    undecryptable.note(msg);
                     // Persist FIRST and unconditionally. The buffer is what an
                     // agent polls; the cache is the durable record, and it must
                     // not depend on whether a thread happens to be watched or
@@ -2379,8 +2379,7 @@ export function registerMCPCommands(program) {
                         `${messageLineMark(activeAcc.ownId)}[mcp] Buffered ${normalized.threadType} msg from ` +
                             `${normalized.threadId}${messageLineContent(normalized)}`,
                     );
-                };
-                api.listener.on("message", (msg) => onMessage(msg));
+                });
 
                 // After the storing handler, exactly as in `listen`: the write
                 // always runs first, and the receipt handler only queues. Here

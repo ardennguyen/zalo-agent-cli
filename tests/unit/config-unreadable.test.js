@@ -13,8 +13,11 @@ import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/cred
 import { closeDb, initDb, insertMessage, setMessageLocalPath } from "../../src/core/db.js";
 import { fleetPurge } from "../../src/core/fleet-purge.js";
 import { purgeKeptGoneGroups, resolveGroupOnLeave } from "../../src/core/group-exit.js";
+import { rekeyAccount } from "../../src/core/keystore/index.js";
+import { lockAll } from "../../src/core/keystore/keyring.js";
+import "../../src/core/keystore/stores.js";
 import { createMediaPurgeRunner, purgeMediaHere } from "../../src/core/media-purge.js";
-import { applyPolicy, resetPolicyCache } from "../../src/core/policy-store.js";
+import { applyPolicy, getPolicy, resetPolicyCache } from "../../src/core/policy-store.js";
 import {
     QUOTA_STATE_FILE,
     describeStorage,
@@ -222,6 +225,16 @@ describe("a policy file that cannot be read", () => {
         assert.throws(() => runStoragePass({ ownId: a.id, ...quiet }), unreadable);
         assert.equal(storageRulesProblem(owned), null);
         assert.equal(a.left(), 3);
+    });
+
+    it("new keys for the account (`account security rekey`) do not make its policy unreadable", () => {
+        const a = account();
+        closeDb();
+        rekeyAccount(a.id);
+        lockAll();
+        resetPolicyCache();
+        assert.equal(storageRulesProblem(a.id), null);
+        assert.equal(getPolicy({ kind: "account", id: a.id }).policy.quota.account.limit, 1000);
     });
 
     it("one that broke after it was read keeps counting as it was", () => {

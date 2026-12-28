@@ -110,6 +110,8 @@ one, nothing changes.
   - A left group's history is kept while the file that may say `groups.onLeave: "keep"` cannot be read, and when the value
     is neither `purge` nor `keep`. Before, it was deleted.
   - A `retention.outboxDead` in `storage.json` that is not understood keeps the dead webhook deliveries, as the log said.
+- **`account security rekey` keeps the account's policy and bots.** Their files stayed under the old keys, which the
+  command then deletes, so the policy counted as empty and the account's Zalo Bots were gone.
 - **A live message is not lost when the database is busy.** When another writer held it for more than 5 seconds, the message
   was dropped with a line in the log. Now it is stored a second later, for up to 30 tries.
 - **A message of a hidden chat cannot be forwarded** with `zalo_forward_message`, by `msgId` or `msgIds`, unless the

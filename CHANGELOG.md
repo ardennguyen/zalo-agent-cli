@@ -31,6 +31,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 - One photo with a Markdown caption lost its styles, and list bullets vanished ("- a" arrived as "a"). The caption of
   files longer than one message is now split instead of refused.
+- `msg send --md` put styles in the wrong place when two kinds were mixed (`*it* **b**` made nothing bold). It reads its
+  marks with the same code as `--markdown` now; `__x__` is still underline there, and lists, headings and links are still
+  left as typed. `--style` takes `huge`.
 - A color tag that held another one was cut at the first `}`: `{red:a {big:b} c}` showed `a {big:b c}`.
 - **The look for plaintext media no longer slows every request after a start.** It opened every media file with no rest
   between slices, so an account with a hundred thousand files kept the daemon's thread busy for minutes, on every start.

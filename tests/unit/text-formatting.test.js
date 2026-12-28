@@ -290,6 +290,7 @@ describe("simpleMarkup (msg send --md)", () => {
                     [big, "g"],
                 ],
             ],
+            ["inside a word", "a__b__c", "abc", [[underline, "b"]]],
             ["not Markdown", "- a\n# b\n1. c `d` [e](f) _g_ C:\\*h", "- a\n# b\n1. c `d` [e](f) _g_ C:\\*h", []],
         ]);
     });

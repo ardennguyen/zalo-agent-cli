@@ -236,6 +236,21 @@ describe("zalo_send_message with styles and mentions", () => {
     });
 });
 
+describe("msg send --md", () => {
+    it("puts each style on its own words when two kinds are mixed", async () => {
+        await checkOffline(["msg", "send", PEER, "*it* **b** {red}c{/red}", "--md"], {}, (r) => {
+            const [hit] = requestsTo(r.requests, "/api/message/sms");
+            assert.ok(hit, r.all);
+            assert.equal(hit.params.message, "it b c");
+            assert.deepEqual(JSON.parse(hit.params.textProperties).styles, [
+                s(0, 2, "i"),
+                s(3, 1, "b"),
+                s(5, 1, "c_db342e"),
+            ]);
+        });
+    });
+});
+
 describe("msg send --styles / --mentions", () => {
     it("puts the ranges on the wire and leaves the text alone", async () => {
         const styles = [s(0, 2, "b"), s(0, 6, "lst_2,ind_10")];

@@ -9,7 +9,7 @@
  * touched: a sealed file whose header names the account, and a plaintext file a message row of this account points
  * at (`localPath`). Its own root is the account's alone: every file there is sealed.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { MEDIA_DIR, getAccountDbPath, getAccountDir } from "./credentials.js";
@@ -361,31 +361,55 @@ export function rekeyMedia(ownId) {
     return res;
 }
 
+/** A complete look that found every file sealed is not repeated before this: new files are sealed as they are written. */
+export const SEALED_RECHECK_MS = 30 * 24 * 60 * 60 * 1000;
+/** Where an account keeps when its media was last found completely sealed. */
+const sealedMark = (ownId) => join(getAccountDir(String(ownId)), "media-sealed.json");
+
+/** @param {string} ownId @param {number} [now] @returns {boolean} whether a recent look found every file sealed */
+function sealedLately(ownId, now = Date.now()) {
+    try {
+        const at = Number(JSON.parse(readFileSync(sealedMark(ownId), "utf8")).at);
+        return at <= now && now - at < SEALED_RECHECK_MS;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * The daemon's background migration: seal `batch` plaintext files every `intervalMs` until none is left, at low
  * priority (the timer never keeps the process alive), in slices that hand the event loop back
  * ({@link migrateMediaSliced}): the daemon serves its socket on the same thread. A key that cannot be had, or anything
- * unexpected, stops it with one log line; the next daemon start tries again.
+ * unexpected, stops it with one log line; the next daemon start tries again. Once every file was found sealed, later
+ * starts skip the look for {@link SEALED_RECHECK_MS}.
  *
  * @param {string} ownId
  * @param {{batch?: number, intervalMs?: number, firstDelayMs?: number, sliceMs?: number,
- *   log?: (line: string) => void}} [opts]
+ *   restMs?: number, log?: (line: string) => void}} [opts] - `restMs`: the rest between two slices. Looking at a file
+ *   is an open, a read and a close, all synchronous: with a hundred thousand sealed files and no rest, the look alone
+ *   kept the thread busy for many minutes after every start, and each request waited its turn
  * @returns {() => void} stop
  */
 export function startMediaMigration(
     ownId,
-    { batch = 50, intervalMs = 30_000, firstDelayMs = 60_000, sliceMs = 25, log } = {},
+    { batch = 50, intervalMs = 30_000, firstDelayMs = 60_000, sliceMs = 10, restMs = 40, log } = {},
 ) {
     let timer = null;
     let stopped = false;
     let total = 0;
     const say = log ?? ((l) => console.error(l));
+    const rest = () => new Promise((resolve) => setTimeout(resolve, restMs).unref?.());
     const tick = async () => {
         timer = null;
-        if (stopped) return;
+        if (stopped || sealedLately(ownId)) return;
         let res;
         try {
-            res = await migrateMediaSliced(ownId, { limit: batch, sliceMs, stopped: () => stopped });
+            res = await migrateMediaSliced(ownId, {
+                limit: batch,
+                sliceMs,
+                pause: rest,
+                stopped: () => stopped,
+            });
         } catch (e) {
             say(`[media] background sealing stopped: ${e.message}`);
             return;
@@ -396,8 +420,15 @@ export function startMediaMigration(
         if (res.more && res.sealed > 0) {
             timer = setTimeout(tick, intervalMs);
             timer.unref?.();
-        } else if (total) {
-            say(`[media] background sealing done: ${total} file(s) sealed`);
+        } else {
+            if (total) say(`[media] background sealing done: ${total} file(s) sealed`);
+            if (!res.more && !res.failed) {
+                try {
+                    writeFileSync(sealedMark(ownId), JSON.stringify({ at: Date.now() }));
+                } catch {
+                    /* the next start looks again */
+                }
+            }
         }
     };
     timer = setTimeout(tick, firstDelayMs);

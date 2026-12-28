@@ -9,6 +9,13 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **The look for plaintext media no longer slows every request after a start.** It opened every media file with no rest
+  between slices, so an account with a hundred thousand files kept the daemon's thread busy for minutes, on every start.
+  It now rests between slices, and once every file was found sealed later starts skip it for 30 days
+  (`media-sealed.json` in the account's folder).
+
 ## [4.7.0] — 2026-12-28
 
 #### Added

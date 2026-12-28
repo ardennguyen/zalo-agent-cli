@@ -415,7 +415,8 @@ describe("storage quota: over the limit", () => {
         assert.ok(r.quota.media.files < 10, "only its share, not everything");
         assert.equal(readQuotaState(a.dir).users["u-share"].level !== undefined, true);
         assert.equal(describeStorage(a.id).quota.user.id, "u-share");
-        assert.match(quotaSystemEvent(over).text, /user u-share is over its limit/);
+        assert.equal(over.overReason, "other-accounts", "its share is given; the other account gave none yet");
+        assert.match(quotaSystemEvent(over).text, /user u-share stays over its limit/);
         closeDb();
     });
 });

@@ -47,6 +47,8 @@ export const STATE_FIELDS = Object.freeze([
     "labels",
     "markedUnread",
     "autoDeleteTtl",
+    "accountKind",
+    "accountVerified",
     "isFriend",
     "mention",
 ]);

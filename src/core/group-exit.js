@@ -37,6 +37,7 @@ import {
     raiseDeleteMarker,
     referencedMediaPaths,
 } from "./db.js";
+import { noteGroupPictures } from "./contact-names.js";
 import { recordGroupInfoMembers } from "./known-ids.js";
 import { readStorageFile } from "./keystore/config.js";
 import { emptyMediaCounts, removeConversationMediaSteps } from "./forget-media.js";
@@ -627,6 +628,7 @@ export async function getGroupInfoWatched(api, ownId, groupIds) {
         throw error;
     }
     if (ownId && result?.removedsGroup?.length) await noteGroupInfo({ ownId, result, groupIds: ids });
+    noteGroupPictures(result?.gridInfoMap);
     // The members it lists are this account's to name from now on (src/core/known-ids.js).
     if (ownId) recordGroupInfoMembers(ownId, result);
     return result;

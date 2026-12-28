@@ -49,9 +49,19 @@ one, nothing changes.
 - **Files no message uses are counted**, at most once a day: `leftover: {files, bytes, measuredAt}` in `db usage`, the
   `usage` of `zalo_profile` and the usage answers of the admin API (`null` before the first count). They are kept, unless
   `retention.leftovers` names an age (`"30d"`): then the daemon, `db purge` and `fleet purge` delete the older ones.
+- **What kind of account a 1-1 conversation is with.** `accountKind` (`person`, `official`, `bot`, `myDocuments`) and, on a
+  verified Official Account, `accountVerified: true`, in `zalo_list_conversations` with `include: ["state"]`,
+  `conv recent --state --json` and `zalo_lookup_user`. Left out while it is not known. The server keeps it with the names,
+  and asks Zalo in batches, beside the reply, about the accounts it does not know yet.
+- **`avatarUrl` in `zalo_list_conversations` for everybody**: people who are no friends, Official Accounts, bots and My
+  Documents, not only friends and groups. It comes from the profiles and group information that pass by anyway, follows
+  a group's new picture as it happens, and is kept over a restart. No request is made for it.
 
 #### Fixed
 
+- **My Documents, Official Accounts and Zalo Bots are not strangers**, as Zalo has it. The conversation list no longer says
+  `isFriend: false` of them, nor of a `zb:` conversation; `msg typing` and `zalo_conversation` `typing` send there instead
+  of refusing, to an Official Account or a bot as to a page; and no stranger's rank is asked for them.
 - **Media kept outside the account's folder is counted, and only the account's own.** With `media.downloadDir` in
   `mcp-config.json`, or in the account's own config, `db usage`, `db purge`, `fleet purge` and the sums per user and
   tenant measured the account's own folder, and its MCP server only the other one. Now all of them, `listen` and the

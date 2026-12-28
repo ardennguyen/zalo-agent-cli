@@ -1,5 +1,5 @@
 import { readUserAliases, resolveCurrentUserNames } from "../core/current-user-names.js";
-import { noteProfiles, pickName } from "../core/contact-names.js";
+import { noteGroupPictures, noteProfiles, pickName } from "../core/contact-names.js";
 import { storedUserName } from "../core/stored-names.js";
 import { rememberFriends } from "../core/typing.js";
 import { goneGroupMap, noteGroupInfo } from "../core/group-exit.js";
@@ -117,6 +117,7 @@ export class ThreadNameCache {
                             this._cache.delete(e.threadId);
                     }
                     const map = info?.gridInfoMap || {};
+                    noteGroupPictures(map);
                     for (const [gid, g] of Object.entries(map)) {
                         this._cache.set(gid, {
                             name: g.name || "?",

@@ -12,7 +12,7 @@ Zalo name, then their display name, then the uid (`src/core/contact-names.js`). 
 `displayName` when it differs from its `zaloName`: Zalo's friend list and profile reads give the name the account
 knows the person by there (with no alias, typically the name the owner's phone contacts give them), and that is the
 name Zalo shows the owner. Daemons keep the contact names and the Zalo names the profile reads gave in `zalo.db`
-(`user_contact_names`, `user_profile_names`), and what kind of account each is (`user_profile_types`),
+(`user_contact_names`, `user_profile_names`), and what kind of account each is (`user_profile_types`) and their pictures (`profile_pictures`),
 so a message, a mention or a member list names the person the same way without a request, and a stored 1-1 title
 follows a contact name that changed. This covers `listen` lines, JSONL and webhooks, the MCP
 buffer, notifier and wait results, every `zalo_*` reply, `msg history` / `msg search`, `conv` lists, `friend`

@@ -31,6 +31,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   verified Official Account, `accountVerified: true`, in `zalo_list_conversations` with `include: ["state"]`,
   `conv recent --state --json` and `zalo_lookup_user`. Left out while it is not known. The server keeps it with the names,
   and asks Zalo in batches, beside the reply, about the accounts it does not know yet.
+- **`avatarUrl` in `zalo_list_conversations` for everybody**: people who are no friends, Official Accounts, bots and My
+  Documents, not only friends and groups. It comes from the profiles and group information that pass by anyway, follows
+  a group's new picture as it happens, and is kept over a restart. No request is made for it.
 
 #### Fixed
 

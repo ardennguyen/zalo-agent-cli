@@ -38,6 +38,7 @@ import {
     writeUserProfileNames,
     writeUserProfileTypes,
 } from "./db.js";
+import { notePictures } from "./pictures.js";
 import { eachInTransactions } from "./sync-v2/slices.js";
 
 /**
@@ -233,8 +234,8 @@ export function preferredNameFor(uid) {
 }
 
 /**
- * Take what profile reads said about users' names into the contact book, and the `type` that says what kind of account
- * each is. A profile carrying both a display name and
+ * Take what profile reads said about users' names into the contact book, the `type` that says what kind of account
+ * each is, and their picture (./pictures.js). A profile carrying both a display name and
  * a Zalo name sets the user's contact name (the display name, when it differs from the Zalo name and is not the
  * owner's alias) or clears it (the two are the same); a profile without both names says nothing. Daemons persist the
  * changes; listeners are told which users changed.
@@ -251,9 +252,11 @@ export function noteProfiles(profiles) {
     const shown = new Map();
     const own = new Map();
     const types = new Map();
+    const pictures = [];
     for (const [uid, p] of entries) {
         if (uid === undefined || uid === null || uid === "" || !p || typeof p !== "object") continue;
         const id = String(uid);
+        if (p.avatar !== undefined) pictures.push([id, p.avatar]);
         if (Number.isInteger(p.type) && b.types.get(id) !== p.type) types.set(id, p.type);
         const displayName = str(p.displayName) ?? str(p.display_name) ?? str(p.dName) ?? str(p.dpn);
         const zaloName = str(p.zaloName) ?? str(p.zalo_name);
@@ -274,6 +277,7 @@ export function noteProfiles(profiles) {
             shown.set(id, name ?? zaloName);
         }
     }
+    notePictures(pictures, { persist: b.persist });
     if (types.size) {
         for (const [id, type] of types) b.types.set(id, type);
         if (b.persist && isDbOpen()) {
@@ -310,6 +314,17 @@ export function noteProfiles(profiles) {
     }
     for (const fn of contactListeners) safe(() => fn([...shown.keys()], shown));
     return [...changes.keys()];
+}
+
+/**
+ * Take the pictures of the groups a group read gave (./pictures.js).
+ *
+ * @param {object|null|undefined} infoMap - `gridInfoMap`: group id -> its info
+ */
+export function noteGroupPictures(infoMap) {
+    if (!infoMap || typeof infoMap !== "object") return;
+    const entries = Object.entries(infoMap).map(([id, g]) => [id, g?.fullAvt || g?.avt]);
+    notePictures(entries, { group: true, persist: current().persist });
 }
 
 /**

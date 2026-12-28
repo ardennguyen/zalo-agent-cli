@@ -118,6 +118,7 @@ import { recentConversations } from "../core/recent-conversations.js";
 import { chatEventOf } from "../core/chat-events.js";
 import { storedBlockSharing } from "../core/block-sharing.js";
 import { accountKindFields } from "../core/account-kind.js";
+import { pictureOf } from "../core/pictures.js";
 import { strangerWarning } from "../core/stranger-rank.js";
 import { conversationDetails, listMarks, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
@@ -3449,7 +3450,7 @@ export function registerTools(
                     // A person no profile was read of (yet, or a deleted account) goes by their id here: that is no
                     // name, so the stored one (the title, `contacts`, the last name their messages carried) comes next.
                     const current = dmNames.get(id);
-                    const avatarUrl = nameCache?.avatarOf?.(id);
+                    const avatarUrl = pictureOf(id, { group: isGroup }) ?? nameCache?.avatarOf?.(id);
                     const members = isGroup ? Number(nameCache?.get(id)?.memberCount) : 0;
                     return {
                         threadId: id,

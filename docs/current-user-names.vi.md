@@ -11,7 +11,7 @@ gọi truyền vào: client này không đọc danh sách danh bạ), rồi **t�
 (`src/core/contact-names.js`). Tên liên hệ là `displayName` của profile khi nó khác `zaloName`: danh sách bạn bè và các
 lần đọc profile của Zalo trả về tên mà tài khoản biết người đó (khi không có alias, thường là tên trong danh bạ điện
 thoại của chủ tài khoản), và đó là tên Zalo hiển thị cho chủ tài khoản. Daemon giữ các tên liên hệ này và tên Zalo trong `zalo.db`
-(`user_contact_names`, `user_profile_names`) và loại tài khoản của từng người (`user_profile_types`), để tin nhắn, mention hay danh sách thành viên gọi tên người đó giống vậy mà không cần gọi Zalo,
+(`user_contact_names`, `user_profile_names`), loại tài khoản (`user_profile_types`) và ảnh đại diện (`profile_pictures`) của từng người, để tin nhắn, mention hay danh sách thành viên gọi tên người đó giống vậy mà không cần gọi Zalo,
 và tiêu đề chat 1-1 đã lưu đổi theo khi tên liên hệ đổi. Quy tắc này áp dụng cho các dòng của `listen`, JSONL và webhook, bộ đệm MCP, notifier và
 kết quả chờ, mọi phản hồi `zalo_*`, `msg history` / `msg search`, danh sách `conv`, các lệnh `friend` và
 `group`, mention, tin được trích dẫn (`replyTo`), reaction, đang gõ và sự kiện nhóm.

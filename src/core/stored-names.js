@@ -19,6 +19,7 @@
 import { getCarriedName, getDbGeneration } from "./db.js";
 import { noteProfiles, pickName, profileNamesFor, profileTypeFor } from "./contact-names.js";
 import { labelMessages } from "./current-user-names.js";
+import { pictureOf } from "./pictures.js";
 import { refreshProfiles } from "./name-refresh.js";
 import { userInfoLog } from "../zalo/custom/user-info.js";
 import { isBotId } from "./zbot/ingest.js";
@@ -112,8 +113,8 @@ export function askNames(
 }
 
 /**
- * Be told when a lookup made beside a reply told a name or a kind of account the store did not have: whoever shows them reads again. A
- * name that changed is told by `onContactNameChange` (./contact-names.js).
+ * Be told when a lookup made beside a reply told a name, a kind of account or a picture the store did not
+ * have: whoever shows them reads again. A name that changed is told by `onContactNameChange` (./contact-names.js).
  *
  * @param {(ids: string[]) => void} fn
  * @returns {() => void} stop being told
@@ -142,7 +143,7 @@ async function run(api, o) {
         const r = await refreshProfiles(api, ids, { stateFile: o.stateFile, log: o.log, now: o.now });
         // The database of another account was opened meanwhile: these names are not its.
         if (getDbGeneration() !== generation) return;
-        const known = (id) => Number(profileNamesFor(id) !== null) + Number(profileTypeFor(id) !== null);
+        const known = (id) => [profileNamesFor(id), profileTypeFor(id), pictureOf(id)].filter((x) => x !== null).length;
         const before = new Map(ids.map((id) => [id, known(id)]));
         noteProfiles(r.profiles);
         const named = ids.filter((id) => known(id) > before.get(id));

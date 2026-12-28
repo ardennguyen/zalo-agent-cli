@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { accountKind, accountKindFields, kindOfType, selfChatId } from "../../src/core/account-kind.js";
 import { noteProfiles, resetAliasBook, setAliasPersistence } from "../../src/core/contact-names.js";
+import { getGroupInfoWatched } from "../../src/core/group-exit.js";
+import { notePictures, pictureOf } from "../../src/core/pictures.js";
 import { listMarks } from "../../src/core/conversation-list.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { closeDb, initDb, upsertThread } from "../../src/core/db.js";
@@ -116,6 +118,55 @@ describe("the kind of an account", () => {
             (id) => accountKind(id, { api: session({ loggedIn: false }) }).kind,
         );
         assert.deepEqual(kinds, ["myDocuments", "person", "official", "bot", null]);
+    });
+});
+
+describe("the picture of anybody a profile or group information passed by for", () => {
+    const url = (name) => `https://cdn.example/${name}.jpg`;
+
+    it("comes with every profile, whatever its kind, and lives through a restart", () => {
+        setAliasPersistence(true);
+        noteProfiles([PERSON, PAGE, BOT, SELF_CHAT].map((id) => ({ ...profile(id, TYPES[id]), avatar: url(id) })));
+        reopen();
+        assert.deepEqual(
+            [PERSON, PAGE, BOT, SELF_CHAT, UNKNOWN].map((id) => pictureOf(id)),
+            [url(PERSON), url(PAGE), url(BOT), url(SELF_CHAT), null],
+        );
+    });
+
+    it("follows a newer one, goes with an empty one, and stays when a read says nothing of it", () => {
+        notePictures([[PERSON, url("old")]]);
+        assert.deepEqual(notePictures([[PERSON, url("new")]]), [PERSON]);
+        noteProfiles([profile(PERSON, 0)]);
+        assert.deepEqual(notePictures([[PERSON, "not an address"]]), []);
+        assert.equal(pictureOf(PERSON), url("new"));
+        notePictures([[PERSON, ""]]);
+        assert.equal(pictureOf(PERSON), null);
+    });
+
+    it("a group's comes with its information, and is not a user's of the same number", async () => {
+        const api = { getGroupInfo: async () => ({ gridInfoMap: { [PERSON]: { name: "G", fullAvt: url("group") } } }) };
+        await getGroupInfoWatched(api, null, [PERSON]);
+        assert.deepEqual([pictureOf(PERSON, { group: true }), pictureOf(PERSON)], [url("group"), null]);
+    });
+
+    it("stands in the conversation list for one who is no friend, with no request", async () => {
+        noteProfiles([{ ...profile(PAGE, 1), avatar: url("page") }]);
+        upsertThread({ threadId: PAGE, type: "dm", name: "Page", lastUpdate: 5 });
+        const api = session();
+        const tools = new Map();
+        registerTools(
+            { registerTool: (name, meta, handler) => tools.set(name, { meta, handler }) },
+            api,
+            { getStats: () => [], getThreadType: () => "dm", readCursor: () => 0 },
+            { isWatched: () => true },
+            {},
+            { ready: true, get: () => null, search: () => [], avatarOf: () => null },
+        );
+        const { meta, handler } = tools.get("zalo_list_conversations");
+        const [row] = JSON.parse((await handler(meta.inputSchema.parse({}), {})).content[0].text).conversations;
+        assert.equal(row.avatarUrl, url("page"));
+        assert.deepEqual(api.calls, []);
     });
 });
 

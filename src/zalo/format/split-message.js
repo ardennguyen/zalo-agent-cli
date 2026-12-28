@@ -205,6 +205,20 @@ export function splitMessage({ text, styles = [], mentions = [] }, limit = MESSA
     return parts.length > 0 ? parts : [{ text, styles, mentions }];
 }
 
+/**
+ * A message with Zalo's own numbered lists when it goes out whole, else the same with its numbers typed: Zalo counts a
+ * list from 1 in each message.
+ *
+ * @template {{styles: Array<{st: string}>}} T
+ * @param {(numbers: boolean) => T} build - the message, with numbered lists or without
+ * @param {(message: T) => object[]} [split] - the messages it becomes
+ * @returns {T}
+ */
+export function withNumbers(build, split = (message) => splitMessage(message)) {
+    const whole = build(true);
+    return whole.styles.some((s) => s.st === "lst_2") && split(whole).length > 1 ? build(false) : whole;
+}
+
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**

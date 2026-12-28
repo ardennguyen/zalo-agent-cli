@@ -58,7 +58,7 @@ import { urgencyLevel } from "../zalo/format/urgency.js";
 import { registerMsgSearch } from "./msg-search.js";
 import { registerMsgMedia } from "./msg-media.js";
 import { markdownToZalo, resolveSendFormat, simpleMarkup } from "../zalo/format/markdown.js";
-import { splitMessage, sendParts } from "../zalo/format/split-message.js";
+import { splitMessage, sendParts, withNumbers } from "../zalo/format/split-message.js";
 import { watchUploads } from "../zalo/upload-watch.js";
 import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
 import { findNonMembers } from "../core/known-ids.js";
@@ -803,6 +803,7 @@ export function registerMsgCommands(program) {
                 // Parse text styles
                 let styles = [];
                 let finalMsg = message;
+                let markdown = false;
 
                 // Styles and mentions given as ranges: the message goes as it is, never converted.
                 let given = null;
@@ -844,9 +845,8 @@ export function registerMsgCommands(program) {
                     resolveSendFormat({ explicit: opts.markdown ? "markdown" : null, fallback: "plain" }) === "markdown"
                 ) {
                     // Real Markdown: bullets, headings, bold and italic as Markdown means them.
-                    const converted = markdownToZalo(message);
-                    finalMsg = converted.text;
-                    styles = converted.styles;
+                    markdown = true;
+                    finalMsg = markdownToZalo(message).text;
                 } else if (opts.md) {
                     // Marks in a line only: **bold** *italic* __underline__ ~~strike~~ and the tags.
                     const parsed = simpleMarkup(message);
@@ -854,10 +854,8 @@ export function registerMsgCommands(program) {
                     styles = parsed.styles;
                 }
 
-                if (opts.style) {
-                    // Manual style specs: start:len:style
-                    styles = styles.concat(parseStyleSpecs(opts.style));
-                }
+                // Manual style specs: start:len:style
+                const extraStyles = opts.style ? parseStyleSpecs(opts.style) : [];
 
                 // Mentions expand last, on the post-markdown text: a `@[uid]`
                 // token contains no markdown metacharacters, whereas a display
@@ -869,22 +867,27 @@ export function registerMsgCommands(program) {
                 // cache to learn which uids it could not name, then again with
                 // whatever one batched lookup filled in.
                 const missing = new Set();
-                let expanded = given
-                    ? { text: finalMsg, mentions: given.mentions, edits: [] }
-                    : expandMentions(finalMsg, (uid) => {
-                          const name = mentionName(uid, cached);
-                          if (!name && uid !== ALL_MENTION_UID) missing.add(uid);
-                          return name;
-                      });
+                let nameOf = (uid) => mentionName(uid, cached);
+                if (!given)
+                    expandMentions(finalMsg, (uid) => {
+                        const name = nameOf(uid);
+                        if (!name && uid !== ALL_MENTION_UID) missing.add(uid);
+                        return name;
+                    });
                 if (missing.size > 0 && Number(opts.type) === 1) {
                     const fetched = await fetchMentionNames([...missing]);
-                    if (fetched.size > 0) {
-                        expanded = expandMentions(finalMsg, (uid) => fetched.get(uid) || mentionName(uid, cached));
-                    }
+                    if (fetched.size > 0) nameOf = (uid) => fetched.get(uid) || mentionName(uid, cached);
                 }
+                const expanded = withNumbers((numbers) => {
+                    const typed = markdown ? markdownToZalo(message, { numbers }) : { text: finalMsg, styles };
+                    const all = typed.styles.concat(extraStyles);
+                    if (given) return { text: typed.text, styles: all, mentions: given.mentions };
+                    const named = expandMentions(typed.text, nameOf);
+                    return { text: named.text, styles: shiftStyles(all, named.edits), mentions: named.mentions };
+                });
 
                 finalMsg = expanded.text;
-                styles = shiftStyles(styles, expanded.edits);
+                styles = expanded.styles;
                 const mentions = [...parseMentionSpecs(opts.mention), ...expanded.mentions];
 
                 // The session drops mentions outside a group, so a `-t 0` send would

@@ -53,6 +53,22 @@ describe("zalo_send_message of a long text", () => {
         assert.equal(body.splitInto, sent.length);
     });
 
+    it("a numbered list is Zalo's own in one message, and keeps its numbers typed over several", async () => {
+        const { sent, call } = tool();
+        await call({ threadId: "g1", text: "1. một\n2. hai" });
+        assert.equal(textOf(sent[0].content), "một\nhai");
+        assert.deepEqual(
+            stylesOf(sent[0].content).map((s) => s.st),
+            ["lst_2", "lst_2"],
+        );
+        sent.length = 0;
+        const long = Array.from({ length: 200 }, (_, i) => `${i + 1}. mục số ${i + 1} của danh sách`).join("\n");
+        const { body } = await call({ threadId: "g1", text: long });
+        assert.ok(sent.length >= 2);
+        assert.equal(sent.map((s) => textOf(s.content)).join("\n"), long);
+        assert.equal(body.warnings, undefined);
+    });
+
     it("a text that fits is one send, and its reply has no split fields", async () => {
         const { sent, call } = tool();
         const { body } = await call({ threadId: "g1", text: "Chào bạn", format: "plain" });

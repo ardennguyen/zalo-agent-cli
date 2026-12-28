@@ -423,6 +423,11 @@ describe("sends", () => {
                 ],
             ],
         ]);
+        const numbers = (n) => Array.from({ length: n }, (_, i) => `${i + 1}. mục ${i + 1}`).join("\n");
+        assert.equal((await sent({ text: numbers(3) }))[0][0], "mục 1\nmục 2\nmục 3", "Zalo's own numbered list");
+        const long = (await sent({ text: numbers(300) })).map(([words]) => words);
+        assert.ok(long.length > 1);
+        assert.equal(long.join("\n"), numbers(300), "typed when it takes several messages");
         const styles = [{ start: 0, len: 3, st: "b,ind_20,zz_1" }];
         assert.deepEqual(await sent({ text: "*a*", styles }), [["*a*", [{ start: 0, len: 3, st: ["b", "ind_2"] }]]]);
     });

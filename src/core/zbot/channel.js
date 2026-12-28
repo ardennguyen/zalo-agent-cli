@@ -49,7 +49,7 @@ import { TAKEN_OVER_REASON } from "./worker.js";
 import { supportContentFor } from "../log-privacy.js";
 import { messageLineContent } from "../log-sink.js";
 import { markdownToZalo } from "../../zalo/format/markdown.js";
-import { clipStyles } from "../../zalo/format/split-message.js";
+import { clipStyles, withNumbers } from "../../zalo/format/split-message.js";
 
 /** The account states the bots run in (the login is healthy, connected or parked). */
 const HEALTHY = new Set(["connected", "idle"]);
@@ -974,7 +974,12 @@ export function createBotChannel({
         // caption none); else it goes before them, as its own messages.
         const captioned = items.find((i) => i.method !== "sendVoice");
         const words =
-            !styles && text && format !== "plain" ? markdownToZalo(text) : { text: text ?? "", styles: styles ?? [] };
+            !styles && text && format !== "plain"
+                ? withNumbers(
+                      (numbers) => markdownToZalo(text, { numbers: numbers && !captioned }),
+                      (m) => splitBotMessage(m, MAX_TEXT, laterPart),
+                  )
+                : { text: text ?? "", styles: styles ?? [] };
         const parts = splitBotMessage(words, MAX_TEXT, laterPart).map((p) => ({ method: "sendMessage", ...p }));
         if (captioned && parts.length === 1 && !words.styles.length) captioned.caption = words.text;
         else if (captioned) items.unshift(...parts);

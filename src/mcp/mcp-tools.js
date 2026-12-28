@@ -121,7 +121,7 @@ import { expandMentions, shiftStyles, ALL_MENTION_UID } from "../zalo/format/men
 import { resolveSelfThread } from "../utils/my-documents.js";
 import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
 import { urgencyLevel } from "../zalo/format/urgency.js";
-import { splitMessage, sendParts } from "../zalo/format/split-message.js";
+import { splitMessage, sendParts, withNumbers } from "../zalo/format/split-message.js";
 import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
 import { findNonMembers } from "../core/known-ids.js";
 import { hasLiteralNewline, LITERAL_NEWLINE_WARNING } from "../utils/literal-newline.js";
@@ -162,7 +162,7 @@ import { isBotId } from "../core/zbot/ingest.js";
 import { accountBotMe, accountBots } from "../core/zbot/account-bots.js";
 import { createBotClient } from "../core/zbot/api.js";
 import { matchThreads } from "./thread-name-cache.js";
-import { BotSendError } from "../core/zbot/channel.js";
+import { BotSendError, splitBotMessage } from "../core/zbot/channel.js";
 import {
     annotateSentBy,
     createAgentPresence,
@@ -1259,8 +1259,21 @@ export function registerTools(
             ? markOf(who, args.threadId, { forMsgId: args.forMsgId ?? null, callId: args.callId ?? null })
             : "";
         // Converted before the mark goes in front, so that a first line that is a heading or a list item stays one.
-        const words = (args.format ?? "markdown") === "markdown" ? markdownToZalo(args.text) : { text: args.text };
-        const { text, styles = [] } = args.text ? putMark(words, mark) : {};
+        const markdown = (args.format ?? "markdown") === "markdown";
+        const hasFiles = Boolean(args.files || args.filePath);
+        const later = laterMark(who);
+        const { text, styles = [] } = args.text
+            ? withNumbers(
+                  (numbers) =>
+                      putMark(
+                          markdown
+                              ? markdownToZalo(args.text, { numbers: numbers && !hasFiles })
+                              : { text: args.text, styles: [] },
+                          mark,
+                      ),
+                  (m) => splitBotMessage(m, undefined, later),
+              )
+            : {};
         // A voice file goes as a file: the Bot API sends an AAC file as a voice message.
         const items = Array.isArray(args.files)
             ? args.files
@@ -1274,7 +1287,7 @@ export function registerTools(
                 threadId: args.threadId,
                 text,
                 styles,
-                laterPart: laterMark(who),
+                laterPart: later,
                 files: files.map((f) => ({ path: f.path, name: f.name })),
                 voiceUrl: args.voiceUrl,
                 sticker: args.sticker,
@@ -1908,13 +1921,14 @@ export function registerTools(
                 // The caller's agent mark (src/mcp/agents.js), in front of every text and caption it sends here.
                 const mark = who ? markOf(who, threadId, { forMsgId, callId }) : "";
                 const marked = (t) => (mark ? putMark({ text: t || "" }, mark).text : t);
-                // A caption is read as a text is: its Markdown is converted, its `@[userId]` tokens become the names, and
+                // A caption is read as a text is (but for its numbers, which stay typed): its Markdown is converted, its `@[userId]` tokens become the names, and
                 // the tags go with the media message (photo, link), or with the caption sent beside it, so every device,
                 // the phones included, shows them. Mentions exist in groups only.
                 const markdown = resolveSendFormat({ explicit: formatIn, fallback: "markdown" }) === "markdown";
                 const captionOf = (t) => {
                     if (given) return putMark({ text: t || "", styles: given.styles, mentions: given.mentions }, mark);
-                    const converted = markdown && t ? markdownToZalo(t) : { text: t || "", styles: [] };
+                    const converted =
+                        markdown && t ? markdownToZalo(t, { numbers: false }) : { text: t || "", styles: [] };
                     const expanded = expandMentions(converted.text, (uid) => cachedDisplayName(uid));
                     return putMark(
                         {
@@ -2317,24 +2331,31 @@ export function registerTools(
                     // `@[uid]` token contains no Markdown (the converter passes it through). The style ranges
                     // are counted before the names go in, so they move across the substitutions (`shiftStyles`).
                     const format = resolveSendFormat({ explicit: formatIn, fallback: "markdown" });
-                    const converted =
-                        !given && format === "markdown" ? markdownToZalo(text) : { text, styles: given?.styles ?? [] };
-                    const unresolved = [];
-                    const expanded = given
-                        ? { text, mentions: given.mentions, edits: [] }
-                        : expandMentions(converted.text, (uid) => {
-                              const name = cachedDisplayName(uid);
-                              if (!name && uid !== ALL_MENTION_UID) unresolved.push(uid);
-                              return name;
-                          });
-                    const markedText = putMark(
-                        {
-                            text: expanded.text,
-                            styles: shiftStyles(converted.styles, expanded.edits),
-                            mentions: expanded.mentions,
-                        },
-                        mark,
-                    );
+                    let unresolved = [];
+                    const compose = (numbers) => {
+                        const converted =
+                            !given && format === "markdown"
+                                ? markdownToZalo(text, { numbers })
+                                : { text, styles: given?.styles ?? [] };
+                        unresolved = [];
+                        const expanded = given
+                            ? { text, mentions: given.mentions, edits: [] }
+                            : expandMentions(converted.text, (uid) => {
+                                  const name = cachedDisplayName(uid);
+                                  if (!name && uid !== ALL_MENTION_UID) unresolved.push(uid);
+                                  return name;
+                              });
+                        return putMark(
+                            {
+                                text: expanded.text,
+                                styles: shiftStyles(converted.styles, expanded.edits),
+                                mentions: expanded.mentions,
+                            },
+                            mark,
+                        );
+                    };
+                    const split = (message) => splitMessage(message, undefined, { later: laterMark(who) });
+                    const markedText = withNumbers(compose, split);
                     const mentions = markedText.mentions;
                     const styles = markedText.styles;
 
@@ -2356,9 +2377,7 @@ export function registerTools(
                     // Zalo refuses one oversized message (114 plain, 112 styled), so a long text goes out as Zalo sends
                     // it: split at 3000 bytes of text plus styles, in order, 300 ms apart. The quote and the urgency
                     // belong to the first part only.
-                    const parts = splitMessage({ text: markedText.text, styles, mentions }, undefined, {
-                        later: laterMark(who),
-                    });
+                    const parts = split({ text: markedText.text, styles, mentions });
                     if (numberingRestarts(parts))
                         warnings.push(
                             "The text was split inside a numbered list: Zalo numbers each message from 1, so the numbers " +

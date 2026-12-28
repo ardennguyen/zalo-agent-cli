@@ -40,6 +40,7 @@ export const STYLE = Object.freeze({
     big: "f_18",
     huge: "f_20",
     list: "lst_1",
+    numbers: "lst_2",
     indent: "ind_$",
 });
 
@@ -471,12 +472,63 @@ function fencesOf(lines) {
 const spacesOf = (s) => s.replaceAll("\t", "  ").length;
 
 /**
+ * The list a line opens, at its quote level: `{quotes, depth, number, words}` (`number` null for a bullet), or null for
+ * a line that is none, `2)` included: Zalo writes its numbers with a dot.
+ */
+function listLine(raw) {
+    let line = raw;
+    let quotes = 0;
+    for (let m; (m = QUOTE.exec(line)); quotes++) line = m[1];
+    if (RULE.test(line)) return null;
+    const bullet = BULLET.exec(line);
+    const m = bullet ?? ORDERED.exec(line);
+    if (!m || (!bullet && m[3] !== ".")) return null;
+    const depth = quotes + Math.min(Math.floor(spacesOf(m[1]) / 2), MAX_LIST_DEPTH);
+    return { quotes, depth, number: bullet ? null : Number(m[2]), words: bullet ? m[2] : m[4] };
+}
+
+/**
+ * The lines sent as Zalo's own numbered list. Zalo counts such a list itself, from 1, so only list lines right under
+ * each other whose typed numbers are the ones it will show, up to 2 at least, become one; any other number stays typed.
+ *
+ * @param {Array<{at: number, text: string}>} rows
+ * @param {Set<number>} fenced - lines of code blocks
+ * @returns {Set<number>} their `at`
+ */
+function countedLines(rows, fenced) {
+    const counted = new Set();
+    let run = [];
+    const end = () => {
+        const numbers = [];
+        const holds = run.every(({ item }) => {
+            numbers.length = Math.min(numbers.length, item.depth + (item.number === null ? 0 : 1));
+            if (item.number === null) return true;
+            numbers[item.depth] = (numbers[item.depth] ?? 0) + 1;
+            // An item without words has no line for Zalo to number.
+            return numbers[item.depth] === item.number && Boolean(convertInline(item.words).text);
+        });
+        if (holds && run.some(({ item }) => item.number > 1))
+            for (const { at, item } of run) if (item.number !== null) counted.add(at);
+        run = [];
+    };
+    for (const { at, text } of rows) {
+        const item = fenced.has(at) ? null : listLine(text);
+        if (!item || (run.length && (run.at(-1).at !== at - 1 || run[0].item.quotes !== item.quotes))) end();
+        if (item) run.push({ at, item });
+    }
+    end();
+    return counted;
+}
+
+/**
  * Markdown to the text Zalo should show and the style ranges that dress it.
  *
  * @param {string} markdown
+ * @param {{numbers?: boolean}} [o] - `numbers: false` leaves every list number typed, never Zalo's own numbered list: for
+ *   a text that goes out in several messages (Zalo counts each from 1) and for a caption, which has no lists
  * @returns {{ text: string, styles: Array<{ start: number, len: number, st: string, indentSize?: number }> }}
  */
-export function markdownToZalo(markdown) {
+export function markdownToZalo(markdown, { numbers = true } = {}) {
     const lines = String(markdown ?? "")
         .replace(/\r\n?/g, "\n")
         .split("\n");
@@ -502,7 +554,9 @@ export function markdownToZalo(markdown) {
     const fences = fencesOf(lines);
     // The list item a line stands under: its line, and the indent of a line that goes on with it.
     let item = null;
-    for (const { at, text: raw, plain } of spreadTags(lines, { fenced: fences.inside })) {
+    const rows = [...spreadTags(lines, { fenced: fences.inside })];
+    const counted = numbers ? countedLines(rows, fences.inside) : new Set();
+    for (const { at, text: raw, plain } of rows) {
         if (fences.marks.has(at)) continue; // the fence line itself is not shown
         if (fences.inside.has(at)) {
             // Fixed spaces: ordinary ones at a line's start may be dropped.
@@ -530,6 +584,13 @@ export function markdownToZalo(markdown) {
             continue;
         }
         m = ORDERED.exec(line);
+        if (m && counted.has(at)) {
+            const inline = convertInline(m[4]);
+            const depth = quotes + Math.min(Math.floor(spacesOf(m[1]) / 2), MAX_LIST_DEPTH);
+            emit(inline.text, inline.styles, [STYLE.numbers], depth);
+            item = { at, under: depth + 1 };
+            continue;
+        }
         if (m) {
             // The number is sent as typed, so tags in front of it hold it too.
             let body = plain;

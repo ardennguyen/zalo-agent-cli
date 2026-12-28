@@ -23,6 +23,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Changed
 
+- **Numbered lists.** Consecutive lines typed 1., 2., 3. become Zalo's own numbered list in `zalo_send_message` and
+  `msg send --markdown` (and for a Zalo Bot), with lists inside their items. Any other number stays as you typed it, and
+  so do the numbers of a caption and of a text too long for one message, since Zalo counts each message from 1.
 - **A `> quote` is indented**, one level for each `>` (before, the `>` was removed and nothing showed). A line written
   under a list item is indented under it, a list goes three levels deep under the first as in Zalo, and a code block
   keeps its indent.

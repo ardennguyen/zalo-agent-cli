@@ -68,6 +68,7 @@ describe("zaloToMarkdown", () => {
                     ]),
                     "1. a\n2. \n3. c",
                 ],
+                ["typed numbers do not become a list", ["1. a\n2. b", [s(8, 1, "b")]], "1\\. a\n2. **b**"],
                 ["one item of two lines", ["one\ntwo\nx", [s(0, 7, "lst_1")]], "- one\n  two\nx"],
                 [
                     "a line that goes on with an item",
@@ -111,6 +112,9 @@ describe("zaloToMarkdown", () => {
             ..."{red}|{/red}|{big}|{/big}|{green}|{/green}|{underline}|{/underline}|{red:|@[12]|```".split("|"),
             "\n",
             "\n",
+            "1. ",
+            "2. ",
+            "\n1. a\n2. b",
             " ",
         ];
         // The same made-up messages in every run.

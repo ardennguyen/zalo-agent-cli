@@ -24,6 +24,10 @@ const MAX_STYLES = 1000;
 const MARKS = /[\\`*_{[<~]|^\s*(?:[-+#>|=]|\d+[.)])/;
 const TAG_WORD = new RegExp(`\\{(?=/?(?:${[...TAG_OF.values()].join("|")})[:}])`, "g");
 
+/** A line that starts with a number as typed, behind an indent's marks and the tags around it. */
+const TYPED_NUMBER = /^((?:>|\s|\{\w+\})*)(\d{1,9})(?=\.(?:\s|$))/;
+const LIST_LINE = /^(?:>|\s|\{\w+\})*(?:[-*+]|\d{1,9}\.)(?:\s|$)/;
+
 const codesOf = (s) =>
     s.st === STYLE.indent
         ? [`ind_${s.indentSize ?? 1}0`]
@@ -206,27 +210,36 @@ export function zaloToMarkdown(text, styles) {
     const looks = looksOf(text.length, styles);
     const layout = layoutOf(lines, styles);
     if (!Object.keys(looks).length && !layout.some((l) => l.list || l.level)) return null;
-    return lines
-        .map(({ line, from }, i) => {
-            const { bullet, number, goesOn, level } = layout[i];
-            if (bullet || number) {
-                const quotes = level > MAX_LIST_DEPTH ? `${">".repeat(level - MAX_LIST_DEPTH)} ` : "";
-                const lead = quotes + "  ".repeat(Math.min(level, MAX_LIST_DEPTH));
-                return `${lead}${bullet ? "-" : `${number}.`} ${wordsOf(line, from, looks, "- ")}`;
-            }
-            if (!line) return line;
-            if (goesOn) return "  ".repeat(level + 1) + wordsOf(line, from, looks, "> ");
-            const lead = level ? `${">".repeat(level)} ` : "";
-            const all = (kind, code) => {
-                for (let c = from; c < from + line.length; c++) if (looks[kind]?.[c] !== code) return false;
-                return true;
-            };
-            if (all("b", STYLE.bold) && all("f", STYLE.big)) {
-                const rest = { ...looks, b: [], f: [] };
-                const title = `# ${wordsOf(line, from, rest, "- ")}`;
-                if (readsAs(title, lead, line, from, looks)) return lead + title;
-            }
-            return lead + wordsOf(line, from, looks, lead);
+    const out = lines.map(({ line, from }, i) => {
+        const { bullet, number, goesOn, level } = layout[i];
+        if (bullet || number) {
+            const quotes = level > MAX_LIST_DEPTH ? `${">".repeat(level - MAX_LIST_DEPTH)} ` : "";
+            const lead = quotes + "  ".repeat(Math.min(level, MAX_LIST_DEPTH));
+            return `${lead}${bullet ? "-" : `${number}.`} ${wordsOf(line, from, looks, "- ")}`;
+        }
+        if (!line) return line;
+        if (goesOn) return "  ".repeat(level + 1) + wordsOf(line, from, looks, "> ");
+        const lead = level ? `${">".repeat(level)} ` : "";
+        const all = (kind, code) => {
+            for (let c = from; c < from + line.length; c++) if (looks[kind]?.[c] !== code) return false;
+            return true;
+        };
+        if (all("b", STYLE.bold) && all("f", STYLE.big)) {
+            const rest = { ...looks, b: [], f: [] };
+            const title = `# ${wordsOf(line, from, rest, "- ")}`;
+            if (readsAs(title, lead, line, from, looks)) return lead + title;
+        }
+        return lead + wordsOf(line, from, looks, lead);
+    });
+    // A typed number beside a list, or a typed 1. with another number under it, would become part of a list Zalo counts.
+    const isList = (i) => Boolean(layout[i]?.bullet || layout[i]?.number);
+    return out
+        .map((line, i) => {
+            const typed = isList(i) ? null : TYPED_NUMBER.exec(line);
+            if (!typed) return line;
+            const joins =
+                isList(i - 1) || isList(i + 1) || (Number(typed[2]) === 1 && LIST_LINE.test(out[i + 1] ?? ""));
+            return joins ? `${typed[1]}${typed[2]}\\${line.slice(typed[0].length)}` : line;
         })
         .join("\n");
 }

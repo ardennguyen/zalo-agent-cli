@@ -59,6 +59,23 @@ describe("msg send of a long text", () => {
         });
     });
 
+    it("--markdown: a numbered list is Zalo's own when it fits, and typed when it is split", async () => {
+        await checkOffline(["msg", "send", PEER, "1. một\n2. hai", "--markdown"], {}, (r) => {
+            const [hit] = sends(r);
+            assert.equal(hit.params.message, "một\nhai", r.all);
+            assert.deepEqual(
+                JSON.parse(hit.params.textProperties).styles.map((s) => s.st),
+                ["lst_2", "lst_2"],
+            );
+        });
+        const long = Array.from({ length: 200 }, (_, i) => `${i + 1}. mục số ${i + 1} của danh sách`).join("\n");
+        await checkOffline(["msg", "send", PEER, long, "--markdown"], {}, (r) => {
+            const q = sends(r);
+            assert.ok(q.length >= 2, r.all);
+            assert.equal(q.map((hit) => hit.params.message).join("\n"), long);
+        });
+    });
+
     it("--markdown: ninety bullets are over the budget because of their styles, and split with styles per part", async () => {
         // Starts with a line of text: an argument beginning with "- " would be read as an option.
         const md = `Danh sách\n${Array.from({ length: 90 }, (_, i) => `- mục số ${i}`).join("\n")}`;

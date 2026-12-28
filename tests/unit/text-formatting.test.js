@@ -295,3 +295,49 @@ describe("simpleMarkup (msg send --md)", () => {
         ]);
     });
 });
+
+describe("numbered lists", () => {
+    /** The text, and each line that is a list item: its line, list code and level. */
+    const listOf = (written, o) => {
+        const { text, styles } = markdownToZalo(written, o);
+        const items = styles
+            .filter((s) => s.st.startsWith("lst_"))
+            .map((s) => {
+                const level = styles.find((x) => x.st === "ind_$" && x.start === s.start)?.indentSize ?? 0;
+                return `${text.slice(s.start, s.start + s.len)} ${s.st} ${level}`;
+            });
+        return [text, items];
+    };
+
+    it("consecutive lines numbered as Zalo will number them become its own list", () => {
+        checkTableSync(
+            [
+                ["1. a\n2. **b**\n3. c", "a\nb\nc", ["a lst_2 0", "b lst_2 0", "c lst_2 0"]],
+                ["1. a\n  1. x\n  2. y\n2. b", "a\nx\ny\nb", ["a lst_2 0", "x lst_2 1", "y lst_2 1", "b lst_2 0"]],
+                ["1. a\n  - x\n2. b", "a\nx\nb", ["a lst_2 0", "x lst_1 1", "b lst_2 0"]],
+                ["{red}1. a\n2. b{/red}", "a\nb", ["a lst_2 0", "b lst_2 0"]],
+            ],
+            ([written]) => written,
+            ([written, text, items]) => assert.deepEqual(listOf(written), [text, items]),
+        );
+    });
+
+    it("any other number stays as typed, since Zalo would show a different one", () => {
+        const typed = [
+            "1. one",
+            "2. a\n3. b",
+            "1. a\n2. b\n5. c",
+            "1. a\n\n2. b",
+            "1) a\n2) b",
+            "1. a\n2. ",
+            "1. a\n1. b",
+        ];
+        checkTableSync(
+            [...typed, "1.5 a\n2.5 b", "2026. a\n2027. b"],
+            (written) => written,
+            (written) => assert.deepEqual(listOf(written), [written, []]),
+        );
+        assert.deepEqual(listOf("1. a\n2. b", { numbers: false }), ["1. a\n2. b", []]);
+        assert.deepEqual(listOf("```\n1. a\n2. b\n```"), ["1. a\n2. b", []]);
+    });
+});

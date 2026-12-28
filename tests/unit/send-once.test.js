@@ -160,13 +160,15 @@ describe("a send with its caller's id", () => {
 });
 
 describe("zalo_send_message", () => {
-    function tool({ heldAfter = Infinity } = {}) {
+    function tool({ heldAfter = Infinity, caller, fail } = {}) {
         const sent = [];
         const api = {
             getOwnId: () => "1",
             getContext: () => ({}),
             sendMessage: async (m) => {
+                tookClientId(sent.length + 1);
                 sent.push(m);
+                if (fail) throw fail();
                 return { message: { msgId: `m${sent.length}`, cliMsgId: `${sent.length}` } };
             },
         };
@@ -178,7 +180,7 @@ describe("zalo_send_message", () => {
         };
         const map = new Map();
         registerTools(
-            { registerTool: (name, _meta, h) => map.set(name, h) },
+            { registerTool: (name, _meta, h) => map.set(name, h), caller },
             api,
             {
                 read: () => ({ messages: [], cursor: 0 }),
@@ -203,6 +205,39 @@ describe("zalo_send_message", () => {
         assert.equal(t.sent.length, 1);
         assert.equal(JSON.parse(b.content[0].text).msgId, JSON.parse(a.content[0].text).msgId);
         assert.equal(JSON.parse(b.content[0].text).repeated, true);
+    });
+
+    it("knows a caller whose API key was made again, and tells another caller nothing", async () => {
+        const args = { threadId: "7", threadType: "dm", text: "hi", clientId: "x-1" };
+        const as = async (credential, label = null) => {
+            const t = tool({ caller: { credential, label } });
+            const r = JSON.parse((await t.call(args)).content[0].text);
+            return [t.sent.length, r.repeated === true];
+        };
+        assert.deepEqual(await as("apikey:aa", "Console"), [1, false]);
+        assert.deepEqual(await as("apikey:bb", "Console"), [0, true], "the same key made again");
+        assert.deepEqual(await as("apikey:cc", "Other"), [1, false]);
+        assert.deepEqual(await as("oauth:Console", "Console"), [1, false], "an app's own name proves nothing");
+        assert.deepEqual(await as("apikey:dd"), [1, false], "a key without a name is itself");
+    });
+
+    it("a text Zalo did not answer is unsure, the first time and again; one it refused is not", async () => {
+        const args = { threadId: "7", threadType: "dm", text: "hi" };
+        const unsure = { text: false, files: [], unsure: true };
+        const broke = () => new Error("fetch failed");
+        const plain = await tool({ fail: broke }).call(args);
+        assert.equal(plain.isError, true);
+        assert.deepEqual(plain.structuredContent.wentOut, unsure);
+        const t = tool({ fail: broke });
+        const own = { ...args, clientId: "x-2" };
+        assert.deepEqual((await t.call(own)).structuredContent.wentOut, unsure);
+        const again = await t.call(own);
+        assert.match(again.content[0].text, /SEND_UNSURE/);
+        assert.deepEqual(again.structuredContent.wentOut, unsure);
+        assert.equal(t.sent.length, 1);
+        const no = await tool({ fail: () => new ZaloApiError("no", 114) }).call(args);
+        assert.equal(no.isError, true);
+        assert.equal(no.structuredContent, undefined);
     });
 
     it("a hold that begins between two parts stops the rest, and the answer names what went", async () => {

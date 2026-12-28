@@ -103,7 +103,7 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { forwardAlbum, forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinOfRow } from "../core/message-pin.js";
-import { CLIENT_ID_SHAPE, sendOnce } from "../core/send-once.js";
+import { CLIENT_ID_SHAPE, sendKey, sendOnce } from "../core/send-once.js";
 import { CONVERSATION_HELD } from "../core/conversation-holds.js";
 import { assertRecall, assertWithin, sessionSettings } from "../core/account-limits.js";
 import { addPollOptions, createPoll, newPollError, pollVoters } from "../core/polls.js";
@@ -167,6 +167,7 @@ import {
 import { ZaloApiError, errorCodeOf, isRefusal } from "../zalo/errors.js";
 import { PHONE_SEARCH_LIMIT_CODES } from "../zalo/api/people.js";
 import { photoLimit } from "../zalo/photo-limit.js";
+import { unwatched, watchClientIds } from "../zalo/send-watch.js";
 import { watchUploads } from "../zalo/upload-watch.js";
 import {
     NOT_A_MEMBER_CODES,
@@ -1210,14 +1211,20 @@ export function registerTools(
                         return err(`${d.code}: ${d.message}`);
                     }
                 }
-                const send = (attempt) => handler(...args, who, attempt);
+                // Whether a message was asked of Zalo: a failure after that may have sent it (`wentOut.unsure`).
+                const asked = { any: false };
+                const send = (attempt) =>
+                    watchClientIds(
+                        () => (asked.any = true),
+                        () => handler(...args, who, attempt, asked),
+                    );
                 const clientId = args[0]?.clientId;
                 const result =
                     clientId === undefined || clientId === null
                         ? await send(null)
                         : await sendOnce(
                               {
-                                  key: `${who.key}|${clientId}`,
+                                  key: sendKey(who, clientId),
                                   threadId: sentThread(args[0]),
                                   text: args[0].text,
                               },
@@ -1409,10 +1416,15 @@ export function registerTools(
             const out = await toolCtx.files.run(items, "files", go);
             return out?.fileError ? err(out.fileError) : out;
         } catch (e) {
-            attempt?.failed(e, e?.sent?.length ?? 0, !(e instanceof BotSendError) || e.code === "BOT_UNAVAILABLE");
-            if (e instanceof BotSendError) return err(`${e.code}: ${e.message}`);
-            console.error("[mcp-tools] bot send error:", e.message);
-            return err(e.message);
+            const out = (e?.sent ?? []).map((msgId) => ({ msgId: String(msgId) }));
+            const unsure = !(e instanceof BotSendError) || e.code === "BOT_UNAVAILABLE";
+            attempt?.failed(e, out.length, unsure);
+            const known = e instanceof BotSendError;
+            if (!known) console.error("[mcp-tools] bot send error:", e.message);
+            const why = known ? `${e.code}: ${e.message}` : e.message;
+            if (!unsure && !out.length) return err(why);
+            const wentOut = { text: out.length ? "part" : false, files: [], unsure, ...(out.length && { parts: out }) };
+            return { ...err(why), structuredContent: { error: why, wentOut } };
         }
     });
     const botThreads = botThreadsMiddleware({
@@ -2054,6 +2066,7 @@ export function registerTools(
                 _extra,
                 who = null,
                 attempt = null,
+                asked = { any: false },
             ) => {
                 // `me` (or the own uid) is My Documents, always a 1-1 -- resolved
                 // before anything else reads the thread id, as `msg send me` is.
@@ -2212,7 +2225,8 @@ export function registerTools(
                             if (!VOICE_EXTS.has(voiceExtOf(file))) {
                                 return err("A voice message is an .aac or .m4a file; nothing was sent.");
                             }
-                            const up = (await api.uploadAttachment([file.path], threadId, Number(threadType)))?.[0];
+                            const upload = () => api.uploadAttachment([file.path], threadId, Number(threadType));
+                            const up = (await unwatched(upload))?.[0];
                             if (!up?.fileUrl) return err("Zalo gave no address for the voice file; nothing was sent.");
                             const result = await api.sendVoice({ voiceUrl: up.fileUrl }, threadId, Number(threadType));
                             const msgId = result?.msgId ?? result?.message?.msgId ?? null;
@@ -2654,11 +2668,11 @@ export function registerTools(
                     const wentOut = {
                         text: wordsOut ? true : out.length > 0 ? "part" : false,
                         files: filesOut,
-                        unsure: e?.partial?.unsure ?? (out.length > 0 && !isRefusal(e)),
+                        unsure: e?.partial?.unsure ?? ((asked.any || out.length > 0) && !isRefusal(e)),
                         ...(out.length > 0 && { parts: out }),
                     };
                     const fail = (words) =>
-                        e?.partial?.began || out.length + filesOut.length > 0
+                        e?.partial?.began || wentOut.unsure || out.length + filesOut.length > 0
                             ? { ...err(words), structuredContent: { error: words, wentOut } }
                             : err(words);
                     if (!wordsOut)

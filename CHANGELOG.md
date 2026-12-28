@@ -22,7 +22,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   (`null` when it sent none). It is not fetched or renewed, and only those who can read the message get it, with `details: true`.
 - **A message sent at most once:** `zalo_send_message` takes `clientId`, the caller's own id for the message. The same id again within 24 hours, also after a restart of the
   server, gives the first answer (`repeated: true`), or waits for it, and sends nothing. What Zalo refused may be tried again under the same id. When a connection broke before Zalo
-  answered, the repeat is refused as `SEND_UNSURE` until the message itself comes back. It holds per account and caller, for Zalo Bot conversations too.
+  answered, the repeat is refused as `SEND_UNSURE` until the message itself comes back. It holds per account and caller, for Zalo Bot conversations too; an API key made again under the same name is the same caller.
 - **A hold stops a long message half way:** when a person takes the conversation over (`routing.held`) while a text goes out in parts, the rest is not sent, nor the file or link behind its words; the error names the parts that went.
 - **Cards with stickers and stickers sent as a picture:** with `details` a message has `ecard` (`{kind, title, text, picture, userId, stickers}`; `kind` `friend`, `birthday` or
   `stickers`: what the card offers to send back, each `{stickerId, catId, type}`) and `photoSticker` (`{id, url, webpUrl, width, height}`; forwarding its `msgId` sends it on as a sticker).
@@ -88,7 +88,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   the last byte is taken, and from then on a cancelled call no longer stops the send.
 - **A send that breaks half way says as data what went out:** `structuredContent.wentOut` of the error, beside the sentence:
   `text` (`true`, `false`, or `"part"` of a long one), `files` (`index` among the call's files, with the ids) and `unsure` when Zalo
-  never said whether the message that failed went out: look in the conversation before sending that one again.
+  never said whether the message that failed went out, a plain text too: look in the conversation before sending that one again.
 - **A photo or GIF over Zalo's photo limit goes as a file,** as Zalo does it (10 MB unless the account's settings say otherwise), and
   the photos of an album are read into memory one at a time.
 

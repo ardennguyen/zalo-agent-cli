@@ -7,7 +7,7 @@
  * the account's own message, once it is back from Zalo, settles it; until then a repeat is refused as SEND_UNSURE and
  * never sent.
  *
- * Kept for {@link SEND_ONCE_MS}, per account and caller. Not covered: an id used again after that, the same words under
+ * Kept for {@link SEND_ONCE_MS}, per account and caller ({@link sendKey}). Not covered: an id used again after that, the same words under
  * another id, and a power cut that loses the last moments of the database.
  */
 import { createHash } from "node:crypto";
@@ -19,6 +19,25 @@ import { watchClientIds } from "../zalo/send-watch.js";
 export const SEND_ONCE_MS = 24 * 60 * 60_000;
 /** The shape of a caller's id. */
 export const CLIENT_ID_SHAPE = /^[\w.:-]{1,40}$/;
+
+/**
+ * What a caller's id is filed under: whose it is, by a name that outlives the credential, so a try with a renewed API key
+ * is the same send. An agent has its short name, an API key the name the owner gave it (keys of one name are one caller);
+ * any other connection is its credential: an app chooses its own name, which proves nothing. Another caller's equal id is
+ * another id: neither learns of the other's.
+ *
+ * @param {{credential: string, label?: string|null, agent?: {slug: string}|null, sub?: string|null}} who
+ * @param {string} clientId
+ * @returns {string}
+ */
+export function sendKey({ credential, label, agent, sub }, clientId) {
+    const caller = agent
+        ? ["agent", agent.slug]
+        : label && String(credential).startsWith("apikey:")
+          ? ["key", label]
+          : ["connection", credential];
+    return JSON.stringify([...caller, sub ?? null, clientId]);
+}
 
 /** What of a reply is kept: ids and kinds, never the words. */
 const KEPT = ["success", "kind", "msgId", "cliMsgId", "threadId", "threadType", "splitInto", "parts", "sent"];
@@ -143,8 +162,13 @@ function settle(key, rec, { repeat, refuse }) {
         return repeat({ ...reply, repeated: true });
     }
     const seen = back.length ? ` Of it, ${back.map((b) => b.msgId).join(", ")} is there.` : "";
-    return refuse(
+    const why =
         "SEND_UNSURE: this message was given to Zalo, which did not say whether it took it, so it is not sent again." +
-            `${seen} Look in the conversation; if it is not there, send it as a new message (another \`clientId\`).`,
-    );
+        `${seen} Look in the conversation; if it is not there, send it as a new message (another \`clientId\`).`;
+    // As the failed send itself says it (src/mcp/mcp-tools.js).
+    const text = back.length > 0 && rec.expected ? "part" : false;
+    return refuse(why, {
+        error: why,
+        wentOut: { text, files: [], unsure: true, ...(back.length > 0 && { parts: back }) },
+    });
 }

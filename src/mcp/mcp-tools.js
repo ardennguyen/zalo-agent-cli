@@ -2693,7 +2693,7 @@ export function registerTools(
                     const wentOut = {
                         text: wordsOut ? true : out.length > 0 ? "part" : false,
                         files: filesOut,
-                        unsure: asked.open && !isRefusal(e),
+                        unsure: e?.partial?.unsure ?? (asked.open && !isRefusal(e)),
                         ...(out.length > 0 && { parts: out }),
                     };
                     const fail = (words) =>

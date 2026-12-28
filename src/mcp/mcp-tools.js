@@ -2682,7 +2682,7 @@ export function registerTools(
         {
             title: "Get Zalo Message History",
             description:
-                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `gallery`: only its photos and videos, files or links, newest first. `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles` (then `markdown`: the text with its lists and styles), `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
+                "Messages of one conversation: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName`, `text`, `timestamp`, `type` and, where they have them, `reactions`, `voice`, `fileSize`, `sticker`, `styles` (and `markdown`), `forwarded`, `urgency`, `expiresAt`.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
@@ -2708,10 +2708,10 @@ export function registerTools(
                 gallery: z
                     .enum(GALLERIES)
                     .optional()
-                    .describe("Only messages with one (50 a page, page with `lastMsgId`; `scan` 0: stored ones only)"),
-                senderId: z.string().optional().describe("With `gallery`: sent by this userId"),
-                query: z.string().max(100).optional().describe("With `gallery` file or link: name, title or host"),
-                ext: z.array(z.string().max(10)).max(20).optional().describe("With `gallery` file: types, e.g. pdf"),
+                    .describe("Only these, newest first, 50 a page (`scan` 0: stored ones only)"),
+                senderId: z.string().optional().describe("With `gallery`: sender"),
+                query: z.string().optional().describe("With `gallery`: file name, link title or host"),
+                ext: z.array(z.string()).optional().describe("With `gallery`: file types, e.g. pdf"),
                 details: detailsInput(),
             }),
         },

@@ -194,7 +194,8 @@ function applyRemoval(target, reason, at, removedBy = null) {
  *   caller has one (the MCP server's thread-name cache does). Supplying it
  *   replaces a weaker stored name; without it the write can only fill a blank.
  * @param {(info: object, msg: object) => void} [opts.onStored] - called after a successful write
- * @returns {{stored: boolean, info?: object, reason?: string}}
+ * @returns {{stored: boolean, info?: object, reason?: string, busy?: boolean}} `busy`: another writer held the database
+ *   too long; the message is lost unless it is stored again ({@link againWhenBusy})
  */
 export function storeLiveMessage(msg, opts = {}) {
     const data = msg?.data;
@@ -217,10 +218,29 @@ export function storeLiveMessage(msg, opts = {}) {
     try {
         runInTransaction(() => storeLiveMessageRows(msg, data, info, opts, authoritative, threadId, timestamp));
     } catch (e) {
-        return { stored: false, reason: e.message };
+        return { stored: false, reason: e.message, ...(/^SQLITE_BUSY/.test(e.code ?? "") && { busy: true }) };
     }
     if (typeof opts.onStored === "function") opts.onStored(info, msg);
     return { stored: true, info };
+}
+
+/** How long after a refused write a live message is stored again, and how often that is tried. */
+const BUSY_AGAIN_MS = 1000;
+const BUSY_TRIES = 30;
+
+/**
+ * Have a live message handled again when the database was busy for longer than a write waits: Zalo sends it once.
+ *
+ * @param {{stored: boolean, busy?: boolean}} result - {@link storeLiveMessage}'s
+ * @param {number} tries - how often it was tried again before
+ * @param {(tries: number) => void} again
+ * @param {number} [waitMs] - (tests)
+ * @returns {boolean} whether it will be
+ */
+export function againWhenBusy(result, tries, again, waitMs = BUSY_AGAIN_MS) {
+    if (result.stored || !result.busy || tries >= BUSY_TRIES) return false;
+    setTimeout(() => again(tries + 1), waitMs);
+    return true;
 }
 
 /** {@link storeLiveMessage}'s writes, inside its transaction; throws when the message row could not be written. */
@@ -737,10 +757,12 @@ export async function settleConversationClears() {
  * @returns {() => void} detach
  */
 export function attachLiveStore(listener, onEvent = () => {}) {
-    const onMessage = (msg) => {
+    const store = (msg, tries) => {
         const r = storeLiveMessage(msg);
+        againWhenBusy(r, tries, (n) => store(msg, n));
         if (r.stored) onEvent("message", { threadId: msg.threadId, type: r.info.type });
     };
+    const onMessage = (msg) => store(msg, 0);
     const onReaction = (re) => {
         if (storeLiveReaction(re).stored) onEvent("reaction", { threadId: re?.threadId });
     };

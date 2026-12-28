@@ -159,6 +159,15 @@ describe("GIF feeds", () => {
         assert.deepEqual(last(h), { path: "/api/message/giphy/search", keyword: "mèo", offset: 10, limit: 10 });
         assert.deepEqual([r.gifs.map((g) => g.gifId), r.nextOffset], [["b"], 12]);
     });
+
+    it("what a send would refuse is not listed: an address without https", async () => {
+        const original = { url: "http://g.example/a.gif", width: "480", height: "270" };
+        const h = harness(() => sessionOk({ data_list: [gif("a", { original }), gif("b")] }));
+        assert.deepEqual(
+            (await findGifs(h.api)).gifs.map((g) => g.gifId),
+            ["b"],
+        );
+    });
 });
 
 describe("Zalo's warning about a stranger", () => {

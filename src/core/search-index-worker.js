@@ -2,7 +2,7 @@
  * The search index builder's thread: folds the messages that have no fold, then builds the trigram index and the
  * timestamp index (src/core/db.js `ensureSearchIndex`), on a database connection of its own, a short step at a time,
  * so a daemon's main thread never builds it inline (18 s on 421,000 messages). Then the download queue's index
- * (`buildQueueIndex`) and those of a conversation's gallery (`buildGalleryIndex`), which the search does not wait for.
+ * (`buildQueueIndex`) and that of a conversation's gallery (`buildGalleryIndex`), which the search does not wait for.
  *
  * Started by ./search-index.js with `workerData`: `db` (src/core/db.js `writerSecrets`), `heartbeat`
  * (./worker-heartbeat.js; no step starts while the main thread's loop is held), `stepMs` (how long one step may run)
@@ -11,7 +11,15 @@
  * `{galleryError}`) at the end, then closes its connection.
  */
 import { parentPort, workerData } from "node:worker_threads";
-import { attachWriterDb, buildGalleryIndex, buildQueueIndex, closeDb, ensureSearchIndex } from "./db.js";
+import {
+    attachWriterDb,
+    buildGalleryIndex,
+    buildQueueIndex,
+    closeDb,
+    ensureSearchIndex,
+    queueIndexReady,
+    readMessagesAhead,
+} from "./db.js";
 import { createMainFirst } from "./worker-heartbeat.js";
 
 const data = workerData || {};
@@ -39,8 +47,13 @@ async function build() {
             await sleep(gapMs);
         }
         parentPort.postMessage({ ready: true, heldOffForMain: { ...stats } });
-        await mainFirst();
         try {
+            // One statement that holds the write lock: what it reads is read before, a step at a time without the lock.
+            for (let at = queueIndexReady() ? null : 0; at !== null; at = readMessagesAhead(at)) {
+                await sleep(gapMs);
+                await mainFirst();
+            }
+            await mainFirst();
             buildQueueIndex();
             parentPort.postMessage({ queueReady: true });
         } catch (e) {

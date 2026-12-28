@@ -42,7 +42,7 @@ import { recordGroupInfoMembers } from "./known-ids.js";
 import { readStorageFile } from "./keystore/config.js";
 import { emptyMediaCounts, removeConversationMediaSteps } from "./forget-media.js";
 import { getMediaLinks } from "./media-deliver.js";
-import { policyFor } from "./policy-layer.js";
+import { policyFor, policyProblem } from "./policy-layer.js";
 import { stepPause } from "./sync-v2/slices.js";
 import { emitConversationGone, reasonOfGroupExit } from "./conversation-gone.js";
 
@@ -59,7 +59,8 @@ const NOT_A_MEMBER = [166, 167];
 const warned = new Set();
 
 /**
- * The effective `groups.onLeave` of one account, and where it came from.
+ * The effective `groups.onLeave` of one account, and where it came from. While a file that may say `keep` cannot be
+ * read, or a value is not understood, it is `keep`: a history that was kept can still be purged, not the other way.
  *
  * @param {string} ownId
  * @param {{env?: NodeJS.ProcessEnv, policy?: object|null, file?: object}} [opts] - `policy`/`file`: pin the layers
@@ -74,9 +75,11 @@ export function resolveGroupOnLeave(ownId, { env = process.env, policy, file } =
         try {
             storage = readStorageFile();
         } catch {
-            storage = {};
+            storage = null;
         }
     }
+    const unknown = (source) => ({ mode: "keep", source: `${source} cannot be read` });
+    if (policy === undefined && policyProblem(id)) return unknown("policy");
     const layers = [
         [live?.groups?.onLeave, "policy:groups.onLeave"],
         ...(id ? [[env?.[`${ON_LEAVE_ENV}_${id}`], `${ON_LEAVE_ENV}_${id}`]] : []),
@@ -93,9 +96,11 @@ export function resolveGroupOnLeave(ownId, { env = process.env, policy, file } =
         const key = `${source}=${value}`;
         if (!warned.has(key)) {
             warned.add(key);
-            console.error(`[groups] ${source} "${value}" is not purge or keep; ignoring it`);
+            console.error(`[groups] ${source} "${value}" is not purge or keep; the history is kept`);
         }
+        return { mode: "keep", source };
     }
+    if (storage === null) return unknown("storage.json");
     return { mode: "purge", source: "default" };
 }
 

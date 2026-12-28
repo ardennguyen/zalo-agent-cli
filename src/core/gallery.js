@@ -176,12 +176,19 @@ function walkOf(own, q, now) {
     return fresh;
 }
 
-/** The items of Zalo's gallery this device has no message of, that fit what is asked. */
-function missingHere(items, q, own) {
+/**
+ * The items of Zalo's gallery this device has no message of, that fit what is asked.
+ *
+ * @param {object[]} items
+ * @param {object} q
+ * @param {string} own
+ * @param {(it: object) => boolean} [here] - whether an item belongs to this page: asked before the database is
+ */
+function missingHere(items, q, own, here = () => true) {
     const like = namedLike(q);
     const cleared = getThreadDeleteMarker(q.threadId) ?? 0;
     return items
-        .filter((it) => it.msgId && it.timestamp > cleared)
+        .filter((it) => it.msgId && it.timestamp > cleared && here(it))
         .filter((it) => !q.senderId || (it.senderId ?? own) === q.senderId)
         .filter((it) => (q.since ?? 0) <= it.timestamp && it.timestamp <= (q.until ?? Infinity))
         .filter((it) => !getMessageById(it.msgId) && !removedForMe(it.msgId))
@@ -238,10 +245,13 @@ const tooMany = (e) => errorCodeOf(e) === RATE_LIMITED_CODE || Number(e?.status)
 function heldPage(q, walk, own, now) {
     const stored = storedPage(q, now);
     const extra = walk.items.size
-        ? missingHere([...walk.items.values()], q, own)
-              .filter((it) => !q.after || isAfter(it, q.after))
+        ? missingHere(
+              [...walk.items.values()],
+              q,
+              own,
               // Past the last stored one of this page others may lie between: they come with the next page.
-              .filter((it) => !stored.more || !stored.last || !isAfter(it, stored.last))
+              (it) => (!q.after || isAfter(it, q.after)) && !(stored.more && stored.last && isAfter(it, stored.last)),
+          )
         : [];
     if (!extra.length) return stored;
     const all = [

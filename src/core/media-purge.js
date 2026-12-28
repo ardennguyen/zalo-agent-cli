@@ -40,7 +40,13 @@ import { cloudProof } from "./cloud-proof.js";
 import { beginMediaPurge, recordedMediaPurge } from "./media-purge-ledger.js";
 import { anothersFile } from "./media-usage.js";
 import { accountMCPConfig } from "../mcp/mcp-config.js";
-import { describeStorageAsync, dropSavedUsage, measureUsageAsync, recordMediaPurge } from "./storage-quota.js";
+import {
+    assertStorageRules,
+    describeStorageAsync,
+    dropSavedUsage,
+    measureUsageAsync,
+    recordMediaPurge,
+} from "./storage-quota.js";
 import { STORE_SLICE_MS, stepPause, yieldLoop } from "./sync-v2/slices.js";
 
 /** Rows read per step: a page of an index, so a step stays short on the daemon's thread. */
@@ -494,6 +500,7 @@ export function createMediaPurgeRunner({
             const known = recordedMediaPurge(ownId, id, now());
             const problem = known?.report ? null : configProblem();
             if (problem) throw refuse("CONFIG_UNREADABLE", `${problem}: nothing was deleted`);
+            if (!known?.report) assertStorageRules(ownId);
             record = beginMediaPurge(ownId, { id, before, maxBytes }, now);
             if (record.report) return recorded({ id, maxBytes, report: record.report });
         }
@@ -624,6 +631,7 @@ export async function purgeMediaHere(args) {
         cacheDb.initDb(file);
         if (dryRun) return await purgeOldestMedia(args);
         const id = checked.value.operationId ?? newOperationId();
+        if (!recordedMediaPurge(ownId, id, now)?.report) assertStorageRules(ownId);
         const record = beginMediaPurge(ownId, { id, before, maxBytes });
         if (record.report) return record.report;
         dropSavedUsage(ownId);

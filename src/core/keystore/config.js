@@ -22,7 +22,7 @@
  * mcp-config.json is the MCP server's own file; the key layer serves every command, so it has its own. The file holds
  * no secret: only names of providers, key ids and paths.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../credentials.js";
 import { writeFileAtomic } from "../../zalo/kernel/atomic-file.js";
@@ -57,11 +57,12 @@ const falsy = (v) => /^(0|false|no|off)$/i.test(String(v).trim());
  */
 export function readStorageFile() {
     const file = storageConfigFile();
-    if (!existsSync(file)) return {};
     let parsed;
     try {
         parsed = JSON.parse(readFileSync(file, "utf8"));
     } catch (e) {
+        if (e.code === "ENOENT") return {};
+        if (e.code) throw new KeystoreError(`${file} cannot be read (${e.code})`, "CONFIG");
         throw new KeystoreError(`${file} is not valid JSON (${e.message}); fix or remove it`, "CONFIG");
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))

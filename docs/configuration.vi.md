@@ -137,6 +137,12 @@ và mọi tin nhắn cũng vậy, trừ khi bật `quota.purgeMessages`: khi đ�
 reaction và row MAC; các trang được `secure_delete` ghi đè số 0 và WAL được checkpoint). Lần xóa như vậy nâng mốc lưu giữ
 (retention floor) của cơ sở dữ liệu: không lần sync hay lấy lịch sử nào lưu lại tin nhắn ở hoặc trước mốc đó.
 
+**Khi một file đặt các quy tắc này không đọc được thì không xóa gì.** Đó là `storage.json`, hoặc một file chính sách (của
+tài khoản, của bất kỳ tenant nào, hoặc của một người dùng khi chưa biết ai sở hữu tài khoản). Khi đó lần kiểm tra của
+daemon, `db purge`, `fleet purge` và `db purge-media` từ chối với `CONFIG_UNREADABLE`; cũng vậy khi `quota.graceDays`
+hay `quota.keepMediaDays` trong `storage.json` không phải là số ngày nguyên. Daemon đang chạy tiếp tục dùng chính sách
+đọc được gần nhất.
+
 **Một tài khoản có thể vẫn vượt giới hạn.** Khi những gì được phép xóa không đủ, `level` vẫn là `over`, việc lưu đệm vẫn
 tiếp tục, thêm một sự kiện `over` được gửi, và `overReason` nói lý do:
 
@@ -163,7 +169,7 @@ Một file đã lưu có thể mất tin nhắn của nó: một lượt tải g
 vẫn tính vào dung lượng. Daemon đếm chúng nhiều nhất mỗi ngày một lần, từng thư mục một và có nghỉ giữa chừng
 (`fleet purge` làm việc này cho tài khoản đã dừng), và mọi câu trả lời về dung lượng cho xem lần đếm gần nhất:
 `leftover: {files, bytes, measuredAt}`, là `null` khi chưa đếm lần nào. Mặc định không xóa gì.
-`retention.leftovers: "30d"` xóa những file từ 30 ngày tuổi trở lên, trước mọi thứ khác; `db purge --dry-run` đếm chúng.
+`retention.leftovers: "30d"` xóa những file từ 30 ngày tuổi trở lên, trước mọi thứ khác, nhiều nhất mỗi ngày một lần và chỉ sau khi đếm lại mọi file; `db purge --dry-run` đếm chúng.
 File được niêm phong cho tài khoản khác thì giữ nguyên, và ngoài thư mục riêng của tài khoản (`media.downloadDir`) chỉ
 file niêm phong cho chính tài khoản này mới được tính hay bị xóa. Khi bộ đệm tin nhắn trống, hoặc hơn một nửa số file đã
 lưu không thuộc tin nhắn nào, thì không xóa gì: khi đó chính bộ đệm mới là thứ bị thiếu.
@@ -228,7 +234,8 @@ trừ khi các cuộc ẩn được hiện. Chỉ `mcp start`.
 
 Đây là khóa chính sách runtime **áp dụng ngay** (tenant < user < account), được đọc tại thời điểm mỗi lần rời nhóm,
 không cần khởi động lại. Thấp nhất trước: mặc định, `storage.json` `groups.onLeave` rồi `accounts.<ownId>.groups.onLeave`,
-`ZALO_GROUPS_ON_LEAVE[_<ownId>]`, rồi chính sách. **Chuyển `keep` -> `purge`** sẽ xóa các nhóm đã giữ tới nay ở lần kiểm
+`ZALO_GROUPS_ON_LEAVE[_<ownId>]`, rồi chính sách. Khi một trong các file này không đọc được mà không lớp nào cao hơn quyết
+định, hoặc giá trị không phải một trong hai từ đó, thì lịch sử được giữ lại. **Chuyển `keep` -> `purge`** sẽ xóa các nhóm đã giữ tới nay ở lần kiểm
 tra hạn mức/thời gian lưu giữ kế tiếp (`retention.purgeEvery`; `db purge`, hoặc `fleet purge` cho tài khoản đang dừng).
 **Chuyển `purge` -> `keep`** chỉ áp dụng cho các lần rời nhóm sau này: **lịch sử đã xóa không bao giờ quay lại.**
 `policy set` và admin API nói rõ điều này trong phản hồi (`notes`).
@@ -1211,7 +1218,7 @@ Khóa không có trong bảng này bị bỏ qua mà không báo. (Khóa `mode` 
 | `quota.*`, `retention.*` | không giới hạn, `minFree` `2GB`, `keep` | hạn mức dung lượng, phần đĩa chừa trống và quy tắc theo tuổi, đặt riêng theo tài khoản dưới `accounts.<ownId>`: [Hạn mức dung lượng và thời gian lưu giữ](#hạn-mức-dung-lượng-và-thời-gian-lưu-giữ) |
 | `groups.onLeave` | `purge` | lịch sử cục bộ của nhóm đã rời sẽ ra sao, đặt riêng dưới `accounts.<ownId>.groups`: [Rời nhóm](#rời-nhóm-groupsonleave) |
 
-`storage.json` không phải JSON hợp lệ sẽ chặn mọi lệnh cần khóa (một cài đặt có thể làm yếu lớp bảo vệ không bao giờ được đoán). Các khóa của bộ cung cấp chỉ được đọc khi khởi động: chính sách chạy từ chối chúng với `restartRequired`.
+`storage.json` không phải JSON hợp lệ sẽ chặn mọi lệnh cần khóa (một cài đặt có thể làm yếu lớp bảo vệ không bao giờ được đoán) và mọi lần xóa. Các khóa của bộ cung cấp chỉ được đọc khi khởi động: chính sách chạy từ chối chúng với `restartRequired`.
 
 ---
 

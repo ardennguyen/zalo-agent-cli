@@ -122,6 +122,7 @@ import {
     describeAccountState,
 } from "../core/account-state.js";
 import {
+    againWhenBusy,
     storeLiveMessage,
     refreshLiveMessageIdentities,
     storeLiveReaction,
@@ -2292,7 +2293,7 @@ export function registerMCPCommands(program) {
                 api.onClientId = (id) => buffer.engineIds.note(id);
                 health.attach(api.listener);
                 daemonAliases.attach(api.listener);
-                api.listener.on("message", (msg) => {
+                api.listener.on("message", function onMessage(msg, tries = 0) {
                     // A message Zalo re-sent (534) that is already stored was buffered when it was stored; self-heal
                     // owns re-pushes, so it is not buffered or posted twice.
                     if (selfHeal.isRepeatedRepush(msg)) return;
@@ -2320,7 +2321,8 @@ export function registerMCPCommands(program) {
                         return;
                     }
                     if (!stored.stored) {
-                        console.error(`[mcp] message not stored: ${stored.reason}`);
+                        const later = againWhenBusy(stored, tries, (n) => onMessage(msg, n));
+                        console.error(`[mcp] message not stored${later ? " yet" : ""}: ${stored.reason}`);
                         return;
                     }
                     refreshLiveMessageIdentities(api, msg, {

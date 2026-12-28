@@ -1749,6 +1749,23 @@ export function queueIndexReady() {
 }
 
 /**
+ * Read a stretch of the messages, and nothing else: what an index build that follows would wait for the disk for, with
+ * the write lock held, is then in memory.
+ *
+ * @param {number} after - the row to go on after; 0 at first
+ * @param {{rows?: number}} [o] - row numbers read in one step
+ * @returns {number|null} the next `after`; null at the end
+ */
+export function readMessagesAhead(after, { rows = 2000 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    const { m } = db.prepare("SELECT COALESCE(MAX(rowid), 0) AS m FROM messages").get();
+    if (after >= m) return null;
+    const read = "SELECT COUNT(mediaGoneAt), COUNT(mediaPrunedAt), COUNT(has_attachment) FROM messages";
+    db.prepare(`${read} WHERE rowid > ? AND rowid <= ?`).get(after, after + rows);
+    return after + rows;
+}
+
+/**
  * Build the download queue's index, once. One statement that reads every message (about as long as the timestamp index
  * of the search takes), so it runs in the index builder's thread (./search-index-worker.js), never when a database
  * opens. `mediaGoneAt` and `mediaPrunedAt` are in it so the rows a download skips are passed over in the index.
@@ -1761,67 +1778,107 @@ export function buildQueueIndex() {
     );
 }
 
-/** What the gallery of a conversation lists by the message's own type: pictures and films, and files. */
-const GALLERY_TYPES_SQL = "type IN ('photo', 'video', 'doodle', 'gif', 'file')";
-const GALLERY_KIND_SQL =
-    "CASE type WHEN 'photo' THEN 1 WHEN 'video' THEN 1 WHEN 'doodle' THEN 1 WHEN 'gif' THEN 1 WHEN 'file' THEN 2 END";
+/** What the gallery of a conversation lists by the message's own type: pictures and films, and files; `p`: the row. */
+const galleryTypes = (p) => `${p}.type IN ('photo', 'video', 'doodle', 'gif', 'file')`;
+const galleryKind = (p) => `CASE ${p}.type WHEN 'file' THEN 2 ELSE 1 END`;
 /**
  * A message that may hold a link: a link's card, and a text or caption with something like an address in it. The reader
  * then looks for the address itself (src/core/gallery.js), so a word with a dot in it costs an entry, never a wrong hit.
  */
-const GALLERY_LINK_SQL =
-    "(type = 'link' OR (type IN ('text', 'photo', 'video', 'doodle') AND (instr(text, '://') > 0 " +
-    "OR text GLOB '*[0-9A-Za-z].[A-Za-z][A-Za-z]*')))";
-/** The indexes of {@link galleryRows}: by kind for pictures and files, and one of the messages with a link. */
-const GALLERY_INDEX = "idx_messages_gallery";
-const LINKS_INDEX = "idx_messages_links";
-/** The most messages one page reads through while the indexes are not built yet. */
+const galleryLink = (p) =>
+    `(${p}.type = 'link' OR (${p}.type IN ('text', 'photo', 'video', 'doodle') AND (instr(${p}.text, '://') > 0 ` +
+    `OR ${p}.text GLOB '*[0-9A-Za-z].[A-Za-z][A-Za-z]*')))`;
+const GALLERY_KINDS = Object.freeze({ media: 1, file: 2, link: 3 });
+/** The gallery's entries of the messages `from` gives as `p`, a row per kind. */
+const galleryEntries = (p, from) => {
+    const place = `SELECT COALESCE(${p}.threadId, ''),`;
+    const rest = `COALESCE(${p}.timestamp, 0), ${p}.msgId, ${p}.senderId ${from} ${p}.msgId IS NOT NULL AND`;
+    return [`${place} ${galleryKind(p)}, ${rest} ${galleryTypes(p)}`, `${place} 3, ${rest} ${galleryLink(p)}`];
+};
+/** The most messages one page reads through while the gallery's index is not built yet. */
 const GALLERY_WALK_ROWS = 4000;
 let galleryIndexGen = -1;
 
 /**
- * Whether the gallery's indexes are there: as {@link queueIndexReady}, they are built beside a daemon.
+ * Whether the gallery's index is there: as {@link queueIndexReady}, it is built beside a daemon.
  *
  * @returns {boolean}
  */
 export function galleryIndexReady() {
     if (!db) return false;
     if (galleryIndexGen === dbGeneration) return true;
-    const { n } = db
-        .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)")
-        .get(GALLERY_INDEX, LINKS_INDEX);
-    if (n < 2) return false;
+    if (String(getSyncState("galleryIndexReady")) !== "1") return false;
     galleryIndexGen = dbGeneration;
     return true;
 }
 
 /**
- * Build one of the gallery's indexes, the first that is missing. Each is one statement that reads every message, so it
- * runs in the index builder's thread (./search-index-worker.js), one at a time, never when a database opens.
+ * Build the gallery's index a step at a time, in the index builder's thread (./search-index-worker.js). It is a table of
+ * its own (`message_gallery`), not an index of `messages`: `CREATE INDEX` reads every message in one statement and holds
+ * the write lock all the while, seconds on a slow disk, and a live message waits for it on the daemon's thread. As with
+ * the search index the triggers that keep it go in first, on an empty table; then the messages that were there are read
+ * in short transactions, each slice into the page cache before the lock is taken. What was cut short goes on.
  *
- * @returns {boolean} whether one is still missing
+ * @param {{sliceRows?: number}} [o] - messages read in one step
+ * @returns {boolean} whether more is to do
  */
-export function buildGalleryIndex() {
+export function buildGalleryIndex({ sliceRows = 500 } = {}) {
     if (!db) throw new Error("Database not initialized");
-    const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?");
-    if (!has.get(GALLERY_INDEX)) {
-        db.exec(
-            `CREATE INDEX IF NOT EXISTS ${GALLERY_INDEX} ON messages(threadId, (${GALLERY_KIND_SQL}), timestamp DESC, ` +
-                `msgId DESC, senderId) WHERE ${GALLERY_TYPES_SQL}`,
-        );
-        return !has.get(LINKS_INDEX);
+    if (galleryIndexReady()) return false;
+    const max = Number(getSyncState("galleryIndexMax") ?? NaN);
+    if (!Number.isFinite(max)) {
+        const remove =
+            "DELETE FROM message_gallery WHERE threadId = COALESCE(old.threadId, '') AND kind IN (1, 2, 3) " +
+            "AND timestamp = COALESCE(old.timestamp, 0) AND msgId = old.msgId;";
+        // Never a conflict: a trigger that fails would take the message with it.
+        const add = [
+            remove.replaceAll("old.", "new."),
+            ...galleryEntries("new", "WHERE").map((e) => `INSERT INTO message_gallery ${e};`),
+        ].join(" ");
+        const changed = ["threadId", "timestamp", "msgId", "senderId", "type", "text"];
+        db.transaction(() => {
+            // `immediate`, here and below: a write that has to wait for another one waits, it does not fail.
+            db.exec(`
+                CREATE TABLE IF NOT EXISTS message_gallery (
+                    threadId TEXT NOT NULL, kind INTEGER NOT NULL, timestamp INTEGER NOT NULL, msgId TEXT NOT NULL,
+                    senderId TEXT, PRIMARY KEY (threadId, kind, timestamp, msgId)
+                ) WITHOUT ROWID;
+                -- Of builds before 4.9.0 was released.
+                DROP INDEX IF EXISTS idx_messages_gallery;
+                DROP INDEX IF EXISTS idx_messages_links;
+                CREATE TRIGGER IF NOT EXISTS message_gallery_ai AFTER INSERT ON messages BEGIN ${add} END;
+                CREATE TRIGGER IF NOT EXISTS message_gallery_ad AFTER DELETE ON messages BEGIN ${remove} END;
+                CREATE TRIGGER IF NOT EXISTS message_gallery_au AFTER UPDATE OF ${changed.join(", ")} ON messages
+                WHEN ${changed.map((c) => `old.${c} IS NOT new.${c}`).join(" OR ")} BEGIN ${remove} ${add} END;
+            `);
+            const { m } = db.prepare("SELECT COALESCE(MAX(rowid), 0) AS m FROM messages").get();
+            setSyncState("galleryIndexCursor", 0);
+            setSyncState("galleryIndexMax", m);
+        }).immediate();
+        return true;
     }
-    db.exec(
-        `CREATE INDEX IF NOT EXISTS ${LINKS_INDEX} ON messages(threadId, timestamp DESC, msgId DESC, senderId) ` +
-            `WHERE ${GALLERY_LINK_SQL}`,
+    const cursor = Number(getSyncState("galleryIndexCursor")) || 0;
+    if (cursor >= max) {
+        setSyncState("galleryIndexReady", "1");
+        return false;
+    }
+    const to = Math.min(max, cursor + sliceRows);
+    db.prepare("SELECT SUM(LENGTH(text)) + COUNT(senderId) FROM messages WHERE rowid > ? AND rowid <= ?").get(
+        cursor,
+        to,
     );
-    return false;
+    db.transaction(() => {
+        for (const e of galleryEntries("m", "FROM messages m WHERE m.rowid > ? AND m.rowid <= ? AND"))
+            db.prepare(`INSERT OR REPLACE INTO message_gallery ${e}`).run(cursor, to);
+        setSyncState("galleryIndexCursor", to);
+    }).immediate();
+    return true;
 }
 
 /**
  * The stored messages of one conversation with a picture or film (`media`), a file (`file`) or, perhaps, a link
- * (`link`), newest first, from an index of just those: a long stretch of plain text costs nothing. Until the indexes
- * are built ({@link buildGalleryIndex}) one call reads through at most {@link GALLERY_WALK_ROWS} messages and says where
+ * (`link`), newest first, from an index of just those: a long stretch of plain text costs nothing. Until the index
+ * is built ({@link buildGalleryIndex}) one call reads through at most {@link GALLERY_WALK_ROWS} messages and says where
  * it stopped, so it is short on any account.
  *
  * @param {object} spec
@@ -1839,8 +1896,8 @@ export function galleryRows({ threadId, kind, senderId, since = null, until = nu
     if (!db) throw new Error("Database not initialized");
     const what =
         kind === "link"
-            ? GALLERY_LINK_SQL
-            : `${GALLERY_TYPES_SQL} AND ${GALLERY_KIND_SQL} = ${kind === "file" ? 2 : 1}`;
+            ? galleryLink("m")
+            : `${galleryTypes("m")} AND ${galleryKind("m")} = ${GALLERY_KINDS[kind === "file" ? "file" : "media"]}`;
     const place = ["threadId = ?"];
     const at = [String(threadId)];
     if (Number.isFinite(since)) (place.push("timestamp >= ?"), at.push(since));
@@ -1854,17 +1911,20 @@ export function galleryRows({ threadId, kind, senderId, since = null, until = nu
     const order = "ORDER BY timestamp DESC, msgId DESC LIMIT ?";
     const placeOf = (r) => (r ? { timestamp: Number(r.timestamp) || 0, msgId: String(r.msgId) } : null);
     if (galleryIndexReady()) {
-        const index = kind === "link" ? LINKS_INDEX : GALLERY_INDEX;
+        const g = place.map((p) => `(${p.replace(/\b(threadId|timestamp|msgId)\b/g, "g.$1")})`).join(" AND ");
+        // The message has the last word: an entry whose message is another now is passed over.
         const rows = db
             .prepare(
-                `SELECT * FROM messages INDEXED BY ${index} WHERE ${place.join(" AND ")} AND ${what}${bySender} ${order}`,
+                `SELECT m.* FROM message_gallery g CROSS JOIN messages m ON m.msgId = g.msgId WHERE g.kind = ? AND ${g} ` +
+                    `AND m.threadId = g.threadId AND COALESCE(m.timestamp, 0) = g.timestamp AND ${what}` +
+                    `${senderId ? " AND g.senderId = ?" : ""} ORDER BY g.timestamp DESC, g.msgId DESC LIMIT ?`,
             )
-            .all(...at, ...sender, limit);
+            .all(GALLERY_KINDS[kind] ?? GALLERY_KINDS.media, ...at, ...sender, limit);
         return { rows, last: placeOf(rows.at(-1)), more: rows.length >= limit };
     }
     const walked = db
         .prepare(
-            `SELECT msgId, timestamp, (${what}${bySender}) AS hit FROM messages WHERE ${place.join(" AND ")} ${order}`,
+            `SELECT msgId, timestamp, (${what}${bySender}) AS hit FROM messages m WHERE ${place.join(" AND ")} ${order}`,
         )
         .all(...sender, ...at, GALLERY_WALK_ROWS);
     const read = db.prepare("SELECT * FROM messages WHERE msgId = ?");

@@ -49,8 +49,8 @@ one, nothing changes.
   `file` or `link`. The answer is newest first, 50 a page (`limit`), with each message's details, and `cursor` goes back as
   `lastMsgId` for the next page. `senderId`, a period, `query` (a file's name, a link's title or host, accents ignored)
   and `ext` (types of file) narrow it. Links are cards and every text or caption with an address in it.
-  - The stored messages come first, from two new indexes the running server builds once in the background, so a long
-    stretch of plain text costs nothing. Only past the oldest of them is Zalo asked, one request a page: the gallery it
+  - The stored messages come first, from an index the running server builds once in the background, in short steps, so a
+    long stretch of plain text costs nothing. Only past the oldest of them is Zalo asked, one request a page: the gallery it
     keeps of some groups and of My Documents, else the conversation's older messages. An item only Zalo has carries
     `onlyOnZalo: true`. With `scan: 0` Zalo is asked nothing.
   - `end` says why nothing follows: `all` (every one was read), `phone` (older ones are only on the phone, as in every
@@ -59,7 +59,8 @@ one, nothing changes.
 - `db export --no-login` never starts a Zalo session: which chats are hidden comes from the list kept on this machine.
 - **Files no message uses are counted**, at most once a day: `leftover: {files, bytes, measuredAt}` in `db usage`, the
   `usage` of `zalo_profile` and the usage answers of the admin API (`null` before the first count). They are kept, unless
-  `retention.leftovers` names an age (`"30d"`): then the daemon, `db purge` and `fleet purge` delete the older ones.
+  `retention.leftovers` names an age (`"30d"`): then the daemon, `db purge` and `fleet purge` delete the older ones, at
+  most once a day and only after counting every file anew: when more than half belong to no message, nothing goes.
 - **GIFs, found and sent as Zalo's picker does.** `zalo_sticker` `gifs` lists the trending GIFs, or those for a `keyword`,
   page by page (`offset` takes the last `nextOffset`), and `zalo_send_message` takes one as `gif`, to a person or a
   group. Nothing is uploaded, and the message is stored and shown as a GIF. A GIF carries no text, quote or urgency:
@@ -102,6 +103,19 @@ one, nothing changes.
   shares with other accounts, the sum is not known: nothing is deleted for it, the log names the account, and every other
   limit goes on. A grace period that had begun keeps its end date meanwhile, so a purge can follow as soon as the file is
   mended. `GET /zalo/admin/usage` still answers, with the reason in the account's `error`.
+  - The same for `storage.json` and the files of the runtime policy (the account's, a tenant's, its user's). One that could
+    not be read counted as empty, so a purge used 45 days of grace and 14 days of media although the file said more. Now
+    every purge refuses (`CONFIG_UNREADABLE`), also when `quota.graceDays` or `quota.keepMediaDays` in `storage.json`
+    is no whole number of days. A policy file that breaks while a daemon runs keeps counting as it was last read.
+  - A left group's history is kept while the file that may say `groups.onLeave: "keep"` cannot be read, and when the value
+    is neither `purge` nor `keep`. Before, it was deleted.
+  - A `retention.outboxDead` in `storage.json` that is not understood keeps the dead webhook deliveries, as the log said.
+- **`account security rekey` keeps the account's policy and bots.** Their files stayed under the old keys, which the
+  command then deletes, so the policy counted as empty and the account's Zalo Bots were gone.
+- **A live message is not lost when the database is busy.** When another writer held it for more than 5 seconds, the message
+  was dropped with a line in the log. Now it is stored a second later, for up to 30 tries.
+- **A message of a hidden chat cannot be forwarded** with `zalo_forward_message`, by `msgId` or `msgIds`, unless the
+  deployment shows hidden chats (`hiddenChats: "include"`).
 - **A file that a newer message still uses stays.** The quota purge and the age rules deleted a photo with its oldest
   message, also when it had been forwarded since. They also leave a file alone that was sealed for another account.
 - **Sticker search finds what Zalo's own search box finds.** `zalo_sticker` `search` and `msg sticker-list` asked Zalo for

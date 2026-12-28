@@ -7,8 +7,8 @@
  * then refused with how far the build is.
  *
  * The same thread then builds the index the attachment download queue reads (src/core/db.js `buildQueueIndex`); until it
- * is there the queue is read the old way. Last come the indexes of a conversation's pictures, files and links
- * (`buildGalleryIndex`).
+ * is there the queue is read the old way. Last comes the index of a conversation's pictures, files and links
+ * (`buildGalleryIndex`), in short steps like the search's.
  *
  * One builder per process (a daemon serves one account).
  */

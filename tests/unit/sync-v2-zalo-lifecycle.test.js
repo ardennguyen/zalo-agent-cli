@@ -365,11 +365,14 @@ describe("a restore in waves, as Zalo runs it", () => {
     });
 
     it("after a drop during the conversation round: the same start on the new socket, counting from 0", async () => {
+        let asked = 0;
         let downloads = 0;
         const { result, error } = await run(
             {
                 conversations: convs(3),
-                ackDelayMs: 40,
+                // The first request stays unacknowledged: an ack that beat the drop on a loaded host would complete the
+                // conversation round, and the run would rightly go on to the messages.
+                ackDelayMs: () => (asked++ === 0 ? null : 40),
                 releaseAckDelayMs: 40,
                 downloadStatus: () => {
                     if (++downloads === 1) return dropDuringDownload();

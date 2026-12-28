@@ -78,7 +78,8 @@ export function fakeCodecs({ decryptDelayMs = 0 } = {}) {
  * @param {PhoneConversation[]} [opts.conversations]
  * @param {"complete"|"decline"|"silent"} [opts.outcome] - `decline`: status 3 then 6; `silent`: status 3 only
  * @param {(request: object) => number} [opts.ackError] - the `err` of the ack of a 590 request, 0 by default
- * @param {number} [opts.ackDelayMs] - how long the phone takes to acknowledge a 590 request (0: at once)
+ * @param {number|((request: object) => number|null)} [opts.ackDelayMs] - how long the phone takes to acknowledge a 590
+ *   request (0: at once; null: never)
  * @param {(request: object, n: number) => boolean} [opts.dropRequest] - leave this 590 request unanswered: no ack, and
  *   nothing served; `n` counts the requests so far, from 1
  * @param {(partition: string, attempt: number) => boolean} [opts.losePartition] - the phone never sends this
@@ -253,7 +254,9 @@ export function installFakePhone(zalo, opts = {}) {
             else serve();
         });
         const ack = ok({ reqId, err, ts: Date.now() });
-        return ackDelayMs > 0 ? [{ cmd: 590, sub: 0, body: ack, delayMs: ackDelayMs }] : ack;
+        const delayMs = typeof ackDelayMs === "function" ? ackDelayMs(requests.at(-1)) : ackDelayMs;
+        if (delayMs === null) return null;
+        return delayMs > 0 ? [{ cmd: 590, sub: 0, body: ack, delayMs }] : ack;
     });
 
     zalo.sock.respond(591, 0, (frame) => {

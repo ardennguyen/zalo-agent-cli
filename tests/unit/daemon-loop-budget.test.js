@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
-import { closeDb, initDb, insertMessage, setMessageLocalPath } from "../../src/core/db.js";
+import { STORED_MEDIA_SQL, closeDb, initDb, insertMessage, setMessageLocalPath } from "../../src/core/db.js";
 import { MEDIA_CHUNK, mediaFileState, readMediaFile } from "../../src/core/keystore/media-seal.js";
 import { scopeOfDir } from "../../src/core/keystore/keyring.js";
 import { REFERENCED_MEDIA_SQL, migrateMedia, migrateMediaSliced } from "../../src/core/media-store.js";
@@ -57,8 +57,12 @@ describe("the rows that point at files come from an index", () => {
                         1,
                     ),
                 ],
+                // The media purge and the count per day (src/core/media-purge.js), page by page.
+                ["storedMediaOldestFirst", plan(STORED_MEDIA_SQL.oldestFirst, 1, 2, 1, -1, 200)],
+                ["storedMediaNewestFirst", plan(STORED_MEDIA_SQL.newestFirst, 2, 2, 9, 200)],
             ]) {
                 assert.match(detail, /USING INDEX idx_messages_localpath/, `${what}: ${detail}`);
+                assert.doesNotMatch(detail, /TEMP B-TREE/, `${what} sorts nothing: ${detail}`);
             }
         } finally {
             closeDb();

@@ -57,13 +57,18 @@ export function agentTokenHashes(dir) {
  * @param {{env?: NodeJS.ProcessEnv}} [o]
  * @returns {Promise<{code: number, stdout: string, stderr: string}>}
  */
-export function runSelf(args, { env = process.env } = {}) {
+export function runSelf(args, { env = process.env, input = null } = {}) {
     return new Promise((resolve) => {
         const child = spawn(process.execPath, [process.argv[1], ...args], {
             env: { ...env, ZALO_JSON_MODE: "1" },
-            stdio: ["ignore", "pipe", "pipe"],
+            stdio: [input === null ? "ignore" : "pipe", "pipe", "pipe"],
             windowsHide: true,
         });
+        if (input !== null) {
+            // A child that ended before reading it (EPIPE) says why with its exit code.
+            child.stdin.on("error", () => {});
+            child.stdin.end(input);
+        }
         let stdout = "";
         let stderr = "";
         child.stdout.on("data", (d) => (stdout += d));

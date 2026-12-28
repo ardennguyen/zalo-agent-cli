@@ -84,6 +84,8 @@ Three writers, all checked the same way:
    the fleet controller reads (`quota-state.json`) follows. `usage.measuredAt` (ms since the epoch) says when the folders were last walked and `usage.stale: true`
    that a newer walk is under way; the first call after a daemon start with no saved figure waits for its first walk.
    `zalo_profile` `usage` and `account status` read the same figure.
+   `?media=days` adds `mediaByDay: [{day, bytes, files}]` to the account: its stored photos and files by the UTC day of
+   their message, oldest first (a file several messages use counts once, on its newest message's day).
 2. **`zalo-agent policy set|unset <key> [<value>] [--tenant <id>|--user <id>] [--if-match <rev>]`** (and `policy get
    [key] [--effective]`): through the account's running daemon (which applies the change at once), else into the file
    for the next start.
@@ -309,7 +311,8 @@ Admin API routes (the same admin credential; every refusal carries a stable `cod
     `webhook.secret.rotate`, ...) and the id it touched, never a value.
 
 The fleet controller adds `GET /zalo/admin/usage` (every account's storage, summed per user and per tenant against
-their limits, and the disk) and `GET /zalo/admin/routes` (account id -> loopback port and `/a/<id>` path, the OAuth
+their limits, and the disk), `GET /zalo/admin/accounts/<ownId>/usage` (one account's, running or stopped, also with
+`?media=days`) and `GET /zalo/admin/routes` (account id -> loopback port and `/a/<id>` path, the OAuth
 discovery rewrites, the paths to block, and with `--domain` the Caddyfile `fleet generate --domain` writes) for a host
 agent that keeps the reverse proxy; the controller itself changes no proxy configuration. A QR add
 (`POST /zalo/admin/accounts/qr`) is refused before its login starts for an unknown user (`404 USER_NOT_FOUND`), a user

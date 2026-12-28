@@ -88,6 +88,8 @@ const SAMPLE_TARGET = {
     ownerId: U,
     name: "topic-remove",
     risk: "destructive",
+    before: "2026-01-02",
+    maxBytes: 5,
 };
 
 describe("what the guard says", () => {

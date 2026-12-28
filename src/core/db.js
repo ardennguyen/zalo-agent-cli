@@ -2386,6 +2386,96 @@ export function getDownloadedMediaBefore(before, threadId = null) {
 }
 
 /**
+ * The rows that point at a downloaded file and have a date, a page at a time: what the media purge and its count per day
+ * walk (./media-purge.js). Both orders are searches of the partial index `idx_messages_localpath`, never of the table.
+ */
+export const STORED_MEDIA_SQL = Object.freeze({
+    oldestFirst:
+        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp >= ? " +
+        "AND timestamp < ? AND (timestamp > ? OR rowid > ?) ORDER BY timestamp ASC, rowid ASC LIMIT ?",
+    newestFirst:
+        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp > 0 " +
+        "AND timestamp <= ? AND (timestamp < ? OR rowid < ?) ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+});
+
+/**
+ * A page of the stored media before a time, oldest first.
+ *
+ * @param {{after?: {timestamp: number, r: number}|null, before: number, limit: number}} o - `after`: the last row of
+ *   the page before; `before`: epoch ms, exclusive
+ * @returns {Array<{r: number, msgId: string, timestamp: number, localPath: string}>}
+ */
+export function storedMediaOldestFirst({ after = null, before, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    // Never "no bound": a bound that is not a time is a mistake of the caller's, not a wish for everything.
+    if (!Number.isFinite(before)) throw new Error("the stored media before a time needs that time");
+    const at = after?.timestamp ?? 1;
+    return db.prepare(STORED_MEDIA_SQL.oldestFirst).all(at, before, at, after?.r ?? -1, limit);
+}
+
+/**
+ * A page of the stored media, newest first.
+ *
+ * @param {{below?: {timestamp: number, r: number}|null, limit: number}} o - `below`: the last row of the page before
+ * @returns {Array<{r: number, msgId: string, timestamp: number, localPath: string}>}
+ */
+export function storedMediaNewestFirst({ below = null, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    const at = below?.timestamp ?? Number.MAX_SAFE_INTEGER;
+    return db.prepare(STORED_MEDIA_SQL.newestFirst).all(at, at, below?.r ?? Number.MAX_SAFE_INTEGER, limit);
+}
+
+/**
+ * The files of messages that have no date.
+ *
+ * @returns {string[]}
+ */
+export function undatedMediaPaths() {
+    if (!db) throw new Error("Database not initialized");
+    const read = (where) => db.prepare(`SELECT localPath FROM messages WHERE localPath IS NOT NULL AND ${where}`).all();
+    return [...read("timestamp IS NULL"), ...read("timestamp <= 0")].map((r) => r.localPath);
+}
+
+/**
+ * The rows stored after a rowid that point at a file, and the last rowid now: with the `last` of the call before, each
+ * new message is read once, however many were stored in between and by whichever connection.
+ *
+ * @param {number|null} [after] - null: only where the table ends now
+ * @returns {{last: number, rows: Array<{msgId: string, localPath: string}>}}
+ */
+export function mediaPointersAfter(after = null) {
+    if (!db) throw new Error("Database not initialized");
+    const last = Number(db.prepare("SELECT max(rowid) AS r FROM messages").get().r) || 0;
+    if (after === null || last <= after) return { last, rows: [] };
+    // NOT INDEXED: by rowid, the new rows alone; the index of downloaded files would be read from its start.
+    const rows = db
+        .prepare(
+            "SELECT msgId, localPath FROM messages NOT INDEXED WHERE rowid > ? AND rowid <= ? AND localPath IS NOT NULL",
+        )
+        .all(after, last);
+    return { last, rows };
+}
+
+/**
+ * {@link clearMessageLocalPath} for a row that is still what the caller read: it points at this file and is from before
+ * a time.
+ *
+ * @param {{msgId: string, localPath: string, before: number, prunedAt: number}} o
+ * @returns {boolean} false when the row changed or is gone; nothing was written then
+ */
+export function clearMediaPointer({ msgId, localPath, before, prunedAt }) {
+    if (!db) throw new Error("Database not initialized");
+    return (
+        db
+            .prepare(
+                "UPDATE messages SET localPath = NULL, mediaPrunedAt = ? " +
+                    "WHERE msgId = ? AND localPath = ? AND timestamp > 0 AND timestamp < ?",
+            )
+            .run(prunedAt, String(msgId), localPath, before).changes > 0
+    );
+}
+
+/**
  * Conversations the account no longer has that are still cached here: a
  * dispersed group, a deleted chat, a group you left or were removed from.
  *

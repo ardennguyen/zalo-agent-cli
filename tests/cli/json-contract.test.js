@@ -228,6 +228,8 @@ const argvTable = () => ({
     "db query": ["SELECT count(*) AS n FROM messages"],
     "db backup": ["--out", join(files.dir, `db-backup-${++dbCopies}.db`)],
     "db export": ["--out", join(files.dir, `db-export-${++dbCopies}.db`)],
+    // Older than anything the sandbox holds: it runs, and nothing the other cases use goes.
+    "db purge-media": ["--before", "2001-01-02", "--max-bytes", "1"],
     // A real policy key and value: the policy store refuses any other (src/core/policy-schema.js).
     "policy set": ["confirmMode", "agent"],
     "policy unset": ["confirmMode"],

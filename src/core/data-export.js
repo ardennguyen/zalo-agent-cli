@@ -191,6 +191,11 @@ const SECRET_QUERY = /(?:^|[?&])(pin|password|grant)=/i;
  * @param {() => object|null} [args.getApi] - the session, to read the PIN hash when only the mirror is known
  * @param {import("./secure-page.js").SecurePage} [args.securePage]
  * @param {import("./media-deliver.js").MediaLinks} args.links
+ * @param {(() => Promise<import("./hidden-chats.js").HiddenChats>)|null} [args.loadHidden] - instead of `hidden`: the
+ *   set to use, read for each export (./fleet-export.js, which has no session)
+ * @param {(o: object) => Promise<object>} [args.build] - builds the file; default {@link buildExport}
+ * @param {(jobId: string) => string} [args.jobPath] - where a job is read
+ * @param {((job: object) => object)|null} [args.download] - a ready job's `download`, instead of its media link
  * @param {string[]} [args.trustedProxies]
  * @param {{N: number, r: number, p: number}} [args.kdf] - tests: a cheaper scrypt
  * @param {() => number} [args.now]
@@ -202,7 +207,11 @@ export function createExportApi({
     ownId,
     accountDir,
     dbFile,
-    hidden,
+    hidden = null,
+    loadHidden = null,
+    build = buildExport,
+    jobPath = (jobId) => `/zalo/admin/export/${ownId}/${jobId}`,
+    download = null,
     getApi = () => null,
     securePage = null,
     links,
@@ -244,12 +253,14 @@ export function createExportApi({
             : {}),
         ...(job.state === "ready" && job.link
             ? {
-                  download: {
-                      url: job.link.url,
-                      expiresAt: new Date(job.link.expiresAt).toISOString(),
-                      auth: job.link.auth,
-                      fileName: job.fileName,
-                  },
+                  download: download
+                      ? download(job)
+                      : {
+                            url: job.link.url,
+                            expiresAt: new Date(job.link.expiresAt).toISOString(),
+                            auth: job.link.auth,
+                            fileName: job.fileName,
+                        },
               }
             : {}),
         ...(job.error ? { error: job.error } : {}),
@@ -288,11 +299,12 @@ export function createExportApi({
 
     /** The hidden set with the PIN hash Zalo gave (a mirror alone has none). */
     const hiddenWithHash = async () => {
+        if (loadHidden) return loadHidden();
         if (hidden.source !== "zalo") await hidden.ensure(getApi());
         return hidden;
     };
 
-    const run = async (job, { password, excludeThreadIds, hiddenIds }) => {
+    const run = async (job, { password, excludeThreadIds, hiddenIds, hiddenNow }) => {
         const epoch = links.revokeEpoch ?? 0;
         try {
             mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -301,7 +313,7 @@ export function createExportApi({
             job.file = join(dir, `${job.id}.${ext}`);
             // Let the 202 go out before the copy, which holds the event loop for its snapshot.
             await new Promise((r) => setImmediate(r));
-            job.result = await buildExport({
+            job.result = await build({
                 dbFile,
                 out: job.file,
                 encryption: job.encryption,
@@ -328,7 +340,7 @@ export function createExportApi({
                 kind: "export",
                 plain: true,
                 onEnd: (reason) => end(job, reason),
-                extra: { exportJob: job.id, hiddenAtExport: new Set([...hidden.ids]) },
+                extra: { exportJob: job.id, hiddenAtExport: new Set(hiddenNow()) },
             });
             job.link = link;
             job.state = "ready";
@@ -432,6 +444,7 @@ export function createExportApi({
         if (!set.known) {
             return send(res, 503, {
                 error: "which chats are hidden is not known yet (Zalo could not be asked): nothing was exported",
+                code: "HIDDEN_UNKNOWN",
             });
         }
         if (includeHidden) {
@@ -506,8 +519,9 @@ export function createExportApi({
             password,
             excludeThreadIds: includeHidden ? [] : ids,
             hiddenIds: includeHidden ? ids.map(hiddenKey) : [],
+            hiddenNow: () => [...set.ids],
         });
-        return send(res, 202, view(job), { Location: `/zalo/admin/export/${ownId}/${job.id}` });
+        return send(res, 202, view(job), { Location: jobPath(job.id) });
     };
 
     /** A secure-page link for the owner's PIN; the grant (a separate claim) goes to the caller. */

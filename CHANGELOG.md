@@ -16,6 +16,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   not closed stays as typed. The older `{red:text}` still works and may hold another tag. A backslash keeps a character:
   `\{`, `\*`.
 
+- **An assistant can read a list.** Zalo keeps bullets, numbers and styles beside a message's text, so `text` alone does
+  not show them. A styled message now also has `markdown`, the same words with their lists and styles written in, in the
+  syntax `zalo_send_message` takes: in `zalo_get_history`, `zalo_get_messages`, `zalo_wait_for_message`, the webhook and
+  `msg history --json`. `text` and `styles` do not change, and a message without styles has no such field.
+
 #### Changed
 
 - **A `> quote` is indented**, one level for each `>` (before, the `>` was removed and nothing showed). A line written

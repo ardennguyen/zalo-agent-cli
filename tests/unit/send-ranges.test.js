@@ -144,7 +144,7 @@ describe("zalo_send_message with styles and mentions", () => {
         assert.deepEqual(read.styles, styles);
         assert.deepEqual(read.mentions, mentions);
         const { sent, call, tools } = tool();
-        const args = { threadId: "g1", text, ...read };
+        const args = { threadId: "g1", text, styles: read.styles, mentions: read.mentions };
         assert.equal(tools.get("zalo_send_message").meta.inputSchema.safeParse(args).success, true);
         await call(args);
         assert.deepEqual(sent[0].content.styles, styles);

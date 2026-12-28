@@ -463,9 +463,50 @@ describe("the daemon's background look", () => {
         stop();
         assert.equal(mediaFileState(join(dir, "b.bin")), "plaintext");
         // ...until the mark is old.
-        writeFileSync(mark, JSON.stringify({ at: 1 }));
+        writeFileSync(mark, JSON.stringify({ ...JSON.parse(readFileSync(mark, "utf8")), at: 1 }));
         stop = start();
         await until(() => mediaFileState(join(dir, "b.bin")) === "sealed");
         stop();
+    });
+
+    const look = async (id, done) => {
+        const stop = startMediaMigration(id, { firstDelayMs: 1, intervalMs: 1, restMs: 1, log: () => {} });
+        if (done) await until(done);
+        else await new Promise((r) => setTimeout(r, 100));
+        stop();
+    };
+    const withMediaDir = async (dir, fn) => {
+        configureStoragePaths({ loadEnv: false, mediaDir: dir });
+        try {
+            await fn();
+        } finally {
+            configureStoragePaths({ loadEnv: false, mediaDir: null });
+        }
+    };
+
+    it("does not count a look while a media root is not there (a drive not mounted)", async () => {
+        const id = freshId();
+        sealedFile(100, { id });
+        const mark = join(getAccountDir(id), "media-sealed.json");
+        const drive = join(mkdtempSync(join(SANDBOX_HOME, "drive-")), "media");
+        await withMediaDir(drive, async () => {
+            await look(id);
+            assert.equal(existsSync(mark), false);
+            mkdirSync(drive);
+            await look(id, () => existsSync(mark));
+        });
+    });
+
+    it("looks again when the media roots changed", async () => {
+        const id = freshId();
+        sealedFile(100, { id });
+        const mark = join(getAccountDir(id), "media-sealed.json");
+        await look(id, () => existsSync(mark));
+        const first = readFileSync(mark, "utf8");
+        const added = mkdtempSync(join(SANDBOX_HOME, "added-media-"));
+        await withMediaDir(added, () =>
+            look(id, () => existsSync(mark) && JSON.parse(readFileSync(mark, "utf8") || "{}").roots?.length === 2),
+        );
+        assert.notEqual(readFileSync(mark, "utf8"), first);
     });
 });

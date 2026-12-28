@@ -10,7 +10,7 @@
  * at (`localPath`). Its own root is the account's alone: every file there is sealed.
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { MEDIA_DIR, getAccountDbPath, getAccountDir } from "./credentials.js";
 import { KeystoreError, SealError } from "./keystore/container.js";
@@ -66,9 +66,10 @@ export function mediaRoots(ownId) {
  * recovered on the way (and their target listed once).
  *
  * @param {string} root
+ * @param {() => void} [onSkip] - told of each folder that could not be read
  * @returns {Generator<string>}
  */
-export function* walkMedia(root) {
+export function* walkMedia(root, onSkip = () => {}) {
     if (!existsSync(root)) return;
     const stack = [root];
     while (stack.length) {
@@ -77,6 +78,7 @@ export function* walkMedia(root) {
         try {
             entries = readdirSync(dir, { withFileTypes: true });
         } catch {
+            onSkip();
             continue;
         }
         const names = new Set(entries.map((e) => e.name));
@@ -137,13 +139,19 @@ export function referencedMedia(ownId) {
  *
  * @param {string} ownId
  * @param {Map<string, string>} refs - {@link referencedMedia}
+ * @param {() => void} [onSkip] - told of each place that could not be looked at: a root in use that is not there (a
+ *   drive not mounted), a folder or a file that could not be read
  * @returns {Generator<{file: string, state: "sealed"|"plaintext", own: boolean}>}
  */
-function* accountFiles(ownId, refs) {
+function* accountFiles(ownId, refs, onSkip = () => {}) {
     const seen = new Set();
     const roots = mediaRoots(ownId);
     for (const root of roots) {
-        for (const file of walkMedia(root.dir)) {
+        // An account's own folder is made by its first download: without one, and with no row pointing into it, nothing
+        // is missing.
+        if (!existsSync(root.dir) && (!root.own || [...refs.keys()].some((f) => f.startsWith(root.dir + sep))))
+            onSkip();
+        for (const file of walkMedia(root.dir, onSkip)) {
             const key = resolve(file);
             if (seen.has(key)) continue;
             seen.add(key);
@@ -151,6 +159,7 @@ function* accountFiles(ownId, refs) {
             try {
                 state = mediaFileState(file);
             } catch {
+                onSkip();
                 continue;
             }
             if (state === "absent") continue;
@@ -231,7 +240,7 @@ export function mediaStatus(ownId) {
  *
  * @param {string} ownId
  * @param {{limit?: number, log?: (line: string) => void}} [opts] - `limit`: seal at most this many files this run
- * @returns {{sealed: number, failed: number, more: boolean, errors: Array<{file: string, error: string}>, ms: number,
+ * @returns {{sealed: number, failed: number, skipped: number, more: boolean, errors: Array<{file: string, error: string}>, ms: number,
  *   bytes: number}}
  */
 export function migrateMedia(ownId, { limit = Infinity, log } = {}) {
@@ -281,13 +290,13 @@ const FILE_DONE = "file";
 /** One migration run: `steps` yields after every file it looks at and every chunk it seals; `finish` logs. */
 function migrationRun(ownId, { limit }) {
     const started = Date.now();
-    const res = { sealed: 0, failed: 0, more: false, errors: [], ms: 0, bytes: 0 };
+    const res = { sealed: 0, failed: 0, skipped: 0, more: false, errors: [], ms: 0, bytes: 0 };
     function* steps() {
         const scope = scopeOfAccount(ownId);
         const refs = referencedMedia(ownId);
         yield FILE_DONE;
         const keys = new Map(); // derived keys, for this run only
-        for (const f of accountFiles(ownId, refs)) {
+        for (const f of accountFiles(ownId, refs, () => res.skipped++)) {
             if (f.state !== "plaintext") {
                 yield FILE_DONE;
                 continue;
@@ -363,14 +372,17 @@ export function rekeyMedia(ownId) {
 
 /** A complete look that found every file sealed is not repeated before this: new files are sealed as they are written. */
 export const SEALED_RECHECK_MS = 30 * 24 * 60 * 60 * 1000;
-/** Where an account keeps when its media was last found completely sealed. */
+/** Where an account keeps when its media was last found completely sealed, and in which roots. */
 const sealedMark = (ownId) => join(getAccountDir(String(ownId)), "media-sealed.json");
 
-/** @param {string} ownId @param {number} [now] @returns {boolean} whether a recent look found every file sealed */
+/** The account's media roots as the mark keeps them. */
+const rootDirs = (ownId) => mediaRoots(ownId).map((r) => r.dir);
+
+/** @param {string} ownId @param {number} [now] @returns {boolean} whether a recent look found every file of the same roots sealed */
 function sealedLately(ownId, now = Date.now()) {
     try {
-        const at = Number(JSON.parse(readFileSync(sealedMark(ownId), "utf8")).at);
-        return at <= now && now - at < SEALED_RECHECK_MS;
+        const { at, roots } = JSON.parse(readFileSync(sealedMark(ownId), "utf8"));
+        return at <= now && now - at < SEALED_RECHECK_MS && JSON.stringify(roots) === JSON.stringify(rootDirs(ownId));
     } catch {
         return false;
     }
@@ -381,7 +393,8 @@ function sealedLately(ownId, now = Date.now()) {
  * priority (the timer never keeps the process alive), in slices that hand the event loop back
  * ({@link migrateMediaSliced}): the daemon serves its socket on the same thread. A key that cannot be had, or anything
  * unexpected, stops it with one log line; the next daemon start tries again. Once every file was found sealed, later
- * starts skip the look for {@link SEALED_RECHECK_MS}.
+ * starts skip the look for {@link SEALED_RECHECK_MS}, unless the media roots changed. A look that missed something (a
+ * drive not mounted, a folder that could not be read) does not count.
  *
  * @param {string} ownId
  * @param {{batch?: number, intervalMs?: number, firstDelayMs?: number, sliceMs?: number,
@@ -422,9 +435,9 @@ export function startMediaMigration(
             timer.unref?.();
         } else {
             if (total) say(`[media] background sealing done: ${total} file(s) sealed`);
-            if (!res.more && !res.failed) {
+            if (!res.more && !res.failed && !res.skipped) {
                 try {
-                    writeFileSync(sealedMark(ownId), JSON.stringify({ at: Date.now() }));
+                    writeFileSync(sealedMark(ownId), JSON.stringify({ at: Date.now(), roots: rootDirs(ownId) }));
                 } catch {
                     /* the next start looks again */
                 }

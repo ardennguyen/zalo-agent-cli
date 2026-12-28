@@ -2691,7 +2691,7 @@ export function registerTools(
                 scan: z
                     .number()
                     .int()
-                    .min(1)
+                    .min(0)
                     .optional()
                     .describe("Server path, empty cache: how many old socket messages to scan"),
                 lastMsgId: z.string().optional().nullable().describe("Server path or `gallery`: previous `cursor`"),
@@ -2709,7 +2709,7 @@ export function registerTools(
                     .enum(GALLERIES)
                     .optional()
                     .describe(
-                        "Only messages with one (50 a page, page with `lastMsgId`; `scan: false`: stored ones only)",
+                        "Only messages with one (50 a page, page with `lastMsgId`; `scan` 0: stored ones only)",
                     ),
                 senderId: z.string().optional().describe("With `gallery`: sent by this userId"),
                 query: z.string().max(100).optional().describe("With `gallery` file or link: name, title or host"),
@@ -2766,7 +2766,7 @@ export function registerTools(
                                 query,
                                 ext,
                             },
-                            { stored: scan === false },
+                            { stored: scan === 0 },
                         ),
                     );
                 } catch (e) {

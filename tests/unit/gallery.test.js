@@ -342,6 +342,12 @@ describe("zalo_get_history with `gallery`", () => {
         assert.equal(two.end, "phone");
     });
 
+    it("`scan: 0` reads only what is stored", async () => {
+        photo(1, { threadId: "3001" });
+        const page = await tool()({ gallery: "media", scan: 0 });
+        assert.equal(page.count, 1);
+    });
+
     it("refuses what does not go with it", async () => {
         const read = tool();
         assert.match((await read({ gallery: "media", before: 5 })).error, /`gallery` goes with/);

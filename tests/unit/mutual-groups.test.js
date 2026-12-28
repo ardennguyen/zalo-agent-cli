@@ -9,7 +9,12 @@ import assert from "node:assert/strict";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { registerFriendCommands } from "../../src/commands/friend.js";
 import { getApi } from "../../src/core/zalo-client.js";
-import { mutualGroupsLine, mutualGroupsOf, mutualGroupsOrError } from "../../src/core/mutual-groups.js";
+import {
+    mutualGroupsLine,
+    mutualGroupsOf,
+    mutualGroupsOrError,
+    profileExtraOrError,
+} from "../../src/core/mutual-groups.js";
 import { installFakeZalo, loginFake, runCommand } from "./fake-zalo-session.js";
 
 const U = "9100000000000000001";
@@ -63,6 +68,22 @@ describe("mutual groups", () => {
         assert.equal(m.hiddenLeftOut, 1);
         assert.equal(fake.calls("/api/group/getmg-v2").length, 1);
         assert.doesNotMatch(JSON.stringify(fake.calls("/api/group/getmg-v2")[0].params), new RegExp(HIDDEN));
+    });
+
+    it("one read gives the shared groups and the photos the person shares", async () => {
+        fake.route("/api/social/profile/extra", () => ({
+            groupIds: [G1],
+            photos: ["https://p.example.invalid/1.jpg", "not an address", "https://p.example.invalid/2.jpg"],
+            totalPhotos: 7,
+        }));
+        const { mutualGroups, photos } = await profileExtraOrError(getApi(), U);
+        assert.equal(mutualGroups.count, 1);
+        assert.deepEqual(photos, {
+            total: 7,
+            urls: ["https://p.example.invalid/1.jpg", "https://p.example.invalid/2.jpg"],
+        });
+        assert.equal(fake.calls("/api/social/profile/extra").length, 1);
+        assert.deepEqual(await profileExtraOrError(getApi(), null), { mutualGroups: null });
     });
 
     it("a failed read is an error field, never a throw, for a reply that must not fail because of it", async () => {

@@ -41,11 +41,14 @@
  *   normalUrl|oriUrl, (layout), toid|grid, language, (extMsgProp), zsource, ttl, imei}`; `asyncfile/msg` with
  *   `{fileId, checksum, checksumSha, extension, totalSize, fileName, clientId, fType, fileCount, fdata, toid|grid,
  *   fileUrl, zsource, ttl, imei (to a user)}`, spelled `extension` (not `extention`).
+ * - Everything is uploaded before the first message goes out, so an upload that breaks has sent nothing: a GIF's last
+ *   chunk, which makes its message, is held back until the messages before it are out.
+ * - Each photo and GIF may have words of its own (`desc`, `msg`), in an album too.
  * - A caption rides on a single photo as its `desc`; otherwise it goes first, as its own text message through
  *   `s.api.sendMessage`. The reply is `{message, attachment}`, `attachment[i]` carrying the `cliMsgId` it was sent
  *   with, files in the order given and GIFs last.
  *
- * Every message clientId comes from the session's monotonic generator (`s.nextClientId()`), so no two sends of one
+ * Every message clientId comes from the session's monotonic generator (`s.draftClientId()`), so no two sends of one
  * session share one: a photo's upload and its send use the same id.
  *
  * Waits read the session clock (`s.now()`), checked every {@link TICK_MS}, so a test moves them by moving the clock.
@@ -55,11 +58,14 @@ import { open, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { imageSizeFromFile } from "image-size/fromFile";
 import { THREAD_TYPE } from "../enums.js";
-import { ZaloApiError } from "../errors.js";
+import { ZaloApiError, isRefusal } from "../errors.js";
 import { FORWARD_TYPE, mentionsOf } from "./messages.js";
 import { stripImageMetadata } from "../strip-metadata.js";
 import { settingsForSend } from "../custom/send-settings.js";
 import { albumLayout } from "../format/album-layout.js";
+import { photoLimit } from "../photo-limit.js";
+import { folderFields } from "../folder-zip.js";
+import { tookClientId } from "../send-watch.js";
 import { uploadWatcher } from "../upload-watch.js";
 
 /** The chunk size when the server names none we can use. */
@@ -132,7 +138,7 @@ function routeOf(ext) {
  * The upload settings of the session, with the defaults.
  *
  * @param {object} ctx
- * @returns {{maxFile: number|null, maxBytes: number|null, maxMb: number|null, denied: string[], chunkSize: number,
+ * @returns {{maxFile: number|null, maxBytes: number|null, maxMb: number|null, photoBytes: number, denied: string[], chunkSize: number,
  *   waitMs: number, replaySeconds: number[], replay: boolean}}
  */
 export function uploadSettings(ctx) {
@@ -149,6 +155,7 @@ export function uploadSettings(ctx) {
         maxFile: Number.isFinite(Number(share.max_file)) ? Number(share.max_file) : null,
         maxMb: Number.isFinite(maxMb) ? maxMb : null,
         maxBytes: Number.isFinite(maxMb) ? maxMb * 1024 * 1024 : null,
+        photoBytes: photoLimit(share).mb * 1024 * 1024,
         denied: Array.isArray(share.restricted_ext_file) ? share.restricted_ext_file.map(String) : [],
         chunkSize: Number.isFinite(chunk) && chunk >= MIN_CHUNK_SIZE ? Math.floor(chunk) : DEFAULT_CHUNK_SIZE,
         waitMs: Number.isFinite(wait) ? wait : DEFAULT_WAIT_MS,
@@ -238,6 +245,9 @@ async function readRange(file, start, length) {
     }
 }
 
+/** A photo's bytes without its metadata. */
+const photoBytes = async (file) => stripImageMetadata(await readFile(file));
+
 /**
  * Look at every file before anything is sent: it exists, its extension is allowed, its size is within the limit.
  * Messages are the ones the engine has always shown.
@@ -245,12 +255,16 @@ async function readRange(file, start, length) {
  * @param {object} ctx
  * @param {string[]} files
  * @param {ReturnType<typeof uploadSettings>} cfg
+ * @param {Iterable<string>} [asFiles] - the photos and GIFs among them to send as files
+ * @param {Iterable<string>} [folders] - the .zip files among them to send as folders
  * @returns {Promise<Array<{file: string, fileName: string, ext: string, size: number, route: string,
- *   fileType: string, width?: number, height?: number, bytes?: Buffer, metadataStripped?: boolean}>>} a photo
- *   carries its `bytes` with the metadata stripped, and `size` is theirs
+ *   fileType: string, width?: number, height?: number, metadataStripped?: boolean}>>} a photo's `size` is without its
+ *   metadata; its bytes are read again when its turn comes ({@link photoBytes}), so an album is never held whole
  * @throws {ZaloApiError} for the first file that fails
  */
-async function inspect(ctx, files, cfg) {
+async function inspect(ctx, files, cfg, asFiles = [], folders = []) {
+    const plain = new Set(asFiles);
+    const whole = new Set(folders);
     const out = [];
     for (const file of files) {
         if (typeof file !== "string" || !file) throw new ZaloApiError("Invalid source type");
@@ -264,7 +278,10 @@ async function inspect(ctx, files, cfg) {
         const ext = extOf(file);
         const fileName = path.basename(file);
         if (cfg.denied.includes(ext)) throw new ZaloApiError(`File extension "${ext}" is not allowed`);
-        const { route, fileType } = routeOf(ext);
+        const natural = routeOf(ext);
+        // A photo or GIF Zalo does not take as one goes as a file, and is never read into memory.
+        const isFile = natural.route !== "file" && (plain.has(file) || st.size > cfg.photoBytes);
+        const { route, fileType } = isFile ? { route: "file", fileType: "others" } : natural;
         const item = { file, fileName, ext, size: st.size, route, fileType };
         if (route === "photo" || route === "gif") {
             const meta = await imageMeta(ctx, file);
@@ -276,9 +293,9 @@ async function inspect(ctx, files, cfg) {
             throw new ZaloApiError(`File ${fileName} size exceed maximum size of ${cfg.maxMb}MB`);
         }
         if (item.size === 0) throw new ZaloApiError(`File ${fileName} is empty`);
+        if (whole.has(file)) item.folder = await folderFields(file);
         if (route === "photo") {
-            const clean = stripImageMetadata(await readFile(file));
-            item.bytes = clean.bytes;
+            const clean = await photoBytes(file);
             item.size = clean.bytes.length;
             item.metadataStripped = clean.stripped;
         }
@@ -395,23 +412,22 @@ const gifEndpoint = (group) => ({
 });
 
 /**
- * Send a local GIF in chunks: every chunk but the last, at most
- * {@link GIF_CHUNKS_IN_FLIGHT} at a time, then the last, so its reply is the one that says the message was made.
+ * Upload a local GIF in chunks: every chunk but the last, at most {@link GIF_CHUNKS_IN_FLIGHT} at a time. The last one
+ * makes the message, so it waits for the caller.
  *
  * @param {import("../api.js").Session} s
  * @param {{item: object, bytes: Buffer}} g - the GIF and its bytes
  * @param {boolean} group
  * @param {object} params - the message params, without `totalChunk` and `chunkId`
  * @param {ReturnType<typeof uploadWatcher>} watch
- * @returns {Promise<object>} the reply of the chunk that finished the upload
+ * @returns {Promise<() => Promise<object>>} sends the last chunk; the reply of the chunk that finished the upload
  */
-async function sendGifChunks(s, g, group, params, watch) {
+async function uploadGif(s, g, group, params, watch) {
     const total = Math.max(1, Math.ceil(g.bytes.length / GIF_CHUNK_SIZE));
     const def = gifEndpoint(group);
     let finished = null;
     let last = null;
     const send = async (chunkId) => {
-        watch.signal?.throwIfAborted();
         const start = (chunkId - 1) * GIF_CHUNK_SIZE;
         const bytes = g.bytes.subarray(start, Math.min(start + GIF_CHUNK_SIZE, g.bytes.length));
         const r = await s.call(def, {
@@ -421,12 +437,25 @@ async function sendGifChunks(s, g, group, params, watch) {
         });
         last = r.data;
         watch.took(g.item.fileName, bytes.length);
-        if (!finished && (r.code === 0 || r.data?.isFinish)) finished = r.data;
+        if (!finished && (r.code === 0 || r.data?.isFinish)) {
+            finished = r.data;
+            // Zalo may have made the message already: from here on it counts as sent.
+            if (chunkId < total) {
+                tookClientId(g.clientId);
+                watch.sending();
+            }
+        }
     };
     const rest = Array.from({ length: total - 1 }, (_, i) => i + 1);
-    while (rest.length) await Promise.all(rest.splice(0, GIF_CHUNKS_IN_FLIGHT).map(send));
-    await send(total);
-    return finished ?? last ?? {};
+    while (rest.length) {
+        watch.signal?.throwIfAborted();
+        await Promise.all(rest.splice(0, GIF_CHUNKS_IN_FLIGHT).map(send));
+    }
+    return async () => {
+        tookClientId(g.clientId);
+        await send(total);
+        return finished ?? last ?? {};
+    };
 }
 
 /**
@@ -646,7 +675,7 @@ function awaitUrls(s, { route, id, size, replay, cfg, fileName, upload, signal }
 async function uploadChunks(s, item, { group, threadId, cfg, signal, watch }) {
     const route = item.route;
     const def = chunkEndpoint(route, group, item.upload);
-    const clientId = s.nextClientId();
+    const clientId = s.draftClientId();
     const totalChunk = Math.max(1, Math.ceil(item.size / cfg.chunkSize));
     const base = {
         totalChunk,
@@ -657,12 +686,12 @@ async function uploadChunks(s, item, { group, threadId, cfg, signal, watch }) {
         chunkId: 0,
         ...threadParam(threadId, group),
     };
+    const photo = route === "photo" ? (await photoBytes(item.file)).bytes : null;
+    if (photo && photo.length !== item.size) throw new ZaloApiError(`${item.fileName} changed while it was being sent`);
     const argsOf = async (chunkId) => {
         const start = (chunkId - 1) * cfg.chunkSize;
         const length = Math.min(cfg.chunkSize, item.size - start);
-        const bytes = item.bytes
-            ? item.bytes.subarray(start, start + length)
-            : await readRange(item.file, start, length);
+        const bytes = photo ? photo.subarray(start, start + length) : await readRange(item.file, start, length);
         return { params: { ...base, chunkId }, fileName: item.fileName, bytes };
     };
     // Chunks are read one after another, so they go out in chunkId order however the reads interleave.
@@ -964,6 +993,23 @@ function stamped(reply, clientId) {
 }
 
 /**
+ * Say on a send's error what had gone out before it (`partial`), for a caller that sends the rest again.
+ *
+ * @param {unknown} e
+ * @param {ReturnType<typeof uploadWatcher>} watch
+ * @param {{message: object|null, attachment: object[]}} responses - `attachment[i]` in send order: files and photos as
+ *   given, GIFs last
+ * @returns {unknown} the error; `partial.began`: a message was asked for, so nothing before it was only an upload;
+ *   `partial.unsure`: Zalo did not answer whether the one that failed went out
+ */
+function withPartial(e, watch, responses) {
+    if (e && typeof e === "object") {
+        e.partial = { ...responses, began: watch.began, unsure: watch.began && !isRefusal(e) };
+    }
+    return e;
+}
+
+/**
  * The upload calls, bound to one session handle.
  *
  * @param {import("../api.js").Session} s
@@ -1026,67 +1072,99 @@ export function uploadMethods(s) {
     /**
      * Send local files to a conversation, with an optional caption: the `attachments` half of `sendMessage`.
      *
-     * @param {{msg?: string, attachments: string|string[], quote?: object, mentions?: object[], styles?: object[],
-     *   urgency?: number, ttl?: number}} message - `attachments` are local file paths
+     * @param {{msg?: string, attachments: string|Array<string|{path: string, caption?: string, mentions?: object[]}>,
+     *   quote?: object, mentions?: object[], styles?: object[], urgency?: number, ttl?: number, asFiles?: string[],
+     *   folders?: string[], beforeSend?: () => Promise<unknown>}} message - `attachments` are local file paths, a photo's or a GIF's with
+     *   words of its own if it has some (`msg` then goes before them); `asFiles` names the photos and GIFs among them that go as files,
+     *   `folders` the .zip files that are whole folders (../folder-zip.js);
+     *   `beforeSend` runs once everything is uploaded, before the first message: words the caller sends itself
      * @param {string} threadId - the user or group to send to
      * @param {number} [type] - 0 a user, 1 a group
      * @returns {Promise<{message: object|null, attachment: object[]}>} `message` is the caption's own send, when it
      *   went separately; `attachment[i]` the send of each file (`{msgId, cliMsgId}`), photos and files in the order
      *   given, then GIFs
+     * @throws {Error} with `.partial`: what had gone out ({@link withPartial})
      */
     async function sendAttachments(message, threadId, type = THREAD_TYPE.USER) {
         const cfg = uploadSettings(s.ctx);
-        const files = checkList(message?.attachments, threadId, cfg);
+        const list = checkList(message?.attachments, threadId, cfg);
+        const files = list.map((f) => (typeof f?.path === "string" ? f.path : f));
         const group = Number(type) === THREAD_TYPE.GROUP;
         const thread = String(threadId);
-        const items = await inspect(s.ctx, files, cfg);
+        const items = await inspect(s.ctx, files, cfg, message.asFiles, message.folders);
 
         const caption = typeof message.msg === "string" ? message.msg : "";
-        const asDesc = items.length === 1 && items[0].route === "photo";
+        const asDesc = items.length === 1 && items[0].route === "photo" && !list[0]?.caption;
         // A photo's own caption has no styles at Zalo: a caller that gives some sends the caption as a text before it.
         const apart = Boolean(message.quote) || message.captionApart === true;
         const responses = { message: null, attachment: [] };
-        let desc = caption;
+        // Every photo and GIF can have words of its own, in an album too, as Zalo sends them. A file has none.
+        items.forEach((it, i) => {
+            const own = list[i]?.caption;
+            if (!own) return;
+            if (it.route === "file") throw new ZaloApiError(`${it.fileName} goes as a file, which has no caption`);
+            it.desc = own;
+            it.mentions = mentionsOf(group, own, list[i].mentions);
+        });
+        const wordsFirst = caption.length > 0 && (!asDesc || apart);
         // A photo's caption carries its mentions in the photo's own params (`mentionInfo`, groups only), as Zalo
         // sends them: without it the phones show the names as plain text.
-        let mentions = asDesc && !apart ? mentionsOf(group, caption, message.mentions) : [];
-        if (caption.length > 0 && (!asDesc || apart)) {
+        const mentions = asDesc && !apart ? mentionsOf(group, caption, message.mentions) : [];
+        const sendWords = async () => {
+            await message.beforeSend?.();
+            if (!wordsFirst) return;
             const text = { ...message };
-            delete text.attachments;
-            delete text.captionApart;
+            for (const key of ["attachments", "asFiles", "folders", "captionApart", "beforeSend"]) delete text[key];
             const sent = await s.api.sendMessage(text, threadId, type);
             responses.message = sent?.message ?? null;
-            desc = "";
-            mentions = [];
-        }
-
+        };
+        const watch = uploadWatcher(sizeOf(items));
         try {
             const own = await settingsForSend(s, thread, group, message.ttl);
-            return await sendItems(items, { group, thread, cfg, desc, mentions, responses, own });
+            const desc = wordsFirst ? "" : caption;
+            return await sendItems(items, { group, thread, cfg, desc, mentions, responses, own, watch, sendWords });
         } catch (e) {
-            // What went out before the failure (`attachment[i]` in send order: files and photos as given, GIFs last),
-            // for a caller that keeps track of which file was sent.
-            if (e && typeof e === "object") e.partial = responses;
-            throw e;
+            throw withPartial(e, watch, responses);
         }
     }
 
-    /** Upload the items and send each, filling `responses.attachment` as each goes out. */
-    async function sendItems(items, { group, thread, cfg, desc, mentions = [], responses, own }) {
-        const watch = uploadWatcher(sizeOf(items));
+    /** Upload all the items, then send the words and each item, filling `responses.attachment` as each goes out. */
+    async function sendItems(items, { group, thread, cfg, desc, mentions = [], responses, own, watch, sendWords }) {
         const where = { group, threadId: thread, cfg, watch };
         const uploads = await uploadAll(
             s,
             items.filter((it) => it.route !== "gif"),
             where,
         );
+        const wordsOf = (item) => item.desc ?? desc;
+        const gifParams = (g) => ({
+            clientId: String(g.clientId),
+            fileName: g.item.fileName,
+            totalSize: g.item.size,
+            width: g.item.width,
+            height: g.item.height,
+            msg: wordsOf(g.item),
+            type: 1,
+            ttl: own.ttl,
+            ...(group ? { visibility: own.visibility } : {}),
+            ...threadParam(thread, group),
+            thumb: g.thumbUrl,
+            checksum: g.checksum,
+            totalChunk: 1,
+            chunkId: 1,
+        });
         const gifs = [];
         for (const item of items.filter((it) => it.route === "gif")) {
-            const clientId = s.nextClientId();
+            const clientId = s.draftClientId();
+            watch.signal?.throwIfAborted();
             const bytes = await readRange(item.file, 0, item.size);
             const thumb = await s.call(UPTHUMB, { params: { clientId, imei: s.ctx.imei }, bytes });
-            gifs.push({ item, clientId, bytes, thumbUrl: thumb?.url, checksum: await md5Of(item.file, item.size) });
+            const g = { item, clientId, bytes, thumbUrl: thumb?.url, checksum: await md5Of(item.file, item.size) };
+            gifs.push({ clientId, finish: await uploadGif(s, g, group, gifParams(g), watch) });
         }
+
+        watch.sending();
+        await sendWords();
 
         const photos = uploads.filter((u) => u.item.route === "photo");
         const layout = photos.length > 1 ? String(s.now()) : null;
@@ -1098,10 +1176,11 @@ export function uploadMethods(s) {
             let def;
             if (item.route === "photo") {
                 const index = photos.indexOf(u);
+                const tags = item.mentions ?? mentions;
                 params = {
                     photoId: u.reply.photoId,
                     clientId: String(clientId),
-                    desc,
+                    desc: wordsOf(item),
                     width: item.width,
                     height: item.height,
                     rawUrl: urls.normalUrl,
@@ -1116,7 +1195,7 @@ export function uploadMethods(s) {
                     language,
                     ...(skeletonLayout ? { skeletonLayout } : {}),
                     ...(layout ? { extMsgProp: JSON.stringify({ groupMediaMsg: { groupLayoutId: layout } }) } : {}),
-                    ...(group && mentions.length ? { mentionInfo: JSON.stringify(mentions) } : {}),
+                    ...(group && tags.length ? { mentionInfo: JSON.stringify(tags) } : {}),
                     zsource: -1,
                     ttl: own.ttl,
                     imei: s.ctx.imei,
@@ -1131,9 +1210,7 @@ export function uploadMethods(s) {
                     totalSize: item.size,
                     fileName: item.fileName,
                     clientId,
-                    fType: 1,
-                    fileCount: 0,
-                    fdata: "{}",
+                    ...(item.folder ?? { fType: 1, fileCount: 0, fdata: "{}" }),
                     ...threadParam(thread, group),
                     fileUrl: urls.fileUrl,
                     zsource: -1,
@@ -1142,28 +1219,10 @@ export function uploadMethods(s) {
                 };
                 def = fileSendEndpoint(group);
             }
+            tookClientId(clientId);
             responses.attachment.push(stamped(await s.call(def, { params }), clientId));
         }
-        for (const g of gifs) {
-            const params = {
-                clientId: String(g.clientId),
-                fileName: g.item.fileName,
-                totalSize: g.item.size,
-                width: g.item.width,
-                height: g.item.height,
-                msg: desc,
-                type: 1,
-                ttl: own.ttl,
-                ...(group ? { visibility: own.visibility } : {}),
-                ...threadParam(thread, group),
-                thumb: g.thumbUrl,
-                checksum: g.checksum,
-                totalChunk: 1,
-                chunkId: 1,
-            };
-            const reply = await sendGifChunks(s, g, group, params, watch);
-            responses.attachment.push(stamped(reply, g.clientId));
-        }
+        for (const g of gifs) responses.attachment.push(stamped(await g.finish(), g.clientId));
         return responses;
     }
 
@@ -1174,7 +1233,8 @@ export function uploadMethods(s) {
      * send. Confirmed live.
      *
      * @param {{file: string, thumbnailFile?: string, thumbnailUrl?: string, msg?: string, duration?: number,
-     *   width: number, height: number, ttl?: number}} options - a local thumbnail or its URL; `duration` in ms
+     *   width: number, height: number, ttl?: number, beforeSend?: () => Promise<unknown>}} options - a local thumbnail
+     *   or its URL; `duration` in ms; `beforeSend` as in {@link sendAttachments}
      * @param {string} threadId
      * @param {number} [type] - 0 a user, 1 a group
      * @returns {Promise<{msgId: string, cliMsgId: string, videoUrl: string, thumbnailUrl: string}>} the addresses
@@ -1210,7 +1270,7 @@ export function uploadMethods(s) {
         const watch = uploadWatcher(sizeOf(thumb ? [video, thumb] : [video]));
         const where = { group, threadId: thread, cfg, watch };
         // The message's clientId comes first: the uploads draw theirs after it.
-        const clientId = String(s.nextClientId());
+        const clientId = String(s.draftClientId());
 
         // One upload after the other, each waiting for its address before the next begins.
         const giveUp = new AbortController();
@@ -1251,14 +1311,21 @@ export function uploadMethods(s) {
         }
         if (renewsOnForward(s.ctx)) Object.assign(info, await renewedVideo(s, { thread, group, clientId }, info));
         const own = await settingsForSend(s, thread, group, options.ttl);
-        watch.signal?.throwIfAborted();
         const params = group ? { grid: thread, visibility: own.visibility } : { toId: thread, imei: s.ctx.imei };
         params.ttl = own.ttl;
         params.zsource = ZSOURCE_FORWARD_VIDEO;
         params.msgType = FORWARD_VIDEO;
         params.clientId = clientId;
         params.msgInfo = JSON.stringify(info);
-        const sent = stamped(await s.call(forwardEndpoint(group), { params }), clientId);
+        watch.sending();
+        let sent;
+        try {
+            await options.beforeSend?.();
+            tookClientId(clientId);
+            sent = stamped(await s.call(forwardEndpoint(group), { params }), clientId);
+        } catch (e) {
+            throw withPartial(e, watch, { message: null, attachment: [] });
+        }
         return { ...sent, videoUrl: info.videoUrl, thumbnailUrl: info.thumbUrl };
     }
 
@@ -1281,7 +1348,7 @@ export function uploadMethods(s) {
         const { msgType, reference, decorLog, waitMs } = media;
         const group = Number(type) === THREAD_TYPE.GROUP;
         const thread = String(threadId);
-        const clientId = String(s.nextClientId());
+        const clientId = String(s.draftClientId());
         const to = { thread, group, clientId, msgType, waitMs };
         const info = { ...media.info };
         if (renewsOnForward(s.ctx)) {
@@ -1310,6 +1377,7 @@ export function uploadMethods(s) {
         params.clientId = clientId;
         params.msgInfo = JSON.stringify(info);
         if (decorLog) params.decorLog = JSON.stringify(decorLog);
+        tookClientId(clientId);
         return stamped(await s.call(forwardEndpoint(group), { params }), clientId);
     }
 

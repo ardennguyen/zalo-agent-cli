@@ -152,6 +152,38 @@ function parseRaw(rawData) {
     }
 }
 
+/** The kinds Zalo quotes a part of: a text, or the caption of a picture or a film, the words of a link or a card. */
+const PART_TYPES = new Set(["chat.photo", "chat.video.msg", "chat.recommended", "chat.link"]);
+/** The most of a message one reply quotes a part of, in UTF-8 bytes. */
+const PART_MAX_BYTES = 3000;
+
+/**
+ * The part of the quoted words as Zalo sends it. A mention is quoted whole: one the part cuts is taken in.
+ *
+ * @param {{start: number, len: number}} part - UTF-16 offsets in the message's text
+ * @param {string} text - the quoted message's own words
+ * @param {{pos?: unknown, len?: unknown}[]} mentions
+ * @returns {{part: {start: number, len: number}}|{error: string}}
+ */
+function quotedRange({ start, len }, text, mentions) {
+    let from = start;
+    let to = start + len;
+    if (!(len > 0) || from < 0 || to > text.length)
+        return { error: `the part is outside its text, which is ${text.length} characters long` };
+    for (const m of mentions) {
+        const at = Number(m?.pos);
+        const end = at + Number(m?.len);
+        if (!Number.isInteger(at) || !(end > at) || end > text.length) continue;
+        if (at < to && end > from) {
+            from = Math.min(from, at);
+            to = Math.max(to, end);
+        }
+    }
+    if (Buffer.byteLength(text.slice(from, to), "utf8") > PART_MAX_BYTES)
+        return { error: `the part is longer than ${PART_MAX_BYTES} bytes` };
+    return { part: { start: from, len: to - from } };
+}
+
 /**
  * Turn a cached `messages` row into the `quote` object the session expects.
  *
@@ -164,9 +196,10 @@ function parseRaw(rawData) {
  * @param {object} [opts]
  * @param {string} [opts.msgId] - the requested id, used in messages when `row` is null
  * @param {string} [opts.threadId] - when given, the quote must belong to this thread
+ * @param {{start: number, len: number}|null} [opts.part] - quote only these words (UTF-16 offsets in its text)
  * @returns {{quote: object}|{error: string}}
  */
-export function buildQuote(row, { msgId = row?.msgId, threadId = null } = {}) {
+export function buildQuote(row, { msgId = row?.msgId, threadId = null, part = null } = {}) {
     const id = msgId === undefined || msgId === null ? "(unknown)" : String(msgId);
 
     if (!row) {
@@ -212,6 +245,15 @@ export function buildQuote(row, { msgId = row?.msgId, threadId = null } = {}) {
     const content = quotedType ? "" : typeof data.content === "string" ? data.content : row.text;
     if (!quotedType && (typeof content !== "string" || content.length === 0)) {
         return { error: `Cannot quote message ${id}: no text was cached for it.` };
+    }
+
+    let range = null;
+    if (part) {
+        if (quotedType && !PART_TYPES.has(quotedType))
+            return { error: `Cannot quote a part of message ${id}: a ${kind} is quoted whole.` };
+        const words = quotedType ? String(attach.title ?? "") : content;
+        range = quotedRange(part, words, Array.isArray(data.mentions) ? data.mentions : []);
+        if (range.error) return { error: `Cannot quote a part of message ${id}: ${range.error}.` };
     }
 
     // Client-generated and only ever known to the sender — nothing can derive it.
@@ -269,6 +311,7 @@ export function buildQuote(row, { msgId = row?.msgId, threadId = null } = {}) {
             ts: String(ts),
             // The quoted message's own auto-delete time.
             ttl: Number(data.ttl) || 0,
+            ...(range && { part: range.part }),
         },
     };
 }

@@ -37,6 +37,7 @@ import { checkRouting, markName } from "../core/message-router.js";
 import { NO_GUIDELINES, checkGuidelines, guidelinesInstructions } from "../core/agent-guidelines.js";
 import { checkAssistant } from "../core/assistant-policy.js";
 import { checkAccess } from "../core/access.js";
+import { checkHeld, readableHeld } from "../core/conversation-holds.js";
 import { shiftRight } from "../zalo/format/ranges.js";
 import { LEAST_POWERS, checkPowers, powersInEffect, powersLine } from "../core/agent-powers.js";
 
@@ -83,7 +84,7 @@ export const DEFAULT_LOG_DAYS = 7;
  * @returns {{agents: Array<object>, marks: "shown"|"hidden", presenceWindowMs: number, source: string, cfg: object,
  *   guidelines: {items: object[], groups: object[], instructionsMax: number},
  *   assistant: {url: string}|null, access: {groups: object[], default: string}|null, aiMarkRequired: boolean,
- *   unmarkedCredentials: string[]}}
+ *   unmarkedCredentials: string[], held: Array<{threadId: string, since: number|null, until: number|null}>}}
  */
 export function resolveRouting({ config = null, accountId = null, policy, log = (l) => console.error(l) } = {}) {
     const live = policy === undefined ? policyFor(accountId) : policy;
@@ -134,6 +135,15 @@ export function resolveRouting({ config = null, accountId = null, policy, log = 
             access = { groups: [], default: "read" };
         } else access = checked.value;
     }
+    // The conversations a person has taken over (src/core/conversation-holds.js); an entry that does not check holds
+    // nothing, the others do (said once).
+    let held = [];
+    const [rawHeld, heldSource] = pick("held");
+    if (rawHeld !== undefined) {
+        const checked = checkHeld(rawHeld);
+        if (checked.error) warnOnce(`${heldSource}: ${checked.error}; that entry holds nothing`, log);
+        held = checked.value ?? readableHeld(rawHeld);
+    }
     const [marksRaw] = pick("marks");
     const marks = ACCOUNT_MARKS.includes(marksRaw) ? marksRaw : "shown";
     // Every caller's text starts with 🤖 (src/core/routing-policy.js markFor). A value that is not true or false counts
@@ -176,6 +186,7 @@ export function resolveRouting({ config = null, accountId = null, policy, log = 
         access,
         aiMarkRequired,
         unmarkedCredentials,
+        held,
     };
 }
 

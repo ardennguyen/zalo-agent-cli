@@ -26,7 +26,8 @@
  * `group:<permission group id>`, and an audience object `{who, where}` (./audience.js): `who` `{kind: owner | people |
  * labels | everyone, users?, phones?, labels?}` (default everyone), `where` `{kind: any | dm | group | threads |
  * labels, threads?, labels?}` (default any). `routed: false` keeps an `all`, `chat`, `group` or audience guideline from
- * the routed agents (it is the assistant's own). `groups` are the account's permission groups in order, the same shape
+ * the routed agents (it is the assistant's own). `except` (4.10.0): the conversations (ids, at most 200) a guideline of
+ * any scope but `chat:` is not used in, the owner's own requests there included. `groups` are the account's permission groups in order, the same shape
  * as the `routing.access` groups without a level: the first that matches a conversation is its group, as the assistant
  * matches its senders.
  *
@@ -49,6 +50,8 @@ export const MAX_GUIDELINE_GROUPS = 100;
 export const MAX_GUIDELINE_TEXT = 65_536;
 export const MAX_GUIDELINES_TOTAL = 1_048_576;
 export const MAX_BRIEF_AGENTS = 50;
+/** The most conversations one guideline is left out of. */
+export const MAX_EXCEPT = 200;
 /** The cap of the guidelines section of an agent's MCP instructions when the policy sets none (characters). */
 export const DEFAULT_INSTRUCTIONS_MAX = 4000;
 export const INSTRUCTIONS_MAX_RANGE = Object.freeze([500, 16_000]);
@@ -176,7 +179,7 @@ export function checkGuidelines(value) {
     for (const [i, g] of rawItems.entries()) {
         const at = `items[${i}]`;
         if (!isObj(g)) return { error: `${at} is not an object` };
-        const bad = Object.keys(g).find((k) => !["id", "title", "text", "scope", "routed"].includes(k));
+        const bad = Object.keys(g).find((k) => !["id", "title", "text", "scope", "routed", "except"].includes(k));
         if (bad) return { error: `${at} has an unknown field "${bad}"` };
         const id = String(g.id ?? "").trim();
         if (!ID.test(id)) return { error: `${at}.id is not 1 to 64 letters, digits, _ or -` };
@@ -203,11 +206,22 @@ export function checkGuidelines(value) {
             return { error: `${at}.routed is not true or false` };
         if (g.routed === false && typeof scope === "string" && (scope === "agents" || scope.startsWith("agent:")))
             return { error: `${at}.routed is false on a scope that is only for routed agents` };
+        const except = idList(g.except, (s) => CHAT.test(s), `${at}.except`, MAX_EXCEPT);
+        if (except.error) return except;
+        if (except.value.length && typeof scope === "string" && scope.startsWith("chat:"))
+            return { error: `${at}.except is on a guideline of one conversation` };
         total += text.length;
         if (total > MAX_GUIDELINES_TOTAL)
             return { error: `the guidelines' text is more than ${MAX_GUIDELINES_TOTAL} characters in all` };
         ids.add(id);
-        items.push({ id, title, text, scope, routed: g.routed !== false });
+        items.push({
+            id,
+            title,
+            text,
+            scope,
+            routed: g.routed !== false,
+            ...(except.value.length ? { except: except.value } : {}),
+        });
     }
     const rawGroups = value.groups ?? [];
     if (!Array.isArray(rawGroups) || rawGroups.length > MAX_GUIDELINE_GROUPS)
@@ -404,6 +418,7 @@ export function guidelinesFor(
     /** Whether a guideline is bound to an agent or a runtime: then the owner's request does not widen it. */
     const bound = (g) => g.scope === "agents" || (typeof g.scope === "string" && g.scope.startsWith("agent:"));
     const applies = (g) => {
+        if (thread !== null && g.except?.includes(thread)) return false;
         if (g.scope === "agents") return true;
         if (typeof g.scope === "string" && g.scope.startsWith("agent:")) return g.scope.slice(6) === agent.slug;
         if (!g.routed) return false;
@@ -441,15 +456,15 @@ export function guidelinesFor(
 }
 
 /**
- * The revision of a list of guidelines: changes when one is added, removed or edited (its title or text).
+ * The revision of a list of guidelines: changes when one is added, removed or edited (its title, text or `except`).
  *
- * @param {Array<{id: string, title: string, text: string}>} list
+ * @param {Array<{id: string, title: string, text: string, except?: string[]}>} list
  * @returns {string} 12 hex characters ("" for an empty list)
  */
 export function guidelinesRev(list) {
     if (!list.length) return "";
     const h = createHash("sha256");
-    h.update(JSON.stringify(list.map((g) => [g.id, g.title, g.text])));
+    h.update(JSON.stringify(list.map((g) => [g.id, g.title, g.text, ...(g.except?.length ? [g.except] : [])])));
     return h.digest("hex").slice(0, 12);
 }
 
@@ -467,7 +482,9 @@ export function guidelinesInstructions(guidelines, agent) {
     const list = guidelinesFor(guidelines, agent);
     const max = guidelines.instructionsMax ?? DEFAULT_INSTRUCTIONS_MAX;
     const lines = ["", "YOUR GUIDELINES (from the account owner; follow them in every conversation)"];
-    const block = (g) => `## ${g.title}\n${g.text}`;
+    // Which conversations one is left out of comes with that conversation's own guidelines.
+    const block = (g) =>
+        `## ${g.title}\n${g.text}${g.except?.length ? "\n(Not in every conversation: `zalo_inbox` `guidelines` with the threadId says where.)" : ""}`;
     const { kept, left } = cutGuidelines(list, max, (g) => block(g).length);
     for (const g of kept) lines.push(block(g));
     if (!list.length) lines.push("- None for the whole account or for you yet.");

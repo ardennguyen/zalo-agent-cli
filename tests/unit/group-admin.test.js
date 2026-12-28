@@ -77,6 +77,11 @@ describe("groupInfoFrom", () => {
 });
 
 describe("createdGroupFrom", () => {
+    it("says when Zalo gave the group these people already have", () => {
+        assert.equal(createdGroupFrom({ groupId: G, sucessMembers: [A], existGroup: 1 }, [A]).existed, true);
+        assert.equal("existed" in createdGroupFrom({ groupId: G, sucessMembers: [A], existGroup: 0 }, [A]), false);
+    });
+
     it("does not count the creator as an added member (Zalo lists the creator too)", () => {
         // Measured live: asking for one member returned two ids in sucessMembers, one of them our own.
         const OWNER = "9100000000000000099";

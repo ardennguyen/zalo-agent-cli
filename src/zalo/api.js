@@ -19,6 +19,7 @@ import { profileMethods } from "./api/profile.js";
 import { businessMethods } from "./api/business.js";
 import { boardMethods } from "./api/boards.js";
 import { createListener } from "./listener/listener.js";
+import { tookClientId } from "./send-watch.js";
 
 /**
  * @typedef {object} Session
@@ -29,7 +30,9 @@ import { createListener } from "./listener/listener.js";
  * @property {(def: object, args?: object) => Promise<any>} call - run an endpoint definition (kernel/endpoint.js)
  * @property {() => number} now - the clock
  * @property {() => number} nextClientId - monotonic client ids: `max(now, last + 1)`; each is passed to
- *   `api.onClientId(id)` when the app set one
+ *   `api.onClientId(id)` when the app set one. The request that makes the message follows at once (./send-watch.js)
+ * @property {() => number} draftClientId - the same for an upload, or a message with something still to do before its
+ *   request; that one's sender calls `tookClientId` right before it
  * @property {import("./kernel/session.js").UploadRegistry} uploads - `ctx.uploadCallbacks`
  * @property {object} api - the composed session object
  */
@@ -78,7 +81,12 @@ export function createApi(ctx, serviceMap, wsUrls, opts = {}) {
         hosts: (key) => hostsOf(api.zpwServiceMap ?? serviceMap, key),
         call: (def, args) => callEndpoint(s, def, args),
         now,
-        nextClientId: (() => {
+        nextClientId: () => {
+            const id = s.draftClientId();
+            tookClientId(id);
+            return id;
+        },
+        draftClientId: (() => {
             const next = createClientIds(now);
             return () => {
                 const id = next();

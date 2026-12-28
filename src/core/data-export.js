@@ -22,7 +22,7 @@ import { dirname, join, resolve } from "node:path";
 import { copyDatabase } from "./db-tools.js";
 import { encryptExportFile, passwordProblem } from "./export-crypt.js";
 import { shredFile } from "./sqlite.js";
-import { hiddenKey, pinFailure, pinFailureLine } from "./hidden-chats.js";
+import { hiddenKey, pinFailureLine, pinRefusal } from "./hidden-chats.js";
 import { GUARDS } from "./confirm-guard.js";
 import { isLoopbackIp, normalizeIp } from "./media-route.js";
 import { audit } from "./policy-store.js";
@@ -572,11 +572,7 @@ export function createExportApi({
                         outcome: { grantExpiresAt: now() + GRANT_TTL_MS },
                     };
                 }
-                return {
-                    status: r.reason === "locked" ? "failed" : "retry",
-                    message: pinFailureLine(r),
-                    failure: pinFailure(r),
-                };
+                return pinRefusal(r);
             },
         });
         audit({ actor: `admin-api ${who} ${ip}`, target: `export:${ownId}`, op: "hidden-access", result: "issued" });

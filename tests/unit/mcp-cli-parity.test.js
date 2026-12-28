@@ -54,6 +54,7 @@ const MCP_FOR = {
     "msg forward": ["zalo_forward_message"],
     "msg pin": ["zalo_note", "pin_message"],
     "msg unpin": ["zalo_note", "unpin_message"],
+    "msg pin-top": ["zalo_note", "pin_top"],
     "msg pins": ["zalo_note", "list"],
     "msg history": ["zalo_get_history"],
     "msg media": ["zalo_view_media"],

@@ -3,7 +3,7 @@
  * stickers, reactions, delete, forward, pin.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { withUserIdHint } from "../core/user-id-hint.js";
 import { basename, extname, resolve, join } from "path";
 import { InvalidArgumentError } from "commander";
@@ -50,7 +50,7 @@ import { forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { fetchMemberNames } from "../core/group-members.js";
 import { pinOfRow } from "../core/message-pin.js";
-import { listPins, pinMessage, unpinMessage } from "../zalo/custom/pin.js";
+import { listPins, pinMessage, pinToTop, unpinMessage } from "../zalo/custom/pin.js";
 import { expandMentions, parseMentionSpecs, shiftStyles, ALL_MENTION_UID } from "../zalo/format/mentions.js";
 import { applySelfThreadAlias } from "../utils/my-documents.js";
 import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
@@ -64,8 +64,7 @@ import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
 import { findNonMembers } from "../core/known-ids.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { sendTyping } from "../core/typing.js";
-import { reportMessages } from "../core/report-evidence.js";
-import { stripImageMetadata } from "../zalo/strip-metadata.js";
+import { reportMessages, reportPictures } from "../core/report-evidence.js";
 import { leftUnreadReply, seenMessages } from "../core/receipts.js";
 import { cloudPlaceOf } from "../core/cloud-place.js";
 
@@ -231,22 +230,6 @@ function historyRow(data, threadId) {
         has_attachment: info.hasAttachment ? 1 : 0,
         raw_data: info.raw,
     };
-}
-
-/** The picture types a report takes, by extension. */
-const REPORT_IMAGE_TYPE = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
-
-/**
- * A local picture as evidence for a report, without what the camera wrote into it.
- *
- * @param {string} path
- * @returns {{name: string, type: string, bytes: Uint8Array}}
- */
-function reportImage(path) {
-    const type = REPORT_IMAGE_TYPE[extname(path).toLowerCase()];
-    if (!type) throw new Error(`${basename(path)} is not a jpg, png or webp picture. Nothing was sent.`);
-    const bytes = readFileSync(resolve(path));
-    return { name: basename(path), type, bytes: stripImageMetadata(bytes)?.bytes ?? bytes };
 }
 
 /**
@@ -1706,8 +1689,8 @@ export function registerMsgCommands(program) {
 
     msg.command("pin <msgId> [threadId]")
         .description(
-            "Pin a message (text, photo, GIF, doodle, video, file or link) to the top of its conversation, as the " +
-                "apps do. It must be in the local cache; [threadId] defaults to the one it was cached under",
+            "Pin a message (text, photo, GIF, doodle, video, file, link, contact, voice message, sticker or place) to " +
+                "the top of its conversation, as the apps do. It must be in the local cache; [threadId] defaults to the one it was cached under",
         )
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group (default: the cached conversation's kind)", "0")
         .action(async (msgId, threadId, opts, cmd) => {
@@ -1777,6 +1760,29 @@ export function registerMsgCommands(program) {
                 output(result, program.opts().json, () => success(`Unpinned message ${msgId} in ${conversation}`));
             } catch (e) {
                 refuse(`Unpin failed: ${describeZaloError(e)}`);
+            }
+        });
+
+    msg.command("pin-top <msgId> [threadId]")
+        .description("Move a pinned message to the top of its conversation's pins, for everyone in it")
+        .option("-t, --type <n>", "Thread type: 0=User, 1=Group (default: the cached conversation's kind)", "0")
+        .action(async (msgId, threadId, opts, cmd) => {
+            try {
+                const row = openAccountDb() ? getMessageForAction(msgId) : null;
+                const conversation = threadId || row?.threadId;
+                if (!conversation) {
+                    refuse(`Message ${msgId} is not in the local cache: name its conversation too.`);
+                    return;
+                }
+                const isGroup = threadIsGroup(String(conversation), opts, cmd);
+                const result = await pinToTop(getApi(), { threadId: String(conversation), isGroup, msgId });
+                if (result.notPinned) {
+                    refuse(`Message ${msgId} is not pinned in ${conversation}.`);
+                    return;
+                }
+                output(result, program.opts().json, () => success(`${msgId} is the first pin of ${conversation}`));
+            } catch (e) {
+                refuse(`Not moved: ${describeZaloError(e)}`);
             }
         });
 
@@ -2280,7 +2286,7 @@ export function registerMsgCommands(program) {
                     initDb(getAccountDbPath(getOwnId()));
                     options.messages = reportMessages(threadId, opts.msgId, getOwnId());
                 }
-                if (opts.image) options.images = opts.image.map(reportImage);
+                if (opts.image) options.images = reportPictures(getApi(), opts.image);
                 const result = await getApi().sendReport(options, threadId, type);
                 output(result, program.opts().json, () => success(`Report sent (id ${result?.reportId ?? "?"})`));
             } catch (e) {

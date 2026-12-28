@@ -63,6 +63,7 @@ after(async () => {
 beforeEach(() => {
     resetHiddenChatsRegistry();
     rmSync(join(ROOT, "hidden-threads.json"), { force: true });
+    rmSync(join(ROOT, "hidden-pin-lockout.json"), { force: true });
     hiddenChatsFor(OWN, { stateDir: ROOT }).setFromServer(RAW);
 });
 
@@ -88,7 +89,7 @@ function buffer() {
     };
 }
 
-function tools({ config = {}, stateless = true } = {}) {
+function tools({ config = {}, stateless = true, answers = {} } = {}) {
     const map = new Map();
     const calls = [];
     const api = new Proxy(
@@ -100,6 +101,7 @@ function tools({ config = {}, stateless = true } = {}) {
                 return async () => {
                     calls.push(prop);
                     if (prop === "getHiddenConversations") return RAW;
+                    if (prop in answers) return answers[prop];
                     return {};
                 };
             },
@@ -149,6 +151,17 @@ describe("every MCP path, by hiddenChats policy", () => {
                 assert.equal(r.text.includes(HIDDEN), shows, `${tool} under ${hiddenChats}`);
                 assert.equal(r.text.includes(VISIBLE), true, `${tool} still lists the others`);
             }
+            const listed = JSON.parse((await t.call("zalo_list_conversations")).text).conversations;
+            assert.deepEqual(
+                listed.map((c) => [c.threadId, c.hidden]),
+                shows
+                    ? [
+                          [HIDDEN, true],
+                          [VISIBLE, undefined],
+                      ]
+                    : [[VISIBLE, undefined]],
+                "a listed hidden chat is marked",
+            );
             for (const [tool, args] of [
                 ["zalo_get_history", { threadId: HIDDEN }],
                 ["zalo_get_messages", { threadId: HIDDEN }],
@@ -235,6 +248,45 @@ describe("zalo_conversation's hidden-chat actions over stateless HTTP", () => {
         }
         const again = await t.call("zalo_conversation", { action: "hidden", ticket: p.retryWith.ticket });
         assert.equal(again.isError, true, "a ticket works once");
+    });
+
+    it("a group these people already have is not named when it is a hidden one", async () => {
+        const made = async (groupId) => {
+            const t = tools({ answers: { createGroup: { groupId, sucessMembers: [VISIBLE], existGroup: 1 } } });
+            return (await t.call("zalo_group", { action: "create", name: "Team", userIds: [VISIBLE] })).text;
+        };
+        const hidden = await made(HIDDEN);
+        assert.match(hidden, /already have/);
+        assert.doesNotMatch(hidden, new RegExp(HIDDEN));
+        assert.equal(JSON.parse(await made("7000000000000000001")).existed, true);
+    });
+
+    it("hide: asks the PIN too, on the page, and hides once it was typed", async () => {
+        const t = tools({ config: { confirmMode: "off" } });
+        const what = { action: "hide", threadIds: [VISIBLE] };
+        const p = JSON.parse((await t.call("zalo_conversation", what)).res.content[0].text);
+        assert.equal(p.pinRequired, true);
+        assert.equal(t.calls.includes("setHiddenConversations"), false);
+        assert.match(await (await fetch(p.secureUrl)).text(), /Nhập mã PIN để ẩn trò chuyện/);
+        await submit(p.secureUrl, { pin: PIN, decision: "approve" });
+        const done = await t.call("zalo_conversation", { ...what, ticket: p.retryWith.ticket });
+        assert.equal(done.isError, false, done.text);
+        assert.equal(t.calls.includes("setHiddenConversations"), true);
+    });
+
+    it("a PIN typed wrong six times: the page keeps its form, says how long is left, and a new page says it too", async () => {
+        const t = tools();
+        const ask = async () =>
+            JSON.parse((await t.call("zalo_conversation", { action: "hidden" })).res.content[0].text).secureUrl;
+        const url = await ask();
+        let html = "";
+        for (let i = 0; i < 6; i++) html = await (await submit(url, { pin: "0000", decision: "approve" })).text();
+        for (const page of [html, await (await fetch(await ask())).text()]) {
+            assert.match(page, /data-lock-ms="\d+"/);
+            assert.match(page, /name="pin"/);
+        }
+        const still = await (await submit(url, { pin: PIN, decision: "approve" })).text();
+        assert.match(still, /data-lock-ms/, "even the right PIN waits, on the same page");
     });
 
     it("unhide: the ticket is bound to the threads it was issued for", async () => {

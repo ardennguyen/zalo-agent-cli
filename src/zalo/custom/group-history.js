@@ -57,6 +57,8 @@ const SRC_LOAD_MORE = 3;
 /** The `src` of a jump to a message, and its `msgJump`: the messages on both sides of it. */
 const SRC_JUMP = -1;
 const JUMP_AROUND = 1;
+/** The `msgJump` of the same request for the messages after one: scrolling down from an old message. */
+const JUMP_NEWER = 0;
 
 /** Requests one scroll up makes at most: the page, and once more when it came back empty and says more follows. */
 const OLDER_TRIES = 2;
@@ -143,11 +145,18 @@ async function fetchPage(api, host, { groupId, globalMsgId, src, old }) {
 function storeHost(api) {
     const host = api?.zpwServiceMap?.group_cloud_message?.[0];
     if (host) return host;
-    throw new Error(
-        'Zalo did not include the "group_cloud_message" service in this session\'s service map ' +
-            "(zpw_service_map_v3), so group history is unavailable for this login.",
+    throw Object.assign(
+        new Error(
+            'Zalo did not include the "group_cloud_message" service in this session\'s service map ' +
+                "(zpw_service_map_v3), so group history is unavailable for this login.",
+        ),
+        { noStore: true },
     );
 }
+
+/** The error of a page that says no, with the store's number on `.code`. */
+const storeError = (error) =>
+    Object.assign(new Error(`Zalo's group message store answered error ${error}`), { code: Number(error) });
 
 /** One row of a page as a listener `GroupMessage`. */
 function messageOf(data, ownId) {
@@ -178,12 +187,18 @@ export async function getStoredMessagesAround(
     msgId,
     { count = CM_PAGE_SIZE, myDocuments = false } = {},
 ) {
+    const { groupMsgs, more, filtered } = await jumpPage(api, threadId, msgId, JUMP_AROUND, { count, myDocuments });
+    return { groupMsgs, more, filtered };
+}
+
+/** One page of the store's messages around one of them, or after it. */
+async function jumpPage(api, threadId, msgId, msgJump, { count, myDocuments }) {
     if (msgIdOf(msgId) === null) throw new Error(`Not a msgId: ${msgId}`);
     const params = {
         groupId: String(threadId).replace(/^g/, ""),
         globalMsgId: String(msgId),
         count,
-        msgJump: JUMP_AROUND,
+        msgJump,
         msgIds: [],
         isOA: myDocuments ? 1 : 0,
         src: SRC_JUMP,
@@ -195,14 +210,50 @@ export async function getStoredMessagesAround(
     });
     const page = parsePage(await utils.resolve(await utils.request(url, { method: "GET" })));
     const rows = Array.isArray(page.groupMsgs) ? page.groupMsgs : [];
-    if (page.error && !rows.length) throw new Error(`Zalo's group message store answered error ${page.error}`);
+    if (page.error && !rows.length) {
+        throw storeError(page.error);
+    }
     const ownId = String(api.getContext().uid ?? "");
     const seen = new Set();
     const groupMsgs = rows
         .filter((d) => isMessage(d) && !seen.has(String(d.msgId)) && seen.add(String(d.msgId)))
         .map((d) => messageOf(d, ownId))
         .sort(newestFirst);
-    return { groupMsgs, more: Number(page.hasMore) > 0 ? 1 : 0, filtered: Number(page.isFiltered) > 0 };
+    return {
+        groupMsgs,
+        more: Number(page.hasMore) > 0 ? 1 : 0,
+        filtered: Number(page.isFiltered) > 0,
+        last: msgIdOf(page.lastMsgId),
+    };
+}
+
+/**
+ * The page of a group's (or My Documents') messages newer than one: what Zalo asks for when a person scrolls down from
+ * an old message past the ones the device holds there. An empty page that says more follows is asked for once more, from
+ * the place it names.
+ *
+ * @param {object} api - a logged-in session
+ * @param {string} threadId - the group's id, or the My Documents one; a leading "g" is stripped
+ * @param {string} fromMsgId - only newer messages are asked for
+ * @param {object} [opts]
+ * @param {boolean} [opts.myDocuments=false]
+ * @param {number} [opts.delayMs=150] - pause before the second request
+ * @returns {Promise<{groupMsgs: Array<object>, more: 0|1, filtered: boolean}>} newest first
+ * @throws {Error} when `fromMsgId` is not a message id, the session has no such service, or the store reports an error
+ */
+export async function getNewerGroupMessages(
+    api,
+    threadId,
+    fromMsgId,
+    { myDocuments = false, delayMs = PAGE_DELAY_MS } = {},
+) {
+    const ask = (id) => jumpPage(api, threadId, id, JUMP_NEWER, { count: CM_PAGE_SIZE, myDocuments });
+    let page = await ask(fromMsgId);
+    if (!page.groupMsgs.length && page.more && !page.filtered && page.last !== null && page.last > BigInt(fromMsgId)) {
+        if (delayMs) await sleep(delayMs);
+        page = await ask(page.last.toString());
+    }
+    return { groupMsgs: page.groupMsgs, more: page.more, filtered: page.filtered };
 }
 
 /**
@@ -230,7 +281,7 @@ export async function getOlderGroupMessages(api, threadId, fromMsgId, { old = fa
         const src = tries === 1 ? SRC_LOAD_MORE : SRC_RETRY;
         const page = await fetchPage(api, host, { groupId, globalMsgId: cursor, src, old });
         const rows = Array.isArray(page.groupMsgs) ? page.groupMsgs : [];
-        if (page.error && !rows.length) throw new Error(`Zalo's group message store answered error ${page.error}`);
+        if (page.error && !rows.length) throw storeError(page.error);
         const seen = new Set();
         const groupMsgs = rows
             .filter((d) => isMessage(d) && !seen.has(String(d.msgId)) && seen.add(String(d.msgId)))

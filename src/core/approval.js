@@ -21,7 +21,7 @@ import { readSealedJson, scopeOfDir, writeSealedJson } from "./keystore/index.js
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
-import { PIN_FREE_TRIES, pinBackoffMs, pinFailure, pinFailureLine } from "./hidden-chats.js";
+import { PIN_FREE_TRIES, pinBackoffMs, pinRefusal } from "./hidden-chats.js";
 
 const scrypt = promisify(scryptCb);
 
@@ -282,11 +282,7 @@ export function approverFor({ mode = "auto", throughAgent, accountDir = null, hi
         check: async (typed) => {
             const r = set.verifyPin(typed);
             if (r.ok) return { status: "approved", message: "Approved. The agent can go on now." };
-            return {
-                status: r.reason === "locked" ? "failed" : "retry",
-                message: pinFailureLine(r),
-                failure: pinFailure(r),
-            };
+            return pinRefusal(r);
         },
     };
 }

@@ -17,7 +17,7 @@ import { findUnknownIds, mentionUids, recordKnownIds, unknownIdRefusal } from ".
  * @returns {import("zod").ZodOptional<import("zod").ZodBoolean>}
  */
 export function allowUnknownInput() {
-    return z.boolean().optional().describe("Skip the UNKNOWN_TO_ACCOUNT id check; only when sure");
+    return z.boolean().optional().describe("Skip the UNKNOWN_TO_ACCOUNT check; only when sure");
 }
 
 /** A conversation id: a person when the type says dm, a group when it says group, either when it says nothing. */

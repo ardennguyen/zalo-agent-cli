@@ -37,6 +37,34 @@ function liveRow(overrides = {}) {
 /** The same message as transfer-sync-v2 restores it: noised sender. */
 const NOISED = "VNOISED0000000000000000000000081";
 
+describe("quoting a part of a message", () => {
+    const text = "Gửi @Lan Anh báo giá";
+    const row = (raw = {}, over = {}) =>
+        liveRow({
+            text,
+            raw_data: JSON.stringify({ msgType: "webchat", cliMsgId: "9", content: text, ...raw }),
+            ...over,
+        });
+
+    it("names the words by their place; a mention the part cuts is taken in whole", () => {
+        assert.deepEqual(buildQuote(row(), { part: { start: 13, len: 7 } }).quote.part, { start: 13, len: 7 });
+        const mentions = [{ uid: "6", pos: 4, len: 8, type: 0 }];
+        assert.deepEqual(buildQuote(row({ mentions }), { part: { start: 0, len: 6 } }).quote.part, {
+            start: 0,
+            len: 12,
+        });
+        assert.equal(buildQuote(row()).quote.part, undefined);
+    });
+
+    it("refuses a part outside the text, one over 3000 bytes, and a kind quoted whole", () => {
+        assert.match(buildQuote(row(), { part: { start: 15, len: 9 } }).error, /20 characters long/);
+        const long = "ệ".repeat(1500);
+        assert.match(buildQuote(row({ content: long }), { part: { start: 0, len: 1500 } }).error, /3000 bytes/);
+        const file = row({ content: { title: "a.pdf", href: "https://f.example.invalid/a" } }, { type: "file" });
+        assert.match(buildQuote(file, { part: { start: 0, len: 2 } }).error, /quoted whole/);
+    });
+});
+
 describe("buildQuote reports a noised sender rather than hiding it", () => {
     it("flags opaqueSender on a sync-restored row", () => {
         const built = buildQuote(liveRow({ senderId: NOISED }));

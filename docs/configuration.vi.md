@@ -794,7 +794,7 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   `list` và `zalo_poll` `info` cần `read`; `zalo_reminder` `create` (trong tin nhắn riêng hay nhóm), `zalo_note`
   `create` và `zalo_poll` `create`, `vote`, `unvote`, `add_options`, `share` cần `reply`, cả `zalo_reminder` `answer`;
   `zalo_reminder` `edit`, `remove`, `zalo_note` `edit`, `remove`, `pin_item`, `unpin_item`, `pin_message`,
-  `unpin_message` và `zalo_poll` `lock` cần `full` (`remove` và `lock`
+  `unpin_message`, `pin_top`, `star`, `unstar` và `zalo_poll` `lock` cần `full` (`remove` và `lock`
   còn được hỏi lại trước). Mọi tool và danh sách dùng cùng một quyết định: cuộc
   trò chuyện mà lệnh nêu được kiểm ở đó (tin nhắn, bình chọn hay nhắc hẹn nêu không kèm cuộc trò chuyện thì theo cuộc bộ
   nhớ đệm biết; cuộc bộ nhớ đệm không biết bị từ chối trừ khi bên gọi có quyền của chủ, `OUTSIDE_SENDER_RULE`,
@@ -806,8 +806,19 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   cuộc trò chuyện Zalo Bot (`zb:`).
 - **Từ chối** (không gì tới Zalo): `CALLER_LEVEL` (mức không cho phép), `OUTSIDE_SENDER_RULE` (ngoài cuộc trò chuyện
   của tin đã nêu, quy tắc của người gửi không tới), `UNKNOWN_MESSAGE` (`forMsgId` đã nêu không được biết ở đây), `FOR_MSG_REQUIRED` (kết nối không phải của chủ, tức agent trên máy chủ không đòi
-  token, không nêu tin nào mà đòi nội dung một cuộc trò chuyện, gửi tin hay thay đổi). Mỗi lần
+  token, không nêu tin nào mà đòi nội dung một cuộc trò chuyện, gửi tin hay thay đổi), `CONVERSATION_HELD` (một người
+  đang nhận cuộc trò chuyện, bên dưới). Mỗi lần
   là một sự kiện `refusedSend` kèm `code`; `NO_WORK_POWER` (agent có `powers.work` tắt, ở trên) là một sự kiện `power`. `CALL_CLOSED` và `OUTSIDE_CALL` không bao giờ được gửi nữa.
+- **Cuộc trò chuyện đã có người nhận: `routing.held`** (4.10.0; chính sách riêng của tài khoản; tối đa 2000) liệt kê
+  `{"threadId": "<id>", "since": "<giờ ISO>", "until": "<giờ ISO>"}`. Khi một cuộc đang được giữ, mọi lệnh của kết nối AI
+  cần mức `reply` hoặc `full` ở đó bị từ chối với `CONVERSATION_HELD`, có nêu tin hay không, kể cả ở cuộc trò chuyện của
+  Zalo Bot (`zb:`), và tin tự động báo vắng không được gửi. Vẫn được: đọc, `zalo_sync`, các thông tin xác thực trong
+  `unmarkedCredentials` (con người), câu trả lời của nhân viên được chuyển tiếp, và lệnh nêu một tin mà chính chủ tài
+  khoản gọi agent (từ kích hoạt, nhắc tên, trả lời tin của agent, hoặc mọi tin trong My Documents). Tin nhắn vẫn được
+  phân công và chuyển tới như thường. `until` được so với đồng hồ của máy này ở mỗi lệnh; không có thì giữ tới khi danh
+  sách không còn nêu cuộc đó. Việc kiểm tra diễn ra khi lệnh bắt đầu và lại một lần nữa
+  trước mỗi tin: một lượt tải tệp lên đang chạy vẫn chạy hết, nhưng tin của nó không được gửi, phần còn lại của một lần gửi
+  nhiều tin cũng vậy.
 - **Trên mỗi tin** agent đọc: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, quy tắc của người gửi
   như khi tin tới agent này: `level` là mức của người gửi, `by` là cách tin tới nó (`trigger`, `rule`, `observe`,
   `absence`, `pass`, `companion`, ...), `forMsgId` là `msgId` của tin; `id` luôn là null (giữ thêm một phiên bản cho
@@ -836,7 +847,7 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
 
 **Quy tắc của chủ cho các agent (`routing.guidelines`, tài khoản).** Quy tắc chủ viết cho Trợ lý cũng có thể tới các
 agent khác gắn với tài khoản. Khối này gồm `items` (tối đa 400: `id`, `title`, `text` tối đa 65.536 ký tự, tổng
-1.048.576, `scope`, `routed`), các nhóm quyền của tài khoản `groups` (tối đa 100, theo thứ tự: nhóm đầu tiên khớp với
+1.048.576, `scope`, `routed`, `except`), các nhóm quyền của tài khoản `groups` (tối đa 100, theo thứ tự: nhóm đầu tiên khớp với
 một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người gửi) và `instructionsMax` (mặc định **4000** ký tự, 500 đến
 16.000):
 
@@ -862,7 +873,8 @@ một cuộc trò chuyện là nhóm của nó, như Trợ lý khớp người g
 - **Phạm vi**: `all` (cả tài khoản), `agents` (mọi agent gắn với tài khoản), `agent:<slug>` (một agent),
   `chat:<id cuộc trò chuyện>`, `group:<id nhóm quyền>`, và (3.9.0) một **đối tượng** `{who, where}`: `who`
   `{kind: owner | people | labels | everyone, users?, phones?, labels?}` (hoặc chỉ tên loại, `"owner"`; mặc định
-  everyone) và `where` như ở nhóm Hành vi (mặc định any). **`routed`** (mặc định `true`): `false` giữ một quy tắc `all`,
+  everyone) và `where` như ở nhóm Hành vi (mặc định any). **`except`** (4.10.0; id cuộc trò chuyện, tối đa 200, không dùng với
+  quy tắc `chat:`) nêu các cuộc trò chuyện không dùng quy tắc này, kể cả với yêu cầu của chủ tài khoản ở đó. **`routed`** (mặc định `true`): `false` giữ một quy tắc `all`,
   `chat`, `group` hoặc đối tượng chỉ cho Trợ lý; `agents` và `agent:` vốn dành cho các agent. Bản thân Trợ lý (agent loại
   `companion`) không nhận quy tắc qua engine: quy tắc của nó đi cùng cài đặt riêng.
 - **Nhóm quyền**: cùng dạng với các nhóm của `routing.access` nhưng không có `level`: `who` `owner` (chủ:
@@ -1281,7 +1293,7 @@ Giữ engine trên loopback và đặt reverse proxy TLS phía trước.
 - Tệp: [`env/internet-server.env`](config-samples/env/internet-server.env), [`mcp-config/internet.json`](config-samples/mcp-config/internet.json) và một mẫu proxy: [`proxy/Caddyfile.internet`](config-samples/proxy/Caddyfile.internet) hoặc [`proxy/nginx.internet.conf`](config-samples/proxy/nginx.internet.conf).
 - Proxy không được đệm phản hồi và phải cho phép đọc tối thiểu 310 giây: `/events/wait` giữ một request tới 300 giây. Cả hai mẫu đều được kiểm thử điều này.
 - **Xác thực:** bearer token cho script và backend; OAuth 2.1 cho các connector từ xa đòi hỏi nó (bên dưới). Đặt `ZALO_MCP_PUBLIC_URL` (hoặc `publicUrl`) là địa chỉ `https://` công khai: OAuth issuer, endpoint MCP và mọi link tới trang dùng một lần đều được dựng từ đó. Nếu không, link dùng địa chỉ của chính server, còn metadata OAuth và header `WWW-Authenticate` được dựng từ header `Host` của request (`X-Forwarded-Host` / `X-Forwarded-Proto` chỉ được tin khi đến từ một proxy trong `trustedProxies`); khi OAuth bật và server nghe ngoài loopback, server từ chối khởi động nếu thiếu nó. (`ZALO_MCP_ISSUER_URL`, `--issuer-url` và `oauth.issuerUrl` là tên cũ của nó từ 2.x, vẫn dùng được.)
-- **Tệp từ agent ở xa.** Client ở máy khác không gửi được đường dẫn: nó gửi `{data, name}` (tệp nhỏ), `{url}` (máy chủ tự tải về, chỉ địa chỉ công khai) hoặc `{fileId}`. `upload_begin` của `zalo_file` trả về link dùng một lần `<publicUrl>/zalo/files/u/<token>` để `PUT` tệp lên, không cần token; client có bearer có thể `POST <publicUrl>/zalo/files?name=<tệp>`. Cho proxy nhận thân request tới `uploads.maxBytes` (giới hạn tệp Zalo của tài khoản, 1 GB với cài đặt hiện tại) trên `/zalo/files` và khoảng 4/3 của `uploads.inlineMaxBytes` cộng 1 MB (15 MB với mặc định) trên endpoint MCP, và để các lần tải lên cùng thời gian đọc như `/events/wait`. Đường dẫn do client ở xa gửi bị từ chối kèm hướng dẫn gửi cách khác, trừ khi nó nằm trong `uploads.localPathRoots`.
+- **Tệp từ agent ở xa.** Client ở máy khác không gửi được đường dẫn: nó gửi `{data, name}` (tệp nhỏ), `{url}` (máy chủ tự tải về, chỉ địa chỉ công khai) hoặc `{fileId}`. `upload_begin` của `zalo_file` trả về link dùng một lần `<publicUrl>/zalo/files/u/<token>` để `PUT` tệp lên, không cần token; client có bearer có thể `POST <publicUrl>/zalo/files?name=<tệp>`, hoặc gửi tệp lớn theo từng phần khoảng 8 MB, mất kết nối thì gửi tiếp từ chỗ dừng (`/zalo/files/parts`, xem `skills/zalo-cli/references/mcp-tools.md`). Cho proxy nhận thân request tới `uploads.maxBytes` (giới hạn tệp Zalo của tài khoản, 1 GB với cài đặt hiện tại) trên `/zalo/files` và khoảng 4/3 của `uploads.inlineMaxBytes` cộng 1 MB (15 MB với mặc định) trên endpoint MCP, và để các lần tải lên cùng thời gian đọc như `/events/wait`. Đường dẫn do client ở xa gửi bị từ chối kèm hướng dẫn gửi cách khác, trừ khi nó nằm trong `uploads.localPathRoots`.
 - HTTPS gốc (`--cert` / `--key`) không qua proxy chạy được, nhưng engine **còn cố nghe thêm port 443** bên cạnh port của bạn. Nên dùng proxy.
 - Thêm những gì engine không có: danh sách IP được phép tại proxy, và log không bao giờ ghi header `Authorization`. Engine chỉ giới hạn tốc độ request ở các endpoint OAuth. Máy chủ trả `Access-Control-Allow-Origin: *` cho hầu hết origin (trừ câu trả lời `/register` có chứa client secret); xóa hoặc thay header này tại proxy nếu không muốn trình duyệt gọi.
 

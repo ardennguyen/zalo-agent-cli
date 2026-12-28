@@ -8,12 +8,18 @@ import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { UrlFetchError, fetchUrlToFile, isPublicAddress } from "../../src/core/url-fetch.js";
-import { FILE_ID_SHAPE, UploadError, UploadStore } from "../../src/core/upload-store.js";
+import {
+    DISK_RESERVE_BYTES,
+    FILE_ID_SHAPE,
+    MAX_OPEN_PARTS,
+    UploadError,
+    UploadStore,
+} from "../../src/core/upload-store.js";
 import { FileInputError, materializeFiles } from "../../src/core/file-inputs.js";
 import { UPLOAD_DEFAULTS, resolveUploads } from "../../src/core/deploy-policy.js";
 import {
@@ -248,6 +254,112 @@ describe("UploadStore", () => {
         t += 1001;
         assert.match(store.takeUploadLink(late.token).gone, /expired/);
         assert.deepEqual(store.takeUploadLink("x".repeat(32)), { unknown: true });
+    });
+});
+
+describe("UploadStore: an upload in parts", () => {
+    const limits = { maxBytes: 100, quotaBytes: 250, ttlMs: 60_000 };
+    const open = (store, over = {}) => store.beginParts({ name: "film.mp4", size: 10, ...limits, ...over });
+    const bytes = (text) => Readable.from([Buffer.from(text)]);
+
+    it("joins the parts in order into one stored file, which a send then finds by its fileId", async () => {
+        const store = new UploadStore(freshDir("parts"));
+        const { fileId, offset, done } = open(store);
+        assert.deepEqual([offset, done], [0, false]);
+        assert.equal(store.get(fileId), null, "an unfinished upload is no file yet");
+        const first = await store.appendPart(fileId, 0, bytes("01234"));
+        assert.deepEqual([first.offset, first.done], [5, false]);
+        const last = await store.appendPart(fileId, 5, bytes("56789"));
+        assert.deepEqual([last.offset, last.done], [10, true]);
+        assert.equal(readFileSync(store.get(fileId).path, "utf8"), "0123456789");
+        assert.equal(store.get(fileId).name, "film.mp4");
+        assert.deepEqual(readdirSync(join(store.dir, ".parts")), []);
+        // The answer of the last part may be lost: asked again, it says the upload is complete.
+        assert.equal(store.partsStatus(fileId).done, true);
+        assert.equal((await store.appendPart(fileId, 5, bytes("56789"))).done, true);
+        assert.equal(readFileSync(store.get(fileId).path, "utf8"), "0123456789");
+    });
+
+    it("keeps what came before a lost connection, over a restart too, and says where to go on", async () => {
+        const dir = freshDir("parts-broken");
+        const store = new UploadStore(dir);
+        const { fileId } = open(store);
+        const line = new PassThrough();
+        const part = store.appendPart(fileId, 0, line);
+        line.write("0123");
+        await new Promise((r) => setImmediate(r));
+        line.destroy(new Error("gone"));
+        await assert.rejects(part, { code: "ABORTED" });
+        const again = new UploadStore(dir);
+        assert.equal(again.partsStatus(fileId).offset, 4);
+        await assert.rejects(again.appendPart(fileId, 0, bytes("0123456789")), { code: "OFFSET", offset: 4 });
+        assert.equal((await again.appendPart(fileId, 4, bytes("456789"))).done, true);
+        assert.equal(readFileSync(again.get(fileId).path, "utf8"), "0123456789");
+    });
+
+    it("a part takes the place of one that still hangs on a dead connection", async () => {
+        const store = new UploadStore(freshDir("parts-hang"));
+        const { fileId } = open(store);
+        const dead = new PassThrough();
+        const hanging = store.appendPart(fileId, 0, dead);
+        hanging.catch(() => {});
+        dead.write("0123");
+        await new Promise((r) => setImmediate(r));
+        await assert.rejects(store.appendPart(fileId, 0, bytes("0123456789")), { code: "OFFSET", offset: 4 });
+        await assert.rejects(hanging, { code: "ABORTED" });
+        assert.equal((await store.appendPart(fileId, 4, bytes("456789"))).done, true);
+    });
+
+    it("never takes more than the file's own size", async () => {
+        const store = new UploadStore(freshDir("parts-over"));
+        const { fileId } = open(store);
+        await assert.rejects(store.appendPart(fileId, 0, bytes("0123456789AB")), { code: "TOO_LARGE" });
+        assert.equal(store.partsStatus(fileId).offset, 0);
+    });
+
+    it("counts in full from its start, for the quota, the number of uploads and the disk", async () => {
+        const store = new UploadStore(freshDir("parts-room"));
+        assert.throws(() => open(store, { size: 101 }), { code: "TOO_LARGE" });
+        assert.throws(() => open(store, { size: 0 }), { code: "EMPTY" });
+        const a = open(store, { size: 100 });
+        open(store, { size: 100 });
+        assert.throws(() => open(store, { size: 60 }), { code: "QUOTA" });
+        await assert.rejects(store.save(Buffer.alloc(60), { name: "x", ...limits }), { code: "QUOTA" });
+        assert.equal(await store.dropUpload(a.fileId), true);
+        assert.equal(await store.dropUpload(a.fileId), false);
+        open(store, { size: 60 });
+
+        const many = new UploadStore(freshDir("parts-many"));
+        for (let i = 0; i < MAX_OPEN_PARTS; i++) open(many, { size: 1 });
+        assert.throws(() => open(many, { size: 1 }), { code: "TOO_MANY" });
+
+        const two = new UploadStore(freshDir("parts-disk-two"), { freeBytes: () => DISK_RESERVE_BYTES + 15 });
+        open(two);
+        assert.throws(() => open(two), { code: "DISK" }, "what the open ones still bring counts");
+        const full = new UploadStore(freshDir("parts-disk"), { freeBytes: () => DISK_RESERVE_BYTES + 9 });
+        assert.throws(() => open(full, { size: 10 }), { code: "DISK" });
+        open(full, { size: 9 });
+    });
+
+    it("sweeps an upload nobody went on with for 6 hours, and no younger one", () => {
+        let t = Date.now();
+        const store = new UploadStore(freshDir("parts-old"), { now: () => t });
+        const { fileId } = open(store);
+        t += 5 * 3_600_000;
+        store.sweep();
+        assert.ok(store.partsStatus(fileId));
+        t += 2 * 3_600_000;
+        store.sweep();
+        assert.equal(store.partsStatus(fileId), null);
+        assert.deepEqual(readdirSync(join(store.dir, ".parts")), []);
+    });
+
+    it("a photo its sender wants as a file says so to the send", async () => {
+        const store = new UploadStore(freshDir("parts-asfile"));
+        const { fileId } = open(store, { name: "a.jpg", size: 1, asFile: true });
+        await store.appendPart(fileId, 0, bytes("x"));
+        const { files } = await materializeFiles([{ fileId }], { store, policy: policy(), remote: true });
+        assert.deepEqual([files[0].name, files[0].asFile], ["a.jpg", true]);
     });
 });
 

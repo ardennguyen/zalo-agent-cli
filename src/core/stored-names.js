@@ -61,6 +61,19 @@ function current() {
     return state;
 }
 
+/**
+ * People as the picture of a group draws them; what is not known yet is null (./member-lookup.js asks).
+ *
+ * @param {string[]} uids - from ./group-picture.js
+ * @returns {{userId: string, name: string|null, avatarUrl: string|null}[]}
+ */
+export function picturePeople(uids) {
+    return uids.map((userId) => {
+        const { name, source } = storedUserName(userId);
+        return { userId, name: source === "uid" ? null : name, avatarUrl: pictureOf(userId) };
+    });
+}
+
 const isUserId = (id) => /^[1-9][0-9]*$/.test(id);
 
 /**

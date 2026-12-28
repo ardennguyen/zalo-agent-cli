@@ -23,6 +23,7 @@
  */
 import { getCloudSettings, getCloudSubscription, getCloudUsage, summarizeCloudQuota } from "../zalo/zcloud.js";
 import { accountLimits, packageIdOf, resolveBizLimits, sessionSettings } from "./account-limits.js";
+import { countMarkedSince, isDbOpen } from "./db.js";
 import { noteCloudPlan } from "./cloud-proof.js";
 import { describeStorageAsync } from "./storage-quota.js";
 import { voiceToTextSetting } from "./voice-text.js";
@@ -219,7 +220,12 @@ export async function readAccountStatus(
     // paid there.
     const planCode = zcloud?.plan.code ?? null;
     const zcloudPaid = planCode === null ? null : !["free", "grace", "after-grace"].includes(zcloud.state);
-    const limits = accountLimits(held, { pkgId, zcloudPaid, file: zaloFileLimit(features, { plan: planCode }) });
+    const limits = accountLimits(held, {
+        pkgId,
+        zcloudPaid,
+        file: zaloFileLimit(features, { plan: planCode }),
+        markedToday: markedToday(ownId, now),
+    });
 
     return {
         ownId,
@@ -239,6 +245,20 @@ export async function readAccountStatus(
         // This machine's own storage of the account (src/core/storage-quota.js): usage, quota and retention.
         storage: await localStorage(ownId, storage),
     };
+}
+
+/** Zalo's day is Vietnam's, 7 hours ahead of UTC all year. */
+const ZALO_OFFSET_MS = 7 * 3_600_000;
+
+/** Important and urgent messages sent since midnight, or null when no copy is open. */
+function markedToday(ownId, now) {
+    if (!ownId || !isDbOpen()) return null;
+    const midnight = Math.floor((now + ZALO_OFFSET_MS) / DAY_MS) * DAY_MS - ZALO_OFFSET_MS;
+    try {
+        return countMarkedSince(ownId, midnight);
+    } catch {
+        return null;
+    }
 }
 
 /**

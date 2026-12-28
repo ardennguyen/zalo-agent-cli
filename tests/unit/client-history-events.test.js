@@ -455,6 +455,22 @@ describe("clientEvents: own messages, reactions and reads elsewhere (#83, #87)",
         assert.deepEqual(all(), []);
     });
 
+    it("typing on a computer, a folder on its way, a file stopped; an album is no file", () => {
+        const { events, all } = clientEvents();
+        const send = (uid, data, action = "fsending") =>
+            events.typing({ type: 0, threadId: uid, data: { uid, ...data }, action });
+        send("u1", { isPC: 1 }, "typing");
+        send("u2", { isPC: 0, fdata: '{"act":1,"fType":2}' });
+        send("u3", { fdata: '{"act":2,"fType":1}' });
+        assert.equal(send("u4", { fdata: '{"act":3}' }), false);
+        const marks = ({ userId, onComputer, folder, ended }) => [userId, onComputer, folder, ended];
+        assert.deepEqual(all().map(marks), [
+            ["u1", true, undefined, undefined],
+            ["u2", undefined, true, undefined],
+            ["u3", undefined, undefined, true],
+        ]);
+    });
+
     it("a hidden chat: nothing under exclude, its message only under contentless, all under include", () => {
         const run = (mode) => {
             const { events } = clientEvents({ mode, hidden: ["t1"] });

@@ -116,7 +116,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 
 | Invariant | Current | Source of truth | How to check |
 |---|---|---|---|
-| CLI commands | **359** invokable leaves (250 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
+| CLI commands | **360** invokable leaves (251 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
@@ -1115,6 +1115,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | conversation type | `threadType` | `"dm"` or `"group"`, in inputs and in replies |
 | one message | `msgId` | every input and every reply; `quoteMsgId` and `lastMsgId` are msgIds with a role, `msgIds` several (zalo_conversation `seen`). Dropped in 3.0: `id` (live messages), `messageId` (send replies) |
 | the sender's own id for a message | `cliMsgId` | returned by a send; react and undo need it |
+| the caller's own id for one send | `clientId` | a repeat under it goes out once (`src/core/send-once.js`) |
 | a file in the account's upload store | `fileId` | `f_` + 24 characters; from `zalo_file` (`upload_begin`, `upload`), `POST /zalo/files` or `file put`; every file input takes `{fileId}` |
 | a Zalo user | `userId` | a message's author is `senderId` (a userId); `@[userId]` mentions. Dropped in 3.0: `uid` (group members) |
 | a message's author, as an input | `senderId` | `zalo_search_messages` and `zalo_delete_message`; never `uidFrom` |
@@ -1123,6 +1124,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
 | a phone call in a chat | `phoneCall` | `{missed, reason, video, duration}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
 | what a message shows | `media`, `file`, `link`, `contact`, `location`, `bank`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
+| the people a group without a picture is drawn from (4.10) | `avatarMembers` | `[{userId, name, avatarUrl}]` in the order of their places, only when the group has no picture; chosen once in `src/core/group-picture.js`, never a request for it alone |
 | what a line of the board is about | `poll`, `note`, `reminder` | `{pollId, act}`, `{noteId, act, title}`, `{reminderId, act, ...}` on a history row and a live message; the id is read from the line's data, never from its words |
 | a message's marks | `forwarded`, `urgency`, `countUnread`, `expiresAt` | on a history row and a live message, only when set |
 | an open call (3.9 to 3.10, gone in 3.11) | `callId` | accepted and ignored one release (mapped to its message when a daemon still holds a 3.10 state's call); `call.id` is null; no longer an input of the tools in 4.0 (`zalo_inbox` still reads it) |
@@ -2020,7 +2022,10 @@ feature (their request shape is untested). Nine more were in the first table and
 answers them with 404 or an error: `cm/getpath`, `cm/mget`, `cm/rgetv2`, `group/analyse`,
 `message/get_backupmsginfo`, the sticker `category/list` and `recommended`, and the GIF by-category and by-dictionary
 reads. A known method is not evidence that an endpoint is alive. The group-history reads we use (`getrecentv2`,
-`getoldv2`) are the ones seen answering live.
+`getoldv2`) are the ones seen answering live. `zalo_get_history` `around` and the scroll down from an old message use
+`rgetv2` (`msgJump` 1 and 0) since 4.1 and the version after 4.9; no live answer to it is recorded yet, so a refusal of the
+first falls back to `getrecentv2` from just after the message (`pageAround`, `src/core/history-fetch.js`). A refused scroll down
+ends the page with a `note`. The holes a jump leaves are in `src/core/history-holes.js`.
 
 **What the live check corrected.** `check-update` answers 1001 ("Item not found") to this client's version, which is an
 answer (no update information), not a failure. `server-settings` replies with plain JSON, not the session envelope, which
@@ -2977,7 +2982,10 @@ phone sync and the rest was not stored at all, so a list on screen went stale af
 `src/zalo/upload-watch.js`: `watchUploads({onProgress, signal}, fn)` runs a send, and the upload code finds the watcher
 through an `AsyncLocalStorage`, so no send option and no tool input had to be added. `zalo_send_message` uses what MCP
 already has: the call's progress token (`notifications/progress`, in bytes, about a hundred per upload) and its
-cancellation. A stop counts until the first message goes out; what was sent stays sent. `msg send-*` shows a percentage
+cancellation. A stop counts until the first message goes out; what was sent stays sent. Everything is uploaded before
+that message (2026-12-29: words that went first stayed alone when the upload broke, and a retry doubled them), a GIF up to
+its last chunk, which makes its message. `sent` reaches `total` only there, so a watcher can tell "nothing was sent" from
+"a message may be out". After it a failure carries `partial` (`message`, `attachment` in send order, `began`, `unsure`). `msg send-*` shows a percentage
 on a terminal and stops the upload at `--upload-timeout`, so a send reported as failed cannot go out afterwards. A
 sender that hands its file to a running daemon hears no progress: that channel answers once, at the end.
 

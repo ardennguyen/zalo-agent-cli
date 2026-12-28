@@ -120,6 +120,7 @@ export class TicketStore {
      * @param {string[]} [spec.formActionOrigins] - other origins the form's answer may redirect to (the page's CSP
      *   `form-action` allows them): an OAuth client's callback
      * @param {string|null} [spec.declineRedirect] - where Decline sends the browser, instead of a status page
+     * @param {(() => number)|null} [spec.lockedMs] - how long the PIN the page asks is still locked, 0 when it is not
      * @param {object|null} [spec.view] - what the page alone shows besides title and description, in both languages
      *   (src/core/secure-page-view.js): an OAuth request's app, account and return host, or `{heading, lead, done}`
      * @returns {{token: string, claim: string, expiresAt: number}}
@@ -138,6 +139,7 @@ export class TicketStore {
         formActionOrigins = [],
         declineRedirect = null,
         view = null,
+        lockedMs = null,
     }) {
         this.#prune();
         const token = randomBytes(16).toString("base64url");
@@ -157,6 +159,7 @@ export class TicketStore {
             formActionOrigins: formActionOrigins.filter((o) => /^https?:\/\/[^\s;,'"]+$/.test(String(o))),
             declineRedirect,
             view,
+            lockedMs,
             status: "pending",
             message: null,
             outcome: null,
@@ -176,6 +179,18 @@ export class TicketStore {
         if (ticket.status === "consumed") return { error: "used", ticket };
         if (ticket.expiresAt <= this.now()) return { error: "expired", ticket };
         return { ticket };
+    }
+
+    /**
+     * Keep a page open past the wait its PIN is locked for, so the owner can type it again there.
+     *
+     * @param {object} ticket
+     * @param {number} lockedMs - 0: nothing to outlast
+     * @returns {number} `lockedMs`
+     */
+    outlast(ticket, lockedMs) {
+        if (lockedMs > 0) ticket.expiresAt = Math.max(ticket.expiresAt, this.now() + lockedMs + this.ttlMs);
+        return lockedMs;
     }
 
     /** Set a ticket's decision and wake whoever waits on it. */
@@ -400,7 +415,15 @@ export async function handleSecureRequest(req, res, { store, accountId, publicUr
         return true;
     }
     if (req.method === "GET") {
-        send(res, 200, formView(ticket, null, { lang, pageLang }), { lang, ticket });
+        send(
+            res,
+            200,
+            formView(ticket, null, { lang, pageLang, lockedMs: store.outlast(ticket, ticket.lockedMs?.() ?? 0) }),
+            {
+                lang,
+                ticket,
+            },
+        );
         return true;
     }
 
@@ -463,7 +486,9 @@ export async function handleSecureRequest(req, res, { store, accountId, publicUr
     typed.pin = typed.newPin = typed.newPin2 = typed.secret = undefined;
     notice ??= noticeOf(result);
     if (result.status === "retry") {
-        send(res, 400, formView(ticket, notice, { lang, pageLang }), { lang, ticket });
+        const { secret, retryAfterMs = 0 } = result.failure ?? {};
+        const lockedMs = store.outlast(ticket, secret === "pin" || secret === "current-pin" ? retryAfterMs : 0);
+        send(res, 400, formView(ticket, notice, { lang, pageLang, lockedMs }), { lang, ticket });
         return true;
     }
     store.settle(ticket, result.status, { message: result.message ?? null, outcome: result.outcome ?? null });

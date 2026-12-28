@@ -65,6 +65,9 @@ const COUNTED_ID_EXPR = `(CASE WHEN COALESCE(type, '') != 'deleted'
   AND msgId NOT GLOB '*[^0-9]*' AND msgId != '' THEN CAST(msgId AS INTEGER) END)`;
 /** A message that names somebody (`mentions` with an entry, as JSON.stringify writes it). */
 const HAS_MENTIONS_EXPR = `instr(COALESCE(raw_data, ''), '"mentions":[{') > 0`;
+/** A message marked important or urgent (`urgency`, written only then). */
+const HAS_URGENCY_EXPR = `instr(COALESCE(raw_data, ''), '"urgency":') > 0`;
+const ASKS_EXPR = `(${HAS_MENTIONS_EXPR} OR ${HAS_URGENCY_EXPR})`;
 const SQL_INTEGER_MAX = 2n ** 63n - 1n;
 /** A message id as an SQLite integer (a longer one: the largest there is, as CAST gives). */
 const sqlInteger = (id) => {
@@ -499,7 +502,8 @@ export function initDb(dbPath) {
     try {
         db.exec("ALTER TABLE conv_state ADD COLUMN reactSeenId TEXT");
     } catch {}
-    // Archived ("Other"), muted until (epoch ms, -1 until unmuted, 0 not muted) and the auto-delete time (ms, 0 off), as
+    // Archived ("Other"), muted until (epoch ms, -1 until unmuted, 0 not muted), what a mute lets through (bits: 1 a
+    // mention of the account, 2 one of everyone, 4 reminders) and the auto-delete time (ms, 0 off), as
     // the account's own lists say (./conversation-state.js). Nullable: a row without one was in no list that was read.
     for (const column of CONV_FACETS) {
         try {
@@ -558,6 +562,14 @@ export function initDb(dbPath) {
     // The picture's address of each user (bare id) and group (`g<id>`), as the last read that carried it gave it
     // (./pictures.js). Kept by daemons.
     db.exec("CREATE TABLE IF NOT EXISTS profile_pictures (id TEXT PRIMARY KEY, url TEXT NOT NULL, updatedAt INTEGER)");
+    // The messages the owner starred (./stars.js): this device's own list, as Zalo keeps it. Ids and times only.
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS starred_messages (msgId TEXT PRIMARY KEY, threadId TEXT NOT NULL, starredAt INTEGER NOT NULL)",
+    );
+    // The sends that carry their caller's own id (./send-once.js): ids, times and a hash, never the words.
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS sends_once (key TEXT PRIMARY KEY, threadId TEXT NOT NULL, record TEXT NOT NULL, at INTEGER NOT NULL)",
+    );
     // The unread count of every row of a conversation list, and which unread message names the account: reading (and
     // decrypting) each unread message took seconds with tens of thousands of them. After the repairs that add columns
     // and rewrite rows; built once on an existing database, in one pass over the messages.
@@ -565,6 +577,11 @@ export function initDb(dbPath) {
     db.exec(
         `CREATE INDEX IF NOT EXISTS idx_messages_mentions ON messages(threadId, ${COUNTED_ID_EXPR}) WHERE ${HAS_MENTIONS_EXPR}`,
     );
+    db.exec(
+        `CREATE INDEX IF NOT EXISTS idx_messages_urgent ON messages(threadId, ${COUNTED_ID_EXPR}) WHERE ${HAS_URGENCY_EXPR}`,
+    );
+    // The messages that ask for the account, over all conversations (./focus-lists.js).
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_focus ON messages(timestamp DESC, msgId DESC) WHERE ${ASKS_EXPR}`);
     // Last, after the repairs above: the MAC table and triggers, and (once per database) the MACs of the rows written
     // before they existed.
     installRowMac(db, rowMacKeys.current, { log: (l) => console.error(l) });
@@ -1484,6 +1501,45 @@ export function getThreadDeleteMarker(threadId) {
     const row = db.prepare("SELECT deleteMarkerAt FROM threads WHERE threadId = ?").get(String(threadId));
     const at = Number(row?.deleteMarkerAt);
     return Number.isFinite(at) && at > 0 ? at : null;
+}
+
+/**
+ * Whether the account wrote in a conversation since it was last deleted: one of its own messages here, or the phone's
+ * copy said so.
+ *
+ * @param {string} threadId
+ * @param {string} ownId
+ * @returns {boolean}
+ */
+export function hasOwnMessage(threadId, ownId) {
+    if (!db) throw new Error("Database not initialized");
+    const id = String(threadId);
+    const row = db.prepare("SELECT respondedByMe, deleteMarkerAt FROM threads WHERE threadId = ?").get(id);
+    const since = Number(row?.deleteMarkerAt) || 0;
+    if (!since && row?.respondedByMe) return true;
+    return Boolean(
+        db
+            .prepare("SELECT 1 FROM messages WHERE senderId IN ('0', ?) AND threadId = ? AND timestamp > ? LIMIT 1")
+            .get(String(ownId), id, since),
+    );
+}
+
+/**
+ * How many messages the account sent as important or urgent since a time, on any device this copy hears of.
+ *
+ * @param {string} ownId
+ * @param {number} since - epoch ms
+ * @returns {number}
+ */
+export function countMarkedSince(ownId, since) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db
+        .prepare(
+            `SELECT COUNT(*) AS n FROM messages WHERE ${ASKS_EXPR} AND timestamp >= ? AND +senderId IN ('0', ?)
+             AND json_valid(raw_data) AND json_extract(raw_data, '$.urgency') > 0`,
+        )
+        .get(since, String(ownId));
+    return Number(row?.n) || 0;
 }
 
 export function getMessages(threadId, limit = 50, fromTimestamp = null) {
@@ -3214,6 +3270,8 @@ export function purgeThreadSideRows(threadId) {
             .map((r) => r.localPath);
         const run = (sql) => db.prepare(sql).run(id).changes;
         run("DELETE FROM receipts WHERE threadId = ?");
+        run("DELETE FROM starred_messages WHERE threadId = ?");
+        run("DELETE FROM sends_once WHERE threadId = ?");
         return {
             reactions: run("DELETE FROM reactions WHERE threadId = ?"),
             boardItems: run("DELETE FROM board_items WHERE threadId = ?"),
@@ -3303,6 +3361,8 @@ export function forgetThread(threadId) {
         run("cloudItems", "DELETE FROM cloud_items WHERE threadId = ?");
         run("convState", "DELETE FROM conv_state WHERE threadId = ?");
         db.prepare("DELETE FROM receipts WHERE threadId = ?").run(id);
+        db.prepare("DELETE FROM starred_messages WHERE threadId = ?").run(id);
+        db.prepare("DELETE FROM sends_once WHERE threadId = ?").run(id);
         run("threads", "DELETE FROM threads WHERE threadId = ?");
     })();
     return counts;
@@ -3801,6 +3861,84 @@ export function getReceipts(threadId) {
         .all(String(threadId));
 }
 
+/** What is kept of a send that carries its caller's id (./send-once.js), or null. @param {string} key */
+export function getSend(key) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db.prepare("SELECT threadId, record, at FROM sends_once WHERE key = ?").get(key);
+    return row ? { ...JSON.parse(row.record), threadId: row.threadId, at: Number(row.at) } : null;
+}
+
+/** Keep it, in place of what was kept. @param {string} key @param {{threadId: string, at: number}} send */
+export function putSend(key, { threadId, at, ...record }) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("INSERT OR REPLACE INTO sends_once (key, threadId, record, at) VALUES (?, ?, ?, ?)").run(
+        key,
+        String(threadId),
+        JSON.stringify(record),
+        at,
+    );
+}
+
+/** Forget one. @param {string} key */
+export function dropSend(key) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("DELETE FROM sends_once WHERE key = ?").run(key);
+}
+
+/** Forget those kept from before a time. @param {number} before - epoch ms */
+export function sweepSends(before) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("DELETE FROM sends_once WHERE at < ?").run(before);
+}
+
+/**
+ * Star messages (./stars.js); one starred before takes the new time.
+ *
+ * @param {{msgId: string, threadId: string}[]} messages
+ * @param {number} at - epoch ms
+ */
+export function addStars(messages, at) {
+    if (!db) throw new Error("Database not initialized");
+    const put = db.prepare("INSERT OR REPLACE INTO starred_messages (msgId, threadId, starredAt) VALUES (?, ?, ?)");
+    db.transaction(() => {
+        for (const m of messages) put.run(String(m.msgId), String(m.threadId), at);
+    })();
+}
+
+/** Take the star off messages. @param {string[]} msgIds */
+export function dropStars(msgIds) {
+    if (!db) throw new Error("Database not initialized");
+    const drop = db.prepare("DELETE FROM starred_messages WHERE msgId = ?");
+    db.transaction(() => {
+        for (const id of msgIds) drop.run(String(id));
+    })();
+}
+
+/** Every star: msgId -> when. @returns {Map<string, number>} */
+export function getStars() {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db.prepare("SELECT msgId, starredAt FROM starred_messages").all();
+    return new Map(rows.map((r) => [String(r.msgId), Number(r.starredAt)]));
+}
+
+/**
+ * The stars, newest first, from after a place in the list.
+ *
+ * @param {{threadId?: string|null, before?: {at: number, msgId: string}|null}} [o]
+ * @returns {{msgId: string, threadId: string, starredAt: number}[]}
+ */
+export function starRows({ threadId = null, before = null } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "SELECT msgId, threadId, starredAt FROM starred_messages " +
+                "WHERE (@threadId IS NULL OR threadId = @threadId) " +
+                "AND (@at IS NULL OR starredAt < @at OR (starredAt = @at AND msgId < @msgId)) " +
+                "ORDER BY starredAt DESC, msgId DESC",
+        )
+        .all({ threadId, at: before?.at ?? null, msgId: before?.msgId ?? null });
+}
+
 /** Sync2.Message.MessageStatus: delivery and read state. */
 export const MESSAGE_STATUS = {
     0: "unspecified",
@@ -4126,7 +4264,7 @@ export function findMessageByClientId(cliMsgId, threadId = null) {
 const cliLookups = new WeakMap();
 
 /** The `conv_state` columns {@link storeConvFacet} writes. */
-export const CONV_FACETS = Object.freeze(["archived", "mutedUntil", "autoDeleteTtl"]);
+export const CONV_FACETS = Object.freeze(["archived", "mutedUntil", "muteExcept", "autoDeleteTtl"]);
 
 /** Pinned / unread-marked state for a conversation. Applies to DMs too. */
 export function upsertConvState(st) {
@@ -4156,7 +4294,7 @@ export function upsertConvState(st) {
  * Store one facet of the conversations' state (./conversation-state.js): each entry of `values` that differs from what
  * is stored, and with `whole` 0 for every stored conversation the list no longer has. One transaction.
  *
- * @param {"archived"|"mutedUntil"|"autoDeleteTtl"} column
+ * @param {"archived"|"mutedUntil"|"muteExcept"|"autoDeleteTtl"} column
  * @param {Map<string, number>} values - thread id to value (0: not archived, not muted, off)
  * @param {{whole?: boolean}} [opts] - `values` is the complete list
  * @returns {Array<{threadId: string, value: number}>} what changed
@@ -4555,6 +4693,98 @@ export function* unreadWithMentions(threadId, lastReadMsgId, ownId) {
      ORDER BY ${COUNTED_ID_EXPR} DESC`,
         )
         .iterate(String(threadId), sqlInteger(lastReadMsgId), String(ownId ?? ""));
+}
+
+/**
+ * The highest urgency among a conversation's unread messages from somebody else: 0 none, 1 important, 2 urgent.
+ *
+ * @param {string} threadId
+ * @param {string} lastReadMsgId
+ * @param {string} ownId
+ * @returns {number}
+ */
+export function unreadUrgency(threadId, lastReadMsgId, ownId) {
+    if (!db) throw new Error("Database not initialized");
+    let most = 0;
+    for (const { raw_data } of db
+        .prepare(
+            `SELECT raw_data FROM messages WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND ${HAS_URGENCY_EXPR}
+             AND COALESCE(senderId, '') NOT IN ('0', ?)`,
+        )
+        .iterate(String(threadId), sqlInteger(lastReadMsgId), String(ownId ?? "")))
+        most = Math.max(most, Number(/"urgency":(\d+)/.exec(raw_data)?.[1]) || 0);
+    return most;
+}
+
+/** Cached messages that name somebody or are marked important or urgent, newest first; `at` is the message's time. */
+export function* focusRows({ threadId = null, before = null }) {
+    if (!db) throw new Error("Database not initialized");
+    yield* db
+        .prepare(
+            `SELECT *, timestamp AS at FROM messages WHERE ${ASKS_EXPR} AND COALESCE(type, '') != 'deleted'
+             AND (@threadId IS NULL OR threadId = @threadId)
+             AND (@at IS NULL OR timestamp < @at OR (timestamp = @at AND msgId < @msgId))
+             ORDER BY timestamp DESC, msgId DESC`,
+        )
+        .iterate({ threadId, at: before?.at ?? null, msgId: before?.msgId ?? null });
+}
+
+/** The account's own cached messages others reacted to, the last reacted to first; `at` is that reaction's time. */
+export function* reactedRows({ ownId, threadId = null, before = null }) {
+    if (!db) throw new Error("Database not initialized");
+    yield* db
+        .prepare(
+            `SELECT m.*, r.at AS at FROM
+               (SELECT msgId, MAX(timestamp) AS at FROM reactions WHERE userId NOT IN ('0', @ownId) GROUP BY msgId) r
+             JOIN messages m ON m.msgId = r.msgId
+             WHERE +m.senderId IN ('0', @ownId) AND COALESCE(m.type, '') != 'deleted'
+             AND (@threadId IS NULL OR m.threadId = @threadId)
+             AND (@at IS NULL OR r.at < @at OR (r.at = @at AND m.msgId < @msgId))
+             ORDER BY r.at DESC, m.msgId DESC`,
+        )
+        .iterate({ ownId: String(ownId), threadId, at: before?.at ?? null, msgId: before?.msgId ?? null });
+}
+
+/**
+ * The newest reaction somebody else gave one of the account's messages in a conversation.
+ *
+ * @param {string} threadId
+ * @param {string} ownId
+ * @returns {{msgId: string, userId: string, icon: string, timestamp: number}|null}
+ */
+export function newestReactionToOwn(threadId, ownId) {
+    if (!db) throw new Error("Database not initialized");
+    return (
+        db
+            .prepare(
+                `SELECT r.msgId, r.userId, r.icon, r.timestamp FROM reactions r JOIN messages m ON m.msgId = r.msgId
+                 WHERE r.threadId = ? AND r.userId NOT IN ('0', ?) AND m.senderId IN ('0', ?)
+                 AND COALESCE(m.type, '') != 'deleted' ORDER BY r.timestamp DESC LIMIT 1`,
+            )
+            .get(String(threadId), String(ownId), String(ownId)) ?? null
+    );
+}
+
+/**
+ * The newest reaction somebody else gave a message: who, the icon, its time, and Zalo's id of that tap (null when it was
+ * stored without one).
+ *
+ * @param {string} msgId
+ * @param {string} ownId
+ * @returns {{userId: string, icon: string, timestamp: number, reactId: string|null}|null}
+ */
+export function newestReactionOn(msgId, ownId) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db
+        .prepare(
+            `SELECT userId, icon, timestamp, seen FROM reactions WHERE msgId = ? AND userId NOT IN ('0', ?)
+             ORDER BY timestamp DESC LIMIT 1`,
+        )
+        .get(String(msgId), String(ownId));
+    if (!row) return null;
+    const { seen, ...reaction } = row;
+    const last = tapsOf({ seen, timestamp: row.timestamp }).reduce((a, b) => (b[2] > a[2] ? b : a));
+    return { ...reaction, reactId: last[0] };
 }
 
 /**

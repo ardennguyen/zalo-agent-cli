@@ -72,10 +72,12 @@ import {
     AROUND_LIMIT,
     cachedAround,
     fetchAndCacheHistory,
+    fetchNewer,
     fetchOlder,
     hasStore,
     mayHaveOlder,
 } from "../core/history-fetch.js";
+import { holeAbove, holeBelow, passedHoles } from "../core/history-holes.js";
 import { GALLERIES, galleryPage } from "../core/gallery.js";
 import {
     cachedCliMsgId,
@@ -87,6 +89,7 @@ import {
     resolveReplyTo,
 } from "../core/cached-message.js";
 import {
+    canStar,
     addDetails,
     messageDetails,
     messageExtras,
@@ -100,7 +103,9 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { forwardAlbum, forwardCached } from "../core/forward.js";
 import { undoPayload } from "../zalo/custom/group-visibility.js";
 import { pinOfRow } from "../core/message-pin.js";
-import { assertRecall, assertWithin } from "../core/account-limits.js";
+import { CLIENT_ID_SHAPE, sendKey, sendOnce } from "../core/send-once.js";
+import { CONVERSATION_HELD } from "../core/conversation-holds.js";
+import { assertRecall, assertWithin, sessionSettings } from "../core/account-limits.js";
 import { addPollOptions, createPoll, newPollError, pollVoters } from "../core/polls.js";
 import {
     PIN_ITEM_KINDS,
@@ -109,6 +114,7 @@ import {
     pinMessage,
     unpinBoardItem,
     unpinMessage,
+    pinToTop,
 } from "../zalo/custom/pin.js";
 import { coverageReport, syncReasons } from "../core/coverage.js";
 import { voiceRequestFailure } from "../core/voice-text.js";
@@ -116,12 +122,16 @@ import { cloudPlaceOf } from "../core/cloud-place.js";
 import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
-import { mutualGroupsOrError } from "../core/mutual-groups.js";
+import { FOCUS_LISTS, focusPage } from "../core/focus-lists.js";
+import { askGroupFaces } from "../core/member-lookup.js";
+import { groupFace, profileExtraOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { chatEventOf } from "../core/chat-events.js";
 import { storedBlockSharing } from "../core/block-sharing.js";
 import { accountKindFields } from "../core/account-kind.js";
 import { pictureOf } from "../core/pictures.js";
+import { profileFields } from "../core/people-details.js";
+import { star, starredPage, unstar } from "../core/stars.js";
 import { strangerWarning } from "../core/stranger-rank.js";
 import { conversationDetails, listMarks, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
@@ -154,7 +164,10 @@ import {
     sentRequestsFrom,
     suggestionsFrom,
 } from "../core/friend-requests.js";
-import { errorCodeOf } from "../zalo/errors.js";
+import { ZaloApiError, errorCodeOf, isRefusal } from "../zalo/errors.js";
+import { PHONE_SEARCH_LIMIT_CODES } from "../zalo/api/people.js";
+import { photoLimit } from "../zalo/photo-limit.js";
+import { watchClientIds } from "../zalo/send-watch.js";
 import { watchUploads } from "../zalo/upload-watch.js";
 import {
     NOT_A_MEMBER_CODES,
@@ -174,7 +187,7 @@ import { botSendRefusal, botThreadsMiddleware } from "./bot-threads.js";
 import { isBotId } from "../core/zbot/ingest.js";
 import { accountBotMe, accountBots } from "../core/zbot/account-bots.js";
 import { createBotClient } from "../core/zbot/api.js";
-import { matchThreads } from "./thread-name-cache.js";
+import { groupsByMember, matchThreads } from "./thread-name-cache.js";
 import { BotSendError, splitBotMessage } from "../core/zbot/channel.js";
 import {
     annotateSentBy,
@@ -349,6 +362,9 @@ const SEND_MODES = [
 
 /** The kinds of content `text` goes with, and a text alone. */
 const CAPTIONED = [undefined, "filePath/files", "files", "video", "link", "qrTransfer"];
+
+/** The most Zalo takes as one photo's own caption in an album. */
+const PHOTO_CAPTION_BYTES = 2000;
 
 /** The files Zalo shows as a photo, whose caption is the photo's own (src/zalo/api/upload.js). */
 const PHOTO_FILE = /\.(jpe?g|png|webp)$/i;
@@ -628,6 +644,29 @@ function ok(result) {
 function err(message) {
     return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
 }
+
+/** The arguments of a send that do not make another message of it: where, for whom, and how it is asked for. */
+const NOT_CONTENT = ["threadId", "threadType", "clientId", "forMsgId", "callId", "consumer", "allowUnknown"];
+
+/** What a send is, for telling a repeat from another message under the same id (src/core/send-once.js). */
+const contentOfSend = (args) =>
+    Object.fromEntries(Object.entries(args).filter(([k, v]) => v !== undefined && !NOT_CONTENT.includes(k)));
+
+/** How a send tool's replies are read and made, for a send with its caller's id (src/core/send-once.js). */
+const SEND_REPLIES = {
+    read: (r) => {
+        const text = r?.content?.[0]?.text ?? "";
+        if (r?.isError)
+            return { ok: false, body: null, error: text.replace(/^Error: /, ""), data: r.structuredContent ?? null };
+        try {
+            return { ok: true, body: JSON.parse(text), error: null };
+        } catch {
+            return { ok: true, body: { success: true }, error: null };
+        }
+    },
+    repeat: ok,
+    refuse: (message, data = null) => ({ ...err(message), ...(data && { structuredContent: data }) }),
+};
 
 /** The ids Zalo answered one send with, as a reply lists them (`parts`). */
 const idsOfAnswer = (r) => ({
@@ -927,9 +966,10 @@ function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache
  * @param {object} [nameCache]
  * @param {{ownId: string|null, selfIds?: string[]}} [account] - {@link accountIds}
  * @param {boolean} [details] - {@link cachedHistoryRow}
+ * @param {number|null} [floor] - epoch ms: nothing older, for others may be missing there (src/core/history-holes.js)
  * @returns {object|null} tool payload, or null when the cache is empty/unopened
  */
-function cacheHistory(threadId, limit, before, nameCache, account = { ownId: null }, details = false) {
+function cacheHistory(threadId, limit, before, nameCache, account = { ownId: null }, details = false, floor = null) {
     const { ownId } = account;
     let rows;
     try {
@@ -938,6 +978,9 @@ function cacheHistory(threadId, limit, before, nameCache, account = { ownId: nul
         return null; // no db open in this process — server path it is
     }
     if (!rows || rows.length === 0) return null;
+    const read = rows.length;
+    if (floor !== null) rows = rows.filter((m) => Number(m.timestamp) >= floor);
+    if (rows.length === 0) return null;
 
     const cloudOwnId = cloudOwner(ownId);
     const messages = withReactions(
@@ -956,8 +999,19 @@ function cacheHistory(threadId, limit, before, nameCache, account = { ownId: nul
         messages,
         // Oldest returned timestamp: pass it back as `before` for the next page.
         cursor: messages.length ? messages[0].timestamp : (before ?? null),
-        hasMore: Number.isFinite(limit) && rows.length >= limit,
+        hasMore: rows.length < read || (Number.isFinite(limit) && read >= limit),
     };
+}
+
+/** What a page says of the messages it lacks between two times, since Zalo refused to give them; null when none. */
+const gapNote = (threadId, lo, hi) => holesNote(passedHoles(String(threadId), lo, hi));
+
+function holesNote(holes) {
+    const at = (ts) => new Date(ts).toISOString();
+    const gaps = holes.map((h) => `${at(h.from.ts)} and ${at(h.to.ts)} (${h.message})`);
+    return gaps.length
+        ? `Messages may be missing here: Zalo refused those between ${gaps.join(", and between ")}.`
+        : null;
 }
 
 /** The `details` input of the tools that return messages. */
@@ -1140,6 +1194,18 @@ export function registerTools(
     const laterMark = (who) =>
         who && mustMark(who, routingNow()) ? (part) => prefixMark(part, AI_MARK, { separate: true }) : null;
 
+    /** The conversation a send names, `me` as My Documents' own id. */
+    const sentThread = (a) =>
+        isBotId(String(a.threadId)) ? a.threadId : (actionThread(api, a.threadId, a.threadType).threadId ?? a.threadId);
+    /** Refuse the next message of a send of several when a person has taken the conversation meanwhile. */
+    const heldMeanwhile = (who, threadId, named) => {
+        if (router?.access(who, String(threadId), "reply", named).code === CONVERSATION_HELD)
+            // As a refusal of Zalo's: what this stops was surely not sent.
+            throw new ZaloApiError(
+                `${CONVERSATION_HELD}: a person took this conversation over while the message was going out`,
+                CONVERSATION_HELD,
+            );
+    };
     // A send tool's handler, run through the daemon's record of the agents' own sends (src/mcp/self-messages.js), the
     // record of which agent sent it (sentBy), and the access decision for its conversation (src/core/access.js): a send
     // answering a message (`forMsgId`) goes where that sender's rule lets it; one answering none, where the
@@ -1148,7 +1214,8 @@ export function registerTools(
         (handler, tool = "zalo_send_message") =>
         (...args) => {
             const who = callerOf(args[0]?.consumer ?? null);
-            const run = async () => {
+            /** The refusal of this send, or null: asked only when it is to go out, not for a repeat of one that did. */
+            const refusal = () => {
                 const target = args[0]?.threadId;
                 if (router && target !== undefined && target !== null && target !== "") {
                     const t = String(target);
@@ -1163,7 +1230,31 @@ export function registerTools(
                         return err(`${d.code}: ${d.message}`);
                     }
                 }
-                const result = await handler(...args, who);
+                return null;
+            };
+            const run = async () => {
+                // Whether Zalo was asked for a message and has not answered: a failure then may have sent it
+                // (`wentOut.unsure`).
+                const asked = { open: false };
+                const send = async (attempt) =>
+                    refusal() ??
+                    watchClientIds(
+                        () => (asked.open = true),
+                        () => handler(...args, who, attempt, asked),
+                    );
+                const clientId = args[0]?.clientId;
+                const result =
+                    clientId === undefined || clientId === null
+                        ? await send(null)
+                        : await sendOnce(
+                              {
+                                  key: sendKey(who, clientId),
+                                  threadId: sentThread(args[0]),
+                                  content: contentOfSend(args[0]),
+                              },
+                              send,
+                              SEND_REPLIES,
+                          );
                 if (buffer?.sentBy && !result?.isError) {
                     const ids = idsOfResult(result);
                     if (ids.ids.length) buffer.sentBy.record(ids.ids, who, ids.threadId ?? args[0]?.threadId ?? null);
@@ -1236,7 +1327,9 @@ export function registerTools(
         const named = { forMsgId: args?.forMsgId ?? null, callId: args?.callId ?? null };
         const check = (t, need, o = {}) => {
             if (name === "zalo_forward_message" && need === "reply") need = "read"; // the source; trackAgentSend the target
-            const d = router.access(who, t, need, { ...named, ...o });
+            // Syncing a conversation writes nothing in it: a hold does not stop it.
+            const local = name === "zalo_sync" || name === "zalo_cloud";
+            const d = router.access(who, t, need, { ...named, ...o, local });
             seen.push({ t, need, d });
             return d;
         };
@@ -1262,14 +1355,20 @@ export function registerTools(
             const d = router.access(who, null, "read", named);
             if (!d.ok && d.code === "UNKNOWN_MESSAGE") return `${d.code}: ${d.message}`;
         }
-        const limitedCode = router.limitedCode?.(who, named) ?? null;
+        // A friend request's words go into the conversation with that person: not while somebody has it.
+        if (name === "zalo_friend" && args?.action === "send" && args.userId) {
+            const d = router.access(who, String(args.userId), "full", named);
+            if (d.code === CONVERSATION_HELD) return `${d.code}: ${d.message}`;
+        }
+        const writes = name !== "zalo_forward_message" && toolNeed(name, args ?? {}) !== "read";
+        const limitedCode = router.limitedCode?.(who, { ...named, writes }) ?? null;
         return accessRefusal(name, args, { check, look, limitedCode, workOff });
     }
 
     // The account's Zalo Bot conversations (`zb:` ids, ./bot-threads.js): installed first so it runs first. A send goes
     // to the bot (src/core/zbot/channel.js), with the agent's mark, the routing guard and the sentBy record of any send;
     // it needs no Zalo socket, so it never wakes a parked one.
-    const botSend = trackAgentSend(async (args, _extra, who = null) => {
+    const botSend = trackAgentSend(async (args, _extra, who = null, attempt = null) => {
         const bots = buffer?.bots ?? null;
         if (!bots) return err("BOT_UNKNOWN: this server runs no Zalo Bot");
         const refusal = botSendRefusal(args);
@@ -1302,6 +1401,7 @@ export function registerTools(
                 ? [args.voice]
                 : [];
         const go = async (files) => {
+            attempt?.asks();
             const r = await bots.send({
                 threadId: args.threadId,
                 text,
@@ -1310,6 +1410,16 @@ export function registerTools(
                 files: files.map((f) => ({ path: f.path, name: f.name })),
                 voiceUrl: args.voiceUrl,
                 sticker: args.sticker,
+                beforeNext: () => {
+                    try {
+                        heldMeanwhile(who, args.threadId, {
+                            forMsgId: args.forMsgId ?? null,
+                            callId: args.callId ?? null,
+                        });
+                    } catch (e) {
+                        throw new BotSendError(CONVERSATION_HELD, e.message.replace(`${CONVERSATION_HELD}: `, ""));
+                    }
+                },
                 sentBy: who?.agent ? { agent: who.agent.slug, name: who.agent.name } : null,
                 // The person this send answers (its `forMsgId`'s sender): in a group the follow-up is his.
                 forSenderId: args.forMsgId
@@ -1331,9 +1441,15 @@ export function registerTools(
             const out = await toolCtx.files.run(items, "files", go);
             return out?.fileError ? err(out.fileError) : out;
         } catch (e) {
-            if (e instanceof BotSendError) return err(`${e.code}: ${e.message}`);
-            console.error("[mcp-tools] bot send error:", e.message);
-            return err(e.message);
+            const out = (e?.sent ?? []).map((msgId) => ({ msgId: String(msgId) }));
+            const unsure = !(e instanceof BotSendError) || e.code === "BOT_UNAVAILABLE";
+            attempt?.failed(e, out.length, unsure);
+            const known = e instanceof BotSendError;
+            if (!known) console.error("[mcp-tools] bot send error:", e.message);
+            const why = known ? `${e.code}: ${e.message}` : e.message;
+            if (!unsure && !out.length) return err(why);
+            const wentOut = { text: out.length ? "part" : false, files: [], unsure, ...(out.length && { parts: out }) };
+            return { ...err(why), structuredContent: { error: why, wentOut } };
         }
     });
     const botThreads = botThreadsMiddleware({
@@ -1750,6 +1866,11 @@ export function registerTools(
                 .object({
                     allowUnknown: allowUnknownInput(),
                     threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),
+                    clientId: z
+                        .string()
+                        .regex(CLIENT_ID_SHAPE)
+                        .optional()
+                        .describe("Your own id for this message: repeated within 24 h, it is never sent twice"),
                     text: z
                         .string()
                         .min(1)
@@ -1770,6 +1891,8 @@ export function registerTools(
                         .describe(
                             "Files/images: {fileId} (zalo_file upload), {url, name?}, {data, name, mimeType?} (base64, small) or a local path",
                         ),
+                    captions: z.array(z.string()).optional().describe("One per photo, in `files` order"),
+                    folder: z.boolean().optional().describe("Each .zip is a whole folder"),
                     link: z.string().url().optional().describe("URL sent as a link preview card"),
                     cardUserId: z.string().min(1).optional().describe("User id whose contact card to send"),
                     cardPhone: z.boolean().optional().describe("With `cardUserId`: with their phone number"),
@@ -1840,6 +1963,10 @@ export function registerTools(
                         .describe("VietQR transfer image; `text` replaces its caption"),
                     threadType: z.enum(["dm", "group"]).optional().describe("Omit: the stored type"),
                     quoteMsgId: z.string().optional().describe("msgId of a cached message to quote (needs `text`)"),
+                    quotePart: z
+                        .object({ start: z.number().int().min(0), len: z.number().int().min(1) })
+                        .optional()
+                        .describe("Quote only these words of it (UTF-16 offsets)"),
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()
@@ -1898,7 +2025,17 @@ export function registerTools(
                         ),
                     "A sticker, a GIF, a voice message or a bank card carries no text: send the text as its own message",
                 )
+                .refine(
+                    (val) => !val.captions || val.captions.length <= (val.files?.length ?? 0) + (val.filePath ? 1 : 0),
+                    "`captions` go with `files`, at most one for each",
+                )
+                .refine((val) => !val.folder || val.files || val.filePath, "`folder` goes with `files`")
+                .refine(
+                    (val) => !val.captions?.some((c) => Buffer.byteLength(c) > PHOTO_CAPTION_BYTES),
+                    `A photo's caption is at most ${PHOTO_CAPTION_BYTES} bytes`,
+                )
                 .refine((val) => !val.quoteMsgId || quotable(val), `\`quoteMsgId\` ${TEXT_ONLY}`)
+                .refine((val) => !val.quotePart || val.quoteMsgId, "`quotePart` goes with `quoteMsgId`")
                 .refine(
                     (val) => !["important", "urgent"].includes(val.urgency) || quotable(val),
                     `\`urgency\` ${TEXT_ONLY}`,
@@ -1927,6 +2064,8 @@ export function registerTools(
                     text,
                     filePath,
                     files,
+                    captions,
+                    folder,
                     link,
                     cardUserId,
                     cardPhone,
@@ -1940,6 +2079,7 @@ export function registerTools(
                     qrTransfer,
                     threadType: threadTypeIn,
                     quoteMsgId,
+                    quotePart,
                     urgency: urgencyIn,
                     format: formatIn,
                     styles: stylesIn,
@@ -1950,7 +2090,15 @@ export function registerTools(
                 },
                 _extra,
                 who = null,
+                attempt = null,
+                asked = { open: false },
             ) => {
+                /** One message's answer: Zalo said what became of it. */
+                const answered = async (answer) => {
+                    const r = await answer;
+                    asked.open = false;
+                    return r;
+                };
                 // `me` (or the own uid) is My Documents, always a 1-1 -- resolved
                 // before anything else reads the thread id, as `msg send me` is.
                 const thread = actionThread(api, threadIdIn, threadTypeIn);
@@ -1986,23 +2134,37 @@ export function registerTools(
                 };
                 // One rule for every caption, as Zalo has it: a caption has no styles, so styled words go out first as a
                 // message of their own (split like any text), then the content without a caption. `wordsOut` holds what
-                // Zalo answered for them: if the content then fails, the error says that they are out already.
+                // Zalo answered for them: if the content then fails, the error says that they are out already. Beside files
+                // they wait until those are uploaded (`beforeSend`), so an upload that breaks has sent nothing.
                 let wordsOut = null;
+                /** Before each message after the first: a person may have taken the conversation meanwhile. */
+                const mayGoOn = () => heldMeanwhile(who, threadId, { forMsgId, callId });
+                /** What comes right before the first message of a send that uploads: the upload may have taken long. */
+                const firstly = (words) =>
+                    router || words
+                        ? {
+                              beforeSend: async () => {
+                                  mayGoOn();
+                                  await words?.();
+                              },
+                          }
+                        : {};
+                /** Which of the call's files went out before a failure: their places among the files given, and their ids. */
+                let filesOut = [];
                 const sendWords = async (caption, first = {}) => {
                     const parts = splitMessage(caption, undefined, { later: laterMark(who) });
-                    const answers = await sendParts(parts, (part, i) =>
-                        api.sendMessage(
-                            {
-                                msg: part.text,
-                                ...(part.mentions.length > 0 && { mentions: part.mentions }),
-                                ...(part.styles.length > 0 && { styles: part.styles }),
-                                ...(i === 0 && first),
-                            },
-                            threadId,
-                            Number(threadType),
-                        ),
-                    );
+                    const answers = await sendParts(parts, (part, i) => {
+                        if (i > 0) mayGoOn();
+                        const message = {
+                            msg: part.text,
+                            ...(part.mentions.length > 0 && { mentions: part.mentions }),
+                            ...(part.styles.length > 0 && { styles: part.styles }),
+                            ...(i === 0 && first),
+                        };
+                        return answered(api.sendMessage(message, threadId, Number(threadType)));
+                    });
                     wordsOut = answers.map((r) => idsOfAnswer(r?.message ?? r));
+                    mayGoOn();
                 };
                 /** The reply's `parts` when words went first: every message sent, in order. */
                 const partsWith = (last) => (wordsOut ? { parts: [...wordsOut, idsOfAnswer(last)] } : {});
@@ -2055,7 +2217,7 @@ export function registerTools(
                         if (e?.code === "ROW_MAC") return fail(e.message);
                         console.error("[mcp-tools] cache unavailable for quote:", e.message);
                     }
-                    const built = buildQuote(row, { msgId: quoteMsgId, threadId });
+                    const built = buildQuote(row, { msgId: quoteMsgId, threadId, part: quotePart });
                     if (built.error) return fail(built.error);
                     if (built.warning) warnings.push(built.warning);
                     // A sync-restored row's sender is a noised id that Zalo rejects with code 114, so resolve it rather
@@ -2070,6 +2232,7 @@ export function registerTools(
                 try {
                     // The kinds `msg sticker`, `send-voice`, `send-video`, `send-bank` and `send-qr-transfer` send,
                     // through the same session calls.
+                    if (sticker || stickerId || gif || voiceUrl || cardUserId || bankCard) attempt?.expects(1);
                     if (sticker || stickerId) {
                         const stickerObj = stickerId
                             ? await fullSticker(api, { id: stickerId })
@@ -2112,12 +2275,9 @@ export function registerTools(
                         // first as its own text, with the tags, and the video follows without one. So does a styled one.
                         const videoCaption = captionOf(text ?? "");
                         const captionApart = videoCaption.mentions.length > 0 || videoCaption.styles.length > 0;
-                        const sendCaptionApart = async () => {
-                            if (captionApart) await sendWords(videoCaption);
-                        };
                         const videoMsg = captionApart ? "" : videoCaption.text;
                         if (isUrl(video.source) && isUrl(video.thumbnail)) {
-                            await sendCaptionApart();
+                            if (captionApart) await sendWords(videoCaption);
                             const result = await api.sendVideo(
                                 {
                                     videoUrl: video.source,
@@ -2140,11 +2300,11 @@ export function registerTools(
                         // download or inline bytes), removed afterwards.
                         const items = isUrl(video.thumbnail) ? [video.source] : [video.source, video.thumbnail];
                         const out = await toolCtx.files.run(items, "video", async ([file, thumb]) => {
-                            await sendCaptionApart();
                             const result = await api.sendVideoFile(
                                 {
                                     file: file.path,
                                     msg: videoMsg,
+                                    ...firstly(captionApart ? () => sendWords(videoCaption) : null),
                                     ...(thumb ? { thumbnailFile: thumb.path } : { thumbnailUrl: video.thumbnail }),
                                     ...size,
                                 },
@@ -2187,11 +2347,11 @@ export function registerTools(
                                 ? captionOf(text)
                                 : { text: marked(qrTransferCaption(bin, { ...qrTransfer, bankName: bankName(bin) })) };
                             const apart = caption.styles?.length > 0;
-                            if (apart) await sendWords(caption);
                             const result = await api.sendMessage(
                                 {
                                     msg: apart ? "" : caption.text,
                                     attachments: [qrPath],
+                                    ...firstly(apart ? () => sendWords(caption) : null),
                                     ...(!apart && caption.mentions?.length > 0 && { mentions: caption.mentions }),
                                 },
                                 threadId,
@@ -2264,9 +2424,28 @@ export function registerTools(
                     const fileWarnings = [];
                     const fileQuote = rawFiles.length > 0 ? await quoteOf(fileWarnings) : {};
                     if (fileQuote.error) return err(fileQuote.error);
-                    const sendFiles = async (got) => {
+                    const sendFiles = async (given) => {
+                        // A photo or GIF over Zalo's size for one goes as a file (src/zalo/api/upload.js), in a file's place.
+                        const most = photoLimit(sessionSettings(api).features?.sharefile).mb * 1024 * 1024;
+                        const got = given.map((f) => (f.size > most ? { ...f, asFile: true } : f));
                         const absPaths = got.map((f) => f.path);
                         const caption = captionOf(text);
+                        // A picture's own words: as typed, with the names of `@[userId]`; Zalo keeps no styles in them.
+                        const own = got.map((f, i) => {
+                            if (!captions?.[i]?.trim()) return null;
+                            const named = expandMentions(captions[i], (uid) => cachedDisplayName(uid));
+                            const mentions = Number(threadType) === THREAD_GROUP ? named.mentions : [];
+                            return putMark({ text: named.text, styles: [], mentions }, mark);
+                        });
+                        const noCaption = got.findIndex(
+                            (f, i) => own[i] && (f.asFile || !/\.(jpe?g|png|webp|gif)$/i.test(f.path)),
+                        );
+                        if (noCaption >= 0)
+                            return err(
+                                `File ${noCaption + 1} is no photo or goes as a file: it has no caption. Nothing was sent.`,
+                            );
+                        if (folder && got.some((f) => !/\.zip$/i.test(f.path)))
+                            return err("`folder` goes with .zip files only. Nothing was sent.");
                         const first = {
                             ...(fileQuote.quote && { quote: fileQuote.quote }),
                             ...(urgency && { urgency }),
@@ -2276,18 +2455,21 @@ export function registerTools(
                         const apart =
                             got.length > 1 ||
                             !PHOTO_FILE.test(got[0].path) ||
+                            Boolean(own[0]) ||
+                            got[0].asFile === true ||
                             caption.styles.length > 0 ||
                             Object.keys(first).length > 0;
                         const long = Boolean(caption.text) && apart && splitMessage(caption).length > 1;
-                        if (long) await sendWords(caption, first);
                         const words = long ? { text: "", styles: [], mentions: [] } : caption;
                         // Which file each sent attachment is: files and photos in the order given, GIFs last
                         // (src/zalo/api/upload.js). An uploaded file goes once its own message is recorded; a file
                         // whose send failed is kept, so the caller can send it again with the same fileId.
+                        const isGif = (f) => /\.gif$/i.test(f.path) && !f.asFile;
                         const order = [
-                            ...got.map((f, i) => i).filter((i) => !/\.gif$/i.test(got[i].path)),
-                            ...got.map((f, i) => i).filter((i) => /\.gif$/i.test(got[i].path)),
+                            ...got.map((f, i) => i).filter((i) => !isGif(got[i])),
+                            ...got.map((f, i) => i).filter((i) => isGif(got[i])),
                         ];
+                        const asFiles = got.filter((f) => f.asFile).map((f) => f.path);
                         const consumeSent = (rows) =>
                             (Array.isArray(rows) ? rows : rows ? [rows] : []).forEach((r, j) => {
                                 const f = got[order[j]];
@@ -2299,7 +2481,18 @@ export function registerTools(
                             result = await api.sendMessage(
                                 {
                                     msg: words.text,
-                                    attachments: absPaths,
+                                    attachments: absPaths.map((path, i) =>
+                                        own[i]
+                                            ? {
+                                                  path,
+                                                  caption: own[i].text,
+                                                  ...(own[i].mentions.length > 0 && { mentions: own[i].mentions }),
+                                              }
+                                            : path,
+                                    ),
+                                    ...(asFiles.length > 0 && { asFiles }),
+                                    ...(folder && { folders: absPaths }),
+                                    ...firstly(long ? () => sendWords(caption, first) : null),
                                     ...(words.styles.length > 0 && { styles: words.styles }),
                                     ...(words.mentions.length > 0 && { mentions: words.mentions }),
                                     ...(!long && {
@@ -2314,6 +2507,7 @@ export function registerTools(
                             if (e?.partial?.message) wordsOut = [idsOfAnswer(e.partial.message)];
                             const partial = e?.partial?.attachment ?? [];
                             consumeSent(partial);
+                            filesOut = partial.map((r, j) => ({ index: order[j], ...idsOfAnswer(r) }));
                             if (partial.length && e instanceof Error) {
                                 e.message +=
                                     ` (${partial.length} of ${got.length} file(s) went out before this; the uploads ` +
@@ -2446,9 +2640,11 @@ export function registerTools(
 
                     for (const w of warnings) console.error("[mcp-tools] zalo_send_message warning:", w);
 
-                    const results = await sendParts(parts, (part, index) =>
-                        api.sendMessage(contentOf(part, index), threadId, Number(threadType)),
-                    );
+                    attempt?.expects(parts.length);
+                    const results = await sendParts(parts, (part, index) => {
+                        if (index > 0) mayGoOn();
+                        return answered(api.sendMessage(contentOf(part, index), threadId, Number(threadType)));
+                    });
                     const result = results[0];
                     const messageId = result?.message?.msgId ?? result?.msgId ?? null;
                     // `msg react`, `msg undo` and a later quote all key off cliMsgId,
@@ -2488,14 +2684,32 @@ export function registerTools(
                     const why = withUserIdHint(e, threadId, threadType);
                     // What went out before the failure is the agent's own all the same: its echo is not news to it.
                     const out = wordsOut ?? (e?.sent ?? []).map((r) => idsOfAnswer(r?.message ?? r));
-                    const outIds = out.flatMap((w) => [w.msgId, w.cliMsgId]).filter(Boolean);
+                    attempt?.failed(e, out.length + filesOut.length);
+                    const outIds = [...out, ...filesOut].flatMap((w) => [w.msgId, w.cliMsgId]).filter(Boolean);
                     if (outIds.length) {
                         buffer?.agentSends?.remember?.(outIds);
                         buffer?.sentBy?.record?.(outIds, who, threadId);
                     }
-                    if (!wordsOut) return err(why);
+                    // The same as data, for a program that sends the rest again: `text` is "part" when only the first of
+                    // several messages of words went, `unsure` when Zalo never said whether the one that failed did.
+                    const wentOut = {
+                        text: wordsOut ? true : out.length > 0 ? "part" : false,
+                        files: filesOut,
+                        unsure: e?.partial?.unsure ?? (asked.open && !isRefusal(e)),
+                        ...(out.length > 0 && { parts: out }),
+                    };
+                    const fail = (words) =>
+                        e?.partial?.began || wentOut.unsure || out.length + filesOut.length > 0
+                            ? { ...err(words), structuredContent: { error: words, wentOut } }
+                            : err(words);
+                    if (!wordsOut)
+                        return fail(
+                            out.length
+                                ? `${why} (went out: msgId ${out.map((w) => w.msgId ?? "unknown").join(", ")})`
+                                : why,
+                        );
                     const ids = wordsOut.map((w) => w.msgId ?? "unknown").join(", ");
-                    return err(
+                    return fail(
                         `${why} (the text went out before this as its own message, msgId ${ids}: send only the rest again, without the text)`,
                     );
                 }
@@ -2567,11 +2781,12 @@ export function registerTools(
                 "Find conversations by name (fuzzy; ignores case and accents) among cached contacts and groups, to get a `threadId`. By phone or username use zalo_lookup_user.",
             inputSchema: z.object({
                 query: z.string().min(1).describe("Name to search (fuzzy)"),
+                members: z.boolean().optional().describe("Also groups by a member's name"),
                 type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 limit: z.number().int().min(1).optional().describe("Max results (omit for all)"),
             }),
         },
-        async ({ query, type, limit }) => {
+        async ({ query, type, limit, members }) => {
             try {
                 if (!nameCache?.ready) {
                     return err("Thread name cache not initialized yet. Try again shortly.");
@@ -2585,7 +2800,11 @@ export function registerTools(
                     ? matchThreads(cached(() => getBotThreads()) ?? new Map(), query, type)
                     : [];
                 const all = withoutHidden(
-                    [...nameCache.search(query, type, over), ...botHits],
+                    [
+                        ...nameCache.search(query, type, over),
+                        ...botHits,
+                        ...(members && type !== "dm" ? groupsByMember(nameCache, query) : []),
+                    ],
                     hiddenSet(),
                     hiddenMode(),
                 );
@@ -2632,7 +2851,7 @@ export function registerTools(
         let failed = null;
         if (release) {
             try {
-                older = await fetchOlder(api, threadId, threadType);
+                older = await fetchOlder(api, threadId, threadType, { before });
             } catch (e) {
                 failed = e.message;
             } finally {
@@ -2643,8 +2862,9 @@ export function registerTools(
         }
         // What the cache holds is still an answer.
         if (failed && !cached) throw new Error(failed);
-        const page = (older?.added
-            ? cacheHistory(threadId, limit, before, nameCache, accountIds(api), details)
+        const floor = Number.isFinite(limit) ? (holeBelow(threadId, before)?.to.ts ?? null) : null;
+        const page = (older?.added || older?.filled || older?.refused
+            ? cacheHistory(threadId, limit, before, nameCache, accountIds(api), details, floor)
             : cached) ?? {
             threadId: String(threadId),
             source: "cache",
@@ -2654,6 +2874,7 @@ export function registerTools(
             hasMore: false,
         };
         Object.assign(page, namedPage(page.messages, threadType === THREAD_USER ? [threadId] : []));
+        const gap = gapNote(threadId, page.cursor, before);
         page.hasMore = page.hasMore || failed !== null || older.hasMore;
         if (older?.end === "withheld") page.filtered = true;
         const note = failed
@@ -2669,7 +2890,62 @@ export function registerTools(
                   : page.count === 0
                     ? "Nothing from before that time yet: call again with the same `before` to go further back."
                     : null;
-        if (note) page.note = note;
+        if (gap || note) page.note = [gap, note].filter(Boolean).join(" ");
+        return page;
+    }
+
+    /**
+     * A period of a conversation, a page at a time from its oldest message. Where others may be missing between two stored
+     * ones (src/core/history-holes.js), one page is asked of Zalo, stored, and read back from the cache: as when a person
+     * scrolls down from an old message they went to.
+     */
+    async function rangePage({ threadId, threadType, since, until, limit, details }) {
+        const read = (to) =>
+            cacheHistoryRange(threadId, { since, until: to, limit, details }, nameCache, accountIds(api));
+        const holeHere = () => {
+            if (!Number.isFinite(limit) || !hasStore(api, threadId, threadType)) return null;
+            const h = holeAbove(threadId, since);
+            return h && (until === null || until > h.from.ts) ? h : null;
+        };
+        let hole = holeHere();
+        let page = read(hole ? hole.from.ts : until);
+        let failed = null;
+        if (hole && !page.hasMore && page.count < limit) {
+            const release = stageLock ? stageLock.tryAcquire("history") : () => {};
+            if (release) {
+                try {
+                    // Again when what came has the very time this page starts after: the next would start there too.
+                    for (let i = 0; hole && (i === 0 || (i < 3 && !page.count)); i++) {
+                        await fetchNewer(api, threadId, threadType, hole);
+                        hole = holeHere();
+                        page = read(hole ? hole.from.ts : until);
+                    }
+                } catch (e) {
+                    failed = e.message;
+                } finally {
+                    release();
+                }
+            } else {
+                failed = `A ${stageLock.current("history")?.stage || "sync"} stage is running on this socket. Try again when it finishes.`;
+            }
+            if (failed && !page.count) {
+                const said = `The messages that follow could not be read from Zalo: ${failed}`;
+                throw Object.assign(new Error(said), { notTheCache: true });
+            }
+        }
+        // The last page answers for the whole rest of the period, also with no message in it.
+        const goesOn = hole || page.hasMore;
+        const to = goesOn ? (page.messages.at(-1)?.timestamp ?? 0) : (until ?? Infinity);
+        const gap = gapNote(threadId, since === null ? 0 : since - 1, to);
+        if (!hole) return gap ? Object.assign(page, { note: gap }) : page;
+        page.until = until;
+        if (!page.hasMore) {
+            page.hasMore = true;
+            page.nextSince = Math.max(since ?? 0, hole.from.ts + 1);
+        }
+        const note = failed && `The messages that follow could not be read from Zalo: ${failed}`;
+        if (gap || note) page.note = [gap, note].filter(Boolean).join(" ");
+        else delete page.note;
         return page;
     }
 
@@ -2686,6 +2962,11 @@ export function registerTools(
             return { ...(row ? cachedHistoryRow(row, cloudOwnId, true, accountIds(api)) : onlyThere), ...details };
         });
         const { failed } = page;
+        const note = [
+            holesNote(page.passed),
+            failed &&
+                `Older items could not be read from Zalo: ${failed.message}. The stored ones are complete so far.`,
+        ].filter(Boolean);
         return {
             threadId: String(threadId),
             threadType: threadTypeName(threadType),
@@ -2700,10 +2981,8 @@ export function registerTools(
             cursor: page.cursor,
             hasMore: page.hasMore,
             ...(page.end && { end: page.end }),
-            ...(failed && {
-                retryAfterMs: failed.retryAfterMs,
-                note: `Older items could not be read from Zalo: ${failed.message}. The stored ones are complete so far.`,
-            }),
+            ...(failed && { retryAfterMs: failed.retryAfterMs }),
+            ...(note.length > 0 && { note: note.join(" ") }),
         };
     }
 
@@ -2810,9 +3089,9 @@ export function registerTools(
                 }
                 const count = limitIn ?? AROUND_LIMIT;
                 // Zalo's store first, as Zalo jumps to an old message: the cache may hold that message and not its
-                // neighbors. What the store does not serve is still answered from the cache.
+                // neighbors. What the store does not serve is still answered from the cache. `scan` 0: the cache only.
                 let failed = null;
-                const release = stageLock ? stageLock.tryAcquire("history") : () => {};
+                const release = scan === 0 ? null : stageLock ? stageLock.tryAcquire("history") : () => {};
                 if (release) {
                     try {
                         await fetchAndCacheHistory(api, threadId, threadType, { limit: count, aroundMsgId: around });
@@ -2825,8 +3104,23 @@ export function registerTools(
                 try {
                     const page = cachedAround(threadId, around, count);
                     if (!page) {
+                        const missing = `Message ${around} of this conversation is not cached`;
+                        // Asked only whether it is here: that it is not is an answer.
+                        if (scan === 0) {
+                            return ok({
+                                threadId: String(threadId),
+                                threadType: threadTypeName(threadType),
+                                source: "cache",
+                                around: String(around),
+                                count: 0,
+                                messages: [],
+                                hasMore: false,
+                                hasNewer: false,
+                                note: `${missing}.`,
+                            });
+                        }
                         return err(
-                            `Message ${around} of this conversation is not cached${failed ? ` (${failed})` : ""}, and ` +
+                            `${failed ? "" : "MESSAGE_NOT_FOUND: "}${missing}${failed ? ` (${failed})` : ""}, and ` +
                                 "Zalo did not return it. `zalo-agent sync` restores older ones from the owner's phone.",
                         );
                     }
@@ -2838,6 +3132,10 @@ export function registerTools(
                     withReceipts(messages, { threadId, ownId: ownIdOf(api), details });
                     const info = nameCache?.get(String(threadId));
                     if (info) for (const m of messages) m.threadName = info.name;
+                    // Zalo may have older ones than the oldest held: `before` asks for them.
+                    const askable =
+                        !page.hasOlder &&
+                        mayHaveOlder(api, threadId, threadType, { before: Number(page.rows[0].timestamp) });
                     return ok({
                         threadId: String(threadId),
                         threadType: threadTypeName(threadType),
@@ -2848,6 +3146,7 @@ export function registerTools(
                         // Older ones: `before` with the first timestamp; newer ones: `since` with the last.
                         hasMore: page.hasOlder,
                         hasNewer: page.hasNewer,
+                        ...(askable && { olderOnZalo: true }),
                     });
                 } catch (e) {
                     return err(`The local cache could not be read: ${e.message}`);
@@ -2866,17 +3165,12 @@ export function registerTools(
                 const to = until ?? null;
                 if (from !== null && to !== null && from > to) return err("`since` is after `until`.");
                 try {
-                    const page = cacheHistoryRange(
-                        threadId,
-                        { since: from, until: to, limit, details },
-                        nameCache,
-                        accountIds(api),
-                    );
+                    const page = await rangePage({ threadId, threadType, since: from, until: to, limit, details });
                     page.threadType = threadType === THREAD_USER ? "dm" : "group";
                     Object.assign(page, namedPage(page.messages, threadType === THREAD_USER ? [threadId] : []));
                     return ok(page);
                 } catch (e) {
-                    return err(`The local cache could not be read: ${e.message}`);
+                    return err(e.notTheCache ? e.message : `The local cache could not be read: ${e.message}`);
                 }
             }
             try {
@@ -2884,13 +3178,20 @@ export function registerTools(
                 // answers: Zalo returns an empty set for the socket history
                 // request on current accounts, while the cache holds whatever
                 // the listener saw and whatever a transfer sync restored.
-                const cached = cacheHistory(threadId, limit, before, nameCache, accountIds(api), details);
+                // A page of them ends where others may be missing (src/core/history-holes.js).
+                const hole = Number.isFinite(limit) && !lastMsgId ? holeBelow(threadId, before ?? null) : null;
+                const floor = hole ? hole.to.ts : null;
+                const cached = cacheHistory(threadId, limit, before, nameCache, accountIds(api), details, floor);
+                const gap = cached && gapNote(threadId, cached.cursor, before ?? Infinity);
+                if (gap) cached.note = gap;
+                // A page cut short at a hole goes on there as well.
+                const full = cached && cached.count >= limit;
                 // Zalo keeps the messages of a group and of My Documents: whether older ones than the cache holds
                 // may be had there.
                 let askable = false;
-                let store = !cached?.hasMore && hasStore(api, threadId, threadType);
+                let store = !full && hasStore(api, threadId, threadType);
                 try {
-                    askable = store && mayHaveOlder(api, threadId, threadType);
+                    askable = store && mayHaveOlder(api, threadId, threadType, { before: before ?? null });
                 } catch {
                     store = false; // no db open in this process: nothing to page from or store into
                 }
@@ -3058,12 +3359,12 @@ export function registerTools(
                 const accountId = String(ownIdOf(api) ?? "");
                 const policy = resolveMediaDelivery({ config, accountId: accountId || undefined });
                 const stdio = server?.statelessHttp !== true;
-                const choose = (size, mime) =>
+                const choose = (size, mime, requested = deliver ?? null) =>
                     chooseDelivery({
                         kind,
                         size,
                         mime,
-                        requested: deliver ?? null,
+                        requested,
                         open,
                         policy,
                         stdio,
@@ -3074,7 +3375,12 @@ export function registerTools(
                 if (kind === "sticker" && !row?.localPath) {
                     const sticker = await stickerPicture(api, row, buffered);
                     if (sticker.error) return err(sticker.error);
-                    const pick = choose(sticker.bytes.length, sticker.mime);
+                    let pick = choose(sticker.bytes.length, sticker.mime);
+                    // Asked for as a link or a file, there is none to give: the picture itself answers, where inline is allowed.
+                    if (!pick.error && pick.mode !== "inline" && deliver && deliver !== "inline") {
+                        const inline = choose(sticker.bytes.length, sticker.mime, "inline");
+                        if (!inline.error) pick = inline;
+                    }
                     if (pick.error) return err(pick.error);
                     if (pick.mode !== "inline") {
                         return err(
@@ -3541,7 +3847,7 @@ export function registerTools(
         {
             title: "List Recent Zalo Conversations",
             description:
-                "This account's conversations as Zalo lists them, pinned first, then newest, from the cache: `threadId`, `threadType`, `name`, last activity, `readState`, and where known `lastMessage`, `unreadCount`, `mentioned`, `pinned`, `avatarUrl`, `memberCount`; a left group carries `gone`.",
+                "This account's conversations as Zalo lists them, pinned first, then newest, from the cache: `threadId`, `threadType`, `name`, last activity, `readState`, and where known `lastMessage`, `unreadCount`, `mentioned`, `pinned`, `avatarUrl`, `memberCount`, `sendLocked` (only admins write); a left group carries `gone`.",
             inputSchema: z.object({
                 type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 limit: z.number().int().min(1).optional().describe("Max per type (omit for all)"),
@@ -3562,13 +3868,32 @@ export function registerTools(
                     .map((t) => String(t.threadId));
                 const dmNames = new Map(dmIds.map((id) => [id, storedUserName(id)]));
                 const kinds = include?.includes("state") ?? false;
-                const namesPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() });
+                const ownId = ownIdOf(api);
+                // A group without a picture is drawn from its first members (src/core/group-picture.js). What
+                // the store does not know of the rows given here is asked for together, beside the reply
+                // (src/core/member-lookup.js).
+                const faces = new Map(
+                    threads
+                        .filter(
+                            (t) =>
+                                t.type === "group" &&
+                                !t.gone &&
+                                !nameCache?.notMember?.(String(t.threadId), Number(t.lastUpdate) || null),
+                        )
+                        .map((t) => [String(t.threadId), groupFace(t.threadId, ownId)]),
+                );
+                const facesPending = askGroupFaces(api, [...faces.keys()], {
+                    ownId,
+                    readGroups: nameCache?.groupsRead === true,
+                });
+                const namesPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() }) || facesPending;
                 const reads = readStatesOf(
                     api,
                     threads.map((t) => String(t.threadId)),
                 );
                 const stateOf = include?.includes("state") ? conversationStateReader() : null;
                 const blocked = storedBlockSharing();
+                const hidden = hiddenSet();
                 const conversations = threads.map((t) => {
                     const isGroup = t.type === "group";
                     const ts = Number(t.lastUpdate) || null;
@@ -3577,7 +3902,8 @@ export function registerTools(
                     // name, so the stored one (the title, `contacts`, the last name their messages carried) comes next.
                     const current = dmNames.get(id);
                     const avatarUrl = pictureOf(id, { group: isGroup }) ?? nameCache?.avatarOf?.(id);
-                    const members = isGroup ? Number(nameCache?.get(id)?.memberCount) : 0;
+                    const face = faces.get(id);
+                    const members = isGroup ? (face?.memberCount ?? Number(nameCache?.get(id)?.memberCount)) : 0;
                     return {
                         threadId: id,
                         threadType: isGroup ? "group" : "dm",
@@ -3595,6 +3921,10 @@ export function registerTools(
                         ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id), api })),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
+                        ...(face?.sendLocked && { sendLocked: true }),
+                        ...(!avatarUrl && face?.avatarMembers && { avatarMembers: face.avatarMembers }),
+                        // Listed because the policy shows hidden chats: marked, so a page can keep it apart.
+                        ...(hidden.isHidden(id) && { hidden: true }),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                         // A group Zalo's own group list no longer has (left, removed or disbanded while no listener
@@ -3765,7 +4095,7 @@ export function registerTools(
         {
             title: "Zalo Sync Status",
             description:
-                "Progress and result of a zalo_sync job (`jobId`, or the latest). `progress`: `phase`, `percent` (null while unknown), `askEndsAt` (when the phone's prompt ends), `code`. `completed` means the runner returned: read `result.reason` (partial, timeout, socket loss). States: running, completed, failed, cancelled, interrupted; the last ten jobs are kept across restarts.",
+                "Progress and result of a zalo_sync job (`jobId`, or the latest). `progress`: `phase`, `percent` (null while unknown), `askEndsAt` (when the phone's prompt ends), `code`. `completed` means the runner returned: read `result.reason` (partial, timeout, socket loss). States: running, completed, failed, cancelled, interrupted.",
             inputSchema: z
                 .object({
                     jobId: z.string().uuid().optional().describe("jobId from zalo_sync (omit for the latest)"),
@@ -3792,6 +4122,8 @@ export function registerTools(
                 "Search cached message text (no network), ignoring accents and case ('duoc' finds 'được'). `types` without `query` lists a chat's photos, files or links. Newest first; with `limit`, page with `nextCursor`. Hits carry a `snippet`; `coverage` says how far back the cache reaches.",
             inputSchema: z.object({
                 query: z.string().min(1).optional().describe("Text to find (max 100 chars)"),
+                starred: z.boolean().optional().describe("Instead: starred messages, last starred first"),
+                focus: z.enum(FOCUS_LISTS).optional().describe("Instead: urgent or naming me; mine others reacted to"),
                 threadId: z.string().min(1).optional().describe("Only this conversation"),
                 senderId: z.string().min(1).optional().describe("Only from this user (`senderId`)"),
                 allowUnknown: allowUnknownInput(),
@@ -3815,25 +4147,49 @@ export function registerTools(
             }),
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         },
-        async ({ query, threadId, senderId, since, until, last, types, accents, limit, cursor, context, counts }) => {
+        async ({
+            query,
+            starred,
+            focus,
+            threadId,
+            senderId,
+            since,
+            until,
+            last,
+            types,
+            accents,
+            limit,
+            cursor,
+            context,
+            counts,
+        }) => {
             try {
+                if ((starred || focus) && (query || senderId || since || until || last || types || (starred && focus)))
+                    return err(
+                        `\`${starred ? "starred" : "focus"}\` goes with \`threadId\`, \`limit\` and \`cursor\` only.`,
+                    );
                 // A daemon builds its search index beside it: a search that comes meanwhile waits for it, never
                 // building it inline (src/core/search-index.js).
-                await awaitSearchIndex();
-                const page = searchPage({
-                    query,
-                    accents,
-                    threadId,
-                    senderId,
-                    since: last ? parsePeriod(last) : since,
-                    until,
-                    types,
-                    limit,
-                    cursor,
-                    context,
-                    counts,
-                    excludeThreadIds: hiddenIds(),
-                });
+                if (!starred && !focus) await awaitSearchIndex();
+                const listed = { threadId, limit, cursor, excludeThreadIds: hiddenIds() };
+                const page = starred
+                    ? starredPage(canStar, listed)
+                    : focus
+                      ? focusPage(focus, { ...listed, ownId: ownIdOf(api) })
+                      : searchPage({
+                            query,
+                            accents,
+                            threadId,
+                            senderId,
+                            since: last ? parsePeriod(last) : since,
+                            until,
+                            types,
+                            limit,
+                            cursor,
+                            context,
+                            counts,
+                            excludeThreadIds: hiddenIds(),
+                        });
                 const threadNames = getThreadNames();
                 const lite = (m) => ({
                     msgId: m.msgId,
@@ -3843,7 +4199,7 @@ export function registerTools(
                     timestamp: m.timestamp,
                     type: m.type,
                 });
-                const messages = page.hits.map(({ row: r, snippet, context: around }) => {
+                const messages = page.hits.map(({ row: r, snippet, context: around, beside }) => {
                     let cliMsgId = null;
                     try {
                         cliMsgId = cachedCliMsgId(r);
@@ -3868,9 +4224,13 @@ export function registerTools(
                         replyTo: cachedReplyTo(r),
                         // A list without a word is a gallery: what a screen shows of each item.
                         ...(!page.query && { ...messageExtras(r), ...messageDetails(r) }),
+                        // Of a `focus` list: the reaction it is sorted by, or whether the message was read.
+                        ...beside,
                         ...(around && { context: { before: around.before.map(lite), after: around.after.map(lite) } }),
                     };
                 });
+                // Who reacted, as the history gives it.
+                if (focus) withReactions(messages, { details: true, ownId: ownIdOf(api) });
                 return ok({
                     query: page.query,
                     accents: page.accents,
@@ -3895,7 +4255,7 @@ export function registerTools(
         {
             title: "Lookup Zalo User",
             description:
-                "Look up a Zalo user by `phone`, `username` or `userId`, or this account's own profile (`self: true`, with `myDocumentsId`). `accountKind`: person, official, bot or myDocuments. A user's `userId` is also the `threadId` of your DM with them. Replies include `mutualGroups`.",
+                "Look up a Zalo user by `phone`, `username` or `userId`, or this account's own profile (`self: true`, with `myDocumentsId`). `accountKind`: person, official, bot or myDocuments. A user's `userId` is also the `threadId` of your DM with them. Replies include `mutualGroups`, `photos`, `cover`, `isBlocked`, `official` (an OA's card).",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -3937,9 +4297,9 @@ export function registerTools(
                         profile: p,
                     });
                 }
-                // The groups shared with a found user, as Zalo shows on a profile (src/core/mutual-groups.js).
+                // The groups shared with a found user and the photos they share, as on a profile (src/core/mutual-groups.js).
                 const shared = (id) =>
-                    mutualGroupsOrError(api, id, {
+                    profileExtraOrError(api, id, {
                         ownId: ownIdOf(api) || null,
                         hidden: hiddenMode() === "include" ? null : hiddenSet(),
                     });
@@ -3955,7 +4315,8 @@ export function registerTools(
                         ...(await foundUserNames(api, found, user)),
                         ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
-                        mutualGroups: await shared(found),
+                        ...(await shared(found)),
+                        ...profileFields(user),
                         user: user || null,
                     });
                 }
@@ -3970,7 +4331,8 @@ export function registerTools(
                         ...(await foundUserNames(api, found, user)),
                         ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
-                        mutualGroups: await shared(found),
+                        ...(await shared(found)),
+                        ...profileFields(user),
                         user: user || null,
                     });
                 }
@@ -3984,14 +4346,18 @@ export function registerTools(
                     ...personNameFields(userId, changed),
                     displayName: personNameFields(userId, changed).displayName ?? (cachedDisplayName(userId) || null),
                     avatar: changed?.avatar || null,
-                    mutualGroups: await shared(userId),
+                    ...(await shared(userId)),
+                    ...profileFields(changed),
                     ...accountKindFields(userId, { api, profile: changed }),
                     ...(await strangerWarning(api, userId, changed)),
                     profile: changed || info || null,
                 });
             } catch (e) {
                 console.error("[mcp-tools] zalo_lookup_user error:", e.message);
-                return err(e.message);
+                const until = PHONE_SEARCH_LIMIT_CODES.includes(e.code) ? Number(e.data?.expireTs) : 0;
+                return until > 0
+                    ? { ...err(e.message), structuredContent: { code: e.code, retryAt: until } }
+                    : err(e.message);
             }
         },
     );
@@ -4366,7 +4732,7 @@ export function registerTools(
         {
             title: "Zalo Notes & Pins",
             description:
-                "Notes and pins. remove is guarded; list gives a group's notes, pins and polls or a DM's pins; pin_item and unpin_item take a note, poll or reminder of a group, pin_message and unpin_message a cached message of any conversation. Read-only: list.",
+                "Notes and pins. remove is guarded; list gives a group's notes, pins and polls or a DM's pins; pin_item and unpin_item take a note, poll or reminder of a group, pin_message and unpin_message a cached message of any conversation, pin_top puts either first among the pins; star and unstar mark one for the owner only. Read-only: list.",
             inputSchema: z.object({
                 action: z
                     .enum([
@@ -4378,16 +4744,20 @@ export function registerTools(
                         "unpin_item",
                         "pin_message",
                         "unpin_message",
+                        "pin_top",
+                        "star",
+                        "unstar",
                     ])
                     .describe("What to do"),
                 groupId: z.string().min(1).optional().describe("Not for messages"),
                 threadId: z.string().min(1).optional().describe("Default: the message's"),
                 threadType: z.enum(["dm", "group"]).optional().describe("Omit to infer"),
                 noteId: z.string().min(1).optional().describe("Its id, from list"),
-                kind: z.enum(Object.keys(PIN_ITEM_KINDS)).optional().describe("pin_item, unpin_item (note)"),
+                kind: z.enum(Object.keys(PIN_ITEM_KINDS)).optional().describe("pin_item, unpin_item, pin_top (note)"),
                 title: z.string().min(1).optional().describe("create, edit"),
                 pin: z.boolean().default(false).describe("create, edit: pin the note"),
-                msgId: z.string().min(1).optional().describe("For pin_message, unpin_message"),
+                msgId: z.string().min(1).optional().describe("The cached message"),
+                msgIds: albumInput().describe("star, unstar: an album's pictures"),
                 page: z.number().int().min(1).max(9999).optional().describe("list: this page only"),
                 count: z.number().int().min(1).max(100).optional().describe("list: per page (20)"),
                 confirm: confirmInput("'remove'"),
@@ -4406,6 +4776,7 @@ export function registerTools(
                 title,
                 pin,
                 msgId,
+                msgIds,
                 page,
                 count,
                 confirm,
@@ -4480,6 +4851,34 @@ export function registerTools(
                         items: result?.items ?? [],
                         count: Array.isArray(result?.items) ? result.items.length : 0,
                     });
+                }
+
+                if (action === "star" || action === "unstar") {
+                    const ids = msgIds ?? (msgId ? [msgId] : []);
+                    if (!ids.length) return err(`msgId is required for action='${action}'.`);
+                    if (action === "unstar") {
+                        unstar(ids);
+                        return ok({ action, success: true, msgIds: ids });
+                    }
+                    const rows = ids.map((id) => getMessageForAction(id));
+                    const not = ids.filter((id, i) => !canStar(rows[i]));
+                    if (not.length)
+                        return err(`Not in the local cache, or a kind that cannot be starred: ${not.join(", ")}.`);
+                    return ok({ action, success: true, msgIds: ids, starredAt: star(rows) });
+                }
+
+                if (action === "pin_top") {
+                    if (!msgId === !noteId) return err("pin_top takes `msgId`, or `noteId` with its `kind`.");
+                    const cached = msgId ? getMessageForAction(msgId)?.threadId : null;
+                    const target = threadIdIn || groupId || cached;
+                    if (!target) return err("threadId is required: this message is not in the local cache.");
+                    if (cached && String(cached) !== String(target))
+                        return err(`Message ${msgId} belongs to thread ${cached}, not ${target}.`);
+                    const isGroup = Number(resolveThreadType(String(target), threadTypeIn)) === THREAD_GROUP;
+                    const what = { threadId: String(target), isGroup, msgId, itemId: noteId, kind };
+                    const result = await pinToTop(api, what);
+                    if (result.notPinned) return err(`${msgId ?? noteId} is not pinned in ${target}.`);
+                    return ok({ action, success: true, threadId: String(target), ...result });
                 }
 
                 if (action === "pin_message") {
@@ -5244,18 +5643,26 @@ export function registerTools(
                                     "a group id (a 1-1 conversation's id is the other person's uid).",
                             );
                         }
-                        return ok({ action, ...info });
+                        const { avatarMembers } = info.avatar ? {} : groupFace(gid, ownIdOf(api) || null);
+                        if (avatarMembers) askGroupFaces(api, [String(gid)], { ownId: ownIdOf(api) || null });
+                        return ok({ action, ...info, ...(avatarMembers && { avatarMembers }) });
                     }
                     case "create": {
                         const made = createdGroupFrom(await api.createGroup({ name: groupName, members }), members);
                         if (!made.groupId)
                             return err("Zalo did not return a group id; the group may not have been created.");
+                        // Which one it is, is not told where hidden chats are not.
+                        if (made.existed && isHiddenThread(made.groupId))
+                            return err(
+                                "No group was made: Zalo gave one these people already have, and this server does not show it.",
+                            );
                         return ok({
                             action,
                             groupId: made.groupId,
                             name: groupName,
                             added: made.added,
                             failed: made.failed,
+                            ...(made.existed && { existed: true }),
                             ...(made.reasons && { reasons: made.reasons }),
                         });
                     }

@@ -80,7 +80,7 @@ Guarded actions are marked (G). Required arguments follow each action.
 
 ## zalo_note
 
-`create` (`groupId`, `title`, `pin?`), `edit` (`groupId`, `noteId`, `title`), `remove` (G; `groupId`, `noteId`), `list` (`groupId`: notes, pinned messages and polls; or a DM's `threadId`: its pins), `pin_item` / `unpin_item` (`groupId`, `noteId` = the item's id, `kind?` note, poll or reminder), `pin_message` / `unpin_message` (`msgId` of a cached text, photo, GIF, doodle, video, file or link, `threadId?`).
+`create` (`groupId`, `title`, `pin?`), `edit` (`groupId`, `noteId`, `title`), `remove` (G; `groupId`, `noteId`), `list` (`groupId`: notes, pinned messages and polls; or a DM's `threadId`: its pins), `pin_item` / `unpin_item` (`groupId`, `noteId` = the item's id, `kind?` note, poll or reminder), `pin_message` / `unpin_message` (`msgId` of a cached text, photo, GIF, doodle, video, file or link, `threadId?`). `star` / `unstar` (`msgId`, or `msgIds` for an album): the owner's own mark, kept on this machine; list them with `zalo_search_messages` `{starred: true}`. `pin_top` (`msgId`, or `groupId`, `noteId`, `kind?`): make that pin the first one, for everyone.
 
 ## zalo_reminder
 

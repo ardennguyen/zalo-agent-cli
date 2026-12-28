@@ -232,6 +232,17 @@ const CASES = [
         },
     },
     {
+        name: "sendMessage/quote-part-dm",
+        method: "sendMessage",
+        args: [{ msg: "a reply", quote: { ...QUOTE, part: { start: 2, len: 3 } } }, USER, 0],
+        fixture: sent,
+        check(own) {
+            const p = own.requests[0].params;
+            assert.deepEqual(JSON.parse(p.qmsgPartialQuote), { pos: 2, len: 3 });
+            assert.equal(p.qmsg, QUOTE.content, "the whole text goes with it");
+        },
+    },
+    {
         name: "sendMessage/quote-group",
         method: "sendMessage",
         args: [{ msg: "a reply", quote: QUOTE }, GROUP, 1],
@@ -239,6 +250,7 @@ const CASES = [
         check(own) {
             const p = own.requests[0].params;
             assert.equal(own.requests[0].path, "/api/group/quote");
+            assert.equal(p.qmsgPartialQuote, undefined, "quoted whole");
             assert.deepEqual(JSON.parse(p.qmsgAttach), QUOTE.propertyExt);
             reportsWireId(own, (r) => r.message.cliMsgId);
         },

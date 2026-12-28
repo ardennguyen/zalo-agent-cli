@@ -65,6 +65,7 @@ function stored(over) {
     return getMessageForAction(d.msgId);
 }
 let ids = 200;
+const DAY = 24 * 60 * 60_000;
 const nextId = () => String(++ids);
 /** Stores it under an id of its own, for a test that stores several. */
 const storedNew = (over) => stored({ msgId: nextId(), ...over });
@@ -242,6 +243,62 @@ describe("fields a message has only when set", () => {
     });
 });
 
+describe("details: cards with stickers, and stickers sent as a picture", () => {
+    const offer = (list) => [{ actionId: "action.open.sendsticker", data: JSON.stringify({ stickerList: list }) }];
+    const card = (content) => messageDetails(stored({ msgType: "chat.ecard", content })).ecard;
+    const list = [{ id: 301, catId: 30, type: 7 }];
+    const stickers = [{ stickerId: "301", catId: "30", type: 7 }];
+
+    it("a new friend's card, a birthday's with whose it is, and any other that offers stickers", () => {
+        const content = {
+            type: "2",
+            title: "New friend",
+            description: "Say hello",
+            href: "https://example.com/a.png",
+            params: JSON.stringify({ actions: offer(list) }),
+        };
+        assert.deepEqual(card(content), {
+            kind: "friend",
+            title: "New friend",
+            text: "Say hello",
+            picture: "https://example.com/a.png",
+            userId: null,
+            stickers,
+        });
+        const params = JSON.stringify({ descInfo: [{ uid: "400" }], actions: offer(list) });
+        const birthday = card({ ...content, type: "1", params });
+        assert.deepEqual([birthday.kind, birthday.userId, birthday.stickers], ["birthday", "400", stickers]);
+        assert.equal(card({ ...content, type: "9" }).kind, "stickers");
+    });
+
+    it("no `ecard` for a card without stickers, or a button that cannot be read", () => {
+        assert.equal(card({ type: "9", title: "Note", params: "{}" }), undefined);
+        const broken = [{ actionId: "action.open.sendsticker", data: "{" }];
+        assert.equal(card({ type: "9", title: "Note", params: JSON.stringify({ actions: broken }) }), undefined);
+    });
+
+    it("a sticker sent as a picture says so beside its `media`; another picture does not", () => {
+        const content = {
+            href: "https://example.com/s.jpg",
+            params: JSON.stringify({
+                width: 200,
+                height: 180,
+                contentId: "c1",
+                webp: { url: "https://example.com/s.webp" },
+            }),
+        };
+        const of = (over) => messageDetails(stored({ msgType: "chat.photo", content, ...over }));
+        assert.deepEqual(of({ propertyExt: { type: 3 } }).photoSticker, {
+            id: "c1",
+            url: "https://example.com/s.jpg",
+            webpUrl: "https://example.com/s.webp",
+            width: 200,
+            height: 180,
+        });
+        assert.equal(of({ msgId: "102" }).photoSticker, undefined);
+    });
+});
+
 describe("details: the parts a screen draws", () => {
     it("a photo: address, small picture and size", () => {
         const row = stored({
@@ -289,7 +346,43 @@ describe("details: the parts a screen draws", () => {
                 params: JSON.stringify({ fileExt: "PDF", fileSize: "10", fType: 2 }),
             },
         });
-        assert.deepEqual(messageDetails(row).file, { name: "report.pdf", ext: "pdf", folder: true });
+        assert.deepEqual(messageDetails(row).file, {
+            name: "report.pdf",
+            ext: "pdf",
+            url: "https://file.example.invalid/x",
+            keptUntil: SENT_AT + 14 * DAY,
+            folder: true,
+        });
+    });
+
+    it("a file says until when Zalo keeps it: 14 days, one over 100 MB 7", () => {
+        const until = (bytes) =>
+            messageDetails(
+                storedNew({
+                    msgType: "share.file",
+                    content: {
+                        title: "a.zip",
+                        href: "https://f.example.invalid/a",
+                        params: JSON.stringify({ fileSize: String(bytes) }),
+                    },
+                }),
+            ).file.keptUntil;
+        const big = 100 * 1024 * 1024;
+        assert.deepEqual(
+            [until(10), until(big), until(big + 1)],
+            [14, 14, 7].map((d) => SENT_AT + d * DAY),
+        );
+    });
+
+    it("a file's address is the one Zalo sent, whatever the file is; null when there is none, and only in the details", () => {
+        const file = (href) =>
+            storedNew({ msgType: "share.file", content: { title: "a.jxl", href, params: '{"fileExt":"jxl"}' } });
+        const sent = "https://photo.example.invalid/jxl/a.jxl";
+        assert.equal(messageDetails(file(sent)).file.url, sent);
+        for (const none of ["", undefined, "file:///c:/a.jxl", "javascript:alert(1)"])
+            assert.equal(messageDetails(file(none)).file.url, null);
+        assert.equal(JSON.stringify(messageExtras(file(sent))).includes(sent), false);
+        assert.deepEqual(messageDetails({ ...file(sent), type: "deleted" }), {});
     });
 
     it("a link: the page's title apart from the words sent with it", () => {

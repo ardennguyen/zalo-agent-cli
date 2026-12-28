@@ -3,7 +3,7 @@
  * zalo_conversation's `hidden`, `hide`, `unhide`, `hidden_pin`, `hidden_pin_reset`), as Zalo does them:
  *
  * - listing needs the PIN; without it only the count and whether a PIN is set are given;
- * - hiding needs a PIN to be set (Zalo asks for one first); unhiding needs the PIN, as opening a hidden chat does;
+ * - hiding needs a PIN to be set, and asks it; unhiding needs the PIN, as opening a hidden chat does;
  * - changing the PIN needs the current one (when set) and the new one twice;
  * - removing the PIN (`reset`) needs no PIN, and then the device that asked deletes every hidden conversation through
  *   the ordinary delete, which Zalo syncs to the other devices.
@@ -48,7 +48,7 @@ export async function changeHiddenPin(api, set, { pin, newPin, newPin2 }) {
         if (!r.ok) {
             return {
                 ok: false,
-                retry: r.reason !== "locked",
+                retry: true,
                 message: `Current PIN: ${pinFailureLine(r)}`,
                 failure: { ...pinFailure(r), secret: "current-pin" },
             };

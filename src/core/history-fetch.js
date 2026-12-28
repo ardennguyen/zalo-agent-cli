@@ -36,8 +36,11 @@
  * insert-if-absent, so a message
  * zalo.db already holds is left exactly as it is.
  */
-import { getMessageForAction, getMessagesAround, getOldestCachedMsgId } from "./db.js";
+import { getMessageById, getMessageForAction, getMessagesAround, getOldestCachedMsgId } from "./db.js";
+import { closeHole, holeAbove, holeBelow, holesOf, noteFill, noteRefusal, noteStretch } from "./history-holes.js";
 import { storeHistoryMessage } from "./live-store.js";
+import { classifyServerError, errorCodeOf, errorReason } from "../zalo/errors.js";
+import { RATE_LIMITED_CODE } from "../zalo/paging.js";
 
 /** THREAD_TYPE.Group */
 const THREAD_GROUP = 1;
@@ -120,7 +123,8 @@ function wanted(v) {
 export const AROUND_LIMIT = 50;
 
 /**
- * The cached messages around one of a conversation's, itself included, oldest first.
+ * The cached messages around one of a conversation's, itself included, oldest first. They end at a hole
+ * (./history-holes.js), with `hasOlder` or `hasNewer`: what is stored behind it is no neighbor.
  *
  * @param {string} threadId
  * @param {string} msgId
@@ -134,10 +138,16 @@ export function cachedAround(threadId, msgId, limit = AROUND_LIMIT) {
     const newer = limit - 1 - older;
     // One more on each side says whether the conversation goes on there.
     const around = getMessagesAround(threadId, row, older + 1, newer + 1);
-    const hasOlder = around.before.length > older;
-    const hasNewer = around.after.length > newer;
-    const before = hasOlder ? around.before.slice(1) : around.before;
-    return { rows: [...before, row, ...around.after.slice(0, newer)], hasOlder, hasNewer };
+    const at = Number(row.timestamp);
+    const below = holeBelow(threadId, at, { refused: true })?.to.ts ?? -Infinity;
+    const above = holeAbove(threadId, at + 1, { refused: true })?.from.ts ?? Infinity;
+    const before = older ? around.before.slice(-older).filter((r) => Number(r.timestamp) >= below) : [];
+    const after = around.after.slice(0, newer).filter((r) => Number(r.timestamp) <= above);
+    return {
+        rows: [...before, row, ...after],
+        hasOlder: around.before.length > before.length,
+        hasNewer: around.after.length > after.length,
+    };
 }
 
 /** Whether a conversation is this session's My Documents. */
@@ -146,6 +156,39 @@ function isMyDocuments(api, threadId) {
         return String(api.getContext().loginInfo?.send2me_id ?? "") === threadId;
     } catch {
         return false;
+    }
+}
+
+/** Zalo answered, and would not give it: not a request that got no answer, nor one of too many. */
+function refusedByZalo(e) {
+    const code = errorCodeOf(e);
+    const status = Number(e?.status) || 0;
+    return (code !== null || status > 0) && code !== RATE_LIMITED_CODE && status !== 429;
+}
+
+/**
+ * Zalo will not give these messages, now or in a moment: a group that was left, a request it does not take. Not a
+ * limit, nor a session, a server or a connection in trouble, after which the same request may well be answered.
+ */
+function refusedForGood(e) {
+    if (e?.noStore) return true;
+    if (!refusedByZalo(e) || errorReason(errorCodeOf(e)) === "rate_limited") return false;
+    if (classifyServerError(errorCodeOf(e)).kind !== "unknown") return false;
+    const status = Number(e?.status) || 0;
+    return status < 500 && status !== 401 && status !== 408;
+}
+
+/**
+ * The page of the store with a message and its neighbors on both sides. Where Zalo refuses that request, the page that
+ * ends with the message: the same one a scroll up asks for, from just after it.
+ */
+async function pageAround(api, thread, msgId, { count, myDocuments }) {
+    const { getOlderGroupMessages, getStoredMessagesAround } = await import("../zalo/custom/group-history.js");
+    try {
+        return await getStoredMessagesAround(api, thread, msgId, { count, myDocuments });
+    } catch (e) {
+        if (!refusedByZalo(e)) throw e;
+        return getOlderGroupMessages(api, thread, String(BigInt(msgId) + 1n));
     }
 }
 
@@ -159,13 +202,18 @@ async function fetchAround(api, thread, type, msgId, { limit, cache, onProgress 
     if (type !== THREAD_GROUP && !own) {
         return { frames: [], source: "none", cached: cache, added: 0, untouched: 0, filtered: false, ...none };
     }
-    const { getStoredMessagesAround, CM_PAGE_SIZE } = await import("../zalo/custom/group-history.js");
+    const { CM_PAGE_SIZE } = await import("../zalo/custom/group-history.js");
     const count = Math.min(Number.isFinite(limit) ? limit : AROUND_LIMIT, CM_PAGE_SIZE);
-    const got = await getStoredMessagesAround(api, thread, msgId, { count, myDocuments: own });
+    const got = await pageAround(api, thread, msgId, { count, myDocuments: own });
     const frames = got.groupMsgs.map((m) => ({ threadId: thread, type, data: m.data }));
     onProgress({ phase: "store", detail: `Fetched ${frames.length} message(s) around ${msgId}.` });
     let added = 0;
-    if (cache) for (const f of frames) if (storeHistoryMessage(f).stored) added++;
+    if (cache) {
+        const ids = frames.map((f) => String(f.data.msgId));
+        const held = new Set(ids.filter((id) => getMessageById(id)));
+        for (const f of frames) if (storeHistoryMessage(f).stored) added++;
+        noteStretch(thread, ids, held);
+    }
     return {
         frames,
         source: "store",
@@ -224,12 +272,13 @@ function knownEnd(api, thread, anchor, now) {
  * @param {object} api
  * @param {string} threadId
  * @param {number} threadType
- * @param {{now?: number}} [opts]
+ * @param {{now?: number, before?: number|null}} [opts] - `before`: the reader holds everything from there on
  * @returns {boolean}
  */
-export function mayHaveOlder(api, threadId, threadType, { now = Date.now() } = {}) {
+export function mayHaveOlder(api, threadId, threadType, { now = Date.now(), before = null } = {}) {
     const thread = String(threadId);
     if (!hasStore(api, thread, threadType)) return false;
+    if (holeBelow(thread, before)) return true;
     return knownEnd(api, thread, getOldestCachedMsgId(thread), now) === null;
 }
 
@@ -253,21 +302,28 @@ export function olderEnd(api, threadId, { now = Date.now() } = {}) {
  * history of it that a client can read). An answer that nothing older follows is remembered for {@link OLDER_END_MS},
  * so a caller that repeats itself does not repeat the request.
  *
+ * With a hole below `before` (./history-holes.js) the page is the one that goes on into it, from its newer side. Stored
+ * messages follow behind a hole, so `end` is null then.
+ *
  * @param {object} api - a logged-in session; no socket is needed
  * @param {string} threadId
  * @param {number} threadType
- * @param {{now?: number}} [opts]
- * @returns {Promise<{asked: boolean, added: number, hasMore: boolean, end: null|"none"|"withheld"|"kept-out"}>}
+ * @param {{now?: number, before?: number|null}} [opts] - `before`: the reader holds everything from there on (null: from
+ *   the newest message)
+ * @returns {Promise<{asked: boolean, added: number, hasMore: boolean, end: null|"none"|"withheld"|"kept-out",
+ *   filled?: boolean, refused?: string}>} `filled`: a hole became smaller or was closed; `refused`: Zalo would not fill it,
+ *   in its words, and for a while the stored messages behind it are read without it
  *   `end`: why nothing older follows: Zalo has none, Zalo withholds them (older than this login), or this device does
  *   not keep them (from before the conversation was deleted here, or purged)
- * @throws {Error} when Zalo refuses, or the messages cannot be written
+ * @throws {Error} when Zalo refuses and there is no hole, gives no answer, or the messages cannot be written
  */
-export async function fetchOlder(api, threadId, threadType, { now = Date.now() } = {}) {
+export async function fetchOlder(api, threadId, threadType, { now = Date.now(), before = null } = {}) {
     const thread = String(threadId);
     if (!hasStore(api, thread, threadType)) return { asked: false, added: 0, hasMore: false, end: "none" };
     const type = Number(threadType) === THREAD_GROUP ? THREAD_GROUP : 0;
-    const anchor = getOldestCachedMsgId(thread);
-    const known = knownEnd(api, thread, anchor, now);
+    const hole = holeBelow(thread, before);
+    const anchor = hole ? hole.to.id : getOldestCachedMsgId(thread);
+    const known = hole ? null : knownEnd(api, thread, anchor, now);
     if (known) return { asked: false, added: 0, hasMore: false, end: known };
 
     const { getOlderGroupMessages, NEWEST_MSG_ID } = await import("../zalo/custom/group-history.js");
@@ -276,7 +332,17 @@ export async function fetchOlder(api, threadId, threadType, { now = Date.now() }
     // An earlier page that came back empty said where to go on; else from the oldest message held.
     const goOn = last && !last.end && last.anchor === anchor ? last.cursor : null;
     const from = goOn ?? anchor ?? NEWEST_MSG_ID;
-    const page = await getOlderGroupMessages(api, thread, from, { old: last?.old === true });
+    let page;
+    try {
+        page = await getOlderGroupMessages(api, thread, from, {
+            // A hole is read from its own place: what was said further back does not count there.
+            old: last?.old === true && (!hole || last.anchor === anchor),
+        });
+    } catch (e) {
+        if (!hole || !refusedForGood(e)) throw e;
+        noteRefusal(thread, hole, "older", e.message);
+        return { asked: true, added: 0, hasMore: true, end: null, refused: e.message };
+    }
 
     let added = 0;
     let deletedHere = false;
@@ -285,6 +351,22 @@ export async function fetchOlder(api, threadId, threadType, { now = Date.now() }
         if (r.failed) throw new Error(`the messages Zalo returned could not be stored: ${r.reason}`);
         if (r.stored) added++;
         else if (/delete marker/.test(r.reason ?? "")) deletedHere = true;
+    }
+    if (hole) {
+        const ids = page.groupMsgs.map((m) => String(m.data.msgId));
+        const smaller = noteFill(thread, hole, "older", ids);
+        const goesOn = !ids.length && page.more && BigInt(page.cursor) > BigInt(hole.from.id);
+        // Nothing came, or nothing of it may be kept here: Zalo has no more for this place.
+        const done = page.filtered || deletedHere || (!smaller && !goesOn);
+        if (done) closeHole(thread, hole);
+        const left = holesOf(thread).find((h) => h.from.id === hole.from.id);
+        olderState.delete(key);
+        // The next request starts from the oldest message that came, or where an empty page said to go on.
+        if (left) {
+            const cursor = goesOn ? page.cursor : null;
+            olderState.set(key, { anchor: left.to.id, cursor, old: page.old, end: null, at: now });
+        }
+        return { asked: true, added, hasMore: true, end: null, filled: smaller || done };
     }
     let end = null;
     if (page.filtered) end = "withheld";
@@ -298,6 +380,40 @@ export async function fetchOlder(api, threadId, threadType, { now = Date.now() }
     olderState.set(key, { anchor: getOldestCachedMsgId(thread), cursor, old: page.old, end, at: now });
     if (olderState.size > OLDER_KEPT) olderState.delete(olderState.keys().next().value);
     return { asked: true, added, hasMore: end === null, end };
+}
+
+/**
+ * Ask Zalo for the messages that follow a hole's older side (./history-holes.js), and cache them: one page, as Zalo
+ * asks for one when a person scrolls down from an old message they went to.
+ *
+ * @param {object} api - a logged-in session; no socket is needed
+ * @param {string} threadId - a conversation with a store ({@link hasStore})
+ * @param {number} threadType
+ * @param {import("./history-holes.js").Hole} hole
+ * @returns {Promise<{added: number, refused?: string}>} `refused`: as for {@link fetchOlder}
+ * @throws {Error} when Zalo gives no answer, or the messages cannot be written
+ */
+export async function fetchNewer(api, threadId, threadType, hole) {
+    const thread = String(threadId);
+    const type = Number(threadType) === THREAD_GROUP ? THREAD_GROUP : 0;
+    const { getNewerGroupMessages } = await import("../zalo/custom/group-history.js");
+    let page;
+    try {
+        page = await getNewerGroupMessages(api, thread, hole.from.id, { myDocuments: isMyDocuments(api, thread) });
+    } catch (e) {
+        if (!refusedForGood(e)) throw e;
+        noteRefusal(thread, hole, "newer", e.message);
+        return { added: 0, refused: e.message };
+    }
+    let added = 0;
+    for (const m of page.groupMsgs) {
+        const r = storeHistoryMessage({ threadId: thread, type, data: m.data });
+        if (r.failed) throw new Error(`the messages Zalo returned could not be stored: ${r.reason}`);
+        if (r.stored) added++;
+    }
+    const ids = page.groupMsgs.map((m) => String(m.data.msgId));
+    if (!noteFill(thread, hole, "newer", ids)) closeHole(thread, hole);
+    return { added };
 }
 
 /**

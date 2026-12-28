@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { SecurePage } from "../../src/core/secure-page.js";
-import { SECURE_TEXT, failureVi } from "../../src/core/secure-page-view.js";
+import { SECURE_TEXT, failureVi, formView } from "../../src/core/secure-page-view.js";
 import { KIT_STYLE, LANGUAGE_SCRIPT, LANG_STORAGE_KEY, bi, esc, requestedLang } from "../../src/utils/page-kit.js";
 import { startQrServer } from "../../src/utils/qr-http-server.js";
 import { qrPng } from "../../src/zalo/qr-image.js";
@@ -290,19 +290,34 @@ describe("the secure pages speak English and Vietnamese, with one look", () => {
     });
 });
 
+describe("a locked PIN", () => {
+    const ticket = { kind: "pin", token: "t", expiresAt: 0, description: "x" };
+
+    it("the page says how long is left, counts it down, and keeps the form", () => {
+        const v = formView(ticket, null, { lockedMs: 61_000 });
+        assert.match(v.body, /data-lock-ms="61000"/);
+        assert.match(v.body, /Vui lòng nhập lại sau 01:01/);
+        assert.match(v.body, /<form/);
+        assert.match(v.script, /data-lock-ms/);
+        assert.doesNotThrow(() => new Function(v.script));
+        const open = formView(ticket);
+        assert.deepEqual([open.body.includes("data-lock-ms"), open.script], [false, undefined]);
+    });
+});
+
 describe("failed checks in Vietnamese", () => {
     it("PIN, approver password, the current and the new PIN", () => {
         assert.equal(
             failureVi({ secret: "pin", reason: "wrong", failures: 1, retryAfterMs: 0 }),
-            "Mã PIN không đúng (sai 1 lần). Vui lòng thử lại.",
+            "Mã PIN không đúng. Vui lòng thử lại.",
         );
         assert.equal(
-            failureVi({ secret: "pin", reason: "wrong", failures: 7, retryAfterMs: 30_000 }),
-            "Mã PIN không đúng (sai 7 lần liên tiếp). Vui lòng thử lại. Hãy đợi 30 giây trước khi thử lại.",
+            failureVi({ secret: "pin", reason: "wrong", failures: 6, retryAfterMs: 180_000 }),
+            "Nhập sai quá số lần quy định. Vui lòng nhập lại sau 03:00",
         );
         assert.equal(
             failureVi({ secret: "pin", reason: "locked", retryAfterMs: 59_001 }),
-            "Nhập sai quá số lần quy định. Vui lòng nhập lại sau 60 giây.",
+            "Nhập sai quá số lần quy định. Vui lòng nhập lại sau 01:00",
         );
         assert.equal(
             failureVi({ secret: "password", reason: "locked", retryAfterMs: 5000 }),

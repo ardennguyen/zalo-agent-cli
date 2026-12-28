@@ -9,8 +9,9 @@
  *   private field, and is used only to check a PIN. It is never written, logged or returned.
  * - A mirror of the thread ids alone (`hidden-threads.json` in the account folder) lets a command that has no
  *   session (`msg search`) still leave hidden threads out.
- * - A wrong PIN counts toward a lockout, as in Zalo: after 6 failures, each further try waits a growing back-off.
- *   The state file (`hidden-pin-lockout.json`) holds only counts and times.
+ * - A wrong PIN counts toward a lockout, as in Zalo: the 6th in a row locks the PIN for 3 minutes, then 6 more tries,
+ *   the next lock 6 minutes, then 9, until a right one. The state file (`hidden-pin-lockout.json`) holds only counts
+ *   and times.
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -19,7 +20,9 @@ import { readSealedJson, scopeOfDir, writeSealedJson } from "./keystore/index.js
 import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 
-/** Failures before the back-off starts (Zalo's count). */
+/** Wrong PINs in a row that lock it, and how long the first lock is; each further one is that much longer (Zalo's). */
+const PIN_LOCK_MS = 3 * 60_000;
+/** Zalo's count; the approver password's back-off (src/core/approval.js) starts there too. */
 export const PIN_FREE_TRIES = 6;
 /** The first back-off, doubled for each further failure, capped at PIN_MAX_BACKOFF_MS. */
 export const PIN_BASE_BACKOFF_MS = 30_000;
@@ -70,7 +73,7 @@ function writeJson(dir, name, value) {
 }
 
 /**
- * The back-off after `failures` wrong PINs, in ms (0 while fewer than PIN_FREE_TRIES).
+ * The approver password's back-off after `failures` wrong ones, in ms (0 while fewer than PIN_FREE_TRIES).
  *
  * @param {number} failures
  * @returns {number}
@@ -228,10 +231,15 @@ export class HiddenChats {
 
     #lockout() {
         const s = this.stateDir ? readJson(join(this.stateDir, LOCKOUT_FILE)) : this._lockoutMem;
-        return {
-            failures: Number.isInteger(s?.failures) ? s.failures : 0,
-            lastFailureAt: Number.isFinite(s?.lastFailureAt) ? s.lastFailureAt : 0,
+        const state = {
+            failures: Number.isInteger(s?.failures) ? Math.min(s.failures, PIN_FREE_TRIES) : 0,
+            lockedUntil: Number.isFinite(s?.lockedUntil) ? s.lockedUntil : 0,
+            locks: Number.isInteger(s?.locks) ? s.locks : 0,
         };
+        // A lock that is over gives the tries back.
+        return state.failures >= PIN_FREE_TRIES && state.lockedUntil <= this.now()
+            ? { ...state, failures: 0, lockedUntil: 0 }
+            : state;
     }
 
     #saveLockout(state) {
@@ -239,11 +247,10 @@ export class HiddenChats {
         else this._lockoutMem = state;
     }
 
-    /** How long until a PIN may be tried again, in ms (0 = now), and the failures so far. */
+    /** How long until a PIN may be tried again, in ms (0 = now), and the failures since the last lock. */
     lockoutStatus() {
-        const { failures, lastFailureAt } = this.#lockout();
-        const wait = pinBackoffMs(failures);
-        const retryAfterMs = Math.max(0, lastFailureAt + wait - this.now());
+        const { failures, lockedUntil } = this.#lockout();
+        const retryAfterMs = Math.max(0, lockedUntil - this.now());
         return { failures, retryAfterMs, triesBeforeBackoff: Math.max(0, PIN_FREE_TRIES - failures) };
     }
 
@@ -262,13 +269,22 @@ export class HiddenChats {
         const given = Buffer.from(createHash("md5").update(text).digest("hex"));
         const expected = Buffer.from(this.#hash);
         if (given.length === expected.length && timingSafeEqual(given, expected)) {
-            if (status.failures) this.#saveLockout({ failures: 0, lastFailureAt: 0 });
+            const { failures, locks } = this.#lockout();
+            if (failures || locks) this.#saveLockout({ failures: 0, lockedUntil: 0, locks: 0 });
             return { ok: true };
         }
         const failures = status.failures + 1;
-        this.#saveLockout({ failures, lastFailureAt: this.now() });
-        return { ok: false, reason: "wrong", failures, retryAfterMs: pinBackoffMs(failures) };
+        const locks = this.#lockout().locks + (failures >= PIN_FREE_TRIES ? 1 : 0);
+        const retryAfterMs = failures >= PIN_FREE_TRIES ? locks * PIN_LOCK_MS : 0;
+        this.#saveLockout({ failures, lockedUntil: retryAfterMs ? this.now() + retryAfterMs : 0, locks });
+        return { ok: false, reason: "wrong", failures, retryAfterMs };
     }
+}
+
+/** A wait as minutes and seconds, "03:00", as the PIN page counts it down. */
+export function waitClock(ms) {
+    const s = Math.max(0, Math.ceil((ms ?? 0) / 1000));
+    return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
 /**
@@ -278,18 +294,15 @@ export class HiddenChats {
  * @returns {string}
  */
 export function pinFailureLine(r) {
+    if (r.reason === "locked" || r.retryAfterMs > 0)
+        return `Too many wrong PINs: try again in ${waitClock(r.retryAfterMs)}.`;
     switch (r.reason) {
         case "no-pin":
             return "This account has no hidden-chat PIN set; set one first (on the phone, or with `conv hidden-pin`).";
         case "shape":
             return "The PIN is 4 digits.";
-        case "locked":
-            return `Too many wrong PINs: try again in ${Math.ceil((r.retryAfterMs ?? 0) / 1000)} s.`;
         default:
-            return (
-                `Wrong PIN (${r.failures} failed${r.failures === 1 ? "" : " in a row"}).` +
-                (r.retryAfterMs ? ` Wait ${Math.ceil(r.retryAfterMs / 1000)} s before the next try.` : "")
-            );
+            return "Wrong PIN. Try again.";
     }
 }
 
@@ -305,8 +318,19 @@ export function pinFailure(r) {
 }
 
 /**
- * The conversation ids a raw read (`zalo_read`, `read run`) names in its args (`uid`, `groupId`, `threadId`, `tId`, and the id lists
- * `group`/`oneone`/`items`/`data`), so a hidden conversation can be refused before Zalo is asked.
+ * A failed PIN check as a secure page's `onSubmit` answers it: the form stays, to be typed again (after the wait).
+ *
+ * @param {{reason: string, retryAfterMs?: number, failures?: number}} r
+ * @returns {{status: "retry", message: string, failure: object}}
+ */
+export function pinRefusal(r) {
+    return { status: "retry", message: pinFailureLine(r), failure: pinFailure(r) };
+}
+
+/**
+ * The conversation ids a raw read or write (`zalo_read`, `zalo_write`, `read run`) names in its args (`uid`, `groupId`, `threadId`, `tId`,
+ * the id lists `group`/`oneone`/`items`/`data`, and those a label takes: `conversations`/`add`/`remove`), so a hidden or held
+ * conversation can be refused before Zalo is asked. A group named with Zalo's `g` in front is given by its id.
  *
  * @param {object|undefined} args
  * @returns {string[]}
@@ -323,9 +347,25 @@ export function readThreadIds(args) {
             for (const k of ["tId", "threadId", "id", "uid", "groupId", "toid"]) take(v[k]);
             return;
         }
-        out.push(String(v));
+        out.push(hiddenKey(v));
     };
-    for (const k of ["uid", "groupId", "threadId", "tId", "group", "oneone", "items", "data", "toid"]) take(args?.[k]);
+    for (const k of [
+        "uid",
+        "groupId",
+        "groupIds",
+        "threadId",
+        "tId",
+        "group",
+        "oneone",
+        "items",
+        "data",
+        "toid",
+        "toId",
+        "conversations",
+        "add",
+        "remove",
+    ])
+        take(args?.[k]);
     return out;
 }
 

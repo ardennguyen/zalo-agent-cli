@@ -141,6 +141,18 @@ function partsOf(row) {
     };
 }
 
+/** What a sticker sent as a picture carries beside its addresses, without which it arrives as a plain picture. */
+function stickerPictureFields(p) {
+    const webp = objectOf(p.webp);
+    if (!webp.url) return {};
+    return {
+        ...(p.contentId && { contentId: p.contentId }),
+        thumb_width: p.thumb_width || p.width,
+        thumb_height: p.thumb_height || p.height,
+        webp: JSON.stringify({ ...webp, width: webp.width || p.width, height: webp.height || p.height }),
+    };
+}
+
 /**
  * The content of a forward that goes by address, as the forward endpoint takes it for each kind.
  *
@@ -175,6 +187,7 @@ export function forwardMediaInfo(row) {
                 hdSize: p.hdSize ?? "",
                 thumbSize: p.thumbSize ?? "",
                 ...(p.fdata && { fdata: p.fdata }),
+                ...stickerPictureFields(p),
             };
             return { msgType: FORWARD_TYPE.PHOTO, info };
         }

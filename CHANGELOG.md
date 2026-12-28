@@ -28,6 +28,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   stretches are read as neighbors; when it cannot be asked, the page ends there with `hasMore: true` and a `note`.
   A `gallery` waits at such a place too, so an item from between is not left out. Nothing changes for a 1-1 conversation:
   Zalo keeps no history of it.
+- **`zalo_view_media` gives a sticker to a client that asks for a link or a file.** A sticker is fetched and not stored, so it
+  has neither; the call was refused. Its picture now comes inline instead, where the server allows inline media.
 
 ## [4.9.0] — 2026-12-28
 

@@ -34,7 +34,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **More on a row of the conversation list** (`include: ["state"]`): `urgent` (the highest mark among its unread messages), `reaction` (the newest one somebody gave a message of the
   account that it has not looked at yet: `{msgId, userId, name, icon, at}`), `community`, and `muteExcept` (what a muted group still tells: `me`, `all`, `reminders`).
 - **Two lists over every conversation:** `zalo_search_messages` `focus: "mentions"` (messages that name the account or everyone, or are important or urgent) and `focus: "reactions"`
-  (its own messages others reacted to, with who gave what), from the cache.
+  (its own messages others reacted to, with who gave what), from the cache. A row of the first says `readOnZalo`, one of the second `reaction` (`{userId, name, icon, at, seen}`, the newest, which
+  the list is sorted by); `readOnZalo` and `seen` are left out when not known.
 - **A group by a member's name:** `zalo_search_threads` with `members: true` adds the groups with a member of that name (`member: {userId, name}`).
 - **`zalo_group` `create` says `existed: true`** when Zalo gave the group these people already have instead of a new one. A hidden one is not named: the call is refused.
 - **Phone look-ups used up:** the refusal of `zalo_lookup_user` has `structuredContent.retryAt`, until when, if Zalo said it.

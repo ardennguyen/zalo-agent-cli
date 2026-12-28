@@ -8,7 +8,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { closeDb, getMessageById, initDb, insertMessage, upsertReaction } from "../../src/core/db.js";
+import {
+    closeDb,
+    getMessageById,
+    initDb,
+    insertMessage,
+    recordReactionMark,
+    recordReadWatermark,
+    upsertReaction,
+} from "../../src/core/db.js";
 import { focusPage } from "../../src/core/focus-lists.js";
 import { canStar, messageDetails } from "../../src/core/message-extras.js";
 import { star, starredAt, starredPage, unstar } from "../../src/core/stars.js";
@@ -89,6 +97,61 @@ describe("the messages that ask for the account, and its own others reacted to",
         assert.deepEqual(ids(page()), ["11", "12"]);
         const first = page({ limit: 1 });
         assert.deepEqual([ids(first), ids(page({ limit: 1, cursor: first.nextCursor }))], [["11"], ["12"]]);
+    });
+});
+
+describe("what a row of these lists says beside its message", () => {
+    const OWN = "100";
+    const add = (msgId, senderId, threadId, raw = {}) =>
+        insertMessage({
+            msgId,
+            threadId,
+            senderId,
+            text: "x",
+            type: "text",
+            timestamp: Number(msgId),
+            raw_data: JSON.stringify(raw),
+        });
+
+    it("mentions: whether it was read, only where that is known, never of the account's own", () => {
+        const urgent = { urgency: 1 };
+        for (const [msgId, from, thread] of [
+            ["11", "200", "7"],
+            ["13", "200", "7"],
+            ["10", OWN, "7"],
+            ["12", "200", "8"],
+        ])
+            add(msgId, from, thread, urgent);
+        recordReadWatermark({ threadId: "7", msgId: "12", ts: 12 });
+        const said = focusPage("mentions", { ownId: OWN }).hits.map((h) => [h.row.msgId, h.beside]);
+        assert.deepEqual(said, [
+            ["13", { readOnZalo: false }],
+            ["12", {}],
+            ["11", { readOnZalo: true }],
+            ["10", {}],
+        ]);
+    });
+
+    it("reactions: the newest one with its time, and whether it was looked at, only where that is known", () => {
+        const tap = (msgId, threadId, userId, icon, timestamp, reactId) =>
+            upsertReaction({ msgId, threadId, userId, icon, timestamp, reactId });
+        const of = () =>
+            Object.fromEntries(
+                focusPage("reactions", { ownId: OWN }).hits.map((h) => [h.row.msgId, h.beside.reaction]),
+            );
+        add("11", OWN, "7");
+        add("12", OWN, "7");
+        add("13", OWN, "8");
+        tap("11", "7", "200", "/-heart", 500, "50");
+        tap("11", "7", "300", ":>", 600, "60");
+        tap("11", "7", OWN, "/-strong", 700, "70");
+        tap("12", "7", "200", "/-heart", 800, "80");
+        tap("13", "8", "200", "/-heart", 900);
+        assert.deepEqual(of()["11"], { userId: "300", name: null, icon: ":>", at: new Date(600).toISOString() });
+        recordReactionMark({ threadId: "7", column: "reactSeenId", msgId: "60" });
+        assert.deepEqual([of()["11"].seen, of()["12"].seen, "seen" in of()["13"]], [true, false, false]);
+        recordReadWatermark({ threadId: "7", msgId: "99", ts: 850 });
+        assert.equal(of()["12"].seen, true, "something later was read there");
     });
 });
 

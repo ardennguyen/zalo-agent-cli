@@ -4193,7 +4193,7 @@ export function registerTools(
                     timestamp: m.timestamp,
                     type: m.type,
                 });
-                const messages = page.hits.map(({ row: r, snippet, context: around }) => {
+                const messages = page.hits.map(({ row: r, snippet, context: around, beside }) => {
                     let cliMsgId = null;
                     try {
                         cliMsgId = cachedCliMsgId(r);
@@ -4218,6 +4218,8 @@ export function registerTools(
                         replyTo: cachedReplyTo(r),
                         // A list without a word is a gallery: what a screen shows of each item.
                         ...(!page.query && { ...messageExtras(r), ...messageDetails(r) }),
+                        // Of a `focus` list: the reaction it is sorted by, or whether the message was read.
+                        ...beside,
                         ...(around && { context: { before: around.before.map(lite), after: around.after.map(lite) } }),
                     };
                 });

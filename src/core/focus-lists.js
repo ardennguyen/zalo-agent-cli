@@ -2,8 +2,10 @@
  * Two lists over all conversations, as Zalo has them beside the search: the messages that ask for the account (they name
  * it or everyone, or were sent as important or urgent), and its own messages others reacted to. From the cache only.
  */
-import { focusRows, reactedRows } from "./db.js";
+import { focusRows, getConvState, newestReactionOn, reactedRows } from "./db.js";
 import { parseRawData } from "./cached-message.js";
+import { readOnZalo } from "./read-state.js";
+import { storedUserName } from "./stored-names.js";
 
 /** Entries of a page when the caller names no number. */
 export const FOCUS_PAGE = 30;
@@ -24,11 +26,42 @@ function asksFor(row, own) {
 }
 
 /**
+ * What a row of a list says beside its message, only what is known. `mentions`: `readOnZalo`, whether the account has
+ * read a message of somebody else, on any device. `reactions`: `reaction`, the newest one, which the list is sorted by;
+ * its `seen` is true once the account looked at it or read something later there, false when what Zalo reported as seen
+ * ends before it, and left out when neither is known.
+ *
+ * @returns {{readOnZalo?: boolean, reaction?: {userId: string, name: string|null, icon: string, at: string,
+ *   seen?: boolean}}}
+ */
+function beside(list, row, own, ownId) {
+    const state = getConvState(row.threadId) ?? {};
+    if (list === "mentions") {
+        const read = own.has(String(row.senderId)) ? null : readOnZalo(row.msgId, state.lastReadMsgId);
+        return read === null ? {} : { readOnZalo: read };
+    }
+    const given = newestReactionOn(row.msgId, ownId);
+    if (!given) return {};
+    const { name, source } = storedUserName(given.userId);
+    const later = Number(state.lastReadTs) >= given.timestamp;
+    const seen = later || readOnZalo(given.reactId, state.reactSeenId);
+    return {
+        reaction: {
+            userId: String(given.userId),
+            name: source === "uid" ? null : name,
+            icon: given.icon,
+            at: new Date(given.timestamp).toISOString(),
+            ...(seen !== null && { seen }),
+        },
+    };
+}
+
+/**
  * A page of one of the lists, shaped as a search page (./search.js `searchPage`).
  *
  * @param {"mentions"|"reactions"} list - `mentions`: newest message first; `reactions`: last reacted to first
  * @param {{ownId: string, threadId?: string, limit?: number, cursor?: string, excludeThreadIds?: Iterable<string>}} o
- * @returns {{hits: {row: object}[], hasMore: boolean, nextCursor: string|null}}
+ * @returns {{hits: {row: object, beside: object}[], hasMore: boolean, nextCursor: string|null}}
  * @throws {Error} for a cursor that is not one of this list
  */
 export function focusPage(list, { ownId, threadId, limit = FOCUS_PAGE, cursor, excludeThreadIds = [] }) {
@@ -49,7 +82,7 @@ export function focusPage(list, { ownId, threadId, limit = FOCUS_PAGE, cursor, e
         if (hidden.has(String(row.threadId)) || (list === "mentions" && !asksFor(row, own))) continue;
         if (hits.length === limit) return { hits, hasMore: true, nextCursor: `${mark}${last.at}_${last.msgId}` };
         const { at, ...message } = row;
-        hits.push({ row: message });
+        hits.push({ row: message, beside: beside(list, message, own, ownId) });
         last = { at, msgId: row.msgId };
     }
     return { hits, hasMore: false, nextCursor: null };

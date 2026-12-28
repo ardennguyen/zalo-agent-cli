@@ -4766,6 +4766,28 @@ export function newestReactionToOwn(threadId, ownId) {
 }
 
 /**
+ * The newest reaction somebody else gave a message: who, the icon, its time, and Zalo's id of that tap (null when it was
+ * stored without one).
+ *
+ * @param {string} msgId
+ * @param {string} ownId
+ * @returns {{userId: string, icon: string, timestamp: number, reactId: string|null}|null}
+ */
+export function newestReactionOn(msgId, ownId) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db
+        .prepare(
+            `SELECT userId, icon, timestamp, seen FROM reactions WHERE msgId = ? AND userId NOT IN ('0', ?)
+             ORDER BY timestamp DESC LIMIT 1`,
+        )
+        .get(String(msgId), String(ownId));
+    if (!row) return null;
+    const { seen, ...reaction } = row;
+    const last = tapsOf({ seen, timestamp: row.timestamp }).reduce((a, b) => (b[2] > a[2] ? b : a));
+    return { ...reaction, reactId: last[0] };
+}
+
+/**
  * Set only the name of a contact, creating the row when it is new and keeping its phone when it exists.
  * `upsertContact` replaces the phone too, which a caller that knows only the name must not do.
  *

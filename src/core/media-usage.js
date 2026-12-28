@@ -14,7 +14,7 @@
 import { readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { DATA_DIR, MEDIA_DIR, getAccountDir } from "./credentials.js";
-import { mediaFileAccount, readMediaHeader } from "./keystore/media-seal.js";
+import { mediaFileAccount, mediaFileState, readMediaHeader } from "./keystore/media-seal.js";
 import { accountMCPConfig, readMCPConfig, resolveAccountMCPConfig } from "../mcp/mcp-config.js";
 
 /** The version of this rule. A saved usage carries it (`mediaRule`); one without it was measured by 4.8 or older. */
@@ -135,6 +135,24 @@ export function accountOfFile(file) {
         return acct === undefined || acct === null ? null : String(acct);
     } catch {
         return null;
+    }
+}
+
+/**
+ * Whether a file is not this account's to delete: sealed for another account, or not provably its own. Asked right
+ * before each media file goes: a row can point into a folder several accounts save to.
+ *
+ * @param {string} file
+ * @param {string} ownId
+ * @returns {boolean}
+ */
+export function anothersFile(file, ownId) {
+    try {
+        if (mediaFileState(file) !== "sealed") return false;
+        return String(readMediaHeader(file).meta.acct) !== String(ownId);
+    } catch {
+        // A header that cannot be read names nobody: only what lies in the account's own folder is certainly its own.
+        return !resolve(file).startsWith(resolve(getAccountDir(String(ownId)), "media") + sep);
     }
 }
 

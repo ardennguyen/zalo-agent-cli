@@ -137,9 +137,10 @@ describe("account jobs", () => {
         assert.equal(r.status, 202);
         assert.equal(r.body.state, "running");
         assert.equal(r.body.phonePrompt, false);
-        assert.deepEqual(r.body.params, { before: "2026-01-02", maxBytes: 42 });
+        // Without an id of the caller's the job's own names the purge.
+        assert.deepEqual(r.body.params, { before: "2026-01-02", maxBytes: 42, operationId: r.body.id });
         const args = ["--json", "--account", A, "db", "purge-media", "--before", "2026-01-02", "--max-bytes", "42"];
-        assert.deepEqual(started[0].args, [...args, "--yes"]);
+        assert.deepEqual(started[0].args, [...args, "--yes", `--operation-id=${r.body.id}`]);
         started[0].onProgress({ type: "progress", progress: { phase: "running", percent: 50, done: 21, total: 42 } });
         const at = (await call(`/accounts/${A}/jobs/${r.body.id}`)).body.progress;
         assert.deepEqual([at.done, at.total, at.percent], [21, 42, 50]);
@@ -152,6 +153,25 @@ describe("account jobs", () => {
         const dry = await call(`/accounts/${B}/jobs`, { method: "POST", body: { ...body, dryRun: true } });
         assert.equal(dry.status, 202);
         assert.equal(started[1].args.at(-1), "--dry-run");
+    });
+
+    it("purge-media passes the caller's operation id on, and never says a purge failed when that is not known", async () => {
+        const { call, started, settled } = await rig();
+        const body = { kind: "purge-media", before: "2026-01-02", maxBytes: 42, operationId: "limit-2026-01-02" };
+        const run = async (end) => {
+            const r = await call(`/accounts/${A}/jobs`, { method: "POST", body });
+            assert.equal(started.at(-1).args.at(-1), "--operation-id=limit-2026-01-02");
+            started.at(-1).settle({ code: 1, stdout: "", stderr: "", ...end });
+            await settled();
+            return (await call(`/accounts/${A}/jobs/${r.body.id}`)).body;
+        };
+        const lost = await run({ code: 130 });
+        assert.deepEqual([lost.state, lost.errorCode], ["failed", "PURGE_UNCONFIRMED"]);
+        assert.match(lost.error, /may still be deleting.*limit-2026-01-02/);
+        const said = await run({ stdout: '{"error":"it stopped answering","code":"PURGE_UNCONFIRMED"}' });
+        assert.deepEqual([said.error, said.errorCode], ["it stopped answering", "PURGE_UNCONFIRMED"]);
+        const refused = await run({ stdout: '{"error":"before lies in the future"}' });
+        assert.deepEqual([refused.error, refused.errorCode], ["before lies in the future", "STAGE_FAILED"]);
     });
 
     it("purge-media with a missing or wrong bound starts nothing: it never means everything", async () => {
@@ -175,6 +195,8 @@ describe("account jobs", () => {
             ].map((before) => ({ before, maxBytes: 42 })),
             ...[null, 0, -1, 1.5, "42", "", 1e300, true, [42]].map((maxBytes) => ({ before: good.before, maxBytes })),
             { ...good, dryRun: "yes" },
+            { ...good, operationId: "short" },
+            { ...good, operationId: "--yes --max" },
             { ...good, days: 3 },
             { ...good, force: true },
         ];

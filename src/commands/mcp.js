@@ -1538,8 +1538,15 @@ export function registerMCPCommands(program) {
                     nameCache?.set?.(event.threadId, { gone: true, leftAt: event.leftAt, goneReason: event.reason });
                 } else nameCache?.drop?.(event.threadId);
             });
+            // The config this server started with, read again before anything is deleted.
+            const storageConfigProblem = () => {
+                const base = readMCPConfig(opts.config);
+                const own = { accountId: activeAcc.ownId, accountDir, explicitConfigPath: opts.config };
+                return base.problem ?? resolveAccountMCPConfig(base.config, own).problem;
+            };
             const storageJobs = startStorageJobs({
                 ownId: activeAcc.ownId,
+                configProblem: storageConfigProblem,
                 mediaRoot: MEDIA_DIR || config.media?.downloadDir || null,
                 emit: (event) => {
                     console.error(`[mcp] ${describeQuotaEvent(event)}`);
@@ -1553,6 +1560,7 @@ export function registerMCPCommands(program) {
             // `db purge-media` (src/core/media-purge.js): never beside a quota pass.
             const mediaPurge = createMediaPurgeRunner({
                 ownId: activeAcc.ownId,
+                configProblem: storageConfigProblem,
                 usageCache,
                 exclusive: storageJobs.exclusive,
                 log: (l) => console.error(`[mcp] ${l}`),

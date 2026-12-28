@@ -53,7 +53,7 @@ async function rig({ child, usageOf = null, hidden = [], leased = true } = {}) {
     const exports = createFleetExports({
         runCli: async (args, o) => {
             s.runs.push({ args, input: o.input, env: o.env });
-            if (child) return child(args, s);
+            if (child) return child(args, s, o);
             const out = args[args.indexOf("--out") + 1];
             writeFileSync(out, "the export file");
             return { code: 0, stdout: JSON.stringify({ file: out, bytes: 15, messages: 3 }), stderr: "" };
@@ -109,8 +109,8 @@ describe("the controller exports a stopped account", () => {
             run.args.some((a) => a.includes(PASSWORD)),
             false,
         );
-        assert.equal(run.input, JSON.stringify(PASSWORD));
-        assert.equal(run.env.ZALO_EXPORT_PASSWORD_JSON, "1");
+        assert.deepEqual(JSON.parse(run.input), { hiddenIds: [], password: PASSWORD });
+        assert.equal(run.env.ZALO_EXPORT_JOB, "1");
         const job = (await s.call(`/export/${r.body.jobId}`)).body;
         assert.deepEqual([job.state, job.messages, job.bytes], ["ready", 3, 15]);
         assert.equal(job.download.path, `/zalo/admin/accounts/${s.id}/export/${job.jobId}/file`);
@@ -132,7 +132,7 @@ describe("the controller exports a stopped account", () => {
         await s.call("/export", { method: "POST", body: { encryption: "plaintext", confirm: true } });
         await s.exports.idle();
         assert.deepEqual(s.runs[0].args.slice(-2), ["--plaintext", "--yes"]);
-        assert.equal(s.runs[0].input, undefined);
+        assert.deepEqual(JSON.parse(s.runs[0].input), { hiddenIds: [] });
     });
 
     it("starts nothing while the account runs, with hidden chats asked for or not known, or without its lease", async () => {
@@ -267,6 +267,24 @@ describe("an export whose chats are hidden later", () => {
         assert.deepEqual(readdirSync(exportDir(getAccountDir(s.id))), []);
         const job = (await s.call(`/export/${jobId}`)).body;
         assert.deepEqual([job.state, job.endedBecause, job.download], ["revoked", HIDDEN_REASON, undefined]);
+    });
+
+    it("a chat shown again before the child reads anything, and hidden after it, is not in the file", async () => {
+        const s = await rig({
+            hidden: ["111"],
+            child: (args, s, o) => {
+                hide(s, []); // shown again just before the child begins
+                const out = args[args.indexOf("--out") + 1];
+                // What the child is told to leave out is all it has to go by (tests/cli/fleet-stopped-account.test.js).
+                const text = JSON.parse(o.input).hiddenIds.includes("111") ? "without it" : "with it";
+                writeFileSync(out, text);
+                hide(s, ["111"]);
+                return { code: 0, stdout: JSON.stringify({ file: out, bytes: text.length, messages: 1 }), stderr: "" };
+            },
+        });
+        const { path } = await ready(s);
+        const file = await s.fetch(path);
+        assert.deepEqual([file.status, await file.text()], [200, "without it"]);
     });
 
     it("a list that cannot be read ends it too", async () => {

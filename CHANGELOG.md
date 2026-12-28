@@ -19,6 +19,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   stay, and no quota, grace period or retention rule is looked at. A file that a newer message still uses is kept. A
   message's extra files (a second attachment, a thumbnail of `sync-media --thumbs`) go with its main one.
   `--dry-run` (`dryRun: true`) counts. Both arguments are required, and a wrong one is refused.
+- **A repeated media purge deletes once.** `--operation-id <id>` (`operationId` in the job) names the purge. The same id
+  again joins the purge that still runs, gives the result of one that ended, or finishes one that was cut short with what
+  is left of its bytes, also after a restart (the newest 200 purges, for 30 days). Without an id each request is a purge of
+  its own. A job whose purge was not seen to end has `errorCode: "PURGE_UNCONFIRMED"`: it may still be deleting, and the
+  same id tells how it ended.
 - **Stored media of the messages of each day.** `GET /zalo/admin/usage?media=days` and `db usage --media-days` add
   `mediaByDay: [{day, bytes, files}]`. Without the parameter the answer is unchanged.
 - **Stopped accounts, on the fleet controller, without logging in to Zalo.** `GET /zalo/admin/accounts/<ownId>/usage`
@@ -38,9 +43,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   once and one account's files never use up another's quota. A plaintext file there (from 2.x, not sealed yet) counts
   for nobody.
 - **A config file that cannot be read never leads to a deletion.** The `db` and `fleet` commands that measure or purge
-  refuse that account, and so does the quota pass of `listen`. In a limit it shares with other accounts, the sum is not
-  known: the grace period stands still, nothing is deleted for it, the log names the account, and every other limit goes
-  on. `GET /zalo/admin/usage` still answers, with the reason in the account's `error`.
+  refuse that account, and so do the quota pass and the media purge of a running `listen` or MCP server. In a limit it
+  shares with other accounts, the sum is not known: nothing is deleted for it, the log names the account, and every other
+  limit goes on. A grace period that had begun keeps its end date meanwhile, so a purge can follow as soon as the file is
+  mended. `GET /zalo/admin/usage` still answers, with the reason in the account's `error`.
+- **A file that a newer message still uses stays.** The quota purge and the age rules deleted a photo with its oldest
+  message, also when it had been forwarded since. They also leave a file alone that was sealed for another account.
 - The quota purge no longer deletes messages for bytes that the media it just removed has freed already.
 
 #### Removed

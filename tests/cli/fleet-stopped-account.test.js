@@ -4,13 +4,16 @@
  *   break, with letters outside ASCII (the child's `--password-stdin` trims a typed line);
  * - the usage of an account under the dkey layer is refused as DATA_LOCKED, not as a failure.
  *
- * Red if the password changes on its way to the child: the customer's file would open with nothing.
+ * - the child leaves out the chats the controller names, not the ones hidden when it looks.
+ *
+ * Red if the password changes on its way to the child: the customer's file would open with nothing. Red if the child
+ * reads the hidden list itself, or writes a file without being told what to leave out.
  */
 import { SANDBOX_HOME, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
@@ -115,6 +118,27 @@ after(() => {
 });
 
 describe("an export made by the controller's child", () => {
+    const child = (input) => {
+        const out = join(SANDBOX_HOME, `child-${input.length}.db`);
+        const args = ["--json", "--account", OWN, "db", "export", "--no-login", "--out", out, "--plaintext", "--yes"];
+        return runCli(args, { input, env: { ...process.env, ZALO_EXPORT_JOB: "1" } }).then((r) => ({ ...r, out }));
+    };
+
+    it("leaves out the chats it is told to, whatever the list here says now", async () => {
+        const r = await child(JSON.stringify({ hiddenIds: ["t1"] }));
+        assert.equal(r.code, 0, r.stdout + r.stderr);
+        assert.deepEqual([JSON.parse(r.stdout).messages, JSON.parse(r.stdout).hiddenChats], [0, "excluded"]);
+    });
+
+    it("writes nothing when it is not told", async () => {
+        for (const input of ["", "{}", '{"hiddenIds":"t1"}', '{"hiddenIds":[1]}']) {
+            const r = await child(input);
+            assert.equal(r.code, 1, r.stdout + r.stderr);
+            assert.match(JSON.parse(r.stdout).error, /which chats are hidden/);
+            assert.equal(existsSync(r.out), false);
+        }
+    });
+
     for (const [what, password] of Object.entries(PASSWORDS))
         it(`opens with exactly the accepted password: ${what}`, async () => {
             const started = await (await call(`${OWN}/export`, { encryption: "password", password })).json();

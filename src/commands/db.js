@@ -40,7 +40,13 @@ import { copyDatabase, runReadOnlyQuery } from "../core/db-tools.js";
 import { JOB_PROGRESS_MARK } from "../core/fleet-jobs.js";
 import { countedProgress } from "../core/job-progress.js";
 import { checkMediaPurge } from "../core/media-purge-args.js";
-import { MEDIA_PURGE_ROUTE, mediaByDay, purgeMediaHere, purgeMediaViaDaemon } from "../core/media-purge.js";
+import {
+    MEDIA_PURGE_ROUTE,
+    mediaByDay,
+    newOperationId,
+    purgeMediaHere,
+    purgeMediaViaDaemon,
+} from "../core/media-purge.js";
 import { accountStorageConfig } from "../mcp/mcp-config.js";
 import { buildExport } from "../core/data-export.js";
 import { passwordProblem } from "../core/export-crypt.js";
@@ -63,7 +69,9 @@ function accountDb() {
 /** Print a failure and exit 1. */
 function fail(e) {
     // The key layer's word (LOCKED: the data opens only after a login), for the fleet controller (fleet-usage.js).
-    error(e?.message ?? String(e), { code: e?.name === "KeystoreError" ? e.code : undefined });
+    // And a media purge's, for its job (fleet-jobs.js).
+    const told = e?.name === "KeystoreError" || /^(PURGE_[A-Z]+(_[A-Z]+)*|CONFIG_UNREADABLE)$/.test(e?.code);
+    error(e?.message ?? String(e), { code: told ? e.code : undefined });
     process.exit(1);
 }
 
@@ -122,13 +130,24 @@ async function hiddenScope(opts, ownId, json) {
     return { mode: ids.length ? "exclude" : "none", ids, hiddenIds: [] };
 }
 
-/** A JSON string's text. JSON.parse quotes its input in its error: never for a password. */
-function fromJson(text) {
+/**
+ * The fleet controller's own export (fleet-export.js, `ZALO_EXPORT_JOB=1`): one JSON object on standard input with the
+ * chats to leave out (`hiddenIds`) and the password, which may start or end with a space or hold a line break. Exits 1
+ * when it is not that: nothing is exported without knowing what to leave out.
+ *
+ * @returns {Promise<{hiddenIds: string[], password?: string}|null>} null for a person's export
+ */
+async function exportJob() {
+    if (process.env.ZALO_EXPORT_JOB !== "1") return null;
+    let job = null;
     try {
-        return JSON.parse(text);
+        job = JSON.parse(await readSecretFromStream());
     } catch {
-        throw new Error("it is not a JSON string");
+        /* JSON.parse quotes its input in its error: never for a password */
     }
+    if (!Array.isArray(job?.hiddenIds) || job.hiddenIds.some((id) => typeof id !== "string"))
+        fail(new Error("The export job does not say which chats are hidden: nothing was written."));
+    return job;
 }
 
 /**
@@ -137,17 +156,15 @@ function fromJson(text) {
  *
  * @param {{passwordStdin?: boolean}} opts
  * @param {boolean} json
+ * @param {{password?: string}|null} job - {@link exportJob}
  * @returns {Promise<string>}
  */
-async function exportPassword(opts, json) {
+async function exportPassword(opts, json, job) {
     let password;
     try {
-        if (opts.passwordStdin) {
-            const text = await readSecretFromStream();
-            // The fleet controller (fleet-export.js) sends a JSON string: the password it accepted may start or end
-            // with a space, or hold a line break, which a typed line cannot say.
-            password = process.env.ZALO_EXPORT_PASSWORD_JSON === "1" ? fromJson(text) : text.split(/\r?\n/)[0];
-        } else {
+        if (job) password = job.password;
+        else if (opts.passwordStdin) password = (await readSecretFromStream()).split(/\r?\n/)[0];
+        else {
             if (!process.stdin.isTTY) {
                 const why =
                     "Not done: --password asks for the password at a terminal, and there is none. Pipe it to " +
@@ -285,8 +302,9 @@ export function registerDbCommands(program) {
                     ),
                 );
             }
-            const hidden = await hiddenScope(opts, ownId, jsonMode);
-            const password = withPassword ? await exportPassword(opts, jsonMode) : null;
+            const job = await exportJob();
+            const hidden = job ? { ids: job.hiddenIds, hiddenIds: [] } : await hiddenScope(opts, ownId, jsonMode);
+            const password = withPassword ? await exportPassword(opts, jsonMode, job) : null;
             let r;
             try {
                 if (withPassword) {
@@ -482,13 +500,18 @@ export function registerDbCommands(program) {
         )
         .requiredOption("--before <day>", "Only media of messages before this UTC day (YYYY-MM-DD, exclusive)")
         .requiredOption("--max-bytes <n>", "Stop once this many bytes are freed")
+        .option(
+            "--operation-id <id>",
+            "Your name for this purge: the same one again deletes nothing twice, and finishes one that was cut short",
+        )
         .option("--dry-run", "Count what would be deleted, and delete nothing")
         .action(async (opts) => {
             const jsonMode = program.opts().json;
             const { ownId } = accountDb();
             // A whole number in plain digits: "1e9", "10MB" or "" is a mistake to refuse, never a guess.
             const maxBytes = /^[1-9]\d*$/.test(opts.maxBytes) ? Number(opts.maxBytes) : NaN;
-            const args = { before: opts.before, maxBytes, dryRun: Boolean(opts.dryRun) };
+            const operationId = opts.operationId ?? newOperationId();
+            const args = { before: opts.before, maxBytes, dryRun: Boolean(opts.dryRun), operationId };
             const checked = checkMediaPurge(args);
             if (checked.error) fail(new Error(`${checked.error}: nothing was deleted.`));
             // Ctrl+C (and the job's cancel) ends it after the file at hand; a second one ends the process.
@@ -519,7 +542,7 @@ export function registerDbCommands(program) {
             } finally {
                 process.off("SIGINT", interrupt);
             }
-            output({ ...report, via }, jsonMode, () => {
+            output({ ...report, ...(report.dryRun ? {} : { operationId }), via }, jsonMode, () => {
                 const r = report;
                 (r.dryRun ? info : success)(
                     `${r.dryRun ? "Would delete" : "Deleted"} ${r.files} media file(s) of messages before ${r.before}, ` +

@@ -10,7 +10,7 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { afterEach, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
 import { closeDb, dbUsedBytes, getMessageById, initDb, insertMessage, setMessageLocalPath } from "../../src/core/db.js";
@@ -30,6 +30,7 @@ import {
     runStoragePass,
     setTenantLookup,
     setUserLookup,
+    startStorageJobs,
 } from "../../src/core/storage-quota.js";
 
 const DAY = 86_400_000;
@@ -206,6 +207,37 @@ describe("accounts that share a media folder", () => {
         save({ ...old, media: 1, total: old.db + 1, mediaRule: 2 });
         assert.equal(memberUsage(b.id).media, 1);
     });
+
+    it("so is one of an account whose own folder another one saves into; alone in it, the figure is taken", async () => {
+        const a = account({ files: 2 });
+        const save = (x, media) => {
+            const usage = { db: x.db, media, outbox: 0, uploads: 0, total: x.db + media, measuredAt: NOW };
+            writeFileSync(join(x.home, "quota-state.json"), JSON.stringify({ usage }));
+            writeFileSync(join(x.home, "daemon.lock"), String(process.pid));
+        };
+        save(a, 7);
+        assert.equal(memberUsage(a.id).media, 7);
+        assert.equal(createUsageCache({ ownId: a.id }).measured(), true);
+        const b = account({ downloadDir: join(a.home, "media"), files: 3 });
+        save(a, a.media + b.media);
+        for (const u of [memberUsage(a.id), await memberUsageAsync(a.id), (await hostUsageAsync([a.id])).accounts[0]])
+            assert.equal(u.media, a.media);
+        assert.equal(createUsageCache({ ownId: a.id }).measured(), false);
+    });
+
+    it("a file cut short after its account's name counts for nobody, whichever way it is read", async () => {
+        const root = freshDir();
+        const a = account({ downloadDir: root, files: 1 });
+        account({ downloadDir: root, files: 1 });
+        const whole = readFileSync(a.paths[0]);
+        const cut = join(root, "t1", "cut.bin");
+        // Magic, version, length, then the header without its key slots.
+        writeFileSync(cut, whole.subarray(0, 13 + whole.readUInt32BE(9)));
+        assert.equal(await mediaFileAccount(cut), null);
+        assert.equal(await mediaFileAccount(a.paths[0]), a.id);
+        assert.equal(measureUsage(a.id).media, a.media);
+        assert.equal((await measureUsageAsync(a.id)).media, a.media);
+    });
 });
 
 describe("a member whose config cannot be read", () => {
@@ -239,6 +271,34 @@ describe("a member whose config cannot be read", () => {
         for (const r of passes(a, { peers })) assert.deepEqual(r.events, []);
         whole(a);
         whole(b);
+    });
+
+    it("nor is its last saved figure taken while its daemon runs", async () => {
+        const { a, b, sum } = pair();
+        share(sum - 150_000, a, b);
+        const usage = { db: b.db, media: b.media, outbox: 0, uploads: 0, total: b.db + b.media, mediaRule: 2 };
+        writeFileSync(join(b.home, "quota-state.json"), JSON.stringify({ usage }));
+        writeFileSync(join(b.home, "daemon.lock"), String(process.pid));
+        for (const u of [memberUsage(b.id), await memberUsageAsync(b.id)]) assert.equal(u.total, null);
+        for (const r of passes(a)) assert.deepEqual(r.events, []);
+        whole(a);
+    });
+
+    it("a running daemon's own pass deletes nothing while its config cannot be read", async () => {
+        const { b } = pair();
+        const policy = { quota: {}, retention: { media: "1d" } };
+        initDb(getAccountDbPath(b.id));
+        const good = dirname(dirname(b.paths[0]));
+        const jobs = startStorageJobs({ ownId: b.id, mediaRoot: good, policy, now: NOW, firstDelayMs: 1e8 });
+        try {
+            await assert.rejects(jobs.runNow(), { code: "CONFIG_UNREADABLE" });
+            assert.equal(b.left(), 5);
+            writeFileSync(b.config, JSON.stringify({ media: { downloadDir: good } }));
+            await jobs.runNow();
+            assert.equal(b.left(), 0);
+        } finally {
+            jobs.stop();
+        }
     });
 
     it("a clock that ran before goes on once the file is mended, and only then deletes", () => {
@@ -316,5 +376,54 @@ describe("an account with files in its own folder and in media.downloadDir", () 
             assert.equal(measureUsage(a.id).media, own, downloadDir);
             assert.equal((await measureUsageAsync(a.id)).media, own, downloadDir);
         }
+    });
+});
+
+describe("what a pass may delete of an account's own", () => {
+    const point = (a, msgId, file, timestamp) => {
+        initDb(getAccountDbPath(a.id));
+        insertMessage({ msgId, threadId: "t2", senderId: "1", text: "forwarded", timestamp, type: "photo" });
+        setMessageLocalPath(msgId, file);
+        closeDb();
+    };
+    const pathOf = (a, msgId) => {
+        initDb(getAccountDbPath(a.id));
+        const { localPath } = getMessageById(msgId);
+        closeDb();
+        return localPath;
+    };
+    const rule = (retention) => ({ policy: { quota: {}, retention } });
+
+    it("the age rule for media keeps a file a newer message uses, and the older one's pointer to it", () => {
+        const a = account();
+        point(a, "newer", a.paths[0], NOW - 1);
+        const o = rule({ media: "50d" });
+        assert.equal(pass(a, { ...o, dryRun: true }).retention.media.files, 4);
+        const r = pass(a, o);
+        assert.deepEqual([r.retention.media.files, a.left()], [4, 1]);
+        assert.deepEqual([pathOf(a, "m0"), pathOf(a, "newer"), pathOf(a, "m1")], [a.paths[0], a.paths[0], null]);
+    });
+
+    it("the age rule for messages keeps it too, and so does the quota's purge", () => {
+        const a = account();
+        point(a, "newer", a.paths[0], NOW - 1);
+        pass(a, rule({ messages: "50d" }));
+        assert.deepEqual([a.left(), pathOf(a, "newer")], [1, a.paths[0]]);
+        const b = account();
+        point(b, "newer", b.paths[0], NOW - 1);
+        const quota = { ...QUOTA, account: { limit: String(b.db + b.media - 50_000) } };
+        passes(b, { policy: { quota, retention: {} } });
+        assert.deepEqual([existsSync(b.paths[0]), existsSync(b.paths[1]), b.left()], [true, false, 4]);
+    });
+
+    it("another account's file stays, whoever points at it", () => {
+        const root = freshDir();
+        const a = account({ downloadDir: root, files: 1 });
+        const b = account({ downloadDir: root, files: 1 });
+        point(a, "odd", b.paths[0], NOW - 90 * DAY);
+        pass(a, rule({ media: "1d" }));
+        assert.deepEqual([a.left(), b.left()], [0, 1]);
+        pass(a, rule({ messages: "1d" }));
+        assert.equal(b.left(), 1);
     });
 });

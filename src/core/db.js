@@ -2457,6 +2457,19 @@ export function mediaPointersAfter(after = null) {
 }
 
 /**
+ * The messages that point at one downloaded file. Reads every row that has a file: for a file known to be shared.
+ *
+ * @param {string} localPath
+ * @returns {Array<{msgId: string, timestamp: number|null}>}
+ */
+export function messagesWithFile(localPath) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare("SELECT msgId, timestamp FROM messages WHERE localPath IS NOT NULL AND localPath = ?")
+        .all(localPath);
+}
+
+/**
  * {@link clearMessageLocalPath} for a row that is still what the caller read: it points at this file and is from before
  * a time.
  *
@@ -3076,12 +3089,18 @@ export function forgetThread(threadId) {
  *
  * Clearing `localPath` is what puts the row back in the download queue, so a
  * pruned message can be fetched again later if its link is still alive.
+ *
+ * @param {string} msgId
+ * @param {number|null} [prunedAt]
+ * @param {string|null} [localPath] - only while the row still points at this file
  */
-export function clearMessageLocalPath(msgId, prunedAt = null) {
+export function clearMessageLocalPath(msgId, prunedAt = null, localPath = null) {
     if (!db) throw new Error("Database not initialized");
     return db
-        .prepare("UPDATE messages SET localPath = NULL, mediaPrunedAt = ? WHERE msgId = ?")
-        .run(prunedAt === null ? null : Number(prunedAt), String(msgId));
+        .prepare(
+            "UPDATE messages SET localPath = NULL, mediaPrunedAt = ? WHERE msgId = ? AND localPath IS ifnull(?, localPath)",
+        )
+        .run(prunedAt === null ? null : Number(prunedAt), String(msgId), localPath);
 }
 
 /**

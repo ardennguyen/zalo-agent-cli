@@ -21,17 +21,23 @@
  *   cleared by the next run, and frees nothing there.
  * - **One at a time per account:** the daemon that holds the account runs it ({@link createMediaPurgeRunner}, over its
  *   channel), else `db purge-media` under `daemon.lock` ({@link purgeMediaHere}). Neither needs a Zalo session.
+ * - **Asked for twice, done once:** the caller names a purge (`operationId`) and the account's folder remembers it
+ *   (./media-purge-ledger.js). The same name again joins the run, gets its report, or goes on where it was cut short with
+ *   what is left of the target, also after a restart. A purge without a name is one of its own each time.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, rmSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { getAccountDbPath, getAccountDir } from "./credentials.js";
 import * as cacheDb from "./db.js";
-import { mediaFileState, readMediaHeader } from "./keystore/media-seal.js";
+import { readMediaHeader } from "./keystore/media-seal.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { checkMediaPurge } from "./media-purge-args.js";
+import { beginMediaPurge, recordedMediaPurge } from "./media-purge-ledger.js";
+import { anothersFile } from "./media-usage.js";
+import { accountMCPConfig } from "../mcp/mcp-config.js";
 import { describeStorageAsync, dropSavedUsage, measureUsageAsync, recordMediaPurge } from "./storage-quota.js";
 import { STORE_SLICE_MS, stepPause, yieldLoop } from "./sync-v2/slices.js";
 
@@ -43,8 +49,8 @@ const STATS_AT_ONCE = 16;
 const PROGRESS_EVERY_MS = 1000;
 /** A purge nobody has asked about for this long stops: whoever started it is gone, and would call it failed. */
 const ABANDONED_MS = 60_000;
-/** For how long the same request gets the report of a purge its caller lost, instead of a second purge. */
-const LOST_MS = 3_600_000;
+/** Purges that ended whose answers stay in memory (a count's is nowhere else). */
+const ENDED_KEPT = 20;
 
 /** A path as a small number: a set of every media path of a large account stays a few MB. */
 const pathKey = (p) => createHash("md5").update(String(p)).digest().readUIntBE(0, 6);
@@ -190,17 +196,6 @@ async function sharedFiles(db, { pause, stopped }) {
     return { uses, all: seen };
 }
 
-/** Whether a file is not this account's to remove: sealed for another account, or not provably its own. */
-function notOurs(file, ownId) {
-    try {
-        if (mediaFileState(file) !== "sealed") return false;
-        return String(readMediaHeader(file).meta.acct) !== String(ownId);
-    } catch {
-        // A header that cannot be read names nobody: only what lies in the account's own folder is certainly its own.
-        return !resolve(file).startsWith(resolve(getAccountDir(String(ownId)), "media") + sep);
-    }
-}
-
 /**
  * Remove an account's oldest stored media (see the top of this file), in the process that holds its `daemon.lock` and
  * its open database.
@@ -215,10 +210,15 @@ function notOurs(file, ownId) {
  * @param {object|null} [args.usageCache] - the daemon's usage figure, moved as files go
  * @param {(p: {done: number, total: number}) => void} [args.onProgress] - bytes freed, of `maxBytes`
  * @param {() => boolean} [args.stopped] - end before the next file
+ * @param {{files: number, bytes: number, missing: number, uncounted: number}|null} [args.resume] - what the same purge
+ *   did before it was cut short: it counts toward `maxBytes` and in the report
+ * @param {(done: object, next: number) => void} [args.reserve] - told before `next` more bytes are removed; when it
+ *   throws, nothing more is
  * @param {() => Promise<void>} [args.pause]
  * @returns {Promise<{accountId: string, before: string, maxBytes: number, dryRun: boolean, files: number, bytes: number,
- *   missing: number, kept: number, failed: number, reachedMax: boolean, stopped: boolean}>} `missing`: files that were
- *   gone already; `kept`: files left because another message uses them or another account owns them
+ *   missing: number, kept: number, failed: number, reachedMax: boolean, stopped: boolean, resumed?: boolean,
+ *   uncounted?: number}>} `missing`: files that were gone already; `kept`: files left because another message uses them
+ *   or another account owns them; with `resumed`, `uncounted`: bytes the part that was cut short may have freed besides
  * @throws {Error} code INVALID_MEDIA_PURGE: nothing was looked at
  */
 export async function purgeOldestMedia({
@@ -231,6 +231,8 @@ export async function purgeOldestMedia({
     usageCache = null,
     onProgress = () => {},
     stopped = () => false,
+    resume = null,
+    reserve = () => {},
     pause = stepPause,
 }) {
     const checked = checkMediaPurge({ before, maxBytes, dryRun }, now);
@@ -241,14 +243,18 @@ export async function purgeOldestMedia({
         before,
         maxBytes,
         dryRun,
-        files: 0,
-        bytes: 0,
-        missing: 0,
+        files: resume?.files ?? 0,
+        bytes: resume?.bytes ?? 0,
+        missing: resume?.missing ?? 0,
         kept: 0,
         failed: 0,
         reachedMax: false,
         stopped: false,
+        ...(resume ? { resumed: true, uncounted: resume.uncounted } : {}),
     };
+    /** What counts toward `maxBytes`. */
+    const freed = () => out.bytes + (resume?.uncounted ?? 0);
+    const progress = () => ({ done: Math.min(freed(), maxBytes), total: maxBytes });
     // Read before the rows are counted: a message stored from here on is looked at again before each removal.
     let { last } = db.mediaPointersAfter();
     const { uses, all } = await sharedFiles(db, { pause, stopped });
@@ -274,7 +280,7 @@ export async function purgeOldestMedia({
         let size = null;
         try {
             const st = lstatSync(file);
-            if (!st.isFile() || notOurs(file, ownId)) {
+            if (!st.isFile() || anothersFile(file, ownId)) {
                 out.kept++;
                 return;
             }
@@ -308,6 +314,9 @@ export async function purgeOldestMedia({
             else drop();
             return;
         }
+        const next = extras.reduce((sum, x) => sum + (lstatSync(x, { throwIfNoEntry: false })?.size ?? 0), size ?? 0);
+        // Outside the try: a purge that cannot be recorded ends here, before the file goes.
+        reserve(out, next);
         let keep = false;
         try {
             db.runInTransaction(() => {
@@ -333,7 +342,7 @@ export async function purgeOldestMedia({
         if (!rows.length) break;
         after = rows[rows.length - 1];
         for (const row of rows) {
-            if (out.bytes >= maxBytes || stopped()) break walk;
+            if (freed() >= maxBytes || stopped()) break walk;
             const k = pathKey(row.localPath);
             let group = [row];
             if (uses.has(k)) {
@@ -353,7 +362,7 @@ export async function purgeOldestMedia({
             if (performance.now() - sliceStart >= STORE_SLICE_MS) {
                 if (Date.now() - told >= PROGRESS_EVERY_MS) {
                     told = Date.now();
-                    onProgress({ done: Math.min(out.bytes, maxBytes), total: maxBytes });
+                    onProgress(progress());
                 }
                 await pause();
                 sliceStart = performance.now();
@@ -362,11 +371,11 @@ export async function purgeOldestMedia({
         await pause();
         sliceStart = performance.now();
     }
-    out.reachedMax = out.bytes >= maxBytes;
+    out.reachedMax = freed() >= maxBytes;
     out.stopped = !out.reachedMax && stopped();
     // Every row before the day was seen: what still waits is used by a message from that day on.
     if (!out.reachedMax && !out.stopped) out.kept += waiting.size;
-    onProgress({ done: Math.min(out.bytes, maxBytes), total: maxBytes });
+    onProgress(progress());
     return out;
 }
 
@@ -381,15 +390,19 @@ export function describeMediaPurge(r) {
 
 /**
  * The daemon's side of `db purge-media` (`POST /purge-media` on its channel): one purge at a time, which the caller
- * starts, asks about and may cancel. A purge nobody asks about for a minute stops. Its caller may have lost it (no answer
- * for a while) and start again: with the same bounds within an hour, it gets that purge's report instead of a second one
- * with the whole byte target again.
+ * starts, asks about and may cancel. A purge nobody asks about for a minute stops.
+ *
+ * A start with an `operationId` seen before never begins a second purge (./media-purge-ledger.js): it joins the one that
+ * runs, answers with the report of the one that ended, or goes on with the rest of one that was cut short. A start
+ * without one is a purge of its own; its `run.id` may be used as the id from then on. A count (`dryRun`) is no purge: it
+ * is not recorded and takes nothing from one.
  *
  * @param {object} args
  * @param {string} args.ownId
  * @param {object|null} [args.usageCache]
  * @param {(fn: () => Promise<any>) => Promise<any>} [args.exclusive] - runs it apart from the quota/retention pass
  *   (./storage-quota.js startStorageJobs)
+ * @param {() => string|null} [args.configProblem] - why the account's config cannot be read now; nothing is deleted then
  * @param {(line: string) => void} [args.log]
  * @param {() => number} [args.now]
  * @param {typeof purgeOldestMedia} [args.purge] - (tests)
@@ -399,29 +412,19 @@ export function createMediaPurgeRunner({
     ownId,
     usageCache = null,
     exclusive = (fn) => fn(),
+    configProblem = () => accountMCPConfig(ownId).problem,
     log = () => {},
     now = Date.now,
     purge = purgeOldestMedia,
 }) {
-    let run = null;
+    const runs = new Map(); // run id -> the purges and counts of this process, the oldest first
+    let current = null;
     const refuse = (code, message) => Object.assign(new Error(message), { code });
-    const view = () => {
-        if (run.state !== "running") run.told = true;
-        return { run: { id: run.id, state: run.state, progress: run.progress, report: run.report, error: run.error } };
-    };
-    /** Whether the last purge deleted something and ended with nobody told, and this start asks for the same again. */
-    const lost = ({ before, maxBytes, dryRun }) =>
-        run?.state === "done" &&
-        run.report.bytes > 0 &&
-        !run.told &&
-        !run.cancelled &&
-        !dryRun &&
-        !run.bounds.dryRun &&
-        run.bounds.before === before &&
-        run.bounds.maxBytes === maxBytes &&
-        now() - run.askedAt <= LOST_MS;
+    const view = ({ id, state, progress, report, error }) => ({ run: { id, state, progress, report, error } });
+    const recorded = ({ id, maxBytes, report }) =>
+        view({ id, state: "done", progress: { done: maxBytes, total: maxBytes }, report, error: null });
 
-    const work = async (mine, { before, maxBytes, dryRun }) => {
+    const work = async (mine, { before, maxBytes, dryRun }, record) => {
         const stopped = () => mine.cancelled || now() - mine.askedAt > ABANDONED_MS;
         try {
             const report = await purge({
@@ -431,8 +434,12 @@ export function createMediaPurgeRunner({
                 dryRun,
                 usageCache,
                 stopped,
+                resume: record?.resume,
+                reserve: record?.reserve,
                 onProgress: (p) => (mine.progress = p),
             });
+            // First of all: from here on the same id never deletes again.
+            record?.end(!report.stopped ? "done" : mine.cancelled ? "cancelled" : "stopped", report);
             if (!dryRun) {
                 cacheDb.checkpointDb("PASSIVE");
                 // A walk that began before files went would put the old figure back: let it end, then measure again.
@@ -450,74 +457,128 @@ export function createMediaPurgeRunner({
         }
     };
 
+    const start = (p) => {
+        const checked = checkMediaPurge(p, now());
+        if (checked.error) throw refuse("INVALID_MEDIA_PURGE", checked.error);
+        const { before, maxBytes, dryRun, operationId } = checked.value;
+        if (current?.state === "running") {
+            const same = !dryRun && !current.dryRun && operationId !== null && current.id === operationId;
+            if (!same) throw refuse("PURGE_RUNNING", "a media purge runs for this account already");
+            if (current.before !== before || current.maxBytes !== maxBytes)
+                throw refuse("PURGE_ID_USED", "this operation id belongs to the purge that runs, with other bounds");
+            current.askedAt = now();
+            return view(current);
+        }
+        const id = dryRun || operationId === null ? randomBytes(9).toString("base64url") : operationId;
+        let record = null;
+        if (!dryRun) {
+            const known = recordedMediaPurge(ownId, id, now());
+            const problem = known?.report ? null : configProblem();
+            if (problem) throw refuse("CONFIG_UNREADABLE", `${problem}: nothing was deleted`);
+            record = beginMediaPurge(ownId, { id, before, maxBytes }, now);
+            if (record.report) return recorded({ id, maxBytes, report: record.report });
+        }
+        const mine = {
+            id,
+            before,
+            maxBytes,
+            dryRun,
+            state: "running",
+            progress: { done: 0, total: maxBytes },
+            report: null,
+            error: null,
+            cancelled: false,
+            askedAt: now(),
+        };
+        current = mine;
+        runs.delete(id);
+        runs.set(id, mine);
+        for (const old of runs.keys()) {
+            if (runs.size <= ENDED_KEPT) break;
+            runs.delete(old);
+        }
+        mine.promise = exclusive(() => work(mine, checked.value, record));
+        return view(mine);
+    };
+
     return {
         serve(p = {}) {
-            if (p.action === "start") {
-                const checked = checkMediaPurge(p, now());
-                if (checked.error) throw refuse("INVALID_MEDIA_PURGE", checked.error);
-                if (run?.state === "running")
-                    throw refuse("PURGE_RUNNING", "a media purge runs for this account already");
-                if (lost(checked.value)) return view();
-                const mine = {
-                    id: randomBytes(9).toString("base64url"),
-                    state: "running",
-                    progress: { done: 0, total: checked.value.maxBytes },
-                    report: null,
-                    error: null,
-                    cancelled: false,
-                    told: false,
-                    bounds: checked.value,
-                    askedAt: now(),
-                };
-                run = mine;
-                mine.promise = exclusive(() => work(mine, checked.value));
-                return view();
-            }
+            if (p.action === "start") return start(p);
             if (p.action !== "status" && p.action !== "cancel")
                 throw refuse("INVALID_MEDIA_PURGE", "action is start, status or cancel");
-            if (!run || run.id !== p.runId) throw refuse("PURGE_NOT_FOUND", "no such media purge on this daemon");
+            const run = runs.get(p.runId);
+            if (!run) {
+                // Ended before this daemon started, or cut short with the last one: only a start goes on with it.
+                const known = typeof p.runId === "string" ? recordedMediaPurge(ownId, p.runId, now()) : null;
+                if (known?.report && known.state !== "stopped") return recorded(known);
+                throw refuse("PURGE_NOT_FOUND", "no such media purge on this daemon");
+            }
             run.askedAt = now();
             if (p.action === "cancel") run.cancelled = true;
-            return view();
+            return view(run);
         },
         /** Wait for the purge that runs (tests). */
-        idle: async () => run?.promise,
+        idle: async () => current?.promise,
     };
 }
 
+/** An id for a purge whose caller gave none, so that its own retries are known. */
+export const newOperationId = () => randomBytes(12).toString("base64url");
+
 /**
- * Run a purge on the account's daemon and wait for it.
+ * Run a purge on the account's daemon and wait for it. A request the daemon did not answer is sent again under the same
+ * id, and so is the start when the daemon was restarted meanwhile: it goes on with what is left.
  *
  * @param {(params: object) => Promise<object|null>} call - `POST /purge-media` on the daemon's channel
- * @param {{before: string, maxBytes: number, dryRun?: boolean}} args
+ * @param {{before: string, maxBytes: number, dryRun?: boolean, operationId?: string}} args
  * @param {{onProgress?: (p: object) => void, stopped?: () => boolean, everyMs?: number}} [opts]
  * @returns {Promise<object|null>} the report; null when no daemon runs
- * @throws {Error} when the daemon refuses, fails, is too old to know this request, or stops answering
+ * @throws {Error} when the daemon refuses, fails or is too old to know this request; code PURGE_UNCONFIRMED when it
+ *   stopped answering, so what became of the purge is not known
  */
 export async function purgeMediaViaDaemon(
     call,
-    { before, maxBytes, dryRun = false },
+    { before, maxBytes, dryRun = false, operationId = newOperationId() },
     { onProgress = () => {}, stopped = () => false, everyMs = 1000 } = {},
 ) {
-    const failed = (r) => Object.assign(new Error(r?.error ?? "the daemon stopped"), r?.code ? { code: r.code } : {});
-    const started = await call({ action: "start", before, maxBytes, dryRun });
-    if (started === null) return null;
-    if (!started.ok) throw failed(started);
-    let run = started.run;
+    const failed = (r) => Object.assign(new Error(r.error), r.code ? { code: r.code } : {});
+    const wait = () => new Promise((r) => setTimeout(r, everyMs));
+    const begin = { action: "start", before, maxBytes, dryRun, operationId };
+    let run = null;
     let misses = 0;
+    let asked = false; // whether a daemon may have taken the request
     let cancelSent = false;
-    while (run.state === "running") {
-        onProgress(run.progress);
-        await new Promise((r) => setTimeout(r, everyMs));
-        const cancel = stopped() && !cancelSent;
-        const r = await call({ action: cancel ? "cancel" : "status", runId: run.id });
+    while (run?.state !== "done") {
+        if (run) {
+            onProgress(run.progress);
+            await wait();
+        }
+        const cancel = run !== null && stopped() && !cancelSent;
+        const r = await call(run ? { action: cancel ? "cancel" : "status", runId: run.id } : begin);
+        if (r === null && !asked) return null;
+        asked = true;
         if (r?.ok) {
             cancelSent ||= cancel;
             misses = 0;
             run = r.run;
-        } else if (r?.code || ++misses >= 5) throw failed(r);
+            if (run.state === "failed") throw failed(run);
+        } else if (r?.code === "PURGE_NOT_FOUND" && run && !dryRun && !cancelSent && !stopped()) {
+            run = null; // another daemon now: ask it for the same purge
+        } else if (r && !r.unanswered && (!run || r.code)) {
+            throw failed(r);
+        } else {
+            if (++misses >= 5) break;
+            if (!run) await wait();
+        }
     }
-    if (run.state !== "done") throw failed(run);
+    if (run?.state !== "done") {
+        const known = dryRun
+            ? "The account's daemon stopped answering; nothing was to be deleted"
+            : "The account's daemon stopped answering, so what became of this media purge is not known: it may still be " +
+              `deleting, within the bytes asked for. Ask again with operation id ${operationId} to learn its result or ` +
+              "finish it";
+        throw Object.assign(new Error(known), { code: "PURGE_UNCONFIRMED" });
+    }
     onProgress(run.progress);
     return run.report;
 }
@@ -528,11 +589,11 @@ export async function purgeMediaViaDaemon(
  * by a figure from before this one, even when this process is killed.
  *
  * @param {object} args - as {@link purgeOldestMedia}, without `db`; `mediaRoot`: where media goes, when not under the
- *   account's folder
+ *   account's folder; `operationId`: as {@link createMediaPurgeRunner} takes it
  * @returns {Promise<object>} the report
  */
 export async function purgeMediaHere(args) {
-    const { ownId, mediaRoot, dryRun = false, now = Date.now() } = args;
+    const { ownId, mediaRoot, dryRun = false, now = Date.now(), before, maxBytes } = args;
     const checked = checkMediaPurge(args, now);
     if (checked.error) throw Object.assign(new Error(checked.error), { code: "INVALID_MEDIA_PURGE" });
     const dir = getAccountDir(String(ownId));
@@ -543,8 +604,12 @@ export async function purgeMediaHere(args) {
     try {
         cacheDb.initDb(file);
         if (dryRun) return await purgeOldestMedia(args);
+        const id = checked.value.operationId ?? newOperationId();
+        const record = beginMediaPurge(ownId, { id, before, maxBytes });
+        if (record.report) return record.report;
         dropSavedUsage(ownId);
-        const report = await purgeOldestMedia(args);
+        const report = await purgeOldestMedia({ ...args, resume: record.resume, reserve: record.reserve });
+        record.end(report.stopped ? "cancelled" : "done", report);
         cacheDb.checkpointDb();
         const usage = await measureUsageAsync(ownId, { mediaRoot, dbBytes: cacheDb.dbUsedBytes() });
         recordMediaPurge(ownId, { freedBytes: report.bytes, now, usage });

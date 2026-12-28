@@ -9,6 +9,9 @@
  * And what must go: the oldest first, until maxBytes are freed. Stopped halfway or run twice it goes on correctly; one
  * runs at a time per account, in the daemon when one runs, else under its lock; the usage is measured again after it.
  *
+ * A purge asked for again under its id deletes nothing twice, whatever was lost in between: an answer, the daemon, the
+ * process halfway.
+ *
  * Red if a bound is off by a day, if a shared or foreign file goes, if a bad argument removes anything, if a second
  * purge starts beside the first, or if a stopped account keeps the usage figure from before the purge.
  */
@@ -439,22 +442,6 @@ describe("media purge: halfway, twice, one at a time", () => {
         }
     });
 
-    it("asked again after its caller lost it, the same purge gives its report and does not free the target twice", async () => {
-        const a = account();
-        const runner = createMediaPurgeRunner({ ownId: a.id });
-        const args = { action: "start", before: "2026-01-06", maxBytes: 2 * KB };
-        const first = runner.serve(args).run;
-        await runner.idle();
-        assert.deepEqual(a.left(), [2, 3, 4]);
-        const again = runner.serve(args).run;
-        assert.deepEqual([again.id, again.state, again.report.bytes], [first.id, "done", 2 * KB]);
-        assert.deepEqual(a.left(), [2, 3, 4]);
-        // The caller knows now: the next one is a purge of its own.
-        assert.notEqual(runner.serve(args).run.id, first.id);
-        await runner.idle();
-        assert.deepEqual(a.left(), [4]);
-    });
-
     it("the quota pass and the purge of one daemon never overlap", async () => {
         const a = account();
         const jobs = startStorageJobs({ ownId: a.id, emit: () => {}, log: () => {} });
@@ -475,6 +462,200 @@ describe("media purge: halfway, twice, one at a time", () => {
         } finally {
             jobs.stop();
         }
+    });
+});
+
+describe("media purge: the same request again", () => {
+    const bounds = { before: "2026-01-06", maxBytes: 2 * KB };
+    const start = { action: "start", ...bounds, operationId: "operation-1" };
+    const ledger = (a) => join(a.dir, "media-purges.json");
+    it("gives the finished purge's report, however often its answer was made, and deletes nothing more", async () => {
+        const a = account();
+        const runner = createMediaPurgeRunner({ ownId: a.id });
+        const first = runner.serve(start).run;
+        await runner.idle();
+        // The daemon answered "done"; that this answer arrived is not known.
+        assert.equal(runner.serve({ action: "status", runId: first.id }).run.state, "done");
+        for (let i = 0; i < 3; i++) {
+            const again = runner.serve(start).run;
+            assert.deepEqual([again.id, again.state, again.report.bytes], [first.id, "done", 2 * KB]);
+        }
+        assert.deepEqual(a.left(), [2, 3, 4]);
+    });
+
+    it("also after a count, another purge, and a restart of the daemon", async () => {
+        const a = account();
+        const runner = createMediaPurgeRunner({ ownId: a.id });
+        runner.serve(start);
+        await runner.idle();
+        runner.serve({ ...start, dryRun: true });
+        await runner.idle();
+        assert.equal(runner.serve(start).run.report.dryRun, false, "a count takes nothing from a purge");
+        runner.serve({ ...start, maxBytes: KB, operationId: "operation-2" });
+        await runner.idle();
+        assert.deepEqual(a.left(), [3, 4]);
+        const restarted = createMediaPurgeRunner({ ownId: a.id });
+        for (const r of [runner, restarted]) assert.equal(r.serve(start).run.report.bytes, 2 * KB);
+        assert.equal(restarted.serve({ action: "status", runId: "operation-2" }).run.report.bytes, KB);
+        assert.deepEqual(a.left(), [3, 4]);
+        // Beside the daemon too: the stopped account's command knows it.
+        closeDb();
+        const here = await purgeMediaHere({ ownId: a.id, ...bounds, operationId: "operation-1" });
+        assert.deepEqual([here.bytes, a.left()], [2 * KB, [3, 4]]);
+    });
+
+    it("joins the run it started; the id with other bounds, or another purge, is refused", async () => {
+        const a = account();
+        let open;
+        const gate = new Promise((r) => (open = r));
+        const runner = createMediaPurgeRunner({ ownId: a.id, exclusive: async (fn) => (await gate, fn()) });
+        const first = runner.serve(start).run;
+        assert.equal(runner.serve(start).run.id, first.id);
+        assert.throws(() => runner.serve({ ...start, maxBytes: KB }), { code: "PURGE_ID_USED" });
+        assert.throws(() => runner.serve({ ...start, operationId: "operation-2" }), { code: "PURGE_RUNNING" });
+        assert.throws(() => runner.serve({ ...start, dryRun: true }), { code: "PURGE_RUNNING" });
+        open();
+        await runner.idle();
+        assert.throws(() => runner.serve({ ...start, before: "2026-01-05" }), { code: "PURGE_ID_USED" });
+        for (const operationId of ["short", "with space", "x".repeat(65), 12345678, {}])
+            assert.throws(() => runner.serve({ ...start, operationId }), { code: "INVALID_MEDIA_PURGE" });
+        assert.deepEqual(a.left(), [2, 3, 4]);
+    });
+
+    it("without an id it is a purge of its own each time", async () => {
+        const a = account();
+        const runner = createMediaPurgeRunner({ ownId: a.id });
+        const ids = new Set();
+        for (let i = 0; i < 2; i++) {
+            ids.add(runner.serve({ action: "start", ...bounds }).run.id);
+            await runner.idle();
+        }
+        assert.deepEqual([ids.size, a.left()], [2, [4]]);
+    });
+
+    it("a purge its process never finished goes on with what is left, never with the whole target", async () => {
+        const a = account(8);
+        const args = { action: "start", before: "2026-01-10", maxBytes: 4 * KB, operationId: "operation-1" };
+        // The third file is allowed for, and then the process is gone: nothing more is written or deleted.
+        await new Promise((killed) => {
+            const purge = (o) =>
+                new Promise(() => {
+                    const reserve = (done, next) => {
+                        o.reserve(done, next);
+                        if (done.files < 2) return;
+                        killed();
+                        throw new Error("killed");
+                    };
+                    purgeOldestMedia({ ...o, reserve }).catch(() => {});
+                });
+            createMediaPurgeRunner({ ownId: a.id, purge }).serve(args);
+        });
+        assert.equal(a.left().length, 6);
+        const restarted = createMediaPurgeRunner({ ownId: a.id });
+        assert.throws(() => restarted.serve({ action: "status", runId: "operation-1" }), { code: "PURGE_NOT_FOUND" });
+        restarted.serve(args);
+        await restarted.idle();
+        // Whether the third file went is not known, so it counts: one more goes, not two.
+        assert.equal(a.left().length, 5);
+        const { report } = restarted.serve(args).run;
+        assert.deepEqual(
+            [report.resumed, report.files, report.bytes, report.uncounted, report.reachedMax],
+            [true, 3, 3 * KB, KB, true],
+        );
+    });
+
+    it("left by its caller it stops, and the same request goes on; cancelled, it stays ended", async () => {
+        for (const how of ["gone", "cancel"]) {
+            const a = account();
+            let clock = D0 + 10 * DAY;
+            const purge = (o) =>
+                purgeOldestMedia({
+                    ...o,
+                    reserve: (done, next) => {
+                        o.reserve(done, next);
+                        if (done.files !== 0) return;
+                        if (how === "gone") clock += 61_000;
+                        else runner.serve({ action: "cancel", runId: "operation-1" });
+                    },
+                });
+            const runner = createMediaPurgeRunner({ ownId: a.id, now: () => clock, purge });
+            runner.serve(start);
+            await runner.idle();
+            assert.deepEqual(a.left(), [1, 2, 3, 4], how);
+            const again = runner.serve(start).run;
+            await runner.idle();
+            assert.equal(again.state, how === "gone" ? "running" : "done");
+            assert.deepEqual(a.left(), how === "gone" ? [2, 3, 4] : [1, 2, 3, 4]);
+            closeDb();
+        }
+    });
+
+    it("a record that cannot be read or written, or a config that cannot be read, deletes nothing", async () => {
+        const a = account();
+        const runner = createMediaPurgeRunner({ ownId: a.id });
+        writeFileSync(ledger(a), "{ broken");
+        assert.throws(() => runner.serve(start), { code: "PURGE_RECORD_UNREADABLE" });
+        rmSync(ledger(a));
+        const unwritable = createMediaPurgeRunner({
+            ownId: a.id,
+            purge: (o) =>
+                purgeOldestMedia({
+                    ...o,
+                    reserve: () => {
+                        throw new Error("no space left");
+                    },
+                }),
+        });
+        unwritable.serve(start);
+        await unwritable.idle();
+        const config = join(a.dir, "mcp-config.json");
+        writeFileSync(config, "{ broken");
+        assert.throws(() => runner.serve({ ...start, operationId: "operation-2" }), { code: "CONFIG_UNREADABLE" });
+        assert.deepEqual(a.left(), [0, 1, 2, 3, 4]);
+        rmSync(config);
+        runner.serve({ ...start, operationId: "operation-2" });
+        await runner.idle();
+        writeFileSync(config, "{ broken");
+        assert.equal(runner.serve({ ...start, operationId: "operation-2" }).run.report.files, 2, "a result is told");
+    });
+
+    it("the caller asks again under one id: a lost start, a lost answer, a new daemon", async () => {
+        const a = account();
+        let open;
+        const gate = new Promise((r) => (open = r));
+        let runner = createMediaPurgeRunner({ ownId: a.id, exclusive: async (fn) => (await gate, fn()) });
+        const seen = [];
+        const lost = { ok: false, error: "socket hang up", unanswered: true };
+        const call = async (p) => {
+            seen.push(p.action);
+            const say = () => {
+                try {
+                    return { ok: true, ...runner.serve(p) };
+                } catch (e) {
+                    return { ok: false, error: e.message, code: e.code };
+                }
+            };
+            if (seen.length === 1) return say() && lost;
+            if (seen.length === 3) {
+                open();
+                await runner.idle();
+                runner = createMediaPurgeRunner({ ownId: a.id });
+                return null;
+            }
+            return say();
+        };
+        const r = await purgeMediaViaDaemon(call, bounds, { everyMs: 5 });
+        assert.deepEqual([r.bytes, a.left()], [2 * KB, [2, 3, 4]]);
+        assert.deepEqual(seen, ["start", "start", "status", "status"]);
+    });
+
+    it("a daemon that stops answering is not taken for one that stopped deleting", async () => {
+        const answers = [{ ok: true, run: { id: "operation-1", state: "running", progress: { done: 0, total: 1 } } }];
+        const call = async () => answers.shift() ?? null;
+        await assert.rejects(purgeMediaViaDaemon(call, { ...bounds, operationId: "operation-1" }, { everyMs: 1 }), {
+            code: "PURGE_UNCONFIRMED",
+            message: /may still be deleting.*operation-1/,
+        });
     });
 });
 

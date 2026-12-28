@@ -336,6 +336,7 @@ const SEND_MODES = [
     "cardUserId",
     "sticker",
     "stickerId",
+    "gif",
     "voiceUrl",
     "voice",
     "video",
@@ -361,6 +362,9 @@ const quotable = (val) => Boolean(val.text) && ["files", undefined].includes(sen
 /** Why {@link quotable} refuses, after the input's name. */
 const TEXT_ONLY =
     "goes with a text: a message, or the `text` of files (sent before them). Send the reply or the urgent text first, then this content";
+
+/** A picture's address Zalo's servers and clients can load. */
+const HTTPS_URL = /^https:\/\/\S+$/i;
 
 /** The audio files `voice` sends as a voice message (Zalo's own voice notes are AAC). */
 const VOICE_EXTS = new Set(["aac", "m4a"]);
@@ -390,6 +394,7 @@ function sendModes(val) {
         val.cardUserId && "cardUserId",
         val.sticker && "sticker",
         val.stickerId && "stickerId",
+        val.gif && "gif",
         val.voiceUrl && "voiceUrl",
         val.voice && "voice",
         val.video && "video",
@@ -1727,7 +1732,7 @@ export function registerTools(
         {
             title: "Send Zalo Message",
             description:
-                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). Reply: `quoteMsgId`. `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
+                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `gif`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). Reply: `quoteMsgId`. `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -1766,6 +1771,20 @@ export function registerTools(
                         .regex(/^[1-9]\d{0,14}$/)
                         .optional()
                         .describe("One exact sticker, e.g. `sticker.stickerId` of a received one"),
+                    gif: z
+                        .object({
+                            url: z.string(),
+                            thumb: z.string(),
+                            width: z.number(),
+                            height: z.number(),
+                            gifId: z.string().optional(),
+                        })
+                        .refine(
+                            (g) => HTTPS_URL.test(g.url) && HTTPS_URL.test(g.thumb) && g.width > 0 && g.height > 0,
+                            "`gif` is an entry of zalo_sticker `gifs`: https addresses and a size",
+                        )
+                        .optional()
+                        .describe("A GIF as zalo_sticker `gifs` lists it"),
                     voiceUrl: z.string().url().optional().describe("Audio URL sent as a voice message"),
                     voice: fileItemSchema().optional().describe("AAC/M4A file sent as a voice message"),
                     video: z
@@ -1862,9 +1881,9 @@ export function registerTools(
                     (val) =>
                         !(
                             val.text &&
-                            ["sticker", "stickerId", "voiceUrl", "voice", "bankCard"].includes(sendModes(val)[0])
+                            ["sticker", "stickerId", "gif", "voiceUrl", "voice", "bankCard"].includes(sendModes(val)[0])
                         ),
-                    "A sticker, a voice message or a bank card carries no text: send the text as its own message",
+                    "A sticker, a GIF, a voice message or a bank card carries no text: send the text as its own message",
                 )
                 .refine((val) => !val.quoteMsgId || quotable(val), `\`quoteMsgId\` ${TEXT_ONLY}`)
                 .refine(
@@ -1900,6 +1919,7 @@ export function registerTools(
                     cardPhone,
                     sticker,
                     stickerId,
+                    gif,
                     voiceUrl,
                     voice,
                     video,
@@ -2046,6 +2066,7 @@ export function registerTools(
                             stickerId: String(stickerObj.id),
                         });
                     }
+                    if (gif) return sentReply("gif", await api.sendGif(gif, threadId, Number(threadType)));
                     if (voiceUrl) {
                         return sentReply("voice", await api.sendVoice({ voiceUrl }, threadId, Number(threadType)));
                     }

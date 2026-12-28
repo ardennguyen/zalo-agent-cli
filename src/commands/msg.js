@@ -1446,9 +1446,9 @@ export function registerMsgCommands(program) {
                     });
                     return;
                 }
-                const result = await getApi().getStickers(keyword);
-                output(result, program.opts().json, () => {
-                    const ids = Array.isArray(result) ? result : [];
+                const stickers = await searchStickers(getApi(), keyword, { pictures: false });
+                const ids = stickers.map((s) => Number(s.stickerId));
+                output(ids, program.opts().json, () => {
                     info(`${ids.length} sticker(s) found for "${keyword}"`);
                     for (const id of ids) console.log(`  ${id}`);
                 });

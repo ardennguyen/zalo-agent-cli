@@ -188,6 +188,7 @@ describe("tools/list as a client sees it", () => {
             t.diagnostic(`tools/list is ${listed.length} characters`);
             assert.ok(listed.length < 80_000, `tools/list is ${listed.length} characters`);
             assert.equal(listed.includes('"$schema"'), false, "no $schema per schema");
+            assert.equal(listed.includes(String(Number.MAX_SAFE_INTEGER)), false, "no bound that bounds nothing");
             const withCallId = tools.filter((t) => t.inputSchema.properties?.callId).map((t) => t.name);
             assert.deepEqual(
                 withCallId,

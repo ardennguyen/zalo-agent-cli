@@ -137,6 +137,7 @@ describe("api surface: what the engine calls", () => {
             "sendAttachments",
             "sendCard",
             "sendSticker",
+            "sendGif",
             "sendLink",
             "sendVoice",
             "sendVideo",

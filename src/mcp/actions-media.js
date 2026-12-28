@@ -8,7 +8,8 @@ import { z } from "zod";
 import { findMessageByClientId, getCloudItems, getThreadNames } from "../core/db.js";
 import { CLEANUP_WARNING, applyCloudCleanup, planCloudCleanup } from "../core/cloud-plan.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
-import { searchStickers, stickerPack, stickerPacks } from "../core/stickers.js";
+import { findGifs } from "../core/gifs.js";
+import { searchStickers, stickerPack, stickerPacks, suggestedStickers } from "../core/stickers.js";
 
 const MB = 1024 * 1024;
 
@@ -19,13 +20,16 @@ export const STICKER_ACTIONS = {
     search: {
         needs: ["keyword"],
         async run(a, { api }) {
-            if (a.details) {
-                const stickers = await searchStickers(api, a.keyword);
-                return { keyword: a.keyword, count: stickers.length, stickers };
-            }
-            const ids = (await api.getStickers(a.keyword)) ?? [];
-            const stickerIds = (Array.isArray(ids) ? ids : []).map(String);
-            return { keyword: a.keyword, count: stickerIds.length, stickerIds };
+            const stickers = await searchStickers(api, a.keyword, { pictures: a.details === true });
+            if (a.details) return { keyword: a.keyword, count: stickers.length, stickers };
+            return { keyword: a.keyword, count: stickers.length, stickerIds: stickers.map((s) => s.stickerId) };
+        },
+    },
+    suggest: {
+        needs: ["keyword"],
+        async run(a, { api }) {
+            const stickers = await suggestedStickers(api, a.keyword);
+            return { keyword: a.keyword, count: stickers.length, stickers };
         },
     },
     packs: {
@@ -44,20 +48,28 @@ export const STICKER_ACTIONS = {
             return { data: (await api.getStickersDetail(a.stickerIds.map(Number))) ?? null };
         },
     },
+    gifs: {
+        async run(a, { api }) {
+            const { gifs, nextOffset } = await findGifs(api, a);
+            return { ...(a.keyword && { keyword: a.keyword }), count: gifs.length, gifs, nextOffset };
+        },
+    },
 };
 
 /** zalo_sticker's metadata. */
 export const STICKER_META = {
     title: "Find Zalo Stickers",
     description:
-        "Find stickers: search (keyword to sticker ids), packs, pack (its stickers) and detail (stickerIds). Send one with zalo_send_message `sticker`.",
+        "Find stickers: search (keyword to sticker ids), suggest (while a text is typed), packs, pack (its stickers) and detail (stickerIds); or `gifs` (trending, or by keyword). Send one with zalo_send_message `sticker`, `stickerId` or `gif`.",
     inputSchema: z
         .object({
             action: z.enum(Object.keys(STICKER_ACTIONS)).describe("Sticker operation"),
-            keyword: z.string().min(1).max(100).optional().describe("search: keyword"),
+            keyword: z.string().min(1).max(100).optional().describe("search, suggest, gifs: keyword"),
             details: z.boolean().optional().describe("search: add categoryId, type, url"),
             stickerIds: z.array(z.string().min(1)).min(1).max(50).optional().describe("detail: ids from search"),
             packId: z.string().min(1).optional().describe("pack: from packs"),
+            offset: z.number().int().min(0).optional().describe("gifs: the last `nextOffset`"),
+            limit: z.number().int().min(1).max(50).optional().describe("gifs: page size"),
         })
         .strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },

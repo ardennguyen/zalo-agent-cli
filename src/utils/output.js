@@ -112,13 +112,15 @@ export function output(data, jsonMode, humanFormatter) {
  * failures would otherwise put several JSON values on stdout, which is just
  * as unparseable as the old ✗ line; subsequent ones go to stderr.
  *
+ * `code`: a word a program can tell this failure by, added to the JSON.
+ *
  * Either way the process exits 1 (3.0.0; before, most failures exited 0), unless
  * a more specific non-zero code is already set: 2 for a confirmation refusal
  * (src/core/confirm-guard.js), 3/4 for a kicked or revoked session
  * (src/core/exit-codes.js). A line that is not a failure belongs in warning().
  */
 let jsonErrorEmitted = false;
-export const error = (msg) => {
+export const error = (msg, { code } = {}) => {
     if (!process.exitCode) process.exitCode = 1;
     if (!machineMode()) {
         console.log(chalk.red("  ✗ " + msg));
@@ -129,7 +131,7 @@ export const error = (msg) => {
         return;
     }
     jsonErrorEmitted = true;
-    console.log(JSON.stringify({ error: String(msg) }, null, 2));
+    console.log(JSON.stringify({ error: String(msg), ...(code ? { code } : {}) }, null, 2));
 };
 
 /** Confirm success. Suppressed from stdout in machine mode. */

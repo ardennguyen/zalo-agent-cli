@@ -32,7 +32,7 @@ import * as cacheDb from "./db.js";
 import { mediaFileState, readMediaHeader } from "./keystore/media-seal.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { checkMediaPurge } from "./media-purge-args.js";
-import { dropSavedUsage, measureUsageAsync, recordMediaPurge } from "./storage-quota.js";
+import { describeStorageAsync, dropSavedUsage, measureUsageAsync, recordMediaPurge } from "./storage-quota.js";
 import { STORE_SLICE_MS, stepPause, yieldLoop } from "./sync-v2/slices.js";
 
 /** Rows read per step: a page of an index, so a step stays short on the daemon's thread. */
@@ -148,6 +148,22 @@ export async function mediaByDay({ ownId, db = cacheDb, pause = yieldLoop }) {
 export function createMediaDays(ownId) {
     let running = null;
     return () => (running ??= mediaByDay({ ownId }).finally(() => (running = null)));
+}
+
+/**
+ * A daemon's answer about its account's storage, for its admin API and for the fleet controller: from the usage cache,
+ * at once (`usage.measuredAt` / `usage.stale` say how old), with the days when they are asked for.
+ *
+ * @param {{ownId: string, mediaRoot: string|null, config?: object|null}} args
+ * @returns {(o?: {mediaDays?: boolean}) => Promise<object>}
+ */
+export function createUsageAnswer({ ownId, mediaRoot, config = null }) {
+    const days = createMediaDays(ownId);
+    return async ({ mediaDays = false } = {}) => ({
+        accountId: ownId,
+        ...(await describeStorageAsync(ownId, { mediaRoot, dbBytes: cacheDb.dbUsedBytes(), config })),
+        ...(mediaDays === true ? { mediaByDay: await days() } : {}),
+    });
 }
 
 /**
@@ -497,7 +513,7 @@ export async function purgeMediaViaDaemon(
  * @returns {Promise<object>} the report
  */
 export async function purgeMediaHere(args) {
-    const { ownId, mediaRoot = null, dryRun = false, now = Date.now() } = args;
+    const { ownId, mediaRoot, dryRun = false, now = Date.now() } = args;
     const checked = checkMediaPurge(args, now);
     if (checked.error) throw Object.assign(new Error(checked.error), { code: "INVALID_MEDIA_PURGE" });
     const dir = getAccountDir(String(ownId));

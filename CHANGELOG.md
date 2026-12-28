@@ -24,12 +24,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **Stopped accounts, on the fleet controller, without logging in to Zalo.** `GET /zalo/admin/accounts/<ownId>/usage`
   (also with `?media=days`) reads one account's storage, running or stopped, and
   `POST /zalo/admin/accounts/<ownId>/export` exports a stopped account's data; the controller hands out the file.
-  Hidden chats are always left out of such an export.
+  Hidden chats are always left out of such an export. The usage of a stopped account whose data opens only after a
+  Zalo login (the dkey layer) is `409 DATA_LOCKED`.
 - `db export --no-login` never starts a Zalo session: which chats are hidden comes from the list kept on this machine.
 
 #### Fixed
 
-- `db usage` counted no media when `media.downloadDir` in `mcp-config.json` keeps it outside the account's folder.
+- **Media kept outside the account's folder is counted.** With `media.downloadDir` in `mcp-config.json`, or in the
+  account's own config, `db usage`, `db purge`, `fleet purge` and the sums per user and tenant measured the account's
+  own folder instead, so a quota could look unused. A config file that cannot be read now stops the `db` and `fleet`
+  commands that measure or purge.
 
 ## [4.8.0] — 2026-12-28
 

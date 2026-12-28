@@ -4,7 +4,7 @@
 
 import { readFileSync, mkdirSync } from "fs";
 import { join } from "path";
-import { CONFIG_DIR } from "../core/credentials.js";
+import { CONFIG_DIR, MEDIA_DIR, getAccountDir } from "../core/credentials.js";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 import { policyFor } from "../core/policy-layer.js";
 
@@ -376,6 +376,44 @@ export function resolveAccountMCPConfig(baseConfig, { accountId, accountDir, exp
         }
     }
     return { config: merged, problem: null };
+}
+
+/**
+ * The config `mcp start` runs an account with (no `--config`): `mcp-config.json`, then the account's own layers.
+ *
+ * @param {string} ownId
+ * @returns {{config: object, problem: string|null}} `problem`: a file that `mcp start` refuses to start with
+ */
+export function accountMCPConfig(ownId) {
+    const base = readMCPConfig();
+    const own = resolveAccountMCPConfig(base.config, { accountId: ownId, accountDir: getAccountDir(String(ownId)) });
+    return { config: own.config, problem: base.problem ?? own.problem };
+}
+
+/**
+ * Where an account's server keeps its media when that is not the account's folder: `--media-dir` / `ZALO_MEDIA_DIR`,
+ * else `media.downloadDir` of its config. Whoever measures an account's media measures this folder, as its daemon does.
+ *
+ * @param {string} ownId
+ * @param {object} [config] - the account's config, when it was read already
+ * @returns {string|null}
+ */
+export function accountMediaRoot(ownId, config = accountMCPConfig(ownId).config) {
+    return MEDIA_DIR || config?.media?.downloadDir || null;
+}
+
+/**
+ * {@link accountMCPConfig} and {@link accountMediaRoot} for a figure somebody deletes by: a config file that cannot be
+ * read is an error, because the wrong folder would be measured.
+ *
+ * @param {string} ownId
+ * @returns {{config: object, mediaRoot: string|null}}
+ * @throws {Error}
+ */
+export function accountStorageConfig(ownId) {
+    const { config, problem } = accountMCPConfig(ownId);
+    if (problem) throw new Error(problem);
+    return { config, mediaRoot: accountMediaRoot(ownId, config) };
 }
 
 /**

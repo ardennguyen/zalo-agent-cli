@@ -11,12 +11,14 @@ import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDir } from "../../src/core/credentials.js";
+import { callViaDaemon, startDaemonChannel } from "../../src/core/daemon-channel.js";
 import { exportDir } from "../../src/core/data-export.js";
 import { createFleetController } from "../../src/core/fleet-controller.js";
-import { createFleetExports } from "../../src/core/fleet-export.js";
+import { STARTED_REASON, createFleetExports } from "../../src/core/fleet-export.js";
+import { createAccountUsage } from "../../src/core/fleet-usage.js";
 import { buildControllerApp } from "../../src/core/fleet-serve.js";
 import { HiddenChats } from "../../src/core/hidden-chats.js";
 
@@ -45,8 +47,8 @@ async function rig({ child, usageOf = null, hidden = [], leased = true } = {}) {
     const s = { id, running: false, runs: [] };
     const exports = createFleetExports({
         runCli: async (args, o) => {
-            s.runs.push({ args, input: o.input });
-            if (child) return child(args);
+            s.runs.push({ args, input: o.input, env: o.env });
+            if (child) return child(args, s);
             const out = args[args.indexOf("--out") + 1];
             writeFileSync(out, "the export file");
             return { code: 0, stdout: JSON.stringify({ file: out, bytes: 15, messages: 3 }), stderr: "" };
@@ -102,7 +104,8 @@ describe("the controller exports a stopped account", () => {
             run.args.some((a) => a.includes(PASSWORD)),
             false,
         );
-        assert.equal(run.input, `${PASSWORD}\n`);
+        assert.equal(run.input, JSON.stringify(PASSWORD));
+        assert.equal(run.env.ZALO_EXPORT_PASSWORD_JSON, "1");
         const job = (await s.call(`/export/${r.body.jobId}`)).body;
         assert.deepEqual([job.state, job.messages, job.bytes], ["ready", 3, 15]);
         assert.equal(job.download.path, `/zalo/admin/accounts/${s.id}/export/${job.jobId}/file`);
@@ -182,6 +185,42 @@ describe("the controller exports a stopped account", () => {
     });
 });
 
+describe("an export the account's own server overtook", () => {
+    // What a server does to the folder when it starts (src/core/data-export.js createExportApi).
+    const serverStarts = (s) => {
+        s.running = true;
+        rmSync(exportDir(getAccountDir(s.id)), { recursive: true, force: true });
+    };
+
+    it("a ready job whose file was swept is revoked with the reason, and offers no download", async () => {
+        const s = await rig();
+        const { jobId } = (await s.call("/export", { method: "POST", body: secret })).body;
+        await s.exports.idle();
+        const { path } = (await s.call(`/export/${jobId}`)).body.download;
+        serverStarts(s);
+        assert.equal((await s.fetch(path)).status, 410);
+        const job = (await s.call(`/export/${jobId}`)).body;
+        assert.deepEqual([job.state, job.endedBecause, job.download], ["revoked", STARTED_REASON, undefined]);
+        assert.equal((await s.call("/export")).body.jobs[0].state, "revoked");
+    });
+
+    it("a build overtaken the same way ends with that reason, whatever the child said", async () => {
+        for (const code of [0, 1]) {
+            const s = await rig({
+                child: (args, r) => {
+                    writeFileSync(args[args.indexOf("--out") + 1], "half");
+                    serverStarts(r);
+                    return { code, stdout: JSON.stringify({ bytes: 4, messages: 1 }), stderr: "no such folder" };
+                },
+            });
+            const { jobId } = (await s.call("/export", { method: "POST", body: secret })).body;
+            await s.exports.idle();
+            const job = (await s.call(`/export/${jobId}`)).body;
+            assert.deepEqual([job.state, job.endedBecause, job.error], ["revoked", STARTED_REASON, undefined]);
+        }
+    });
+});
+
 describe("the controller reads one account's usage", () => {
     it("with and without media=days, one read for callers at the same time", async () => {
         const asked = [];
@@ -210,5 +249,65 @@ describe("the controller reads one account's usage", () => {
         });
         const r = await s.call("/usage");
         assert.deepEqual([r.status, r.body.code, r.body.detail], [502, "USAGE_FAILED", "no database"]);
+    });
+
+    /** The reader `fleet serve` uses, with `child` standing in for the CLI. */
+    const reader = (s, child) =>
+        createAccountUsage({
+            relay: (id, path, params, o) => callViaDaemon(getAccountDir(id), path, params, o),
+            runCli: async (args) => {
+                s.runs.push(args);
+                return child;
+            },
+            isRunning: () => s.running,
+        });
+    const figure = { code: 0, stdout: JSON.stringify({ accountId: "x", usage: { total: 1 } }), stderr: "" };
+    const locked = { code: 1, stdout: JSON.stringify({ error: "locked", code: "LOCKED" }), stderr: "" };
+
+    it("a running account's daemon answers, days included, and no child runs", async () => {
+        const s = await rig({ usageOf: (id, o) => reader(s, locked)(id, o) });
+        s.running = true;
+        const asked = [];
+        const channel = await startDaemonChannel({
+            getApi: () => null,
+            accountDir: getAccountDir(s.id),
+            onUsage: async (p) => {
+                asked.push(p);
+                if (p.mediaDays) return { account: { accountId: s.id, usage: { total: 9 }, mediaByDay: [] } };
+                throw new Error("the folder cannot be read");
+            },
+        });
+        try {
+            const r = await s.call("/usage?media=days");
+            assert.deepEqual(r.body, { accounts: [{ accountId: s.id, usage: { total: 9 }, mediaByDay: [] }] });
+            const failed = await s.call("/usage");
+            assert.deepEqual([failed.body.code, failed.body.detail], ["USAGE_FAILED", "the folder cannot be read"]);
+            assert.deepEqual(asked, [{ mediaDays: true }, { mediaDays: false }]);
+            assert.deepEqual(s.runs, []);
+            const old = await callViaDaemon(getAccountDir(s.id), "/not-known-to-it", {});
+            assert.equal(old.tooOld, true, "what a daemon without the route answers");
+        } finally {
+            channel.stop();
+        }
+    });
+
+    it("a child reads a stopped account; locked data has a code of its own, and an old daemon another", async () => {
+        const s = await rig({ usageOf: (id, o) => reader(s, s.child)(id, o) });
+        s.child = figure;
+        assert.deepEqual((await s.call("/usage?media=days")).body.accounts[0].usage, { total: 1 });
+        assert.deepEqual(s.runs, [["--json", "--account", s.id, "db", "usage", "--media-days"]]);
+        s.child = locked;
+        const stopped = await s.call("/usage");
+        assert.deepEqual([stopped.status, stopped.body.code], [409, "DATA_LOCKED"]);
+        s.running = true; // starting, or not answering
+        assert.equal((await s.call("/usage")).body.code, "USAGE_FAILED");
+        const old = createAccountUsage({
+            relay: async () => ({ ok: false, error: "too old", tooOld: true }),
+            runCli: async () => s.child,
+            isRunning: () => true,
+        });
+        await assert.rejects(old(s.id), { code: "DAEMON_TOO_OLD", status: 409 });
+        s.child = figure;
+        assert.deepEqual((await old(s.id)).usage, { total: 1 }, "without the dkey layer the child still answers");
     });
 });

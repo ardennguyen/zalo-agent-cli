@@ -19,6 +19,7 @@ import { leaseHeldHere } from "./fleet-lease.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { readQuotaState, resolveRetention, runStoragePass } from "./storage-quota.js";
 import { purgeDeadDeliveries } from "./webhook-outbox.js";
+import { accountStorageConfig } from "../mcp/mcp-config.js";
 
 /** What a pass report comes to, in a line's worth of numbers. */
 export function purgeSummary(report) {
@@ -130,6 +131,7 @@ export async function fleetPurge({ accounts, dryRun = false, now = Date.now(), l
             initDb(file);
             const report = runStoragePass({
                 ownId,
+                mediaRoot: accountStorageConfig(ownId).mediaRoot,
                 dryRun,
                 now,
                 log,

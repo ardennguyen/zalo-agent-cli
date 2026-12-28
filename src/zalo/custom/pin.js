@@ -38,6 +38,10 @@ const TEXT_PIN_EMOJI = "📌";
 /** Zalo's number and icon for the kinds of message a pin can show. */
 const PIN_KINDS = Object.freeze({
     text: { type: 1, emoji: TEXT_PIN_EMOJI },
+    voice: { type: 31, emoji: "📎" },
+    sticker: { type: 36, emoji: "📎" },
+    location: { type: 43, emoji: "📍" },
+    contact: { type: 38, emoji: "📎" },
     photo: { type: 32, emoji: "🌄" },
     doodle: { type: 37, emoji: "🌄" },
     link: { type: 38, emoji: "🔗" },
@@ -46,8 +50,35 @@ const PIN_KINDS = Object.freeze({
     gif: { type: 49, emoji: "🌄" },
 });
 
+/** The layout of a picture shown without a frame: a photo sticker. */
+export const NO_BORDER_LAYOUT = 3;
+
 /** The first non-empty value, "" when there is none. */
 const orEmpty = (v) => v || "";
+
+/** What a pinned photo that is shown as a sticker carries beside its picture. */
+function photoStickerFields(params) {
+    let p = params;
+    try {
+        if (typeof params === "string") p = JSON.parse(params);
+    } catch {
+        p = null;
+    }
+    return {
+        msgBubbleLayoutType: NO_BORDER_LAYOUT,
+        pStickerType: p?.pStickerType ?? 0,
+        ...(p && { webpUrl: orEmpty(p.webp?.url), subType: 1 }),
+    };
+}
+
+/** What a pinned contact card carries. */
+const contactFields = ({ href, thumb, title, action }) => ({
+    href,
+    thumb,
+    title,
+    linkCaption: title,
+    extra: { action, ...(action === "recommened.user" && { dpn: title }) },
+});
 
 /** What a pinned link carries beside its address, picture and title: its `params`, some of them opened. */
 function linkFields({ href, thumb, title, params }) {
@@ -88,6 +119,8 @@ function linkFields({ href, thumb, title, params }) {
  * @param {boolean} [m.converted] - `thumb` is the JPEG copy of a JPEG XL picture
  * @param {string} [m.href] - a link's address
  * @param {unknown} [m.params] - a file's or a link's own `params`
+ * @param {string} [m.action] - which card a contact is
+ * @param {object|boolean} [m.sticker] - a sticker's own content; for a photo, that it is shown as a sticker
  * @returns {{params: string, emoji: string}} `params` is the JSON string Zalo expects
  */
 export function pinParams({ cliMsgId, msgId, senderUid, senderName, kind = "text", ...m }) {
@@ -95,7 +128,11 @@ export function pinParams({ cliMsgId, msgId, senderUid, senderName, kind = "text
     const picture = { ...(m.converted && { convertible: "jxl" }), thumb: m.thumb };
     const shown = {
         text: () => ({ title: m.title }),
-        photo: () => ({ ...picture, title: m.title }),
+        photo: () => ({ ...picture, title: m.title, ...(m.sticker && { extra: photoStickerFields(m.params) }) }),
+        voice: () => ({}),
+        sticker: () => ({ extra: m.sticker }),
+        location: () => ({ title: m.title }),
+        contact: () => contactFields(m),
         doodle: () => ({ ...picture, title: m.title }),
         video: () => ({ thumb: m.thumb, title: m.title }),
         gif: () => ({ thumb: m.thumb }),

@@ -78,7 +78,7 @@ zalo-agent msg undo <msgId> <ID> --yes                  # Recall both sides (cli
 zalo-agent msg delete <msgId> <ID> --yes                # Delete self only (--everyone for a group member's)
 zalo-agent msg forward <msgId> <targetId>               # Forward (cached messages only; media needs no download)
 zalo-agent msg history <threadId> --around <msgId>      # The messages on both sides of one
-zalo-agent msg pin <msgId> [threadId]                   # Pin a cached message (text, photo, GIF, video, file, link)
+zalo-agent msg pin <msgId> [threadId]                   # Pin a cached message (any kind but a call or a recalled one)
 zalo-agent msg unpin <msgId> [threadId]                 # Unpin
 zalo-agent msg history <ID>                             # Every cached message (-n N: the N most recent)
 zalo-agent msg search duoc --last 3m --type text         # Search the local cache: no login, accents ignored (--exact to require them)

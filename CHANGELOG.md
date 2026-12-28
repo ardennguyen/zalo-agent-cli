@@ -25,6 +25,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   group lists that are read anyway and follow the live member events, `memberCount` too. People the store does not know yet are asked about
   together, beside the reply (`namesPending`), up to 300 in one request and only for the rows given; `name` and `avatarUrl` are `null`
   until then. Who Zalo gives nothing about is not asked for again for a day. A group joined meanwhile is read once.
+- **Pins:** a voice message, a sticker, a place, a contact and a photo shown as a sticker can be pinned too (`msg pin`, `zalo_note` `pin_message`).
 - **Reply to a part of a message:** `zalo_send_message` takes `quotePart` (`{start, len}`, UTF-16 offsets in the quoted text) beside `quoteMsgId`, for a text and
   the words of a picture, a film, a link or a card; at most 3000 bytes. A message that quotes a part already says so in `replyTo.part`.
 - **Starred messages:** `zalo_note` `star` and `unstar` (`msgId`, or `msgIds` for an album), `zalo_search_messages` with `starred: true` lists them, last

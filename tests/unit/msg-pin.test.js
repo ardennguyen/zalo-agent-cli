@@ -277,6 +277,49 @@ describe("msg pin", () => {
         });
     });
 
+    it("a voice message, a sticker, a place, a contact and a photo shown as a sticker are pinned too", async () => {
+        assert.deepEqual(await pinOf(71, "voice", { content: { href: "https://v.example/a.m4a" } }), {
+            emoji: "📎",
+            msg_type: 31,
+        });
+        assert.deepEqual(await pinOf(72, "sticker", { content: { id: 21, catId: 10, type: 7 } }), {
+            emoji: "📎",
+            extra: { id: 21, catId: 10, type: 7 },
+            msg_type: 36,
+        });
+        const place = { content: { title: "", desc: "1 Lê Lợi", params: '{"latitude":10,"longitude":106}' } };
+        assert.deepEqual(await pinOf(73, "location", place), { emoji: "📍", title: "1 Lê Lợi", msg_type: 43 });
+        const card = {
+            title: "Lan",
+            href: "https://qr.example/1",
+            thumb: "https://a.example/1.jpg",
+            action: "recommened.user",
+        };
+        assert.deepEqual(await pinOf(74, "link", { content: card }), {
+            emoji: "📎",
+            href: card.href,
+            thumb: card.thumb,
+            title: "Lan",
+            linkCaption: "Lan",
+            extra: { action: "recommened.user", dpn: "Lan" },
+            msg_type: 38,
+        });
+        const drawn = {
+            property: { type: 3 },
+            content: {
+                href: "https://p.example/a.png",
+                params: '{"webp":{"url":"https://p.example/a.webp"},"pStickerType":1}',
+            },
+        };
+        assert.deepEqual(await pinOf(75, "photo", drawn), {
+            emoji: "🌄",
+            thumb: "https://p.example/a.png",
+            title: "",
+            extra: { msgBubbleLayoutType: 3, pStickerType: 1, webpUrl: "https://p.example/a.webp", subType: 1 },
+            msg_type: 32,
+        });
+    });
+
     it("refuses a photo whose picture is not cached rather than pin an empty one", async () => {
         await checkOffline(["msg", "pin", P1.msgId], {}, (r) => {
             assert.deepEqual(r.requests, [], r.all);

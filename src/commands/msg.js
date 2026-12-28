@@ -1706,8 +1706,8 @@ export function registerMsgCommands(program) {
 
     msg.command("pin <msgId> [threadId]")
         .description(
-            "Pin a message (text, photo, GIF, doodle, video, file or link) to the top of its conversation, as the " +
-                "apps do. It must be in the local cache; [threadId] defaults to the one it was cached under",
+            "Pin a message (text, photo, GIF, doodle, video, file, link, contact, voice message, sticker or place) to " +
+                "the top of its conversation, as the apps do. It must be in the local cache; [threadId] defaults to the one it was cached under",
         )
         .option("-t, --type <n>", "Thread type: 0=User, 1=Group (default: the cached conversation's kind)", "0")
         .action(async (msgId, threadId, opts, cmd) => {

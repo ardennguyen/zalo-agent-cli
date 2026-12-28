@@ -3,8 +3,9 @@
  * shows (the text, or a picture's address, a file's name) in the pin itself, so all of it comes from the cached row.
  */
 import { cachedCliMsgId, cachedText, parseRawData, resolveSenderUid } from "./cached-message.js";
+import { callOf, stickerOfRow } from "./message-extras.js";
 import { jpegTwinUrl } from "../utils/jpeg-twin.js";
-import { pinParams } from "../zalo/custom/pin.js";
+import { NO_BORDER_LAYOUT, pinParams } from "../zalo/custom/pin.js";
 
 /** The kinds a pin can show, by the row's `type`. */
 const KIND_OF = Object.freeze({
@@ -16,7 +17,13 @@ const KIND_OF = Object.freeze({
     video: "video",
     file: "file",
     link: "link",
+    voice: "voice",
+    sticker: "sticker",
+    location: "location",
 });
+
+/** The cards of a person a `link` row may be: pinned as a contact. */
+const CONTACT_ACTIONS = new Set(["recommened.user", "recommened.vip"]);
 
 /** The kinds that show a picture: without its address the pin would be empty. */
 const PICTURES = new Set(["photo", "doodle", "gif", "video"]);
@@ -45,19 +52,33 @@ function contentOf(row) {
  */
 export async function pinOfRow(api, row, ownId) {
     const id = String(row.msgId);
-    const kind = Object.hasOwn(KIND_OF, row.type ?? "") ? KIND_OF[row.type] : null;
+    let kind = Object.hasOwn(KIND_OF, row.type ?? "") ? KIND_OF[row.type] : null;
+    const c = kind && kind !== "text" ? contentOf(row) : null;
+    if (kind === "link" && CONTACT_ACTIONS.has(c?.action)) kind = "contact";
+    // A call is a link row too; Zalo pins no call.
+    else if (kind === "link" && c?.action && callOf(c)) kind = null;
     if (!kind)
         return {
             error:
                 `Message ${id} is a ${row.type || "message of unknown kind"}: only a text, photo, GIF, doodle, video, ` +
-                `file or link can be pinned from here. Pin it from the app.`,
+                `file, link, contact, voice message, sticker or place can be pinned.`,
         };
     const cliMsgId = cachedCliMsgId(row);
     if (!cliMsgId) return { error: `Message ${id}'s cliMsgId was never cached, and a pin must name it.` };
 
     let shown = { title: cachedText(row) };
-    if (kind !== "text") {
-        const c = contentOf(row);
+    if (kind === "sticker") {
+        const sticker = stickerOfRow(row);
+        if (!sticker) return { error: `Message ${id}'s sticker is not in the cache, and the pin shows it.` };
+        const { stickerId, catId, type } = sticker;
+        shown = { sticker: { id: Number(stickerId), catId: Number(catId) || 0, type: type ?? 0 } };
+    } else if (kind === "location") {
+        shown = { title: c?.title || c?.desc || c?.description || "" };
+    } else if (kind === "contact") {
+        shown = { title: c.title ?? "", href: c.href, thumb: c.thumb, action: c.action };
+    } else if (kind === "voice") {
+        shown = {};
+    } else if (kind !== "text") {
         const picture = c?.thumb || c?.href;
         const missing = PICTURES.has(kind) ? !picture : kind === "link" ? !c?.href : !c?.title;
         if (missing) return { error: `Message ${id}'s ${kind} is not in the cache, and the pin shows it.` };
@@ -69,6 +90,7 @@ export async function pinOfRow(api, row, ownId) {
             thumb: kind === "link" ? c.thumb : (jpeg ?? picture),
             converted: jpeg !== null,
             params: c.params,
+            sticker: kind === "photo" && Number(parseRawData(row.raw_data).property?.type) === NO_BORDER_LAYOUT,
         };
     }
     const sender = await resolveSenderUid(api, row.senderId, ownId);

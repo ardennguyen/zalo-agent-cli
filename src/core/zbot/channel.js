@@ -24,8 +24,11 @@
  *   (BOT_IDLE), to a conversation nobody wrote to the bot from (BOT_NO_CONTACT), over the month's quota (BOT_QUOTA);
  *   paced per chat and per bot; Zalo's 401/422/423/429 mapped to BOT_TOKEN_INVALID, BOT_NOT_ALLOWED,
  *   BOT_CONTENT_REFUSED, BOT_QUOTA; a 403, 503 or no answer is tried again twice, then BOT_UNAVAILABLE. A sent message
- *   is stored (the Bot API keeps no history and sends no echo). Text is measured and split as Zalo counts it (UTF-16
- *   code units, 2000 a message), never inside a surrogate pair.
+ *   is stored (the Bot API keeps no history and sends no echo). Markdown is converted here as for the account's own
+ *   messages (src/zalo/format/markdown.js) and sent as the plain text with its `text_styles`, never as `parse_mode`: so
+ *   a mark in front of the text, the tags Zalo's own Markdown lacks and a split all work. The text is then measured and
+ *   split as Zalo counts it (UTF-16 code units, 2000 a message), never inside a surrogate pair. A caption has no styles:
+ *   styled words go out first as their own message.
  * - **Typing** ({@link createBotChannel} `typing`): zalo_conversation `typing` on a `zb:` thread, by `sendChatAction`;
  *   the same gate (BOT_IDLE), one try, not counted toward the quota.
  * - **Groups**: a group message's call is read without its leading "@<bot name>" (`bareText`, ./ingest.js
@@ -37,7 +40,7 @@
 import { fork } from "node:child_process";
 import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BotApiError, MAX_TEXT, botTextLength, createBotClient, redactBotToken } from "./api.js";
+import { BotApiError, MAX_TEXT, createBotClient, redactBotToken } from "./api.js";
 import { accountBots, markBotApplied, markBotTakenOver, publicAccountBot } from "./account-bots.js";
 import { BOT_DEFAULTS, KICKED_NOTICE_DEFAULTS, checkKickedNotice, resolveBots } from "./settings.js";
 import { botSentRow, createSeenIds, normalizeBotUpdate, parseBotThreadId, withoutBotMention } from "./ingest.js";
@@ -45,6 +48,8 @@ import { createBotState, createPacer } from "./send-state.js";
 import { TAKEN_OVER_REASON } from "./worker.js";
 import { supportContentFor } from "../log-privacy.js";
 import { messageLineContent } from "../log-sink.js";
+import { markdownToZalo } from "../../zalo/format/markdown.js";
+import { clipStyles } from "../../zalo/format/split-message.js";
 
 /** The account states the bots run in (the login is healthy, connected or parked). */
 const HEALTHY = new Set(["connected", "idle"]);
@@ -134,23 +139,53 @@ export class BotSendError extends Error {
 const isHighSurrogate = (c) => c >= 0xd800 && c <= 0xdbff;
 const isLowSurrogate = (c) => c >= 0xdc00 && c <= 0xdfff;
 
+/** The style codes the Bot API draws (its `text_styles`), but for the indents, which it numbers 1 to 5. */
+const BOT_STYLE = /^(?:[bius]|c_(?:db342e|f27806|f7b503|15a85f)|f_(?:13|15|18|20)|lst_[12])$/;
+
 /**
- * Split a text into parts of at most `max` characters as Zalo counts them (UTF-16 code units, ./api.js
- * botTextLength), at a paragraph, a line, a sentence or a word when one is near, and never inside a surrogate pair
- * (an emoji stays whole).
+ * Styles as the Bot API takes them: `st` a list of codes, an indent `ind_1` to `ind_5` where a message of the account
+ * has `ind_10` to `ind_50`. A code it does not draw is left out.
  *
- * @param {string} text
- * @param {number} [limit]
- * @param {((part: string) => string)|null} [later] - what each part after the first becomes before it is sent (text put
- *   in front); it counts toward the limit
- * @returns {string[]}
+ * @param {Array<{start: number, len: number, st: string, indentSize?: number}>} styles
+ * @returns {Array<{start: number, len: number, st: string[]}>}
  */
-export function splitBotText(text, limit = MAX_TEXT, later = null) {
+export function botTextStyles(styles) {
+    return wireStyles(styles).flatMap(({ start, len, st }) => {
+        const codes = st
+            .split(",")
+            .map((c) => c.trim().replace(/^ind_([1-5])0$/, "ind_$1"))
+            .filter((c) => BOT_STYLE.test(c) || /^ind_[1-5]$/.test(c));
+        return codes.length && len > 0 ? [{ start, len, st: codes }] : [];
+    });
+}
+
+/** Styles with the converter's own indent (`ind_$`, src/zalo/format/markdown.js) written as Zalo stores it. */
+const wireStyles = (styles) =>
+    styles.map(({ indentSize, ...s }) => (s.st === "ind_$" ? { ...s, st: `ind_${indentSize ?? 1}0` } : s));
+
+/**
+ * Split a text into messages of at most `limit` characters as Zalo counts them (UTF-16 code units, ./api.js
+ * botTextLength), at a paragraph, a line, a sentence or a word when one is near, and never inside a surrogate pair
+ * (an emoji stays whole). A style that runs over a cut goes on in both.
+ *
+ * @param {{text: string, styles?: object[]}} message
+ * @param {number} [limit]
+ * @param {((part: {text: string, styles: object[]}) => {text: string, styles: object[]})|null} [later] - what each
+ *   message after the first becomes before it is sent (text put in front); it counts toward the limit
+ * @returns {Array<{text: string, styles: object[]}>}
+ */
+export function splitBotMessage({ text, styles = [] }, limit = MAX_TEXT, later = null) {
+    const whole = String(text ?? "");
     const parts = [];
-    const room = later ? limit - (later("x").length - 1) : limit;
-    let rest = String(text ?? "");
-    while (rest.length > (parts.length ? room : limit)) {
-        const max = parts.length ? room : limit;
+    const room = later ? limit - (later({ text: "x", styles: [] }).text.length - 1) : limit;
+    let at = 0;
+    const take = (length) => {
+        const words = whole.slice(at, at + length).trimEnd();
+        if (words) parts.push({ text: words, styles: clipStyles(styles, at, at + words.length) });
+    };
+    while (whole.length - at > (at ? room : limit)) {
+        const rest = whole.slice(at);
+        const max = at ? room : limit;
         let end = max;
         // The last unit a high surrogate whose low half is next: the pair goes to the next part whole.
         if (end > 1 && isHighSurrogate(rest.charCodeAt(end - 1)) && isLowSurrogate(rest.charCodeAt(end))) end -= 1;
@@ -164,12 +199,23 @@ export function splitBotText(text, limit = MAX_TEXT, later = null) {
             }
         }
         if (cut < 1) cut = end;
-        parts.push(rest.slice(0, cut).trimEnd());
-        rest = rest.slice(cut).replace(/^\s+/, "");
+        take(cut);
+        at += cut;
+        while (at < whole.length && /\s/.test(whole[at])) at++;
     }
-    if (rest.length) parts.push(rest);
-    return parts.filter((p) => p.length > 0).map((p, i) => (later && i > 0 ? later(p) : p));
+    // The last one as it is, spaces at its end included.
+    if (at < whole.length) parts.push({ text: whole.slice(at), styles: clipStyles(styles, at, whole.length) });
+    return parts.map((p, i) => (later && i > 0 ? later(p) : p));
 }
+
+/**
+ * {@link splitBotMessage} of a text without styles.
+ *
+ * @param {string} text
+ * @param {number} [limit]
+ * @returns {string[]}
+ */
+export const splitBotText = (text, limit = MAX_TEXT) => splitBotMessage({ text }, limit).map((p) => p.text);
 
 /** The Bot API method a file goes out by, from its name: an image, AAC voice, or a file. */
 export function botMethodForFile(name) {
@@ -718,7 +764,7 @@ export function createBotChannel({
             await pacer.take(chatId);
             const r = await callWithRetry(
                 b.slug,
-                () => sendOne(client, chatId, { method: "sendMessage", text: part }, "plain"),
+                () => sendOne(client, chatId, { method: "sendMessage", text: part }),
                 limits,
             );
             state.noteSent(b.slug, limits);
@@ -849,8 +895,10 @@ export function createBotChannel({
      * @param {object} p
      * @param {string} p.threadId - `zb:<bot>:<chat>`
      * @param {string} [p.text]
-     * @param {((part: string) => string)|null} [p.laterPart] - what each message after the first of a split text becomes
-     *   (the AI mark put in front, src/mcp/mcp-tools.js)
+     * @param {object[]|null} [p.styles] - the text's styles, already converted: it is sent as it is. Without them,
+     *   Markdown is converted here
+     * @param {((part: {text: string, styles: object[]}) => object)|null} [p.laterPart] - what each message after the
+     *   first of a split text becomes (the AI mark put in front, src/mcp/mcp-tools.js)
      * @param {"markdown"|"plain"} [p.format]
      * @param {Array<{path: string, name: string}>} [p.files]
      * @param {string} [p.voiceUrl]
@@ -901,6 +949,7 @@ export function createBotChannel({
     async function send({
         threadId,
         text,
+        styles = null,
         laterPart = null,
         format = "markdown",
         files = [],
@@ -921,19 +970,34 @@ export function createBotChannel({
         const client = clientOf(t.bot, b.rec);
         const pacer = pacerOf(b);
         const items = files.map((f) => ({ method: botMethodForFile(f.name), file: f, caption: null }));
-        // A text with files is the first photo's or file's caption when it fits; else it goes as its own messages.
+        // A text with files is the first photo's or file's caption when it fits and has no styles (the Bot API gives a
+        // caption none); else it goes before them, as its own messages.
         const captioned = items.find((i) => i.method !== "sendVoice");
-        if (text && captioned && botTextLength(text) <= MAX_TEXT) captioned.caption = text;
-        else if (text)
-            for (const part of splitBotText(text, MAX_TEXT, laterPart))
-                items.push({ method: "sendMessage", text: part });
+        const words =
+            !styles && text && format !== "plain" ? markdownToZalo(text) : { text: text ?? "", styles: styles ?? [] };
+        const parts = splitBotMessage(words, MAX_TEXT, laterPart).map((p) => ({ method: "sendMessage", ...p }));
+        if (captioned && parts.length === 1 && !words.styles.length) captioned.caption = words.text;
+        else if (captioned) items.unshift(...parts);
+        else items.push(...parts);
         if (voiceUrl) items.push({ method: "sendVoice", url: voiceUrl });
         if (sticker) items.push({ method: "sendSticker", sticker });
         if (!items.length) throw new BotSendError("BOT_BAD_INPUT", "nothing to send");
         const msgIds = [];
         for (const it of items) {
             await pacer.take(t.chatId);
-            const r = await callWithRetry(t.bot, () => sendOne(client, t.chatId, it, format), limits);
+            let r;
+            try {
+                r = await callWithRetry(t.bot, () => sendOne(client, t.chatId, it), limits);
+            } catch (e) {
+                // The earlier messages are out: a caller that sends all of it again would send them twice.
+                if (msgIds.length && e instanceof BotSendError) {
+                    e.message =
+                        `${e.message.replace("; nothing was sent", "")} (${msgIds.length} of ${items.length} messages went ` +
+                        `out before this, msgId ${msgIds.join(", ")}: send only the rest again)`;
+                    e.sent = msgIds;
+                }
+                throw e;
+            }
             const id = r?.message_id ? String(r.message_id) : null;
             state.noteSent(t.bot, limits);
             noteSend(t.bot, threadId, it.text ?? it.caption ?? "");
@@ -945,6 +1009,7 @@ export function createBotChannel({
                 messageId: id,
                 type: it.method === "sendMessage" ? "text" : it.method.replace(/^send/, "").toLowerCase(),
                 text: it.text ?? it.caption ?? "",
+                styles: wireStyles(it.styles ?? []),
                 timestamp: Number(r.date) > 0 ? Number(r.date) : now(),
                 sentBy,
             });
@@ -1023,9 +1088,11 @@ export function createBotChannel({
         return hit.bot;
     }
 
-    function sendOne(botClient, chatId, it, format) {
-        const parseMode = format === "plain" ? undefined : "markdown";
-        if (it.method === "sendMessage") return botClient.sendMessage({ chatId, text: it.text, parseMode });
+    function sendOne(botClient, chatId, it) {
+        if (it.method === "sendMessage") {
+            const textStyles = botTextStyles(it.styles ?? []);
+            return botClient.sendMessage({ chatId, text: it.text, ...(textStyles.length && { textStyles }) });
+        }
         if (it.method === "sendSticker") return botClient.sendSticker({ chatId, sticker: it.sticker });
         if (it.url) return botClient.sendVoice({ chatId, voice: it.url });
         const upload = { path: it.file.path, name: it.file.name };

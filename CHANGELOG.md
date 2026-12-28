@@ -36,6 +36,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 - One photo with a Markdown caption lost its styles, and list bullets vanished ("- a" arrived as "a"). The caption of
   files longer than one message is now split instead of refused.
+- **A Zalo Bot's formatting** is converted by the engine now, like the account's own messages, and sent as `text_styles`:
+  the tags and an agent's mark in front of a heading or a list work, a cut at 2000 characters no longer breaks a mark in
+  two, and a styled text sent with a photo or file goes before it as its own message. When a later message of a split
+  text is refused, the error says which ones went out.
 - `msg send --md` put styles in the wrong place when two kinds were mixed (`*it* **b**` made nothing bold). It reads its
   marks with the same code as `--markdown` now; `__x__` is still underline there, and lists, headings and links are still
   left as typed. `--style` takes `huge`.

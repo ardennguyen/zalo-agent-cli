@@ -1258,8 +1258,9 @@ export function registerTools(
         const mark = who
             ? markOf(who, args.threadId, { forMsgId: args.forMsgId ?? null, callId: args.callId ?? null })
             : "";
-        const text = args.text ? (mark ? putMark({ text: args.text }, mark).text : args.text) : undefined;
-        const later = laterMark(who);
+        // Converted before the mark goes in front, so that a first line that is a heading or a list item stays one.
+        const words = (args.format ?? "markdown") === "markdown" ? markdownToZalo(args.text) : { text: args.text };
+        const { text, styles = [] } = args.text ? putMark(words, mark) : {};
         // A voice file goes as a file: the Bot API sends an AAC file as a voice message.
         const items = Array.isArray(args.files)
             ? args.files
@@ -1272,8 +1273,8 @@ export function registerTools(
             const r = await bots.send({
                 threadId: args.threadId,
                 text,
-                laterPart: later && ((t) => later({ text: t }).text),
-                format: args.format ?? "markdown",
+                styles,
+                laterPart: laterMark(who),
                 files: files.map((f) => ({ path: f.path, name: f.name })),
                 voiceUrl: args.voiceUrl,
                 sticker: args.sticker,
@@ -1336,6 +1337,7 @@ export function registerTools(
                         } catch {
                             channel = null;
                         }
+                        const { styles, markdown } = messageExtras(m);
                         return {
                             msgId: m.msgId,
                             threadId: m.threadId,
@@ -1344,6 +1346,7 @@ export function registerTools(
                             text: m.text,
                             timestamp: m.timestamp,
                             type: m.type,
+                            ...(styles && { styles, markdown }),
                             ...(channel ? { channel } : {}),
                         };
                     }),

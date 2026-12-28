@@ -375,6 +375,19 @@ describe("a Zalo Bot chat", () => {
         };
     }
 
+    it("the mark stands in front of the styled words, whose styles stay on them", async () => {
+        await (
+            await bot(HELPER)
+        )("**Chào** {red}anh{/red}");
+        assert.deepEqual(fake.requests[0].fields.text_styles, [
+            { start: 11, len: 4, st: ["b"] },
+            { start: 16, len: 3, st: ["c_db342e"] },
+        ]);
+        assert.equal(fake.requests[0].fields.text, "🤖 Helper: Chào anh");
+        assert.deepEqual(await (await bot(HELPER))("# Tin mới\n- một"), ["🤖 Helper: Tin mới\nmột"]);
+        assert.equal(fake.requests[0].fields.parse_mode, undefined);
+    });
+
     it("each text starts with the mark, or a bare 🤖; nothing changes by default or for people's credential", async () => {
         assert.deepEqual(await (await bot(HELPER))("hi"), ["🤖 Helper: hi"]);
         assert.deepEqual(await (await bot(OWNER_VOICE))("hi"), ["🤖 hi"]);

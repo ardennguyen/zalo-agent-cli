@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDir } from "../../src/core/credentials.js";
+import { messageExtras } from "../../src/core/message-extras.js";
 import { createBotClient } from "../../src/core/zbot/api.js";
 import { linkAccountBot } from "../../src/core/zbot/account-bots.js";
 import {
@@ -22,6 +23,7 @@ import {
     fillNotice,
     gateOfAccountState,
     noticeTime,
+    splitBotMessage,
     splitBotText,
 } from "../../src/core/zbot/channel.js";
 import { KICKED_NOTICE_DEFAULTS, checkBots, checkKickedNotice, resolveBots } from "../../src/core/zbot/settings.js";
@@ -383,19 +385,69 @@ describe("sends", () => {
     }
     const thread = `zb:shop:${CHAT}`;
 
-    it("a text goes by sendMessage with markdown, is stored with who sent it, and counts toward the quota", async () => {
+    it("a text goes by sendMessage with its styles beside it, is stored with who sent it, and counts toward the quota", async () => {
         const { ch, rows } = await ready();
         const r = await ch.send({ threadId: thread, text: "**Chào** bạn", sentBy: { agent: "ai", name: "AI" } });
         assert.equal(fake.requests.length, 1);
         assert.equal(fake.requests[0].method, "sendMessage");
-        assert.deepEqual(fake.requests[0].fields, { chat_id: CHAT, text: "**Chào** bạn", parse_mode: "markdown" });
+        const bold = [{ start: 0, len: 4, st: ["b"] }];
+        assert.deepEqual(fake.requests[0].fields, { chat_id: CHAT, text: "Chào bạn", text_styles: bold });
         assert.match(r.msgId, /^zb:shop:fakemsg/);
         const out = rows.find((x) => x.msgId === r.msgId);
         assert.equal(out.raw_data.sentBy.agent, "ai");
+        assert.equal(out.text, "Chào bạn");
+        assert.equal(messageExtras(out).markdown, "**Chào** bạn");
         assert.equal(r.quota.used, 1);
         assert.equal(r.quota.limit, 3000);
         await ch.send({ threadId: thread, text: "plain *text*", format: "plain" });
-        assert.equal(fake.requests[1].fields.parse_mode, undefined);
+        assert.deepEqual(fake.requests[1].fields, { chat_id: CHAT, text: "plain *text*" });
+    });
+
+    it("tags, lists and indents go in the Bot API's own codes; styles given are sent as they are", async () => {
+        const { ch } = await ready();
+        const sent = async (p) => {
+            fake.reset();
+            await ch.send({ threadId: thread, ...p });
+            return fake.requests.map((q) => [q.fields.text, q.fields.text_styles]);
+        };
+        assert.deepEqual(await sent({ text: "{red}đỏ{/red} {huge}to{/huge}\n- a\n  - b\n> c" }), [
+            [
+                "đỏ to\na\nb\nc",
+                [
+                    { start: 0, len: 2, st: ["c_db342e"] },
+                    { start: 3, len: 2, st: ["f_20"] },
+                    { start: 6, len: 1, st: ["lst_1"] },
+                    { start: 8, len: 1, st: ["lst_1"] },
+                    { start: 8, len: 1, st: ["ind_1"] },
+                    { start: 10, len: 1, st: ["ind_1"] },
+                ],
+            ],
+        ]);
+        const styles = [{ start: 0, len: 3, st: "b,ind_20,zz_1" }];
+        assert.deepEqual(await sent({ text: "*a*", styles }), [["*a*", [{ start: 0, len: 3, st: ["b", "ind_2"] }]]]);
+    });
+
+    it("a style over a cut goes on in the next message, and what is put in front moves it", () => {
+        const styles = [{ start: 0, len: 2500, st: "b" }];
+        const later = (p) => ({ text: `> ${p.text}`, styles: p.styles.map((s) => ({ ...s, start: s.start + 2 })) });
+        assert.deepEqual(
+            splitBotMessage({ text: "x".repeat(2500), styles }, 2000, later).map((p) => [p.text.length, p.styles]),
+            [
+                [2000, [{ start: 0, len: 2000, st: "b" }]],
+                [502, [{ start: 2, len: 500, st: "b" }]],
+            ],
+        );
+    });
+
+    it("a refusal after the first message says what went out", async () => {
+        const { ch } = await ready();
+        fake.reply("sendMessage", { result: { message_id: "first1", date: 1 } });
+        fake.reply("sendMessage", { errorCode: 423 });
+        const e = await sendError({ threadId: thread, text: `${"a".repeat(1500)}\n\n${"b".repeat(1500)}` }, ch);
+        assert.equal(e.code, "BOT_CONTENT_REFUSED");
+        assert.deepEqual(e.sent, ["zb:shop:first1"]);
+        assert.match(e.message, /1 of 2 messages went out before this, msgId zb:shop:first1/);
+        assert.doesNotMatch(e.message, /nothing was sent/);
     });
 
     it("a text over 2000 characters goes as several messages", async () => {
@@ -490,6 +542,20 @@ describe("sends", () => {
             ],
         );
         assert.equal(fake.requests[2].fields.file_name, "q.pdf");
+        // A caption has no styles at Zalo: styled words go first, as their own message.
+        fake.reset();
+        await ch.send({ threadId: thread, text: "**ảnh**", files: [f("a.jpg")] });
+        assert.deepEqual(
+            fake.requests.map((q) => [q.method, q.fields.text ?? null, q.fields.caption ?? null]),
+            [
+                ["sendMessage", "ảnh", null],
+                ["sendPhoto", null, null],
+            ],
+        );
+        fake.reset();
+        await ch.send({ threadId: thread, text: "2 \\* 3", files: [f("a.jpg")] });
+        assert.equal(fake.requests[0].fields.caption, "2 * 3");
+        fake.reset();
         assert.equal(botMethodForFile("X.PNG"), "sendPhoto");
         assert.equal(botMethodForFile("x.docx"), "sendFile");
         fake.reset();

@@ -43,8 +43,16 @@ function snapToGrapheme(text, pos, cut) {
     return best > pos ? best : cut;
 }
 
-/** Style ranges clipped to `[from, to)` and re-based to `from`; an empty list item (length 0) keeps its place. */
-function clipStyles(styles, from, to) {
+/**
+ * Style ranges clipped to `[from, to)` and re-based to `from`; an empty list item (length 0) keeps its place.
+ *
+ * @template {{start: number, len: number}} S
+ * @param {S[]} styles
+ * @param {number} from
+ * @param {number} to
+ * @returns {S[]}
+ */
+export function clipStyles(styles, from, to) {
     const out = [];
     for (const s of styles) {
         const a = Math.max(s.start, from);

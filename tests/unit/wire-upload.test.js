@@ -967,6 +967,41 @@ describe("wire: attachments", () => {
         await expectGolden("upload", "sendMessage/caption-separate", raw.own);
     });
 
+    it("words of its own on a photo of an album and on a GIF, with their mentions; the message's words go before", async () => {
+        captionCalls.length = 0;
+        const mentions = [{ pos: 0, uid: USER, len: 4 }];
+        const attachments = [
+            { path: IMAGES.png.path, caption: "@Ann one", mentions },
+            IMAGES.jpg.path,
+            { path: IMAGES.gif.path, caption: "moves" },
+        ];
+        const rec = await runOwn(wire, "sendMessage", [{ msg: "all", attachments }, GROUP, 1], { replies: replies() });
+        assert.equal(rec.error, null);
+        assert.equal(captionCalls[0].message.msg, "all");
+        const sent = ofKind(rec.requests, "photo").map((r) => [r.params.desc, r.params.mentionInfo]);
+        assert.deepEqual(sent, [
+            ["@Ann one", JSON.stringify([{ pos: 0, uid: USER, len: 4, type: 0 }])],
+            ["", undefined],
+        ]);
+        assert.equal(ofKind(rec.requests, "gif")[0].params.msg, "moves");
+
+        // One photo with words of its own: the message's words are not lost behind them.
+        captionCalls.length = 0;
+        const one = [{ path: IMAGES.png.path, caption: "mine" }];
+        const alone = await runOwn(wire, "sendMessage", [{ msg: "all", attachments: one }, USER, 0], {
+            replies: replies(),
+        });
+        assert.equal(captionCalls.length, 1);
+        assert.equal(ofKind(alone.requests, "photo")[0].params.desc, "mine");
+
+        const file = [{ path: FILES.pdf.path, caption: "x" }];
+        const refused = await runOwn(wire, "sendMessage", [{ msg: "", attachments: file }, USER, 0], {
+            replies: replies(),
+        });
+        assert.match(refused.error.message, /no caption/);
+        assert.equal(refused.requests.length, 0);
+    });
+
     // A break at every step of a send with words, a photo, a file and a GIF of several chunks.
     describe("a send that breaks", () => {
         const refused = { inner: { error_code: 114, error_message: "no", data: null } };

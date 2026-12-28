@@ -43,6 +43,7 @@
  *   fileUrl, zsource, ttl, imei (to a user)}`, spelled `extension` (not `extention`).
  * - Everything is uploaded before the first message goes out, so an upload that breaks has sent nothing: a GIF's last
  *   chunk, which makes its message, is held back until the messages before it are out.
+ * - Each photo and GIF may have words of its own (`desc`, `msg`), in an album too.
  * - A caption rides on a single photo as its `desc`; otherwise it goes first, as its own text message through
  *   `s.api.sendMessage`. The reply is `{message, attachment}`, `attachment[i]` carrying the `cliMsgId` it was sent
  *   with, files in the order given and GIFs last.
@@ -1062,9 +1063,10 @@ export function uploadMethods(s) {
     /**
      * Send local files to a conversation, with an optional caption: the `attachments` half of `sendMessage`.
      *
-     * @param {{msg?: string, attachments: string|string[], quote?: object, mentions?: object[], styles?: object[],
-     *   urgency?: number, ttl?: number, asFiles?: string[], beforeSend?: () => Promise<unknown>}} message -
-     *   `attachments` are local file paths; `asFiles` names the photos and GIFs among them that go as files;
+     * @param {{msg?: string, attachments: string|Array<string|{path: string, caption?: string, mentions?: object[]}>,
+     *   quote?: object, mentions?: object[], styles?: object[], urgency?: number, ttl?: number, asFiles?: string[],
+     *   beforeSend?: () => Promise<unknown>}} message - `attachments` are local file paths, a photo's or a GIF's with
+     *   words of its own if it has some (`msg` then goes before them); `asFiles` names the photos and GIFs among them that go as files;
      *   `beforeSend` runs once everything is uploaded, before the first message: words the caller sends itself
      * @param {string} threadId - the user or group to send to
      * @param {number} [type] - 0 a user, 1 a group
@@ -1075,16 +1077,25 @@ export function uploadMethods(s) {
      */
     async function sendAttachments(message, threadId, type = THREAD_TYPE.USER) {
         const cfg = uploadSettings(s.ctx);
-        const files = checkList(message?.attachments, threadId, cfg);
+        const list = checkList(message?.attachments, threadId, cfg);
+        const files = list.map((f) => (typeof f?.path === "string" ? f.path : f));
         const group = Number(type) === THREAD_TYPE.GROUP;
         const thread = String(threadId);
         const items = await inspect(s.ctx, files, cfg, message.asFiles);
 
         const caption = typeof message.msg === "string" ? message.msg : "";
-        const asDesc = items.length === 1 && items[0].route === "photo";
+        const asDesc = items.length === 1 && items[0].route === "photo" && !list[0]?.caption;
         // A photo's own caption has no styles at Zalo: a caller that gives some sends the caption as a text before it.
         const apart = Boolean(message.quote) || message.captionApart === true;
         const responses = { message: null, attachment: [] };
+        // Every photo and GIF can have words of its own, in an album too, as Zalo sends them. A file has none.
+        items.forEach((it, i) => {
+            const own = list[i]?.caption;
+            if (!own) return;
+            if (it.route === "file") throw new ZaloApiError(`${it.fileName} goes as a file, which has no caption`);
+            it.desc = own;
+            it.mentions = mentionsOf(group, own, list[i].mentions);
+        });
         const wordsFirst = caption.length > 0 && (!asDesc || apart);
         // A photo's caption carries its mentions in the photo's own params (`mentionInfo`, groups only), as Zalo
         // sends them: without it the phones show the names as plain text.
@@ -1115,13 +1126,14 @@ export function uploadMethods(s) {
             items.filter((it) => it.route !== "gif"),
             where,
         );
+        const wordsOf = (item) => item.desc ?? desc;
         const gifParams = (g) => ({
             clientId: String(g.clientId),
             fileName: g.item.fileName,
             totalSize: g.item.size,
             width: g.item.width,
             height: g.item.height,
-            msg: desc,
+            msg: wordsOf(g.item),
             type: 1,
             ttl: own.ttl,
             ...(group ? { visibility: own.visibility } : {}),
@@ -1154,10 +1166,11 @@ export function uploadMethods(s) {
             let def;
             if (item.route === "photo") {
                 const index = photos.indexOf(u);
+                const tags = item.mentions ?? mentions;
                 params = {
                     photoId: u.reply.photoId,
                     clientId: String(clientId),
-                    desc,
+                    desc: wordsOf(item),
                     width: item.width,
                     height: item.height,
                     rawUrl: urls.normalUrl,
@@ -1172,7 +1185,7 @@ export function uploadMethods(s) {
                     language,
                     ...(skeletonLayout ? { skeletonLayout } : {}),
                     ...(layout ? { extMsgProp: JSON.stringify({ groupMediaMsg: { groupLayoutId: layout } }) } : {}),
-                    ...(group && mentions.length ? { mentionInfo: JSON.stringify(mentions) } : {}),
+                    ...(group && tags.length ? { mentionInfo: JSON.stringify(tags) } : {}),
                     zsource: -1,
                     ttl: own.ttl,
                     imei: s.ctx.imei,

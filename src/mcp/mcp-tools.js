@@ -359,6 +359,9 @@ const SEND_MODES = [
 /** The kinds of content `text` goes with, and a text alone. */
 const CAPTIONED = [undefined, "filePath/files", "files", "video", "link", "qrTransfer"];
 
+/** The most Zalo takes as one photo's own caption in an album. */
+const PHOTO_CAPTION_BYTES = 2000;
+
 /** The files Zalo shows as a photo, whose caption is the photo's own (src/zalo/api/upload.js). */
 const PHOTO_FILE = /\.(jpe?g|png|webp)$/i;
 
@@ -1791,6 +1794,7 @@ export function registerTools(
                         .describe(
                             "Files/images: {fileId} (zalo_file upload), {url, name?}, {data, name, mimeType?} (base64, small) or a local path",
                         ),
+                    captions: z.array(z.string()).optional().describe("One per photo, in `files` order"),
                     link: z.string().url().optional().describe("URL sent as a link preview card"),
                     cardUserId: z.string().min(1).optional().describe("User id whose contact card to send"),
                     cardPhone: z.boolean().optional().describe("With `cardUserId`: with their phone number"),
@@ -1923,6 +1927,14 @@ export function registerTools(
                         ),
                     "A sticker, a GIF, a voice message or a bank card carries no text: send the text as its own message",
                 )
+                .refine(
+                    (val) => !val.captions || val.captions.length <= (val.files?.length ?? 0) + (val.filePath ? 1 : 0),
+                    "`captions` go with `files`, at most one for each",
+                )
+                .refine(
+                    (val) => !val.captions?.some((c) => Buffer.byteLength(c) > PHOTO_CAPTION_BYTES),
+                    `A photo's caption is at most ${PHOTO_CAPTION_BYTES} bytes`,
+                )
                 .refine((val) => !val.quoteMsgId || quotable(val), `\`quoteMsgId\` ${TEXT_ONLY}`)
                 .refine((val) => !val.quotePart || val.quoteMsgId, "`quotePart` goes with `quoteMsgId`")
                 .refine(
@@ -1953,6 +1965,7 @@ export function registerTools(
                     text,
                     filePath,
                     files,
+                    captions,
                     link,
                     cardUserId,
                     cardPhone,
@@ -2297,6 +2310,20 @@ export function registerTools(
                         const got = given.map((f) => (f.size > most ? { ...f, asFile: true } : f));
                         const absPaths = got.map((f) => f.path);
                         const caption = captionOf(text);
+                        // A picture's own words: as typed, with the names of `@[userId]`; Zalo keeps no styles in them.
+                        const own = got.map((f, i) => {
+                            if (!captions?.[i]?.trim()) return null;
+                            const named = expandMentions(captions[i], (uid) => cachedDisplayName(uid));
+                            const mentions = Number(threadType) === THREAD_GROUP ? named.mentions : [];
+                            return putMark({ text: named.text, styles: [], mentions }, mark);
+                        });
+                        const noCaption = got.findIndex(
+                            (f, i) => own[i] && (f.asFile || !/\.(jpe?g|png|webp|gif)$/i.test(f.path)),
+                        );
+                        if (noCaption >= 0)
+                            return err(
+                                `File ${noCaption + 1} is no photo or goes as a file: it has no caption. Nothing was sent.`,
+                            );
                         const first = {
                             ...(fileQuote.quote && { quote: fileQuote.quote }),
                             ...(urgency && { urgency }),
@@ -2306,6 +2333,7 @@ export function registerTools(
                         const apart =
                             got.length > 1 ||
                             !PHOTO_FILE.test(got[0].path) ||
+                            Boolean(own[0]) ||
                             got[0].asFile === true ||
                             caption.styles.length > 0 ||
                             Object.keys(first).length > 0;
@@ -2331,7 +2359,15 @@ export function registerTools(
                             result = await api.sendMessage(
                                 {
                                     msg: words.text,
-                                    attachments: absPaths,
+                                    attachments: absPaths.map((path, i) =>
+                                        own[i]
+                                            ? {
+                                                  path,
+                                                  caption: own[i].text,
+                                                  ...(own[i].mentions.length > 0 && { mentions: own[i].mentions }),
+                                              }
+                                            : path,
+                                    ),
                                     ...(asFiles.length > 0 && { asFiles }),
                                     ...(long && { beforeSend: () => sendWords(caption, first) }),
                                     ...(words.styles.length > 0 && { styles: words.styles }),

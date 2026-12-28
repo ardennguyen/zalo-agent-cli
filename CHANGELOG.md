@@ -18,6 +18,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   the page that ends with it is asked for instead.
 - **A file's `details` say its address.** `file.url` is the one Zalo sent with the message, as pictures already have theirs
   (`null` when it sent none). It is not fetched or renewed, and only those who can read the message get it, with `details: true`.
+- **A caption for each photo:** `zalo_send_message` `captions`, in the order of `files`, for photos and GIFs, in an album too (2000 bytes each);
+  `text` still goes before them all. In the library `attachments` takes `{path, caption, mentions}` beside a path.
 - **`zalo_sticker` `recent`: the stickers and GIFs the account sent last,** on any of its devices, 12 at most, from the cache. A sticker
   sent as a picture is among them (`kind: "photo"`), and forwarding one now keeps it a sticker.
 - **The picture of a group that has none.** Zalo draws it from the group's first members. `zalo_list_conversations` gives them as

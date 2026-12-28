@@ -533,6 +533,25 @@ describe("zalo_send_message: one rule for every caption", () => {
         assert.match(r.text, /text went out before this.*msgId m7:/);
     });
 
+    it("captions: one per photo in the order of the files, as typed; a file has none", async () => {
+        const fa = api();
+        const r = await send(fa, { files: [png, pdf, png], captions: ["one *x*", "", "three"], text: "all" });
+        assert.equal(r.isError, false, r.text);
+        const [content] = fa.calls[0].args;
+        assert.deepEqual(content.attachments, [
+            { path: png, caption: "one *x*" },
+            pdf,
+            { path: png, caption: "three" },
+        ]);
+        assert.equal(content.msg, "all");
+        const bad = api();
+        const refused = await send(bad, { files: [png, pdf], captions: ["", "two"] });
+        assert.match(refused.text, /File 2 .*no caption/);
+        assert.equal(bad.calls.length, 0);
+        await assert.rejects(send(bad, { files: [png], captions: ["a", "b"] }), /at most one for each/);
+        await assert.rejects(send(bad, { files: [png], captions: ["ă".repeat(1001)] }), /at most 2000 bytes/);
+    });
+
     it("a send of files that breaks says as data what went out: the words, which files, and whether it is sure", async () => {
         const gif = join(dir, "g.gif");
         writeFileSync(gif, "x");

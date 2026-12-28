@@ -34,6 +34,7 @@ export const BOT_READ_TOOLS = Object.freeze(
 export const BOT_UNSUPPORTED_SEND = Object.freeze([
     "quoteMsgId",
     "link",
+    "captions",
     "cardUserId",
     "video",
     "gif",

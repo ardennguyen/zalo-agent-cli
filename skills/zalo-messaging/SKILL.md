@@ -73,8 +73,8 @@ Files from another machine: send `{data: <base64>, name}` for small files (up to
 
 ## Reacting, forwarding, recalling
 
-- `zalo_react` `{msgId, threadId, reaction}` with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. `remove: true` instead of `reaction` takes your own reactions back. Refused, with nothing sent, when the message's `cliMsgId` is neither given nor cached.
-- `zalo_forward_message` `{msgId, threadId}`: shown as forwarded, any kind but polls, calls and events; media need not be downloaded first. `SHARING_BLOCKED`: the conversation blocks sharing; do not copy its messages elsewhere another way.
+- `zalo_react` `{msgId, threadId, reaction}` with a reaction code, not an emoji: `/-strong` like, `/-heart` heart, `:>` haha, `:o` wow, `:-((` cry, `:-h` angry, `:-*` kiss, `:')` tears of joy, `/-weak` dislike. `remove: true` instead of `reaction` takes your own reactions back. `count` (1 to 10) gives it several times; `msgIds` instead of `msgId` reacts to a whole album. Refused, with nothing sent, when the message's `cliMsgId` is neither given nor cached.
+- `zalo_forward_message` `{msgId, threadId}`: shown as forwarded, any kind but polls, calls and events; media need not be downloaded first. An album goes as one with `msgIds`. `SHARING_BLOCKED`: the conversation blocks sharing; do not copy its messages elsewhere another way.
 - `zalo_undo` recalls your own message for everyone (Zalo allows it only for a while; `msgIds` for several of one conversation); `zalo_delete_message` removes a message from your view, or someone's message for everyone as a group admin. Both are guarded.
 - `zalo_view_media` `{msgId}` gets a received photo, voice, video or file (see the zalo-sync-media skill).
 

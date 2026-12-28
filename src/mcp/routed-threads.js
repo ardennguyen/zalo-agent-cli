@@ -25,10 +25,13 @@ const list = (v) => (Array.isArray(v) ? v.map(id).filter(Boolean) : []);
  */
 const ofMessage = (a, look, field = "threadId") => {
     const t = id(a[field]);
-    if (t) return [t];
-    if (!id(a.msgId)) return [];
-    const found = id(look.messageThread(a.msgId));
-    return found ? [found] : [{ unknown: `message ${a.msgId}` }];
+    return t ? [t] : sourcesOf(a, look);
+};
+
+/** The conversations the cached messages of `msgId` and `msgIds` are in, `{unknown}` for one the cache does not know. */
+const sourcesOf = (a, look) => {
+    const named = [id(a.msgId), ...list(a.msgIds)].filter(Boolean);
+    return [...new Set(named.map((m) => id(look.messageThread(m)) ?? { unknown: `message ${m}` }))];
 };
 
 /**
@@ -46,11 +49,7 @@ export const ROUTED_THREADS = {
     zalo_undo: (a, look) => ofMessage(a, look),
     zalo_delete_message: (a, look) => ofMessage(a, look),
     // The message forwarded must be one the caller may read; where it goes is the send guard's (trackAgentSend).
-    zalo_forward_message: (a, look) => {
-        if (!id(a.msgId)) return [];
-        const found = id(look.messageThread(a.msgId));
-        return [found ?? { unknown: `message ${a.msgId}` }];
-    },
+    zalo_forward_message: (a, look) => sourcesOf(a, look),
     zalo_reminder: (a, look) => {
         const t = id(a.threadId);
         if (t) return [t];

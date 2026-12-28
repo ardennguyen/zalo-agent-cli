@@ -280,11 +280,17 @@ async function historyAround(api, { threadId, threadType, msgId, count, ownId, d
     }
     const messages = await withCurrentSenderNames(
         api,
-        withReceipts(withReactions(page.rows.map((m) => cachedHistoryRow(m, details, accountIds(api, ownId)))), {
-            threadId,
-            ownId,
-            details,
-        }),
+        withReceipts(
+            withReactions(
+                page.rows.map((m) => cachedHistoryRow(m, details, accountIds(api, ownId))),
+                { details, ownId },
+            ),
+            {
+                threadId,
+                ownId,
+                details,
+            },
+        ),
         threadType === 0 ? [threadId] : [],
     );
     return {
@@ -678,6 +684,7 @@ async function showHistoryRange({ api, activeAcc, threadId, threadType, opts, cm
         withReceipts(
             withReactions(
                 kept.map((m) => cachedHistoryRow(m, Boolean(opts.details), accountIds(api, activeAcc.ownId))),
+                { details: Boolean(opts.details), ownId: activeAcc.ownId },
             ),
             {
                 threadId,
@@ -1956,6 +1963,7 @@ export function registerMsgCommands(program) {
                                     localMsgs.map((m) =>
                                         cachedHistoryRow(m, Boolean(opts.details), accountIds(api, api.getOwnId())),
                                     ),
+                                    { details: Boolean(opts.details), ownId: api.getOwnId() },
                                 ),
                                 { threadId, ownId: api.getOwnId(), details: Boolean(opts.details) },
                             ),
@@ -2122,6 +2130,7 @@ export function registerMsgCommands(program) {
                                 delete r.raw_data;
                                 return r;
                             }),
+                            { details: Boolean(opts.details), ownId: api.getOwnId() },
                         ),
                         { threadId, ownId: api.getOwnId(), details: Boolean(opts.details) },
                     ),

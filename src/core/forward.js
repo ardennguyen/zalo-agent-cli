@@ -174,8 +174,6 @@ export function forwardMediaInfo(row) {
                 fileSize: p.fileSize ?? "",
                 hdSize: p.hdSize ?? "",
                 thumbSize: p.thumbSize ?? "",
-                // A picture of an album keeps its place in it.
-                ...(p.group_layout_id && { groupLayoutId: p.group_layout_id, idInGroup: p.id_in_group }),
                 ...(p.fdata && { fdata: p.fdata }),
             };
             return { msgType: FORWARD_TYPE.PHOTO, info };
@@ -282,18 +280,56 @@ function refusal(row) {
     return `Cannot forward a "${kind}" message — no send path reproduces it.`;
 }
 
+/** The kinds an album holds. */
+const ALBUM_KINDS = new Set(["photo", "doodle", "video"]);
+/** The id given to the last forwarded album: a time, never the same twice. */
+let lastAlbumId = 0;
+
 /**
- * Forward a cached message to one conversation.
+ * Forward the pictures and videos of an album to one conversation, where they stand together again: a new album with a
+ * new id, its places in the order given. All go out at once, as Zalo sends them; one refused does not stop the rest.
+ *
+ * @param {object[]} rows - the `messages` rows, at least two
+ * @param {(row: object, album: object) => Promise<object>} send - {@link forwardCached} of one row with its `album`
+ * @returns {Promise<Array<{msgId: string, success: boolean, kind?: string, sent?: object[], uploaded?: true,
+ *   error?: string}>>} one per row, in order
+ * @throws {Error} before anything is sent, for a message an album does not hold (a recalled picture among them)
+ */
+export async function forwardAlbum(rows, send) {
+    const other = rows.find((row) => !ALBUM_KINDS.has(row.type));
+    if (other) {
+        const kind = other.type === "deleted" ? "removed message" : `"${other.type}" message`;
+        throw new Error(`Message ${other.msgId} is a ${kind}: \`msgIds\` takes the pictures and videos of an album.`);
+    }
+    lastAlbumId = Math.max(Date.now(), lastAlbumId + 1);
+    const groupLayoutId = String(lastAlbumId);
+    return Promise.all(
+        rows.map(async (row, idInGroup) => {
+            const msgId = String(row.msgId);
+            try {
+                const album = { isGroupLayout: 1, groupLayoutId, totalItemInGroup: rows.length, idInGroup };
+                const { kind, sent, uploaded } = await send(row, album);
+                return { msgId, success: true, kind, sent, ...(uploaded && { uploaded }) };
+            } catch (e) {
+                return { msgId, success: false, error: e.message };
+            }
+        }),
+    );
+}
+
+/**
+ * Forward a cached message to one conversation. A picture forwarded alone leaves its album.
  *
  * @param {object} api - a logged-in session
  * @param {object} row - the `messages` row to forward
- * @param {{threadId: string, type: number, ownId: string|null, resendLocal: (() => Promise<object>)|null}} to -
- *   `resendLocal` uploads the downloaded copy; null when there is none
+ * @param {{threadId: string, type: number, ownId: string|null, resendLocal: (() => Promise<object>)|null, album?: object}} to -
+ *   `resendLocal` uploads the downloaded copy; null when there is none; `album`: its place in the album it is
+ *   forwarded with ({@link forwardAlbum})
  * @returns {Promise<{kind: string, sent: Array<{msgId: string, cliMsgId: string|null}>, uploaded?: true,
  *   result: object}>} `uploaded`: the address no longer worked and the downloaded copy went instead
  * @throws {Error} when the message cannot be forwarded, its conversation blocks sharing, or Zalo refuses it
  */
-export async function forwardCached(api, row, { threadId, type, ownId, resendLocal }) {
+export async function forwardCached(api, row, { threadId, type, ownId, resendLocal, album = null }) {
     await assertSharingAllowed(api, row.threadId);
     const { action, rawParams } = partsOf(row);
     // A shared contact is stored as a link; only its action says otherwise. Zalo sends it again as a new card.
@@ -330,7 +366,13 @@ export async function forwardCached(api, row, { threadId, type, ownId, resendLoc
         }
         return { kind, sent: sentIds(result), result };
     }
-    const content = { ...media, reference, decorLog, zsource: forwardZsource(source) };
+    const content = {
+        ...media,
+        info: { ...media.info, ...album },
+        reference,
+        decorLog,
+        zsource: forwardZsource(source),
+    };
     if (copy) content.waitMs = RENEW_WAIT_WITH_COPY_MS;
     try {
         const result = await api.forwardMedia(content, threadId, type);

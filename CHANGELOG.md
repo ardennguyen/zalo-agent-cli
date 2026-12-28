@@ -33,6 +33,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A person's profile:** `zalo_lookup_user` also gives `cover`, `photos` (`{total, urls}`, those the person shares), `isBlocked`, and for an
   Official Account `official` (category, address, hotline, open time, website, description, `noMessages` when it takes none). `zalo_friend` `biz`
   names the `category` (`{id, vi, en}`). No request more than before.
+- **A person takes a conversation over:** `routing.held` in an account's live policy lists conversations (`{threadId, since, until}`) in which no AI
+  connection writes: every tool that sends, reacts, types, marks as read or changes something there is refused with `CONVERSATION_HELD`, Zalo Bot
+  conversations and the automatic absence text included. The credentials of `routing.unmarkedCredentials` (people) write as before, and so does an
+  agent the owner calls himself (by name, a mention, a reply to it, or in My Documents). Messages are delivered and read as always. A hold
+  ends by its `until`, by this machine's clock, or when the policy no longer names the conversation.
+- **A guideline that is not used in some conversations:** `except` (conversation ids, at most 200) on an item of `routing.guidelines`.
 - **Until when Zalo keeps a file:** `file.keptUntil` (epoch ms) in a message's `details`: 14 days after it was sent, 7 for one over 100 MB.
 
 #### Fixed

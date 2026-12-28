@@ -31,6 +31,7 @@ import { NO_WORK_MESSAGE, NO_WORK_POWER, powersInEffect } from "../core/agent-po
 import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/index.js";
 import { guidelinesFor, guidelinesRev, permissionGroupOf } from "../core/agent-guidelines.js";
 import { callerLevel, decideAccess, ownerLevelOf } from "../core/access.js";
+import { CONVERSATION_HELD, HOLD_CALLS, heldMessage, holdOf } from "../core/conversation-holds.js";
 
 /**
  * How long a message that may be an AI's sent through another account of the service waits for the report of that
@@ -889,6 +890,15 @@ export function createRouterRuntime({
             noteAiThread(threadId, true);
     }
 
+    // ── The conversations a person has taken over (src/core/conversation-holds.js) ──
+
+    /** The hold of a conversation now, or null. */
+    const heldNow = (threadId) => holdOf(routingNow()?.held, threadId, now());
+    /** Whether a message is the owner calling a responder (by name, a mention, a reply to it, or in My Documents). */
+    const ownerCalls = (s) =>
+        s?.owner === true &&
+        (s.called === true || isMyDocuments(s.threadId) || HOLD_CALLS.has(memory.routedMessage(s.msgId)?.by));
+
     // ── Each message's sender's rule (src/core/access.js) ──
 
     /** The sender of a message: who wrote it, whether that is the owner, and the level the Behaviour rules give him. */
@@ -923,6 +933,7 @@ export function createRouterRuntime({
             level: caller.level,
             group: caller.group ?? null,
             callerId: caller.callerId ?? null,
+            called: senders.get(msgId)?.called === true,
         };
         for (const id of msgIdsOf(n)) {
             senders.delete(id);
@@ -1003,6 +1014,7 @@ export function createRouterRuntime({
     /** One responder's entry on a message: its sender's rule, how it reached the responder and its voice to him. */
     const reach = (n, caller, by, slug, { before = null } = {}) => {
         if (slug) noteReached(slug, n?.threadId);
+        if (HOLD_CALLS.has(by)) for (const id of msgIdsOf(n)) if (senders.has(id)) senders.get(id).called = true;
         return callView({ ...caller, msgId: n?.msgId ? String(n.msgId) : null }, by, {
             voice: slug ? voiceOf(slug, caller) : null,
             before,
@@ -1324,7 +1336,8 @@ export function createRouterRuntime({
 
     async function notice(d, n) {
         const { send2meId, ownId } = ids();
-        if (d.notice.autoReply && noticeOnce(`auto:${n.threadId}`)) {
+        // An automatic text is no person's: none in a conversation a person has.
+        if (d.notice.autoReply && !heldNow(n.threadId) && noticeOnce(`auto:${n.threadId}`)) {
             const r = await send(d.notice.autoReply, n.threadId, n.threadType);
             noteAiSent([r?.message?.msgId ?? r?.msgId, r?.message?.cliMsgId ?? r?.cliMsgId], n.threadId);
         }
@@ -1758,13 +1771,19 @@ export function createRouterRuntime({
      * @param {{agent: object|null, noCall?: boolean}} who
      * @param {string|null} threadId
      * @param {"read"|"reply"|"full"} need
-     * @param {{forMsgId?: string|null, callId?: string|null, ownChat?: boolean, listing?: boolean}} [o] - `callId`:
-     *   an older client's name for its call, mapped to its message when this daemon still knows it, else ignored (one
-     *   release); `listing`: a list of conversations is filtered (names only, no content)
+     * @param {{forMsgId?: string|null, callId?: string|null, ownChat?: boolean, listing?: boolean,
+     *   local?: boolean}} [o] - `callId`: an older client's name for its call, mapped to its message when this daemon
+     *   still knows it, else ignored (one release); `listing`: a list of conversations is filtered (names only, no
+     *   content); `local`: it changes only what this machine keeps, so a hold does not matter
      * @returns {{ok: true, level: string, actingFor: object, byWork?: true} | {ok: false, code: string,
      *   message: string}} `byWork`: allowed only by the agent's `work` power
      */
-    function access(who, threadId, need, { forMsgId = null, callId = null, ownChat = null, listing = false } = {}) {
+    function access(
+        who,
+        threadId,
+        need,
+        { forMsgId = null, callId = null, ownChat = null, listing = false, local = false } = {},
+    ) {
         const named = senderFor({ forMsgId, callId });
         if (named.unknown)
             return {
@@ -1775,6 +1794,10 @@ export function createRouterRuntime({
                     "given. Nothing was done.",
             };
         const t = threadId === null || threadId === undefined ? null : String(threadId);
+        // A person has the conversation: only people write there, and an AI only when the owner calls it himself.
+        const hold = need === "read" || local || who?.unmarked === true ? null : heldNow(t);
+        if (hold && !ownerCalls(named.sender))
+            return { ok: false, code: CONVERSATION_HELD, message: heldMessage(hold) };
         const limited = powersInEffect(who, now());
         const o = {
             sender: named.sender,

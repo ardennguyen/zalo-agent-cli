@@ -1246,7 +1246,9 @@ export function registerTools(
         const named = { forMsgId: args?.forMsgId ?? null, callId: args?.callId ?? null };
         const check = (t, need, o = {}) => {
             if (name === "zalo_forward_message" && need === "reply") need = "read"; // the source; trackAgentSend the target
-            const d = router.access(who, t, need, { ...named, ...o });
+            // Syncing a conversation writes nothing in it: a hold does not stop it.
+            const local = name === "zalo_sync" || name === "zalo_cloud";
+            const d = router.access(who, t, need, { ...named, ...o, local });
             seen.push({ t, need, d });
             return d;
         };

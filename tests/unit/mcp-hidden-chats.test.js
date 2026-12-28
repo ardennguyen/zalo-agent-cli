@@ -165,6 +165,22 @@ describe("every MCP path, by hiddenChats policy", () => {
             }
         });
 
+        it(`${hiddenChats}: a forward`, async () => {
+            const t = tools({ config: { hiddenChats } });
+            for (const args of [{ msgId: "2001" }, { msgIds: ["4001", "2001"] }]) {
+                const r = await t.call("zalo_forward_message", { ...args, threadId: VISIBLE });
+                if (shows) assert.doesNotMatch(r.text, /hidden chats/);
+                else {
+                    assert.equal(r.isError, true, r.text);
+                    assert.match(r.text, /hidden chats/);
+                    assert.deepEqual(
+                        t.calls.filter((c) => /send|forward/i.test(c)),
+                        [],
+                    );
+                }
+            }
+        });
+
         it(`${hiddenChats}: the live buffer (get_messages, wait_for_message)`, async () => {
             const t = tools({ config: { hiddenChats } });
             for (const tool of ["zalo_get_messages", "zalo_wait_for_message"]) {

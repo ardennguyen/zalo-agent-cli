@@ -75,6 +75,7 @@ import {
     setSyncState,
 } from "../core/db.js";
 import {
+    againWhenBusy,
     storeLiveMessage,
     refreshLiveMessageIdentities,
     storeLiveDelete,
@@ -1213,32 +1214,36 @@ export function registerListenCommand(program) {
                         // written here is indistinguishable from a restored one,
                         // and the type vocabulary (photo, not chat.photo) is
                         // shared with it.
-                        const stored = storeLiveMessage(msg);
-                        if (!stored.stored) {
-                            console.error(`[listen] message not stored: ${stored.reason}`);
-                            return;
-                        }
-                        notePollMessage(msg);
-                        refreshLiveMessageIdentities(api, msg, {
-                            onSelfName: (name) => updateAccountName(activeAcc.ownId, name),
-                            log: (line) => console.error(`[listen] ${line}`),
-                        }).catch((err) => console.error(`[listen] identity refresh failed: ${err.message}`));
-                        // Fetch through the SAME downloader the mobile sync
-                        // uses: it brings the request deadline, the
-                        // expiry-vs-throttling classification and the shared
-                        // per-conversation folders. The row is already stored
-                        // with has_attachment, so the downloader finds it by
-                        // query. Fire and forget -- a slow CDN must never stall
-                        // event processing.
-                        if (stored.info.hasAttachment) {
-                            downloadSyncedMedia({
-                                api,
-                                accountDir,
-                                threadId: String(msg.threadId),
-                                limit: 5,
-                                concurrency: 2,
-                            }).catch((err) => console.error(`[listen] media download failed: ${err.message}`));
-                        }
+                        const store = (tries) => {
+                            const stored = storeLiveMessage(msg);
+                            if (!stored.stored) {
+                                const later = againWhenBusy(stored, tries, store);
+                                console.error(`[listen] message not stored${later ? " yet" : ""}: ${stored.reason}`);
+                                return;
+                            }
+                            notePollMessage(msg);
+                            refreshLiveMessageIdentities(api, msg, {
+                                onSelfName: (name) => updateAccountName(activeAcc.ownId, name),
+                                log: (line) => console.error(`[listen] ${line}`),
+                            }).catch((err) => console.error(`[listen] identity refresh failed: ${err.message}`));
+                            // Fetch through the SAME downloader the mobile sync
+                            // uses: it brings the request deadline, the
+                            // expiry-vs-throttling classification and the shared
+                            // per-conversation folders. The row is already stored
+                            // with has_attachment, so the downloader finds it by
+                            // query. Fire and forget -- a slow CDN must never stall
+                            // event processing.
+                            if (stored.info.hasAttachment) {
+                                downloadSyncedMedia({
+                                    api,
+                                    accountDir,
+                                    threadId: String(msg.threadId),
+                                    limit: 5,
+                                    concurrency: 2,
+                                }).catch((err) => console.error(`[listen] media download failed: ${err.message}`));
+                            }
+                        };
+                        store(0);
                     });
                 }
 

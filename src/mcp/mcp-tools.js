@@ -39,6 +39,7 @@ import {
     getConvState,
     getReadStates,
 } from "../core/db.js";
+import { isGifAddress } from "../core/gifs.js";
 import { searchPage } from "../core/search.js";
 import { awaitSearchIndex } from "../core/search-index.js";
 import { parsePeriod } from "../utils/date-range.js";
@@ -364,9 +365,6 @@ const quotable = (val) => Boolean(val.text) && ["files", undefined].includes(sen
 /** Why {@link quotable} refuses, after the input's name. */
 const TEXT_ONLY =
     "goes with a text: a message, or the `text` of files (sent before them). Send the reply or the urgent text first, then this content";
-
-/** A picture's address Zalo's servers and clients can load. */
-const HTTPS_URL = /^https:\/\/\S+$/i;
 
 /** The audio files `voice` sends as a voice message (Zalo's own voice notes are AAC). */
 const VOICE_EXTS = new Set(["aac", "m4a"]);
@@ -1356,13 +1354,16 @@ export function registerTools(
             }
         },
         // The store is a bot conversation's only history (the Bot API keeps none).
-        history: async ({ threadId, limit, before, gallery, lastMsgId, senderId, since, until, query, ext }) => {
+        history: async (args) => {
+            const { threadId, limit, before, gallery, lastMsgId, senderId, until, query, ext } = args;
             try {
                 if (gallery !== undefined) {
                     if (!GALLERIES.includes(gallery)) return err(`\`gallery\` is one of: ${GALLERIES.join(", ")}`);
                     const type = buffer?.getThreadType?.(String(threadId)) === "group" ? 1 : THREAD_USER;
+                    const since = args.last !== undefined ? parsePeriod(args.last) : args.since;
                     const q = { kind: gallery, limit, cursor: lastMsgId, senderId, since, until, query, ext };
-                    return ok(await galleryAnswer(String(threadId), type, q, { store: false }));
+                    const how = { store: false, details: args.details === true };
+                    return ok(await galleryAnswer(String(threadId), type, q, how));
                 }
                 const rows = getMessages(String(threadId), Number.isInteger(limit) ? limit : 50, before ?? null);
                 return ok({
@@ -1792,7 +1793,7 @@ export function registerTools(
                             gifId: z.string().optional(),
                         })
                         .refine(
-                            (g) => HTTPS_URL.test(g.url) && HTTPS_URL.test(g.thumb) && g.width > 0 && g.height > 0,
+                            (g) => isGifAddress(g.url) && isGifAddress(g.thumb) && g.width > 0 && g.height > 0,
                             "`gif` is an entry of zalo_sticker `gifs`: https addresses and a size",
                         )
                         .optional()
@@ -2674,9 +2675,10 @@ export function registerTools(
 
     /**
      * One page of a conversation's gallery (src/core/gallery.js) as zalo_get_history answers it: messages with their
-     * details, newest first. `store: false` reads only what is stored (a Zalo Bot's conversation).
+     * details, newest first. `store: false` reads only what is stored (a Zalo Bot's conversation); `details` also says who
+     * gave a reaction.
      */
-    async function galleryAnswer(threadId, threadType, q, { store = true, stored = false } = {}) {
+    async function galleryAnswer(threadId, threadType, q, { store = true, stored = false, details: who = false } = {}) {
         const page = await galleryPage(store ? api : null, { ...q, threadId, threadType }, { stageLock, stored });
         const cloudOwnId = cloudOwner(ownIdOf(api));
         const messages = page.items.map((item) => {
@@ -2690,7 +2692,10 @@ export function registerTools(
             source: "cache",
             gallery: q.kind,
             count: messages.length,
-            ...namedPage(withReactions(messages), threadType === THREAD_USER ? [threadId] : []),
+            ...namedPage(
+                withReactions(messages, { details: who, ownId: ownIdOf(api) }),
+                threadType === THREAD_USER ? [threadId] : [],
+            ),
             // Pass `cursor` back as `lastMsgId` for the next page, also after an empty one while `hasMore`.
             cursor: page.cursor,
             hasMore: page.hasMore,
@@ -2790,7 +2795,7 @@ export function registerTools(
                                 query,
                                 ext,
                             },
-                            { stored: scan === 0 },
+                            { stored: scan === 0, details },
                         ),
                     );
                 } catch (e) {
@@ -4027,6 +4032,8 @@ export function registerTools(
                             `Message ${id} is not in the local cache. Call zalo_get_history on its conversation first.`,
                         );
                     }
+                    // Its words and files would leave the hidden chat with it.
+                    if (isHiddenThread(row.threadId)) return err(HIDDEN_THREAD);
                     rows.push(row);
                 }
 

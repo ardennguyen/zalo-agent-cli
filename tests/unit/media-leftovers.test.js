@@ -179,6 +179,59 @@ describe("leftover files: the clean-up", () => {
         assert.ok(existsSync(file));
     });
 
+    it("a file a message takes up while the walk runs stays", async () => {
+        const a = account();
+        const file = a.put("t0/a.jpg");
+        let rests = 0;
+        const rest = async () => void (++rests === 2 && a.message("late", file));
+        assert.equal((await a.job({ days: () => 30, rest }).clean()).files, 0);
+        assert.ok(rests > 2 && existsSync(file));
+    });
+
+    it("counts anew: a database lost since the last count, or since a walk began elsewhere, costs no file", async () => {
+        const a = account();
+        a.put("t1/a.jpg");
+        assert.equal((await a.job().count()).files, 1);
+        // Another process stopped half way, with a good ratio so far.
+        const path = join(a.dir, "media-leftovers.json");
+        const roots = [a.media];
+        for (const kind of ["count", "clean-30"]) {
+            const run = { kind, startedAt: Date.now(), roots, root: 0, after: "t0", files: 0, bytes: 0, seen: 500 };
+            writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), run }));
+            a.db.prepare("DELETE FROM messages").run();
+            a.message("new", null);
+            const r = await a.job({ days: () => 30 }).clean();
+            assert.equal(r.files, 0);
+            assert.match(r.reason, /more than half/);
+            assert.ok(a.intact());
+        }
+    });
+
+    it("runs at most once a day, and not to its end when it was stopped", async () => {
+        const a = account({ used: 8 });
+        const files = ["a", "b"].map((name) => a.put(`t1/${name}.jpg`));
+        let stop = false;
+        const stopping = a.job({ days: () => 30, stopped: () => stop, rest: async () => void (stop = true) });
+        assert.equal((await stopping.clean()).files, 0);
+        assert.ok(files.every((f) => existsSync(f)));
+        let at = Date.now();
+        const job = a.job({ days: () => 30, now: () => at });
+        assert.equal((await job.clean()).files, 2);
+        const later = a.put("t1/c.jpg");
+        assert.equal((await job.clean()).files, 0);
+        at += COUNT_EVERY_MS;
+        assert.equal((await job.clean()).files, 1);
+        assert.equal(existsSync(later), false);
+    });
+
+    it("nothing goes when the setting changed meanwhile", async () => {
+        const a = account();
+        const file = a.put("t1/a.jpg");
+        let asked = 0;
+        assert.equal((await a.job({ days: () => (++asked === 1 ? 30 : null) }).clean()).files, 0);
+        assert.ok(asked > 1 && existsSync(file));
+    });
+
     it("nothing goes while messages are missing", async () => {
         const empty = account({ used: 0 });
         const lone = empty.put("t1/a.jpg");

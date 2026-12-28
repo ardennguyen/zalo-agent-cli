@@ -8,14 +8,16 @@
  *   `leftover: {files, bytes, measuredAt}` in every storage answer. The files messages use are known by name from the
  *   database; only the others are opened, for their header. Folder by folder with a rest between them: the disk may be a
  *   slow one, and the daemon's loop stays free.
- * - **Deleted** by a second walk, only what is older than the days set, a batch looked up in the database again right
- *   before it goes. Never while messages are missing: with an empty cache, or when more than half of the account's files
- *   look left over, the database is what is incomplete, and the files may be the only copy.
+ * - **Deleted** at most once a day, only what is older than the days set. The walk that finds them counts every file
+ *   anew, from its start to its end, and nothing goes before it is through: an older count, or a walk another process
+ *   began, may be of another database. A batch is looked up in the database again right before it goes. Never while
+ *   messages are missing: with an empty cache, or when more than half of the account's files look left over, the
+ *   database is what is incomplete, and the files may be the only copy.
  * - **Whose file it is:** in the account's own folder every file not sealed for another account; in a folder outside it,
  *   or one other accounts save into, only a file sealed for this account. `media.downloadDir` may be a person's own folder.
  * - **What is no leftover:** a message's extra files (a second attachment, a thumbnail) while the message is here and its
  *   media was not purged, the index files, a file being written or sealed.
- * - **Cut short** (a restart, a stop), the walk goes on at the folder it had reached, with its sums
+ * - **Cut short** (a restart, a stop), a walk that only counts goes on at the folder it had reached, with its sums
  *   (`media-leftovers.json` in the account's folder).
  */
 import { lstatSync, readFileSync, rmSync } from "node:fs";
@@ -37,6 +39,8 @@ export const COUNT_EVERY_MS = DAY_MS;
 const REST_MS = 20;
 /** Files looked at, or deleted, in one step. */
 const BATCH = 50;
+/** Files one clean-up deletes at most: the next pass takes the rest. */
+const CLEAN_MOST = 20_000;
 /** How often a walk writes down where it is. */
 const SAVE_EVERY_MS = 5000;
 /** The conversation index beside the folders (./media-store.js). */
@@ -106,7 +110,7 @@ async function markUsed(db, pause) {
  * @param {() => Promise<void>} [args.rest] - between two folders (tests)
  * @returns {{count: (o?: {force?: boolean}) => Promise<object|null>,
  *   clean: (o?: {dryRun?: boolean}) => Promise<{files: number, bytes: number, reason?: string}>}} `count`: null when it
- *   was not due or did not reach the end; `clean`: what was deleted (`dryRun`: what would be). Neither throws
+ *   was not due or did not reach the end; `clean`: what was deleted (`dryRun`: what would be). It rejects when `days` throws; else neither fails
  */
 export function createLeftoverJob({
     ownId,
@@ -154,12 +158,16 @@ export function createLeftoverJob({
     };
 
     /**
-     * Walk the account's folders. `before` null counts every leftover file; a time takes only the older ones, and
-     * deletes them unless `dryRun`.
+     * Walk the account's folders and count every leftover file. With `before`, those last changed before it are
+     * listed too; such a walk always begins at the start and leaves no trace.
      *
-     * @returns {Promise<{files: number, bytes: number, seen: number}|null>} null: it did not reach the end
+     * @returns {Promise<{files: number, bytes: number, seen: number, due: Array<{file: string, size: number,
+     *   strict: boolean}>, used: object}|null>} null: it did not reach the end
      */
-    const walk = async (kind, { before = null, dryRun = false, keep = true } = {}) => {
+    const walk = async ({ before = null } = {}) => {
+        const kind = "count";
+        const keep = before === null;
+        const due = [];
         const steps = hostMediaRootsSteps();
         let host;
         for (;;) {
@@ -190,19 +198,6 @@ export function createLeftoverJob({
             const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
             const names = w.skipFilesOf?.(dir) ? [] : entries.filter((e) => e.isFile()).map((e) => e.name);
             used.more();
-            let due = [];
-            const flush = () => {
-                const gone = dryRun
-                    ? null
-                    : removeBatch(
-                          due.map((d) => d.file),
-                          before,
-                          used,
-                      );
-                run.files += gone ? gone.files : due.length;
-                run.bytes += gone ? gone.bytes : due.reduce((sum, d) => sum + d.size, 0);
-                due = [];
-            };
             let looked = 0;
             for (const name of names) {
                 if (!deep && (name.startsWith(INDEX_FILE) || name.startsWith(DEAD_LINKS_FILE))) continue;
@@ -219,15 +214,10 @@ export function createLeftoverJob({
                 const st = await lstat(file).catch(() => null);
                 if (!st?.isFile() || !(await isLeftover(file, strict))) continue;
                 run.seen++;
-                if (before === null) {
-                    run.files++;
-                    run.bytes += st.size;
-                } else if (st.mtimeMs < before) {
-                    due.push({ file, size: st.size });
-                    if (due.length >= BATCH) flush();
-                }
+                run.files++;
+                run.bytes += st.size;
+                if (before !== null && st.mtimeMs < before) due.push({ file, size: st.size, strict });
             }
-            if (due.length) flush();
             if (deep) for (const e of entries) if (e.isDirectory()) await folder(join(dir, e.name), w, strict, true);
         };
         for (; run.root < walks.length; run.root++, run.after = null) {
@@ -244,8 +234,8 @@ export function createLeftoverJob({
                 const at = { files: run.files, bytes: run.bytes, seen: run.seen };
                 await folder(name ? join(w.dir, name) : w.dir, w, strict, name !== "");
                 if (stopped()) {
-                    // This folder is walked again: what was deleted stays counted, what was only seen does not.
-                    if (before === null || dryRun) Object.assign(run, at);
+                    // This folder is walked again.
+                    Object.assign(run, at);
                     save();
                     return null;
                 }
@@ -254,44 +244,54 @@ export function createLeftoverJob({
                 await rest();
             }
         }
-        return { files: run.files, bytes: run.bytes, seen: run.seen };
+        return { files: run.files, bytes: run.bytes, seen: run.seen, due, used };
     };
+
+    const writeCount = ({ files, bytes, seen }, cleaned = readState(id).cleaned) =>
+        writeState(id, { count: { files, bytes, seen, at: now() }, ...(cleaned && { cleaned }) });
 
     const countNow = async ({ force = false } = {}) => {
         const last = readState(id).count;
         if (!force && Number.isFinite(last?.at) && now() - last.at < COUNT_EVERY_MS) return null;
         if (!db.hasMessages()) return null;
-        const r = await walk("count");
+        const r = await walk();
         if (!r) return null;
-        writeState(id, { count: { ...r, at: now() } });
+        writeCount(r);
         return leftoverOf(id);
     };
 
-    const cleanNow = async ({ dryRun = false } = {}) => {
+    const cleanNow = async (age, { dryRun = false } = {}) => {
         const none = { files: 0, bytes: 0 };
-        const age = days();
-        if (!age) return none;
-        await countNow();
-        const state = readState(id);
-        const { count } = state;
-        if (!count?.files || !db.hasMessages()) return none;
-        if (count.files > count.seen / 2) {
+        const { cleaned } = readState(id);
+        if (!dryRun && cleaned?.days === age && now() - cleaned.at < COUNT_EVERY_MS) return none;
+        if (!db.hasMessages()) return none;
+        const before = now() - age * DAY_MS;
+        const found = await walk({ before });
+        if (!found) return none;
+        writeCount(found);
+        if (found.files > found.seen / 2) {
             const reason =
                 "more than half of the stored files belong to no message: the message cache looks incomplete";
             log(`[storage] leftover files: nothing deleted, ${reason}`);
             return { ...none, reason };
         }
-        // Once per count: the same walk again finds nothing new.
-        if (!dryRun && state.cleaned?.countAt === count.at && state.cleaned.days === age) return none;
-        const r = await walk(`clean-${age}`, { before: now() - age * DAY_MS, dryRun, keep: !dryRun });
-        if (dryRun) return r ? { files: r.files, bytes: r.bytes } : none;
-        if (!r) return none;
-        writeState(id, {
-            count: { ...count, files: Math.max(0, count.files - r.files), bytes: Math.max(0, count.bytes - r.bytes) },
-            cleaned: { countAt: count.at, days: age },
-        });
-        if (r.files) log(`[storage] removed ${r.files} leftover file(s), ${Math.round(r.bytes / 1024)} KiB`);
-        return { files: r.files, bytes: r.bytes };
+        if (dryRun) return { files: found.due.length, bytes: found.due.reduce((sum, d) => sum + d.size, 0) };
+        // The walk may have taken long: the setting is asked once more, and each file looked at again.
+        const due = days() === age ? found.due.slice(0, CLEAN_MOST) : [];
+        const gone = { files: 0, bytes: 0 };
+        let at = 0;
+        for (; at < due.length && !stopped() && db.hasMessages(); at += BATCH) {
+            const batch = [];
+            for (const d of due.slice(at, at + BATCH)) if (await isLeftover(d.file, d.strict)) batch.push(d.file);
+            const r = removeBatch(batch, before, found.used);
+            gone.files += r.files;
+            gone.bytes += r.bytes;
+            await rest();
+        }
+        const left = { ...found, files: found.files - gone.files, bytes: Math.max(0, found.bytes - gone.bytes) };
+        writeCount(left, at >= found.due.length ? { at: now(), days: age } : undefined);
+        if (gone.files) log(`[storage] removed ${gone.files} leftover file(s), ${Math.round(gone.bytes / 1024)} KiB`);
+        return gone;
     };
 
     let last = Promise.resolve();
@@ -306,8 +306,11 @@ export function createLeftoverJob({
     };
     return {
         count: (o) => alone(() => countNow(o), null),
-        // Without the setting there is nothing to wait for.
-        clean: (o) =>
-            days() ? alone(() => cleanNow(o), { files: 0, bytes: 0 }) : Promise.resolve({ files: 0, bytes: 0 }),
+        clean: async (o) => {
+            const age = days();
+            const none = { files: 0, bytes: 0 };
+            // Without the setting there is nothing to wait for.
+            return age ? alone(() => cleanNow(age, o), none) : none;
+        },
     };
 }

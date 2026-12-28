@@ -7,7 +7,14 @@ import { callRead } from "../zalo/reads.js";
 export const GIF_TRENDING_FIRST = 50;
 export const GIF_PAGE = 10;
 
-const address = (v) => (typeof v === "string" && /^https?:\/\//i.test(v) ? v : null);
+/**
+ * Whether an address of a GIF can be sent: https only. The list and the send ask the same, so what is listed is sent.
+ *
+ * @param {unknown} v
+ * @returns {boolean}
+ */
+export const isGifAddress = (v) => typeof v === "string" && /^https:\/\/\S+$/i.test(v);
+const address = (v) => (isGifAddress(v) ? v : null);
 const size = (v) => (Number(v) > 0 ? Number(v) : null);
 
 /**

@@ -33,7 +33,9 @@ import {
     replaceLiveGroupEventPlaceholder,
     getReceipts,
 } from "../../src/core/db.js";
+import { openDatabase } from "../../src/core/sqlite.js";
 import {
+    againWhenBusy,
     storeLiveMessage,
     storeHistoryMessage,
     storeLiveReaction,
@@ -111,6 +113,35 @@ describe("storeLiveMessage", () => {
         // delivered/seen receipt events, which storeReceipts applies.
         storeLiveMessage(liveMsg({}, { msgType: "webchat", content: "hi", status: 5 }));
         assert.equal(getMessages("t1")[0].msgStatus, null);
+    });
+
+    it("a message that came while another writer held the database is stored once it lets go", async () => {
+        const db = opened[opened.length - 1];
+        db.pragma("busy_timeout = 0");
+        const other = openDatabase(db.name);
+        try {
+            other.exec("BEGIN IMMEDIATE");
+            const msg = liveMsg({}, { msgType: "webchat", content: "hello" });
+            const r = storeLiveMessage(msg);
+            assert.deepEqual([r.stored, r.busy], [false, true]);
+            const done = new Promise((resolve) => {
+                const store = (tries) => {
+                    const again = storeLiveMessage(msg);
+                    if (!againWhenBusy(again, tries, store, 5)) resolve(tries);
+                    if (tries === 2) other.exec("COMMIT");
+                };
+                store(1);
+            });
+            assert.equal(await done, 3);
+            assert.equal(getMessages("t1")[0].text, "hello");
+            assert.equal(
+                againWhenBusy({ stored: false, busy: true }, 30, () => {}),
+                false,
+                "not for ever",
+            );
+        } finally {
+            other.close();
+        }
     });
 
     it("refuses an event with no msgId rather than writing a junk row", () => {

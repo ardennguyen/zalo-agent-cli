@@ -66,7 +66,7 @@ import {
 import { accountMCPConfig } from "../mcp/mcp-config.js";
 import { cloudProof } from "./cloud-proof.js";
 import { createLeftoverJob, leftoverOf } from "./media-leftovers.js";
-import { policyFor } from "./policy-layer.js";
+import { policyFor, policyProblem } from "./policy-layer.js";
 import { parseBytes, parseDays } from "./policy-schema.js";
 import { durationMs, resolveUploads } from "./deploy-policy.js";
 import { getUploadStore } from "./upload-store.js";
@@ -731,6 +731,57 @@ export function memberUsage(id, { log = () => {}, context = "", scratch = tmpdir
 
 // ── Settings ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** Whether a number of days that protects data is one: what is not would fall back to fewer days than were meant. */
+const isDays = (v) => (Number.isInteger(v) && v >= 0) || (typeof v === "string" && /^\d+$/.test(v.trim()));
+
+/**
+ * Why the storage rules of an account are not all known now: storage.json, or a file of the runtime policy, cannot be
+ * read, or storage.json holds something else than days where days protect data. The defaults would then stand in for a
+ * longer grace period or more days kept, so nothing is deleted by any rule until it is mended. A policy file that a
+ * daemon has read before keeps counting as it was.
+ *
+ * @param {string} ownId
+ * @param {{policy?: object|null}} [opts] - `policy`: pin the live policy (tests)
+ * @returns {string|null}
+ */
+export function storageRulesProblem(ownId, { policy } = {}) {
+    let file;
+    try {
+        file = readStorageFile();
+    } catch (e) {
+        return e.message;
+    }
+    const isObject = (v) => v === undefined || v === null || (typeof v === "object" && !Array.isArray(v));
+    const own = isObject(file.accounts) ? file.accounts?.[String(ownId)] : null;
+    if (!isObject(file.accounts) || !isObject(own)) return "storage.json `accounts` is not an object per account";
+    for (const [at, layer] of [
+        ["", file],
+        [`accounts.${ownId}.`, own ?? {}],
+    ]) {
+        for (const part of ["quota", "retention"])
+            if (!isObject(layer[part])) return `storage.json ${at}${part} is not an object`;
+        for (const key of ["graceDays", "keepMediaDays"]) {
+            const v = layer.quota?.[key];
+            const fits = key === "graceDays" ? isDays(v) : Number.isInteger(v) && v >= 0;
+            if (v !== undefined && v !== null && v !== "" && !fits)
+                return `storage.json ${at}quota.${key} ${JSON.stringify(v)} is not a whole number of days`;
+        }
+    }
+    return policy === undefined ? policyProblem(ownId) : null;
+}
+
+/**
+ * Stop before anything is deleted while {@link storageRulesProblem} names a problem.
+ *
+ * @param {string} ownId
+ * @param {{policy?: object|null}} [opts]
+ * @throws {Error} code `CONFIG_UNREADABLE`
+ */
+export function assertStorageRules(ownId, opts) {
+    const problem = storageRulesProblem(ownId, opts);
+    if (problem) throw Object.assign(new Error(`${problem}: nothing was deleted`), { code: "CONFIG_UNREADABLE" });
+}
+
 /** storage.json's settings for one account (`accounts.<ownId>` over the top level); {} when it cannot be read. */
 function storageSettings(ownId) {
     let file = {};
@@ -931,7 +982,7 @@ function tenantQuotas(ownId) {
  *
  * @param {string} ownId
  * @param {{env?: NodeJS.ProcessEnv, policy?: object|null}} [opts]
- * @returns {{messagesDays: number|null, mediaDays: number|null, leftoverDays: number|null, outboxDeadDays: number,
+ * @returns {{messagesDays: number|null, mediaDays: number|null, leftoverDays: number|null, outboxDeadDays: number|null,
  *   purgeEveryMs: number,
  *   sources: Record<string, string>}} `null` days: keep
  */
@@ -967,7 +1018,7 @@ export function resolveRetention(ownId, { env = process.env, policy } = {}) {
         messagesDays,
         mediaDays,
         leftoverDays,
-        outboxDeadDays: outbox ?? QUOTA_DEFAULTS.outboxDeadDays,
+        outboxDeadDays: outbox === undefined ? QUOTA_DEFAULTS.outboxDeadDays : outbox,
         purgeEveryMs: everyMs && everyMs >= 60_000 ? everyMs : QUOTA_DEFAULTS.purgeEveryMs,
         sources,
     };
@@ -1303,6 +1354,7 @@ export function runStoragePass(args) {
  * @returns {Promise<object>} the report
  */
 export async function runStoragePassSliced({ goneGroups = "sync", ...args }) {
+    assertStorageRules(args.ownId, { policy: args.policy });
     let gone = goneGroups;
     let goneReport = null;
     // (A pinned policy, a test's, keeps the one-step purge: the sliced one reads the live policy.)
@@ -1345,6 +1397,7 @@ function* storagePass({
     goneReport = null,
 }) {
     const accountDir = getAccountDir(String(ownId));
+    assertStorageRules(ownId, { policy });
     otherMediaRoots(ownId, mediaRoot); // throws: the usage in memory may be of before its config broke
     const retention = resolveRetention(ownId, { policy });
     const quota = resolveQuota(ownId, { policy });
@@ -1401,7 +1454,7 @@ function* storagePass({
             report.retention.messages = { rows: r.rows, mediaFiles: r.files.length, floor: r.floor };
         }
     }
-    if (purgeOutboxDead && !dryRun)
+    if (purgeOutboxDead && retention.outboxDeadDays !== null && !dryRun)
         report.retention.outboxDead = purgeOutboxDead(now - retention.outboxDeadDays * DAY_MS);
 
     // 2. Quotas: the clock of the account and of each tenant it is in.
@@ -1805,7 +1858,7 @@ export function describeStorage(ownId, { mediaRoot, dbBytes = null, config = nul
             messages: retention.messagesDays ? `${retention.messagesDays}d` : "keep",
             media: retention.mediaDays ? `${retention.mediaDays}d` : "keep",
             leftovers: retention.leftoverDays ? `${retention.leftoverDays}d` : "keep",
-            outboxDead: `${retention.outboxDeadDays}d`,
+            outboxDead: retention.outboxDeadDays === null ? "keep" : `${retention.outboxDeadDays}d`,
             purgeEvery: `${Math.round(retention.purgeEveryMs / 60_000)}m`,
         },
         lastPurge: state.lastPurge,
@@ -1866,7 +1919,10 @@ export function describeUploads(dir, ownId, config = null) {
  * @returns {ReturnType<typeof createLeftoverJob>}
  */
 export function storageLeftovers({ ownId, mediaRoot, usageCache, log, policy, stopped }) {
-    const days = () => resolveRetention(ownId, { policy }).leftoverDays;
+    const days = () => {
+        assertStorageRules(ownId, { policy });
+        return resolveRetention(ownId, { policy }).leftoverDays;
+    };
     return createLeftoverJob({ ownId, mediaRoot, usageCache, log, stopped, days });
 }
 
@@ -1887,9 +1943,10 @@ export function storageLeftovers({ ownId, mediaRoot, usageCache, log, policy, st
  */
 export function startStorageJobs({
     firstDelayMs = 60_000,
-    configProblem = () => accountMCPConfig(args.ownId).problem,
+    configProblem: ownProblem = () => accountMCPConfig(args.ownId).problem,
     ...args
 }) {
+    const configProblem = () => ownProblem() ?? storageRulesProblem(args.ownId, { policy: args.policy });
     let timer = null;
     let stopped = false;
     let last = Promise.resolve();

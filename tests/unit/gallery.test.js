@@ -16,6 +16,7 @@ import {
     insertMessage,
     raiseDeleteMarker,
     runInTransaction,
+    upsertReaction,
     upsertThread,
 } from "../../src/core/db.js";
 import { galleryPage, resetGalleries } from "../../src/core/gallery.js";
@@ -158,7 +159,7 @@ describe("what is stored", () => {
             delete db.prepare;
         }
         const plans = asked
-            .filter((s) => /FROM messages/.test(s))
+            .filter((s) => /FROM message_gallery/.test(s))
             .map((sql) =>
                 db
                     .prepare(`EXPLAIN QUERY PLAN ${sql}`)
@@ -167,9 +168,51 @@ describe("what is stored", () => {
                     .join("; "),
             );
         assert.equal(plans.length, 3);
-        assert.match(plans[0], /SEARCH messages USING INDEX idx_messages_gallery/);
-        assert.match(plans[2], /SEARCH messages USING INDEX idx_messages_links/);
+        for (const p of plans) assert.match(p, /^SEARCH g USING PRIMARY KEY \(threadId=\? AND kind=\?/);
         for (const p of plans) assert.doesNotMatch(p, /TEMP B-TREE|SCAN/);
+    });
+
+    it("is built in short steps; what is written, changed or deleted meanwhile is right, also after a restart", () => {
+        fill();
+        const step = () => buildGalleryIndex({ sliceRows: 1000 });
+        const rows = () => db.prepare("SELECT COUNT(*) AS n FROM message_gallery").get().n;
+        const read = (kind) => galleryRows({ threadId: GROUP, kind, limit: 500 }).rows.map((r) => r.msgId);
+        assert.equal(step(), true);
+        assert.equal(rows(), 0, "the first step only prepares");
+        // Before their stretch was read, and behind it.
+        const change = (n) => {
+            db.prepare("DELETE FROM messages WHERE msgId = ?").run(String(n));
+            db.prepare("UPDATE messages SET type = 'deleted', text = NULL WHERE msgId = ?").run(String(n + 1));
+            db.prepare("UPDATE messages SET text = 'https://e.test' WHERE msgId = ?").run(String(n + 2));
+            db.prepare("UPDATE messages SET timestamp = ? WHERE msgId = ?").run(T + 1, String(n + 3));
+        };
+        change(10);
+        photo(8000);
+        let steps = 0;
+        while (step()) {
+            if (++steps === 1) change(30);
+            if (steps === 2) {
+                change(6995); // plain texts, not reached yet
+                photo(8001);
+                db.close();
+                db = initDb(join(SANDBOX_CONFIG_DIR, `gallery-${seq}.sqlite`));
+                assert.equal(galleryIndexReady(), false);
+            }
+        }
+        assert.ok(steps >= 6, `${steps} steps`);
+        const built = ["media", "file", "link"].map(read);
+        const expected = ["media", "file", "link"].map((kind) => {
+            const seen = db
+                .prepare("SELECT * FROM messages WHERE threadId = ? ORDER BY timestamp DESC, msgId DESC")
+                .all(GROUP);
+            const media = ["photo", "video", "doodle", "gif"];
+            const link = (m) => m.text !== null && m.type !== "file" && /:\/\/|[0-9A-Za-z]\.[A-Za-z]{2}/.test(m.text);
+            const fits = { media: (m) => media.includes(m.type), file: (m) => m.type === "file", link }[kind];
+            return seen.filter(fits).map((m) => m.msgId);
+        });
+        assert.deepEqual(built, expected);
+        assert.ok(built[0].includes("8000") && built[0].includes("8001") && !built[0].includes("31"));
+        assert.ok(built[2].includes("12") && built[2].includes("6997"));
     });
 
     it("a message that deleted itself is left out", async () => {
@@ -346,6 +389,14 @@ describe("zalo_get_history with `gallery`", () => {
         photo(1, { threadId: "3001" });
         const page = await tool()({ gallery: "media", scan: 0 });
         assert.equal(page.count, 1);
+    });
+
+    it("says who gave a reaction with `details`", async () => {
+        photo(1, { threadId: "3001" });
+        upsertReaction({ msgId: "1", threadId: "3001", userId: "7", icon: "/-heart", rType: 5, timestamp: T });
+        const read = tool();
+        assert.equal((await read({ gallery: "media" })).messages[0].reactions.by, undefined);
+        assert.ok((await read({ gallery: "media", details: true })).messages[0].reactions.by);
     });
 
     it("refuses what does not go with it", async () => {

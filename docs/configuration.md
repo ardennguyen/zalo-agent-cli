@@ -138,6 +138,12 @@ messages without a date last. The last `quota.keepMediaDays` (14) days stay, and
 pages are zeroed by `secure_delete` and the WAL checkpointed). Such a purge raises the database's retention floor: no
 sync or history fetch stores a message at or before it again.
 
+**While a file that sets these rules cannot be read, nothing is deleted.** That is `storage.json`, or a policy file (the
+account's, any tenant's, or a user's while the account has no known owner). The daemon's pass, `db purge`, `fleet purge`
+and `db purge-media` then refuse with `CONFIG_UNREADABLE`, and so they do when `quota.graceDays` or
+`quota.keepMediaDays` in `storage.json` is not a whole number of days. A running daemon goes on with the last policy it
+could read.
+
 **An account can stay over its limit.** When what may go is not enough, `level` stays `over`, caching goes on, one more
 `over` event is sent, and `overReason` says why:
 
@@ -164,7 +170,7 @@ A stored file can lose its message: a download written twice, a purge that was c
 usage. The daemon counts them at most once a day, folder by folder with rests between (`fleet purge` for a stopped
 account), and every usage answer shows the last count: `leftover: {files, bytes, measuredAt}`, `null` before the first
 one. Nothing is deleted by default. `retention.leftovers: "30d"` deletes those that are 30 days old or older, before
-anything else is purged; `db purge --dry-run` counts them. A file sealed for another account stays, and outside the
+anything else is purged, at most once a day and only after a new count of every file; `db purge --dry-run` counts them. A file sealed for another account stays, and outside the
 account's own folder (`media.downloadDir`) only files sealed for this account count or go. When the message cache is
 empty, or more than half of the stored files belong to no message, nothing is deleted: then it is the cache that is
 incomplete.
@@ -228,7 +234,8 @@ chat's is left out unless hidden chats are shown. `mcp start` only.
 
 It is a **live** runtime policy key (tenant < user < account), read at the moment of each exit, no restart. Lowest
 first: the default, `storage.json` `groups.onLeave` then `accounts.<ownId>.groups.onLeave`,
-`ZALO_GROUPS_ON_LEAVE[_<ownId>]`, then the policy. **Switching `keep` -> `purge`** purges the groups kept so far on the
+`ZALO_GROUPS_ON_LEAVE[_<ownId>]`, then the policy. While one of these files cannot be read and nothing above it decides, or
+the value is neither word, the history is kept. **Switching `keep` -> `purge`** purges the groups kept so far on the
 next quota/retention pass (`retention.purgeEvery`; `db purge`, or `fleet purge` for a stopped account). **Switching
 `purge` -> `keep`** changes future exits only: **purged history never comes back.** `policy set` and the admin API say
 so in their reply (`notes`).
@@ -1221,7 +1228,7 @@ A key that is not in this table is ignored without a message. (The `mode` key in
 | `quota.*`, `retention.*` | no limit, `minFree` `2GB`, `keep` | storage quotas, the disk reserve and age rules, also per account under `accounts.<ownId>`: [Storage quotas and retention](#storage-quotas-and-retention) |
 | `groups.onLeave` | `purge` | what a left group's local history becomes, also under `accounts.<ownId>.groups`: [Leaving a group](#leaving-a-group-groupsonleave) |
 
-A `storage.json` that is not valid JSON stops every command that needs a key (a setting that might weaken the protection is never guessed). The provider keys are read at start only: the runtime policy refuses them as `restartRequired`.
+A `storage.json` that is not valid JSON stops every command that needs a key (a setting that might weaken the protection is never guessed) and every purge. The provider keys are read at start only: the runtime policy refuses them as `restartRequired`.
 
 ---
 

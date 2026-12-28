@@ -761,6 +761,10 @@ frees space: never the last 14 days, never a message unless `quota.purgeMessages
 key, an index that was equal to Zalo's within 30 days, the item under the message's whole key). A miss proves nothing:
 the file is then only later in line. `noteCloudPlan` is called where the plan is read anyway; add it to a new reader.
 
+**Rules that cannot be read** (`storageRulesProblem`, `policyProblem`): the readers of settings (`resolveQuota`,
+`resolveRetention`, `policyFor`) never throw, because usage answers need them; they fall back to defaults. So every path
+that deletes asks `assertStorageRules` first. A new one must too.
+
 **Leftover files** (`src/core/media-leftovers.js`): marked by "folder/name" from the database, only the rest is opened. Do
 not decide by path alone (links, a moved folder), and keep the two refusals (an empty cache, more than half left over):
 with a lost or half-restored database the files are the only copy.
@@ -2516,7 +2520,9 @@ The second round (same day) closed what was left:
   `INDEXED BY` (SQLite prefers another index otherwise) only when it exists, for the queue across every conversation.
   300,000 made-up rows in memory, median of 9, a page of 500, old / index: 75,000 missing 48 / 0.9 ms, a later page 50 /
   0.6 ms, a recent period 45 / 0.6 ms; 75 missing 44 / 0.1 ms, 41 / 0.1 ms, 49 / 0.01 ms; 75 missing beside 75,000 gone
-  40 / 3 ms, 40 / 1.9 ms, 44 / 0.2 ms. Built in 40-70 ms there; one statement, so a live write waits for it once.
+  40 / 3 ms, 40 / 1.9 ms, 44 / 0.2 ms. Built in 40-70 ms there; one statement, so a live write waits for it once. The
+  worker reads the messages through first, in steps without the lock (`readMessagesAhead`), so the statement does not
+  wait for a slow disk. A live message whose write still found the database busy is stored again (`againWhenBusy`).
 
 **The timing tests on a loaded host** (2026-12-02, replaced 2026-12-26). An idle event loop on a busy host is held now
 and then for 400-1200 ms (once 2 s), so a fixed 500 ms budget failed on unchanged code. The next form, the stage's
@@ -2707,8 +2713,10 @@ was done (items are the audit's ZP numbers):
   `mydocs-media` with kind `file` was HTTP 404. Path, method and parameters are Zalo's; what differed is that Zalo asks
   the next host of the service map after any HTTP 4xx/5xx, so these reads have `swapHosts` now. Whether a second host
   answers is not proven yet; when none does, the conversation's older messages are read instead. Zalo lists GIFs in no
-  gallery; ours keeps them with the photos. The two indexes are partial (only the messages listed), and are built by
-  the search index's worker, never when a database opens; until then a page walks at most 4,000 messages.
+  gallery; ours keeps them with the photos. The index is a table of its own (`message_gallery`, a row per message and
+  kind), kept by triggers and filled by the search index's worker, 500 messages a step, never when a database opens;
+  until then a page walks at most 4,000 messages. Not a `CREATE INDEX`: that is one statement with the write lock held
+  (2.5 s for 420,000 messages on an SSD), and a live write waits for it on the daemon's thread, 5 s at most.
 
 ## Controls with no handler: handled, or known to need nothing (v3.0, 2026-11-10)
 

@@ -252,6 +252,19 @@ describe("reading on from an old message", () => {
         await read({ since: tsAt(64) + 1, limit: 20 });
         assert.equal(calls().length, 1, "a refusal is believed for a while");
         assert.equal(holesOf(GID).length, 1, "the hole is not taken for filled");
+        const ends = await read({ since: tsAt(60), until: tsAt(70), limit: 20 });
+        assert.deepEqual([numbers(ends), ends.hasMore], [range(60, 64), false]);
+        assert.match(ends.note, /Zalo refused those between/, "a period that ends inside the hole");
+        const inside = await read({ since: tsAt(66), until: tsAt(70), limit: 20 });
+        assert.deepEqual([inside.count, inside.hasMore], [0, false]);
+        assert.match(inside.note, /Zalo refused those between/);
+        assert.doesNotMatch(inside.note, /Nothing cached/);
+        const whole = await read({ since: tsAt(55), until: tsAt(64), limit: 20 });
+        assert.deepEqual(
+            [whole.count, whole.note],
+            [10, undefined],
+            "one that ends where the hole begins lacks nothing",
+        );
         assert.equal((await read({ around: idAt(64), scan: 0, limit: 9 })).hasNewer, true);
 
         t.mock.timers.enable({ apis: ["Date"], now: Date.now() + REFUSED_MS + 1 });
@@ -300,17 +313,20 @@ describe("reading on from an old message", () => {
         await read({ around: idAt(80) });
         fake.route("/api/cm/getrecentv2", () => page([], { error: 7 }));
         const seen = [];
-        let refused;
+        const passed = [];
         let cursor = null;
         for (let i = 0; i < 6; i++) {
             const p = await galleryPage(api, { threadId: GID, threadType: 1, kind: "media", limit: 50, cursor });
             seen.push(...p.items.map((x) => Number(x.row.msgId) - 8300000000000));
-            refused ??= p.refused;
+            passed.push(p.passed.length);
             cursor = p.cursor;
             if (!p.hasMore || p.failed) break;
         }
         assert.deepEqual(seen, [90, 80]);
-        assert.match(refused, /error 7/);
+        assert.deepEqual(passed.filter(Boolean), [1], "told by the page that goes over it, by no other");
+        // Another gallery of the conversation, and the same one opened again, say it too.
+        assert.match((await read({ gallery: "media", limit: 50 })).note, /Zalo refused those between .*error 7/);
+        assert.match((await read({ gallery: "file", limit: 50 })).note, /Zalo refused those between/);
     });
 
     for (const [why, said] of [

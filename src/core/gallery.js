@@ -22,7 +22,7 @@ import { callRead } from "../zalo/reads.js";
 import { CallUsageError } from "../zalo/web-call.js";
 import { galleryRows, getMessageById, getOldestCachedTimestamp, getThreadDeleteMarker, removedForMe } from "./db.js";
 import { fetchOlder, hasStore, mayHaveOlder, olderEnd } from "./history-fetch.js";
-import { holeBelow } from "./history-holes.js";
+import { holeBelow, passedHoles } from "./history-holes.js";
 import { messageDetails } from "./message-extras.js";
 
 /** What a gallery lists. */
@@ -339,16 +339,12 @@ async function askGallery(api, q, walk, own) {
     return missingHere(fresh, q, own);
 }
 
-/**
- * One page of the conversation's older messages, stored; what was found is then read as any stored message.
- *
- * @returns {Promise<string|null>} what Zalo said when it refused to fill a hole: the stored ones behind it follow
- */
+/** One page of the conversation's older messages, stored; what was found is then read as any stored message. */
 async function askMessages(api, q, stageLock) {
     const release = stageLock ? stageLock.tryAcquire("history") : () => {};
     if (!release) throw Object.assign(new Error("another history or sync step is running"), { retryAfterMs: BUSY_MS });
     try {
-        return (await fetchOlder(api, q.threadId, q.threadType, { before: goneTo(q) })).refused ?? null;
+        await fetchOlder(api, q.threadId, q.threadType, { before: goneTo(q) });
     } finally {
         release();
     }
@@ -372,9 +368,10 @@ async function askMessages(api, q, stageLock) {
  * @param {{stageLock?: object|null, now?: number, stored?: boolean}} [opts] - `stored`: ask Zalo nothing; `hasMore` still says
  *   when it could be asked
  * @returns {Promise<{items: object[], cursor: string|null, hasMore: boolean, end: "all"|"phone"|"cleared"|null,
- *   failed: {message: string, retryAfterMs: number}|null, refused?: string}>} `items`: `{row, details}` of a stored message, or an item
+ *   failed: {message: string, retryAfterMs: number}|null, passed: object[]}>} `items`: `{row, details}` of a stored message, or an item
  *   only Zalo has (`onlyOnZalo`), which may be newer than the page before; `end`, once nothing follows: every one was
- *   read, older ones are on the owner's phone only, or they are from before the conversation was deleted here
+ *   read, older ones are on the owner's phone only, or they are from before the conversation was deleted here; `passed`:
+ *   the holes Zalo refused to fill that this page went over (./history-holes.js): items may be missing there
  */
 export async function galleryPage(api, q, { stageLock = null, now = Date.now(), stored = false } = {}) {
     const own = ownIdOf(api);
@@ -388,6 +385,13 @@ export async function galleryPage(api, q, { stageLock = null, now = Date.now(), 
         after: placeOfCursor(q.cursor),
     };
     const walk = walkOf(own, ask, now);
+    const passed = (page) => {
+        // Zalo's own gallery names every item.
+        if (walk.items.size) return [];
+        const floor = stored ? null : floorOf(api, ask, walk);
+        const lo = page.more && page.last ? page.last.timestamp : (floor ?? ask.since ?? 0);
+        return passedHoles(ask.threadId, lo, goneTo(ask) ?? Infinity);
+    };
     const answer = (page, over = {}) => {
         const left = page.more ? { step: "stored", end: null } : whatIsLeft(api, ask, walk);
         const last = page.last ?? ask.after;
@@ -397,6 +401,7 @@ export async function galleryPage(api, q, { stageLock = null, now = Date.now(), 
             hasMore: left.step !== null,
             end: left.end,
             failed: null,
+            passed: passed(page),
             ...over,
         };
     };
@@ -417,8 +422,8 @@ export async function galleryPage(api, q, { stageLock = null, now = Date.now(), 
             });
         try {
             if (step === "messages") {
-                const refused = await askMessages(api, ask, stageLock);
-                return answer(heldNow(), refused ? { refused } : {});
+                await askMessages(api, ask, stageLock);
+                return answer(heldNow());
             }
             const waited = floorOf(api, ask, walk) !== null;
             const items = (await askGallery(api, ask, walk, own)).sort((a, b) => (isAfter(a, b) ? 1 : -1));

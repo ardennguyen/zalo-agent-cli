@@ -1004,9 +1004,11 @@ function cacheHistory(threadId, limit, before, nameCache, account = { ownId: nul
 }
 
 /** What a page says of the messages it lacks between two times, since Zalo refused to give them; null when none. */
-function gapNote(threadId, lo, hi) {
+const gapNote = (threadId, lo, hi) => holesNote(passedHoles(String(threadId), lo, hi));
+
+function holesNote(holes) {
     const at = (ts) => new Date(ts).toISOString();
-    const gaps = passedHoles(String(threadId), lo, hi).map((h) => `${at(h.from.ts)} and ${at(h.to.ts)} (${h.message})`);
+    const gaps = holes.map((h) => `${at(h.from.ts)} and ${at(h.to.ts)} (${h.message})`);
     return gaps.length
         ? `Messages may be missing here: Zalo refused those between ${gaps.join(", and between ")}.`
         : null;
@@ -2931,8 +2933,10 @@ export function registerTools(
                 throw Object.assign(new Error(said), { notTheCache: true });
             }
         }
-        const last = page.messages.at(-1)?.timestamp;
-        const gap = page.count ? gapNote(threadId, since === null ? 0 : since - 1, last) : null;
+        // The last page answers for the whole rest of the period, also with no message in it.
+        const goesOn = hole || page.hasMore;
+        const to = goesOn ? (page.messages.at(-1)?.timestamp ?? 0) : (until ?? Infinity);
+        const gap = gapNote(threadId, since === null ? 0 : since - 1, to);
         if (!hole) return gap ? Object.assign(page, { note: gap }) : page;
         page.until = until;
         if (!page.hasMore) {
@@ -2958,6 +2962,11 @@ export function registerTools(
             return { ...(row ? cachedHistoryRow(row, cloudOwnId, true, accountIds(api)) : onlyThere), ...details };
         });
         const { failed } = page;
+        const note = [
+            holesNote(page.passed),
+            failed &&
+                `Older items could not be read from Zalo: ${failed.message}. The stored ones are complete so far.`,
+        ].filter(Boolean);
         return {
             threadId: String(threadId),
             threadType: threadTypeName(threadType),
@@ -2972,11 +2981,8 @@ export function registerTools(
             cursor: page.cursor,
             hasMore: page.hasMore,
             ...(page.end && { end: page.end }),
-            ...(page.refused && { note: `Items may be missing here: Zalo refused older messages (${page.refused}).` }),
-            ...(failed && {
-                retryAfterMs: failed.retryAfterMs,
-                note: `Older items could not be read from Zalo: ${failed.message}. The stored ones are complete so far.`,
-            }),
+            ...(failed && { retryAfterMs: failed.retryAfterMs }),
+            ...(note.length > 0 && { note: note.join(" ") }),
         };
     }
 

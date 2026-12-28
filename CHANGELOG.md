@@ -21,7 +21,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A file's `details` say its address.** `file.url` is the one Zalo sent with the message, as pictures already have theirs
   (`null` when it sent none). It is not fetched or renewed, and only those who can read the message get it, with `details: true`.
 - **A message sent at most once:** `zalo_send_message` takes `clientId`, the caller's own id for the message. The same id again within 24 hours, also after a restart of the
-  server and while a person has the conversation, gives the first answer (`repeated: true`), or waits for it, and sends nothing. The id with other words, files or another quote is refused as `CLIENT_ID_USED`. What Zalo refused, and what broke
+  server and while a person has the conversation, gives the first answer (`repeated: true`), or waits for it, and sends nothing. The id with other words, files or another quote is refused as `CLIENT_ID_USED`: a retry names the same files by the same ids, and "Nothing was sent" there is about the retry only, the first send may have gone out. What Zalo refused, and what broke
   before Zalo was asked (an upload, a server that stopped meanwhile), may be tried again under the same id. When a connection broke before Zalo
   answered, the repeat is refused as `SEND_UNSURE` until the message itself comes back. It holds per account and caller, for Zalo Bot conversations too; an API key made again under the same name is the same caller.
 - **A hold stops a long message half way:** when a person takes the conversation over (`routing.held`) while a text goes out in parts, the rest is not sent, nor the file or link behind its words; the error names the parts that went.

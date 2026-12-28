@@ -174,7 +174,8 @@ export function noteRefusal(threadId, hole, side, message) {
 }
 
 /**
- * The holes between two times that a reader was led over because Zalo refused to fill them, oldest first.
+ * The holes that lie between two times, whole or in part, and that a reader was led over because Zalo refused to fill
+ * them, oldest first. One that only begins or ends at such a time is not between them.
  *
  * @param {string} threadId
  * @param {number} lo - epoch ms
@@ -183,7 +184,7 @@ export function noteRefusal(threadId, hole, side, message) {
  */
 export function passedHoles(threadId, lo, hi) {
     return holesOf(threadId).flatMap((h) => {
-        if (h.from.ts < lo || h.to.ts > hi) return [];
+        if (h.from.ts >= hi || h.to.ts <= lo) return [];
         const r = refusalOf(threadId, h, "older") ?? refusalOf(threadId, h, "newer");
         return r ? [{ ...h, message: r.message }] : [];
     });

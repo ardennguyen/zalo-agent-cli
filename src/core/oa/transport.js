@@ -5,8 +5,10 @@
  *   (`oauth.zaloapp.com/v4/oa/…`), as Zalo's OA and ZBS docs give them.
  * - Credentials: `<oa dir>/oa-credentials.json` (default `~/.zalo-agent`, or ZALO_OA_DIR / `--oa-dir`), one record
  *   per OA id (`default` unless `--oa-id` names another): `{ appId, secretKey, accessToken, refreshToken,
- *   expiresIn, expiresAt, oaId, updatedAt, … }`. Written atomically under a lock at 0600. Kept apart from the
- *   personal-account credentials in `~/.zalo-agent-cli/` on purpose.
+ *   expiresIn, expiresAt, oaId, updatedAt, … }`. Sealed by the key layer (src/core/keystore/) under the folder's own
+ *   keyring, as the personal login is, and written atomically under a lock at 0600. A plain file of an older version
+ *   is sealed in place on its first read. Kept apart from the personal-account credentials in `~/.zalo-agent-cli/` on
+ *   purpose.
  * - {@link oaRequest}: the access token goes in the `access_token` header (never the query), the HTTP status and
  *   content type are checked before the body is read, a Zalo error becomes an {@link OAError} carrying the docs'
  *   meaning, and an expired token (-216/-220, ZBS -124) is refreshed once under a lock and the call retried once.
@@ -21,7 +23,8 @@ import { createHmac } from "node:crypto";
 import { Blob } from "node:buffer";
 import { basename, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { withFileLock, writeFileAtomic } from "../../zalo/kernel/atomic-file.js";
+import { sweepStaleTemps, withFileLock } from "../../zalo/kernel/atomic-file.js";
+import { KeystoreError, SealError, isSealed, keyringPath, readSealedJson, writeSealedJson } from "../keystore/index.js";
 
 /** Zalo OpenAPI v2.0 (getoa, tags, uploads, conversations, articles, …). */
 export const OPENAPI_V2 = "https://openapi.zalo.me/v2.0";
@@ -333,25 +336,85 @@ function ensureDir() {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
+/** How the file is sealed: under the folder's boot key, so it opens without any Zalo login. */
+const SEAL_SPEC = Object.freeze({ kind: "oa-credentials", use: "boot" });
+
+/** The key scope: the credentials folder holds its own keyring. */
+const sealScope = () => ({ id: "zalo-oa", dir: getOADataDir() });
+
+/** The key layer's refusal in the OA's words: which file, that it is untouched, and what to do. */
+function sealFailure(e, file) {
+    if (!(e instanceof KeystoreError) && !(e instanceof SealError)) return e;
+    const why = e.code === "NO_KEYRING" ? `its keyring ${keyringPath(getOADataDir())} is missing` : e.message;
+    return new OAError(
+        `The Official Account login file ${file} cannot be opened or sealed: ${why}. The file was left as it is. ` +
+            "Bring back the keyring and the key provider it was sealed with (docs/security.md), or move the file away " +
+            `and run: ${LOGIN_HINT}`,
+        { code: "credentials_locked" },
+    );
+}
+
+/** Whether the file is there and still plain (written by a version before the sealing). */
+function isPlainFile(file) {
+    try {
+        return !isSealed(fs.readFileSync(file));
+    } catch (e) {
+        if (e.code === "ENOENT") return false;
+        throw e;
+    }
+}
+
+/** Every stored record, by OA id. With the lock held: a plain file is sealed in place here. */
+function readRecordsLocked(file) {
+    const plain = isPlainFile(file);
+    if (plain) {
+        // Checked first: a damaged file is reported, never sealed as it is.
+        let records;
+        try {
+            records = JSON.parse(fs.readFileSync(file, "utf8"));
+        } catch {
+            records = null;
+        }
+        if (!records || typeof records !== "object" || Array.isArray(records)) {
+            throw new OAError(
+                `${file} is not a valid credentials file; fix it, or move it away and run: ${LOGIN_HINT}`,
+                {
+                    code: "bad_credentials_file",
+                },
+            );
+        }
+    }
+    try {
+        const all = readSealedJson(file, sealScope(), SEAL_SPEC);
+        // What a killed write of an older version left beside the file is a plain copy.
+        if (plain) sweepStaleTemps(file);
+        return all ?? {};
+    } catch (e) {
+        throw sealFailure(e, file);
+    }
+}
+
 /**
- * Merge `data` into one OA's stored record (read-modify-write under a lock, replaced atomically at 0600).
+ * Merge `data` into one OA's stored record (read-modify-write under a lock, sealed, replaced atomically at 0600).
  * A key set to `null` is removed.
  *
  * @param {object} data - fields to set
  * @param {string} [oaId]
+ * @throws {OAError} `credentials_locked` when the file cannot be opened or sealed; it is then left as it was
  */
 export function saveOACreds(data, oaId = "default") {
     ensureDir();
     const credsFile = getOACredsFile();
     withFileLock(`${credsFile}.lock`, () => {
-        let creds = {};
-        if (fs.existsSync(credsFile)) {
-            creds = JSON.parse(fs.readFileSync(credsFile, "utf8"));
-        }
+        const creds = readRecordsLocked(credsFile);
         const next = { ...creds[oaId], ...data, updatedAt: new Date().toISOString() };
         for (const [k, v] of Object.entries(next)) if (v === null) delete next[k];
         creds[oaId] = next;
-        writeFileAtomic(credsFile, JSON.stringify(creds, null, 2));
+        try {
+            writeSealedJson(credsFile, sealScope(), SEAL_SPEC, creds);
+        } catch (e) {
+            throw sealFailure(e, credsFile);
+        }
     });
 }
 
@@ -365,15 +428,23 @@ export function saveOAToken(accessToken, oaId = "default") {
 }
 
 /**
- * Load one OA's stored record.
+ * Load one OA's stored record. A plain file is sealed first, under the same lock as a save: sealing it beside a token
+ * refresh in another process could otherwise put the old, already spent refresh token back.
+ *
  * @param {string} [oaId]
  * @returns {object|null}
+ * @throws {OAError} `credentials_locked` when the file cannot be opened or sealed
  */
 export function loadOACreds(oaId = "default") {
     const credsFile = getOACredsFile();
-    if (!fs.existsSync(credsFile)) return null;
-    const creds = JSON.parse(fs.readFileSync(credsFile, "utf8"));
-    return creds[oaId] || null;
+    if (isPlainFile(credsFile)) {
+        return withFileLock(`${credsFile}.lock`, () => readRecordsLocked(credsFile))[oaId] || null;
+    }
+    try {
+        return readSealedJson(credsFile, sealScope(), SEAL_SPEC)?.[oaId] || null;
+    } catch (e) {
+        throw sealFailure(e, credsFile);
+    }
 }
 
 /**

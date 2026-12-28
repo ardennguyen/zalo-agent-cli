@@ -2,7 +2,7 @@
  * Zalo Bot tokens on this machine: several bots, each under a name (a slug) the owner picks.
  *
  * Stored in the official credentials folder (`<oa dir>/bots/bots.json`, default `~/.zalo-agent/bots/`), never in the
- * personal account's `~/.zalo-agent-cli/`. Unlike the OA's file, it is sealed by the key layer (src/core/keystore/)
+ * personal account's `~/.zalo-agent-cli/`. Like the OA's file, it is sealed by the key layer (src/core/keystore/)
  * under the folder's own keyring and the machine's key provider: a bot token never expires until it is reset in
  * Zalo, so a copied file must be useless without this machine's key. The boot key is used, so it opens without any
  * Zalo login.

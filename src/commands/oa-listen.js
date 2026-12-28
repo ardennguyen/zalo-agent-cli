@@ -332,7 +332,15 @@ export function registerOAListenCommand(oaCommand, program) {
                     "No OA secret key (--secret or ZALO_OA_SECRET): signatures are not checked. Set one for security.",
                 );
             }
-            const appId = opts.appId ?? loadOACreds("default")?.appId;
+            let appId = opts.appId;
+            if (appId === undefined) {
+                try {
+                    appId = loadOACreds("default")?.appId;
+                } catch (e) {
+                    // Only the fallback for events without an app_id: the webhook is served all the same.
+                    warning(`${e.message} Give --app-id for events whose body has no app_id.`);
+                }
+            }
             let verification;
             try {
                 verification = domainVerification({ file: opts.verifyFile, meta: opts.verifyMeta });

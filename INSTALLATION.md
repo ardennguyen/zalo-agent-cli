@@ -142,7 +142,7 @@ Follow the browser prompt to authorize the app. For a headless VPS:
 zalo-mcp oa login --app-id <ID> --secret <KEY> --callback-host https://your-domain.com
 ```
 
-> **Storage:** `~/.zalo-agent/oa-credentials.json` (mode `0600`) — note this is a **different directory** from the personal account's `~/.zalo-agent-cli/`.
+> **Storage:** `~/.zalo-agent/oa-credentials.json` (encrypted, mode `0600`) — note this is a **different directory** from the personal account's `~/.zalo-agent-cli/`.
 > OA access tokens expire after ~25h; a call that finds the token expired refreshes it once with the stored refresh token, and `zalo-mcp oa refresh` renews it anytime. `zbs …` (ZBS Template Message) uses the same login.
 
 Full OA setup, webhook exposure options, and error codes: [docs/official-account.md](docs/official-account.md).

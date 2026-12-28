@@ -57,8 +57,8 @@ import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
 import { urgencyLevel } from "../zalo/format/urgency.js";
 import { registerMsgSearch } from "./msg-search.js";
 import { registerMsgMedia } from "./msg-media.js";
-import { markdownToZalo, resolveSendFormat } from "../zalo/format/markdown.js";
-import { splitMessage, sendParts } from "../zalo/format/split-message.js";
+import { markdownToZalo, resolveSendFormat, simpleMarkup } from "../zalo/format/markdown.js";
+import { splitMessage, sendParts, withNumbers } from "../zalo/format/split-message.js";
 import { watchUploads } from "../zalo/upload-watch.js";
 import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
 import { findNonMembers } from "../core/known-ids.js";
@@ -403,7 +403,7 @@ function daemonHistoryFailure(r, pid) {
 
 /**
  * TextStyle codes matching Zalo's text style codes.
- * Used for --style option and markdown parsing.
+ * Used for the --style option.
  */
 const TEXT_STYLES = {
     bold: "b",
@@ -420,52 +420,8 @@ const TEXT_STYLES = {
     green: "c_15a85f",
     small: "f_13",
     big: "f_18",
+    huge: "f_20",
 };
-
-/**
- * Parse markdown-like syntax from message text into plain text + styles array.
- * Supports: **bold**, *italic*, __underline__, ~~strikethrough~~,
- *           {red:text}, {orange:text}, {green:text}, {yellow:text},
- *           {big:text}, {small:text}
- */
-function parseMarkdownStyles(input) {
-    const styles = [];
-    let plain = input;
-
-    // Process markdown patterns (order matters: ** before *)
-    const patterns = [
-        { regex: /\*\*(.+?)\*\*/g, st: "b" },
-        { regex: /\*(.+?)\*/g, st: "i" },
-        { regex: /__(.+?)__/g, st: "u" },
-        { regex: /~~(.+?)~~/g, st: "s" },
-        { regex: /\{(red|orange|yellow|green|big|small):(.+?)\}/g, st: null },
-    ];
-
-    for (const p of patterns) {
-        let match;
-        // Re-run from scratch each time since offsets shift
-        while ((match = p.regex.exec(plain)) !== null) {
-            const fullMatch = match[0];
-            const start = match.index;
-            let content, st;
-            if (p.st === null) {
-                // Color/size pattern: {color:text}
-                st = TEXT_STYLES[match[1]];
-                content = match[2];
-            } else {
-                st = p.st;
-                content = match[1];
-            }
-            // Replace the markdown syntax with plain content
-            plain = plain.slice(0, start) + content + plain.slice(start + fullMatch.length);
-            styles.push({ start, len: content.length, st });
-            // Reset regex since string changed
-            p.regex.lastIndex = start + content.length;
-        }
-    }
-
-    return { plain, styles };
-}
 
 /**
  * Extensions the session uploads through its inline-image path.
@@ -671,7 +627,7 @@ function withTimeout(promise, ms, message) {
 
 /**
  * Parse manual style specs: "start:len:style" → { start, len, st }
- * Style names: bold, italic, underline, strikethrough, red, orange, yellow, green, big, small
+ * Style names: bold, italic, underline, strikethrough, red, orange, yellow, green, small, big, huge
  */
 function parseStyleSpecs(specs) {
     return specs
@@ -820,10 +776,13 @@ export function registerMsgCommands(program) {
             "Styles as `msg history --json` gives them: [{start, len, st}] (inline JSON or a file). The message is sent as written, @[userId] included",
         )
         .option("--mentions <json>", 'Mentions likewise: [{start, len, userId}], each range covering "@Name" (groups)')
-        .option("--md", "Parse markdown-like formatting: **bold** *italic* __underline__ ~~strike~~ {red:text}")
+        .option(
+            "--md",
+            "Read only these marks: **bold** *italic* __underline__ ~~strike~~ {red}text{/red} (or {red:text}); orange, yellow, green, big, huge, small and underline likewise",
+        )
         .option(
             "--markdown",
-            "Send the message as Markdown, converted to Zalo's own formatting: **bold**, *italic*, ~~strike~~, # headings, - bullet lists, 1. lists, > quotes, `code`, [text](url), {red:text}. (Zalo shows typed Markdown as typed.) ZALO_SEND_FORMAT=markdown makes this the default.",
+            "Send the message as Markdown, converted to Zalo's own formatting: **bold**, *italic*, ~~strike~~, # headings, - bullet lists, 1. lists, > quotes (indented), `code`, [text](url), and the tags of --md. (Zalo shows typed Markdown as typed.) ZALO_SEND_FORMAT=markdown makes this the default.",
         )
         .option(
             "--react <icon>",
@@ -844,6 +803,7 @@ export function registerMsgCommands(program) {
                 // Parse text styles
                 let styles = [];
                 let finalMsg = message;
+                let markdown = false;
 
                 // Styles and mentions given as ranges: the message goes as it is, never converted.
                 let given = null;
@@ -885,20 +845,17 @@ export function registerMsgCommands(program) {
                     resolveSendFormat({ explicit: opts.markdown ? "markdown" : null, fallback: "plain" }) === "markdown"
                 ) {
                     // Real Markdown: bullets, headings, bold and italic as Markdown means them.
-                    const converted = markdownToZalo(message);
-                    finalMsg = converted.text;
-                    styles = converted.styles;
+                    markdown = true;
+                    finalMsg = markdownToZalo(message).text;
                 } else if (opts.md) {
-                    // Markdown-like parsing: **bold** *italic* __underline__ ~~strike~~
-                    const parsed = parseMarkdownStyles(message);
-                    finalMsg = parsed.plain;
+                    // Marks in a line only: **bold** *italic* __underline__ ~~strike~~ and the tags.
+                    const parsed = simpleMarkup(message);
+                    finalMsg = parsed.text;
                     styles = parsed.styles;
                 }
 
-                if (opts.style) {
-                    // Manual style specs: start:len:style
-                    styles = styles.concat(parseStyleSpecs(opts.style));
-                }
+                // Manual style specs: start:len:style
+                const extraStyles = opts.style ? parseStyleSpecs(opts.style) : [];
 
                 // Mentions expand last, on the post-markdown text: a `@[uid]`
                 // token contains no markdown metacharacters, whereas a display
@@ -910,22 +867,27 @@ export function registerMsgCommands(program) {
                 // cache to learn which uids it could not name, then again with
                 // whatever one batched lookup filled in.
                 const missing = new Set();
-                let expanded = given
-                    ? { text: finalMsg, mentions: given.mentions, edits: [] }
-                    : expandMentions(finalMsg, (uid) => {
-                          const name = mentionName(uid, cached);
-                          if (!name && uid !== ALL_MENTION_UID) missing.add(uid);
-                          return name;
-                      });
+                let nameOf = (uid) => mentionName(uid, cached);
+                if (!given)
+                    expandMentions(finalMsg, (uid) => {
+                        const name = nameOf(uid);
+                        if (!name && uid !== ALL_MENTION_UID) missing.add(uid);
+                        return name;
+                    });
                 if (missing.size > 0 && Number(opts.type) === 1) {
                     const fetched = await fetchMentionNames([...missing]);
-                    if (fetched.size > 0) {
-                        expanded = expandMentions(finalMsg, (uid) => fetched.get(uid) || mentionName(uid, cached));
-                    }
+                    if (fetched.size > 0) nameOf = (uid) => fetched.get(uid) || mentionName(uid, cached);
                 }
+                const expanded = withNumbers((numbers) => {
+                    const typed = markdown ? markdownToZalo(message, { numbers }) : { text: finalMsg, styles };
+                    const all = typed.styles.concat(extraStyles);
+                    if (given) return { text: typed.text, styles: all, mentions: given.mentions };
+                    const named = expandMentions(typed.text, nameOf);
+                    return { text: named.text, styles: shiftStyles(all, named.edits), mentions: named.mentions };
+                });
 
                 finalMsg = expanded.text;
-                styles = shiftStyles(styles, expanded.edits);
+                styles = expanded.styles;
                 const mentions = [...parseMentionSpecs(opts.mention), ...expanded.mentions];
 
                 // The session drops mentions outside a group, so a `-t 0` send would

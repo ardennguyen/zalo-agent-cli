@@ -40,7 +40,10 @@ Special entries in the same list:
 
 `zalo_send_message` with `threadId` and `text`:
 - Real line breaks, never the two characters backslash and n.
-- Markdown becomes Zalo formatting by default: `**bold**`, `*italic*`, `~~strike~~`, `# heading`, `- bullets`, `1. lists`, `> quote`, `` `code` ``, `[text](url)`, `{red:text}`, `{green:text}`, `{big:text}`. `format: "plain"` sends the text as written.
+- Markdown becomes Zalo formatting: `**bold**`, `*italic*`, `~~strike~~`, `# heading`, `- bullets` (two spaces deeper per level), `1. lists`, `> indented`, `` `code` ``, `[text](url)`. Zalo's own tags: `{red}…{/red}`, `{orange}`, `{yellow}`, `{green}`, `{big}`, `{huge}`, `{small}`, `{underline}`, each closed by its name; they can hold each other and Markdown. A backslash keeps a character: `\*`, `\{`. `format: "plain"` sends the text as written.
+- Use little: a short bold title, a list, one color for what matters. No tables: Zalo shows them as typed.
+- A styled caption goes out as its own message before the photo, file, video, link or QR (Zalo has no styles in a caption). Notes, polls, reminders and quick messages are plain: no marks in them.
+- Reading: `text` has no bullets or numbers. When a message has `markdown`, read that. All codes: [references/formatting.md](references/formatting.md).
 - `styles` (`[{start, len, st}]`) and `mentions` (`[{start, len, userId}]`) are for a client with its own editor, or to send a message on as `zalo_get_history` returned it: the text then goes as written. Otherwise write Markdown and `@[userId]`.
 - Mention in a group: `@[userId]` where the tag goes (`@[-1]` is @All). Take ids from `senderId` or `zalo_get_group_members`. Ids the cache cannot name come back in `unresolvedMentions`. Mentions work in groups only.
 - Reply: `quoteMsgId` (a message in the local cache; not a call, poll or event).

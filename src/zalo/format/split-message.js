@@ -43,8 +43,16 @@ function snapToGrapheme(text, pos, cut) {
     return best > pos ? best : cut;
 }
 
-/** Style ranges clipped to `[from, to)` and re-based to `from`; an empty list item (length 0) keeps its place. */
-function clipStyles(styles, from, to) {
+/**
+ * Style ranges clipped to `[from, to)` and re-based to `from`; an empty list item (length 0) keeps its place.
+ *
+ * @template {{start: number, len: number}} S
+ * @param {S[]} styles
+ * @param {number} from
+ * @param {number} to
+ * @returns {S[]}
+ */
+export function clipStyles(styles, from, to) {
     const out = [];
     for (const s of styles) {
         const a = Math.max(s.start, from);
@@ -195,6 +203,20 @@ export function splitMessage({ text, styles = [], mentions = [] }, limit = MESSA
         while (pos < text.length && /\s/.test(text[pos])) pos++;
     }
     return parts.length > 0 ? parts : [{ text, styles, mentions }];
+}
+
+/**
+ * A message with Zalo's own numbered lists when it goes out whole, else the same with its numbers typed: Zalo counts a
+ * list from 1 in each message.
+ *
+ * @template {{styles: Array<{st: string}>}} T
+ * @param {(numbers: boolean) => T} build - the message, with numbered lists or without
+ * @param {(message: T) => object[]} [split] - the messages it becomes
+ * @returns {T}
+ */
+export function withNumbers(build, split = (message) => splitMessage(message)) {
+    const whole = build(true);
+    return whole.styles.some((s) => s.st === "lst_2") && split(whole).length > 1 ? build(false) : whole;
 }
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

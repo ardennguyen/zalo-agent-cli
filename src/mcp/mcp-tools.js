@@ -129,7 +129,7 @@ import { expandMentions, shiftStyles, ALL_MENTION_UID } from "../zalo/format/men
 import { resolveSelfThread } from "../utils/my-documents.js";
 import { buildQuote, resolveQuoteSender } from "../utils/quote.js";
 import { urgencyLevel } from "../zalo/format/urgency.js";
-import { splitMessage, sendParts } from "../zalo/format/split-message.js";
+import { splitMessage, sendParts, withNumbers } from "../zalo/format/split-message.js";
 import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
 import { findNonMembers } from "../core/known-ids.js";
 import { hasLiteralNewline, LITERAL_NEWLINE_WARNING } from "../utils/literal-newline.js";
@@ -170,7 +170,7 @@ import { isBotId } from "../core/zbot/ingest.js";
 import { accountBotMe, accountBots } from "../core/zbot/account-bots.js";
 import { createBotClient } from "../core/zbot/api.js";
 import { matchThreads } from "./thread-name-cache.js";
-import { BotSendError } from "../core/zbot/channel.js";
+import { BotSendError, splitBotMessage } from "../core/zbot/channel.js";
 import {
     annotateSentBy,
     createAgentPresence,
@@ -340,6 +340,12 @@ const SEND_MODES = [
     "bankCard",
     "qrTransfer",
 ];
+
+/** The kinds of content `text` goes with, and a text alone. */
+const CAPTIONED = [undefined, "filePath/files", "files", "video", "link", "qrTransfer"];
+
+/** The files Zalo shows as a photo, whose caption is the photo's own (src/zalo/api/upload.js). */
+const PHOTO_FILE = /\.(jpe?g|png|webp)$/i;
 
 /**
  * Whether a call has a text that can carry a reply or an urgency: a text message, or the caption of files, which then
@@ -615,6 +621,12 @@ function ok(result) {
 function err(message) {
     return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
 }
+
+/** The ids Zalo answered one send with, as a reply lists them (`parts`). */
+const idsOfAnswer = (r) => ({
+    msgId: (r?.msgId ?? null) === null ? null : String(r.msgId),
+    ...((r?.cliMsgId ?? null) !== null && { cliMsgId: String(r.cliMsgId) }),
+});
 
 /**
  * The ids a send tool's reply names (its `msgId`, `cliMsgId`, each part's and each sent file's), and its `threadId`.
@@ -1254,8 +1266,22 @@ export function registerTools(
         const mark = who
             ? markOf(who, args.threadId, { forMsgId: args.forMsgId ?? null, callId: args.callId ?? null })
             : "";
-        const text = args.text ? (mark ? putMark({ text: args.text }, mark).text : args.text) : undefined;
+        // Converted before the mark goes in front, so that a first line that is a heading or a list item stays one.
+        const markdown = (args.format ?? "markdown") === "markdown";
+        const hasFiles = Boolean(args.files || args.filePath);
         const later = laterMark(who);
+        const { text, styles = [] } = args.text
+            ? withNumbers(
+                  (numbers) =>
+                      putMark(
+                          markdown
+                              ? markdownToZalo(args.text, { numbers: numbers && !hasFiles })
+                              : { text: args.text, styles: [] },
+                          mark,
+                      ),
+                  (m) => splitBotMessage(m, undefined, later),
+              )
+            : {};
         // A voice file goes as a file: the Bot API sends an AAC file as a voice message.
         const items = Array.isArray(args.files)
             ? args.files
@@ -1268,8 +1294,8 @@ export function registerTools(
             const r = await bots.send({
                 threadId: args.threadId,
                 text,
-                laterPart: later && ((t) => later({ text: t }).text),
-                format: args.format ?? "markdown",
+                styles,
+                laterPart: later,
                 files: files.map((f) => ({ path: f.path, name: f.name })),
                 voiceUrl: args.voiceUrl,
                 sticker: args.sticker,
@@ -1332,6 +1358,7 @@ export function registerTools(
                         } catch {
                             channel = null;
                         }
+                        const { styles, markdown } = messageExtras(m);
                         return {
                             msgId: m.msgId,
                             threadId: m.threadId,
@@ -1340,6 +1367,7 @@ export function registerTools(
                             text: m.text,
                             timestamp: m.timestamp,
                             type: m.type,
+                            ...(styles && { styles, markdown }),
                             ...(channel ? { channel } : {}),
                         };
                     }),
@@ -1697,7 +1725,7 @@ export function registerTools(
         {
             title: "Send Zalo Message",
             description:
-                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). `styles` and `mentions` give an editor text as ranges. Reply: `quoteMsgId`. `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
+                'Send to a Zalo conversation (`threadId`) one kind of content: `text`, `files`/`filePath`, `link` (preview card), `cardUserId` (contact card), `sticker` or `stickerId`, `voiceUrl`/`voice`, `video`, `bankCard` or `qrTransfer`; with files, a link, a video or a QR, `text` is the caption. Text: real line breaks, never the two characters backslash and n; Markdown is converted unless `format: "plain"`; over 3000 bytes it is split into `parts`. Group mention: `@[userId]` (`@[-1]` is @All). Reply: `quoteMsgId`. `threadId: "me"` is My Documents. Returns `{ success, msgId, cliMsgId, threadType }`: keep `msgId` and `cliMsgId` for zalo_react and zalo_undo.',
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -1781,7 +1809,9 @@ export function registerTools(
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()
-                        .describe("markdown (default) or plain (sent as written)"),
+                        .describe(
+                            "markdown (default; also `{red}x{/red}`, orange, yellow, green, big, huge, small, underline) or plain (as written)",
+                        ),
                     styles: z
                         .array(
                             z
@@ -1795,7 +1825,7 @@ export function registerTools(
                         .max(2000)
                         .optional()
                         .describe(
-                            "Styles of `text` as zalo_get_history returns them (UTF-16 offsets; implies plain). st, comma-joined: b i u s, c_db342e red, c_f27806 orange, c_f7b503 yellow, c_15a85f green, f_13 small, f_18 large, f_20 very large; whole lines, one range per item: lst_1 bullet, lst_2 numbered, ind_10 to ind_50 indent",
+                            "For an editor: `text`'s styles as zalo_get_history returns them (UTF-16 offsets; implies plain); codes: the zalo-messaging skill",
                         ),
                     mentions: z
                         .array(
@@ -1845,23 +1875,14 @@ export function registerTools(
                     "A contact card carries no text: send the text as its own message",
                 )
                 .refine(
-                    (val) =>
-                        !(val.format === "markdown" && val.text && ["link", "qrTransfer"].includes(sendModes(val)[0])),
-                    'The caption of a link or a transfer QR has no formatting: leave out format "markdown", or send the text as its own message',
-                )
-                .refine(
                     (val) => !(val.format === "markdown" && (val.styles || val.mentions)),
                     '`styles` and `mentions` are ranges of the text as written: leave out format "markdown"',
                 )
                 .refine(
                     (val) =>
                         !(val.styles?.length || val.mentions?.length) ||
-                        (val.text && ["files", "video", "link", undefined].includes(sendModes(val)[0])),
-                    "`styles` and `mentions` need `text`: a message, or the caption of files, a video or a link",
-                )
-                .refine(
-                    (val) => !(val.styles?.length && val.link),
-                    "A link's caption has no styles at Zalo: send the styled text as its own message",
+                        (val.text && CAPTIONED.includes(sendModes(val)[0])),
+                    "`styles` and `mentions` need `text`: a message, or the caption of files, a video, a link or a QR",
                 ),
         },
         // Tracked: with ownMyDocuments on, the echo of this send in My Documents is not handed back to the agent.
@@ -1910,12 +1931,14 @@ export function registerTools(
                 // The caller's agent mark (src/mcp/agents.js), in front of every text and caption it sends here.
                 const mark = who ? markOf(who, threadId, { forMsgId, callId }) : "";
                 const marked = (t) => (mark ? putMark({ text: t || "" }, mark).text : t);
-                // A caption is read as a text is: its `@[userId]` tokens become the names, and the tags go with the
-                // media message (photo, link), or with the caption sent beside it, so every device, the phones
-                // included, shows them. Mentions exist in groups only.
-                const captionOf = (t, { markdown = false } = {}) => {
+                // A caption is read as a text is (but for its numbers, which stay typed): its Markdown is converted, its `@[userId]` tokens become the names, and
+                // the tags go with the media message (photo, link), or with the caption sent beside it, so every device,
+                // the phones included, shows them. Mentions exist in groups only.
+                const markdown = resolveSendFormat({ explicit: formatIn, fallback: "markdown" }) === "markdown";
+                const captionOf = (t) => {
                     if (given) return putMark({ text: t || "", styles: given.styles, mentions: given.mentions }, mark);
-                    const converted = markdown && t ? markdownToZalo(t) : { text: t || "", styles: [] };
+                    const converted =
+                        markdown && t ? markdownToZalo(t, { numbers: false }) : { text: t || "", styles: [] };
                     const expanded = expandMentions(converted.text, (uid) => cachedDisplayName(uid));
                     return putMark(
                         {
@@ -1926,6 +1949,28 @@ export function registerTools(
                         mark,
                     );
                 };
+                // One rule for every caption, as Zalo has it: a caption has no styles, so styled words go out first as a
+                // message of their own (split like any text), then the content without a caption. `wordsOut` holds what
+                // Zalo answered for them: if the content then fails, the error says that they are out already.
+                let wordsOut = null;
+                const sendWords = async (caption, first = {}) => {
+                    const parts = splitMessage(caption, undefined, { later: laterMark(who) });
+                    const answers = await sendParts(parts, (part, i) =>
+                        api.sendMessage(
+                            {
+                                msg: part.text,
+                                ...(part.mentions.length > 0 && { mentions: part.mentions }),
+                                ...(part.styles.length > 0 && { styles: part.styles }),
+                                ...(i === 0 && first),
+                            },
+                            threadId,
+                            Number(threadType),
+                        ),
+                    );
+                    wordsOut = answers.map((r) => idsOfAnswer(r?.message ?? r));
+                };
+                /** The reply's `parts` when words went first: every message sent, in order. */
+                const partsWith = (last) => (wordsOut ? { parts: [...wordsOut, idsOfAnswer(last)] } : {});
                 // A group this account left or lost (src/core/group-exit.js): refused here, not at the server.
                 const goneRefusal = sendRefusal(threadId);
                 if (goneRefusal) return err(goneRefusal);
@@ -1949,6 +1994,7 @@ export function registerTools(
                         ...more,
                         msgId: msgId === null ? null : String(msgId),
                         ...(cliMsgId !== null && { cliMsgId: String(cliMsgId) }),
+                        ...partsWith(result?.message ?? result),
                         threadType: threadTypeName(threadType),
                         ...(thread.notice && { threadId, notice: thread.notice }),
                     });
@@ -2028,20 +2074,10 @@ export function registerTools(
                         };
                         // A video's caption (its title) carries no mentions at Zalo: a caption that tags someone goes
                         // first as its own text, with the tags, and the video follows without one. So does a styled one.
-                        const videoCaption = captionOf(text ?? "", { markdown: formatIn === "markdown" });
+                        const videoCaption = captionOf(text ?? "");
                         const captionApart = videoCaption.mentions.length > 0 || videoCaption.styles.length > 0;
                         const sendCaptionApart = async () => {
-                            if (captionApart) {
-                                await api.sendMessage(
-                                    {
-                                        msg: videoCaption.text,
-                                        mentions: videoCaption.mentions,
-                                        ...(videoCaption.styles.length > 0 && { styles: videoCaption.styles }),
-                                    },
-                                    threadId,
-                                    Number(threadType),
-                                );
-                            }
+                            if (captionApart) await sendWords(videoCaption);
                         };
                         const videoMsg = captionApart ? "" : videoCaption.text;
                         if (isUrl(video.source) && isUrl(video.thumbnail)) {
@@ -2114,11 +2150,13 @@ export function registerTools(
                             const caption = text
                                 ? captionOf(text)
                                 : { text: marked(qrTransferCaption(bin, { ...qrTransfer, bankName: bankName(bin) })) };
+                            const apart = caption.styles?.length > 0;
+                            if (apart) await sendWords(caption);
                             const result = await api.sendMessage(
                                 {
-                                    msg: caption.text,
+                                    msg: apart ? "" : caption.text,
                                     attachments: [qrPath],
-                                    ...(caption.mentions?.length > 0 && { mentions: caption.mentions }),
+                                    ...(!apart && caption.mentions?.length > 0 && { mentions: caption.mentions }),
                                 },
                                 threadId,
                                 Number(threadType),
@@ -2159,8 +2197,10 @@ export function registerTools(
 
                     if (link) {
                         const linkCaption = captionOf(text ?? "");
+                        const apart = linkCaption.styles.length > 0;
+                        if (apart) await sendWords(linkCaption);
                         const linkOpts =
-                            text || mark
+                            !apart && (text || mark)
                                 ? {
                                       link,
                                       msg: linkCaption.text,
@@ -2176,6 +2216,7 @@ export function registerTools(
                             link,
                             msgId: messageId,
                             ...(cliMsgId !== null && { cliMsgId: String(cliMsgId) }),
+                            ...partsWith(result?.message ?? result),
                             threadType: threadTypeName(threadType),
                             ...(thread.notice && { threadId, notice: thread.notice }),
                         });
@@ -2189,10 +2230,21 @@ export function registerTools(
                     if (fileQuote.error) return err(fileQuote.error);
                     const sendFiles = async (got) => {
                         const absPaths = got.map((f) => f.path);
-                        // A caption is text too: Markdown in it is converted the same way.
-                        const caption = captionOf(text, {
-                            markdown: resolveSendFormat({ explicit: formatIn, fallback: "markdown" }) === "markdown",
-                        });
+                        const caption = captionOf(text);
+                        const first = {
+                            ...(fileQuote.quote && { quote: fileQuote.quote }),
+                            ...(urgency && { urgency }),
+                        };
+                        // One photo keeps a caption without styles; everything else sends the words first. The session
+                        // does it, unless they are too long for one message.
+                        const apart =
+                            got.length > 1 ||
+                            !PHOTO_FILE.test(got[0].path) ||
+                            caption.styles.length > 0 ||
+                            Object.keys(first).length > 0;
+                        const long = Boolean(caption.text) && apart && splitMessage(caption).length > 1;
+                        if (long) await sendWords(caption, first);
+                        const words = long ? { text: "", styles: [], mentions: [] } : caption;
                         // Which file each sent attachment is: files and photos in the order given, GIFs last
                         // (src/zalo/api/upload.js). An uploaded file goes once its own message is recorded; a file
                         // whose send failed is kept, so the caller can send it again with the same fileId.
@@ -2210,19 +2262,20 @@ export function registerTools(
                         try {
                             result = await api.sendMessage(
                                 {
-                                    msg: caption.text,
+                                    msg: words.text,
                                     attachments: absPaths,
-                                    ...(caption.styles.length > 0 && { styles: caption.styles }),
-                                    ...(caption.mentions.length > 0 && { mentions: caption.mentions }),
-                                    // One photo's own caption has no styles at Zalo: a styled one goes as a text first.
-                                    ...((given?.styles.length > 0 || urgency) && { captionApart: true }),
-                                    ...(fileQuote.quote && { quote: fileQuote.quote }),
-                                    ...(urgency && { urgency }),
+                                    ...(words.styles.length > 0 && { styles: words.styles }),
+                                    ...(words.mentions.length > 0 && { mentions: words.mentions }),
+                                    ...(!long && {
+                                        ...((words.styles.length > 0 || urgency) && { captionApart: true }),
+                                        ...first,
+                                    }),
                                 },
                                 threadId,
                                 Number(threadType),
                             );
                         } catch (e) {
+                            if (e?.partial?.message) wordsOut = [idsOfAnswer(e.partial.message)];
                             const partial = e?.partial?.attachment ?? [];
                             consumeSent(partial);
                             if (partial.length && e instanceof Error) {
@@ -2242,8 +2295,12 @@ export function registerTools(
                                 cliMsgId: (r.cliMsgId ?? null) === null ? null : String(r.cliMsgId),
                             }));
                         const messageId =
-                            result?.message?.msgId ?? result?.msgId ?? (sent.length > 0 ? sent[0].msgId : null);
+                            wordsOut?.[0].msgId ??
+                            result?.message?.msgId ??
+                            result?.msgId ??
+                            (sent.length > 0 ? sent[0].msgId : null);
                         const cliMsgId =
+                            (wordsOut ? wordsOut[0].cliMsgId : null) ??
                             result?.message?.cliMsgId ??
                             result?.cliMsgId ??
                             (sent.length > 0 ? sent[0].cliMsgId : null);
@@ -2255,6 +2312,8 @@ export function registerTools(
                             sent,
                             msgId: messageId,
                             ...(cliMsgId !== null && { cliMsgId: String(cliMsgId) }),
+                            // The words that were too long for one message, in order.
+                            ...(wordsOut && { parts: wordsOut }),
                             threadType: threadTypeName(threadType),
                             ...(thread.notice && { threadId, notice: thread.notice }),
                             ...(fileWarnings.length > 0 && { warnings: fileWarnings }),
@@ -2282,24 +2341,31 @@ export function registerTools(
                     // `@[uid]` token contains no Markdown (the converter passes it through). The style ranges
                     // are counted before the names go in, so they move across the substitutions (`shiftStyles`).
                     const format = resolveSendFormat({ explicit: formatIn, fallback: "markdown" });
-                    const converted =
-                        !given && format === "markdown" ? markdownToZalo(text) : { text, styles: given?.styles ?? [] };
-                    const unresolved = [];
-                    const expanded = given
-                        ? { text, mentions: given.mentions, edits: [] }
-                        : expandMentions(converted.text, (uid) => {
-                              const name = cachedDisplayName(uid);
-                              if (!name && uid !== ALL_MENTION_UID) unresolved.push(uid);
-                              return name;
-                          });
-                    const markedText = putMark(
-                        {
-                            text: expanded.text,
-                            styles: shiftStyles(converted.styles, expanded.edits),
-                            mentions: expanded.mentions,
-                        },
-                        mark,
-                    );
+                    let unresolved = [];
+                    const compose = (numbers) => {
+                        const converted =
+                            !given && format === "markdown"
+                                ? markdownToZalo(text, { numbers })
+                                : { text, styles: given?.styles ?? [] };
+                        unresolved = [];
+                        const expanded = given
+                            ? { text, mentions: given.mentions, edits: [] }
+                            : expandMentions(converted.text, (uid) => {
+                                  const name = cachedDisplayName(uid);
+                                  if (!name && uid !== ALL_MENTION_UID) unresolved.push(uid);
+                                  return name;
+                              });
+                        return putMark(
+                            {
+                                text: expanded.text,
+                                styles: shiftStyles(converted.styles, expanded.edits),
+                                mentions: expanded.mentions,
+                            },
+                            mark,
+                        );
+                    };
+                    const split = (message) => splitMessage(message, undefined, { later: laterMark(who) });
+                    const markedText = withNumbers(compose, split);
                     const mentions = markedText.mentions;
                     const styles = markedText.styles;
 
@@ -2321,9 +2387,7 @@ export function registerTools(
                     // Zalo refuses one oversized message (114 plain, 112 styled), so a long text goes out as Zalo sends
                     // it: split at 3000 bytes of text plus styles, in order, 300 ms apart. The quote and the urgency
                     // belong to the first part only.
-                    const parts = splitMessage({ text: markedText.text, styles, mentions }, undefined, {
-                        later: laterMark(who),
-                    });
+                    const parts = split({ text: markedText.text, styles, mentions });
                     if (numberingRestarts(parts))
                         warnings.push(
                             "The text was split inside a numbered list: Zalo numbers each message from 1, so the numbers " +
@@ -2385,7 +2449,19 @@ export function registerTools(
                     });
                 } catch (e) {
                     console.error("[mcp-tools] zalo_send_message error:", e.message);
-                    return err(withUserIdHint(e, threadId, threadType));
+                    const why = withUserIdHint(e, threadId, threadType);
+                    // What went out before the failure is the agent's own all the same: its echo is not news to it.
+                    const out = wordsOut ?? (e?.sent ?? []).map((r) => idsOfAnswer(r?.message ?? r));
+                    const outIds = out.flatMap((w) => [w.msgId, w.cliMsgId]).filter(Boolean);
+                    if (outIds.length) {
+                        buffer?.agentSends?.remember?.(outIds);
+                        buffer?.sentBy?.record?.(outIds, who, threadId);
+                    }
+                    if (!wordsOut) return err(why);
+                    const ids = wordsOut.map((w) => w.msgId ?? "unknown").join(", ");
+                    return err(
+                        `${why} (the text went out before this as its own message, msgId ${ids}: send only the rest again, without the text)`,
+                    );
                 }
             },
         ),
@@ -2567,7 +2643,7 @@ export function registerTools(
         {
             title: "Get Zalo Message History",
             description:
-                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles`, `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
+                "Messages of one conversation, older than the live buffer: the local cache first, else Zalo (a group's message store; a DM only with `scan`). Page with `limit` and `before` (cache) or `lastMsgId` (server), or pick a period with `since`/`until`/`last` (cache only; page with `nextSince`). `filtered: true`: older messages need `zalo-agent sync` (owner's phone). Messages carry `msgId`, `senderId`, `senderDisplayName` (alias, else phonebook name, else contact name, else Zalo name, else display name, else uid), `text`, `timestamp`, `type`, and where they have them `reactions`, `voice`, `fileSize`, `sticker`, `styles` (then `markdown`: the text with its lists and styles), `forwarded`, `urgency`, `expiresAt`. Text search: zalo_search_messages.",
             inputSchema: z.object({
                 allowUnknown: allowUnknownInput(),
                 threadId: z.string().describe("User id (DM) or group id; `me` = My Documents"),

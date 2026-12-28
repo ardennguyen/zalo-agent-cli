@@ -144,7 +144,7 @@ describe("zalo_send_message with styles and mentions", () => {
         assert.deepEqual(read.styles, styles);
         assert.deepEqual(read.mentions, mentions);
         const { sent, call, tools } = tool();
-        const args = { threadId: "g1", text, ...read };
+        const args = { threadId: "g1", text, styles: read.styles, mentions: read.mentions };
         assert.equal(tools.get("zalo_send_message").meta.inputSchema.safeParse(args).success, true);
         await call(args);
         assert.deepEqual(sent[0].content.styles, styles);
@@ -198,7 +198,7 @@ describe("zalo_send_message with styles and mentions", () => {
         assert.equal(why({ text, styles, mentions, format: "plain" }), null);
         assert.match(why({ text, styles, format: "markdown" }), /format "markdown"/);
         assert.match(why({ sticker: "hi", styles }), /need `text`/);
-        assert.match(why({ text, link: "https://example.com", styles }), /link's caption/);
+        assert.equal(why({ text, link: "https://example.com", styles }), null, "they go first, as their own message");
         assert.equal(why({ text, link: "https://example.com", mentions }), null);
         assert.notEqual(why({ text, styles: [{ start: 0, len: 1, st: "b", extra: 1 }] }), null);
     });
@@ -233,6 +233,21 @@ describe("zalo_send_message with styles and mentions", () => {
         assert.ok(ids.some((i) => i.id === "77" && i.group === "9"));
         assert.match(botSendRefusal({ text, styles }), /BOT_UNSUPPORTED.*styles/);
         assert.match(botSendRefusal({ text, mentions }), /BOT_UNSUPPORTED.*mentions/);
+    });
+});
+
+describe("msg send --md", () => {
+    it("puts each style on its own words when two kinds are mixed", async () => {
+        await checkOffline(["msg", "send", PEER, "*it* **b** {red}c{/red}", "--md"], {}, (r) => {
+            const [hit] = requestsTo(r.requests, "/api/message/sms");
+            assert.ok(hit, r.all);
+            assert.equal(hit.params.message, "it b c");
+            assert.deepEqual(JSON.parse(hit.params.textProperties).styles, [
+                s(0, 2, "i"),
+                s(3, 1, "b"),
+                s(5, 1, "c_db342e"),
+            ]);
+        });
     });
 });
 

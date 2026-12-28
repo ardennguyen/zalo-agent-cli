@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { dirname } from "node:path";
 import { openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
 import { assertLeaseCurrent } from "./fleet-lease.js";
+import { albumOf } from "./album.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
@@ -549,6 +550,14 @@ export function initDb(dbPath) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS user_profile_names (userId TEXT PRIMARY KEY, zaloName TEXT, displayName TEXT, updatedAt INTEGER)",
     );
+    // Each user's profile `type`, as the last profile read gave it: what tells a person from an Official Account and a
+    // bot (./account-kind.js). Kept by daemons.
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS user_profile_types (userId TEXT PRIMARY KEY, type INTEGER NOT NULL, updatedAt INTEGER)",
+    );
+    // The picture's address of each user (bare id) and group (`g<id>`), as the last read that carried it gave it
+    // (./pictures.js). Kept by daemons.
+    db.exec("CREATE TABLE IF NOT EXISTS profile_pictures (id TEXT PRIMARY KEY, url TEXT NOT NULL, updatedAt INTEGER)");
     // The unread count of every row of a conversation list, and which unread message names the account: reading (and
     // decrypting) each unread message took seconds with tens of thousands of them. After the repairs that add columns
     // and rewrite rows; built once on an existing database, in one pass over the messages.
@@ -1740,6 +1749,23 @@ export function queueIndexReady() {
 }
 
 /**
+ * Read a stretch of the messages, and nothing else: what an index build that follows would wait for the disk for, with
+ * the write lock held, is then in memory.
+ *
+ * @param {number} after - the row to go on after; 0 at first
+ * @param {{rows?: number}} [o] - row numbers read in one step
+ * @returns {number|null} the next `after`; null at the end
+ */
+export function readMessagesAhead(after, { rows = 2000 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    const { m } = db.prepare("SELECT COALESCE(MAX(rowid), 0) AS m FROM messages").get();
+    if (after >= m) return null;
+    const read = "SELECT COUNT(mediaGoneAt), COUNT(mediaPrunedAt), COUNT(has_attachment) FROM messages";
+    db.prepare(`${read} WHERE rowid > ? AND rowid <= ?`).get(after, after + rows);
+    return after + rows;
+}
+
+/**
  * Build the download queue's index, once. One statement that reads every message (about as long as the timestamp index
  * of the search takes), so it runs in the index builder's thread (./search-index-worker.js), never when a database
  * opens. `mediaGoneAt` and `mediaPrunedAt` are in it so the rows a download skips are passed over in the index.
@@ -1750,6 +1776,166 @@ export function buildQueueIndex() {
         `CREATE INDEX IF NOT EXISTS ${QUEUE_INDEX} ON messages(timestamp DESC, msgId DESC, mediaGoneAt, mediaPrunedAt) ` +
             "WHERE has_attachment = 1 AND localPath IS NULL",
     );
+}
+
+/** What the gallery of a conversation lists by the message's own type: pictures and films, and files; `p`: the row. */
+const galleryTypes = (p) => `${p}.type IN ('photo', 'video', 'doodle', 'gif', 'file')`;
+const galleryKind = (p) => `CASE ${p}.type WHEN 'file' THEN 2 ELSE 1 END`;
+/**
+ * A message that may hold a link: a link's card, and a text or caption with something like an address in it. The reader
+ * then looks for the address itself (src/core/gallery.js), so a word with a dot in it costs an entry, never a wrong hit.
+ */
+const galleryLink = (p) =>
+    `(${p}.type = 'link' OR (${p}.type IN ('text', 'photo', 'video', 'doodle') AND (instr(${p}.text, '://') > 0 ` +
+    `OR ${p}.text GLOB '*[0-9A-Za-z].[A-Za-z][A-Za-z]*')))`;
+const GALLERY_KINDS = Object.freeze({ media: 1, file: 2, link: 3 });
+/** The gallery's entries of the messages `from` gives as `p`, a row per kind. */
+const galleryEntries = (p, from) => {
+    const place = `SELECT COALESCE(${p}.threadId, ''),`;
+    const rest = `COALESCE(${p}.timestamp, 0), ${p}.msgId, ${p}.senderId ${from} ${p}.msgId IS NOT NULL AND`;
+    return [`${place} ${galleryKind(p)}, ${rest} ${galleryTypes(p)}`, `${place} 3, ${rest} ${galleryLink(p)}`];
+};
+/** The most messages one page reads through while the gallery's index is not built yet. */
+const GALLERY_WALK_ROWS = 4000;
+let galleryIndexGen = -1;
+
+/**
+ * Whether the gallery's index is there: as {@link queueIndexReady}, it is built beside a daemon.
+ *
+ * @returns {boolean}
+ */
+export function galleryIndexReady() {
+    if (!db) return false;
+    if (galleryIndexGen === dbGeneration) return true;
+    if (String(getSyncState("galleryIndexReady")) !== "1") return false;
+    galleryIndexGen = dbGeneration;
+    return true;
+}
+
+/**
+ * Build the gallery's index a step at a time, in the index builder's thread (./search-index-worker.js). It is a table of
+ * its own (`message_gallery`), not an index of `messages`: `CREATE INDEX` reads every message in one statement and holds
+ * the write lock all the while, seconds on a slow disk, and a live message waits for it on the daemon's thread. As with
+ * the search index the triggers that keep it go in first, on an empty table; then the messages that were there are read
+ * in short transactions, each slice into the page cache before the lock is taken. What was cut short goes on.
+ *
+ * @param {{sliceRows?: number}} [o] - messages read in one step
+ * @returns {boolean} whether more is to do
+ */
+export function buildGalleryIndex({ sliceRows = 500 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (galleryIndexReady()) return false;
+    const max = Number(getSyncState("galleryIndexMax") ?? NaN);
+    if (!Number.isFinite(max)) {
+        const remove =
+            "DELETE FROM message_gallery WHERE threadId = COALESCE(old.threadId, '') AND kind IN (1, 2, 3) " +
+            "AND timestamp = COALESCE(old.timestamp, 0) AND msgId = old.msgId;";
+        // Never a conflict: a trigger that fails would take the message with it.
+        const add = [
+            remove.replaceAll("old.", "new."),
+            ...galleryEntries("new", "WHERE").map((e) => `INSERT INTO message_gallery ${e};`),
+        ].join(" ");
+        const changed = ["threadId", "timestamp", "msgId", "senderId", "type", "text"];
+        db.transaction(() => {
+            // `immediate`, here and below: a write that has to wait for another one waits, it does not fail.
+            db.exec(`
+                CREATE TABLE IF NOT EXISTS message_gallery (
+                    threadId TEXT NOT NULL, kind INTEGER NOT NULL, timestamp INTEGER NOT NULL, msgId TEXT NOT NULL,
+                    senderId TEXT, PRIMARY KEY (threadId, kind, timestamp, msgId)
+                ) WITHOUT ROWID;
+                -- Of builds before 4.9.0 was released.
+                DROP INDEX IF EXISTS idx_messages_gallery;
+                DROP INDEX IF EXISTS idx_messages_links;
+                CREATE TRIGGER IF NOT EXISTS message_gallery_ai AFTER INSERT ON messages BEGIN ${add} END;
+                CREATE TRIGGER IF NOT EXISTS message_gallery_ad AFTER DELETE ON messages BEGIN ${remove} END;
+                CREATE TRIGGER IF NOT EXISTS message_gallery_au AFTER UPDATE OF ${changed.join(", ")} ON messages
+                WHEN ${changed.map((c) => `old.${c} IS NOT new.${c}`).join(" OR ")} BEGIN ${remove} ${add} END;
+            `);
+            const { m } = db.prepare("SELECT COALESCE(MAX(rowid), 0) AS m FROM messages").get();
+            setSyncState("galleryIndexCursor", 0);
+            setSyncState("galleryIndexMax", m);
+        }).immediate();
+        return true;
+    }
+    const cursor = Number(getSyncState("galleryIndexCursor")) || 0;
+    if (cursor >= max) {
+        setSyncState("galleryIndexReady", "1");
+        return false;
+    }
+    const to = Math.min(max, cursor + sliceRows);
+    db.prepare("SELECT SUM(LENGTH(text)) + COUNT(senderId) FROM messages WHERE rowid > ? AND rowid <= ?").get(
+        cursor,
+        to,
+    );
+    db.transaction(() => {
+        for (const e of galleryEntries("m", "FROM messages m WHERE m.rowid > ? AND m.rowid <= ? AND"))
+            db.prepare(`INSERT OR REPLACE INTO message_gallery ${e}`).run(cursor, to);
+        setSyncState("galleryIndexCursor", to);
+    }).immediate();
+    return true;
+}
+
+/**
+ * The stored messages of one conversation with a picture or film (`media`), a file (`file`) or, perhaps, a link
+ * (`link`), newest first, from an index of just those: a long stretch of plain text costs nothing. Until the index
+ * is built ({@link buildGalleryIndex}) one call reads through at most {@link GALLERY_WALK_ROWS} messages and says where
+ * it stopped, so it is short on any account.
+ *
+ * @param {object} spec
+ * @param {string} spec.threadId
+ * @param {"media"|"file"|"link"} spec.kind
+ * @param {string} [spec.senderId]
+ * @param {number|null} [spec.since] - epoch ms, inclusive
+ * @param {number|null} [spec.until] - epoch ms, inclusive
+ * @param {{timestamp: number, msgId: string}|null} [spec.after] - go on after this one
+ * @param {number} [spec.limit=50]
+ * @returns {{rows: object[], last: {timestamp: number, msgId: string}|null, more: boolean}} `last`: where the next call
+ *   goes on; `more`: older ones may follow it
+ */
+export function galleryRows({ threadId, kind, senderId, since = null, until = null, after = null, limit = 50 }) {
+    if (!db) throw new Error("Database not initialized");
+    const what =
+        kind === "link"
+            ? galleryLink("m")
+            : `${galleryTypes("m")} AND ${galleryKind("m")} = ${GALLERY_KINDS[kind === "file" ? "file" : "media"]}`;
+    const place = ["threadId = ?"];
+    const at = [String(threadId)];
+    if (Number.isFinite(since)) (place.push("timestamp >= ?"), at.push(since));
+    if (Number.isFinite(until)) (place.push("timestamp <= ?"), at.push(until));
+    if (after) {
+        place.push("timestamp <= ? AND (timestamp < ? OR msgId < ?)");
+        at.push(Number(after.timestamp), Number(after.timestamp), String(after.msgId));
+    }
+    const bySender = senderId ? " AND senderId = ?" : "";
+    const sender = senderId ? [String(senderId)] : [];
+    const order = "ORDER BY timestamp DESC, msgId DESC LIMIT ?";
+    const placeOf = (r) => (r ? { timestamp: Number(r.timestamp) || 0, msgId: String(r.msgId) } : null);
+    if (galleryIndexReady()) {
+        const g = place.map((p) => `(${p.replace(/\b(threadId|timestamp|msgId)\b/g, "g.$1")})`).join(" AND ");
+        // The message has the last word: an entry whose message is another now is passed over.
+        const rows = db
+            .prepare(
+                `SELECT m.* FROM message_gallery g CROSS JOIN messages m ON m.msgId = g.msgId WHERE g.kind = ? AND ${g} ` +
+                    `AND m.threadId = g.threadId AND COALESCE(m.timestamp, 0) = g.timestamp AND ${what}` +
+                    `${senderId ? " AND g.senderId = ?" : ""} ORDER BY g.timestamp DESC, g.msgId DESC LIMIT ?`,
+            )
+            .all(GALLERY_KINDS[kind] ?? GALLERY_KINDS.media, ...at, ...sender, limit);
+        return { rows, last: placeOf(rows.at(-1)), more: rows.length >= limit };
+    }
+    const walked = db
+        .prepare(
+            `SELECT msgId, timestamp, (${what}${bySender}) AS hit FROM messages m WHERE ${place.join(" AND ")} ${order}`,
+        )
+        .all(...sender, ...at, GALLERY_WALK_ROWS);
+    const read = db.prepare("SELECT * FROM messages WHERE msgId = ?");
+    const rows = [];
+    let last = null;
+    for (const r of walked) {
+        last = r;
+        if (r.hit) rows.push(read.get(r.msgId));
+        if (rows.length >= limit) break;
+    }
+    return { rows, last: placeOf(last), more: rows.length >= limit || walked.length >= GALLERY_WALK_ROWS };
 }
 
 /** How many rows still have a text and no fold. */
@@ -2386,6 +2572,147 @@ export function getDownloadedMediaBefore(before, threadId = null) {
 }
 
 /**
+ * The rows that point at a downloaded file and have a date, a page at a time: what the media purge and its count per day
+ * walk (./media-purge.js). Both orders are searches of the partial index `idx_messages_localpath`, never of the table.
+ */
+export const STORED_MEDIA_SQL = Object.freeze({
+    oldestFirst:
+        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp >= ? " +
+        "AND timestamp < ? AND (timestamp > ? OR rowid > ?) ORDER BY timestamp ASC, rowid ASC LIMIT ?",
+    newestFirst:
+        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp > 0 " +
+        "AND timestamp <= ? AND (timestamp < ? OR rowid < ?) ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+});
+
+/**
+ * A page of the stored media before a time, oldest first.
+ *
+ * @param {{after?: {timestamp: number, r: number}|null, before: number, limit: number}} o - `after`: the last row of
+ *   the page before; `before`: epoch ms, exclusive
+ * @returns {Array<{r: number, msgId: string, timestamp: number, localPath: string}>}
+ */
+export function storedMediaOldestFirst({ after = null, before, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    // Never "no bound": a bound that is not a time is a mistake of the caller's, not a wish for everything.
+    if (!Number.isFinite(before)) throw new Error("the stored media before a time needs that time");
+    const at = after?.timestamp ?? 1;
+    return db.prepare(STORED_MEDIA_SQL.oldestFirst).all(at, before, at, after?.r ?? -1, limit);
+}
+
+/**
+ * A page of the stored media, newest first.
+ *
+ * @param {{below?: {timestamp: number, r: number}|null, limit: number}} o - `below`: the last row of the page before
+ * @returns {Array<{r: number, msgId: string, timestamp: number, localPath: string}>}
+ */
+export function storedMediaNewestFirst({ below = null, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    const at = below?.timestamp ?? Number.MAX_SAFE_INTEGER;
+    return db.prepare(STORED_MEDIA_SQL.newestFirst).all(at, at, below?.r ?? Number.MAX_SAFE_INTEGER, limit);
+}
+
+/**
+ * The files of messages that have no date.
+ *
+ * @returns {string[]}
+ */
+export function undatedMediaPaths() {
+    return undatedMedia().map((r) => r.localPath);
+}
+
+/**
+ * The messages that have a file and no date.
+ *
+ * @returns {Array<{msgId: string, timestamp: number|null, localPath: string}>}
+ */
+export function undatedMedia() {
+    if (!db) throw new Error("Database not initialized");
+    const read = (where) =>
+        db.prepare(`SELECT msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND ${where}`).all();
+    return [...read("timestamp IS NULL"), ...read("timestamp <= 0")];
+}
+
+/**
+ * Whether a message from a time on has a stored file.
+ *
+ * @param {number} since - epoch ms
+ * @returns {boolean}
+ */
+export function hasStoredMediaSince(since) {
+    if (!db) throw new Error("Database not initialized");
+    return Boolean(
+        db.prepare("SELECT 1 FROM messages WHERE localPath IS NOT NULL AND timestamp >= ? LIMIT 1").get(Number(since)),
+    );
+}
+
+/** Whether the cache holds any message at all. */
+export function hasMessages() {
+    if (!db) throw new Error("Database not initialized");
+    return Boolean(db.prepare("SELECT 1 FROM messages LIMIT 1").get());
+}
+
+/** The files the local zCloud index points at. */
+export function cloudItemPaths() {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare("SELECT localPath FROM cloud_items WHERE localPath IS NOT NULL")
+        .all()
+        .map((r) => String(r.localPath));
+}
+
+/**
+ * The rows stored after a rowid that point at a file, and the last rowid now: with the `last` of the call before, each
+ * new message is read once, however many were stored in between and by whichever connection.
+ *
+ * @param {number|null} [after] - null: only where the table ends now
+ * @returns {{last: number, rows: Array<{msgId: string, localPath: string}>}}
+ */
+export function mediaPointersAfter(after = null) {
+    if (!db) throw new Error("Database not initialized");
+    const last = Number(db.prepare("SELECT max(rowid) AS r FROM messages").get().r) || 0;
+    if (after === null || last <= after) return { last, rows: [] };
+    // NOT INDEXED: by rowid, the new rows alone; the index of downloaded files would be read from its start.
+    const rows = db
+        .prepare(
+            "SELECT msgId, localPath FROM messages NOT INDEXED WHERE rowid > ? AND rowid <= ? AND localPath IS NOT NULL",
+        )
+        .all(after, last);
+    return { last, rows };
+}
+
+/**
+ * The messages that point at one downloaded file. Reads every row that has a file: for a file known to be shared.
+ *
+ * @param {string} localPath
+ * @returns {Array<{msgId: string, timestamp: number|null}>}
+ */
+export function messagesWithFile(localPath) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare("SELECT msgId, timestamp FROM messages WHERE localPath IS NOT NULL AND localPath = ?")
+        .all(localPath);
+}
+
+/**
+ * {@link clearMessageLocalPath} for a row that is still what the caller read: it points at this file and is from before
+ * a time.
+ *
+ * @param {{msgId: string, localPath: string, before: number, prunedAt: number}} o
+ * @returns {boolean} false when the row changed or is gone; nothing was written then
+ */
+export function clearMediaPointer({ msgId, localPath, before, prunedAt }) {
+    if (!db) throw new Error("Database not initialized");
+    return (
+        db
+            .prepare(
+                "UPDATE messages SET localPath = NULL, mediaPrunedAt = ? " +
+                    "WHERE msgId = ? AND localPath = ? AND timestamp > 0 AND timestamp < ?",
+            )
+            .run(prunedAt, String(msgId), localPath, before).changes > 0
+    );
+}
+
+/**
  * Conversations the account no longer has that are still cached here: a
  * dispersed group, a deleted chat, a group you left or were removed from.
  *
@@ -2986,12 +3313,18 @@ export function forgetThread(threadId) {
  *
  * Clearing `localPath` is what puts the row back in the download queue, so a
  * pruned message can be fetched again later if its link is still alive.
+ *
+ * @param {string} msgId
+ * @param {number|null} [prunedAt]
+ * @param {string|null} [localPath] - only while the row still points at this file
  */
-export function clearMessageLocalPath(msgId, prunedAt = null) {
+export function clearMessageLocalPath(msgId, prunedAt = null, localPath = null) {
     if (!db) throw new Error("Database not initialized");
     return db
-        .prepare("UPDATE messages SET localPath = NULL, mediaPrunedAt = ? WHERE msgId = ?")
-        .run(prunedAt === null ? null : Number(prunedAt), String(msgId));
+        .prepare(
+            "UPDATE messages SET localPath = NULL, mediaPrunedAt = ? WHERE msgId = ? AND localPath IS ifnull(?, localPath)",
+        )
+        .run(prunedAt === null ? null : Number(prunedAt), String(msgId), localPath);
 }
 
 /**
@@ -3610,10 +3943,15 @@ export function upsertReaction(r) {
  * The reactions on these messages, summed as Zalo shows them: `num` taps in all, `icons` with the taps per icon (most
  * first) and `users`, who reacted. A message without any is not in the map.
  *
+ * With `who`, from the same rows: `by`, each person's own taps per icon (most first), in the order of `users`, and
+ * `mine`, what `ownId` gave with the icon given `last`, when it gave any.
+ *
  * @param {string[]} msgIds
- * @returns {Map<string, {num: number, icons: Record<string, number>, users: string[]}>}
+ * @param {{who?: boolean, ownId?: string|null}} [opts]
+ * @returns {Map<string, {num: number, icons: Record<string, number>, users: string[],
+ *   by?: Array<{userId: string, icons: Record<string, number>}>, mine?: {last: string, icons: Record<string, number>}}>}
  */
-export function getReactionTotals(msgIds) {
+export function getReactionTotals(msgIds, { who = false, ownId = null } = {}) {
     if (!db) throw new Error("Database not initialized");
     const rows = [];
     for (let i = 0; i < msgIds.length; i += 500) {
@@ -3627,15 +3965,27 @@ export function getReactionTotals(msgIds) {
                 .all(...ids),
         );
     }
+    const mostFirst = (icons) => Object.fromEntries(Object.entries(icons).sort((a, b) => b[1] - a[1]));
     const by = new Map();
     for (const r of rows) {
-        const t = by.get(r.msgId) ?? { num: 0, icons: {}, users: [] };
+        const t = by.get(r.msgId) ?? { num: 0, icons: {}, people: new Map(), last: null };
         t.num += r.count;
         t.icons[r.icon] = (t.icons[r.icon] ?? 0) + r.count;
-        if (!t.users.includes(r.userId)) t.users.push(r.userId);
+        const own = t.people.get(r.userId) ?? {};
+        own[r.icon] = (own[r.icon] ?? 0) + r.count;
+        t.people.set(r.userId, own);
+        // The rows come oldest first.
+        if (ownId !== null && r.userId === String(ownId)) t.last = r.icon;
         by.set(r.msgId, t);
     }
-    for (const t of by.values()) t.icons = Object.fromEntries(Object.entries(t.icons).sort((a, b) => b[1] - a[1]));
+    for (const [msgId, t] of by) {
+        const total = { num: t.num, icons: mostFirst(t.icons), users: [...t.people.keys()] };
+        if (who) {
+            total.by = [...t.people].map(([userId, icons]) => ({ userId, icons: mostFirst(icons) }));
+            if (t.last !== null) total.mine = { last: t.last, icons: mostFirst(t.people.get(String(ownId))) };
+        }
+        by.set(msgId, total);
+    }
     return by;
 }
 
@@ -3681,8 +4031,12 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
     // message (params.original_type), so our tombstone is no poorer than
     // the phone's.
     let cliMsgId;
+    let album = null;
     try {
-        cliMsgId = JSON.parse(row.raw_data)?.cliMsgId;
+        const record = JSON.parse(row.raw_data);
+        cliMsgId = record?.cliMsgId;
+        // A recalled picture keeps its place in its album, as Zalo keeps it: the others still stand around it.
+        album = albumOf(record);
     } catch {
         /* 108k legacy rows hold the bare content string, not JSON */
     }
@@ -3693,6 +4047,7 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
         removedAt: Number(at) || Date.now(),
         originalType: row.type,
         cliMsgId: cliMsgId === undefined || cliMsgId === null ? undefined : String(cliMsgId),
+        album: album ?? undefined,
     });
     const hadMedia = row.has_attachment === 1 || !!row.localPath;
 
@@ -3989,6 +4344,72 @@ export function getUserProfileNames() {
         map.set(String(r.userId), { zaloName: r.zaloName, displayName: r.displayName });
     }
     return map;
+}
+
+/**
+ * Write the profile types reads gave (./contact-names.js): one row per user, replaced.
+ *
+ * @param {Map<string, number>} changes
+ */
+export function writeUserProfileTypes(changes) {
+    if (!db) throw new Error("Database not initialized");
+    if (!changes?.size) return;
+    const now = Date.now();
+    const upsert = db.prepare(
+        `INSERT INTO user_profile_types (userId, type, updatedAt) VALUES (?, ?, ?)
+         ON CONFLICT(userId) DO UPDATE SET type = excluded.type, updatedAt = excluded.updatedAt`,
+    );
+    db.transaction(() => {
+        for (const [id, type] of changes) upsert.run(String(id), type, now);
+    })();
+}
+
+/**
+ * The profile types the last profile reads gave.
+ *
+ * @returns {Map<string, number>} userId -> `type`
+ */
+export function getUserProfileTypes() {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db.prepare("SELECT userId, type FROM user_profile_types").all();
+    return new Map(rows.map((r) => [String(r.userId), Number(r.type)]));
+}
+
+/**
+ * Write the pictures reads gave (./pictures.js): one row per user or group, replaced; one without a picture goes.
+ *
+ * @param {Map<string, string|null>} changes - id (`g<id>` for a group) -> the address, null for none
+ */
+export function writeProfilePictures(changes) {
+    if (!db) throw new Error("Database not initialized");
+    if (!changes?.size) return;
+    const now = Date.now();
+    const upsert = db.prepare(
+        `INSERT INTO profile_pictures (id, url, updatedAt) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET url = excluded.url, updatedAt = excluded.updatedAt`,
+    );
+    const drop = db.prepare("DELETE FROM profile_pictures WHERE id = ?");
+    db.transaction(() => {
+        for (const [id, url] of changes) {
+            if (url) upsert.run(String(id), url, now);
+            else drop.run(String(id));
+        }
+    })();
+}
+
+/**
+ * The pictures the last reads gave.
+ *
+ * @returns {Map<string, string>} id (`g<id>` for a group) -> the address
+ */
+export function getProfilePictures() {
+    if (!db) throw new Error("Database not initialized");
+    return new Map(
+        db
+            .prepare("SELECT id, url FROM profile_pictures")
+            .all()
+            .map((r) => [String(r.id), r.url]),
+    );
 }
 
 /**

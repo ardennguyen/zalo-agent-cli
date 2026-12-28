@@ -36,6 +36,7 @@ export const BOT_UNSUPPORTED_SEND = Object.freeze([
     "link",
     "cardUserId",
     "video",
+    "gif",
     "bankCard",
     "qrTransfer",
 ]);

@@ -2,7 +2,7 @@
     "provider": "passphrase",
     "dkeyLayer": false,
     "rowMac": { "verifyOnRead": "actions" },
-    "retention": { "messages": "keep", "media": "keep", "outboxDead": "30d", "purgeEvery": "6h" },
-    "quota": { "account": { "limit": null }, "graceDays": 45, "warnAt": 0.8, "purgeOrder": "media-first", "minFree": "2GB" },
+    "retention": { "messages": "keep", "media": "keep", "leftovers": "keep", "outboxDead": "30d", "purgeEvery": "6h" },
+    "quota": { "account": { "limit": null }, "graceDays": 45, "warnAt": 0.8, "purgeOrder": "media-first", "purgeMessages": false, "keepMediaDays": 14, "minFree": "2GB" },
     "groups": { "onLeave": "purge" }
 }

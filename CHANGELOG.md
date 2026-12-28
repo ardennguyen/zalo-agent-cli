@@ -9,6 +9,131 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.9.0] — 2026-12-28
+
+#### Changed
+
+These defaults apply to every account that has a storage limit (`quota.account.limit`, or a user's or tenant's). Without
+one, nothing changes.
+
+- **A storage limit no longer deletes messages.** After the grace period it frees space with stored photos and files only.
+  Until now the oldest messages followed. An account that has no more to give stays `over`, keeps caching, and says why in
+  `overReason` (in `db usage`, the usage answers and the `storage_quota` events). To have messages deleted again:
+  `quota.purgeMessages: true`.
+- **A storage limit never deletes anything of the last 14 days** (`quota.keepMediaDays: 14`; `0` turns it off, as before).
+- **What goes first:** files that are also in the account's zCloud, then the others, the oldest first in each, and media of
+  messages without a date last. `db purge-media` uses the same order (without the media that has no date). Nothing is asked
+  of Zalo for it; without a paid zCloud plan, a stored cloud key or a current index the order is by age, as before.
+
+#### Added
+
+- **Free space without losing a message: `db purge-media --before <day> --max-bytes <n>`**, and the account job
+  `{"kind": "purge-media", "before": "2026-01-02", "maxBytes": 500000000}` on the fleet controller. It deletes the
+  oldest stored photos and files of messages before a UTC day until so many bytes are freed. Messages and their text
+  stay, and no quota, grace period or retention rule is looked at. A file that a newer message still uses is kept. A
+  message's extra files (a second attachment, a thumbnail of `sync-media --thumbs`) go with its main one.
+  `--dry-run` (`dryRun: true`) counts. Both arguments are required, and a wrong one is refused.
+- **A repeated media purge deletes once.** `--operation-id <id>` (`operationId` in the job) names the purge. The same id
+  again joins the purge that still runs, gives the result of one that ended, or finishes one that was cut short with what
+  is left of its bytes, also after a restart (the newest 200 purges, for 30 days). Without an id each request is a purge of
+  its own. A job whose purge was not seen to end has `errorCode: "PURGE_UNCONFIRMED"`: it may still be deleting, and the
+  same id tells how it ended.
+- **Stored media of the messages of each day.** `GET /zalo/admin/usage?media=days` and `db usage --media-days` add
+  `mediaByDay: [{day, bytes, files}]`. Without the parameter the answer is unchanged.
+- **Stopped accounts, on the fleet controller, without logging in to Zalo.** `GET /zalo/admin/accounts/<ownId>/usage`
+  (also with `?media=days`) reads one account's storage, running or stopped, and
+  `POST /zalo/admin/accounts/<ownId>/export` exports a stopped account's data; the controller hands out the file.
+  Hidden chats are always left out of such an export. The usage of a stopped account whose data opens only after a
+  Zalo login (the dkey layer) is `409 DATA_LOCKED`.
+- **A conversation's photos and videos, files or links, a page at a time.** `zalo_get_history` takes `gallery`: `media`,
+  `file` or `link`. The answer is newest first, 50 a page (`limit`), with each message's details, and `cursor` goes back as
+  `lastMsgId` for the next page. `senderId`, a period, `query` (a file's name, a link's title or host, accents ignored)
+  and `ext` (types of file) narrow it. Links are cards and every text or caption with an address in it.
+  - The stored messages come first, from an index the running server builds once in the background, in short steps, so a
+    long stretch of plain text costs nothing. Only past the oldest of them is Zalo asked, one request a page: the gallery it
+    keeps of some groups and of My Documents, else the conversation's older messages. An item only Zalo has carries
+    `onlyOnZalo: true`. With `scan: 0` Zalo is asked nothing.
+  - `end` says why nothing follows: `all` (every one was read), `phone` (older ones are only on the phone, as in every
+    1-1 conversation) or `cleared` (they are from before the conversation was deleted). A request that fails hides
+    nothing: the stored items come back with `hasMore: true`, a `note` and `retryAfterMs`.
+- `db export --no-login` never starts a Zalo session: which chats are hidden comes from the list kept on this machine.
+- **Files no message uses are counted**, at most once a day: `leftover: {files, bytes, measuredAt}` in `db usage`, the
+  `usage` of `zalo_profile` and the usage answers of the admin API (`null` before the first count). They are kept, unless
+  `retention.leftovers` names an age (`"30d"`): then the daemon, `db purge` and `fleet purge` delete the older ones, at
+  most once a day and only after counting every file anew: when more than half belong to no message, nothing goes.
+- **GIFs, found and sent as Zalo's picker does.** `zalo_sticker` `gifs` lists the trending GIFs, or those for a `keyword`,
+  page by page (`offset` takes the last `nextOffset`), and `zalo_send_message` takes one as `gif`, to a person or a
+  group. Nothing is uploaded, and the message is stored and shown as a GIF. A GIF carries no text, quote or urgency:
+  Zalo's own GIF send has no place for them. For a script: `read run gif-search` and `write run gif-send`.
+- **What kind of account a 1-1 conversation is with.** `accountKind` (`person`, `official`, `bot`, `myDocuments`) and, on a
+  verified Official Account, `accountVerified: true`, in `zalo_list_conversations` with `include: ["state"]`,
+  `conv recent --state --json` and `zalo_lookup_user`. Left out while it is not known. The server keeps it with the names,
+  and asks Zalo in batches, beside the reply, about the accounts it does not know yet.
+- **`avatarUrl` in `zalo_list_conversations` for everybody**: people who are no friends, Official Accounts, bots and My
+  Documents, not only friends and groups. It comes from the profiles and group information that pass by anyway, follows
+  a group's new picture as it happens, and is kept over a restart. No request is made for it.
+- **`zalo_react` gives a reaction several times in one request, and reacts to a whole album.** `count` (1 to 10) sends the
+  taps together, as Zalo does; `msgIds` names the pictures of one album, which count as one tap. When Zalo answers "try
+  again" the request is sent once more after a second, and no tap counts twice.
+- **Who gave which reaction.** With `details` (`--details` in the CLI) `reactions` also has `by` (each person's own
+  counts per icon) and `mine` (what this account gave, and the icon it gave last).
+- **`zalo_forward_message` forwards an album as one**: `msgIds` names its pictures and videos, and they stand together in
+  the other conversation. `results` says which of them did not go.
+
+#### Fixed
+
+- **My Documents, Official Accounts and Zalo Bots are not strangers**, as Zalo has it. The conversation list no longer says
+  `isFriend: false` of them, nor of a `zb:` conversation; `msg typing` and `zalo_conversation` `typing` send there instead
+  of refusing, to an Official Account or a bot as to a page; and no stranger's rank is asked for them.
+- **The gallery reads ask Zalo's next host when one answers HTTP 4xx or 5xx**, as Zalo does: `group-media`,
+  `mydocs-media` and their `-recent` reads. My Documents' files were answered 404 by the first host. After "too many
+  requests" (429) no other host is asked, by these reads or by the one of who is online.
+- **A recalled picture keeps its `album`**, so a reader can show its place among the others. One recalled before 4.9.0 has
+  lost it.
+- **A picture forwarded alone no longer carries its old album's id**, as Zalo sends it.
+- **Media kept outside the account's folder is counted, and only the account's own.** With `media.downloadDir` in
+  `mcp-config.json`, or in the account's own config, `db usage`, `db purge`, `fleet purge` and the sums per user and
+  tenant measured the account's own folder, and its MCP server only the other one. Now all of them, `listen` and the
+  fleet controller count both: the MCP server saves into `media.downloadDir`, every other command into the account's
+  folder. In a folder that several accounts use, each account counts the files sealed for it, so a sum counts the folder
+  once and one account's files never use up another's quota. A plaintext file there (from 2.x, not sealed yet) counts
+  for nobody.
+- **A config file that cannot be read never leads to a deletion.** The `db` and `fleet` commands that measure or purge
+  refuse that account, and so do the quota pass and the media purge of a running `listen` or MCP server. In a limit it
+  shares with other accounts, the sum is not known: nothing is deleted for it, the log names the account, and every other
+  limit goes on. A grace period that had begun keeps its end date meanwhile, so a purge can follow as soon as the file is
+  mended. `GET /zalo/admin/usage` still answers, with the reason in the account's `error`.
+  - The same for `storage.json` and the files of the runtime policy (the account's, a tenant's, its user's). One that could
+    not be read counted as empty, so a purge used 45 days of grace and 14 days of media although the file said more. Now
+    every purge refuses (`CONFIG_UNREADABLE`), also when `quota.graceDays` or `quota.keepMediaDays` in `storage.json`
+    is no whole number of days. A policy file that breaks while a daemon runs keeps counting as it was last read,
+    and one that could not be read is tried again at the next purge, without a restart.
+  - A left group's history is kept while the file that may say `groups.onLeave: "keep"` cannot be read, and when the value
+    is neither `purge` nor `keep`. Before, it was deleted.
+  - A `retention.outboxDead` in `storage.json` that is not understood keeps the dead webhook deliveries, as the log said.
+- **`account security rekey` keeps the account's policy and bots.** Their files stayed under the old keys, which the
+  command then deletes, so the policy counted as empty and the account's Zalo Bots were gone. A sealed file that no key opens is left as it is and named (`skipped`); one that
+  cannot be read stops the command with the old keys in place, and the next run finishes.
+- **A live message is not lost when the database is busy.** When another writer held it for more than 5 seconds, the message
+  was dropped with a line in the log. Now it is stored a second later, for up to 30 tries.
+  A recall or a delete that finds the database busy is tried again too. A message recalled or deleted while it waits is
+  stored as that and shown to no agent, and one that a catch-up brought meanwhile is not shown twice.
+- **A message of a hidden chat cannot be forwarded** with `zalo_forward_message`, by `msgId` or `msgIds`, unless the
+  deployment shows hidden chats (`hiddenChats: "include"`).
+- **A file that a newer message still uses stays.** The quota purge and the age rules deleted a photo with its oldest
+  message, also when it had been forwarded since. They also leave a file alone that was sealed for another account.
+- **Sticker search finds what Zalo's own search box finds.** `zalo_sticker` `search` and `msg sticker-list` asked Zalo for
+  the stickers it suggests while a text is typed, which is nothing for most words. With `details` they asked the right
+  question, but the stickers came without a picture. Each now has its `url`: stickers of one pack are read in one request,
+  and a known picture is not asked for again. A search gives at most 40 stickers, as in Zalo. What Zalo suggests while
+  a text is typed is now `zalo_sticker` `suggest`.
+- The quota purge no longer deletes messages for bytes that the media it just removed has freed already.
+
+#### Removed
+
+- **ClawHub is not supported any more.** The skill `zalo-cli` is not published there, and its OpenClaw metadata is gone. It
+  still ships in the npm package: `zalo-mcp init --skills claude --cli` installs it.
+
 ## [4.8.0] — 2026-12-28
 
 #### Added
@@ -2177,7 +2302,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.8.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.9.0...v3.0-dev
+[4.9.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.9.0
 [4.8.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.8.0
 [4.7.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.7.0
 [4.6.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.6.0

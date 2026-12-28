@@ -109,6 +109,8 @@ export const CHANNEL_ROUTES = new Set([
     "/media-link",
     "/policy",
     "/purge",
+    "/purge-media",
+    "/usage",
     "/presence",
     "/session",
     "/routing",
@@ -368,6 +370,10 @@ function readJsonBody(req, reply) {
  *   (`POST /policy`), applied in this daemon so the change counts at once; the body lives in ./policy-store.js.
  * @param {(params: object) => object|Promise<object>} [args.onPurge] - a quota/retention purge from `db purge`
  *   (`POST /purge`), run by this daemon, the account's one writer; the body lives in ./storage-quota.js.
+ * @param {(params: {action: "start"|"status"|"cancel"}) => object|Promise<object>} [args.onMediaPurge] - a purge of the
+ *   oldest media alone, from `db purge-media` (`POST /purge-media`); the body lives in ./media-purge.js.
+ * @param {(params: {mediaDays?: boolean}) => Promise<object>} [args.onUsage] - the account's storage as its admin API
+ *   says it (`POST /usage`: the fleet controller asks, ./fleet-usage.js)
  * @param {(params: {action: "status"|"wake"|"park"|"resume"}) => object|Promise<object>} [args.onPresence] -
  *   on-demand presence (`presence status|wake|park|resume`, the fleet controller's relay; `POST /presence`). Without
  *   it the route answers 503 and the CLI says the socket stays connected.
@@ -400,6 +406,8 @@ export function startDaemonChannel({
     onMediaLink = null,
     onPolicy = null,
     onPurge = null,
+    onMediaPurge = null,
+    onUsage = null,
     onPresence = null,
     onSession = null,
     onRouting = null,
@@ -719,6 +727,8 @@ export function startDaemonChannel({
         if (req.url === "/media-link") return serveMediaLink(body, reply);
         if (req.url === "/policy") return serveCall(onPolicy, "policy", body, reply);
         if (req.url === "/purge") return serveCall(onPurge, "purge", body, reply);
+        if (req.url === "/purge-media") return serveCall(onMediaPurge, "media purge", body, reply);
+        if (req.url === "/usage") return serveCall(onUsage, "usage", body, reply);
         if (req.url === "/presence") return serveCall(onPresence, "presence", body, reply);
         if (req.url === "/session") return serveCall(onSession, "session", body, reply);
         if (req.url === "/routing") return serveCall(onRouting, "routing", body, reply);
@@ -1776,15 +1786,15 @@ export function callViaDaemon(accountDir, path, params, { timeoutMs = 30_000 } =
                         res.statusCode === 404
                             ? `the running daemon is too old to take ${path} requests; restart it`
                             : body.error || `HTTP ${res.statusCode}`;
-                    resolve({ ok: false, error });
+                    resolve({ ok: false, error, ...(res.statusCode === 404 ? { tooOld: true } : {}) });
                 });
             },
         );
         r.on("timeout", () => {
             r.destroy();
-            resolve({ ok: false, error: "timeout waiting for the daemon" });
+            resolve({ ok: false, error: "timeout waiting for the daemon", unanswered: true });
         });
-        r.on("error", (e) => resolve({ ok: false, error: e?.message || String(e) }));
+        r.on("error", (e) => resolve({ ok: false, error: e?.message || String(e), unanswered: true }));
         r.end(payload);
     });
 }

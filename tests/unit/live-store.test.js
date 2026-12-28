@@ -8,7 +8,7 @@
  */
 // The cache is encrypted under a keyring the key layer makes: the sandbox gives it its offline test provider.
 import { assertSandboxed } from "../helpers/sandbox.js";
-import { describe, it, after, beforeEach } from "node:test";
+import { describe, it, after, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -33,7 +33,9 @@ import {
     replaceLiveGroupEventPlaceholder,
     getReceipts,
 } from "../../src/core/db.js";
+import { openDatabase } from "../../src/core/sqlite.js";
 import {
+    againWhenBusy,
     storeLiveMessage,
     storeHistoryMessage,
     storeLiveReaction,
@@ -50,6 +52,7 @@ import {
     storeGroupEventRow,
 } from "../../src/core/live-store.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { messageExtras } from "../../src/core/message-extras.js";
 
 assertSandboxed(CONFIG_DIR);
 const ROOT = mkdtempSync(join(tmpdir(), "zalo-live-test-"));
@@ -110,6 +113,146 @@ describe("storeLiveMessage", () => {
         // delivered/seen receipt events, which storeReceipts applies.
         storeLiveMessage(liveMsg({}, { msgType: "webchat", content: "hi", status: 5 }));
         assert.equal(getMessages("t1")[0].msgStatus, null);
+    });
+
+    it("a message that came while another writer held the database is stored once it lets go", async () => {
+        const db = opened[opened.length - 1];
+        db.pragma("busy_timeout = 0");
+        const other = openDatabase(db.name);
+        try {
+            other.exec("BEGIN IMMEDIATE");
+            const msg = liveMsg({}, { msgType: "webchat", content: "hello" });
+            const r = storeLiveMessage(msg);
+            assert.deepEqual([r.stored, r.busy], [false, true]);
+            const done = new Promise((resolve) => {
+                const store = (tries) => {
+                    const again = storeLiveMessage(msg);
+                    if (!againWhenBusy(again, tries, store, 5)) resolve(tries);
+                    if (tries === 2) other.exec("COMMIT");
+                };
+                store(1);
+            });
+            assert.equal(await done, 3);
+            assert.equal(getMessages("t1")[0].text, "hello");
+            assert.equal(
+                againWhenBusy({ stored: false, busy: true }, 30, () => {}),
+                false,
+                "not for ever",
+            );
+        } finally {
+            other.close();
+        }
+    });
+
+    describe("while another writer holds the database", () => {
+        let db;
+        let other;
+        beforeEach(() => {
+            db = opened[opened.length - 1];
+            db.pragma("busy_timeout = 0");
+            other = openDatabase(db.name);
+            other.exec("BEGIN IMMEDIATE");
+        });
+        afterEach(() => other.close());
+        const text = (data = {}) => liveMsg({}, { msgType: "webchat", content: "secret", ...data });
+        const undo = (content) => ({ data: { ts: 1_750_000_001_000, content } });
+        const del = (actionType, target) =>
+            liveMsg(
+                { isSelf: true },
+                { msgId: "d1", msgType: "chat.delete", content: [{ actionType, uidFrom: "u9", ...target }] },
+            );
+        /** Handle a message as a daemon does; what became of it. */
+        const handle = (msg) => {
+            const out = { tries: 0, told: 0 };
+            const store = (tries) => {
+                out.tries++;
+                const r = storeLiveMessage(msg);
+                if (againWhenBusy(r, tries, store, 5)) return;
+                if (r.stored && !r.removed) out.told++;
+            };
+            store(0);
+            return out;
+        };
+        const pause = () => new Promise((r) => setTimeout(r, 60));
+
+        for (const [how, remove, left] of [
+            ["recalled", () => storeLiveUndo(undo({ globalMsgId: "m1", cliMsgId: 7 })), "recall"],
+            ["recalled by its client id", () => storeLiveUndo(undo({ globalMsgId: 0, cliMsgId: 7 })), "recall"],
+            ["deleted for everyone", () => storeLiveDelete(del(1, { globalDelMsgId: "m1" })), "delete-for-everyone"],
+            ["deleted for me", () => storeLiveDelete(del(0, { globalDelMsgId: "m1" })), null],
+        ])
+            it(`a waiting message that is ${how} is stored as that and told to nobody`, async () => {
+                const out = handle(text());
+                const r = remove();
+                assert.deepEqual([r.stored, r.msgId], [true, "m1"]);
+                other.exec("COMMIT");
+                await pause();
+                assert.equal(out.told, 0);
+                assert.ok(out.tries > 1);
+                const [row] = getMessages("t1");
+                if (left === null) assert.equal(row, undefined);
+                else {
+                    assert.deepEqual([row.type, row.text], ["deleted", "[deleted]"]);
+                    assert.equal(JSON.parse(row.raw_data).removedAs, left);
+                }
+                // Nothing of it is kept: the same id again is a message of its own.
+                assert.equal(storeLiveUndo(undo({ globalMsgId: "nobody", cliMsgId: 7000 })).stored, false);
+            });
+
+        it("a recall of another message does not touch the waiting one", async () => {
+            const out = handle(text());
+            assert.equal(storeLiveUndo(undo({ globalMsgId: "m2", cliMsgId: 8 })).stored, false);
+            other.exec("COMMIT");
+            await pause();
+            assert.deepEqual([out.told, getMessages("t1")[0].text], [1, "secret"]);
+        });
+
+        it("a message a catch-up stored meanwhile is not handled a second time", async () => {
+            const out = handle(text());
+            other.exec("COMMIT");
+            assert.equal(storeHistoryMessage(text()).stored, true);
+            await pause();
+            assert.deepEqual([out.tries, out.told, getMessages("t1").length], [1, 0, 1]);
+        });
+
+        it("nor does a catch-up bring back one that was recalled while it waited", async () => {
+            const out = handle(text());
+            storeLiveUndo(undo({ globalMsgId: "m1" }));
+            other.exec("COMMIT");
+            assert.equal(storeHistoryMessage(text()).stored, false, "so nobody is told");
+            await pause();
+            assert.deepEqual([out.told, getMessages("t1")[0].type], [0, "deleted"]);
+        });
+
+        it("sent twice by Zalo, it waits and is told once", async () => {
+            const [a, b] = [handle(text()), handle(text())];
+            other.exec("COMMIT");
+            await pause();
+            assert.equal(a.told + b.told, 1);
+        });
+
+        it("a removal that is refused is applied once the database is free", async () => {
+            other.exec("COMMIT");
+            for (const msgId of ["m1", "m2"]) storeLiveMessage(text({ msgId, cliMsgId: null }));
+            other.exec("BEGIN IMMEDIATE");
+            const refused = [
+                () => storeLiveUndo(undo({ globalMsgId: "m1" })),
+                () => storeLiveDelete(del(1, { globalDelMsgId: "m2" })),
+            ].map((apply) => {
+                const r = apply();
+                assert.deepEqual([r.stored, r.busy], [false, true]);
+                return new Promise((resolve) => {
+                    const again = (tries) => {
+                        const x = apply();
+                        if (!againWhenBusy(x, tries, again, 5)) resolve(x.stored);
+                    };
+                    assert.equal(againWhenBusy(r, 0, again, 5), true);
+                });
+            });
+            other.exec("COMMIT");
+            assert.deepEqual(await Promise.all(refused), [true, true]);
+            assert.ok(getMessages("t1").every((m) => m.type === "deleted"));
+        });
     });
 
     it("refuses an event with no msgId rather than writing a junk row", () => {
@@ -599,6 +742,22 @@ describe("removal — recall for everyone", () => {
         assert.equal(raw.originalType, "photo");
         assert.equal(raw.removedAs, "recall");
         assert.ok(raw.removedAt > 0);
+    });
+
+    it("a recalled picture keeps its place in its album, and nothing else of it", () => {
+        const params = { is_group_layout: 1, group_layout_id: "77", id_in_group: 1, total_item_in_group: 3 };
+        const content = { href: "https://photo-stal-3.zdn.vn/a.jpg", params: JSON.stringify(params) };
+        storeLiveMessage(liveMsg({}, { msgId: "m3", msgType: "chat.photo", content }));
+        const row = () => getMessages("t1").find((r) => r.msgId === "m3");
+        const album = { id: "77", index: 1, count: 3 };
+        assert.deepEqual(messageExtras(row()).album, album);
+        storeLiveUndo(undoEvent({ globalMsgId: "m3" }));
+        assert.equal(row().type, "deleted");
+        assert.deepEqual(messageExtras(row()), { album });
+        assert.doesNotMatch(row().raw_data, /zdn\.vn/);
+        // The same recall again, from the offline queue.
+        storeLiveUndo(undoEvent({ globalMsgId: "m3" }));
+        assert.deepEqual(messageExtras(row()), { album });
     });
 });
 

@@ -18,10 +18,12 @@
  * `limits` (./account-limits.js) says what the account may do, from those settings and the two plans: no further call.
  *
  * What it never prints: the cloud viewer key and its cipher key, the key-backup details (only the provider names), the
- * transaction and product ids of the subscription, the price. Read-only: no write, no socket, no state.
+ * transaction and product ids of the subscription, the price. Read-only on Zalo, no socket; the plan number is noted for
+ * the media purges (./cloud-proof.js).
  */
 import { getCloudSettings, getCloudSubscription, getCloudUsage, summarizeCloudQuota } from "../zalo/zcloud.js";
 import { accountLimits, packageIdOf, resolveBizLimits, sessionSettings } from "./account-limits.js";
+import { noteCloudPlan } from "./cloud-proof.js";
 import { describeStorageAsync } from "./storage-quota.js";
 import { voiceToTextSetting } from "./voice-text.js";
 import { zaloFileLimit } from "./zalo-file-limit.js";
@@ -170,6 +172,7 @@ export async function readAccountStatus(
     if (usage) {
         const q = summarizeCloudQuota(usage, settings ?? {});
         const state = zcloudState(q.planCode);
+        noteCloudPlan(q.planCode);
         const paid = state === "paid" || state === "grace" || state === "unknown";
         const subscription = paid
             ? summarizeSubscription(await attempt("zcld.cloudinfopcweb", rd.subscription), now)

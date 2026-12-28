@@ -82,10 +82,13 @@ export function hostsOf(serviceMap, key) {
     throw new CallUsageError(`this account's service map has no "${keys.join('" or "')}" host`);
 }
 
-/** Whether an error is an HTTP 4xx/5xx answer (decodeReply's `HTTP <status>`), the case that moves to the next host. */
+/**
+ * Whether an error is an HTTP 4xx/5xx answer (decodeReply's `HTTP <status>`), the case that moves to the next host. "Too
+ * many requests" (429) is not one: asking the next host at once would only be one request more.
+ */
 function isHttpFailure(e) {
     const status = Number(e?.status);
-    return e instanceof ZaloApiError && status >= 400 && status < 600;
+    return e instanceof ZaloApiError && status >= 400 && status < 600 && status !== 429;
 }
 
 /**

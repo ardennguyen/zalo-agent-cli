@@ -1,6 +1,6 @@
 /**
  * skills/ -- the Agent Skills this package ships: the MCP skills, for the AI clients that use its MCP tools, and
- * `zalo-cli`, for an agent in a shell (and ClawHub), which is never served over MCP.
+ * `zalo-cli`, for an agent in a shell, which is never served over MCP.
  *
  * Each `skills/<name>/SKILL.md` is loaded by Claude Code (`.claude/skills`), Codex and Antigravity
  * (`.agents/skills`), and the MCP skills are served over MCP (SEP-2640). The layout is the Agent Skills one: a small

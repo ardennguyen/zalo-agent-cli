@@ -17,6 +17,7 @@ import {
     saveE2eeDevice,
 } from "./e2ee-device.js";
 import { getKeyIdLive, registerDeviceLive, subscribeCloudControls } from "./e2ee-live.js";
+import { noteCloudPlan } from "./cloud-proof.js";
 import { receiveCloudKeyFromPhone } from "./cloud-key-transfer.js";
 
 /** The label the key request carries. */
@@ -43,7 +44,9 @@ export function cloudKeyWanted(quota) {
  */
 export async function accountWantsCloudKey(api) {
     try {
-        return cloudKeyWanted(await getCloudQuota(api));
+        const quota = await getCloudQuota(api);
+        noteCloudPlan(quota?.planCode);
+        return cloudKeyWanted(quota);
     } catch {
         return false;
     }

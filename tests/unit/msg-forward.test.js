@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { initDb, upsertThread } from "../../src/core/db.js";
-import { forwardCached, forwardMediaInfo } from "../../src/core/forward.js";
+import { forwardAlbum, forwardCached, forwardMediaInfo } from "../../src/core/forward.js";
 import { ZaloApiError } from "../../src/zalo/errors.js";
 
 const OWN = "100000000000000091";
@@ -57,7 +57,7 @@ describe("forwardCached", () => {
         upsertThread({ threadId: GROUP, type: "group", name: "B", lastUpdate: 1 });
     });
 
-    it("sends a photo by its address, with its place in the album, its sizes and its source; nothing is uploaded", async () => {
+    it("sends a photo by its address, with its sizes and its source and without its old album; nothing is uploaded", async () => {
         const params = {
             width: 9,
             height: 8,
@@ -84,12 +84,62 @@ describe("forwardCached", () => {
             fileSize: 5,
             hdSize: "",
             thumbSize: "",
-            groupLayoutId: "77",
-            idInGroup: 1,
         });
         assert.equal(media.reference.fwLvl, 1);
         assert.deepEqual(r.sent, [{ msgId: "7", cliMsgId: "8" }]);
         assert.equal(r.uploaded, undefined);
+    });
+
+    it("an album goes as one: a new id for each target, the places and the total, videos too", async () => {
+        const params = JSON.stringify({
+            is_group_layout: 1,
+            group_layout_id: "77",
+            id_in_group: 5,
+            total_item_in_group: 9,
+        });
+        const rows = [
+            row("photo", { href: `${URL_}/1.jpg`, params }),
+            row("video", { href: `${URL_}/2.mp4`, params }),
+            row("photo", { href: `${URL_}/3.jpg`, params }),
+        ];
+        const ids = [];
+        for (const threadId of [TARGET, GROUP]) {
+            const api = fake();
+            const send = (r, album) => forwardCached(api, r, to({ threadId, album }));
+            const results = await forwardAlbum(rows, send);
+            assert.deepEqual(
+                results.map((r) => [r.msgId, r.success, r.kind]),
+                rows.map((r) => [r.msgId, true, r.type]),
+            );
+            const infos = api.calls.map(([, media]) => media.info);
+            assert.deepEqual(
+                infos.map((i) => [i.isGroupLayout, i.idInGroup, i.totalItemInGroup]),
+                [
+                    [1, 0, 3],
+                    [1, 1, 3],
+                    [1, 2, 3],
+                ],
+            );
+            assert.equal(new Set(infos.map((i) => i.groupLayoutId)).size, 1);
+            ids.push(infos[0].groupLayoutId);
+        }
+        // Red if the album keeps its old id, or two conversations share one.
+        assert.equal(new Set([...ids, "77"]).size, 3);
+    });
+
+    it("an album: one refused does not stop the rest, and what an album does not hold is refused first", async () => {
+        const rows = [row("photo", { href: `${URL_}/1.jpg` }), row("video", { href: `${URL_}/2.mp4` })];
+        const results = await forwardAlbum(rows, async (r) => {
+            if (r.type === "video") throw new Error("expired");
+            return { kind: r.type, sent: [{ msgId: "7", cliMsgId: "8" }] };
+        });
+        assert.deepEqual(results, [
+            { msgId: rows[0].msgId, success: true, kind: "photo", sent: [{ msgId: "7", cliMsgId: "8" }] },
+            { msgId: rows[1].msgId, success: false, error: "expired" },
+        ]);
+        const never = async () => assert.fail("sent");
+        await assert.rejects(forwardAlbum([rows[0], row("deleted", {})], never), /removed message/);
+        await assert.rejects(forwardAlbum([rows[0], row("text", "hi")], never), /"text" message/);
     });
 
     it("uploads the downloaded copy only when nothing was sent", async () => {

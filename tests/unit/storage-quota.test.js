@@ -1,7 +1,7 @@
 /**
  * Storage quotas and retention (src/core/storage-quota.js): the quota clock (warn, over, grace_ending, purged, ok, and a
- * cleared clock), the purge (oldest media first, then oldest messages with their search entries, reactions and row
- * MACs), the retention floor that keeps sync and history from restoring a purged message, the age rules, dead webhook
+ * cleared clock), the purge (oldest media first, then, where it is switched on, the oldest messages with their search entries,
+ * reactions and row MACs; what it keeps by default: ./free-space.test.js), the retention floor that keeps sync and history from restoring a purged message, the age rules, dead webhook
  * deliveries, a tenant's shared limit, a dry run that changes nothing, `db purge` through a daemon's channel, and what MCP
  * clients see: `storage_quota` system events in zalo_get_messages / zalo_wait_for_message, and zalo_profile 'usage'.
  */
@@ -315,13 +315,15 @@ describe("storage quota: over the limit", () => {
         closeDb();
     });
 
-    it("after the grace period: oldest media first, then the oldest messages, until usage is under the limit", () => {
+    it("with quota.purgeMessages, after the grace period: oldest media, then the oldest messages, until under the limit", () => {
         const a = account({ rows: 300, files: 10, fileBytes: 30_000, textBytes: 2000 });
         const mediaBefore = measureUsage(a.id).media;
         const before = runStoragePass({ ownId: a.id, now: NOW, dryRun: true, policy: noPolicy() }).usageBefore;
         // Over by all the media and about a third of the database: both phases must run.
         const limit = before.total - mediaBefore - Math.floor(before.db / 3);
-        const policy = noPolicy({ quota: { account: { limit }, graceDays: 0 } });
+        const policy = noPolicy({
+            quota: { account: { limit }, graceDays: 0, purgeMessages: true, keepMediaDays: 0 },
+        });
         const dry = runStoragePass({ ownId: a.id, now: NOW, dryRun: true, policy });
         assert.equal(dry.quota.media.files, 10);
         assert.ok(dry.quota.messages.rows > 0);
@@ -365,7 +367,7 @@ describe("storage quota: over the limit", () => {
         applyPolicy({
             target: { kind: "account", id: a.id },
             op: "put",
-            policy: { quota: { graceDays: 0 } },
+            policy: { quota: { graceDays: 0, keepMediaDays: 0 } },
             actor: "test",
         });
         const events = [];
@@ -399,7 +401,7 @@ describe("storage quota: over the limit", () => {
         applyPolicy({
             target: { kind: "account", id: a.id },
             op: "put",
-            policy: { quota: { graceDays: 0 } },
+            policy: { quota: { graceDays: 0, keepMediaDays: 0 } },
             actor: "test",
         });
         const events = [];
@@ -413,7 +415,8 @@ describe("storage quota: over the limit", () => {
         assert.ok(r.quota.media.files < 10, "only its share, not everything");
         assert.equal(readQuotaState(a.dir).users["u-share"].level !== undefined, true);
         assert.equal(describeStorage(a.id).quota.user.id, "u-share");
-        assert.match(quotaSystemEvent(over).text, /user u-share is over its limit/);
+        assert.equal(over.overReason, "other-accounts", "its share is given; the other account gave none yet");
+        assert.match(quotaSystemEvent(over).text, /user u-share stays over its limit/);
         closeDb();
     });
 });

@@ -114,6 +114,15 @@ describe("callEndpoint with swapHosts", () => {
         assert.equal(seen.length, 2);
     });
 
+    it('asks no other host after "too many requests"', async () => {
+        const { api, seen } = hostsAnswering({ "a.zalo.invalid": 429 }, [
+            "https://a.zalo.invalid",
+            "https://b.zalo.invalid",
+        ]);
+        await assert.rejects(callEndpoint(api, SWAP, {}), { status: 429 });
+        assert.deepEqual(seen, ["a.zalo.invalid"]);
+    });
+
     it("keeps one host's error as it is, and never swaps a definition that did not ask for it", async () => {
         const one = hostsAnswering({ "a.zalo.invalid": 404 }, ["https://a.zalo.invalid"]);
         await assert.rejects(callEndpoint(one.api, SWAP, {}), { message: "HTTP 404" });

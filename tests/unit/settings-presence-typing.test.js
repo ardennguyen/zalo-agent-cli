@@ -361,12 +361,14 @@ describe("friend last-online: Zalo's rules", () => {
 
 describe("msg typing / zalo_conversation typing: never to a stranger", () => {
     after(() => rememberFriends(null));
+    // The session is also asked who its My Documents is: that sends nothing.
+    const requests = (api) => api.calls.filter((c) => c.name !== "getContext");
 
     it("refuses a stranger in a DM before any request", async () => {
         rememberFriends([{ userId: "9300000000000000777" }]);
         const api = fakeApi();
         await assert.rejects(sendTyping(api, { threadId: PEER, type: 0, ownId: OWN }), /not a friend/);
-        assert.equal(api.calls.length, 0);
+        assert.deepEqual(requests(api), []);
     });
 
     it("sends to a friend and to a group (not checked)", async () => {
@@ -375,7 +377,7 @@ describe("msg typing / zalo_conversation typing: never to a stranger", () => {
         assert.equal((await sendTyping(api, { threadId: PEER, type: 0, ownId: OWN })).friendCheck, "friend");
         assert.equal((await sendTyping(api, { threadId: GROUP, type: 1, ownId: OWN })).friendCheck, "group");
         assert.deepEqual(
-            api.calls.map((c) => c.args),
+            requests(api).map((c) => c.args),
             [
                 [PEER, 0],
                 [GROUP, 1],

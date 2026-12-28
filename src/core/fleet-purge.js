@@ -17,14 +17,16 @@ import { callViaDaemon, getDaemonStatus } from "./daemon-channel.js";
 import { closeDb, initDb } from "./db.js";
 import { leaseHeldHere } from "./fleet-lease.js";
 import { acquireLock, releaseLock } from "./lock.js";
-import { readQuotaState, resolveRetention, runStoragePass } from "./storage-quota.js";
+import { readQuotaState, resolveRetention, runStoragePass, storageLeftovers } from "./storage-quota.js";
 import { purgeDeadDeliveries } from "./webhook-outbox.js";
+import { accountStorageConfig } from "../mcp/mcp-config.js";
 
 /** What a pass report comes to, in a line's worth of numbers. */
 export function purgeSummary(report) {
     const r = report ?? {};
     return {
         mediaFiles: (r.retention?.media?.files ?? 0) + (r.quota?.media?.files ?? 0),
+        leftoverFiles: r.leftovers?.files ?? 0,
         messages: (r.retention?.messages?.rows ?? 0) + (r.quota?.messages?.rows ?? 0),
         outboxDead: r.retention?.outboxDead ?? 0,
         goneGroups: r.goneGroups?.groups ?? 0,
@@ -128,19 +130,24 @@ export async function fleetPurge({ accounts, dryRun = false, now = Date.now(), l
         }
         try {
             initDb(file);
+            const { mediaRoot } = accountStorageConfig(ownId);
+            const leftoverJob = storageLeftovers({ ownId, mediaRoot, log });
+            const leftovers = await leftoverJob.clean({ dryRun });
             const report = runStoragePass({
                 ownId,
+                mediaRoot,
                 dryRun,
                 now,
                 log,
                 purgeOutboxDead: (cutoff) => purgeDeadDeliveries(accountDir, cutoff),
             });
+            if (!dryRun) await leftoverJob.count();
             results.push({
                 accountId: ownId,
                 action: dryRun ? "counted" : "purged",
                 via: "local",
                 detail: dryRun ? "counted here (no daemon runs)" : "purged here under daemon.lock (no daemon runs)",
-                summary: purgeSummary(report),
+                summary: purgeSummary({ ...report, leftovers }),
             });
         } catch (e) {
             results.push({

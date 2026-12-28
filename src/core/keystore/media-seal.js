@@ -35,6 +35,7 @@ import {
     rmSync,
     writeSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { writeFileAtomic } from "../../zalo/kernel/atomic-file.js";
@@ -120,45 +121,67 @@ function readAt(fd, len, pos) {
     return got === len ? buf : buf.subarray(0, got);
 }
 
+const cutShort = () => new SealError("a sealed media file is cut short", "BAD_HEADER");
+const damaged = () => new SealError("a sealed media header is damaged", "BAD_HEADER");
+
 /**
- * Parse a sealed file's header from an open descriptor (no key needed).
+ * Check a sealed file's first bytes: the magic, the version and the length of the static header that follows.
  *
- * @param {number} fd
- * @returns {{meta: object, staticHash: Buffer, slots: Array<{kid: string|null, wrapped: Buffer}>, slotsOffset: number,
- *   dataOffset: number}}
+ * @param {Buffer} prefix - the file's first PREFIX bytes (fewer when it is shorter)
+ * @returns {number} the static header's length
  * @throws {SealError} `NOT_SEALED`, `BAD_VERSION`, `BAD_HEADER`
  */
-function headerOf(fd) {
-    const prefix = readAt(fd, PREFIX, 0);
+function staticLength(prefix) {
     if (!isSealedMedia(prefix)) throw new SealError("not a sealed media file", "NOT_SEALED");
-    if (prefix.length < PREFIX) throw new SealError("a sealed media file is cut short", "BAD_HEADER");
+    if (prefix.length < PREFIX) throw cutShort();
     if (prefix[8] !== MEDIA_VERSION) {
         throw new SealError(`sealed media version ${prefix[8]} is not one this release reads`, "BAD_VERSION");
     }
-    const staticLen = prefix.readUInt32BE(9);
-    if (staticLen < 2 || staticLen > MAX_STATIC) throw new SealError("a sealed media header is damaged", "BAD_HEADER");
-    const json = readAt(fd, staticLen, PREFIX);
-    const slotsBuf = readAt(fd, 2 * SLOT, PREFIX + staticLen);
-    if (json.length < staticLen || slotsBuf.length < 2 * SLOT) {
-        throw new SealError("a sealed media file is cut short", "BAD_HEADER");
-    }
+    const len = prefix.readUInt32BE(9);
+    if (len < 2 || len > MAX_STATIC) throw damaged();
+    return len;
+}
+
+/**
+ * Check and parse the rest of a header: every reader, with sync or async calls, takes a file for sealed by this alone.
+ *
+ * @param {Buffer} prefix - checked by {@link staticLength}
+ * @param {Buffer} rest - the static header and the two key slots, as many bytes as the file has
+ * @returns {{meta: object, staticHash: Buffer, slots: Array<{kid: string|null, wrapped: Buffer}>, slotsOffset: number,
+ *   dataOffset: number}}
+ * @throws {SealError} `BAD_HEADER`
+ */
+function parseHeader(prefix, rest) {
+    const staticLen = staticLength(prefix);
+    if (rest.length < staticLen + 2 * SLOT) throw cutShort();
+    const json = rest.subarray(0, staticLen);
     let meta;
     try {
         meta = JSON.parse(json.toString("utf8"));
     } catch {
-        throw new SealError("a sealed media header is damaged", "BAD_HEADER");
+        throw damaged();
     }
-    if (!meta || typeof meta !== "object" || !Number.isSafeInteger(meta.size) || meta.size < 0) {
-        throw new SealError("a sealed media header is damaged", "BAD_HEADER");
-    }
-    if (meta.chunk !== MEDIA_CHUNK) throw new SealError("a sealed media header is damaged", "BAD_HEADER");
+    if (!meta || typeof meta !== "object" || !Number.isSafeInteger(meta.size) || meta.size < 0) throw damaged();
+    if (meta.chunk !== MEDIA_CHUNK) throw damaged();
     const staticHash = createHash("sha256").update(prefix).update(json).digest();
     const slots = [0, 1].map((i) => {
-        const s = slotsBuf.subarray(i * SLOT, (i + 1) * SLOT);
+        const s = rest.subarray(staticLen + i * SLOT, staticLen + (i + 1) * SLOT);
         const kid = s.subarray(0, KID);
         return { kid: kid.equals(EMPTY_KID) ? null : kid.toString("latin1"), wrapped: Buffer.from(s.subarray(KID)) };
     });
     return { meta, staticHash, slots, slotsOffset: PREFIX + staticLen, dataOffset: PREFIX + staticLen + 2 * SLOT };
+}
+
+/**
+ * Parse a sealed file's header from an open descriptor (no key needed).
+ *
+ * @param {number} fd
+ * @returns {ReturnType<typeof parseHeader>}
+ * @throws {SealError} `NOT_SEALED`, `BAD_VERSION`, `BAD_HEADER`
+ */
+function headerOf(fd) {
+    const prefix = readAt(fd, PREFIX, 0);
+    return parseHeader(prefix, readAt(fd, staticLength(prefix) + 2 * SLOT, PREFIX));
 }
 
 /**
@@ -176,6 +199,51 @@ export function readMediaHeader(file) {
     } finally {
         closeSync(fd);
     }
+}
+
+/**
+ * What a sealed file's header says, read with async calls and without a key (a daemon asks it of every file in a folder
+ * several accounts share).
+ *
+ * @param {string} file
+ * @returns {Promise<object|null>} null: not sealed, or damaged
+ */
+export async function mediaFileMeta(file) {
+    const handle = await open(file, "r");
+    /** {@link readAt} with async calls. */
+    const read = async (len, pos) => {
+        const buf = Buffer.alloc(len);
+        let got = 0;
+        while (got < len) {
+            const { bytesRead } = await handle.read(buf, got, len - got, pos + got);
+            if (bytesRead === 0) break;
+            got += bytesRead;
+        }
+        return buf.subarray(0, got);
+    };
+    try {
+        // One read holds the whole header of nearly every file: it is asked of each file in a shared folder.
+        const head = await read(4096, 0);
+        const prefix = head.subarray(0, PREFIX);
+        const need = staticLength(prefix) + 2 * SLOT;
+        const rest = head.length >= PREFIX + need ? head.subarray(PREFIX, PREFIX + need) : await read(need, PREFIX);
+        return parseHeader(prefix, rest).meta;
+    } catch {
+        return null;
+    } finally {
+        await handle.close();
+    }
+}
+
+/**
+ * The account a sealed file names ({@link mediaFileMeta}).
+ *
+ * @param {string} file
+ * @returns {Promise<string|null>} null: not sealed, damaged, or it names none
+ */
+export async function mediaFileAccount(file) {
+    const acct = (await mediaFileMeta(file))?.acct;
+    return acct === undefined || acct === null ? null : String(acct);
 }
 
 const wrapAad = (staticHash, kid) => Buffer.concat([Buffer.from("zacmedia/dek\0"), staticHash, Buffer.from(kid)]);

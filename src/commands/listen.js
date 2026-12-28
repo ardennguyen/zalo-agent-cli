@@ -75,6 +75,7 @@ import {
     setSyncState,
 } from "../core/db.js";
 import {
+    againWhenBusy,
     storeLiveMessage,
     refreshLiveMessageIdentities,
     storeLiveDelete,
@@ -95,6 +96,7 @@ import { createDeliveredReceipts } from "../zalo/receipts.js";
 import { envForAccount, resolveWebhookDelivery, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
 import { checkDiskRoom, describeQuotaEvent, startStorageJobs, startUsageCache } from "../core/storage-quota.js";
+import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, setGroupGoneSink } from "../core/group-exit.js";
 import { describeConversationGone, setConversationGoneSink } from "../core/conversation-gone.js";
@@ -798,18 +800,28 @@ export function registerListenCommand(program) {
                 const out = { event, accountId: String(accountId), ...rest };
                 emitEvent(out, describeConversationGone(out));
             });
-            // The usage, kept in memory and walked in the background (never on this loop), as `mcp start` keeps it.
+            // The usage, kept in memory and walked in the background (never on this loop), as `mcp start` keeps it. No
+            // mediaRoot: `listen` saves into the account's own folder, but a server run for it may have saved into
+            // `media.downloadDir`, so the account's config says which folders count (src/core/media-usage.js).
             const usageCache = startUsageCache({
                 ownId: activeAcc.ownId,
                 dbBytes: () => dbUsedBytes(),
                 log: (l) => console.error(`[listen] ${l}`),
             });
+            const usageNow = createUsageAnswer({ ownId: activeAcc.ownId });
             const storageJobs = startStorageJobs({
                 ownId: activeAcc.ownId,
                 emit: (event) => emitEvent(event, describeQuotaEvent(event)),
                 log: (l) => console.error(`[listen] ${l}`),
                 purgeOutboxDead: (cutoff) => purgeDeadDeliveries(accountDir, cutoff),
                 usageCache,
+            });
+            // `db purge-media` (src/core/media-purge.js): never beside a quota pass.
+            const mediaPurge = createMediaPurgeRunner({
+                ownId: activeAcc.ownId,
+                usageCache,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[listen] ${l}`),
             });
             // account_state (src/core/account-state.js): one word per change, reported like any other event (stdout,
             // webhook, JSONL) and in /status, the same as `mcp start`; detail.presence is the mode presence runs in.
@@ -1168,25 +1180,29 @@ export function registerListenCommand(program) {
                         // message, which would have a webhook receiver acting on
                         // a msgId that names only the notification.
                         if (isRemovalMessage(msg.data)) {
-                            const r = storeLiveDelete(msg);
-                            // Someone (a group's owner or admin) deleted it for the whole conversation.
-                            const { everyone, removedBy } = deletedForEveryone(msg.data);
-                            if (!mute) {
-                                emitEvent(
-                                    {
-                                        event: everyone ? "deleted_for_everyone" : "deleted_for_me",
-                                        threadId: msg.threadId,
-                                        msgId: r.msgId ?? null,
-                                        ...(everyone && { removedBy }),
-                                        applied: r.stored,
-                                    },
-                                    r.stored
-                                        ? `${everyone ? `Deleted for everyone by ${removedBy ?? "?"}` : "Deleted for me"}: ${r.msgId} in ${msg.threadId}` +
-                                              (r.mediaRemoved ? " (media removed)" : "")
-                                        : `Delete for me could not be applied: ${r.reason}`,
-                                );
-                            }
-                            if (!r.stored) console.error(`[listen] delete-for-me not applied: ${r.reason}`);
+                            const remove = (tries) => {
+                                const r = storeLiveDelete(msg);
+                                if (againWhenBusy(r, tries, remove)) return;
+                                // Someone (a group's owner or admin) deleted it for the whole conversation.
+                                const { everyone, removedBy } = deletedForEveryone(msg.data);
+                                if (!mute) {
+                                    emitEvent(
+                                        {
+                                            event: everyone ? "deleted_for_everyone" : "deleted_for_me",
+                                            threadId: msg.threadId,
+                                            msgId: r.msgId ?? null,
+                                            ...(everyone && { removedBy }),
+                                            applied: r.stored,
+                                        },
+                                        r.stored
+                                            ? `${everyone ? `Deleted for everyone by ${removedBy ?? "?"}` : "Deleted for me"}: ${r.msgId} in ${msg.threadId}` +
+                                                  (r.mediaRemoved ? " (media removed)" : "")
+                                            : `Delete for me could not be applied: ${r.reason}`,
+                                    );
+                                }
+                                if (!r.stored) console.error(`[listen] delete-for-me not applied: ${r.reason}`);
+                            };
+                            remove(0);
                             heartbeat();
                             return;
                         }
@@ -1202,32 +1218,37 @@ export function registerListenCommand(program) {
                         // written here is indistinguishable from a restored one,
                         // and the type vocabulary (photo, not chat.photo) is
                         // shared with it.
-                        const stored = storeLiveMessage(msg);
-                        if (!stored.stored) {
-                            console.error(`[listen] message not stored: ${stored.reason}`);
-                            return;
-                        }
-                        notePollMessage(msg);
-                        refreshLiveMessageIdentities(api, msg, {
-                            onSelfName: (name) => updateAccountName(activeAcc.ownId, name),
-                            log: (line) => console.error(`[listen] ${line}`),
-                        }).catch((err) => console.error(`[listen] identity refresh failed: ${err.message}`));
-                        // Fetch through the SAME downloader the mobile sync
-                        // uses: it brings the request deadline, the
-                        // expiry-vs-throttling classification and the shared
-                        // per-conversation folders. The row is already stored
-                        // with has_attachment, so the downloader finds it by
-                        // query. Fire and forget -- a slow CDN must never stall
-                        // event processing.
-                        if (stored.info.hasAttachment) {
-                            downloadSyncedMedia({
-                                api,
-                                accountDir,
-                                threadId: String(msg.threadId),
-                                limit: 5,
-                                concurrency: 2,
-                            }).catch((err) => console.error(`[listen] media download failed: ${err.message}`));
-                        }
+                        const store = (tries) => {
+                            const stored = storeLiveMessage(msg);
+                            if (!stored.stored) {
+                                const later = againWhenBusy(stored, tries, store);
+                                console.error(`[listen] message not stored${later ? " yet" : ""}: ${stored.reason}`);
+                                return;
+                            }
+                            if (stored.removed) return;
+                            notePollMessage(msg);
+                            refreshLiveMessageIdentities(api, msg, {
+                                onSelfName: (name) => updateAccountName(activeAcc.ownId, name),
+                                log: (line) => console.error(`[listen] ${line}`),
+                            }).catch((err) => console.error(`[listen] identity refresh failed: ${err.message}`));
+                            // Fetch through the SAME downloader the mobile sync
+                            // uses: it brings the request deadline, the
+                            // expiry-vs-throttling classification and the shared
+                            // per-conversation folders. The row is already stored
+                            // with has_attachment, so the downloader finds it by
+                            // query. Fire and forget -- a slow CDN must never stall
+                            // event processing.
+                            if (stored.info.hasAttachment) {
+                                downloadSyncedMedia({
+                                    api,
+                                    accountDir,
+                                    threadId: String(msg.threadId),
+                                    limit: 5,
+                                    concurrency: 2,
+                                }).catch((err) => console.error(`[listen] media download failed: ${err.message}`));
+                            }
+                        };
+                        store(0);
                     });
                 }
 
@@ -1427,8 +1448,9 @@ export function registerListenCommand(program) {
                 // withdrawing a message; a cache that keeps the text readable
                 // afterwards is retaining something they took back. This is the
                 // one event that must never be opt-in.
-                api.listener.on("undo", (u) => {
+                api.listener.on("undo", function onUndo(u, tries = 0) {
                     const r = storeLiveUndo(u);
+                    if (againWhenBusy(r, tries, (n) => onUndo(u, n))) return;
                     // The recalled id comes from content, not from the
                     // notification's own msgId -- printing the latter named a
                     // message nobody had ever seen.
@@ -1671,6 +1693,10 @@ export function registerListenCommand(program) {
                     onPolicy: servePolicyRequest,
                     // `db purge`: this daemon is the account's one writer, so the purge runs here.
                     onPurge: async ({ dryRun }) => ({ report: await storageJobs.runNow({ dryRun: dryRun !== false }) }),
+                    // `db purge-media`: the oldest stored media alone.
+                    onMediaPurge: (p) => mediaPurge.serve(p),
+                    // The fleet controller's usage route.
+                    onUsage: async (p) => ({ account: await usageNow(p) }),
                     // `presence status|wake|park|resume`, and the fleet controller's relay.
                     onPresence: (p) => daemonPresence.serve(p),
                     // An upload or a sync stage holds the socket (refused while yielded or signed out).

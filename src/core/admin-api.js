@@ -16,7 +16,8 @@
  *     GET           /zalo/admin/presence                this server's presence: mode, state, holds (counts only)
  *     POST          /zalo/admin/presence/resume         take the account back after a yield (the user closed the other
  *                                                       session of this login): the admin's explicit confirmation
- *     GET           /zalo/admin/usage                   storage usage of this server's account (and its tenants)
+ *     GET           /zalo/admin/usage                   storage usage of this server's account (and its tenants);
+ *                                                       `?media=days` adds `mediaByDay` (./media-purge.js)
  *     POST|GET|DELETE /zalo/admin/export/<ownId>[/...]    "export my data" jobs and their download links
  *                                                         (src/core/data-export.js)
  *
@@ -261,7 +262,8 @@ export function policyErrorReply(e) {
  * @param {Buffer[]} [args.hashes] - SHA-256 of each admin token from a file or variable ({@link resolveAdminCredentials})
  * @param {boolean} [args.mtls] - a client certificate the server verified against `admin.clientCa` admits
  * @param {(token: string) => boolean} [args.isAgentCredential] - the MCP server's own check (refused here)
- * @param {() => object|Promise<object>} [args.usage] - GET /usage
+ * @param {(o: {mediaDays: boolean}) => object|Promise<object>} [args.usage] - GET /usage (`mediaDays`: with
+ *   `?media=days`); an error with a `status` is answered with that status and its `code`
  * @param {(ownId: string) => object} [args.effectiveExtra] - more effective settings (quota, retention)
  * @param {string|null} [args.publicUrl]
  * @param {{handle: (req: object, res: object, ctx: object) => Promise<void>}|null} [args.exportApi] - the export
@@ -370,11 +372,14 @@ export function createAdminApi({
         if (path === "/usage") {
             if (req.method !== "GET") return getOnly();
             if (!usage) return send(res, 501, { error: "this server does not measure usage", code: "NOT_SUPPORTED" });
+            const media = req.query?.media;
+            if (media !== undefined && media !== "days")
+                return send(res, 400, { error: "media is days, or left out", code: "INVALID" });
             return Promise.resolve()
-                .then(() => usage())
+                .then(() => usage({ mediaDays: media === "days" }))
                 .then(
                     (body) => send(res, 200, body),
-                    (e) => send(res, 500, { error: e.message, code: "INTERNAL" }),
+                    (e) => send(res, e.status ?? 500, { error: e.message, code: e.status ? e.code : "INTERNAL" }),
                 );
         }
         if (path.startsWith("/access/")) {

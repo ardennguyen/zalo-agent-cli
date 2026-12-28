@@ -233,6 +233,8 @@ let tenants = null;
 let users = null;
 const listeners = new Set();
 const warned = new Set();
+/** `tenant:<id>`, `user:<id>`, `account:<id>`, `tenants`, `users` -> why it cannot be read, no good copy being held. */
+const unreadable = new Map();
 
 function warnOnce(key, line) {
     if (warned.has(key)) return;
@@ -240,15 +242,23 @@ function warnOnce(key, line) {
     console.error(line);
 }
 
+/** Replace what is known to be unreadable of one kind (`tenant` or `user`) by what its last load found. */
+function noteUnreadable(kind, found) {
+    for (const key of unreadable.keys()) if (key === `${kind}s` || key.startsWith(`${kind}:`)) unreadable.delete(key);
+    for (const [key, why] of found) unreadable.set(key, why);
+}
+
 /** Load every tenant's file (once, or again with `force`; `store: false` reads them without caching). */
 function loadTenants({ strict = false, force = false, store = true } = {}) {
     if (tenants && !force) return tenants;
+    const broken = new Map();
     const next = new Map();
     let names = [];
     try {
         names = readdirSync(tenantsDir()).filter((f) => f.endsWith(".json"));
-    } catch {
-        /* no tenants */
+    } catch (e) {
+        // No folder: no tenants. One that cannot be read may hold some.
+        if (e.code !== "ENOENT") broken.set("tenants", `the folder of the tenants' policies (${e.code})`);
     }
     for (const name of names.sort()) {
         const id = name.slice(0, -5);
@@ -261,10 +271,12 @@ function loadTenants({ strict = false, force = false, store = true } = {}) {
             if (strict) throw e;
             const keep = tenants?.get(id);
             if (keep) next.set(id, keep);
+            else broken.set(`tenant:${id}`, `the policy file of tenant ${id} (${e.message})`);
             warnOnce(`tenant:${id}:${e.message}`, `[policy] tenant ${id}: ${e.message}`);
         }
     }
     if (!store) return next;
+    noteUnreadable("tenant", broken);
     tenants = next;
     return tenants;
 }
@@ -272,12 +284,14 @@ function loadTenants({ strict = false, force = false, store = true } = {}) {
 /** Load every user's file (once, or again with `force`; `store: false` reads them without caching). */
 function loadUsers({ strict = false, force = false, store = true } = {}) {
     if (users && !force) return users;
+    const broken = new Map();
     const next = new Map();
     let names = [];
     try {
         names = readdirSync(usersDir()).filter((f) => f.endsWith(".json"));
-    } catch {
-        /* no users */
+    } catch (e) {
+        // No folder: no users. One that cannot be read may hold some.
+        if (e.code !== "ENOENT") broken.set("users", `the folder of the users' policies (${e.code})`);
     }
     for (const name of names.sort()) {
         const id = name.slice(0, -5);
@@ -289,10 +303,12 @@ function loadUsers({ strict = false, force = false, store = true } = {}) {
             if (strict) throw e;
             const keep = users?.get(id);
             if (keep) next.set(id, keep);
+            else broken.set(`user:${id}`, `the policy file of user ${id} (${e.message})`);
             warnOnce(`user:${id}:${e.message}`, `[policy] user ${id}: ${e.message}`);
         }
     }
     if (!store) return next;
+    noteUnreadable("user", broken);
     users = next;
     return users;
 }
@@ -476,9 +492,11 @@ function loadAccount(ownId, { strict = false, force = false } = {}) {
     try {
         const doc = readPolicyFile(t, { lastRev: accounts.get(ownId)?.rev ?? 0 });
         accounts.set(ownId, doc);
+        unreadable.delete(`account:${ownId}`);
         return doc;
     } catch (e) {
         if (strict) throw e;
+        if (!accounts.get(ownId)) unreadable.set(`account:${ownId}`, `the account's policy file (${e.message})`);
         warnOnce(`account:${ownId}:${e.message}`, `[policy] account ${ownId}: ${e.message}`);
         if (!accounts.has(ownId)) accounts.set(ownId, null);
         return accounts.get(ownId);
@@ -557,10 +575,27 @@ function userSetting(user, key, allTenants = loadTenants()) {
     return policyGet(t?.policy, key);
 }
 
-setPolicyProvider((ownId) => {
-    const p = effectivePolicy(ownId);
-    return Object.keys(p).length ? p : null;
-});
+setPolicyProvider(
+    (ownId) => {
+        const p = effectivePolicy(ownId);
+        return Object.keys(p).length ? p : null;
+    },
+    (ownId) => {
+        // What could not be read is tried again: it may have been for a moment only.
+        const marked = (kind) => [...unreadable.keys()].some((k) => k.startsWith(kind));
+        loadUsers({ force: marked("user") });
+        loadTenants({ force: marked("tenant") });
+        loadAccount(String(ownId), { force: unreadable.has(`account:${ownId}`) });
+        const owner = ownerOf(ownId);
+        for (const [key, why] of unreadable) {
+            if (key.startsWith("account:") && key !== `account:${ownId}`) continue;
+            // An account has one owner: another user's file says nothing about it. Any tenant's file may list it.
+            if (key.startsWith("user") && owner) continue;
+            return `${why} cannot be used`;
+        }
+        return null;
+    },
+);
 
 /**
  * Load an account's policy and every tenant's now, failing on a file that cannot be used (a daemon's start: a policy
@@ -1150,6 +1185,7 @@ export function reloadPolicy(target, { log = (l) => console.error(l) } = {}) {
         );
         return { applied: false, rejected: true };
     }
+    unreadable.delete(`${t.kind}:${t.id}`);
     if ((doc?.rev ?? 0) === (before?.rev ?? 0) && !doc?.dropped) return { applied: false };
     if (doc) cache.set(t.id, doc);
     else cache.delete(t.id);
@@ -1234,6 +1270,7 @@ export function resetPolicyCache() {
     tenants = null;
     users = null;
     warned.clear();
+    unreadable.clear();
 }
 
 /**

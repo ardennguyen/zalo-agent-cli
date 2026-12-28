@@ -195,6 +195,45 @@ describe("wire: actions (src/zalo/api/actions.js)", () => {
             }
         });
 
+        it("several taps are entries of one request, each with its own client id", async () => {
+            const rec = await wire.run("addReaction", ["/-heart", dest(PEER, 0), 3], { reply: { msgIds: "[]" } });
+            assert.equal(rec.own.requests.length, 1);
+            const list = rec.own.requests[0].params.react_list;
+            assert.equal(list.length, 3);
+            assert.equal(new Set(list.map((e) => e.clientId)).size, 3, "one id twice counts once");
+            assert.equal(new Set(list.map((e) => e.message)).size, 1);
+            for (const count of [0, 11, 1.5]) {
+                const r = await wire.run("addReaction", ["/-heart", dest(PEER, 0), count], { reply: {} });
+                assert.equal(r.own.requests.length, 0, String(count));
+                assert.match(r.own.error.message, /1 to 10/);
+            }
+        });
+
+        it("the pictures of an album are one entry that names them all", async () => {
+            const data = [
+                { msgId: MSG_ID, cliMsgId: CLI_MSG_ID, msgType: 2 },
+                { msgId: "7000000000000000002", cliMsgId: "1700000000124", msgType: 18 },
+            ];
+            const rec = await wire.run("addReaction", ["/-heart", { data, threadId: GROUP, type: 1 }], { reply: {} });
+            const list = rec.own.requests[0].params.react_list;
+            assert.equal(list.length, 1);
+            assert.deepEqual(JSON.parse(list[0].message).rMsg, [
+                { gMsgID: MSG_ID, cMsgID: 1700000000123, msgType: 2 },
+                { gMsgID: "7000000000000000002", cMsgID: 1700000000124, msgType: 18 },
+            ]);
+        });
+
+        it("code 112 is asked once more with the same client ids; another refusal is not", async () => {
+            const refused = (code) => ({ error: { inner: { error_code: code, error_message: "no" } } });
+            const busy = await wire.run("addReaction", ["/-heart", dest(PEER, 0), 2], refused(112));
+            assert.equal(busy.own.requests.length, 2);
+            // Red if the second request made new ids: a first one that went through after all would count twice.
+            assert.deepEqual(busy.own.requests[1].params.react_list, busy.own.requests[0].params.react_list);
+            assert.equal(busy.own.error.code, 112);
+            const no = await wire.run("addReaction", ["/-heart", dest(PEER, 0)], refused(114));
+            assert.equal(no.own.requests.length, 1);
+        });
+
         it("refuses a thread type other than 0 or 1 before any request (upstream 5a93a0e)", async () => {
             const rec = await check("react-invalid-type", "addReaction", ["/-heart", dest(PEER, 2)], {
                 reply: { msgIds: "[]" },

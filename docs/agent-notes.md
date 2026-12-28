@@ -116,7 +116,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 
 | Invariant | Current | Source of truth | How to check |
 |---|---|---|---|
-| CLI commands | **358** invokable leaves (249 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
+| CLI commands | **359** invokable leaves (250 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
@@ -754,10 +754,63 @@ purged media file from being fetched again), and only the process holding `daemo
 takes the lock itself otherwise. A purge raises `sync_state.retentionFloor`; `insertMessage` and
 `insertMessageIfAbsent` refuse any row at or before it, so a later sync or history fetch cannot restore what was
 purged. The row MACs and search entries go with each row through their delete triggers, so `db verify` stays clean.
-Over a quota, caching goes on (zCloud's model): the purge runs only after `quota.graceDays` (45), oldest media first,
-then oldest messages, until usage (the database's pages in use, media files, the outbox) is at or under the limit.
+Over a quota, caching goes on (zCloud's model): the purge runs only after `quota.graceDays` (45), until usage (the
+database's pages in use, media files, the outbox) is at or under the limit. Since 4.9.0 it takes media only, as Zalo
+frees space: never the last 14 days, never a message unless `quota.purgeMessages` is on, and what stays over says why
+(`overReason`). Files also in zCloud go first; `src/core/cloud-proof.js` decides that from local data alone (plan, cloud
+key, an index that was equal to Zalo's within 30 days, the item under the message's whole key). A miss proves nothing:
+the file is then only later in line. `noteCloudPlan` is called where the plan is read anyway; add it to a new reader.
+
+**Rules that cannot be read** (`storageRulesProblem`, `policyProblem`): the readers of settings (`resolveQuota`,
+`resolveRetention`, `policyFor`) never throw, because usage answers need them; they fall back to defaults. So every path
+that deletes asks `assertStorageRules` first. A new one must too.
+
+**Leftover files** (`src/core/media-leftovers.js`): marked by "folder/name" from the database, only the rest is opened. Do
+not decide by path alone (links, a moved folder), and keep the two refusals (an empty cache, more than half left over):
+with a lost or half-restored database the files are the only copy.
+
 A tenant spread over several hosts is summed per host only: the console reads `/zalo/admin/usage` and pushes
 per-account caps.
+
+**`db purge-media` (2026-12-28) is the same writer, asked for by a console with its own storage levels**
+(`src/core/media-purge.js`): files only, by a day and a number of bytes, blind to every quota clock, no retention floor.
+It leaves what the quota purge leaves (`localPath` NULL, `mediaPrunedAt` set), so every reader already knows the result.
+It has its own channel route, `/purge-media`, because a daemon from before it would have run the whole quota purge for
+parameters on `/purge` it does not know; it answers 404 instead. Unlike the quota purge it checks who else uses a file: one
+a newer message points at stays, checked again in the transaction that clears the pointer: the echo of an own message
+takes over the file of the row it replaces (`insertMessage`), so a file can change hands while the purge runs. A message's
+extra files (`_<n>_` names: a restored message's second attachment, `sync-media --thumbs`) are in no row; the sealed
+header's account and full message id tie them to it, the name alone does not.
+The quota purge still leaves them behind.
+After it the folders are measured again (for a stopped account the saved usage is
+dropped first), because a console plans the next deletion by that figure and an old one would delete twice.
+
+**A purge asked for again deletes once: the operation id** (`src/core/media-purge-ledger.js`, `media-purges.json` in the
+account's folder). Matching a repeat by its bounds and by whether an answer was made failed three ways: made is not
+received, a count in between took the result's place, a restart forgot it. So the caller names the purge, and the record
+is on disk, written **before** the files go: a run records how far it may get (at most 64 steps), and after a kill what it
+was allowed and did not report counts as freed. It may then delete less than was asked, never more. A record that cannot be
+read or written refuses. A run its caller left (no question for a minute) may be continued under its id; a cancelled one
+may not. A caller that hears nothing says `PURGE_UNCONFIRMED`, never "stopped": the daemon deletes, not the caller.
+A new caller of `/purge-media` keeps one id for one intended deletion and repeats `start` with it.
+
+**What every deletion of stored media checks right before the file goes** (`purgeMedia`, `purgeOldestMessages` and
+`purgeThrough` in `storage-quota.js`, `purgeOldestMedia`): a regular file, not sealed for another account, not used by a
+message the rule does not reach; and the account's config reads (`CONFIG_UNREADABLE`), also when a daemon has older figures
+in memory. The rows and the file go in one transaction. Until 4.9.0 the quota and age rules deleted a forwarded file by its
+oldest message, though a newer one still showed it.
+
+**Whose media a figure counts: `src/core/media-usage.js`, the one rule.** An account's files can be in two places at
+once: `mcp start` saves into `media.downloadDir`, everything else (`listen`, `sync-media`, `msg media`) into
+`accounts/<ownId>/media`. Both count, each tree once (real paths; the same folder and nested ones collapse). A folder
+outside the account's may be shared, so there a file counts for the account its sealed header names (`acct`, no key
+needed); one that names nobody counts only when no other account on the host uses that folder. Counting whole folders per
+account counted a shared one once per member, and the purge then deleted a member's media and messages for a sum that was
+under its limit. Two rules follow for new code: a figure somebody deletes by is too low in doubt, never too high; and no
+measurement falls back to another folder because a config does not parse (`measureUsage` throws, a shared sum becomes
+unknown and keeps its clock). A saved usage carries `mediaRule`; one without it (4.8 and older) is measured again when
+the account has a second folder, or another account on the host saves into its own one. A member's saved figure of any rule
+is taken only while its config reads.
 
 Also moved here from AGENTS.md §1 to keep that file under its size budget: the unofficial-API disclaimer is
 deliberately suppressed for `oa` commands.
@@ -1066,7 +1119,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | a Zalo user | `userId` | a message's author is `senderId` (a userId); `@[userId]` mentions. Dropped in 3.0: `uid` (group members) |
 | a message's author, as an input | `senderId` | `zalo_search_messages` and `zalo_delete_message`; never `uidFrom` |
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
-| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)`, `packId` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
+| the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)`, `packId`, and `gifId` inside `gif` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
 | a phone call in a chat | `phoneCall` | `{missed, reason, video, duration}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
 | what a message shows | `media`, `file`, `link`, `contact`, `location`, `bank`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
@@ -2159,7 +2212,7 @@ stay unverified here; another account may have the flag.
 | Endpoint | Result |
 |---|---|
 | `convlabel/manage/{add,update,delete,reorder}` | built (`label-add`, `label-update`, `label-delete`, `label-reorder`) and all four seen working live on a throwaway label; the account's settings select exactly these (`update_label_version` 2) |
-| `message/gif`, `group/gif` | built (`gif-send`, `gif-send-group`), seen working in the disposable group and in the Companion DM; the arguments are what the GIF picker's result carries |
+| `message/gif`, `group/gif` | built (`gif-send`, `gif-send-group`), seen working in the disposable group and in the Companion DM; the arguments are what the GIF picker's result carries. `sendGif` (4.9.0, `zalo_send_message` `gif`) sends the same with `src` 1 (the picker over the message box) and the conversation's `ttl`; Zalo's GIF send has no field for a text or a quote |
 | `friendboard/reorder` | built (`pin-reorder-1on1`), seen working on the Companion DM (two pins reordered, then removed) |
 | `aifeatures/voice2text` | built (`voice-to-text`): the answer is only a request id; the text arrives as a `601` control `voice2text/convert_finish {req_id, err, text, url, has_more}` (the first real unknown action `unknown-acts.json` ever caught). `src/core/voice-text.js` keeps it in `voice-text.json` (both daemons, identically), and the local read `voice-transcript` returns it. Seen end to end |
 | `conv/blocksharing/{getConvers,updateConvers}` | the list read answers; the write answers 829 "zBusiness accounts only" on this account |
@@ -2467,7 +2520,9 @@ The second round (same day) closed what was left:
   `INDEXED BY` (SQLite prefers another index otherwise) only when it exists, for the queue across every conversation.
   300,000 made-up rows in memory, median of 9, a page of 500, old / index: 75,000 missing 48 / 0.9 ms, a later page 50 /
   0.6 ms, a recent period 45 / 0.6 ms; 75 missing 44 / 0.1 ms, 41 / 0.1 ms, 49 / 0.01 ms; 75 missing beside 75,000 gone
-  40 / 3 ms, 40 / 1.9 ms, 44 / 0.2 ms. Built in 40-70 ms there; one statement, so a live write waits for it once.
+  40 / 3 ms, 40 / 1.9 ms, 44 / 0.2 ms. Built in 40-70 ms there; one statement, so a live write waits for it once. The
+  worker reads the messages through first, in steps without the lock (`readMessagesAhead`), so the statement does not
+  wait for a slow disk. A live message whose write still found the database busy is stored again (`againWhenBusy`).
 
 **The timing tests on a loaded host** (2026-12-02, replaced 2026-12-26). An idle event loop on a busy host is held now
 and then for 400-1200 ms (once 2 s), so a fixed 500 ms budget failed on unchanged code. The next form, the stage's
@@ -2654,6 +2709,14 @@ was done (items are the audit's ZP numbers):
   kind is the word `media`, `file` or `link` (the refused tries sent numbers), the list of My Documents has its own
   host, and a 1-1 conversation has no such list. No live account has answered them yet, so they are `verified: false`;
   Zalo switches the group gallery on by server setting. Owed: one run of each on the test account.
+- **A conversation's gallery (2026-12-28, `src/core/gallery.js`).** On a live account `group-media` answered and
+  `mydocs-media` with kind `file` was HTTP 404. Path, method and parameters are Zalo's; what differed is that Zalo asks
+  the next host of the service map after any HTTP 4xx/5xx, so these reads have `swapHosts` now. Whether a second host
+  answers is not proven yet; when none does, the conversation's older messages are read instead. Zalo lists GIFs in no
+  gallery; ours keeps them with the photos. The index is a table of its own (`message_gallery`, a row per message and
+  kind), kept by triggers and filled by the search index's worker, 500 messages a step, never when a database opens;
+  until then a page walks at most 4,000 messages. Not a `CREATE INDEX`: that is one statement with the write lock held
+  (2.5 s for 420,000 messages on an SSD), and a live write waits for it on the daemon's thread, 5 s at most.
 
 ## Controls with no handler: handled, or known to need nothing (v3.0, 2026-11-10)
 
@@ -2771,8 +2834,8 @@ that only had the MCP tools, and Antigravity's shared 20k-token budget for skill
   for the `zalo_*` MCP tools, frontmatter `name` = the folder name, a `description` that says when to use it, short
   `references/*.md` only where a list is long. They ship in npm (`files`), `zalo-mcp init --skills` installs them into
   `.claude/skills` (Claude Code) and `.agents/skills` (Codex, Antigravity), and a later engine serves them over MCP
-  with the skills extension. `zalo-cli` is the skill for shell use; it carries the OpenClaw `metadata`, so ClawHub
-  publishes that folder (slug `zalo-agent`).
+  with the skills extension. `zalo-cli` is the skill for shell use. No skill is published to ClawHub
+  (owner, 2026-12-28: support removed).
 - **`zalo-cli` is never served over MCP** (owner, 2026-12-22: keep the task skills, but the CLI skill over MCP would
   repeat the `zalo_*` tools as shell commands). Its frontmatter metadata says `"mcp": "false"`;
   `src/mcp/server-extensions.js` (`servedOverMcp`, `mcpSkillFiles`) leaves such a skill out of `skills/list` and

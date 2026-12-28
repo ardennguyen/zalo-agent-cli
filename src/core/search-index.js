@@ -7,12 +7,20 @@
  * then refused with how far the build is.
  *
  * The same thread then builds the index the attachment download queue reads (src/core/db.js `buildQueueIndex`); until it
- * is there the queue is read the old way.
+ * is there the queue is read the old way. Last comes the index of a conversation's pictures, files and links
+ * (`buildGalleryIndex`), in short steps like the search's.
  *
  * One builder per process (a daemon serves one account).
  */
 import { Worker } from "node:worker_threads";
-import { configureSearchIndex, ensureSearchIndex, isDbOpen, queueIndexReady, writerSecrets } from "./db.js";
+import {
+    configureSearchIndex,
+    ensureSearchIndex,
+    galleryIndexReady,
+    isDbOpen,
+    queueIndexReady,
+    writerSecrets,
+} from "./db.js";
 import { startHeartbeat } from "./worker-heartbeat.js";
 
 /** How long a search waits for the index being built before it is refused, by default. */
@@ -41,7 +49,7 @@ function indexReady() {
  * @param {(line: string) => void} [o.log]
  * @param {URL|string} [o.workerUrl] - the builder's entry (tests may bring their own)
  * @param {number} [o.stepMs] - how long one step of the builder may run
- * @returns {{ready: Promise<boolean>, queue: Promise<boolean>, state: () => {state: string, phase?: string, done?: number, total?: number|null,
+ * @returns {{ready: Promise<boolean>, queue: Promise<boolean>, gallery: Promise<boolean>, state: () => {state: string, phase?: string, done?: number, total?: number|null,
  *   error?: string}, stop: () => Promise<void>}}
  */
 export function startSearchIndexBuilder({
@@ -52,9 +60,9 @@ export function startSearchIndexBuilder({
     configureSearchIndex({ budgetMs: 0 });
     if (current) return current;
     const searchDone = !isDbOpen() || indexReady();
-    if (!isDbOpen() || (searchDone && queueIndexReady())) {
+    if (!isDbOpen() || (searchDone && queueIndexReady() && galleryIndexReady())) {
         const yes = Promise.resolve(true);
-        current = { ready: yes, queue: yes, state: () => ({ state: "ready" }), stop: async () => {} };
+        current = { ready: yes, queue: yes, gallery: yes, state: () => ({ state: "ready" }), stop: async () => {} };
         return current;
     }
     const db = writerSecrets();
@@ -65,6 +73,7 @@ export function startSearchIndexBuilder({
         current = {
             ready: no,
             queue: Promise.resolve(false),
+            gallery: Promise.resolve(false),
             state: () => ({ state: "inline" }),
             stop: async () => {},
         };
@@ -75,7 +84,7 @@ export function startSearchIndexBuilder({
         workerData: { db, heartbeat: beat.buffer, ...(Number.isFinite(stepMs) && { stepMs }) },
     });
     worker.unref();
-    // An index complete before this start: searches do not wait, only the download queue's index is built.
+    // An index complete before this start: searches do not wait, only the other indexes are built.
     let status = searchDone ? { state: "ready" } : { state: "building", phase: "fold", done: 0, total: null };
     let settle;
     const ready = new Promise((r) => {
@@ -85,6 +94,10 @@ export function startSearchIndexBuilder({
     let settleQueue;
     const queue = new Promise((r) => {
         settleQueue = r;
+    });
+    let settleGallery;
+    const gallery = new Promise((r) => {
+        settleGallery = r;
     });
     const finish = (ok, error) => {
         if (status.state !== "building") return;
@@ -111,6 +124,12 @@ export function startSearchIndexBuilder({
                 `[media] the download queue's index could not be built (${m.queueError}); the queue is read without it`,
             );
             settleQueue(false);
+        } else if (m?.galleryReady) {
+            log("[media] the index of pictures, files and links is built");
+            settleGallery(true);
+        } else if (m?.galleryError) {
+            log(`[media] the index of pictures, files and links could not be built (${m.galleryError})`);
+            settleGallery(false);
         }
     });
     worker.on("error", (e) => finish(false, e?.message || String(e)));
@@ -118,11 +137,13 @@ export function startSearchIndexBuilder({
         beat.stop();
         finish(false, `exit ${code}`);
         settleQueue(false);
+        settleGallery(false);
     });
     if (!searchDone) log("[search] building the search index beside the daemon");
     current = {
         ready,
         queue,
+        gallery,
         state: () => ({ ...status }),
         async stop() {
             beat.stop();

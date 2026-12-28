@@ -257,6 +257,21 @@ describe("admin API: reading and changing the policy", () => {
         assert.equal(u.body.accounts[0].total, 42);
     });
 
+    it("GET /usage?media=days asks for the media of each day; without it, and with another value, it does not", async () => {
+        const asked = [];
+        const base = await start({
+            usage: ({ mediaDays }) => {
+                asked.push(mediaDays);
+                return { accounts: [{ accountId: OWN, ...(mediaDays ? { mediaByDay: [] } : {}) }] };
+            },
+        });
+        assert.deepEqual((await call(base, "/usage", { token: ADMIN_TOKEN })).body, { accounts: [{ accountId: OWN }] });
+        const days = await call(base, "/usage?media=days", { token: ADMIN_TOKEN });
+        assert.deepEqual(days.body, { accounts: [{ accountId: OWN, mediaByDay: [] }] });
+        assert.equal((await call(base, "/usage?media=hours", { token: ADMIN_TOKEN })).status, 400);
+        assert.deepEqual(asked, [false, true]);
+    });
+
     it("GET /usage waits for a usage that answers later (a daemon's cache), and a failed one is 500", async () => {
         const later = await start({
             usage: async () => {

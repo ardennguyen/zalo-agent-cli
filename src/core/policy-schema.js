@@ -279,9 +279,14 @@ export const POLICY_KEYS = Object.freeze({
     "quota.graceDays": { check: wholeNumber(0, 3650) },
     "quota.warnAt": { check: fraction },
     "quota.purgeOrder": { check: oneOf(["media-first"]) },
+    // Freeing space over a limit (src/core/storage-quota.js): messages too, and how many days of media always stay.
+    "quota.purgeMessages": { check: bool },
+    "quota.keepMediaDays": { check: wholeNumber(0, 3650) },
     "quota.minFree": { check: reserve },
     "retention.messages": { check: keepOrDays },
     "retention.media": { check: keepOrDays },
+    // Files no message uses (src/core/media-leftovers.js).
+    "retention.leftovers": { check: keepOrDays },
     "retention.outboxDead": {
         check: (v) =>
             parseDays(v) ? { value: `${parseDays(v)}d` } : { error: 'is not a number of days (e.g. "30d")' },

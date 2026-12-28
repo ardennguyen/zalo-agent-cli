@@ -122,6 +122,7 @@ import {
     describeAccountState,
 } from "../core/account-state.js";
 import {
+    againWhenBusy,
     storeLiveMessage,
     refreshLiveMessageIdentities,
     storeLiveReaction,
@@ -210,11 +211,11 @@ import {
     checkDiskRoom,
     describeQuotaEvent,
     describeStorage,
-    describeStorageAsync,
     quotaSystemEvent,
     startStorageJobs,
     startUsageCache,
 } from "../core/storage-quota.js";
+import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, groupGoneSystemEvent, setGroupGoneSink } from "../core/group-exit.js";
 import { daemonConversationGoneSink, setConversationGoneSink } from "../core/conversation-gone.js";
@@ -222,7 +223,7 @@ import { ZaloNotifier } from "../mcp/notifier.js";
 import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
-import { nameFor, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
+import { nameFor, noteGroupPictures, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
 import { onNamesLearned } from "../core/stored-names.js";
 import { startDeferredNames } from "../core/sync-v2/deferred-names.js";
 import { messageExtras } from "../core/message-extras.js";
@@ -952,6 +953,11 @@ export function registerMCPCommands(program) {
                 dbBytes: () => dbUsedBytes(),
                 log: (l) => console.error(`[mcp] ${l}`),
             });
+            const usageNow = createUsageAnswer({
+                ownId: activeAcc.ownId,
+                mediaRoot: MEDIA_DIR || config.media?.downloadDir || null,
+                config,
+            });
 
             // The runtime policy (src/core/policy-store.js): read now, watched for file drops, changed live by the admin
             // API and `policy set`. A policy file that cannot be used stops the start: it is never replaced by defaults.
@@ -1281,18 +1287,7 @@ export function registerMCPCommands(program) {
                         mtls: Boolean(adminCa),
                         publicUrl: publicUrl.publicUrl,
                         // From the usage cache: answered at once, `usage.measuredAt` / `usage.stale` say how old.
-                        usage: async () => ({
-                            accounts: [
-                                {
-                                    accountId: activeAcc.ownId,
-                                    ...(await describeStorageAsync(activeAcc.ownId, {
-                                        mediaRoot: MEDIA_DIR || config.media?.downloadDir,
-                                        dbBytes: dbUsedBytes(),
-                                        config,
-                                    })),
-                                },
-                            ],
-                        }),
+                        usage: async (o) => ({ accounts: [await usageNow(o)] }),
                         effectiveExtra: (id) => {
                             const st = describeStorage(id);
                             return { quota: st.quota, retention: st.retention };
@@ -1544,8 +1539,15 @@ export function registerMCPCommands(program) {
                     nameCache?.set?.(event.threadId, { gone: true, leftAt: event.leftAt, goneReason: event.reason });
                 } else nameCache?.drop?.(event.threadId);
             });
+            // The config this server started with, read again before anything is deleted.
+            const storageConfigProblem = () => {
+                const base = readMCPConfig(opts.config);
+                const own = { accountId: activeAcc.ownId, accountDir, explicitConfigPath: opts.config };
+                return base.problem ?? resolveAccountMCPConfig(base.config, own).problem;
+            };
             const storageJobs = startStorageJobs({
                 ownId: activeAcc.ownId,
+                configProblem: storageConfigProblem,
                 mediaRoot: MEDIA_DIR || config.media?.downloadDir || null,
                 emit: (event) => {
                     console.error(`[mcp] ${describeQuotaEvent(event)}`);
@@ -1555,6 +1557,14 @@ export function registerMCPCommands(program) {
                 log: (l) => console.error(`[mcp] ${l}`),
                 purgeOutboxDead: (cutoff) => purgeDeadDeliveries(accountDir, cutoff),
                 usageCache,
+            });
+            // `db purge-media` (src/core/media-purge.js): never beside a quota pass.
+            const mediaPurge = createMediaPurgeRunner({
+                ownId: activeAcc.ownId,
+                configProblem: storageConfigProblem,
+                usageCache,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[mcp] ${l}`),
             });
             // account_state (src/core/account-state.js): one word per change, to the webhook, the live buffer and
             // /status, the same as `listen`; detail.presence is the mode presence runs in.
@@ -2283,7 +2293,7 @@ export function registerMCPCommands(program) {
                 api.onClientId = (id) => buffer.engineIds.note(id);
                 health.attach(api.listener);
                 daemonAliases.attach(api.listener);
-                api.listener.on("message", (msg) => {
+                api.listener.on("message", function onMessage(msg, tries = 0) {
                     // A message Zalo re-sent (534) that is already stored was buffered when it was stored; self-heal
                     // owns re-pushes, so it is not buffered or posted twice.
                     if (selfHeal.isRepeatedRepush(msg)) return;
@@ -2301,6 +2311,7 @@ export function registerMCPCommands(program) {
                     // buffered as one for an agent to read.
                     if (stored.removal) {
                         const r = stored.removal;
+                        if (againWhenBusy(r, tries, (n) => onMessage(msg, n))) return;
                         clientEvents.deleted(msg, r);
                         if (r.stored && r.conversation)
                             console.error(
@@ -2311,9 +2322,11 @@ export function registerMCPCommands(program) {
                         return;
                     }
                     if (!stored.stored) {
-                        console.error(`[mcp] message not stored: ${stored.reason}`);
+                        const later = againWhenBusy(stored, tries, (n) => onMessage(msg, n));
+                        console.error(`[mcp] message not stored${later ? " yet" : ""}: ${stored.reason}`);
                         return;
                     }
+                    if (stored.removed) return;
                     refreshLiveMessageIdentities(api, msg, {
                         onSelfName,
                         nameCache,
@@ -2393,8 +2406,9 @@ export function registerMCPCommands(program) {
                 // Never stored; only a chat client hears of it (`clientEvents`).
                 api.listener.on("typing", (t) => clientEvents.typing(t));
 
-                api.listener.on("undo", (u) => {
+                api.listener.on("undo", function onUndo(u, tries = 0) {
                     const r = storeLiveUndo(u);
+                    if (againWhenBusy(r, tries, (n) => onUndo(u, n))) return;
                     if (!r.stored && r.reason) console.error(`[mcp] recall not applied: ${r.reason}`);
                     // The cache is updated above whatever happens next; this is what an agent
                     // sees. A recall used to stop at the cache, so a waiter on
@@ -2449,6 +2463,8 @@ export function registerMCPCommands(program) {
                         return;
                     }
                     storeGroupEventRow(event, { ownId: activeAcc.ownId });
+                    if (event?.data?.fullAvt || event?.data?.avt)
+                        noteGroupPictures({ [String(event.threadId)]: event.data });
                     const groupName = typeof event?.data?.groupName === "string" ? event.data.groupName.trim() : "";
                     if (groupName && event?.threadId !== undefined && event?.threadId !== null) {
                         const tid = String(event.threadId);
@@ -2753,6 +2769,10 @@ export function registerMCPCommands(program) {
                         onPurge: async ({ dryRun }) => ({
                             report: await storageJobs.runNow({ dryRun: dryRun !== false }),
                         }),
+                        // `db purge-media`: the oldest stored media alone.
+                        onMediaPurge: (p) => mediaPurge.serve(p),
+                        // The fleet controller's usage route: what this server's admin API answers.
+                        onUsage: async (p) => ({ account: await usageNow(p) }),
                         // `presence status|wake|park|resume`, and the fleet controller's relay.
                         onPresence: (p) => daemonPresence.serve(p),
                         // The console's routing requests (claims, the staff inbox, routing events).

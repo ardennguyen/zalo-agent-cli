@@ -197,6 +197,10 @@ describe("the Behaviour rules on the tools that act in a conversation", () => {
         // Forwarding a message out of a conversation outside the message's, into it.
         const fwd = await call("zalo_forward_message", { msgId: "7100000000002", threadId: MINE });
         assert.equal(outside(fwd), true, fwd.error);
+        // An album is checked picture by picture: one of another conversation refuses it all.
+        const album = ["7100000000001", "7100000000002"];
+        const fwdAll = await call("zalo_forward_message", { msgIds: album, threadId: MINE });
+        assert.equal(outside(fwdAll), true, fwdAll.error);
         assert.deepEqual(calls, []);
     });
 

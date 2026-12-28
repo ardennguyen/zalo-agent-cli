@@ -234,6 +234,20 @@ export function mayHaveOlder(api, threadId, threadType, { now = Date.now() } = {
 }
 
 /**
+ * Why asking for messages older than the oldest cached one of a conversation would bring none, as Zalo just said; null
+ * when it has not said so, or that was too long ago.
+ *
+ * @param {object} api
+ * @param {string} threadId
+ * @param {{now?: number}} [opts]
+ * @returns {"none"|"withheld"|"kept-out"|null}
+ */
+export function olderEnd(api, threadId, { now = Date.now() } = {}) {
+    const thread = String(threadId);
+    return knownEnd(api, thread, getOldestCachedMsgId(thread), now);
+}
+
+/**
  * Ask Zalo for the messages of a conversation older than the oldest cached one, and cache them: one page, as Zalo asks
  * for one when a person scrolls up past what the device holds. A 1-1 conversation is never asked for (Zalo keeps no
  * history of it that a client can read). An answer that nothing older follows is remembered for {@link OLDER_END_MS},

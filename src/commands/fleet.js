@@ -49,11 +49,14 @@ import {
     writablePaths,
 } from "../core/fleet-templates.js";
 import { createFleetController } from "../core/fleet-controller.js";
+import { createFleetExports } from "../core/fleet-export.js";
+import { createAccountUsage } from "../core/fleet-usage.js";
 import { accountsDirOf } from "../core/fleet-account-data.js";
 import {
     LEASE_STATE_FILE_ENV,
     createLeaseReconciler,
     leaseFileOf,
+    leaseHeldHere,
     readFence,
     readLeases,
     writeLeaseState,
@@ -965,6 +968,18 @@ export function registerFleetCommands(program) {
                 maxRunning: Number(process.env.ZALO_FLEET_JOBS) || DEFAULT_MAX_RUNNING,
                 log,
             });
+            // Exports of stopped accounts (src/core/fleet-export.js): built by a child, handed out here.
+            const exports = createFleetExports({
+                runCli: (args, o) => runSelf(args, o),
+                isRunning: (id) => getDaemonStatus(getAccountDir(id)).running,
+                trustedProxies: resolveTrustedProxies({ config, env: process.env }),
+                log,
+            });
+            exports.sweep(
+                listAccounts()
+                    .map((a) => a.ownId)
+                    .filter((id) => leaseHeldHere(id)),
+            );
             const controller = createFleetController({
                 driver,
                 listAccounts: () => listAccounts().map((a) => ({ ownId: a.ownId })),
@@ -1000,6 +1015,12 @@ export function registerFleetCommands(program) {
                     held: (ownId) => readStopHold(getAccountDir(ownId)),
                 },
                 jobs,
+                exports,
+                usageOf: createAccountUsage({
+                    relay: (ownId, path, params, o) => callViaDaemon(getAccountDir(ownId), path, params, o),
+                    runCli: (args) => runSelf(args),
+                    isRunning: (id) => getDaemonStatus(getAccountDir(id)).running,
+                }),
                 host: createHostMetrics(),
                 describe: (ownId) => ({
                     ...accountIdentity(ownId),
@@ -1039,7 +1060,14 @@ export function registerFleetCommands(program) {
                 agentHashes: agentTokenHashes(envDir),
                 qrPages: qr,
                 // An account with no figure yet is measured with async calls: the controller's loop stays free.
-                usage: () => hostUsageAsync(listAccounts().map((a) => a.ownId)),
+                usage: ({ mediaDays } = {}) => {
+                    if (mediaDays)
+                        throw Object.assign(new Error("media=days is per account: GET /accounts/<ownId>/usage"), {
+                            status: 400,
+                            code: "MEDIA_DAYS_PER_ACCOUNT",
+                        });
+                    return hostUsageAsync(listAccounts().map((a) => a.ownId));
+                },
                 accessApi: createAccessApi({ config, accountEnv, log }),
                 log,
             });

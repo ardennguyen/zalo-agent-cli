@@ -324,6 +324,14 @@ export const GUARDS = Object.freeze({
             "downloaded media, then the oldest messages (with their search entries), and dead webhook deliveries past " +
             "retention.outboxDead; purged messages are never restored by a later sync or history fetch",
     },
+    "db.purgeMedia": {
+        cli: "db purge-media",
+        mcp: null,
+        irreversible: true,
+        what: (t) =>
+            `delete the oldest stored photos and files of account ${t.ownerId ?? "(active)"}, those of messages before ` +
+            `${t.before}, until ${t.maxBytes} bytes are freed; the messages and their text stay`,
+    },
     "fleet.purge": {
         cli: "fleet purge",
         mcp: null,

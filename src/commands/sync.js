@@ -1,4 +1,5 @@
 import { basename, join } from "path";
+import { noteCloudPlan } from "../core/cloud-proof.js";
 import { getApi } from "../core/zalo-client.js";
 import { getActive, updateAccountName } from "../core/accounts.js";
 import { getAccountDir } from "../core/credentials.js";
@@ -1824,6 +1825,7 @@ export async function openCloudSource(api, opts, ownId, deps = {}) {
             new Promise((_, reject) => setTimeout(() => reject(new Error("no answer in 30 s")), PLAN_CHECK_MS).unref()),
         ]);
         planCode = summarizeCloudQuota(usage ?? {}, {}).planCode;
+        noteCloudPlan(planCode);
     } catch (e) {
         error(`Could not read the account's zCloud plan: ${e.message}`);
         return null;

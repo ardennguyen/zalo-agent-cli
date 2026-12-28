@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { checkAgents, markFor, agentForCredential, defaultMark } from "../../src/core/routing-policy.js";
 import { validatePolicy } from "../../src/core/policy-schema.js";
+import { SERVER_INSTRUCTIONS } from "../../src/mcp/instructions.js";
 import {
     PRESENCE_FILE,
     agentsReport,
@@ -184,6 +185,16 @@ describe("the caller", () => {
         assert.match(text, /You are Dev \(agent `dev`\)/);
         assert.match(text, /"🤖 Dev:"/);
         assert.match(text, /Other agents on this account: AI, Claude, Quiet/);
+        // A client cuts the instructions at 4,096 characters: with a bot too, whose rights it acts with is not cut off.
+        const withBot = inboxInstructions(resolveCaller({ credential: "apikey:0123456789ab" }, routing), routing, [
+            "b",
+        ]);
+        const rule = `${SERVER_INSTRUCTIONS}\n${withBot}`.slice(0, 4096);
+        assert.match(
+            rule,
+            /pass `forMsgId` in every tool call you make for it: you then act with that sender's rights/,
+        );
+        assert.match(withBot, /BOT_NO_CONTACT/);
         const lost = inboxInstructions(resolveCaller({ credential: "open" }, routing), routing);
         assert.match(lost, /not bound to an agent/);
         assert.equal(

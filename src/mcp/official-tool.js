@@ -7,6 +7,9 @@
  * tool's command list, arguments and options are the CLI's. A guarded command (src/core/confirm-guard.js) is settled
  * here first, through the server's confirm mode, and then run with `--yes`.
  *
+ * The official logins lie in one folder of the machine (`ZALO_OA_DIR`), whichever account the server is for. On a host
+ * that serves several users an account reaches only the logins the operator gave it (./official-logins.js).
+ *
  * The commands left out (OFFICIAL_CLI_ONLY) are the ones that take a secret as input, open a browser login, or run a
  * long-lived server; tests/unit/mcp-cli-parity.test.js holds every other one to an entry in the tool's list.
  */
@@ -21,6 +24,7 @@ import { registerSocialCommands } from "../commands/social.js";
 import { registerBotCommands } from "../commands/bot.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { fileSourceSchema } from "./file-input.js";
+import { allowedOfficialLogins, officialLoginRefusal } from "./official-logins.js";
 
 /**
  * Official commands with no MCP counterpart, and why. Mirrored in skills/zalo-cli/references/mcp-tools.md and
@@ -35,6 +39,27 @@ export const OFFICIAL_CLI_ONLY = Object.freeze({
     "social login": "an OAuth login in the user's browser on a local callback port",
     "bot login": "takes the Zalo Bot's token: credentials never pass through an agent",
     "bot webhook set": "takes or makes the webhook secret: secrets never pass through an agent",
+});
+
+const CONSULTATION_COST =
+    "Can cost money: Zalo sends a consultation message free only within 48 hours of the person's last interaction with " +
+    "the Official Account. After that it uses up the OA package's paid messages or is charged.";
+const ZBS_COST = "Costs money: Zalo charges ZBS template messages, by the template's price (`zbs template detail`).";
+const GROUP_COST = "Can cost money, by the Official Account's group chat package and Zalo's price list.";
+
+/** The commands that send what Zalo may charge for, and what the tool says about it. The guarded ones say it there. */
+export const OFFICIAL_COST = Object.freeze({
+    "oa msg text": CONSULTATION_COST,
+    "oa msg image": CONSULTATION_COST,
+    "oa msg gif": CONSULTATION_COST,
+    "oa msg file": CONSULTATION_COST,
+    "oa msg sticker": CONSULTATION_COST,
+    "oa msg request-info": CONSULTATION_COST,
+    "oa msg anonymous": CONSULTATION_COST,
+    "oa group send": GROUP_COST,
+    "zbs send": ZBS_COST,
+    "zbs uid": ZBS_COST,
+    "zbs journey send": ZBS_COST,
 });
 
 /** Options a caller never sets through `options`: the tool's own inputs answer for them. */
@@ -138,6 +163,7 @@ export function describeOfficial(path, cmd) {
                 ...(o.defaultValue !== undefined && typeof o.defaultValue !== "boolean" && { default: o.defaultValue }),
             })),
         ...(cmd.zaloGuard && { guarded: true }),
+        ...(OFFICIAL_COST[path] && { cost: OFFICIAL_COST[path] }),
         ...(officialFileParams(cmd).size && { fileArgs: [...officialFileParams(cmd).keys()] }),
     };
 }
@@ -289,13 +315,23 @@ export function officialMeta() {
  * @param {{ok: Function, err: Function, gate: Function}} ctx - the reply wrappers and the guard (mcp-tools.js)
  * @param {{run?: typeof runOfficialCli, accountBots?: {slugs: () => string[], me: (slug: string) =>
  *   Promise<object|null>}|null}} [deps] - the runner (tests pass a fake); the account's own linked Zalo Bots (`bot me`
- *   on one of them reads it through the account's bot store, not the CLI's)
+ *   on one of them reads it through the account's bot store, not the CLI's); `logins` says which stored official logins
+ *   this account may use (null: all of them)
  * @returns {(args: object, extra?: object) => Promise<object>}
  */
-export function officialTool(ctx, { run = runOfficialCli, accountBots = null } = {}) {
+export function officialTool(
+    ctx,
+    { run = runOfficialCli, accountBots = null, logins = () => allowedOfficialLogins(null) } = {},
+) {
     return async ({ command, args = [], options = {}, fileArgs, confirm, dryRun, ticket } = {}, extra) => {
         const commands = officialCommands();
-        if (!command) return ctx.ok({ commands: [...commands].map(([p, c]) => describeOfficial(p, c)) });
+        if (!command) {
+            const allowed = logins();
+            return ctx.ok({
+                ...(allowed && { logins: allowed }),
+                commands: [...commands].map(([p, c]) => describeOfficial(p, c)),
+            });
+        }
         const cmd = commands.get(command);
         if (!cmd) return ctx.err(`Unknown official command '${command}'. Omit command to list them.`);
         if (command === "bot me" && accountBots) {
@@ -356,7 +392,7 @@ export function officialTool(ctx, { run = runOfficialCli, accountBots = null } =
         const out = await ctx.files.run(items, "fileArgs", async (files) => {
             const result = await runWith(files.map((f) => f.path));
             // Used by a command that succeeded: an uploaded file goes now (an official upload is no message here).
-            if (!result?.isError) ctx.files.consume?.(files, { needsRecord: false });
+            if (!result?.isError && dryRun !== true) ctx.files.consume?.(files, { needsRecord: false });
             return result;
         });
         return out.fileError ? ctx.err(out.fileError) : out;
@@ -393,6 +429,9 @@ export function officialTool(ctx, { run = runOfficialCli, accountBots = null } =
     async function runCommand(command, cmd, argList, opts, { confirm, dryRun, ticket }, extra) {
         const built = officialArgv(command, cmd, argList, opts);
         if (built.error) return ctx.err(built.error);
+        const refused = officialLoginRefusal(command, cmd, built.opts, logins());
+        if (refused) return ctx.err(refused);
+        const cost = OFFICIAL_COST[command];
 
         const guard = cmd.zaloGuard;
         if (guard) {
@@ -401,16 +440,18 @@ export function officialTool(ctx, { run = runOfficialCli, accountBots = null } =
             const held = await ctx.gate(guard.key, target, { confirm, dryRun, ticket }, extra, { applies });
             if (held) return held;
             built.argv.splice(built.argv.indexOf("--"), 0, "--yes");
+        } else if (dryRun === true && cost) {
+            return ctx.ok({ dryRun: true, command, wouldDo: `run '${command}' (nothing was sent)`, cost });
         } else if (dryRun === true) {
             return ctx.err(
-                `dryRun previews only the guarded commands, and '${command}' is not one: nothing was done. Call it ` +
-                    "again without dryRun to do it.",
+                "dryRun previews only the guarded commands and the sends that can cost money, and " +
+                    `'${command}' is not one: nothing was done. Call it again without dryRun to do it.`,
             );
         }
 
         const r = await run(built.argv);
         const reply = parseReply(r.stdout);
-        if (r.code === 0) return ctx.ok({ command, result: reply ?? (r.stdout.trim() || null) });
+        if (r.code === 0) return ctx.ok({ command, result: reply ?? (r.stdout.trim() || null), ...(cost && { cost }) });
         if (r.killed) return ctx.err(`'${command}' did not finish within ${RUN_TIMEOUT_MS / 60000} minutes.`);
         const why =
             (reply && typeof reply === "object" && reply.error) ||

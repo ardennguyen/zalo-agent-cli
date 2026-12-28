@@ -88,9 +88,25 @@ zalo-agent msg history <ID> -t 1 --no-cache             # Group: page Zalo's sto
 zalo-agent msg history <ID> --scan                      # DM: also scan the socket's old messages (off by default: no 1-1 server history)
 ```
 Reactions: `:>` haha · `/-heart` heart · `/-strong` like · `:o` wow · `:-((` cry · `:-h` angry
-Also on `send`: `--markdown` (real Markdown: bold, italic, `#` headings, `-` bullets, `>` quotes, links — Zalo shows typed `**bold**` and `- item` as typed, so without a conversion an agent's Markdown arrives raw; `zalo_send_message` converts by default, `format: "plain"` opts out, `ZALO_SEND_FORMAT` sets the default), `--md` (the older markdown-like syntax), `--style start:len:style`, `--styles <json>` and `--mentions <json>` (ranges as `msg history --json` returns them; the text goes as written), `--react <icon>` (auto-react to the message just sent), `--quote <msgId>` (quote-reply), and `@[userId]` mention tokens in the message body.
+Also on `send`: `--markdown` (real Markdown: bold, italic, `#` headings, `-` bullets, `1.` `2.` lists, `>` indented lines, links, `{red}…{/red}` and the other tags — Zalo shows typed `**bold**` and `- item` as typed, so without a conversion an agent's Markdown arrives raw; `zalo_send_message` converts by default, `format: "plain"` opts out, `ZALO_SEND_FORMAT` sets the default), `--md` (only the marks inside a line: `**bold**`, `*italic*`, `__underline__`, `~~strike~~` and the tags), `--style start:len:style`, `--styles <json>` and `--mentions <json>` (ranges as `msg history --json` returns them; the text goes as written), `--react <icon>` (auto-react to the message just sent), `--quote <msgId>` (quote-reply), and `@[userId]` mention tokens in the message body.
 
 **`--urgency important|urgent`** marks a message the way the apps' Important/Urgent option does. **`me`** works as a threadId on any `msg` subcommand (My Documents); `me` with `-t 1` is refused. `msg send` writes nothing to `zalo.db` — a message you just sent is not quotable, forwardable or recallable until the listener sees its echo or a `msg history` fetch returns it.
+
+### Text formatting (`--markdown`)
+
+| Write | Zalo shows |
+|---|---|
+| `**x**`, `*x*`, `~~x~~` | bold, italic, struck through |
+| `{underline}x{/underline}` | underlined |
+| `{red}x{/red}`, `{orange}`, `{yellow}`, `{green}` | color |
+| `{small}x{/small}`, `{big}`, `{huge}` | size |
+| `# x`, `### x` | a large bold line, a bold line |
+| `- x` (two spaces in front for each level) | bullet |
+| `1. x`, `2. x` on consecutive lines | numbered list; any other number stays as typed |
+| `> x` | indented line |
+| `\*`, `\{` | the character itself |
+
+`msg history --json` gives a styled message's `styles`, and `markdown`: the same words in this syntax.
 
 ### Mentions (groups only, -t 1)
 ```bash

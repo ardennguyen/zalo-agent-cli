@@ -9,6 +9,79 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.8.0] — 2026-12-28
+
+#### Added
+
+- **Zalo's own tags in a message written as Markdown:** `{red}text{/red}`, `{orange}`, `{yellow}`, `{green}`, `{big}`,
+  `{huge}`, `{small}` and `{underline}`. They hold each other and Markdown, may run over several lines, and one that is
+  not closed stays as typed. The older `{red:text}` still works and may hold another tag. A backslash keeps a character:
+  `\{`, `\*`.
+
+- **An assistant can read a list.** Zalo keeps bullets, numbers and styles beside a message's text, so `text` alone does
+  not show them. A styled message now also has `markdown`, the same words with their lists and styles written in, in the
+  syntax `zalo_send_message` takes: in `zalo_get_history`, `zalo_get_messages`, `zalo_wait_for_message`, the webhook and
+  `msg history --json`. `text` and `styles` do not change, and a message without styles has no such field.
+
+- An assistant learns the tags and `markdown` from the server's instructions, the tool texts and the `zalo-messaging`
+  skill, which has a new page with every mark, code and limit (`references/formatting.md`). On an account with agents and
+  a Zalo Bot, the rule about whose rights an agent acts with now comes before the bot's lines, so a client that cuts the
+  instructions at 4,096 characters keeps it.
+
+- **Older messages of a group over MCP.** `zalo_get_history` with `before` past the oldest cached message now asks Zalo
+  for one older page, stores it and returns it, as Zalo does when you scroll up (groups and My Documents; Zalo keeps no
+  history of 1-1 chats). `hasMore` says whether to go on, `note` why it stopped, and `olderOnZalo: true` on an answer
+  from the cache that there may be more. Until now such a call fetched the group's newest messages again.
+- **`zalo_official` says when a send can cost money:** `cost` in the command list and in the answer, for messages of an
+  Official Account, group messages and ZBS templates. `dryRun: true` on them shows it and sends nothing.
+- **`ZALO_OFFICIAL_LOGINS`** (`ZALO_OFFICIAL_LOGINS_<ownId>` for one account): which stored official logins an account's
+  `zalo_official` may use, e.g. `oa:shop1,bot:helper`, or `none`.
+
+#### Changed
+
+- **Numbered lists.** Consecutive lines typed 1., 2., 3. become Zalo's own numbered list in `zalo_send_message` and
+  `msg send --markdown` (and for a Zalo Bot), with lists inside their items. Any other number stays as you typed it, and
+  so do the numbers of a caption and of a text too long for one message, since Zalo counts each message from 1.
+- **A `> quote` is indented**, one level for each `>` (before, the `>` was removed and nothing showed). A line that
+  starts with two spaces under a list item is indented under it, a list goes three levels deep under the first as in Zalo, and a code block
+  keeps its indent.
+- **One rule for every caption, as Zalo has it** (`zalo_send_message`): Markdown in the caption of a video, a link or a
+  transfer QR is converted too, not only in that of files. A caption has no styles at Zalo, so styled words go out first
+  as a message of their own, then the content without a caption; words without styles stay the caption (of several files,
+  or of a file that is not a photo, they go first as before). For a video, a link and a QR the reply's `msgId` is the
+  content's and `parts` lists every message sent; for files `sent` lists the files, and `msgId` is that of the first
+  message sent. `styles` and `format: "markdown"` are now taken with a link and a QR. When the content fails after its
+  words went out, the error says so and gives their `msgId`.
+- **The Official Account login file is encrypted.** `oa-credentials.json` (app secret, access and refresh tokens) is
+  sealed with the machine's key provider, like the personal account's files. A plain file is sealed the first time a
+  command reads it; nothing is lost and no plain copy stays. Before you update:
+  - **An older version cannot read the sealed file.** Stop and update every program that uses the folder. To go back,
+    move `oa-credentials.json` and `keyring.json` away and run `oa login` on the older version.
+  - **A Linux server without a desktop keyring needs a key provider** (`docs/security.md` §4). Without one the `oa` and
+    `zbs` commands stop with an error and leave the file as it is. Cron jobs need the same key settings.
+  - **Back up `keyring.json` together with the file.**
+- **On a host that serves several users, `zalo_official` reaches no stored login until the operator assigns it** with
+  `ZALO_OFFICIAL_LOGINS_<ownId>`. Every account's agent could use every Official Account of the machine. A host counts as
+  one when it has files in `users/` or `tenants/`; on your own machine nothing changes.
+
+#### Fixed
+
+- One photo with a Markdown caption lost its styles, and list bullets vanished ("- a" arrived as "a"). The caption of
+  files longer than one message is now split instead of refused.
+- **A Zalo Bot's formatting** is converted by the engine now, like the account's own messages, and sent as `text_styles`:
+  the tags and an agent's mark in front of a heading or a list work, a cut at 2000 characters no longer breaks a mark in
+  two, and a styled text sent with a photo or file goes before it as its own message. When a later message of a split
+  text is refused, the error says which ones went out.
+- `msg send --md` put styles in the wrong place when two kinds were mixed (`*it* **b**` made nothing bold). It reads its
+  marks with the same code as `--markdown` now; `__x__` is still underline there, and lists, headings and links are still
+  left as typed. `--style` takes `huge`.
+- A color tag that held another one was cut at the first `}`: `{red:a {big:b} c}` showed `a {big:b c}`.
+- **The look for plaintext media no longer slows every request after a start.** It opened every media file with no rest
+  between slices, so an account with a hundred thousand files kept the daemon's thread busy for minutes, on every start.
+  It now rests between slices, and once every file was found sealed later starts skip it for 30 days
+  (`media-sealed.json` in the account's folder), unless the media
+  folders changed. A look that missed something (a drive not mounted, an unreadable folder) is not counted.
+
 ## [4.7.0] — 2026-12-28
 
 #### Added
@@ -2104,7 +2177,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.7.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.8.0...v3.0-dev
+[4.8.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.8.0
 [4.7.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.7.0
 [4.6.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.6.0
 [4.5.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.5.0

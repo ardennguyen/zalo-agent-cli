@@ -280,7 +280,7 @@ export function normalizeMessage(msg, info = null) {
             : null,
         // What this message replies to, so an agent can tell what "look at this" points at (bug-reports #8).
         replyTo: resolveReplyTo(quotedReply(data.quote), msg.threadId),
-        // What zalo_get_history says of it too, only when the message has it: `voice`, `sticker`, `styles`,
+        // What zalo_get_history says of it too, only when the message has it: `voice`, `sticker`, `styles`, `markdown`,
         // `mentions`, `phoneCall` (`call` is the sender's rule, set per agent), `forwarded`, `urgency`, ...
         ...messageExtras({ type: cls.type, text: cls.text, timestamp, raw_data: cls.raw }),
     };

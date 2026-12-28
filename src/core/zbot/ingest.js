@@ -228,11 +228,22 @@ export function normalizeBotUpdate({ bot, botId = null, update, now = Date.now()
  * @param {"dm"|"group"} [p.threadType]
  * @param {string} p.type - text, photo, file, voice, sticker
  * @param {string} [p.text]
+ * @param {object[]} [p.styles] - the text's styles, kept as a styled message of the account's own keeps them
  * @param {number} [p.timestamp]
  * @param {object|null} [p.sentBy] - the agent that sent it ({agent, name})
  * @returns {object}
  */
-export function botSentRow({ bot, botId, chatId, messageId, type, text = "", timestamp = Date.now(), sentBy = null }) {
+export function botSentRow({
+    bot,
+    botId,
+    chatId,
+    messageId,
+    type,
+    text = "",
+    styles = [],
+    timestamp = Date.now(),
+    sentBy = null,
+}) {
     const channel = { kind: "bot", bot, botId: str(botId), chatId: String(chatId), event: "sent" };
     return {
         msgId: botMsgId(bot, messageId),
@@ -242,7 +253,13 @@ export function botSentRow({ bot, botId, chatId, messageId, type, text = "", tim
         text,
         timestamp,
         type,
-        raw_data: { channel, sent: true, ...(sentBy ? { sentBy } : {}), attachments: [] },
+        raw_data: {
+            channel,
+            sent: true,
+            ...(sentBy ? { sentBy } : {}),
+            ...(styles.length ? { content: { title: text, params: JSON.stringify({ styles, ver: 0 }) } } : {}),
+            attachments: [],
+        },
         has_attachment: 0,
         msgStatus: null,
     };

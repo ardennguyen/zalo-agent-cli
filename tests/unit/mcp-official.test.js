@@ -4,24 +4,29 @@
  * reply or its error. The last test runs a real command in a child process, inside the sandbox.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
-import { describe, it, before } from "node:test";
+import { describe, it, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { GUARDS } from "../../src/core/confirm-guard.js";
 import {
     OFFICIAL_CLI_ONLY,
+    OFFICIAL_COST,
     officialArgv,
     officialCommands,
     officialMeta,
     officialTool,
 } from "../../src/mcp/official-tool.js";
+import { allowedOfficialLogins } from "../../src/mcp/official-logins.js";
+import { usersDir } from "../../src/core/policy-store.js";
 import { tool } from "./support/mcp-send-harness.js";
 import * as commander from "commander";
 
 const commanderOf = () => commander;
 
 /** The real tool on the real server wiring, with a fake runner that records each argv. */
-function harness(reply = { code: 0, stdout: '{"ok": true}', stderr: "" }, accountBots = null) {
+function harness(reply = { code: 0, stdout: '{"ok": true}', stderr: "" }, accountBots = null, logins) {
     const runs = [];
     const { tools } = tool();
     const registered = tools.get("zalo_official");
@@ -44,6 +49,7 @@ function harness(reply = { code: 0, stdout: '{"ok": true}', stderr: "" }, accoun
                 return reply;
             },
             accountBots,
+            logins,
         },
     );
     const call = async (args) => {
@@ -91,7 +97,7 @@ describe("zalo_official", () => {
         });
         assert.equal(r.isError, false, r.text);
         assert.deepEqual(runs[0], ["oa", "msg", "text", "--oa-id=shop", "--quote=m1", "--", "123", "-not a flag"]);
-        assert.deepEqual(r.body, { command: "oa msg text", result: { ok: true } });
+        assert.deepEqual(r.body, { command: "oa msg text", result: { ok: true }, cost: OFFICIAL_COST["oa msg text"] });
     });
 
     it("takes switches, negated switches, camelCase names and list options", () => {
@@ -167,7 +173,25 @@ describe("zalo_official", () => {
         assert.equal(JSON.parse(res.content[0].text).confirmationRequired, true);
     });
 
-    it("refuses dryRun on a command that is not guarded", async () => {
+    it("a send that can cost money says so: in the list, in a dry run that sends nothing, in the answer", async () => {
+        const { call, runs } = harness();
+        const list = (await call({})).body.commands;
+        for (const [path, cost] of Object.entries(OFFICIAL_COST)) {
+            assert.ok(officialCommands().has(path), `${path} is a command`);
+            assert.match(cost, /cost/i);
+            assert.equal(list.find((c) => c.command === path).cost, cost);
+        }
+        const send = { command: "oa msg text", args: ["123", "hello"] };
+        const dry = await call({ ...send, dryRun: true });
+        assert.equal(dry.isError, false, dry.text);
+        assert.equal(dry.body.dryRun, true);
+        assert.match(dry.body.cost, /48 hours/);
+        assert.deepEqual(runs, [], "a dry run sends nothing");
+        assert.match((await call(send)).body.cost, /48 hours/);
+        assert.equal((await call({ command: "oa whoami" })).body.cost, undefined);
+    });
+
+    it("refuses dryRun on a command that is neither guarded nor paid", async () => {
         const { call, runs } = harness();
         const r = await call({ command: "oa whoami", dryRun: true });
         assert.equal(r.isError, true);
@@ -199,6 +223,54 @@ describe("zalo_official", () => {
         const whoami = await handler({ command: "oa whoami" });
         assert.equal(whoami.isError, true);
         assert.match(whoami.text, /OA not configured/);
+    });
+});
+
+describe("zalo_official reaches only the official logins of its account", () => {
+    const OWN = "1000000000000000001";
+    const text = (oaId) => ({ command: "oa msg text", args: ["1", "t"], ...(oaId && { options: { "oa-id": oaId } }) });
+    afterEach(() => rmSync(usersDir(), { recursive: true, force: true }));
+
+    it("every login on an installation of one user, none on a host that serves users", () => {
+        assert.equal(allowedOfficialLogins(OWN, {}), null);
+        mkdirSync(usersDir(), { recursive: true });
+        for (const own of ["keyring.json", ".always-on.json"]) writeFileSync(join(usersDir(), own), "{}");
+        assert.equal(allowedOfficialLogins(OWN, {}), null, "the folder's own files are no user");
+        writeFileSync(join(usersDir(), "someone.json"), "{}");
+        assert.deepEqual(allowedOfficialLogins(OWN, {}), []);
+    });
+
+    it("the ones the operator lists, for the account first", () => {
+        const env = { ZALO_OFFICIAL_LOGINS: "none", [`ZALO_OFFICIAL_LOGINS_${OWN}`]: "oa:shop1, bot:helper" };
+        assert.deepEqual(allowedOfficialLogins(OWN, env), ["oa:shop1", "bot:helper"]);
+        assert.deepEqual(allowedOfficialLogins("2000000000000000002", env), []);
+    });
+
+    it("refuses another login, the default one, and a command over all of them, before anything runs", async () => {
+        const { call, runs } = harness(undefined, null, () => ["oa:shop1", "bot:helper"]);
+        for (const args of [
+            text("shop2"),
+            text(),
+            { command: "zbs quota", options: { "oa-id": "shop2" } },
+            { command: "bot list" },
+            { command: "bot me" },
+            { command: "social me" },
+        ]) {
+            const r = await call(args);
+            assert.equal(r.isError, true, JSON.stringify(args));
+            assert.match(r.text, /oa:shop1, bot:helper/);
+        }
+        assert.deepEqual(runs, []);
+        for (const args of [
+            text("shop1"),
+            { command: "zbs quota", options: { oaId: "shop1" } },
+            { command: "bot me", options: { bot: "helper" } },
+        ]) {
+            const r = await call(args);
+            assert.equal(r.isError, false, r.text);
+        }
+        assert.equal(runs.length, 3);
+        assert.deepEqual((await call({})).body.logins, ["oa:shop1", "bot:helper"]);
     });
 });
 

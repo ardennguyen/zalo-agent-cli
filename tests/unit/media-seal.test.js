@@ -28,7 +28,7 @@ import {
     sealMediaFileInPlace,
     writeSealedMedia,
 } from "../../src/core/keystore/media-seal.js";
-import { mediaStatus, migrateMedia, rekeyMedia } from "../../src/core/media-store.js";
+import { mediaStatus, migrateMedia, rekeyMedia, startMediaMigration } from "../../src/core/media-store.js";
 import { decryptToTempfile, mediaTempRoot, removeMediaTemp, sweepMediaTemp } from "../../src/core/media-deliver.js";
 import { fullSecurityStatus, migrateStores } from "../../src/core/keystore/stores.js";
 import { checkTableSync } from "../helpers/table.js";
@@ -437,5 +437,76 @@ describe("no plaintext at rest", () => {
             );
         const hits = walk(getAccountDir(id)).filter((p) => readFileSync(p).includes(marker));
         assert.deepEqual(hits, []);
+    });
+});
+
+describe("the daemon's background look", () => {
+    const until = async (ok) => {
+        for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+        assert.ok(ok());
+    };
+    it("seals what is plaintext, then remembers that everything is sealed", async () => {
+        const id = freshId();
+        const dir = join(getAccountDir(id), "media", "t1");
+        const mark = join(getAccountDir(id), "media-sealed.json");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "a.bin"), bytes(100));
+        const start = () => startMediaMigration(id, { firstDelayMs: 1, intervalMs: 1, restMs: 1, log: () => {} });
+        let stop = start();
+        await until(() => existsSync(mark));
+        stop();
+        assert.equal(mediaFileState(join(dir, "a.bin")), "sealed");
+        // A later start does not look again...
+        writeFileSync(join(dir, "b.bin"), bytes(100));
+        stop = start();
+        await new Promise((r) => setTimeout(r, 100));
+        stop();
+        assert.equal(mediaFileState(join(dir, "b.bin")), "plaintext");
+        // ...until the mark is old.
+        writeFileSync(mark, JSON.stringify({ ...JSON.parse(readFileSync(mark, "utf8")), at: 1 }));
+        stop = start();
+        await until(() => mediaFileState(join(dir, "b.bin")) === "sealed");
+        stop();
+    });
+
+    const look = async (id, done) => {
+        const stop = startMediaMigration(id, { firstDelayMs: 1, intervalMs: 1, restMs: 1, log: () => {} });
+        if (done) await until(done);
+        else await new Promise((r) => setTimeout(r, 100));
+        stop();
+    };
+    const withMediaDir = async (dir, fn) => {
+        configureStoragePaths({ loadEnv: false, mediaDir: dir });
+        try {
+            await fn();
+        } finally {
+            configureStoragePaths({ loadEnv: false, mediaDir: null });
+        }
+    };
+
+    it("does not count a look while a media root is not there (a drive not mounted)", async () => {
+        const id = freshId();
+        sealedFile(100, { id });
+        const mark = join(getAccountDir(id), "media-sealed.json");
+        const drive = join(mkdtempSync(join(SANDBOX_HOME, "drive-")), "media");
+        await withMediaDir(drive, async () => {
+            await look(id);
+            assert.equal(existsSync(mark), false);
+            mkdirSync(drive);
+            await look(id, () => existsSync(mark));
+        });
+    });
+
+    it("looks again when the media roots changed", async () => {
+        const id = freshId();
+        sealedFile(100, { id });
+        const mark = join(getAccountDir(id), "media-sealed.json");
+        await look(id, () => existsSync(mark));
+        const first = readFileSync(mark, "utf8");
+        const added = mkdtempSync(join(SANDBOX_HOME, "added-media-"));
+        await withMediaDir(added, () =>
+            look(id, () => existsSync(mark) && JSON.parse(readFileSync(mark, "utf8") || "{}").roots?.length === 2),
+        );
+        assert.notEqual(readFileSync(mark, "utf8"), first);
     });
 });

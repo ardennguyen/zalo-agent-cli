@@ -17,6 +17,7 @@ Từ 3.0.0, các file chứa bí mật được mã hóa trên đĩa. Trang này
 | `accounts/<ownId>/policy.json`, `<config-dir>/users/<userId>.json`, `<config-dir>/tenants/<tenantId>.json` | chính sách chạy (§7) | boot |
 | `<config-dir>/admin/admin-token.json` | SHA-256 của token admin API (`policy token --rotate`), dưới keyring riêng | boot |
 | `media/_conversations.json` | bảng mã hội thoại sang tên, cạnh các thư mục media | data |
+| `<thư mục oa>/oa-credentials.json` (mặc định `~/.zalo-agent/`) | các lần đăng nhập Official Account: app secret, access token và refresh token ([official-account.vi.md](official-account.vi.md)), dưới `keyring.json` riêng của thư mục | boot |
 
 **Cơ sở dữ liệu tin nhắn** `accounts/<ownId>/zalo.db` (tin nhắn, hội thoại, danh bạ, chỉ mục tìm kiếm) được mã hóa toàn bộ bằng SQLCipher v4 (AES-256-CBC kèm HMAC-SHA512 cho từng trang, `cipher=sqlcipher, legacy=4`), với khóa là một khóa con 256 bit thô của khóa **data** của tài khoản (`sqlcipher`), và bật `secure_delete` để dòng bị xóa được ghi đè. Nhật ký ghi trước (`zalo.db-wal`) cũng được mã hóa theo từng trang. Mở không có khóa, bằng `sqlite3`, `better-sqlite3`, DB Browser for SQLite hay một bot, sẽ gặp `file is not a database`.
 
@@ -37,7 +38,7 @@ Mỗi file nhỏ là một hộp: chuỗi nhận dạng `ZACSEAL`, phiên bản,
 - `daemon-channel.json`: token loopback tạo lại mỗi lần daemon khởi động (0600); bản chép vô dụng khi daemon dừng.
 - `accounts/<ownId>/oauth-state.json` (0600): các OAuth client và kết nối của MCP server, chỉ có hash (của secret mỗi client đã đăng ký và của mỗi refresh token hiện hành), không bao giờ có token hay secret.
 - `dr-config.json`, `sock-anomaly.json`, `kicked.json`, `unknown-acts.json`, `hidden-pin-lockout.json`, `approver-lockout.json`, `quota-state.json`: số, thời điểm, mã lỗi, không có bí mật. `policy-audit.log`: chỉ khóa và rev, không bao giờ có giá trị hay thông tin xác thực.
-- `~/.zalo-agent/oa-credentials.json` của Official Account: API riêng, thư mục riêng, chưa thuộc phạm vi bản này.
+- `~/.zalo-agent/social-credentials.json`, đăng nhập Social API (`social login`): app secret và token ở dạng thường, quyền 0600. Hãy để thư mục đó trên ổ đã mã hóa và chỉ cho tài khoản dịch vụ đọc.
 
 ## 2. Cách sắp xếp khóa
 

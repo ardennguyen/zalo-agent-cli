@@ -10,6 +10,7 @@ import { forwardedReference, parseRawData } from "./cached-message.js";
 import { getMessageForAction, getReactionTotals, getReminderById } from "./db.js";
 import { mediaPlainSize } from "./keystore/media-seal.js";
 import { isLineStyle } from "../zalo/format/ranges.js";
+import { zaloToMarkdown } from "../zalo/format/to-markdown.js";
 import { URGENCY_LEVELS } from "../zalo/format/urgency.js";
 import { jpegTwinUrl } from "../utils/jpeg-twin.js";
 import { preParse } from "../zalo/kernel/json-ids.js";
@@ -471,13 +472,13 @@ export function addDetails(m, row) {
 /**
  * A cached message's extra fields: `voice` (`url`, what `voice-to-text` takes, `duration` and `wave` as Zalo sent them),
  * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles`,
- * `mentions`, `album` and `phoneCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
+ * `markdown` (a styled text with its lists and styles written in), `mentions`, `album` and `phoneCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
  * when Zalo does not count it as unread), `expiresAt` (epoch ms: Zalo hides the message from then on), `undecryptable`
  * (true: encrypted, stored without its text), and what a line of the board is about: `poll` ({@link pollOf}), `note`
  * ({@link noteOf}) or `reminder` ({@link reminderOf}).
  *
  * @param {object} row - a `messages` row
- * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], mentions?: object[],
+ * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], markdown?: string, mentions?: object[],
  *   album?: object, phoneCall?: object, forwarded?: boolean, urgency?: string, countUnread?: boolean,
  *   expiresAt?: number, undecryptable?: boolean, poll?: object, note?: object, reminder?: object}}
  */
@@ -500,7 +501,12 @@ export function messageExtras(row) {
     const sticker = stickerOfRow(row);
     if (sticker) out.sticker = sticker;
     const styles = stylesOf(raw, row.text);
-    if (styles.length) out.styles = styles;
+    if (styles.length) {
+        out.styles = styles;
+        // Bullets, numbers and styles are not in `text`: the same words with them written in, for a reader of words.
+        const markdown = zaloToMarkdown(row.text, styles);
+        if (markdown !== null) out.markdown = markdown;
+    }
     const mentions = mentionRanges(raw, row.text);
     if (mentions.length) out.mentions = mentions;
     const album = albumOf(raw);

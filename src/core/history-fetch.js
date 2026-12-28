@@ -36,7 +36,7 @@
  * insert-if-absent, so a message
  * zalo.db already holds is left exactly as it is.
  */
-import { getMessageForAction, getMessagesAround } from "./db.js";
+import { getMessageForAction, getMessagesAround, getOldestCachedMsgId } from "./db.js";
 import { storeHistoryMessage } from "./live-store.js";
 
 /** THREAD_TYPE.Group */
@@ -177,6 +177,113 @@ async function fetchAround(api, thread, type, msgId, { limit, cache, onProgress 
         more: got.more,
         pages: 1,
     };
+}
+
+/** How long an answer "nothing older" is believed before Zalo is asked again. */
+export const OLDER_END_MS = 15 * 60 * 1000;
+
+/** Conversations whose last answer is remembered. */
+const OLDER_KEPT = 1000;
+
+/** `<account>:<conversation>` -> where the last request for older messages ended (see {@link fetchOlder}). */
+const olderState = new Map();
+
+const olderKey = (api, thread) => {
+    let ownId = "";
+    try {
+        ownId = String(api.getContext().uid ?? "");
+    } catch {
+        /* no session context: one account's process */
+    }
+    return `${ownId}:${thread}`;
+};
+
+/**
+ * Whether Zalo keeps a conversation's messages where a client can ask for older ones: a group, My Documents.
+ *
+ * @param {object} api
+ * @param {string} threadId
+ * @param {number} type
+ * @returns {boolean}
+ */
+export function hasStore(api, threadId, type) {
+    const thread = String(threadId);
+    return /^\d+$/.test(thread) && (Number(type) === THREAD_GROUP || isMyDocuments(api, thread));
+}
+
+/** The remembered end of a conversation's history, while it still holds: `none`, `withheld`, `kept-out`, or null. */
+function knownEnd(api, thread, anchor, now) {
+    const s = olderState.get(olderKey(api, thread));
+    return s && s.end && s.anchor === anchor && now - s.at < OLDER_END_MS ? s.end : null;
+}
+
+/**
+ * Whether asking Zalo for messages older than the oldest cached one of a conversation could bring any: it has a store
+ * there, and Zalo has not just said that nothing older follows.
+ *
+ * @param {object} api
+ * @param {string} threadId
+ * @param {number} threadType
+ * @param {{now?: number}} [opts]
+ * @returns {boolean}
+ */
+export function mayHaveOlder(api, threadId, threadType, { now = Date.now() } = {}) {
+    const thread = String(threadId);
+    if (!hasStore(api, thread, threadType)) return false;
+    return knownEnd(api, thread, getOldestCachedMsgId(thread), now) === null;
+}
+
+/**
+ * Ask Zalo for the messages of a conversation older than the oldest cached one, and cache them: one page, as Zalo asks
+ * for one when a person scrolls up past what the device holds. A 1-1 conversation is never asked for (Zalo keeps no
+ * history of it that a client can read). An answer that nothing older follows is remembered for {@link OLDER_END_MS},
+ * so a caller that repeats itself does not repeat the request.
+ *
+ * @param {object} api - a logged-in session; no socket is needed
+ * @param {string} threadId
+ * @param {number} threadType
+ * @param {{now?: number}} [opts]
+ * @returns {Promise<{asked: boolean, added: number, hasMore: boolean, end: null|"none"|"withheld"|"kept-out"}>}
+ *   `end`: why nothing older follows: Zalo has none, Zalo withholds them (older than this login), or this device does
+ *   not keep them (from before the conversation was deleted here, or purged)
+ * @throws {Error} when Zalo refuses, or the messages cannot be written
+ */
+export async function fetchOlder(api, threadId, threadType, { now = Date.now() } = {}) {
+    const thread = String(threadId);
+    if (!hasStore(api, thread, threadType)) return { asked: false, added: 0, hasMore: false, end: "none" };
+    const type = Number(threadType) === THREAD_GROUP ? THREAD_GROUP : 0;
+    const anchor = getOldestCachedMsgId(thread);
+    const known = knownEnd(api, thread, anchor, now);
+    if (known) return { asked: false, added: 0, hasMore: false, end: known };
+
+    const { getOlderGroupMessages, NEWEST_MSG_ID } = await import("../zalo/custom/group-history.js");
+    const key = olderKey(api, thread);
+    const last = olderState.get(key);
+    // An earlier page that came back empty said where to go on; else from the oldest message held.
+    const goOn = last && !last.end && last.anchor === anchor ? last.cursor : null;
+    const from = goOn ?? anchor ?? NEWEST_MSG_ID;
+    const page = await getOlderGroupMessages(api, thread, from, { old: last?.old === true });
+
+    let added = 0;
+    let deletedHere = false;
+    for (const m of page.groupMsgs) {
+        const r = storeHistoryMessage({ threadId: thread, type, data: m.data });
+        if (r.failed) throw new Error(`the messages Zalo returned could not be stored: ${r.reason}`);
+        if (r.stored) added++;
+        else if (/delete marker/.test(r.reason ?? "")) deletedHere = true;
+    }
+    let end = null;
+    if (page.filtered) end = "withheld";
+    // Everything before the marker is kept out; and a page that brought nothing new and names no older place to go on
+    // from would only be asked for again.
+    else if (deletedHere || (page.groupMsgs.length && !added && page.cursor === from)) end = "kept-out";
+    else if (!page.more) end = "none";
+    olderState.delete(key);
+    // After messages came, the next request starts from the oldest of them.
+    const cursor = added ? null : page.cursor;
+    olderState.set(key, { anchor: getOldestCachedMsgId(thread), cursor, old: page.old, end, at: now });
+    if (olderState.size > OLDER_KEPT) olderState.delete(olderState.keys().next().value);
+    return { asked: true, added, hasMore: end === null, end };
 }
 
 /**

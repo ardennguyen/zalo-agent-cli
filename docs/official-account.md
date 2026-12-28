@@ -353,10 +353,19 @@ pm2 start "zalo-agent oa listen -p 3000 -s <SECRET>" --name zalo-oa
 
 ## Credentials
 
-Saved at `~/.zalo-agent/oa-credentials.json` (mode `0600`, owner-readable only, written atomically under a lock; overridable via `--oa-dir <dir>` or `ZALO_OA_DIR`). `oa` and `zbs` read the same file.
+Saved at `~/.zalo-agent/oa-credentials.json` (**encrypted**, mode `0600`, written atomically under a lock; overridable via `--oa-dir <dir>` or `ZALO_OA_DIR`). `oa` and `zbs` read the same file.
 
 > [!IMPORTANT]
 > The default directory is `~/.zalo-agent/` — **with no `-cli` suffix**. Personal accounts use `~/.zalo-agent-cli/`. These two paths are completely separate: wiping one never affects the other, and `logout --purge` on a personal account never touches OA credentials.
+
+The file is sealed with the machine's key provider, as the personal account's files are ([security.md](security.md)), under a `keyring.json` of its own in the same folder:
+
+- **A plain file of an older version is sealed the first time a command reads it.** Every login in it is kept and no plain copy stays. Older versions of the CLI cannot read it afterwards, so update every program that uses the folder.
+- **A Linux server without a desktop keyring needs a key provider** ([security.md §4](security.md)). Without one the commands stop with an error and leave the file as it is. A cron job or service that runs `oa` commands needs the same key settings as your shell.
+- **Back up both files**, `oa-credentials.json` and `keyring.json`. Without the keyring or its provider the logins cannot be opened: move the file away and run `oa login` again.
+- **To go back to an older version**, move `oa-credentials.json` and `keyring.json` away and run `oa login` there. A plain copy made before the update works only until the first token refresh, because a refresh token is single use.
+
+What it holds, once opened:
 
 ```json
 {
@@ -391,15 +400,15 @@ zalo-agent zbs quota --oa-id shop2
 
 ## Security
 
-- Credentials file: `chmod 600` (owner-only)
+- Credentials file: encrypted at rest under the machine's key provider, `chmod 600` (owner-only)
 - Access token sent in the `access_token` header, never in the URL
 - Webhook signature: `sha256(app_id + body + timestamp + OA secret key)` per Zalo's docs, compared in constant time
-- Destructive and paying commands need `--yes`
+- Commands that delete or remove, `oa purchase confirm-order` and `oa call consent-request` need `--yes`; a message that can cost money does not ask
 - Webhook body size limit: 1 MB max
 - OAuth: PKCE with `state`; the callback binds `127.0.0.1` (local) or `0.0.0.0` (VPS mode)
 - No hardcoded secrets — all secrets come from CLI flags, `ZALO_OA_APP_SECRET` / `ZALO_SOCIAL_APP_SECRET`, a prompt that does not echo, or the credential file; the OA folder is created `0700`
 - Token requests time out after 30 s; the Social login requires `state` on its callback, and its DPoP proofs carry a random `jti`
-- Not sealed: the at-rest encryption 3.0 brought to the personal account's files ([security.md](security.md)) does not cover `oa-credentials.json`. Keep the OA directory on an encrypted disk and readable by the service account only.
+- Not encrypted: `social-credentials.json` (the Social API login). Keep the OA directory on an encrypted disk and readable by the service account only.
 
 ---
 
@@ -443,6 +452,10 @@ zalo-agent social status
 
 > [!NOTE]
 > Over MCP, the `zalo_official` tool runs these commands by their CLI name, e.g. `{"command": "oa msg text", "args": ["<uid>", "..."]}`, on the official logins. `oa login`, `oa setup`, `oa init`, `oa listen`, `social setup` and `social login` stay on the CLI: they take a secret or open a browser, or run a server.
+>
+> The logins lie in one folder of the machine, whichever Zalo account the MCP server is for. On a host that serves several users (it has files in `users/` or `tenants/`) `zalo_official` reaches none of them until the operator lists an account's own in `ZALO_OFFICIAL_LOGINS_<ownId>`, e.g. `oa:shop1,bot:helper` ([configuration.md](configuration.md)). On your own machine nothing changes, unless you set it.
+>
+> A send that Zalo may charge for (a consultation message more than 48 hours after the person's last interaction, a group message, a ZBS template) says so as `cost` in the tool's answer; `dryRun: true` shows it without sending.
 
 ---
 

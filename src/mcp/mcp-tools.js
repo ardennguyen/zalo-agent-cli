@@ -333,6 +333,12 @@ const SEND_MODES = [
     "qrTransfer",
 ];
 
+/** The kinds of content `text` goes with, and a text alone. */
+const CAPTIONED = [undefined, "filePath/files", "files", "video", "link", "qrTransfer"];
+
+/** The files Zalo shows as a photo, whose caption is the photo's own (src/zalo/api/upload.js). */
+const PHOTO_FILE = /\.(jpe?g|png|webp)$/i;
+
 /**
  * Whether a call has a text that can carry a reply or an urgency: a text message, or the caption of files, which then
  * goes out as a text of its own before them.
@@ -607,6 +613,12 @@ function ok(result) {
 function err(message) {
     return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
 }
+
+/** The ids Zalo answered one send with, as a reply lists them (`parts`). */
+const idsOfAnswer = (r) => ({
+    msgId: (r?.msgId ?? null) === null ? null : String(r.msgId),
+    ...((r?.cliMsgId ?? null) !== null && { cliMsgId: String(r.cliMsgId) }),
+});
 
 /**
  * The ids a send tool's reply names (its `msgId`, `cliMsgId`, each part's and each sent file's), and its `threadId`.
@@ -1837,23 +1849,14 @@ export function registerTools(
                     "A contact card carries no text: send the text as its own message",
                 )
                 .refine(
-                    (val) =>
-                        !(val.format === "markdown" && val.text && ["link", "qrTransfer"].includes(sendModes(val)[0])),
-                    'The caption of a link or a transfer QR has no formatting: leave out format "markdown", or send the text as its own message',
-                )
-                .refine(
                     (val) => !(val.format === "markdown" && (val.styles || val.mentions)),
                     '`styles` and `mentions` are ranges of the text as written: leave out format "markdown"',
                 )
                 .refine(
                     (val) =>
                         !(val.styles?.length || val.mentions?.length) ||
-                        (val.text && ["files", "video", "link", undefined].includes(sendModes(val)[0])),
-                    "`styles` and `mentions` need `text`: a message, or the caption of files, a video or a link",
-                )
-                .refine(
-                    (val) => !(val.styles?.length && val.link),
-                    "A link's caption has no styles at Zalo: send the styled text as its own message",
+                        (val.text && CAPTIONED.includes(sendModes(val)[0])),
+                    "`styles` and `mentions` need `text`: a message, or the caption of files, a video, a link or a QR",
                 ),
         },
         // Tracked: with ownMyDocuments on, the echo of this send in My Documents is not handed back to the agent.
@@ -1902,10 +1905,11 @@ export function registerTools(
                 // The caller's agent mark (src/mcp/agents.js), in front of every text and caption it sends here.
                 const mark = who ? markOf(who, threadId, { forMsgId, callId }) : "";
                 const marked = (t) => (mark ? putMark({ text: t || "" }, mark).text : t);
-                // A caption is read as a text is: its `@[userId]` tokens become the names, and the tags go with the
-                // media message (photo, link), or with the caption sent beside it, so every device, the phones
-                // included, shows them. Mentions exist in groups only.
-                const captionOf = (t, { markdown = false } = {}) => {
+                // A caption is read as a text is: its Markdown is converted, its `@[userId]` tokens become the names, and
+                // the tags go with the media message (photo, link), or with the caption sent beside it, so every device,
+                // the phones included, shows them. Mentions exist in groups only.
+                const markdown = resolveSendFormat({ explicit: formatIn, fallback: "markdown" }) === "markdown";
+                const captionOf = (t) => {
                     if (given) return putMark({ text: t || "", styles: given.styles, mentions: given.mentions }, mark);
                     const converted = markdown && t ? markdownToZalo(t) : { text: t || "", styles: [] };
                     const expanded = expandMentions(converted.text, (uid) => cachedDisplayName(uid));
@@ -1918,6 +1922,28 @@ export function registerTools(
                         mark,
                     );
                 };
+                // One rule for every caption, as Zalo has it: a caption has no styles, so styled words go out first as a
+                // message of their own (split like any text), then the content without a caption. `wordsOut` holds what
+                // Zalo answered for them: if the content then fails, the error says that they are out already.
+                let wordsOut = null;
+                const sendWords = async (caption, first = {}) => {
+                    const parts = splitMessage(caption, undefined, { later: laterMark(who) });
+                    const answers = await sendParts(parts, (part, i) =>
+                        api.sendMessage(
+                            {
+                                msg: part.text,
+                                ...(part.mentions.length > 0 && { mentions: part.mentions }),
+                                ...(part.styles.length > 0 && { styles: part.styles }),
+                                ...(i === 0 && first),
+                            },
+                            threadId,
+                            Number(threadType),
+                        ),
+                    );
+                    wordsOut = answers.map((r) => idsOfAnswer(r?.message ?? r));
+                };
+                /** The reply's `parts` when words went first: every message sent, in order. */
+                const partsWith = (last) => (wordsOut ? { parts: [...wordsOut, idsOfAnswer(last)] } : {});
                 // A group this account left or lost (src/core/group-exit.js): refused here, not at the server.
                 const goneRefusal = sendRefusal(threadId);
                 if (goneRefusal) return err(goneRefusal);
@@ -1941,6 +1967,7 @@ export function registerTools(
                         ...more,
                         msgId: msgId === null ? null : String(msgId),
                         ...(cliMsgId !== null && { cliMsgId: String(cliMsgId) }),
+                        ...partsWith(result?.message ?? result),
                         threadType: threadTypeName(threadType),
                         ...(thread.notice && { threadId, notice: thread.notice }),
                     });
@@ -2020,20 +2047,10 @@ export function registerTools(
                         };
                         // A video's caption (its title) carries no mentions at Zalo: a caption that tags someone goes
                         // first as its own text, with the tags, and the video follows without one. So does a styled one.
-                        const videoCaption = captionOf(text ?? "", { markdown: formatIn === "markdown" });
+                        const videoCaption = captionOf(text ?? "");
                         const captionApart = videoCaption.mentions.length > 0 || videoCaption.styles.length > 0;
                         const sendCaptionApart = async () => {
-                            if (captionApart) {
-                                await api.sendMessage(
-                                    {
-                                        msg: videoCaption.text,
-                                        mentions: videoCaption.mentions,
-                                        ...(videoCaption.styles.length > 0 && { styles: videoCaption.styles }),
-                                    },
-                                    threadId,
-                                    Number(threadType),
-                                );
-                            }
+                            if (captionApart) await sendWords(videoCaption);
                         };
                         const videoMsg = captionApart ? "" : videoCaption.text;
                         if (isUrl(video.source) && isUrl(video.thumbnail)) {
@@ -2106,11 +2123,13 @@ export function registerTools(
                             const caption = text
                                 ? captionOf(text)
                                 : { text: marked(qrTransferCaption(bin, { ...qrTransfer, bankName: bankName(bin) })) };
+                            const apart = caption.styles?.length > 0;
+                            if (apart) await sendWords(caption);
                             const result = await api.sendMessage(
                                 {
-                                    msg: caption.text,
+                                    msg: apart ? "" : caption.text,
                                     attachments: [qrPath],
-                                    ...(caption.mentions?.length > 0 && { mentions: caption.mentions }),
+                                    ...(!apart && caption.mentions?.length > 0 && { mentions: caption.mentions }),
                                 },
                                 threadId,
                                 Number(threadType),
@@ -2151,8 +2170,10 @@ export function registerTools(
 
                     if (link) {
                         const linkCaption = captionOf(text ?? "");
+                        const apart = linkCaption.styles.length > 0;
+                        if (apart) await sendWords(linkCaption);
                         const linkOpts =
-                            text || mark
+                            !apart && (text || mark)
                                 ? {
                                       link,
                                       msg: linkCaption.text,
@@ -2168,6 +2189,7 @@ export function registerTools(
                             link,
                             msgId: messageId,
                             ...(cliMsgId !== null && { cliMsgId: String(cliMsgId) }),
+                            ...partsWith(result?.message ?? result),
                             threadType: threadTypeName(threadType),
                             ...(thread.notice && { threadId, notice: thread.notice }),
                         });
@@ -2181,10 +2203,21 @@ export function registerTools(
                     if (fileQuote.error) return err(fileQuote.error);
                     const sendFiles = async (got) => {
                         const absPaths = got.map((f) => f.path);
-                        // A caption is text too: Markdown in it is converted the same way.
-                        const caption = captionOf(text, {
-                            markdown: resolveSendFormat({ explicit: formatIn, fallback: "markdown" }) === "markdown",
-                        });
+                        const caption = captionOf(text);
+                        const first = {
+                            ...(fileQuote.quote && { quote: fileQuote.quote }),
+                            ...(urgency && { urgency }),
+                        };
+                        // One photo keeps a caption without styles; everything else sends the words first. The session
+                        // does it, unless they are too long for one message.
+                        const apart =
+                            got.length > 1 ||
+                            !PHOTO_FILE.test(got[0].path) ||
+                            caption.styles.length > 0 ||
+                            Object.keys(first).length > 0;
+                        const long = Boolean(caption.text) && apart && splitMessage(caption).length > 1;
+                        if (long) await sendWords(caption, first);
+                        const words = long ? { text: "", styles: [], mentions: [] } : caption;
                         // Which file each sent attachment is: files and photos in the order given, GIFs last
                         // (src/zalo/api/upload.js). An uploaded file goes once its own message is recorded; a file
                         // whose send failed is kept, so the caller can send it again with the same fileId.
@@ -2202,19 +2235,20 @@ export function registerTools(
                         try {
                             result = await api.sendMessage(
                                 {
-                                    msg: caption.text,
+                                    msg: words.text,
                                     attachments: absPaths,
-                                    ...(caption.styles.length > 0 && { styles: caption.styles }),
-                                    ...(caption.mentions.length > 0 && { mentions: caption.mentions }),
-                                    // One photo's own caption has no styles at Zalo: a styled one goes as a text first.
-                                    ...((given?.styles.length > 0 || urgency) && { captionApart: true }),
-                                    ...(fileQuote.quote && { quote: fileQuote.quote }),
-                                    ...(urgency && { urgency }),
+                                    ...(words.styles.length > 0 && { styles: words.styles }),
+                                    ...(words.mentions.length > 0 && { mentions: words.mentions }),
+                                    ...(!long && {
+                                        ...((words.styles.length > 0 || urgency) && { captionApart: true }),
+                                        ...first,
+                                    }),
                                 },
                                 threadId,
                                 Number(threadType),
                             );
                         } catch (e) {
+                            if (e?.partial?.message) wordsOut = [idsOfAnswer(e.partial.message)];
                             const partial = e?.partial?.attachment ?? [];
                             consumeSent(partial);
                             if (partial.length && e instanceof Error) {
@@ -2234,8 +2268,12 @@ export function registerTools(
                                 cliMsgId: (r.cliMsgId ?? null) === null ? null : String(r.cliMsgId),
                             }));
                         const messageId =
-                            result?.message?.msgId ?? result?.msgId ?? (sent.length > 0 ? sent[0].msgId : null);
+                            wordsOut?.[0].msgId ??
+                            result?.message?.msgId ??
+                            result?.msgId ??
+                            (sent.length > 0 ? sent[0].msgId : null);
                         const cliMsgId =
+                            (wordsOut ? wordsOut[0].cliMsgId : null) ??
                             result?.message?.cliMsgId ??
                             result?.cliMsgId ??
                             (sent.length > 0 ? sent[0].cliMsgId : null);
@@ -2247,6 +2285,8 @@ export function registerTools(
                             sent,
                             msgId: messageId,
                             ...(cliMsgId !== null && { cliMsgId: String(cliMsgId) }),
+                            // The words that were too long for one message, in order.
+                            ...(wordsOut && { parts: wordsOut }),
                             threadType: threadTypeName(threadType),
                             ...(thread.notice && { threadId, notice: thread.notice }),
                             ...(fileWarnings.length > 0 && { warnings: fileWarnings }),
@@ -2377,7 +2417,19 @@ export function registerTools(
                     });
                 } catch (e) {
                     console.error("[mcp-tools] zalo_send_message error:", e.message);
-                    return err(withUserIdHint(e, threadId, threadType));
+                    const why = withUserIdHint(e, threadId, threadType);
+                    // What went out before the failure is the agent's own all the same: its echo is not news to it.
+                    const out = wordsOut ?? (e?.sent ?? []).map((r) => idsOfAnswer(r?.message ?? r));
+                    const outIds = out.flatMap((w) => [w.msgId, w.cliMsgId]).filter(Boolean);
+                    if (outIds.length) {
+                        buffer?.agentSends?.remember?.(outIds);
+                        buffer?.sentBy?.record?.(outIds, who, threadId);
+                    }
+                    if (!wordsOut) return err(why);
+                    const ids = wordsOut.map((w) => w.msgId ?? "unknown").join(", ");
+                    return err(
+                        `${why} (the text went out before this as its own message, msgId ${ids}: send only the rest again, without the text)`,
+                    );
                 }
             },
         ),

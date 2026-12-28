@@ -198,7 +198,7 @@ describe("zalo_send_message with styles and mentions", () => {
         assert.equal(why({ text, styles, mentions, format: "plain" }), null);
         assert.match(why({ text, styles, format: "markdown" }), /format "markdown"/);
         assert.match(why({ sticker: "hi", styles }), /need `text`/);
-        assert.match(why({ text, link: "https://example.com", styles }), /link's caption/);
+        assert.equal(why({ text, link: "https://example.com", styles }), null, "they go first, as their own message");
         assert.equal(why({ text, link: "https://example.com", mentions }), null);
         assert.notEqual(why({ text, styles: [{ start: 0, len: 1, st: "b", extra: 1 }] }), null);
     });

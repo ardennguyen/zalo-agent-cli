@@ -389,9 +389,9 @@ describe("zalo_send_message refuses what it cannot send", () => {
         assert.equal(parse({ link: "https://example.com", urgency: "normal" }).success, true, "normal is no urgency");
     });
 
-    it("a text with a contact card, and Markdown asked for a link's caption", () => {
+    it("a text with a contact card is refused; a link's caption takes Markdown, as any caption", () => {
         assert.equal(parse({ cardUserId: "400", text: "hi" }).success, false);
-        assert.equal(parse({ link: "https://example.com", text: "**hi**", format: "markdown" }).success, false);
+        assert.equal(parse({ link: "https://example.com", text: "**hi**", format: "markdown" }).success, true);
         assert.equal(parse({ link: "https://example.com", text: "hi" }).success, true);
     });
 

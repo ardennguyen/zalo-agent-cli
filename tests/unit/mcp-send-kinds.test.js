@@ -4,7 +4,7 @@
  * the guard it is stateless.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
-import { describe, it, before, afterEach } from "node:test";
+import { describe, it, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -366,5 +366,154 @@ describe("zalo_send_message: a caption's @[userId] tags go with the media messag
             ["sendVideo"],
         );
         assert.equal(fa.calls[0].args[0].msg, "xem nè");
+    });
+});
+
+describe("zalo_send_message: one rule for every caption", () => {
+    const cdn = (name) => `https://cdn.test.invalid/${name}`;
+    const WORDS = "**Giá** mới";
+    const STYLED = { msg: "Giá mới", styles: [{ start: 0, len: 3, st: "b" }] };
+    let dir;
+    let png;
+    let pdf;
+    before(() => {
+        dir = mkdtempSync(join(tmpdir(), "zalo-caption-rule-"));
+        png = join(dir, "p.png");
+        pdf = join(dir, "d.pdf");
+        writeFileSync(png, "x");
+        writeFileSync(pdf, "x");
+    });
+    after(() => rmSync(dir, { recursive: true, force: true }));
+
+    /** An api whose sends answer m1, m2, ...; a send with files answers for its words and each file. */
+    function api(more = {}) {
+        let n = 0;
+        const ids = () => ({ msgId: `m${++n}`, cliMsgId: `c${n}` });
+        return fakeApi({
+            sendMessage: (content) => {
+                if (!content?.attachments) return { message: ids(), attachment: [] };
+                const words = content.msg && content.captionApart ? ids() : null;
+                return { message: words, attachment: content.attachments.map(ids) };
+            },
+            sendLink: ids,
+            sendVideo: ids,
+            ...more,
+        });
+    }
+    const CONTENT = {
+        video: { video: { source: cdn("v.mp4"), thumbnail: cdn("t.jpg") } },
+        link: { link: "https://example.invalid/p" },
+        QR: { qrTransfer: { bank: "vcb", accountNumber: "0123456789" } },
+    };
+    const image = async () => ({
+        ok: true,
+        headers: new Headers({ "content-type": "image/png" }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    });
+
+    it("styled words go first as their own message, then the content without a caption; the reply has both ids", async () => {
+        for (const [kind, content] of Object.entries(CONTENT)) {
+            globalThis.fetch = image;
+            const fa = api();
+            const r = await send(fa, { ...content, text: WORDS });
+            assert.equal(r.isError, false, r.text);
+            assert.equal(fa.calls.length, 2, kind);
+            assert.deepEqual(fa.calls[0], { method: "sendMessage", args: [STYLED, "777", 0] }, kind);
+            assert.equal(fa.calls[1].args[0].msg || "", "", `${kind}: no caption`);
+            assert.equal(r.body.msgId, "m2", kind);
+            assert.deepEqual(
+                r.body.parts,
+                [
+                    { msgId: "m1", cliMsgId: "c1" },
+                    { msgId: "m2", cliMsgId: "c2" },
+                ],
+                kind,
+            );
+        }
+    });
+
+    it("words without styles, and any words with format plain, stay the caption", async () => {
+        for (const [kind, content] of Object.entries(CONTENT))
+            for (const [given, shown] of [
+                [{ text: "xem \\*nè\\*" }, "xem *nè*"],
+                [{ text: WORDS, format: "plain" }, WORDS],
+            ]) {
+                globalThis.fetch = image;
+                const fa = api();
+                const r = await send(fa, { ...content, ...given });
+                assert.equal(r.isError, false, r.text);
+                assert.equal(fa.calls.length, 1, kind);
+                assert.equal(fa.calls[0].args[0].msg, shown, kind);
+                assert.equal(r.body.parts, undefined, kind);
+            }
+    });
+
+    it("one photo: Markdown words are sent apart by the session, plain ones stay on the photo", async () => {
+        const fa = api();
+        const r = await send(fa, { filePath: png, text: "- a\n- b" });
+        const [content] = fa.calls[0].args;
+        assert.equal(content.captionApart, true);
+        assert.equal(content.msg, "a\nb");
+        assert.deepEqual(
+            content.styles.map((s) => s.st),
+            ["lst_1", "lst_1"],
+        );
+        assert.equal(r.body.msgId, "m1");
+        assert.deepEqual(r.body.sent, [{ msgId: "m2", cliMsgId: "c2" }]);
+        await send(fa, { filePath: png, text: "a, b" });
+        assert.equal(fa.calls[1].args[0].captionApart, undefined);
+    });
+
+    it("words too long for one message are split before the files; a photo's own caption is not", async () => {
+        const long = Array.from({ length: 900 }, (_, i) => `word${i}`).join(" ");
+        const fa = api();
+        const r = await send(fa, { files: [png, pdf], text: long, urgency: "important" });
+        assert.equal(r.isError, false, r.text);
+        const sends = fa.calls.map((c) => c.args[0]);
+        assert.ok(sends.length > 2);
+        assert.ok(sends.slice(0, -1).every((c) => !c.attachments && Buffer.byteLength(c.msg) <= 3000));
+        assert.deepEqual(
+            sends.slice(0, -1).map((c) => c.urgency),
+            [1, ...sends.slice(2).map(() => undefined)],
+        );
+        assert.deepEqual(sends.at(-1), { msg: "", attachments: [png, pdf] });
+        assert.equal(r.body.parts.length, sends.length - 1);
+        assert.equal(r.body.msgId, "m1");
+        const photo = api();
+        await send(photo, { filePath: png, text: long });
+        assert.equal(photo.calls[0].args[0].msg, long);
+    });
+
+    it("content that fails after its words says they are out, with their msgId", async () => {
+        const refuse = () => {
+            throw new Error("Zalo said no");
+        };
+        for (const [kind, content, more] of [
+            ["link", CONTENT.link, { sendLink: refuse }],
+            ["video", CONTENT.video, { sendVideo: refuse }],
+        ]) {
+            const r = await send(api(more), { ...content, text: WORDS });
+            assert.equal(r.isError, true, kind);
+            assert.match(r.text, /Zalo said no.*text went out before this.*msgId m1:/, kind);
+            const plain = await send(api(more), { ...content, text: "words" });
+            assert.doesNotMatch(plain.text, /went out/, `${kind}: nothing was sent`);
+        }
+        const session = () => {
+            throw Object.assign(new Error("Zalo said no"), { partial: { message: { msgId: "m7" }, attachment: [] } });
+        };
+        const r = await send(api({ sendMessage: session }), { filePath: png, text: WORDS });
+        assert.match(r.text, /text went out before this.*msgId m7:/);
+    });
+
+    it("styles given as ranges follow the same rule for a link and a QR", async () => {
+        for (const kind of ["link", "QR"]) {
+            globalThis.fetch = image;
+            const fa = api();
+            const styles = [{ start: 0, len: 3, st: "c_db342e" }];
+            const r = await send(fa, { ...CONTENT[kind], text: "Giá mới", styles });
+            assert.equal(r.isError, false, r.text);
+            assert.deepEqual(fa.calls[0].args[0], { msg: "Giá mới", styles });
+            assert.equal(fa.calls.length, 2);
+        }
     });
 });

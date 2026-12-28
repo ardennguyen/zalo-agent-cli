@@ -21,9 +21,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A `> quote` is indented**, one level for each `>` (before, the `>` was removed and nothing showed). A line written
   under a list item is indented under it, a list goes three levels deep under the first as in Zalo, and a code block
   keeps its indent.
+- **One rule for every caption, as Zalo has it** (`zalo_send_message`): Markdown in the caption of a video, a link or a
+  transfer QR is converted too, not only in that of files. A caption has no styles at Zalo, so styled words go out first
+  as a message of their own, then the content without a caption; words without styles stay the caption. The reply's
+  `msgId` is the content's and `parts` lists every message sent. `styles` and `format: "markdown"` are now taken with a
+  link and a QR. When the content fails after its words went out, the error says so and gives their `msgId`.
 
 #### Fixed
 
+- One photo with a Markdown caption lost its styles, and list bullets vanished ("- a" arrived as "a"). The caption of
+  files longer than one message is now split instead of refused.
 - A color tag that held another one was cut at the first `}`: `{red:a {big:b} c}` showed `a {big:b c}`.
 - **The look for plaintext media no longer slows every request after a start.** It opened every media file with no rest
   between slices, so an account with a hundred thousand files kept the daemon's thread busy for minutes, on every start.

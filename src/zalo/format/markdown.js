@@ -61,7 +61,7 @@ const OLD_TAG = new RegExp(`\\{(${TAG_NAMES}):`, "y");
 const ESCAPE = /[\\`*_{}[\]()#+\-.!~|><]/;
 /** Tags inside tags: far more than anyone writes, few enough that a text of nothing but tags costs little. */
 const MAX_NESTING = 16;
-/** Zalo's own editor goes three levels deep in a list; its apps draw an indent up to five. */
+/** A list goes three levels deep under its first, as in Zalo; an indent may be up to five. */
 const MAX_LIST_DEPTH = 3;
 const MAX_INDENT = 5;
 

@@ -13,6 +13,7 @@ import { mediaPlainSize } from "./keystore/media-seal.js";
 import { isLineStyle } from "../zalo/format/ranges.js";
 import { zaloToMarkdown } from "../zalo/format/to-markdown.js";
 import { URGENCY_LEVELS } from "../zalo/format/urgency.js";
+import { NO_BORDER_LAYOUT } from "../zalo/custom/pin.js";
 import { starredAt } from "./stars.js";
 import { jpegTwinUrl } from "../utils/jpeg-twin.js";
 import { preParse } from "../zalo/kernel/json-ids.js";
@@ -409,16 +410,19 @@ function locationOf(att, params) {
 
 /**
  * The parts of a message a screen draws: `media` (a picture, GIF, doodle or video), `file`, `link`, `contact`,
- * `location` or `bank`, whichever it is; null for what Zalo left out. Addresses are Zalo's own and stop working after a while.
+ * `location`, `bank` or `ecard` (a card with stickers), whichever it is, and `photoSticker` beside the `media` of a
+ * sticker sent as a picture; null for what Zalo left out. Addresses are Zalo's own and stop working after a while.
  * `starredAt` when the owner starred it (./stars.js).
  *
  * @param {object} row - a `messages` row
- * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object, bank?: object, starredAt?: number}}
+ * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object, bank?: object,
+ *   ecard?: object, photoSticker?: object, starredAt?: number}}
  */
 export function messageDetails(row) {
     if (!row || row.type === "deleted") return {};
     const at = row.msgId ? starredAt(row.msgId) : null;
-    return { ...partOf(row), ...(at && { starredAt: at }) };
+    const photoSticker = photoStickerOf(row);
+    return { ...partOf(row), ...(photoSticker && { photoSticker }), ...(at && { starredAt: at }) };
 }
 
 /**
@@ -433,6 +437,56 @@ export function canStar(row) {
     return !(Array.isArray(kept) && kept[0] && callOf(kept[0]));
 }
 
+/** Which card with stickers a card's own type is; any other counts by its button. */
+const GREETING_KINDS = Object.freeze({ 1: "birthday", 2: "friend", 3: "friend" });
+const SEND_STICKER = "action.open.sendsticker";
+
+/**
+ * A card that offers stickers to send back (a new friend, a birthday, any other): its words, its picture, whose
+ * birthday it is, and the stickers. Null for any other card.
+ */
+function greetingOf(raw, att) {
+    const content = objectOf(raw.content);
+    const params = objectOf(content.params ?? att.params);
+    const actions = Array.isArray(params.actions) ? params.actions : [];
+    const offered = actions.length === 1 && actions[0]?.actionId === SEND_STICKER ? objectOf(actions[0].data) : {};
+    const stickers = (Array.isArray(offered.stickerList) ? offered.stickerList : [])
+        .filter((s) => idOf(s?.id))
+        .map((s) => ({ stickerId: idOf(s.id), catId: idOf(s.catId), type: positive(s.type) }));
+    const kind = GREETING_KINDS[content.type] ?? (stickers.length ? "stickers" : null);
+    if (!kind) return null;
+    return {
+        kind,
+        title: textOf(content.title ?? att.title),
+        text: textOf(content.description ?? att.description),
+        picture: shownUrl(content.href ?? att.url),
+        userId: kind === "birthday" ? idOf(params.descInfo?.[0]?.uid) : null,
+        stickers,
+    };
+}
+
+/**
+ * A sticker sent as a picture: its moving picture and what tells it from the others. Null for any other picture.
+ *
+ * @param {object} row - a `messages` row
+ * @returns {{id: string|null, url: string, webpUrl: string, width: number|null, height: number|null}|null}
+ */
+export function photoStickerOf(row) {
+    const raw = recordOf(row);
+    if (row?.type !== "photo" || Number(objectOf(raw.property).type) !== NO_BORDER_LAYOUT) return null;
+    const att = raw.attachments?.[0] ?? {};
+    const params = objectOf(objectOf(raw.content).params ?? att.params);
+    const webpUrl = webUrl(objectOf(params.webp).url);
+    if (!webpUrl) return null;
+    return {
+        id: params.contentId ? String(params.contentId) : null,
+        url: shownUrl(att.hdUrl) ?? shownUrl(att.url),
+        webpUrl,
+        width: positive(att.width ?? params.width),
+        height: positive(att.height ?? params.height),
+    };
+}
+
 /** The one part a row's attachment is. */
 function partOf(row) {
     const raw = recordOf(row);
@@ -442,7 +496,8 @@ function partOf(row) {
     const kind = row.type || att.kind;
     let name = null;
     let part = null;
-    if (VISUAL_KINDS.has(kind)) [name, part] = ["media", mediaOf(kind, att, params)];
+    if (raw.msgType === "chat.ecard") [name, part] = ["ecard", greetingOf(raw, att)];
+    else if (VISUAL_KINDS.has(kind)) [name, part] = ["media", mediaOf(kind, att, params)];
     else if (kind === "file") [name, part] = ["file", fileOf(att, params, row.timestamp)];
     else if (kind === "location") [name, part] = ["location", locationOf(att, params)];
     else if (att.action === BANK_CARD_ACTION) [name, part] = ["bank", bankOf()];

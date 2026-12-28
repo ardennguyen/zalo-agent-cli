@@ -1515,6 +1515,24 @@ export function hasOwnMessage(threadId, ownId) {
     );
 }
 
+/**
+ * How many messages the account sent as important or urgent since a time, on any device this copy hears of.
+ *
+ * @param {string} ownId
+ * @param {number} since - epoch ms
+ * @returns {number}
+ */
+export function countMarkedSince(ownId, since) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db
+        .prepare(
+            `SELECT COUNT(*) AS n FROM messages INDEXED BY idx_messages_ts WHERE timestamp >= ? AND senderId IN ('0', ?)
+             AND json_valid(raw_data) AND json_extract(raw_data, '$.urgency') > 0`,
+        )
+        .get(since, String(ownId));
+    return Number(row?.n) || 0;
+}
+
 export function getMessages(threadId, limit = 50, fromTimestamp = null) {
     if (!db) throw new Error("Database not initialized");
 

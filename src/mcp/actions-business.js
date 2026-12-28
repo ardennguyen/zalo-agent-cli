@@ -37,6 +37,26 @@ async function bankBin(a) {
 }
 
 /** One saved bank account, without Zalo's snake_case. */
+/** A bank's own picture, as Zalo's list of banks gives it. */
+const logoOf = (b) => (/^https:\/\//i.test(String(b?.logo ?? "")) ? b.logo : null);
+
+/** The bank list changes rarely: asked again after a day. */
+const LOGOS_KEPT_MS = 24 * 60 * 60 * 1000;
+let logoBook = { until: 0, byBin: new Map() };
+
+/** BIN -> the bank's picture; what is known, or nothing, when Zalo's list cannot be read. */
+async function bankLogos(api) {
+    if (Date.now() < logoBook.until) return logoBook.byBin;
+    try {
+        const banks = (await api.getListBank())?.banks ?? [];
+        const byBin = new Map(banks.map((b) => [String(b.bin), logoOf(b)]));
+        if (byBin.size) logoBook = { until: Date.now() + LOGOS_KEPT_MS, byBin };
+    } catch (e) {
+        console.error(`[mcp-tools] bank logos not read: ${e.message}`);
+    }
+    return logoBook.byBin;
+}
+
 function savedAccount(b) {
     return {
         bankAccountId: String(b.account_id),
@@ -335,6 +355,7 @@ export const BANK_ACTIONS = {
                 bin: b.bin ?? null,
                 shortName: b.short_name ?? null,
                 name: b.name ?? null,
+                logo: logoOf(b),
             }));
             return { count: banks.length, banks };
         },
@@ -346,7 +367,9 @@ export const BANK_ACTIONS = {
                 a.page === undefined && a.limit === undefined
                     ? await allBankAccounts(api)
                     : await api.getListBankAccount(a.page ?? 0, a.limit ?? 20);
-            const accounts = (res?.myBanks ?? []).map(savedAccount);
+            const saved = res?.myBanks ?? [];
+            const logos = saved.length ? await bankLogos(api) : new Map();
+            const accounts = saved.map((b) => ({ ...savedAccount(b), logo: logos.get(String(b.bin)) ?? null }));
             return {
                 count: accounts.length,
                 total: res?.total ?? accounts.length,

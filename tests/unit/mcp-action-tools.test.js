@@ -291,7 +291,11 @@ const HAPPY = {
             "banks",
             { query: "vietcom" },
             "getListBank",
-            { getListBank: { banks: [{ bin: 970436, short_name: "VCB", name: "Vietcombank" }] } },
+            {
+                getListBank: {
+                    banks: [{ bin: 970436, short_name: "VCB", name: "Vietcombank", logo: "https://example.com/v.png" }],
+                },
+            },
         ],
         ["accounts", {}, "getListBankAccount"],
         ["add", { bank: "vcb", accountNumber: "0123456789", holderName: "A" }, "createBankAccount"],

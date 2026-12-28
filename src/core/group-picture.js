@@ -29,6 +29,9 @@ const idOf = (v) => {
 const listOf = (v) => (Array.isArray(v) ? v : []);
 const count = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : 0);
 
+/** Whether a group's settings let only its owner and admins write. */
+const onlyAdminsWrite = (setting) => Number(setting?.lockSendMsg) === 1;
+
 /**
  * Take the members a group read lists: the owner first, then the admins, then the others as Zalo gives them.
  *
@@ -46,6 +49,8 @@ export function noteGroupMembers(infoMap) {
             ids: [...new Set([...first, ...listed])].slice(0, KEPT),
             total: count(g.totalMember) || listed.size,
             creatorId,
+            adminIds: listOf(g.adminIds).map(idOf).filter(Boolean),
+            locked: onlyAdminsWrite(g.setting),
         });
     }
 }
@@ -64,6 +69,10 @@ export function noteMemberEvent(event) {
         .filter(Boolean);
     const act = String(event.act ?? event.type ?? "");
     const total = count(d.totalMembers);
+    if (d.groupSetting && typeof d.groupSetting === "object" && d.groupSetting.lockSendMsg !== undefined)
+        held.locked = onlyAdminsWrite(d.groupSetting);
+    if (act === "add_admin") held.adminIds = [...new Set([...held.adminIds, ...people])];
+    if (act === "remove_admin") held.adminIds = held.adminIds.filter((id) => !people.includes(id));
     if (act === "join") {
         const fresh = people.filter((id) => !held.ids.includes(id));
         held.total = total || held.total + fresh.length;
@@ -96,6 +105,19 @@ export const forgetGroupMembers = (groupId) => void current().delete(String(grou
  * @returns {number|null} null when it was not read
  */
 export const groupSize = (groupId) => current().get(String(groupId))?.total ?? null;
+
+/**
+ * Whether only the owner and the admins may write in a group and this account is neither, by the last read or event.
+ *
+ * @param {string} groupId
+ * @param {string|null} ownId
+ * @returns {boolean} false as well when it is not known
+ */
+export function sendLocked(groupId, ownId) {
+    const held = current().get(String(groupId));
+    if (!held?.locked || !ownId) return false;
+    return held.creatorId !== String(ownId) && !held.adminIds.includes(String(ownId));
+}
 
 /**
  * The members in the picture, in the order of their places. Up to four members: all of them. More: three, the owner

@@ -8,7 +8,7 @@
  */
 import { callRead } from "../zalo/reads.js";
 import { getGroupInfoWatched } from "./group-exit.js";
-import { groupSize, pictureMembersOf } from "./group-picture.js";
+import { groupSize, pictureMembersOf, sendLocked } from "./group-picture.js";
 import { photosOf } from "./people-details.js";
 import { pictureOf } from "./pictures.js";
 import { picturePeople } from "./stored-names.js";
@@ -48,7 +48,7 @@ export async function groupNames(api, groupIds, { ownId = null } = {}) {
  *
  * @param {string} groupId
  * @param {string|null} ownId
- * @returns {{avatarUrl?: string, memberCount?: number, avatarMembers?: object[]}} what is known
+ * @returns {{avatarUrl?: string, memberCount?: number, sendLocked?: true, avatarMembers?: object[]}} what is known
  */
 export function groupFace(groupId, ownId) {
     const avatarUrl = pictureOf(groupId, { group: true });
@@ -57,6 +57,7 @@ export function groupFace(groupId, ownId) {
     return {
         ...(avatarUrl && { avatarUrl }),
         ...(memberCount && { memberCount }),
+        ...(sendLocked(groupId, ownId) && { sendLocked: true }),
         ...(members.length > 0 && { avatarMembers: picturePeople(members) }),
     };
 }

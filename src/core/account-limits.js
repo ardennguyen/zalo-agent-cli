@@ -2,6 +2,8 @@
  * What Zalo allows this account, from the settings the session already holds from sign-in: the general limits, and the
  * row of the account's zBusiness package in Zalo's own table. Nothing here asks Zalo anything.
  *
+ * `marked.today` is no limit but what is used of one, counted in this copy (source `"cache"`).
+ *
  * Every limit is `{value, source}`: `"zalo"` when the account's settings carry it, `"default"` when they do not and
  * Zalo assumes this number, and `{value: null, source: null}` when it depends on a plan that is not known. A 0 is
  * always Zalo's own (a free account has 0 auto-replies), never "not known".
@@ -131,9 +133,10 @@ function originalPhotos(enabled, zcloudPaid) {
  * @param {number|null} [plan.pkgId] - the zBusiness package, 0 for none, null when not known
  * @param {boolean|null} [plan.zcloudPaid] - whether zCloud is on a paid plan (not in its grace time), null: not known
  * @param {{bytes: number, planAllowsBytes: number, fromSettings: boolean}|null} [plan.file] - `zaloFileLimit`'s answer
+ * @param {number|null} [plan.markedToday] - messages sent today as important or urgent, null: not counted
  * @returns {Record<string, any>} each leaf `{value, source}`
  */
-export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file = null } = {}) {
+export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file = null, markedToday = null } = {}) {
     const s = settings ?? {};
     const f = s.features ?? {};
     const table = f.ba_config?.ba_pkg_config;
@@ -190,6 +193,13 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
         invite: {
             people: from(num(s.group?.max_invited_users), 50),
             groups: from(num(invite?.max_invite), 10),
+        },
+        // Important and urgent messages: a day's most, for all conversations together, and the time between two to one
+        // person (none in a group). A day's most of -1: no limit, and no time between either.
+        marked: {
+            day: from(num(f.important_msg_config?.limit_send_11, -1), 30),
+            gapMs: from(num(f.important_msg_config?.gap_send_11, 0), 600_000),
+            today: markedToday === null ? { ...UNKNOWN } : { value: markedToday, source: "cache" },
         },
         group: { members: from(num(s.group?.max_member), 100) },
         report: {

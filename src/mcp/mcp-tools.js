@@ -3714,7 +3714,7 @@ export function registerTools(
         {
             title: "List Recent Zalo Conversations",
             description:
-                "This account's conversations as Zalo lists them, pinned first, then newest, from the cache: `threadId`, `threadType`, `name`, last activity, `readState`, and where known `lastMessage`, `unreadCount`, `mentioned`, `pinned`, `avatarUrl`, `memberCount`; a left group carries `gone`.",
+                "This account's conversations as Zalo lists them, pinned first, then newest, from the cache: `threadId`, `threadType`, `name`, last activity, `readState`, and where known `lastMessage`, `unreadCount`, `mentioned`, `pinned`, `avatarUrl`, `memberCount`, `sendLocked` (only admins write); a left group carries `gone`.",
             inputSchema: z.object({
                 type: z.enum(["group", "dm", "all"]).default("all").describe("dm, group or all"),
                 limit: z.number().int().min(1).optional().describe("Max per type (omit for all)"),
@@ -3788,6 +3788,7 @@ export function registerTools(
                         ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id), api })),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
+                        ...(face?.sendLocked && { sendLocked: true }),
                         ...(!avatarUrl && face?.avatarMembers && { avatarMembers: face.avatarMembers }),
                         // Listed because the policy shows hidden chats: marked, so a page can keep it apart.
                         ...(hidden.isHidden(id) && { hidden: true }),

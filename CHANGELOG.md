@@ -22,6 +22,12 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   server, gives the first answer (`repeated: true`), or waits for it, and sends nothing. What Zalo refused may be tried again under the same id. When a connection broke before Zalo
   answered, the repeat is refused as `SEND_UNSURE` until the message itself comes back. It holds per account and caller, for Zalo Bot conversations too.
 - **A hold stops a long message half way:** when a person takes the conversation over (`routing.held`) while a text goes out in parts, the rest is not sent, nor the file or link behind its words; the error names the parts that went.
+- **Cards with stickers and stickers sent as a picture:** with `details` a message has `ecard` (`{kind, title, text, picture, userId, stickers}`; `kind` `friend`, `birthday` or
+  `stickers`: what the card offers to send back, each `{stickerId, catId, type}`) and `photoSticker` (`{id, url, webpUrl, width, height}`; forwarding its `msgId` sends it on as a sticker).
+- **Who may write:** `sendLocked: true` on a group of `zalo_list_conversations` where only the owner and admins may write and this account is neither; it follows the live events.
+- **Important and urgent messages:** `account-status` `limits.marked` has the day's most (`day`, -1: no limit), the time between two to one person (`gapMs`) and how many this account
+  sent since midnight in Vietnam (`today`, counted in the cache, so on any device; a message only the phone's copy brought does not say it was one).
+- **Bank logos:** `zalo_bank` `banks` and `accounts` give each bank's `logo`, from Zalo's own list.
 - **`zalo_sticker` `recent`: the stickers and GIFs the account sent last,** on any of its devices, 12 at most, from the cache. A sticker
   sent as a picture is among them (`kind: "photo"`), and forwarding one now keeps it a sticker.
 - **The picture of a group that has none.** Zalo draws it from the group's first members. `zalo_list_conversations` gives them as

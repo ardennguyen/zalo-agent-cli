@@ -11,7 +11,13 @@ import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { noteGroupPictures, noteProfiles } from "../../src/core/contact-names.js";
 import { initDb, upsertThread } from "../../src/core/db.js";
-import { groupSize, noteMemberEvent, pickPictureMembers, pictureMembersOf } from "../../src/core/group-picture.js";
+import {
+    groupSize,
+    noteMemberEvent,
+    pickPictureMembers,
+    pictureMembersOf,
+    sendLocked,
+} from "../../src/core/group-picture.js";
 import { groupFace } from "../../src/core/mutual-groups.js";
 import {
     FACES_JOIN_MS,
@@ -53,6 +59,24 @@ const drawn = (own = OWN) => pictureMembersOf("7", own);
 const drawnOf = (id) => pictureMembersOf(id, OWN);
 const event = (act, data) => noteMemberEvent({ act, threadId: "7", data });
 const people = (...ids) => ids.map((id) => ({ id, dName: `P${id}` }));
+
+describe("a group where only its admins write", () => {
+    it("is locked for a member, not for the owner or an admin, and follows the live events", () => {
+        const locked = () => ["3", "5", OWN].map((id) => sendLocked("7", id));
+        read(["1", OWN, "3", "5"]);
+        assert.deepEqual(locked(), [false, false, false]);
+        read(["1", OWN, "3", "5"], { setting: { lockSendMsg: 1 } });
+        assert.deepEqual(locked(), [false, false, true]);
+        assert.equal(groupFace("7", OWN).sendLocked, true);
+        event("add_admin", { creatorId: "3", updateMembers: people(OWN) });
+        assert.deepEqual(locked(), [false, false, false]);
+        event("remove_admin", { creatorId: "3", updateMembers: people(OWN, "5") });
+        assert.deepEqual(locked(), [false, true, true]);
+        event("update_setting", { groupSetting: { lockSendMsg: 0 } });
+        assert.deepEqual(locked(), [false, false, false]);
+        assert.equal(sendLocked("8", OWN), false, "a group never read");
+    });
+});
 
 describe("who makes the picture", () => {
     it("up to four members: all of them, the owner first, then the admins", () => {

@@ -6,6 +6,10 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { countMarkedSince, initDb, insertMessage } from "../../src/core/db.js";
 import {
     accountLimits,
     assertAutoDeleteTime,
@@ -86,8 +90,45 @@ const settings = () => ({
             limit_length_des: 25,
         },
         report_v2: { max_msg_attach: 2 },
+        important_msg_config: { limit_send_11: 21, gap_send_11: 1234 },
     },
 });
+describe("important and urgent messages", () => {
+    it("a day's most, the time between two, and how many went out since midnight", () => {
+        const { marked } = accountLimits(settings(), { markedToday: 4 });
+        assert.deepEqual(marked, {
+            day: { value: 21, source: "zalo" },
+            gapMs: { value: 1234, source: "zalo" },
+            today: { value: 4, source: "cache" },
+        });
+        const none = accountLimits({ features: { important_msg_config: { limit_send_11: -1 } } }).marked;
+        assert.deepEqual([none.day.value, none.gapMs.value, none.today.value], [-1, 600_000, null]);
+    });
+
+    it("counts the account's own ones only, of every conversation", () => {
+        const dir = mkdtempSync(join(tmpdir(), "zalo-marked-"));
+        const handle = initDb(join(dir, "a.db"));
+        const add = (msgId, senderId, timestamp, urgency) =>
+            insertMessage({
+                msgId,
+                threadId: "7",
+                senderId,
+                text: "x",
+                type: "text",
+                timestamp,
+                raw_data: JSON.stringify({ urgency }),
+            });
+        add("1", "0", 5000, 1);
+        add("2", "100", 6000, 2);
+        add("3", "200", 6000, 2);
+        add("4", "0", 6000, undefined);
+        add("5", "0", 4000, 1);
+        assert.equal(countMarkedSince("100", 5000), 2);
+        handle.close();
+        rmSync(dir, { recursive: true, force: true });
+    });
+});
+
 /** A session holding `s`, on a package; every other call is recorded and answered with `{}` or from `replies`. */
 function session(s, { pkgId, replies = {} } = {}) {
     const sent = [];

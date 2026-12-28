@@ -2650,8 +2650,8 @@ export function registerTools(
      * One page of a conversation's gallery (src/core/gallery.js) as zalo_get_history answers it: messages with their
      * details, newest first. `store: false` reads only what is stored (a Zalo Bot's conversation).
      */
-    async function galleryAnswer(threadId, threadType, q, { store = true } = {}) {
-        const page = await galleryPage(store ? api : null, { ...q, threadId, threadType }, { stageLock });
+    async function galleryAnswer(threadId, threadType, q, { store = true, stored = false } = {}) {
+        const page = await galleryPage(store ? api : null, { ...q, threadId, threadType }, { stageLock, stored });
         const cloudOwnId = cloudOwner(ownIdOf(api));
         const messages = page.items.map((item) => {
             const { row, details, ...onlyThere } = item;
@@ -2708,7 +2708,9 @@ export function registerTools(
                 gallery: z
                     .enum(GALLERIES)
                     .optional()
-                    .describe("Only messages with one (50 a page, page with `lastMsgId`)"),
+                    .describe(
+                        "Only messages with one (50 a page, page with `lastMsgId`; `scan: false`: stored ones only)",
+                    ),
                 senderId: z.string().optional().describe("With `gallery`: sent by this userId"),
                 query: z.string().max(100).optional().describe("With `gallery` file or link: name, title or host"),
                 ext: z.array(z.string().max(10)).max(20).optional().describe("With `gallery` file: types, e.g. pdf"),
@@ -2751,16 +2753,21 @@ export function registerTools(
                 try {
                     const from = last !== undefined ? parsePeriod(last) : (since ?? null);
                     return ok(
-                        await galleryAnswer(threadId, threadType, {
-                            kind: gallery,
-                            limit: limitIn,
-                            cursor: lastMsgId,
-                            senderId,
-                            since: from,
-                            until: until ?? null,
-                            query,
-                            ext,
-                        }),
+                        await galleryAnswer(
+                            threadId,
+                            threadType,
+                            {
+                                kind: gallery,
+                                limit: limitIn,
+                                cursor: lastMsgId,
+                                senderId,
+                                since: from,
+                                until: until ?? null,
+                                query,
+                                ext,
+                            },
+                            { stored: scan === false },
+                        ),
                     );
                 } catch (e) {
                     return err(e.message);

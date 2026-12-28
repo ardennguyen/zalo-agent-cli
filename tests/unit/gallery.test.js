@@ -293,6 +293,14 @@ describe("older ones, from Zalo", () => {
         assert.deepEqual((await walk(h.api, {})).ids, desc(3, 1));
     });
 
+    it("asked for the stored ones only, Zalo is not asked, and more may follow", async () => {
+        photo(5);
+        const h = harness(store(9));
+        const q = { threadId: GROUP, threadType: 1, kind: "media" };
+        const page = await galleryPage(h.api, { ...q, cursor: `${T + 5000}_5` }, { stored: true });
+        assert.deepEqual([page.items.length, page.hasMore, h.calls.length], [0, true, 0]);
+    });
+
     it("a 1-1 conversation asks Zalo nothing and ends on the phone", async () => {
         photo(5, { threadId: "3001" });
         const h = harness();

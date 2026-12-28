@@ -338,13 +338,14 @@ async function askMessages(api, q, stageLock) {
  * @param {number|null} [q.until] - epoch ms, inclusive
  * @param {string} [q.query] - in a file's name, or a link's title or host; case and accents do not matter
  * @param {string[]} [q.ext] - types of file, e.g. `["doc", "docx"]`
- * @param {{stageLock?: object|null, now?: number}} [opts]
+ * @param {{stageLock?: object|null, now?: number, stored?: boolean}} [opts] - `stored`: ask Zalo nothing; `hasMore` still says
+ *   when it could be asked
  * @returns {Promise<{items: object[], cursor: string|null, hasMore: boolean, end: "all"|"phone"|"cleared"|null,
  *   failed: {message: string, retryAfterMs: number}|null}>} `items`: `{row, details}` of a stored message, or an item
  *   only Zalo has (`onlyOnZalo`), which may be newer than the page before; `end`, once nothing follows: every one was
  *   read, older ones are on the owner's phone only, or they are from before the conversation was deleted here
  */
-export async function galleryPage(api, q, { stageLock = null, now = Date.now() } = {}) {
+export async function galleryPage(api, q, { stageLock = null, now = Date.now(), stored = false } = {}) {
     const own = ownIdOf(api);
     const ask = {
         ...q,
@@ -369,7 +370,7 @@ export async function galleryPage(api, q, { stageLock = null, now = Date.now() }
         };
     };
     const held = heldPage(ask, walk, own, now);
-    if (held.items.length || held.more || whatIsLeft(api, ask, walk).step === null) return answer(held);
+    if (stored || held.items.length || held.more || whatIsLeft(api, ask, walk).step === null) return answer(held);
 
     return oneAtATime(own, async () => {
         // What another page brought meanwhile.

@@ -38,7 +38,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   - The stored messages come first, from two new indexes the running server builds once in the background, so a long
     stretch of plain text costs nothing. Only past the oldest of them is Zalo asked, one request a page: the gallery it
     keeps of some groups and of My Documents, else the conversation's older messages. An item only Zalo has carries
-    `onlyOnZalo: true`.
+    `onlyOnZalo: true`. With `scan: false` Zalo is asked nothing.
   - `end` says why nothing follows: `all` (every one was read), `phone` (older ones are only on the phone, as in every
     1-1 conversation) or `cleared` (they are from before the conversation was deleted). A request that fails hides
     nothing: the stored items come back with `hasMore: true`, a `note` and `retryAfterMs`.

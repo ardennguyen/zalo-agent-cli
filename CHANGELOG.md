@@ -23,7 +23,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   `zalo_friend` `common_groups`, which now also have `avatarUrl` and `memberCount`. Up to four members: all of them. More: three, the
   owner first and this account left out unless it is the owner; the fourth place is for `memberCount`. The members come from the
   group lists that are read anyway and follow the live member events, `memberCount` too. People the store does not know yet are asked about
-  together, beside the reply (`namesPending`), and `name` and `avatarUrl` are `null` until then.
+  together, beside the reply (`namesPending`), up to 300 in one request and only for the rows given; `name` and `avatarUrl` are `null`
+  until then. Who Zalo gives nothing about is not asked for again for a day. A group joined meanwhile is read once.
+- **Until when Zalo keeps a file:** `file.keptUntil` (epoch ms) in a message's `details`: 14 days after it was sent, 7 for one over 100 MB.
 
 #### Fixed
 

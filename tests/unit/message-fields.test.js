@@ -65,6 +65,7 @@ function stored(over) {
     return getMessageForAction(d.msgId);
 }
 let ids = 200;
+const DAY = 24 * 60 * 60_000;
 const nextId = () => String(++ids);
 /** Stores it under an id of its own, for a test that stores several. */
 const storedNew = (over) => stored({ msgId: nextId(), ...over });
@@ -293,8 +294,28 @@ describe("details: the parts a screen draws", () => {
             name: "report.pdf",
             ext: "pdf",
             url: "https://file.example.invalid/x",
+            keptUntil: SENT_AT + 14 * DAY,
             folder: true,
         });
+    });
+
+    it("a file says until when Zalo keeps it: 14 days, one over 100 MB 7", () => {
+        const until = (bytes) =>
+            messageDetails(
+                storedNew({
+                    msgType: "share.file",
+                    content: {
+                        title: "a.zip",
+                        href: "https://f.example.invalid/a",
+                        params: JSON.stringify({ fileSize: String(bytes) }),
+                    },
+                }),
+            ).file.keptUntil;
+        const big = 100 * 1024 * 1024;
+        assert.deepEqual(
+            [until(10), until(big), until(big + 1)],
+            [14, 14, 7].map((d) => SENT_AT + d * DAY),
+        );
     });
 
     it("a file's address is the one Zalo sent, whatever the file is; null when there is none, and only in the details", () => {

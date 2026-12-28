@@ -13,7 +13,13 @@ import { noteGroupPictures, noteProfiles } from "../../src/core/contact-names.js
 import { initDb, upsertThread } from "../../src/core/db.js";
 import { groupSize, noteMemberEvent, pickPictureMembers, pictureMembersOf } from "../../src/core/group-picture.js";
 import { groupFace } from "../../src/core/mutual-groups.js";
-import { JOIN_MS, resetAskedNames } from "../../src/core/stored-names.js";
+import {
+    FACES_JOIN_MS,
+    UNANSWERED_REST_MS,
+    askGroupFaces,
+    onFacesLearned,
+    resetGroupFaces,
+} from "../../src/core/member-lookup.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 
 assertSandboxed(CONFIG_DIR);
@@ -21,11 +27,11 @@ const ROOT = mkdtempSync(join(tmpdir(), "zalo-group-picture-"));
 const opened = [];
 let n = 0;
 beforeEach(() => {
-    resetAskedNames();
+    resetGroupFaces();
     opened.push(initDb(join(ROOT, `db${n++}.sqlite`)));
 });
 after(() => {
-    resetAskedNames();
+    resetGroupFaces();
     for (const h of opened) h.close();
     rmSync(ROOT, { recursive: true, force: true });
 });
@@ -44,6 +50,7 @@ const read = (members, over = {}) =>
         },
     });
 const drawn = (own = OWN) => pictureMembersOf("7", own);
+const drawnOf = (id) => pictureMembersOf(id, OWN);
 const event = (act, data) => noteMemberEvent({ act, threadId: "7", data });
 const people = (...ids) => ids.map((id) => ({ id, dName: `P${id}` }));
 
@@ -153,32 +160,114 @@ describe("what the replies carry", () => {
         assert.deepEqual(groupFace("7", OWN), { avatarUrl: "https://cdn.example/g.jpg", memberCount: 2 });
     });
 
-    it("people the store does not know are asked about in one request for all the rows", async () => {
-        for (const id of ["7", "8"]) upsertThread({ threadId: id, type: "group", name: id, lastUpdate: 10 });
-        read(["3", "1"]);
-        noteGroupPictures({ 8: { memVerList: ["4_0", "6_0"], totalMember: 2, creatorId: "4", avt: "" } });
-        const asked = [];
-        const api = {
-            getUserInfo: async (ids) => {
-                asked.push([ids].flat().map((id) => String(id).split("_")[0]));
-                return { changed_profiles: Object.fromEntries(asked.at(-1).map((id) => [id, profile(id)])) };
-            },
-        };
-        const first = await list(api);
-        assert.equal(first.namesPending, true);
-        assert.deepEqual(first.conversations.find((r) => r.threadId === "8").avatarMembers[0], {
-            userId: "4",
-            name: null,
-            avatarUrl: null,
+    describe("what the store does not know", () => {
+        const settled = () => new Promise((r) => setTimeout(r, FACES_JOIN_MS + 120));
+        const info = (members) => ({
+            memVerList: members.map((id) => `${id}_0`),
+            totalMember: members.length,
+            creatorId: members[0],
+            avt: "",
         });
-        await new Promise((r) => setTimeout(r, JOIN_MS + 100));
-        assert.deepEqual(
-            asked.map((a) => a.sort()),
-            [["1", "3", "4", "6"]],
-        );
-        assert.equal(
-            (await list(api)).conversations.every((r) => r.avatarMembers.every((m) => m.avatarUrl)),
-            true,
-        );
+        const session = (over = {}) => {
+            const asked = [];
+            return {
+                asked,
+                getGroupMembersInfo: async (ids) => {
+                    asked.push([...ids].sort());
+                    return {
+                        profiles: Object.fromEntries(
+                            ids.filter((id) => id !== "6").map((id) => [`${id}_0`, profile(id)]),
+                        ),
+                    };
+                },
+                ...over,
+            };
+        };
+        const ask = (api, ids, o = {}) => askGroupFaces(api, ids, { ownId: OWN, log: () => {}, ...o });
+
+        it("is asked for together, and only for the rows given", async () => {
+            for (const id of ["7", "8"]) upsertThread({ threadId: id, type: "group", name: id, lastUpdate: 10 });
+            read(["3", "1"]);
+            noteGroupPictures({ 8: info(["4", "5"]), 9: info(["11", "12"]) });
+            const api = session();
+            const told = [];
+            onFacesLearned(() => told.push(1));
+            const first = await list(api);
+            assert.equal(first.namesPending, true);
+            assert.deepEqual(first.conversations.find((r) => r.threadId === "8").avatarMembers[0], {
+                userId: "4",
+                name: null,
+                avatarUrl: null,
+            });
+            await settled();
+            assert.deepEqual([api.asked, told.length], [[["1", "3", "4", "5"]], 1], "not those of group 9");
+            const next = await list(api);
+            assert.equal(next.namesPending, undefined);
+            assert.equal(
+                next.conversations.every((r) => r.avatarMembers.every((m) => m.avatarUrl)),
+                true,
+            );
+        });
+
+        it("a person Zalo does not give is not asked again for a day, over a restart too", async () => {
+            noteGroupPictures({ 8: info(["4", "6"]) });
+            const api = session();
+            let at = 1_000_000;
+            const now = () => at;
+            assert.equal(ask(api, ["8"], { now }), true);
+            await settled();
+            assert.equal(ask(api, ["8"], { now }), false);
+            resetGroupFaces();
+            at += UNANSWERED_REST_MS - 1;
+            assert.equal(ask(api, ["8"], { now }), false);
+            at += 2;
+            assert.equal(ask(api, ["8"], { now }), true);
+            await settled();
+            assert.deepEqual(api.asked, [["4", "6"], ["6"]]);
+        });
+
+        it("no more than 300 people in one request", async () => {
+            const groups = Array.from({ length: 80 }, (_, i) => String(1000 + i));
+            noteGroupPictures(
+                Object.fromEntries(groups.map((g, i) => [g, info([1, 2, 3, 4].map((k) => String(5000 + i * 4 + k)))])),
+            );
+            const api = session();
+            ask(api, groups);
+            await new Promise((r) => setTimeout(r, FACES_JOIN_MS * 2 + 200));
+            assert.deepEqual(
+                api.asked.map((a) => a.length),
+                [300, 20],
+            );
+        });
+
+        it("a refusal for asking too much ends it, and nothing is asked while other look-ups rest", async () => {
+            noteGroupPictures({ 8: info(["4", "5"]) });
+            let calls = 0;
+            const api = {
+                getGroupMembersInfo: async () => {
+                    calls++;
+                    throw Object.assign(new Error("too many"), { code: 221 });
+                },
+            };
+            assert.equal(ask(api, ["8"]), true);
+            await settled();
+            assert.deepEqual([ask(api, ["8"]), calls], [false, 1]);
+        });
+
+        it("a group joined while the server runs is read once, then its people", async () => {
+            const groups = [];
+            const api = session({
+                getGroupInfo: async (ids) => {
+                    groups.push(ids);
+                    return { gridInfoMap: { 8: info(["4", "5"]) } };
+                },
+            });
+            assert.equal(ask(api, ["8", "9"]), false, "not while the lists at start are being read");
+            assert.equal(ask(api, ["8", "9"], { readGroups: true }), true);
+            await new Promise((r) => setTimeout(r, FACES_JOIN_MS * 2 + 200));
+            assert.deepEqual([groups, api.asked], [[["8", "9"]], [["4", "5"]]]);
+            assert.deepEqual([drawnOf("8"), groupSize("8")], [["4", "5"], 2]);
+            assert.equal(ask(api, ["8", "9"], { readGroups: true }), false, "9 was not answered: it rests");
+        });
     });
 });

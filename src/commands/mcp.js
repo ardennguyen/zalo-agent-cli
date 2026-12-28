@@ -224,7 +224,8 @@ import { deviceSinceOf, loginDeviceChange } from "../core/device-since.js";
 import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflow-repair.js";
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { nameFor, noteGroupPictures, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
-import { noteMemberEvent } from "../core/group-picture.js";
+import { forgetGroupMembers, noteMemberEvent } from "../core/group-picture.js";
+import { onFacesLearned } from "../core/member-lookup.js";
 import { onNamesLearned } from "../core/stored-names.js";
 import { startDeferredNames } from "../core/sync-v2/deferred-names.js";
 import { messageExtras } from "../core/message-extras.js";
@@ -1870,6 +1871,7 @@ export function registerMCPCommands(program) {
             // Aliases, contact names and Zalo names that changed: the client that shows them reads its lists again.
             tellNames = (what) => clientEvents.account(what);
             onNamesLearned(() => tellNames("names"));
+            onFacesLearned(() => tellNames("names"));
             // For a chat client behind the webhook (`webhookOwnMoved`, off by default): one of the account's own messages
             // was stored, ids only (src/mcp/own-moved.js).
             const ownMoved = createOwnMoved({
@@ -2454,6 +2456,7 @@ export function registerMCPCommands(program) {
                         });
                     else clientEvents.group(event);
                     if (gone.gone) {
+                        forgetGroupMembers(gone.threadId);
                         // Purge or keep (groups.onLeave, read now); the group_gone event goes through the sink.
                         applyGroupExit({
                             ownId: activeAcc.ownId,

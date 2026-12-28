@@ -328,15 +328,27 @@ function mediaOf(kind, att, params) {
     };
 }
 
+/** Zalo keeps a sent file this long, and one larger than the size below only this long. */
+const FILE_KEPT_MS = 14 * 24 * 60 * 60_000;
+const BIG_FILE_KEPT_MS = 7 * 24 * 60 * 60_000;
+const BIG_FILE_BYTES = 100 * 1024 * 1024;
+
+/** Until when (epoch ms) Zalo keeps a file sent then; null without a time. In My Documents its cloud may keep it longer. */
+function keptUntil(sentAt, size) {
+    const at = positive(sentAt);
+    return at && at + (Number(size) > BIG_FILE_BYTES ? BIG_FILE_KEPT_MS : FILE_KEPT_MS);
+}
+
 /**
- * A file's name with its extension, as Zalo shows it, and the address Zalo sent with it (not fetched or renewed here, and never
- * another copy of the file). `folder`: it was sent as a folder, zipped.
+ * A file's name with its extension, as Zalo shows it, the address Zalo sent with it (not fetched or renewed here, and never
+ * another copy of the file), and until when Zalo keeps it. `folder`: it was sent as a folder, zipped.
  */
-function fileOf(att, params) {
+function fileOf(att, params, sentAt) {
     const ext = textOf(att.ext ?? params.fileExt)?.toLowerCase() ?? null;
     const title = textOf(att.fileName ?? att.title);
     const name = title && ext && !title.toLowerCase().endsWith(`.${ext}`) ? `${title}.${ext}` : title;
-    return { name, ext, url: webUrl(att.url), ...(Number(params.fType) === 2 && { folder: true }) };
+    const until = keptUntil(sentAt, att.size ?? params.fileSize);
+    return { name, ext, url: webUrl(att.url), keptUntil: until, ...(Number(params.fType) === 2 && { folder: true }) };
 }
 
 /** Who a contact card is about; `qr` is the picture of their QR code. A card of an official account says `official`. */
@@ -411,7 +423,7 @@ export function messageDetails(row) {
     let name = null;
     let part = null;
     if (VISUAL_KINDS.has(kind)) [name, part] = ["media", mediaOf(kind, att, params)];
-    else if (kind === "file") [name, part] = ["file", fileOf(att, params)];
+    else if (kind === "file") [name, part] = ["file", fileOf(att, params, row.timestamp)];
     else if (kind === "location") [name, part] = ["location", locationOf(att, params)];
     else if (att.action === BANK_CARD_ACTION) [name, part] = ["bank", bankOf()];
     else if (CONTACT_ACTIONS.has(att.action)) [name, part] = ["contact", contactOf(raw, att)];

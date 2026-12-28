@@ -118,6 +118,7 @@ import { cloudPlaceOf } from "../core/cloud-place.js";
 import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
+import { askGroupFaces } from "../core/member-lookup.js";
 import { groupFace, mutualGroupsOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { chatEventOf } from "../core/chat-events.js";
@@ -3637,16 +3638,24 @@ export function registerTools(
                 const dmNames = new Map(dmIds.map((id) => [id, storedUserName(id)]));
                 const kinds = include?.includes("state") ?? false;
                 const ownId = ownIdOf(api);
-                // A group without a picture is drawn from its first members (src/core/group-picture.js). Those the
-                // store does not know are asked about together, beside the reply, never one request for each row.
+                // A group without a picture is drawn from its first members (src/core/group-picture.js). What
+                // the store does not know of the rows given here is asked for together, beside the reply
+                // (src/core/member-lookup.js).
                 const faces = new Map(
                     threads
-                        .filter((t) => t.type === "group" && !t.gone)
+                        .filter(
+                            (t) =>
+                                t.type === "group" &&
+                                !t.gone &&
+                                !nameCache?.notMember?.(String(t.threadId), Number(t.lastUpdate) || null),
+                        )
                         .map((t) => [String(t.threadId), groupFace(t.threadId, ownId)]),
                 );
-                const drawn = [...faces.values()].flatMap((f) => (f.avatarMembers ?? []).map((m) => m.userId));
-                const dmPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() });
-                const namesPending = askNames(api, drawn, { pictures: true, stateFile: parkedNames() }) || dmPending;
+                const facesPending = askGroupFaces(api, [...faces.keys()], {
+                    ownId,
+                    readGroups: nameCache?.groupsRead === true,
+                });
+                const namesPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() }) || facesPending;
                 const reads = readStatesOf(
                     api,
                     threads.map((t) => String(t.threadId)),
@@ -5331,12 +5340,7 @@ export function registerTools(
                             );
                         }
                         const { avatarMembers } = info.avatar ? {} : groupFace(gid, ownIdOf(api) || null);
-                        if (avatarMembers)
-                            askNames(
-                                api,
-                                avatarMembers.map((m) => m.userId),
-                                { pictures: true, stateFile: parkedNames() },
-                            );
+                        if (avatarMembers) askGroupFaces(api, [String(gid)], { ownId: ownIdOf(api) || null });
                         return ok({ action, ...info, ...(avatarMembers && { avatarMembers }) });
                     }
                     case "create": {

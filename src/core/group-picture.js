@@ -83,6 +83,13 @@ export function noteMemberEvent(event) {
 }
 
 /**
+ * Forget a group this account is no longer in: it is read again when the account comes back.
+ *
+ * @param {string} groupId
+ */
+export const forgetGroupMembers = (groupId) => void current().delete(String(groupId));
+
+/**
  * How many members a group has, by the last read or event.
  *
  * @param {string} groupId

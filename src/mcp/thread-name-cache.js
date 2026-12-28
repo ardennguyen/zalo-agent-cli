@@ -83,6 +83,11 @@ export class ThreadNameCache {
         return !(Number(lastActivityMs) > this._memberAt);
     }
 
+    /** @returns {boolean} whether Zalo's own list of the account's groups was read */
+    get groupsRead() {
+        return this._memberOf !== null;
+    }
+
     /**
      * Initialize cache by fetching all groups and friends from Zalo API.
      * Batches group info requests (50 per batch) to avoid rate limits.

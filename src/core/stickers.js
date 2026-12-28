@@ -131,7 +131,10 @@ async function withPictures(api, stickers) {
         }),
     );
     const alone = missing().map((s) => Number(s.stickerId));
-    if (alone.length) ((await api.getStickersDetail(alone)) ?? []).map(shownSticker).forEach(keepPicture);
+    if (alone.length) {
+        const found = await api.getStickersDetail(alone);
+        (Array.isArray(found) ? found : []).map(shownSticker).forEach(keepPicture);
+    }
     return stickers.map((s) => ({ ...s, url: pictures.get(s.stickerId) ?? null }));
 }
 

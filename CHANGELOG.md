@@ -98,7 +98,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   and paging back (`before`) or on (`since` with a `limit`) then went straight from the one stretch to the other, as if
   nothing lay between them. The place is now remembered (also over a restart). A reader who comes to it, from either side,
   gets the messages that lie there: one page asked of Zalo, stored, and given. When Zalo has none, or withholds them, the two
-  stretches are read as neighbors; when it cannot be asked, the page ends there with `hasMore: true` and a `note`.
+  stretches are read as neighbors. When it refuses them (a group that was left), the stored messages behind the place are given with a
+  `note` that says between which times others may be missing, and Zalo is asked again after 15 minutes. When it cannot be asked now (a limit, a broken
+  connection), the page ends there with `hasMore: true` and a `note`, or the call is refused when it would be empty.
+  A page cut short at such a place always says `hasMore: true`.
   A `gallery` waits at such a place too, so an item from between is not left out. Nothing changes for a 1-1 conversation:
   Zalo keeps no history of it.
 - **`conv muted` says the right way round what a mute silences.** `mentionsMuted` and `remindersMuted` named what the group still tells as silent, and the other way round.

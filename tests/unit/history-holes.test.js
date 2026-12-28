@@ -13,7 +13,7 @@ import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { getMessages, initDb, purgeMessagesThrough } from "../../src/core/db.js";
 import { galleryPage, resetGalleries } from "../../src/core/gallery.js";
 import { cachedAround } from "../../src/core/history-fetch.js";
-import { holeAbove, holeBelow, holesOf } from "../../src/core/history-holes.js";
+import { REFUSED_MS, holeAbove, holeBelow, holesOf } from "../../src/core/history-holes.js";
 import { storeHistoryMessage } from "../../src/core/live-store.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { installFakeZalo, loginFake } from "./fake-zalo-session.js";
@@ -205,18 +205,112 @@ describe("reading on from an old message", () => {
         assert.equal(holeAbove(GID, tsAt(40)).from.id, idAt(64), "a time inside a hole is not where a reader came to");
     });
 
-    it("stops at a hole while Zalo refuses, and goes on once it answers", async () => {
+    /** Every page from the newest message back, or from one on. */
+    const up = async (limit) => {
+        const pages = [await read({ limit })];
+        while (pages.length < 30 && (pages.at(-1).hasMore || pages.at(-1).olderOnZalo)) {
+            pages.push(await read({ limit, before: pages.at(-1).cursor }));
+            if (pages.at(-1).error) break;
+        }
+        return pages;
+    };
+
+    it("a page cut short at a hole says that more follows, also when the store held enough for it", async () => {
         cache(90, 100);
         zalo(100);
         await read({ around: idAt(60) });
-        fake.route("/api/cm/getrecentv2", () => page([], { error: 7 }));
-        fake.route("/api/cm/rgetv2", () => page([], { error: 7 }));
-        assert.match((await read({ before: tsAt(90), limit: 10 })).error, /error 7/);
-        const down = await read({ since: tsAt(64) + 1, limit: 10 });
-        assert.deepEqual([down.count, down.hasMore, down.nextSince], [0, true, tsAt(64) + 1]);
-        assert.match(down.note, /could not be read from Zalo.*error 7/);
+        for (const limit of [15, 50]) {
+            const r = await read({ limit });
+            assert.deepEqual([numbers(r), r.hasMore, r.olderOnZalo], [range(90, 100), true, true]);
+        }
+    });
+
+    it("steps over a hole Zalo refuses to fill, says so, and fills it once Zalo gives it", async (t) => {
+        cache(90, 100);
         zalo(100);
-        assert.deepEqual(numbers(await read({ before: tsAt(90), limit: 10 })), range(80, 89));
+        await read({ around: idAt(60) });
+        const refuse = () => page([], { error: 7 });
+        fake.route("/api/cm/getrecentv2", refuse);
+        fake.route("/api/cm/rgetv2", refuse);
+
+        const pages = await up(10);
+        assert.deepEqual(
+            pages
+                .flatMap((p) => (p.error ? [] : [numbers(p)]))
+                .reverse()
+                .flat(),
+            [...range(55, 64), ...range(90, 100)],
+        );
+        const told = pages.filter((p) => p.note);
+        assert.ok(told.length >= 1);
+        assert.match(told[0].note, /may be missing here: Zalo refused those between .*error 7/);
+
+        fake.requests.length = 0;
+        const down = await read({ since: tsAt(64) + 1, limit: 20 });
+        assert.deepEqual([numbers(down), down.hasMore, down.nextSince], [range(90, 100), false, null]);
+        assert.match(down.note, /Zalo refused those between/);
+        await read({ since: tsAt(64) + 1, limit: 20 });
+        assert.equal(calls().length, 1, "a refusal is believed for a while");
+        assert.equal(holesOf(GID).length, 1, "the hole is not taken for filled");
+        assert.equal((await read({ around: idAt(64), scan: 0, limit: 9 })).hasNewer, true);
+
+        t.mock.timers.enable({ apis: ["Date"], now: Date.now() + REFUSED_MS + 1 });
+        zalo(100);
+        const later = await read({ before: tsAt(90), limit: 10 });
+        assert.deepEqual([numbers(later), later.note], [range(80, 89), undefined]);
+    });
+
+    for (const [why, answer, said] of [
+        ["says too many requests", () => page([], { error: 221 }), /error 221/],
+        ["says to log in again", () => page([], { error: 102 }), /error 102/],
+        [
+            "gives no answer",
+            () => {
+                throw new Error("the line is down");
+            },
+            /the line is down/,
+        ],
+    ]) {
+        it(`waits at a hole while Zalo ${why}`, async () => {
+            cache(90, 100);
+            zalo(100);
+            await read({ around: idAt(60) });
+            fake.route("/api/cm/getrecentv2", answer);
+            fake.route("/api/cm/rgetv2", answer);
+            assert.match((await read({ before: tsAt(90), limit: 10 })).error, said);
+            assert.match((await read({ since: tsAt(64) + 1, limit: 10 })).error, said, "not the same place once more");
+            const part = await read({ since: tsAt(60), limit: 10 });
+            assert.deepEqual([numbers(part), part.hasMore, part.nextSince], [range(60, 64), true, tsAt(64) + 1]);
+            assert.match(part.note, said);
+            zalo(100);
+            assert.deepEqual(numbers(await read({ before: tsAt(90), limit: 10 })), range(80, 89));
+        });
+    }
+
+    it("a gallery steps over a hole Zalo refuses to fill, and says so", async () => {
+        const photo = (n) => ({
+            ...row(n, GID),
+            msgType: "chat.photo",
+            content: { href: `https://photo.zalo.invalid/${n}.jpg`, params: "{}" },
+        });
+        storeHistoryMessage({ threadId: GID, type: 1, data: photo(90) });
+        fake.route("/api/cm/rgetv2", () =>
+            JSON.stringify({ error: 0, lastMsgId: "0", hasMore: 1, isOld: 0, groupMsgs: [photo(80)] }),
+        );
+        await read({ around: idAt(80) });
+        fake.route("/api/cm/getrecentv2", () => page([], { error: 7 }));
+        const seen = [];
+        let refused;
+        let cursor = null;
+        for (let i = 0; i < 6; i++) {
+            const p = await galleryPage(api, { threadId: GID, threadType: 1, kind: "media", limit: 50, cursor });
+            seen.push(...p.items.map((x) => Number(x.row.msgId) - 8300000000000));
+            refused ??= p.refused;
+            cursor = p.cursor;
+            if (!p.hasMore || p.failed) break;
+        }
+        assert.deepEqual(seen, [90, 80]);
+        assert.match(refused, /error 7/);
     });
 
     for (const [why, said] of [

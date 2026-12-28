@@ -77,7 +77,7 @@ import {
     hasStore,
     mayHaveOlder,
 } from "../core/history-fetch.js";
-import { holeAbove, holeBelow } from "../core/history-holes.js";
+import { holeAbove, holeBelow, passedHoles } from "../core/history-holes.js";
 import { GALLERIES, galleryPage } from "../core/gallery.js";
 import {
     cachedCliMsgId,
@@ -992,8 +992,17 @@ function cacheHistory(threadId, limit, before, nameCache, account = { ownId: nul
         messages,
         // Oldest returned timestamp: pass it back as `before` for the next page.
         cursor: messages.length ? messages[0].timestamp : (before ?? null),
-        hasMore: Number.isFinite(limit) && read >= limit && rows.length === read,
+        hasMore: rows.length < read || (Number.isFinite(limit) && read >= limit),
     };
+}
+
+/** What a page says of the messages it lacks between two times, since Zalo refused to give them; null when none. */
+function gapNote(threadId, lo, hi) {
+    const at = (ts) => new Date(ts).toISOString();
+    const gaps = passedHoles(String(threadId), lo, hi).map((h) => `${at(h.from.ts)} and ${at(h.to.ts)} (${h.message})`);
+    return gaps.length
+        ? `Messages may be missing here: Zalo refused those between ${gaps.join(", and between ")}.`
+        : null;
 }
 
 /** The `details` input of the tools that return messages. */
@@ -2836,7 +2845,7 @@ export function registerTools(
         // What the cache holds is still an answer.
         if (failed && !cached) throw new Error(failed);
         const floor = Number.isFinite(limit) ? (holeBelow(threadId, before)?.to.ts ?? null) : null;
-        const page = (older?.added || older?.filled
+        const page = (older?.added || older?.filled || older?.refused
             ? cacheHistory(threadId, limit, before, nameCache, accountIds(api), details, floor)
             : cached) ?? {
             threadId: String(threadId),
@@ -2847,6 +2856,7 @@ export function registerTools(
             hasMore: false,
         };
         Object.assign(page, namedPage(page.messages, threadType === THREAD_USER ? [threadId] : []));
+        const gap = gapNote(threadId, page.cursor, before);
         page.hasMore = page.hasMore || failed !== null || older.hasMore;
         if (older?.end === "withheld") page.filtered = true;
         const note = failed
@@ -2862,7 +2872,7 @@ export function registerTools(
                   : page.count === 0
                     ? "Nothing from before that time yet: call again with the same `before` to go further back."
                     : null;
-        if (note) page.note = note;
+        if (gap || note) page.note = [gap, note].filter(Boolean).join(" ");
         return page;
     }
 
@@ -2880,14 +2890,18 @@ export function registerTools(
             return h && (until === null || until > h.from.ts) ? h : null;
         };
         let hole = holeHere();
-        if (!hole) return read(until);
-        let page = read(hole.from.ts);
+        let page = read(hole ? hole.from.ts : until);
         let failed = null;
-        if (!page.hasMore && page.count < limit) {
+        if (hole && !page.hasMore && page.count < limit) {
             const release = stageLock ? stageLock.tryAcquire("history") : () => {};
             if (release) {
                 try {
-                    await fetchNewer(api, threadId, threadType, hole);
+                    // Again when what came has the very time this page starts after: the next would start there too.
+                    for (let i = 0; hole && (i === 0 || (i < 3 && !page.count)); i++) {
+                        await fetchNewer(api, threadId, threadType, hole);
+                        hole = holeHere();
+                        page = read(hole ? hole.from.ts : until);
+                    }
                 } catch (e) {
                     failed = e.message;
                 } finally {
@@ -2896,17 +2910,22 @@ export function registerTools(
             } else {
                 failed = `A ${stageLock.current("history")?.stage || "sync"} stage is running on this socket. Try again when it finishes.`;
             }
-            hole = holeHere();
-            page = read(hole ? hole.from.ts : until);
+            if (failed && !page.count) {
+                const said = `The messages that follow could not be read from Zalo: ${failed}`;
+                throw Object.assign(new Error(said), { notTheCache: true });
+            }
         }
-        if (!hole) return page;
+        const last = page.messages.at(-1)?.timestamp;
+        const gap = page.count ? gapNote(threadId, since === null ? 0 : since - 1, last) : null;
+        if (!hole) return gap ? Object.assign(page, { note: gap }) : page;
         page.until = until;
         if (!page.hasMore) {
             page.hasMore = true;
             page.nextSince = Math.max(since ?? 0, hole.from.ts + 1);
         }
-        delete page.note;
-        if (failed) page.note = `The messages that follow could not be read from Zalo: ${failed}`;
+        const note = failed && `The messages that follow could not be read from Zalo: ${failed}`;
+        if (gap || note) page.note = [gap, note].filter(Boolean).join(" ");
+        else delete page.note;
         return page;
     }
 
@@ -2937,6 +2956,7 @@ export function registerTools(
             cursor: page.cursor,
             hasMore: page.hasMore,
             ...(page.end && { end: page.end }),
+            ...(page.refused && { note: `Items may be missing here: Zalo refused older messages (${page.refused}).` }),
             ...(failed && {
                 retryAfterMs: failed.retryAfterMs,
                 note: `Older items could not be read from Zalo: ${failed.message}. The stored ones are complete so far.`,
@@ -3128,7 +3148,7 @@ export function registerTools(
                     Object.assign(page, namedPage(page.messages, threadType === THREAD_USER ? [threadId] : []));
                     return ok(page);
                 } catch (e) {
-                    return err(`The local cache could not be read: ${e.message}`);
+                    return err(e.notTheCache ? e.message : `The local cache could not be read: ${e.message}`);
                 }
             }
             try {
@@ -3140,10 +3160,14 @@ export function registerTools(
                 const hole = Number.isFinite(limit) && !lastMsgId ? holeBelow(threadId, before ?? null) : null;
                 const floor = hole ? hole.to.ts : null;
                 const cached = cacheHistory(threadId, limit, before, nameCache, accountIds(api), details, floor);
+                const gap = cached && gapNote(threadId, cached.cursor, before ?? Infinity);
+                if (gap) cached.note = gap;
+                // A page cut short at a hole goes on there as well.
+                const full = cached && cached.count >= limit;
                 // Zalo keeps the messages of a group and of My Documents: whether older ones than the cache holds
                 // may be had there.
                 let askable = false;
-                let store = !cached?.hasMore && hasStore(api, threadId, threadType);
+                let store = !full && hasStore(api, threadId, threadType);
                 try {
                     askable = store && mayHaveOlder(api, threadId, threadType, { before: before ?? null });
                 } catch {

@@ -145,11 +145,18 @@ async function fetchPage(api, host, { groupId, globalMsgId, src, old }) {
 function storeHost(api) {
     const host = api?.zpwServiceMap?.group_cloud_message?.[0];
     if (host) return host;
-    throw new Error(
-        'Zalo did not include the "group_cloud_message" service in this session\'s service map ' +
-            "(zpw_service_map_v3), so group history is unavailable for this login.",
+    throw Object.assign(
+        new Error(
+            'Zalo did not include the "group_cloud_message" service in this session\'s service map ' +
+                "(zpw_service_map_v3), so group history is unavailable for this login.",
+        ),
+        { noStore: true },
     );
 }
+
+/** The error of a page that says no, with the store's number on `.code`. */
+const storeError = (error) =>
+    Object.assign(new Error(`Zalo's group message store answered error ${error}`), { code: Number(error) });
 
 /** One row of a page as a listener `GroupMessage`. */
 function messageOf(data, ownId) {
@@ -204,8 +211,7 @@ async function jumpPage(api, threadId, msgId, msgJump, { count, myDocuments }) {
     const page = parsePage(await utils.resolve(await utils.request(url, { method: "GET" })));
     const rows = Array.isArray(page.groupMsgs) ? page.groupMsgs : [];
     if (page.error && !rows.length) {
-        const code = Number(page.error);
-        throw Object.assign(new Error(`Zalo's group message store answered error ${page.error}`), { code });
+        throw storeError(page.error);
     }
     const ownId = String(api.getContext().uid ?? "");
     const seen = new Set();
@@ -275,7 +281,7 @@ export async function getOlderGroupMessages(api, threadId, fromMsgId, { old = fa
         const src = tries === 1 ? SRC_LOAD_MORE : SRC_RETRY;
         const page = await fetchPage(api, host, { groupId, globalMsgId: cursor, src, old });
         const rows = Array.isArray(page.groupMsgs) ? page.groupMsgs : [];
-        if (page.error && !rows.length) throw new Error(`Zalo's group message store answered error ${page.error}`);
+        if (page.error && !rows.length) throw storeError(page.error);
         const seen = new Set();
         const groupMsgs = rows
             .filter((d) => isMessage(d) && !seen.has(String(d.msgId)) && seen.add(String(d.msgId)))

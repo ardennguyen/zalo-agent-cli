@@ -17,6 +17,22 @@ import { clearSyncState, getMessageById, getMessagesAround, getSyncState, setSyn
 /** The sync_state key of a conversation's holes, as JSON. */
 export const holesKey = (threadId) => `historyHoles:${threadId}`;
 
+/** How long a refusal to fill a hole is believed before Zalo is asked again. */
+export const REFUSED_MS = 15 * 60 * 1000;
+
+/** Refusals remembered. */
+const REFUSED_KEPT = 1000;
+
+/** `<conversation>:<side>:<from>:<to>` -> when Zalo refused to fill that hole from that side, and in what words. */
+const refusals = new Map();
+
+const refusalKey = (threadId, hole, side) => `${threadId}:${side}:${hole.from.id}:${hole.to.id}`;
+
+const refusalOf = (threadId, hole, side) => {
+    const r = refusals.get(refusalKey(threadId, hole, side));
+    return r && Date.now() - r.at < REFUSED_MS ? r : null;
+};
+
 /** A message Zalo knows by its id; a row made here has another kind of id, and Zalo cannot be asked from it. */
 const isZaloId = (id) => /^\d+$/.test(String(id ?? ""));
 
@@ -142,24 +158,66 @@ export function closeHole(threadId, hole) {
 }
 
 /**
- * The hole a reader who goes back in time meets first.
+ * Zalo refused to fill a hole from one side. The hole stays one, so that a later try can still fill it; until
+ * {@link REFUSED_MS} is over a reader who comes from that side is given the stored messages behind it.
+ *
+ * @param {string} threadId
+ * @param {Hole} hole
+ * @param {"older"|"newer"} side - as for {@link noteFill}
+ * @param {string} message - what Zalo said
+ */
+export function noteRefusal(threadId, hole, side, message) {
+    const key = refusalKey(threadId, hole, side);
+    refusals.delete(key);
+    refusals.set(key, { at: Date.now(), message });
+    if (refusals.size > REFUSED_KEPT) refusals.delete(refusals.keys().next().value);
+}
+
+/**
+ * The holes between two times that a reader was led over because Zalo refused to fill them, oldest first.
+ *
+ * @param {string} threadId
+ * @param {number} lo - epoch ms
+ * @param {number} hi - epoch ms
+ * @returns {Array<Hole & {message: string}>}
+ */
+export function passedHoles(threadId, lo, hi) {
+    return holesOf(threadId).flatMap((h) => {
+        if (h.from.ts < lo || h.to.ts > hi) return [];
+        const r = refusalOf(threadId, h, "older") ?? refusalOf(threadId, h, "newer");
+        return r ? [{ ...h, message: r.message }] : [];
+    });
+}
+
+/**
+ * The hole a reader who goes back in time meets first. One Zalo just refused to fill from there is passed over.
  *
  * @param {string} threadId
  * @param {number|null} [before] - epoch ms: they hold everything from there on; null: from the newest message
+ * @param {{refused?: boolean}} [opts] - `refused`: also one Zalo refused to fill
  * @returns {Hole|null}
  */
-export function holeBelow(threadId, before = null) {
-    return holesOf(threadId).findLast((h) => before === null || h.to.ts <= before) ?? null;
+export function holeBelow(threadId, before = null, { refused = false } = {}) {
+    return (
+        holesOf(threadId).findLast(
+            (h) => (before === null || h.to.ts <= before) && (refused || !refusalOf(threadId, h, "older")),
+        ) ?? null
+    );
 }
 
 /**
  * The hole a reader who goes on from a time meets first. A time inside a hole is not one they came to by reading, so
- * that hole is not theirs.
+ * that hole is not theirs. One Zalo just refused to fill from there is passed over.
  *
  * @param {string} threadId
  * @param {number|null} since - epoch ms
+ * @param {{refused?: boolean}} [opts] - `refused`: also one Zalo refused to fill
  * @returns {Hole|null}
  */
-export function holeAbove(threadId, since) {
-    return holesOf(threadId).find((h) => since === null || h.from.ts + 1 >= since) ?? null;
+export function holeAbove(threadId, since, { refused = false } = {}) {
+    return (
+        holesOf(threadId).find(
+            (h) => (since === null || h.from.ts + 1 >= since) && (refused || !refusalOf(threadId, h, "newer")),
+        ) ?? null
+    );
 }

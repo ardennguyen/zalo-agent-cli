@@ -37,9 +37,9 @@
  * zalo.db already holds is left exactly as it is.
  */
 import { getMessageById, getMessageForAction, getMessagesAround, getOldestCachedMsgId } from "./db.js";
-import { closeHole, holeAbove, holeBelow, holesOf, noteFill, noteStretch } from "./history-holes.js";
+import { closeHole, holeAbove, holeBelow, holesOf, noteFill, noteRefusal, noteStretch } from "./history-holes.js";
 import { storeHistoryMessage } from "./live-store.js";
-import { errorCodeOf } from "../zalo/errors.js";
+import { classifyServerError, errorCodeOf, errorReason } from "../zalo/errors.js";
 import { RATE_LIMITED_CODE } from "../zalo/paging.js";
 
 /** THREAD_TYPE.Group */
@@ -139,8 +139,8 @@ export function cachedAround(threadId, msgId, limit = AROUND_LIMIT) {
     // One more on each side says whether the conversation goes on there.
     const around = getMessagesAround(threadId, row, older + 1, newer + 1);
     const at = Number(row.timestamp);
-    const below = holeBelow(threadId, at)?.to.ts ?? -Infinity;
-    const above = holeAbove(threadId, at + 1)?.from.ts ?? Infinity;
+    const below = holeBelow(threadId, at, { refused: true })?.to.ts ?? -Infinity;
+    const above = holeAbove(threadId, at + 1, { refused: true })?.from.ts ?? Infinity;
     const before = older ? around.before.slice(-older).filter((r) => Number(r.timestamp) >= below) : [];
     const after = around.after.slice(0, newer).filter((r) => Number(r.timestamp) <= above);
     return {
@@ -164,6 +164,18 @@ function refusedByZalo(e) {
     const code = errorCodeOf(e);
     const status = Number(e?.status) || 0;
     return (code !== null || status > 0) && code !== RATE_LIMITED_CODE && status !== 429;
+}
+
+/**
+ * Zalo will not give these messages, now or in a moment: a group that was left, a request it does not take. Not a
+ * limit, nor a session, a server or a connection in trouble, after which the same request may well be answered.
+ */
+function refusedForGood(e) {
+    if (e?.noStore) return true;
+    if (!refusedByZalo(e) || errorReason(errorCodeOf(e)) === "rate_limited") return false;
+    if (classifyServerError(errorCodeOf(e)).kind !== "unknown") return false;
+    const status = Number(e?.status) || 0;
+    return status < 500 && status !== 401 && status !== 408;
 }
 
 /**
@@ -299,10 +311,11 @@ export function olderEnd(api, threadId, { now = Date.now() } = {}) {
  * @param {{now?: number, before?: number|null}} [opts] - `before`: the reader holds everything from there on (null: from
  *   the newest message)
  * @returns {Promise<{asked: boolean, added: number, hasMore: boolean, end: null|"none"|"withheld"|"kept-out",
- *   filled?: boolean}>} `filled`: a hole became smaller or was closed
+ *   filled?: boolean, refused?: string}>} `filled`: a hole became smaller or was closed; `refused`: Zalo would not fill it,
+ *   in its words, and for a while the stored messages behind it are read without it
  *   `end`: why nothing older follows: Zalo has none, Zalo withholds them (older than this login), or this device does
  *   not keep them (from before the conversation was deleted here, or purged)
- * @throws {Error} when Zalo refuses, or the messages cannot be written
+ * @throws {Error} when Zalo refuses and there is no hole, gives no answer, or the messages cannot be written
  */
 export async function fetchOlder(api, threadId, threadType, { now = Date.now(), before = null } = {}) {
     const thread = String(threadId);
@@ -319,10 +332,17 @@ export async function fetchOlder(api, threadId, threadType, { now = Date.now(), 
     // An earlier page that came back empty said where to go on; else from the oldest message held.
     const goOn = last && !last.end && last.anchor === anchor ? last.cursor : null;
     const from = goOn ?? anchor ?? NEWEST_MSG_ID;
-    const page = await getOlderGroupMessages(api, thread, from, {
-        // A hole is read from its own place: what was said further back does not count there.
-        old: last?.old === true && (!hole || last.anchor === anchor),
-    });
+    let page;
+    try {
+        page = await getOlderGroupMessages(api, thread, from, {
+            // A hole is read from its own place: what was said further back does not count there.
+            old: last?.old === true && (!hole || last.anchor === anchor),
+        });
+    } catch (e) {
+        if (!hole || !refusedForGood(e)) throw e;
+        noteRefusal(thread, hole, "older", e.message);
+        return { asked: true, added: 0, hasMore: true, end: null, refused: e.message };
+    }
 
     let added = 0;
     let deletedHere = false;
@@ -370,14 +390,21 @@ export async function fetchOlder(api, threadId, threadType, { now = Date.now(), 
  * @param {string} threadId - a conversation with a store ({@link hasStore})
  * @param {number} threadType
  * @param {import("./history-holes.js").Hole} hole
- * @returns {Promise<{added: number}>}
- * @throws {Error} when Zalo refuses, or the messages cannot be written
+ * @returns {Promise<{added: number, refused?: string}>} `refused`: as for {@link fetchOlder}
+ * @throws {Error} when Zalo gives no answer, or the messages cannot be written
  */
 export async function fetchNewer(api, threadId, threadType, hole) {
     const thread = String(threadId);
     const type = Number(threadType) === THREAD_GROUP ? THREAD_GROUP : 0;
     const { getNewerGroupMessages } = await import("../zalo/custom/group-history.js");
-    const page = await getNewerGroupMessages(api, thread, hole.from.id, { myDocuments: isMyDocuments(api, thread) });
+    let page;
+    try {
+        page = await getNewerGroupMessages(api, thread, hole.from.id, { myDocuments: isMyDocuments(api, thread) });
+    } catch (e) {
+        if (!refusedForGood(e)) throw e;
+        noteRefusal(thread, hole, "newer", e.message);
+        return { added: 0, refused: e.message };
+    }
     let added = 0;
     for (const m of page.groupMsgs) {
         const r = storeHistoryMessage({ threadId: thread, type, data: m.data });

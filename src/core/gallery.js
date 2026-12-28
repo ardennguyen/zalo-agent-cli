@@ -339,12 +339,16 @@ async function askGallery(api, q, walk, own) {
     return missingHere(fresh, q, own);
 }
 
-/** One page of the conversation's older messages, stored; what was found is then read as any stored message. */
+/**
+ * One page of the conversation's older messages, stored; what was found is then read as any stored message.
+ *
+ * @returns {Promise<string|null>} what Zalo said when it refused to fill a hole: the stored ones behind it follow
+ */
 async function askMessages(api, q, stageLock) {
     const release = stageLock ? stageLock.tryAcquire("history") : () => {};
     if (!release) throw Object.assign(new Error("another history or sync step is running"), { retryAfterMs: BUSY_MS });
     try {
-        await fetchOlder(api, q.threadId, q.threadType, { before: goneTo(q) });
+        return (await fetchOlder(api, q.threadId, q.threadType, { before: goneTo(q) })).refused ?? null;
     } finally {
         release();
     }
@@ -368,7 +372,7 @@ async function askMessages(api, q, stageLock) {
  * @param {{stageLock?: object|null, now?: number, stored?: boolean}} [opts] - `stored`: ask Zalo nothing; `hasMore` still says
  *   when it could be asked
  * @returns {Promise<{items: object[], cursor: string|null, hasMore: boolean, end: "all"|"phone"|"cleared"|null,
- *   failed: {message: string, retryAfterMs: number}|null}>} `items`: `{row, details}` of a stored message, or an item
+ *   failed: {message: string, retryAfterMs: number}|null, refused?: string}>} `items`: `{row, details}` of a stored message, or an item
  *   only Zalo has (`onlyOnZalo`), which may be newer than the page before; `end`, once nothing follows: every one was
  *   read, older ones are on the owner's phone only, or they are from before the conversation was deleted here
  */
@@ -413,8 +417,8 @@ export async function galleryPage(api, q, { stageLock = null, now = Date.now(), 
             });
         try {
             if (step === "messages") {
-                await askMessages(api, ask, stageLock);
-                return answer(heldNow());
+                const refused = await askMessages(api, ask, stageLock);
+                return answer(heldNow(), refused ? { refused } : {});
             }
             const waited = floorOf(api, ask, walk) !== null;
             const items = (await askGallery(api, ask, walk, own)).sort((a, b) => (isAfter(a, b) ? 1 : -1));

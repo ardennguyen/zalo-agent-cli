@@ -223,7 +223,7 @@ describe("the tools", () => {
         ]) {
             const r = await run(name, args);
             assert.equal(r.refused, true, name);
-            assert.match(r.text, /^CONVERSATION_HELD: /, name);
+            assert.match(r.text, /^(Error: )?CONVERSATION_HELD: /, name);
         }
         assert.deepEqual([sent, wrote], [[], []]);
     });

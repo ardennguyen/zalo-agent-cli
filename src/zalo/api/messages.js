@@ -358,6 +358,7 @@ export function messageMethods(s) {
                 if (quote.attach !== undefined) params.qmsgAttach = JSON.stringify(quote.attach);
                 def = ENDPOINTS.quote;
             }
+            if (quote.part) params.qmsgPartialQuote = JSON.stringify({ pos: quote.part.start, len: quote.part.len });
             params.qmsgTTL = quote.ttl ?? NO_TTL;
             params.ttl = ttl;
         } else if (group && mentions.length) {

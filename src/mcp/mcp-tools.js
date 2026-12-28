@@ -1850,6 +1850,10 @@ export function registerTools(
                         .describe("VietQR transfer image; `text` replaces its caption"),
                     threadType: z.enum(["dm", "group"]).optional().describe("Omit: the stored type"),
                     quoteMsgId: z.string().optional().describe("msgId of a cached message to quote (needs `text`)"),
+                    quotePart: z
+                        .object({ start: z.number().int().min(0), len: z.number().int().min(1) })
+                        .optional()
+                        .describe("Quote only these words of it (UTF-16 offsets)"),
                     format: z
                         .enum(["markdown", "plain"])
                         .optional()
@@ -1909,6 +1913,7 @@ export function registerTools(
                     "A sticker, a GIF, a voice message or a bank card carries no text: send the text as its own message",
                 )
                 .refine((val) => !val.quoteMsgId || quotable(val), `\`quoteMsgId\` ${TEXT_ONLY}`)
+                .refine((val) => !val.quotePart || val.quoteMsgId, "`quotePart` goes with `quoteMsgId`")
                 .refine(
                     (val) => !["important", "urgent"].includes(val.urgency) || quotable(val),
                     `\`urgency\` ${TEXT_ONLY}`,
@@ -1950,6 +1955,7 @@ export function registerTools(
                     qrTransfer,
                     threadType: threadTypeIn,
                     quoteMsgId,
+                    quotePart,
                     urgency: urgencyIn,
                     format: formatIn,
                     styles: stylesIn,
@@ -2065,7 +2071,7 @@ export function registerTools(
                         if (e?.code === "ROW_MAC") return fail(e.message);
                         console.error("[mcp-tools] cache unavailable for quote:", e.message);
                     }
-                    const built = buildQuote(row, { msgId: quoteMsgId, threadId });
+                    const built = buildQuote(row, { msgId: quoteMsgId, threadId, part: quotePart });
                     if (built.error) return fail(built.error);
                     if (built.warning) warnings.push(built.warning);
                     // A sync-restored row's sender is a noised id that Zalo rejects with code 114, so resolve it rather

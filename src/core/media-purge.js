@@ -5,21 +5,27 @@
  * - **Stored media** is a message's downloaded file (`messages.localPath`), on the UTC day of the message, the order the
  *   quota purge uses too. A file several messages point at counts once, on the day of the newest of them. A file whose
  *   message has no date is neither counted nor removed.
+ * - **A message's extra files** ({@link extraFiles}) go and count with its main one. Zalo sends each picture of an album
+ *   as a message of its own, with its own file, so there are few: a restored message with several attachments, and the
+ *   thumbnails of `sync-media --thumbs`, which nothing here shows. No row names them; the sealed header does, with the
+ *   account and the whole message id. The file name (the end of the id) only says which headers to read, never decides.
  * - **The purge** ({@link purgeOldestMedia}) removes files of messages before a day, oldest first, and stops once
  *   `maxBytes` are freed (the file that reaches it is the last one). It never removes a message, never looks at a quota,
  *   its grace clock or a retention rule, and moves none of them. What stays of a removed file is what the quota purge
  *   leaves: the message, without `localPath`, with `mediaPrunedAt`, so no automatic download fetches it again.
- * - **What it leaves alone:** a file that a message from `before` on still uses (with every older pointer to it), and a
- *   file sealed for another account (a media folder may be shared by several).
- * - **Stopping halfway is safe:** each file goes before its pointer is cleared. A pointer left without its file is
+ * - **What it leaves alone:** a file that a message from `before` on, or one without a date, still uses (with every older
+ *   pointer to it), and a file sealed for another account (a media folder may be shared by several).
+ * - **Messages go on arriving meanwhile.** Zalo's echo of an own message takes over the file of the row it replaces, so
+ *   each file's rows are checked again in the transaction that clears them, and so are the messages stored since.
+ * - **Stopping halfway is safe:** each file goes before its cleared pointer is committed. A pointer left without its file is
  *   cleared by the next run, and frees nothing there.
  * - **One at a time per account:** the daemon that holds the account runs it ({@link createMediaPurgeRunner}, over its
  *   channel), else `db purge-media` under `daemon.lock` ({@link purgeMediaHere}). Neither needs a Zalo session.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, rmSync } from "node:fs";
-import { stat } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { readdir, stat } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { getAccountDbPath, getAccountDir } from "./credentials.js";
 import * as cacheDb from "./db.js";
@@ -41,14 +47,63 @@ const ABANDONED_MS = 60_000;
 /** A path as a small number: a set of every media path of a large account stays a few MB. */
 const pathKey = (p) => createHash("md5").update(String(p)).digest().readUIntBE(0, 6);
 
+/** The name of a message's extra file (./sync-v2/media.js `destPath`): its time, the end of its id, its number. */
+const EXTRA_NAME = /^(?:\d{4}-\d\d-\d\d-\d\d-\d\d|unknown)_.{1,10}_([1-9]\d*)_/;
+
+/**
+ * The extra files in a conversation's folder, by message: second and later attachments, and thumbnails. Only a file
+ * whose sealed header names this account, the message and the number in its name is one; any other stays unknown, a
+ * main file whose own name looks alike too.
+ *
+ * @param {string} dir
+ * @param {string} ownId
+ * @param {() => Promise<void>} [pause]
+ * @returns {Promise<Map<string, string[]>>} msgId -> its extra files
+ */
+export async function extraFiles(dir, ownId, pause = yieldLoop) {
+    const out = new Map();
+    const names = await readdir(dir).catch(() => []);
+    let sliceStart = performance.now();
+    for (const name of names) {
+        const n = EXTRA_NAME.exec(name)?.[1];
+        if (!n) continue;
+        const file = join(dir, name);
+        try {
+            const { meta } = readMediaHeader(file);
+            if (String(meta.acct) === String(ownId) && meta.msgId && meta.att === Number(n)) {
+                const id = String(meta.msgId);
+                out.set(id, [...(out.get(id) ?? []), file]);
+            }
+        } catch {
+            /* not sealed, damaged or gone: nobody's extra file */
+        }
+        if (performance.now() - sliceStart >= STORE_SLICE_MS) {
+            await pause();
+            sliceStart = performance.now();
+        }
+    }
+    return out;
+}
+
+/** {@link extraFiles} of a main file's message, each folder read once. */
+function extrasFinder(ownId, pause) {
+    const folders = new Map();
+    return async (row) => {
+        const dir = dirname(row.localPath);
+        if (!folders.has(dir)) folders.set(dir, await extraFiles(dir, ownId, pause));
+        return folders.get(dir).get(String(row.msgId)) ?? [];
+    };
+}
+
 /**
  * The bytes and files of an account's stored media per UTC day, oldest first. Reads the index of rows that point at a
  * file, never the other messages, and sizes those files with async calls, a page at a time: the daemon's loop stays free.
  *
- * @param {{db?: object, pause?: () => Promise<void>}} [opts]
+ * @param {{ownId: string, db?: object, pause?: () => Promise<void>}} opts
  * @returns {Promise<Array<{day: string, bytes: number, files: number}>>}
  */
-export async function mediaByDay({ db = cacheDb, pause = yieldLoop } = {}) {
+export async function mediaByDay({ ownId, db = cacheDb, pause = yieldLoop }) {
+    const extrasOf = extrasFinder(ownId, pause);
     const days = new Map();
     const seen = new Set();
     let below = null;
@@ -57,14 +112,19 @@ export async function mediaByDay({ db = cacheDb, pause = yieldLoop } = {}) {
         if (!rows.length) break;
         below = rows[rows.length - 1];
         // Newest first: a file several messages use is counted with the newest, the one that keeps it.
-        const fresh = rows.filter((r) => {
-            const k = pathKey(r.localPath);
-            return seen.has(k) ? false : seen.add(k);
-        });
+        const fresh = [];
+        for (const r of rows) {
+            for (const file of [r.localPath, ...(await extrasOf(r))]) {
+                const k = pathKey(file);
+                if (seen.has(k)) continue;
+                seen.add(k);
+                fresh.push({ file, timestamp: r.timestamp });
+            }
+        }
         for (let i = 0; i < fresh.length; i += STATS_AT_ONCE) {
             await Promise.all(
                 fresh.slice(i, i + STATS_AT_ONCE).map(async (r) => {
-                    const st = await stat(r.localPath).catch(() => null);
+                    const st = await stat(r.file).catch(() => null);
                     if (!st?.isFile()) return;
                     const day = new Date(r.timestamp).toISOString().slice(0, 10);
                     const d = days.get(day) ?? { day, bytes: 0, files: 0 };
@@ -82,14 +142,18 @@ export async function mediaByDay({ db = cacheDb, pause = yieldLoop } = {}) {
 /**
  * {@link mediaByDay} for a server: callers that ask while a count runs share it.
  *
+ * @param {string} ownId
  * @returns {() => Promise<Array<{day: string, bytes: number, files: number}>>}
  */
-export function createMediaDays() {
+export function createMediaDays(ownId) {
     let running = null;
-    return () => (running ??= mediaByDay().finally(() => (running = null)));
+    return () => (running ??= mediaByDay({ ownId }).finally(() => (running = null)));
 }
 
-/** How many rows point at each file that more than one row points at, by {@link pathKey}. */
+/**
+ * How the dated rows use the files, by {@link pathKey}: `uses`, how many rows point at each file that more than one row
+ * points at, and `all`, every file a row points at.
+ */
 async function sharedFiles(db, { pause, stopped }) {
     const seen = new Set();
     const uses = new Map();
@@ -105,7 +169,7 @@ async function sharedFiles(db, { pause, stopped }) {
         }
         await pause();
     }
-    return uses;
+    return { uses, all: seen };
 }
 
 /** Whether a file is not this account's to remove: sealed for another account, or not provably its own. */
@@ -136,7 +200,7 @@ function notOurs(file, ownId) {
  * @param {() => Promise<void>} [args.pause]
  * @returns {Promise<{accountId: string, before: string, maxBytes: number, dryRun: boolean, files: number, bytes: number,
  *   missing: number, kept: number, failed: number, reachedMax: boolean, stopped: boolean}>} `missing`: files that were
- *   gone already; `kept`: files left because a newer message uses them or another account owns them
+ *   gone already; `kept`: files left because another message uses them or another account owns them
  * @throws {Error} code INVALID_MEDIA_PURGE: nothing was looked at
  */
 export async function purgeOldestMedia({
@@ -167,11 +231,28 @@ export async function purgeOldestMedia({
         reachedMax: false,
         stopped: false,
     };
-    const uses = await sharedFiles(db, { pause, stopped });
+    // Read before the rows are counted: a message stored from here on is looked at again before each removal.
+    let { last } = db.mediaPointersAfter();
+    const { uses, all } = await sharedFiles(db, { pause, stopped });
+    const undated = new Set(db.undatedMediaPaths().map(pathKey));
+    const arrived = new Map(); // path key -> the messages stored since the start that point at it
+    const extrasOf = extrasFinder(ownId, pause);
     const waiting = new Map(); // path key -> the older rows of a shared file, until its newest one is reached
 
-    /** Remove one file and clear the rows that point at it. */
-    const remove = (file, rows) => {
+    /** Whether a message this purge does not count uses the file: one without a date, or one stored since the start. */
+    const usedBesides = (file, rows) => {
+        const since = db.mediaPointersAfter(last);
+        last = since.last;
+        for (const r of since.rows) {
+            const k = pathKey(r.localPath);
+            arrived.set(k, [...(arrived.get(k) ?? []), r.msgId]);
+        }
+        const k = pathKey(file);
+        return undated.has(k) || (arrived.get(k) ?? []).some((id) => !rows.some((r) => r.msgId === id));
+    };
+
+    /** Remove one file with its messages' extra files, and clear the rows that point at it: all of it or none. */
+    const remove = (file, rows, extras) => {
         let size = null;
         try {
             const st = lstatSync(file);
@@ -186,22 +267,44 @@ export async function purgeOldestMedia({
                 return;
             }
         }
-        if (!dryRun) {
-            try {
-                rmSync(file, { force: true });
-                for (const r of rows) db.clearMessageLocalPath(r.msgId, now);
-            } catch {
-                out.failed++;
-                return;
+        const gone = (bytes) => {
+            out.files++;
+            out.bytes += bytes;
+            if (!dryRun) usageCache?.adjust("media", -bytes);
+        };
+        const drop = () => {
+            // The extra files first: while the main one is there, its row leads the next run to what is left.
+            for (const x of extras) {
+                if (all.has(pathKey(x)) || usedBesides(x, [])) continue;
+                const st = lstatSync(x, { throwIfNoEntry: false });
+                if (!st?.isFile()) continue;
+                if (!dryRun) rmSync(x, { force: true });
+                gone(st.size);
             }
-        }
-        if (size === null) {
-            out.missing++;
+            if (!dryRun) rmSync(file, { force: true });
+            if (size !== null) gone(size);
+            else out.missing++;
+        };
+        if (dryRun) {
+            if (usedBesides(file, rows)) out.kept++;
+            else drop();
             return;
         }
-        out.files++;
-        out.bytes += size;
-        if (!dryRun) usageCache?.adjust("media", -size);
+        let keep = false;
+        try {
+            db.runInTransaction(() => {
+                // The first write takes the database's one write lock: no other connection adds a use after the check.
+                const same = rows.every((r) =>
+                    db.clearMediaPointer({ msgId: r.msgId, localPath: file, before: beforeMs, prunedAt: now }),
+                );
+                keep = !same || usedBesides(file, rows);
+                if (keep) throw new Error("in use");
+                drop();
+            });
+        } catch {
+            if (keep) out.kept++;
+            else out.failed++;
+        }
     };
 
     let after = null;
@@ -223,11 +326,12 @@ export async function purgeOldestMedia({
                 }
                 waiting.delete(k);
             }
-            for (const file of new Set(group.map((r) => r.localPath)))
-                remove(
-                    file,
-                    group.filter((r) => r.localPath === file),
-                );
+            for (const file of new Set(group.map((r) => r.localPath))) {
+                const users = group.filter((r) => r.localPath === file);
+                const extras = [];
+                for (const r of users) extras.push(...(await extrasOf(r)));
+                remove(file, users, extras);
+            }
             if (performance.now() - sliceStart >= STORE_SLICE_MS) {
                 if (Date.now() - told >= PROGRESS_EVERY_MS) {
                     told = Date.now();

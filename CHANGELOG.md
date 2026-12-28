@@ -14,9 +14,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **Free space without losing a message: `db purge-media --before <day> --max-bytes <n>`**, and the account job
   `{"kind": "purge-media", "before": "2026-01-02", "maxBytes": 500000000}` on the fleet controller. It deletes the
   oldest stored photos and files of messages before a UTC day until so many bytes are freed. Messages and their text
-  stay, and no quota, grace period or retention rule is looked at. A file that a newer message still uses is kept.
+  stay, and no quota, grace period or retention rule is looked at. A file that a newer message still uses is kept. A
+  message's extra files (a second attachment, a thumbnail of `sync-media --thumbs`) go with its main one.
   `--dry-run` (`dryRun: true`) counts. Both arguments are required, and a wrong one is refused.
-- **Stored media by day.** `GET /zalo/admin/usage?media=days` and `db usage --media-days` add
+- **Stored media of the messages of each day.** `GET /zalo/admin/usage?media=days` and `db usage --media-days` add
   `mediaByDay: [{day, bytes, files}]`. Without the parameter the answer is unchanged.
 - **Stopped accounts, on the fleet controller, without logging in to Zalo.** `GET /zalo/admin/accounts/<ownId>/usage`
   (also with `?media=days`) reads one account's storage, running or stopped, and

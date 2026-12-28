@@ -1274,7 +1274,7 @@ export function registerMCPCommands(program) {
                         trustedProxies,
                         log: (l) => console.error(`[mcp] ${l}`),
                     });
-                    const mediaDaysNow = createMediaDays();
+                    const mediaDaysNow = createMediaDays(activeAcc.ownId);
                     const admin = createAdminApi({
                         ownId: activeAcc.ownId,
                         exportApi,

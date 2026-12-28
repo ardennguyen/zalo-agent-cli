@@ -368,7 +368,7 @@ export function registerDbCommands(program) {
         .description(
             "Show the account's storage (database, media, outbox), its quota and retention rules, and its state",
         )
-        .option("--media-days", "Also the stored media of each UTC day: bytes and files")
+        .option("--media-days", "Also the stored media of the messages of each UTC day: bytes and files")
         .action(async (opts) => {
             const jsonMode = program.opts().json;
             const { ownId, file } = accountDb();
@@ -379,7 +379,7 @@ export function registerDbCommands(program) {
                 r = {
                     accountId: ownId,
                     ...describeStorage(ownId, { mediaRoot: mediaRootOf(config), dbBytes: dbUsedBytes(), config }),
-                    ...(opts.mediaDays ? { mediaByDay: await mediaByDay() } : {}),
+                    ...(opts.mediaDays ? { mediaByDay: await mediaByDay({ ownId }) } : {}),
                 };
             } catch (e) {
                 fail(e);

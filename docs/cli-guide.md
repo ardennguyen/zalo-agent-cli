@@ -193,7 +193,7 @@ zalo-agent session renew [--account <id>] [--fresh]   # A one-time QR link on th
 zalo-agent db verify                                  # Row MAC check of every cached message (tamper evidence); exit 1 on a finding
 zalo-agent db usage                                   # Storage on this machine, quota state (ok/warn/over, purge date), retention rules (MCP: zalo_profile usage)
 zalo-agent db purge --dry-run | --yes                 # Quota/retention purge now (delete-only; through the daemon when one runs)
-zalo-agent db usage --media-days                      # Also the stored photos and files of each day
+zalo-agent db usage --media-days                      # Also the stored photos and files of the messages of each day
 zalo-agent db purge-media --before 2026-01-01 --max-bytes 500000000 --dry-run | --yes  # The oldest photos and files alone; every message stays
 
 # Runtime policy: what a running daemon takes without a restart (confirm mode, links, webhooks, quotas, retention).

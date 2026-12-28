@@ -2426,6 +2426,56 @@ export function storedMediaNewestFirst({ below = null, limit }) {
 }
 
 /**
+ * The files of messages that have no date.
+ *
+ * @returns {string[]}
+ */
+export function undatedMediaPaths() {
+    if (!db) throw new Error("Database not initialized");
+    const read = (where) => db.prepare(`SELECT localPath FROM messages WHERE localPath IS NOT NULL AND ${where}`).all();
+    return [...read("timestamp IS NULL"), ...read("timestamp <= 0")].map((r) => r.localPath);
+}
+
+/**
+ * The rows stored after a rowid that point at a file, and the last rowid now: with the `last` of the call before, each
+ * new message is read once, however many were stored in between and by whichever connection.
+ *
+ * @param {number|null} [after] - null: only where the table ends now
+ * @returns {{last: number, rows: Array<{msgId: string, localPath: string}>}}
+ */
+export function mediaPointersAfter(after = null) {
+    if (!db) throw new Error("Database not initialized");
+    const last = Number(db.prepare("SELECT max(rowid) AS r FROM messages").get().r) || 0;
+    if (after === null || last <= after) return { last, rows: [] };
+    // NOT INDEXED: by rowid, the new rows alone; the index of downloaded files would be read from its start.
+    const rows = db
+        .prepare(
+            "SELECT msgId, localPath FROM messages NOT INDEXED WHERE rowid > ? AND rowid <= ? AND localPath IS NOT NULL",
+        )
+        .all(after, last);
+    return { last, rows };
+}
+
+/**
+ * {@link clearMessageLocalPath} for a row that is still what the caller read: it points at this file and is from before
+ * a time.
+ *
+ * @param {{msgId: string, localPath: string, before: number, prunedAt: number}} o
+ * @returns {boolean} false when the row changed or is gone; nothing was written then
+ */
+export function clearMediaPointer({ msgId, localPath, before, prunedAt }) {
+    if (!db) throw new Error("Database not initialized");
+    return (
+        db
+            .prepare(
+                "UPDATE messages SET localPath = NULL, mediaPrunedAt = ? " +
+                    "WHERE msgId = ? AND localPath = ? AND timestamp > 0 AND timestamp < ?",
+            )
+            .run(prunedAt, String(msgId), localPath, before).changes > 0
+    );
+}
+
+/**
  * Conversations the account no longer has that are still cached here: a
  * dispersed group, a deleted chat, a group you left or were removed from.
  *

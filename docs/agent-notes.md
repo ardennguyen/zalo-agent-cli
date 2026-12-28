@@ -764,7 +764,11 @@ per-account caps.
 It leaves what the quota purge leaves (`localPath` NULL, `mediaPrunedAt` set), so every reader already knows the result.
 It has its own channel route, `/purge-media`, because a daemon from before it would have run the whole quota purge for
 parameters on `/purge` it does not know; it answers 404 instead. Unlike the quota purge it checks who else uses a file: one
-a newer message points at stays. After it the folders are measured again (for a stopped account the saved usage is
+a newer message points at stays, checked again in the transaction that clears the pointer: the echo of an own message
+takes over the file of the row it replaces (`insertMessage`), so a file can change hands while the purge runs. A message's
+extra files (`_<n>_` names: a restored message's second attachment, `sync-media --thumbs`) are in no row; the sealed
+header's account and full message id tie them to it, the name alone does not. The quota purge still leaves them behind.
+After it the folders are measured again (for a stopped account the saved usage is
 dropped first), because a console plans the next deletion by that figure and an old one would delete twice.
 
 Also moved here from AGENTS.md §1 to keep that file under its size budget: the unofficial-API disclaimer is

@@ -353,10 +353,19 @@ pm2 start "zalo-agent oa listen -p 3000 -s <SECRET>" --name zalo-oa
 
 ## Credentials
 
-Lưu tại `~/.zalo-agent/oa-credentials.json` (quyền 0600, chỉ owner đọc được, ghi nguyên tử dưới khóa; có thể đổi thư mục qua `--oa-dir <dir>` hoặc `ZALO_OA_DIR`). `oa` và `zbs` đọc chung file này.
+Lưu tại `~/.zalo-agent/oa-credentials.json` (**được mã hóa**, quyền 0600, ghi nguyên tử dưới khóa; có thể đổi thư mục qua `--oa-dir <dir>` hoặc `ZALO_OA_DIR`). `oa` và `zbs` đọc chung file này.
 
 > [!IMPORTANT]
 > Thư mục mặc định này là `~/.zalo-agent/` — **không có hậu tố `-cli`**. Tài khoản cá nhân dùng `~/.zalo-agent-cli/`. Hai đường dẫn khác nhau hoàn toàn: xoá cái này không ảnh hưởng cái kia, và `logout --purge` của tài khoản cá nhân không đụng tới credentials OA.
+
+File được niêm phong bằng bộ cung cấp khóa của máy, như các file của tài khoản cá nhân ([security.vi.md](security.vi.md)), dưới một `keyring.json` riêng trong cùng thư mục:
+
+- **File dạng thường của bản cũ được niêm phong ngay lần đầu một lệnh đọc nó.** Mọi lần đăng nhập trong đó được giữ nguyên và không còn bản dạng thường nào. Sau đó các bản CLI cũ không đọc được file nữa, nên hãy cập nhật mọi chương trình dùng thư mục này.
+- **Server Linux không có keyring desktop cần một bộ cung cấp khóa** ([security.vi.md §4](security.vi.md)). Nếu không có, lệnh dừng kèm thông báo lỗi và để nguyên file. Cron hoặc dịch vụ chạy lệnh `oa` cần cùng thiết lập khóa như shell của bạn.
+- **Sao lưu cả hai file**, `oa-credentials.json` và `keyring.json`. Mất keyring hoặc bộ cung cấp khóa của nó thì không mở được các lần đăng nhập: chuyển file đi chỗ khác rồi chạy lại `oa login`.
+- **Muốn quay về bản cũ**, chuyển `oa-credentials.json` và `keyring.json` đi chỗ khác rồi chạy `oa login` ở bản đó. Bản sao dạng thường giữ từ trước khi cập nhật chỉ dùng được đến lần làm mới token đầu tiên, vì refresh token chỉ dùng được một lần.
+
+Nội dung sau khi mở:
 
 ```json
 {
@@ -391,7 +400,7 @@ zalo-agent zbs quota --oa-id shop2
 
 ## Bảo mật (Security)
 
-- Credentials file: `chmod 600` (owner-only)
+- File credential: được mã hóa trên đĩa bằng bộ cung cấp khóa của máy, `chmod 600` (chỉ owner đọc được)
 - Access token gửi trong header `access_token`, không bao giờ nằm trên URL
 - Chữ ký webhook: `sha256(app_id + body + timestamp + OA secret key)` theo tài liệu Zalo, so sánh thời gian hằng định
 - Lệnh xóa dữ liệu hoặc trả tiền cần `--yes`
@@ -399,7 +408,7 @@ zalo-agent zbs quota --oa-id shop2
 - OAuth: PKCE kèm `state`; callback bind `127.0.0.1` (local) hoặc `0.0.0.0` (VPS mode)
 - Không hardcode secret — tất cả lấy từ CLI flag, `ZALO_OA_APP_SECRET` / `ZALO_SOCIAL_APP_SECRET`, dấu nhắc không hiện ký tự, hoặc file credential; thư mục OA được tạo với quyền `0700`
 - Request lấy token bỏ cuộc sau 30 giây; đăng nhập Social bắt buộc callback có `state`, và DPoP proof của nó mang một `jti` ngẫu nhiên
-- Không được niêm phong: mã hóa trên đĩa mà 3.0 áp dụng cho các file của tài khoản cá nhân ([security.vi.md](security.vi.md)) không bao gồm `oa-credentials.json`. Hãy để thư mục OA trên ổ đã mã hóa và chỉ cho tài khoản dịch vụ đọc.
+- Không được mã hóa: `social-credentials.json` (đăng nhập Social API). Hãy để thư mục OA trên ổ đã mã hóa và chỉ cho tài khoản dịch vụ đọc.
 
 ---
 
@@ -443,6 +452,10 @@ zalo-agent social status
 
 > [!NOTE]
 > Qua MCP, tool `zalo_official` chạy các lệnh này theo tên lệnh CLI, ví dụ `{"command": "oa msg text", "args": ["<uid>", "..."]}`, trên các lần đăng nhập chính thức. `oa login`, `oa setup`, `oa init`, `oa listen`, `social setup` và `social login` vẫn chỉ chạy trên CLI: chúng nhận secret, mở trình duyệt, hoặc chạy một máy chủ.
+>
+> Các lần đăng nhập này nằm chung một thư mục trên máy, dù máy chủ MCP chạy cho tài khoản Zalo nào. Trên host phục vụ nhiều người dùng (có file trong `users/` hoặc `tenants/`), `zalo_official` không dùng được lần đăng nhập nào cho tới khi người vận hành liệt kê phần của từng tài khoản trong `ZALO_OFFICIAL_LOGINS_<ownId>`, ví dụ `oa:shop1,bot:helper` ([configuration.vi.md](configuration.vi.md)). Trên máy của riêng bạn thì không có gì thay đổi, trừ khi bạn đặt biến này.
+>
+> Tin mà Zalo có thể tính phí (tin tư vấn gửi sau 48 giờ kể từ lần tương tác cuối của người nhận, tin nhóm, mẫu ZBS) được báo trong `cost` ở câu trả lời của tool; `dryRun: true` cho xem trước mà không gửi.
 
 ---
 

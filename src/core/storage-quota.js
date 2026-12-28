@@ -45,6 +45,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDir, resolveMediaRoot } from "./credentials.js";
 import { readStorageFile } from "./keystore/config.js";
+import { accountMediaRoot } from "../mcp/mcp-config.js";
 import { policyFor } from "./policy-layer.js";
 import { parseBytes, parseDays } from "./policy-schema.js";
 import { durationMs, resolveUploads } from "./deploy-policy.js";
@@ -187,7 +188,7 @@ export async function folderSizeAsync(dir, { concurrency = 4 } = {}) {
  * @returns {{accountId: string, db: number, media: number, outbox: number, uploads: number, total: number,
  *   measuredAt: number}}
  */
-export function measureUsage(ownId, { mediaRoot = null, dbBytes = null } = {}) {
+export function measureUsage(ownId, { mediaRoot = accountMediaRoot(ownId), dbBytes = null } = {}) {
     const dir = getAccountDir(String(ownId));
     const db = Number.isFinite(dbBytes) ? dbBytes : sqliteSize(join(dir, "zalo.db"));
     const media = folderSize(resolveMediaRoot(dir, mediaRoot));
@@ -215,7 +216,10 @@ export function measureUsage(ownId, { mediaRoot = null, dbBytes = null } = {}) {
  * @returns {Promise<{accountId: string, db: number, media: number, outbox: number, uploads: number, total: number,
  *   measuredAt: number}>}
  */
-export async function measureUsageAsync(ownId, { mediaRoot = null, dbBytes = null, concurrency } = {}) {
+export async function measureUsageAsync(
+    ownId,
+    { mediaRoot = accountMediaRoot(ownId), dbBytes = null, concurrency } = {},
+) {
     const dir = getAccountDir(String(ownId));
     const [db, media, outbox, uploads] = await Promise.all([
         Number.isFinite(dbBytes) ? dbBytes : sqliteSizeAsync(join(dir, "zalo.db")),
@@ -1475,7 +1479,7 @@ function unmeasuredUsage(ownId, dbBytes) {
  * @param {{mediaRoot?: string|null, dbBytes?: number|null, config?: object|null}} [opts]
  * @returns {object}
  */
-export function describeStorage(ownId, { mediaRoot = null, dbBytes = null, config = null } = {}) {
+export function describeStorage(ownId, { mediaRoot, dbBytes = null, config = null } = {}) {
     const dir = getAccountDir(String(ownId));
     const state = readQuotaState(dir);
     const cache = usageCacheFor(ownId);

@@ -48,8 +48,9 @@ import {
     describeAccountRoutes,
     writablePaths,
 } from "../core/fleet-templates.js";
-import { createFleetController, readCliReply } from "../core/fleet-controller.js";
+import { createFleetController } from "../core/fleet-controller.js";
 import { createFleetExports } from "../core/fleet-export.js";
+import { createAccountUsage } from "../core/fleet-usage.js";
 import { accountsDirOf } from "../core/fleet-account-data.js";
 import {
     LEASE_STATE_FILE_ENV,
@@ -1015,14 +1016,11 @@ export function registerFleetCommands(program) {
                 },
                 jobs,
                 exports,
-                // A child reads the account's own database and folders: the same answer with or without its daemon.
-                usageOf: async (ownId, { mediaDays }) => {
-                    const args = ["--json", "--account", ownId, "db", "usage", ...(mediaDays ? ["--media-days"] : [])];
-                    const r = await runSelf(args);
-                    const { reply, reason } = readCliReply(r);
-                    if (r.code !== 0 || !reply?.usage) throw new Error(reason);
-                    return reply;
-                },
+                usageOf: createAccountUsage({
+                    relay: (ownId, path, params, o) => callViaDaemon(getAccountDir(ownId), path, params, o),
+                    runCli: (args) => runSelf(args),
+                    isRunning: (id) => getDaemonStatus(getAccountDir(id)).running,
+                }),
                 host: createHostMetrics(),
                 describe: (ownId) => ({
                     ...accountIdentity(ownId),

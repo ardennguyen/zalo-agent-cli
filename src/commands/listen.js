@@ -95,7 +95,7 @@ import { createDeliveredReceipts } from "../zalo/receipts.js";
 import { envForAccount, resolveWebhookDelivery, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
 import { checkDiskRoom, describeQuotaEvent, startStorageJobs, startUsageCache } from "../core/storage-quota.js";
-import { createMediaPurgeRunner } from "../core/media-purge.js";
+import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, setGroupGoneSink } from "../core/group-exit.js";
 import { describeConversationGone, setConversationGoneSink } from "../core/conversation-gone.js";
@@ -805,6 +805,7 @@ export function registerListenCommand(program) {
                 dbBytes: () => dbUsedBytes(),
                 log: (l) => console.error(`[listen] ${l}`),
             });
+            const usageNow = createUsageAnswer({ ownId: activeAcc.ownId, mediaRoot: null });
             const storageJobs = startStorageJobs({
                 ownId: activeAcc.ownId,
                 emit: (event) => emitEvent(event, describeQuotaEvent(event)),
@@ -1681,6 +1682,8 @@ export function registerListenCommand(program) {
                     onPurge: async ({ dryRun }) => ({ report: await storageJobs.runNow({ dryRun: dryRun !== false }) }),
                     // `db purge-media`: the oldest stored media alone.
                     onMediaPurge: (p) => mediaPurge.serve(p),
+                    // The fleet controller's usage route.
+                    onUsage: async (p) => ({ account: await usageNow(p) }),
                     // `presence status|wake|park|resume`, and the fleet controller's relay.
                     onPresence: (p) => daemonPresence.serve(p),
                     // An upload or a sync stage holds the socket (refused while yielded or signed out).

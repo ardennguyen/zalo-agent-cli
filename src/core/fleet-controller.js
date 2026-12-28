@@ -26,7 +26,9 @@
  *     POST   /accounts/<ownId>/logout               guarded: 409 {confirmToken} first, then X-Confirm: <token>
  *     DELETE /accounts/<ownId>                      guarded the same way: stop, `account remove` (crypto-shred)
  *     ...    /accounts/<ownId>/jobs[...]            sync, attachment download and purge jobs (./fleet-jobs.js)
- *     GET    /accounts/<ownId>/usage[?media=days]   its storage, running or stopped, as its own `GET /usage` says it;
+ *     GET    /accounts/<ownId>/usage[?media=days]   its storage, running or stopped, as its own `GET /usage` says it
+ *                                                   (./fleet-usage.js; 409 DATA_LOCKED: stopped, and its data opens only
+ *                                                   after a Zalo login);
  *                                                   `media=days` adds `mediaByDay` (./media-purge.js)
  *     ...    /accounts/<ownId>/export[...]          "export my data" while it is stopped (./fleet-export.js)
  *     GET    /host                                  the machine's CPU and memory, and each daemon's (./host-metrics.js)
@@ -494,6 +496,7 @@ export function createFleetController({
             send(res, 200, { accounts: [await read] });
         } catch (e) {
             log(`[fleet] usage ${ownId}: ${e.message}`);
+            if (e.status && e.code) return send(res, e.status, { error: e.message, code: e.code });
             send(res, 502, {
                 error: "the account's storage could not be read",
                 code: "USAGE_FAILED",

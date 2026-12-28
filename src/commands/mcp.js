@@ -210,12 +210,11 @@ import {
     checkDiskRoom,
     describeQuotaEvent,
     describeStorage,
-    describeStorageAsync,
     quotaSystemEvent,
     startStorageJobs,
     startUsageCache,
 } from "../core/storage-quota.js";
-import { createMediaDays, createMediaPurgeRunner } from "../core/media-purge.js";
+import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, groupGoneSystemEvent, setGroupGoneSink } from "../core/group-exit.js";
 import { daemonConversationGoneSink, setConversationGoneSink } from "../core/conversation-gone.js";
@@ -953,6 +952,11 @@ export function registerMCPCommands(program) {
                 dbBytes: () => dbUsedBytes(),
                 log: (l) => console.error(`[mcp] ${l}`),
             });
+            const usageNow = createUsageAnswer({
+                ownId: activeAcc.ownId,
+                mediaRoot: MEDIA_DIR || config.media?.downloadDir || null,
+                config,
+            });
 
             // The runtime policy (src/core/policy-store.js): read now, watched for file drops, changed live by the admin
             // API and `policy set`. A policy file that cannot be used stops the start: it is never replaced by defaults.
@@ -1274,7 +1278,6 @@ export function registerMCPCommands(program) {
                         trustedProxies,
                         log: (l) => console.error(`[mcp] ${l}`),
                     });
-                    const mediaDaysNow = createMediaDays(activeAcc.ownId);
                     const admin = createAdminApi({
                         ownId: activeAcc.ownId,
                         exportApi,
@@ -1283,19 +1286,7 @@ export function registerMCPCommands(program) {
                         mtls: Boolean(adminCa),
                         publicUrl: publicUrl.publicUrl,
                         // From the usage cache: answered at once, `usage.measuredAt` / `usage.stale` say how old.
-                        usage: async ({ mediaDays = false } = {}) => ({
-                            accounts: [
-                                {
-                                    accountId: activeAcc.ownId,
-                                    ...(await describeStorageAsync(activeAcc.ownId, {
-                                        mediaRoot: MEDIA_DIR || config.media?.downloadDir,
-                                        dbBytes: dbUsedBytes(),
-                                        config,
-                                    })),
-                                    ...(mediaDays ? { mediaByDay: await mediaDaysNow() } : {}),
-                                },
-                            ],
-                        }),
+                        usage: async (o) => ({ accounts: [await usageNow(o)] }),
                         effectiveExtra: (id) => {
                             const st = describeStorage(id);
                             return { quota: st.quota, retention: st.retention };
@@ -2765,6 +2756,8 @@ export function registerMCPCommands(program) {
                         }),
                         // `db purge-media`: the oldest stored media alone.
                         onMediaPurge: (p) => mediaPurge.serve(p),
+                        // The fleet controller's usage route: what this server's admin API answers.
+                        onUsage: async (p) => ({ account: await usageNow(p) }),
                         // `presence status|wake|park|resume`, and the fleet controller's relay.
                         onPresence: (p) => daemonPresence.serve(p),
                         // The console's routing requests (claims, the staff inbox, routing events).

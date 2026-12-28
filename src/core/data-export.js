@@ -193,7 +193,8 @@ const SECRET_QUERY = /(?:^|[?&])(pin|password|grant)=/i;
  * @param {import("./media-deliver.js").MediaLinks} args.links
  * @param {(() => Promise<import("./hidden-chats.js").HiddenChats>)|null} [args.loadHidden] - instead of `hidden`: the
  *   set to use, read for each export (./fleet-export.js, which has no session)
- * @param {(o: object) => Promise<object>} [args.build] - builds the file; default {@link buildExport}
+ * @param {(o: object) => Promise<object>} [args.build] - builds the file; default {@link buildExport}. An error with
+ *   `endedBecause` ends the job (`revoked`, with that reason) instead of failing it
  * @param {(jobId: string) => string} [args.jobPath] - where a job is read
  * @param {((job: object) => object)|null} [args.download] - a ready job's `download`, instead of its media link
  * @param {string[]} [args.trustedProxies]
@@ -356,6 +357,10 @@ export function createExportApi({
                     `${job.encryption}, hidden chats ${job.result.hiddenChats})`,
             );
         } catch (e) {
+            if (e.endedBecause) {
+                end(job, e.endedBecause);
+                return;
+            }
             job.state = "failed";
             job.error = e.message;
             job.finishedAt = now();

@@ -11,6 +11,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
 import { closeDb, getMessageById, initDb, insertMessage, setMessageLocalPath } from "../../src/core/db.js";
+import { fleetPurge } from "../../src/core/fleet-purge.js";
+import { hostUsageAsync, measureUsage, memberUsage, readQuotaState } from "../../src/core/storage-quota.js";
 import { runCli, stripAnsi } from "../helpers/cli.js";
 import { checkCli } from "../helpers/cli-fast.js";
 
@@ -90,6 +92,8 @@ describe("db purge-media / db usage --media-days", () => {
     const left = () => [0, 1, 2].filter((i) => existsSync(file(i)));
 
     before(() => {
+        assertSandboxed(CONFIG_DIR);
+        mkdirSync(CONFIG_DIR, { recursive: true });
         writeFileSync(
             join(CONFIG_DIR, "accounts.json"),
             JSON.stringify([
@@ -158,5 +162,67 @@ describe("db purge-media / db usage --media-days", () => {
         assert.deepEqual(after.mediaByDay, [{ day: "2026-01-03", bytes: 1000, files: 1 }]);
         assert.equal(after.usage.media, 1000);
         assert.equal(after.lastPurge.freedBytes, 2000);
+    });
+});
+
+describe("an account whose own config keeps its media in another folder", () => {
+    const ID = "5355";
+    const at = ["--account", ID, "--json"];
+    const root = join(SANDBOX_HOME, "own-media");
+    const configFile = join(getAccountDir(ID), "mcp-config.json");
+    const day = (i) => Date.UTC(2026, 0, 1 + i, 12);
+
+    before(() => {
+        assertSandboxed(CONFIG_DIR);
+        mkdirSync(getAccountDir(ID), { recursive: true });
+        mkdirSync(join(root, "t1"), { recursive: true });
+        writeFileSync(join(CONFIG_DIR, "accounts.json"), JSON.stringify([{ ownId: ID, name: "Tester", active: true }]));
+        writeFileSync(configFile, JSON.stringify({ media: { downloadDir: root } }));
+        initDb(getAccountDbPath(ID));
+        for (let i = 0; i < 3; i++) {
+            const file = join(root, "t1", `q${i}.bin`);
+            writeFileSync(file, Buffer.alloc(1000, i));
+            insertMessage({
+                msgId: `q${i}`,
+                threadId: "t1",
+                senderId: "u",
+                text: "x",
+                timestamp: day(i),
+                type: "photo",
+            });
+            setMessageLocalPath(`q${i}`, file);
+        }
+        closeDb();
+    });
+
+    it("db usage, db purge, fleet purge and the host's sum count that folder", async () => {
+        assert.equal(measureUsage(ID).media, 3000);
+        assert.equal((await hostUsageAsync([ID])).accounts[0].media, 3000);
+        assert.equal(memberUsage(ID).media, 3000);
+        const [swept] = await fleetPurge({ accounts: [ID], dryRun: true });
+        assert.equal(swept.action, "counted", JSON.stringify(swept));
+        const usage = await runCli([...at, "db", "usage"], options);
+        assert.equal(json(usage).usage.media, 3000, usage.all);
+        const purge = await runCli([...at, "db", "purge", "--dry-run"], options);
+        assert.equal(json(purge).usageBefore.media, 3000, purge.all);
+    });
+
+    it("the usage saved after db purge-media is that folder's", async () => {
+        const args = ["db", "purge-media", "--before", "2026-01-02", "--max-bytes", "5000", "--yes"];
+        const r = await runCli([...at, ...args], options);
+        assert.equal(json(r).files, 1, r.all);
+        assert.equal(readQuotaState(getAccountDir(ID)).usage.media, 2000);
+    });
+
+    it("a config that cannot be read is refused: nothing is deleted or measured by a guess", async () => {
+        writeFileSync(configFile, "{ broken");
+        const bounds = ["--before", "2026-01-04", "--max-bytes", "5000", "--yes"];
+        for (const args of [["usage"], ["purge", "--yes"], ["purge-media", ...bounds]]) {
+            const r = await runCli([...at, "db", ...args], options);
+            assert.equal(r.code, 1, r.all);
+            assert.match(json(r).error, /not valid JSON/);
+        }
+        assert.equal((await fleetPurge({ accounts: [ID] }))[0].action, "failed");
+        assert.equal(existsSync(join(root, "t1", "q1.bin")), true);
     });
 });

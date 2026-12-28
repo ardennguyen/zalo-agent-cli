@@ -30,7 +30,7 @@
 import { getActive } from "../core/accounts.js";
 import { autoLogin, getApi } from "../core/zalo-client.js";
 import { CONFIRM_EXIT_CODE, guardSubcommand } from "../core/confirm-guard.js";
-import { MEDIA_DIR, getAccountDbPath, getAccountDir } from "../core/credentials.js";
+import { getAccountDbPath, getAccountDir } from "../core/credentials.js";
 import { callViaDaemon } from "../core/daemon-channel.js";
 import { closeDb, dbUsedBytes, initDb, verifyMessageRows } from "../core/db.js";
 import { acquireLock, releaseLock } from "../core/lock.js";
@@ -41,7 +41,7 @@ import { JOB_PROGRESS_MARK } from "../core/fleet-jobs.js";
 import { countedProgress } from "../core/job-progress.js";
 import { checkMediaPurge } from "../core/media-purge-args.js";
 import { MEDIA_PURGE_ROUTE, mediaByDay, purgeMediaHere, purgeMediaViaDaemon } from "../core/media-purge.js";
-import { loadMCPConfig } from "../mcp/mcp-config.js";
+import { accountStorageConfig } from "../mcp/mcp-config.js";
 import { buildExport } from "../core/data-export.js";
 import { passwordProblem } from "../core/export-crypt.js";
 import { promptSecret, readSecretFromStream } from "../utils/secret-input.js";
@@ -62,7 +62,8 @@ function accountDb() {
 
 /** Print a failure and exit 1. */
 function fail(e) {
-    error(e?.message ?? String(e));
+    // The key layer's word (LOCKED: the data opens only after a login), for the fleet controller (fleet-usage.js).
+    error(e?.message ?? String(e), { code: e?.name === "KeystoreError" ? e.code : undefined });
     process.exit(1);
 }
 
@@ -121,6 +122,15 @@ async function hiddenScope(opts, ownId, json) {
     return { mode: ids.length ? "exclude" : "none", ids, hiddenIds: [] };
 }
 
+/** A JSON string's text. JSON.parse quotes its input in its error: never for a password. */
+function fromJson(text) {
+    try {
+        return JSON.parse(text);
+    } catch {
+        throw new Error("it is not a JSON string");
+    }
+}
+
 /**
  * The password of a password-encrypted export: the first line of standard input (`--password-stdin`), or typed twice
  * at a prompt that does not echo. Never an argument. Exits 2 when there is no way to ask, 1 when it is refused.
@@ -133,7 +143,10 @@ async function exportPassword(opts, json) {
     let password;
     try {
         if (opts.passwordStdin) {
-            password = (await readSecretFromStream()).split(/\r?\n/)[0];
+            const text = await readSecretFromStream();
+            // The fleet controller (fleet-export.js) sends a JSON string: the password it accepted may start or end
+            // with a space, or hold a line break, which a typed line cannot say.
+            password = process.env.ZALO_EXPORT_PASSWORD_JSON === "1" ? fromJson(text) : text.split(/\r?\n/)[0];
         } else {
             if (!process.stdin.isTTY) {
                 const why =
@@ -154,9 +167,6 @@ async function exportPassword(opts, json) {
     if (problem) fail(new Error(`${problem[0].toUpperCase()}${problem.slice(1)}: nothing was written.`));
     return password;
 }
-
-/** Where the account's media goes when it is not under its folder: the flag or the environment, else the MCP config. */
-const mediaRootOf = (config) => MEDIA_DIR || config?.media?.downloadDir || null;
 
 /** For the fleet's account job (ZALO_JOB_PROGRESS=1): how far a media purge is, in bytes, one line on stderr. */
 function purgeProgress({ done, total }) {
@@ -375,10 +385,10 @@ export function registerDbCommands(program) {
             let r;
             try {
                 initDb(file);
-                const config = loadMCPConfig();
+                const { config, mediaRoot } = accountStorageConfig(ownId);
                 r = {
                     accountId: ownId,
-                    ...describeStorage(ownId, { mediaRoot: mediaRootOf(config), dbBytes: dbUsedBytes(), config }),
+                    ...describeStorage(ownId, { mediaRoot, dbBytes: dbUsedBytes(), config }),
                     ...(opts.mediaDays ? { mediaByDay: await mediaByDay({ ownId }) } : {}),
                 };
             } catch (e) {
@@ -433,6 +443,7 @@ export function registerDbCommands(program) {
                     initDb(file);
                     report = runStoragePass({
                         ownId,
+                        mediaRoot: accountStorageConfig(ownId).mediaRoot,
                         dryRun,
                         purgeOutboxDead: (cutoff) => purgeDeadDeliveries(accountDir, cutoff),
                     });
@@ -500,7 +511,7 @@ export function registerDbCommands(program) {
                         ...args,
                         ...how,
                         ownId,
-                        mediaRoot: mediaRootOf(loadMCPConfig()),
+                        mediaRoot: accountStorageConfig(ownId).mediaRoot,
                     });
                 }
             } catch (e) {

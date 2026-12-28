@@ -13,7 +13,8 @@
  * - **Hidden chats are always left out** (409 HIDDEN_NEEDS_SESSION when they are asked for): the PIN is checked against
  *   what Zalo gives a session. Which chats are hidden comes from the list the daemon kept; when none was ever kept,
  *   nothing is exported (503).
- * - The file lives in the account's `exports/`, as a daemon's do, so a daemon that starts sweeps it; it is also deleted
+ * - The file lives in the account's `exports/`, as a daemon's do, so a daemon that starts sweeps it (the job is then
+ *   `revoked`, with the reason in `endedBecause`, and so is one that was being built); it is also deleted
  *   when it expires, when the account is signed out or removed, and by the next start of the controller.
  */
 import { existsSync, rmSync } from "node:fs";
@@ -23,9 +24,12 @@ import { HiddenChats } from "./hidden-chats.js";
 import { MEDIA_PATH_PREFIX, MediaLinks } from "./media-deliver.js";
 import { handleMediaRequest } from "./media-route.js";
 
+/** Why an export ended whose file the account's own server deleted, or whose build it overtook. */
+export const STARTED_REASON = "the account was started, which deletes its export files: export it again";
+
 /**
  * @param {object} args
- * @param {(args: string[], o: {input?: string}) => Promise<{code: number, stdout: string, stderr: string}>} args.runCli
+ * @param {(args: string[], o: {input?: string, env?: object}) => Promise<{code: number, stdout: string, stderr: string}>} args.runCli
  *   run this CLI as a child, `input` on its standard input
  * @param {(ownId: string) => boolean} args.isRunning - whether the account's daemon runs
  * @param {string[]} [args.trustedProxies] - whose `X-Forwarded-Proto` counts (a password is taken over https only)
@@ -65,7 +69,8 @@ export function createFleetExports({ runCli, isRunning, trustedProxies = [], ttl
                 out,
                 ...(secret ? ["--password-stdin"] : ["--plaintext", "--yes"]),
             ],
-            secret ? { input: `${password}\n` } : {},
+            // A JSON string (src/commands/db.js exportPassword): every character arrives as it was accepted.
+            secret ? { input: JSON.stringify(password), env: { ...process.env, ZALO_EXPORT_PASSWORD_JSON: "1" } } : {},
         );
         let reply = null;
         try {
@@ -77,6 +82,9 @@ export function createFleetExports({ runCli, isRunning, trustedProxies = [], ttl
             // A child that was killed leaves its decrypted working copy: shred it now, not at the next export.
             sweepExportTemps(getAccountDir(ownId));
             rmSync(out, { force: true });
+            // It was stopped when the export began: a server that starts empties the exports folder.
+            if (isRunning(ownId))
+                throw Object.assign(new Error("the account was started"), { endedBecause: STARTED_REASON });
             const why = reply?.error ?? String(r.stderr ?? "").trim();
             throw new Error(why.slice(-500) || `the export ended with exit code ${r.code}`);
         }
@@ -110,11 +118,19 @@ export function createFleetExports({ runCli, isRunning, trustedProxies = [], ttl
         return api;
     };
 
+    /** End the ready jobs whose file is gone: only a start of the account's own server deletes it behind our back. */
+    const endSwept = (api) => {
+        for (const job of api?.jobs.values() ?? [])
+            if (job.state === "ready" && !existsSync(job.file))
+                links.revokeWhere((l) => l.token === job.link.token, STARTED_REASON);
+    };
+
     async function handle(ownId, rest, req, res, { who, ip }) {
         const m = /^\/export(?:\/([A-Za-z0-9-]+)(\/file)?)?$/.exec(rest);
         if (!m || m[1] === "hidden-access") return send(res, 404, { error: "not found", code: "NOT_FOUND" });
         const [, jobId, file] = m;
         const known = apis.get(ownId);
+        endSwept(known);
         if (file) {
             if (req.method !== "GET" && req.method !== "HEAD")
                 return send(res, 405, { error: "GET only", code: "METHOD_NOT_ALLOWED" });

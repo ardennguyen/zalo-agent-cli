@@ -12,7 +12,8 @@
  *
  * - **Hidden chats are always left out** (409 HIDDEN_NEEDS_SESSION when they are asked for): the PIN is checked against
  *   what Zalo gives a session. Which chats are hidden comes from the list the daemon kept; when none was ever kept,
- *   nothing is exported (503).
+ *   nothing is exported (503). The list is read again for every request: once it names a chat that the file was not
+ *   built without, or cannot be read, the job is `revoked` and its file deleted.
  * - The file lives in the account's `exports/`, as a daemon's do, so a daemon that starts sweeps it (the job is then
  *   `revoked`, with the reason in `endedBecause`, and so is one that was being built); it is also deleted
  *   when it expires, when the account is signed out or removed, and by the next start of the controller.
@@ -23,6 +24,11 @@ import { createExportApi, exportDir, sweepExportTemps } from "./data-export.js";
 import { HiddenChats } from "./hidden-chats.js";
 import { MEDIA_PATH_PREFIX, MediaLinks } from "./media-deliver.js";
 import { handleMediaRequest } from "./media-route.js";
+
+/** Why an export ended after a chat in it was hidden. */
+export const HIDDEN_REASON = "a chat was hidden after this export was made: export it again";
+/** Why an export ended whose hidden chats cannot be checked any more. */
+export const HIDDEN_UNKNOWN_REASON = "which chats are hidden cannot be read any more, so the file is not handed out";
 
 /** Why an export ended whose file the account's own server deleted, or whose build it overtook. */
 export const STARTED_REASON = "the account was started, which deletes its export files: export it again";
@@ -78,13 +84,14 @@ export function createFleetExports({ runCli, isRunning, trustedProxies = [], ttl
         } catch {
             /* it ended on its own error */
         }
-        if (r.code !== 0 || !Number.isFinite(reply?.bytes) || !existsSync(out)) {
+        const overtaken = isRunning(ownId);
+        if (overtaken || r.code !== 0 || !Number.isFinite(reply?.bytes) || !existsSync(out)) {
             // A child that was killed leaves its decrypted working copy: shred it now, not at the next export.
             sweepExportTemps(getAccountDir(ownId));
             rmSync(out, { force: true });
-            // It was stopped when the export began: a server that starts empties the exports folder.
-            if (isRunning(ownId))
-                throw Object.assign(new Error("the account was started"), { endedBecause: STARTED_REASON });
+            // It was stopped when the export began. A server that starts empties the exports folder, and what is hidden
+            // is its to say from then on: also a file that was finished just after that start is not handed out.
+            if (overtaken) throw Object.assign(new Error("the account was started"), { endedBecause: STARTED_REASON });
             const why = reply?.error ?? String(r.stderr ?? "").trim();
             throw new Error(why.slice(-500) || `the export ended with exit code ${r.code}`);
         }
@@ -125,12 +132,29 @@ export function createFleetExports({ runCli, isRunning, trustedProxies = [], ttl
                 links.revokeWhere((l) => l.token === job.link.token, STARTED_REASON);
     };
 
+    /** End the ready jobs whose file may hold a chat that is hidden by now. */
+    const endHidden = (ownId, api) => {
+        const ready = [...(api?.jobs.values() ?? [])].filter((job) => job.state === "ready");
+        if (!ready.length) return;
+        // A command can change the list without a daemon, so it is read from disk each time.
+        const now = new HiddenChats({ accountId: ownId, stateDir: getAccountDir(ownId) });
+        for (const job of ready) {
+            const reason = !now.known
+                ? HIDDEN_UNKNOWN_REASON
+                : [...now.ids].some((id) => !job.hiddenAtStart.has(id))
+                  ? HIDDEN_REASON
+                  : null;
+            if (reason) links.revokeWhere((l) => l.token === job.link.token, reason);
+        }
+    };
+
     async function handle(ownId, rest, req, res, { who, ip }) {
         const m = /^\/export(?:\/([A-Za-z0-9-]+)(\/file)?)?$/.exec(rest);
         if (!m || m[1] === "hidden-access") return send(res, 404, { error: "not found", code: "NOT_FOUND" });
         const [, jobId, file] = m;
         const known = apis.get(ownId);
         endSwept(known);
+        endHidden(ownId, known);
         if (file) {
             if (req.method !== "GET" && req.method !== "HEAD")
                 return send(res, 405, { error: "GET only", code: "METHOD_NOT_ALLOWED" });

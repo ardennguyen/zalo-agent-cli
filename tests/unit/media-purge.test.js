@@ -439,6 +439,22 @@ describe("media purge: halfway, twice, one at a time", () => {
         }
     });
 
+    it("asked again after its caller lost it, the same purge gives its report and does not free the target twice", async () => {
+        const a = account();
+        const runner = createMediaPurgeRunner({ ownId: a.id });
+        const args = { action: "start", before: "2026-01-06", maxBytes: 2 * KB };
+        const first = runner.serve(args).run;
+        await runner.idle();
+        assert.deepEqual(a.left(), [2, 3, 4]);
+        const again = runner.serve(args).run;
+        assert.deepEqual([again.id, again.state, again.report.bytes], [first.id, "done", 2 * KB]);
+        assert.deepEqual(a.left(), [2, 3, 4]);
+        // The caller knows now: the next one is a purge of its own.
+        assert.notEqual(runner.serve(args).run.id, first.id);
+        await runner.idle();
+        assert.deepEqual(a.left(), [4]);
+    });
+
     it("the quota pass and the purge of one daemon never overlap", async () => {
         const a = account();
         const jobs = startStorageJobs({ ownId: a.id, emit: () => {}, log: () => {} });

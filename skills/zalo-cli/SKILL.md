@@ -1,7 +1,7 @@
 ---
 name: zalo-cli
 description: Drive Zalo from a shell with the zalo-agent CLI (npm @ardennguyen/zalo-agent-cli) - log in by QR, send and read messages, groups and friends, listen with webhooks, restore history, run the MCP server or a fleet of accounts, and the official OA, ZBS, Social and Zalo Bot commands. Use it when you work in a terminal with zalo-agent or zalo-mcp and have no zalo_* MCP tools; an MCP client uses the tools and the other zalo-* skills instead.
-metadata: {"mcp": "false", "openclaw": {"requires": {"bins": ["zalo-agent"]}, "os": ["darwin", "linux"]}}
+metadata: {"mcp": "false"}
 ---
 
 # zalo-agent CLI

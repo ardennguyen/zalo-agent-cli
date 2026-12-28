@@ -505,6 +505,8 @@ export function createExportApi({
             link: null,
             result: null,
             timer: null,
+            // The chats known as hidden when it began: the ones a file without hidden chats is sure to leave out.
+            hiddenAtStart: new Set(ids),
         };
         remember(job);
         running = job.id;

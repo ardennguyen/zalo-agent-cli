@@ -553,8 +553,8 @@ describe("skills over MCP", () => {
     it('servedOverMcp: only metadata "mcp": "false" keeps a skill off MCP', () => {
         const md = (meta) => `---\nname: zalo-x\ndescription: d\n${meta}---\n\n# X\n`;
         assert.equal(servedOverMcp(md("")), true);
-        assert.equal(servedOverMcp(md('metadata: {"openclaw": {"os": ["linux"]}}\n')), true);
-        assert.equal(servedOverMcp(md('metadata: {"mcp": "false", "openclaw": {}}\n')), false);
+        assert.equal(servedOverMcp(md('metadata: {"other": {"os": ["linux"]}}\n')), true);
+        assert.equal(servedOverMcp(md('metadata: {"mcp": "false", "other": {}}\n')), false);
         assert.equal(servedOverMcp(md('metadata: {"mcp": "true"}\n')), true);
         assert.equal(servedOverMcp(md("metadata: {not json}\n")), true);
     });

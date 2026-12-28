@@ -43,6 +43,8 @@ const STATS_AT_ONCE = 16;
 const PROGRESS_EVERY_MS = 1000;
 /** A purge nobody has asked about for this long stops: whoever started it is gone, and would call it failed. */
 const ABANDONED_MS = 60_000;
+/** For how long the same request gets the report of a purge its caller lost, instead of a second purge. */
+const LOST_MS = 3_600_000;
 
 /** A path as a small number: a set of every media path of a large account stays a few MB. */
 const pathKey = (p) => createHash("md5").update(String(p)).digest().readUIntBE(0, 6);
@@ -379,7 +381,9 @@ export function describeMediaPurge(r) {
 
 /**
  * The daemon's side of `db purge-media` (`POST /purge-media` on its channel): one purge at a time, which the caller
- * starts, asks about and may cancel. A purge nobody asks about for a minute stops.
+ * starts, asks about and may cancel. A purge nobody asks about for a minute stops. Its caller may have lost it (no answer
+ * for a while) and start again: with the same bounds within an hour, it gets that purge's report instead of a second one
+ * with the whole byte target again.
  *
  * @param {object} args
  * @param {string} args.ownId
@@ -401,9 +405,21 @@ export function createMediaPurgeRunner({
 }) {
     let run = null;
     const refuse = (code, message) => Object.assign(new Error(message), { code });
-    const view = () => ({
-        run: { id: run.id, state: run.state, progress: run.progress, report: run.report, error: run.error },
-    });
+    const view = () => {
+        if (run.state !== "running") run.told = true;
+        return { run: { id: run.id, state: run.state, progress: run.progress, report: run.report, error: run.error } };
+    };
+    /** Whether the last purge deleted something and ended with nobody told, and this start asks for the same again. */
+    const lost = ({ before, maxBytes, dryRun }) =>
+        run?.state === "done" &&
+        run.report.bytes > 0 &&
+        !run.told &&
+        !run.cancelled &&
+        !dryRun &&
+        !run.bounds.dryRun &&
+        run.bounds.before === before &&
+        run.bounds.maxBytes === maxBytes &&
+        now() - run.askedAt <= LOST_MS;
 
     const work = async (mine, { before, maxBytes, dryRun }) => {
         const stopped = () => mine.cancelled || now() - mine.askedAt > ABANDONED_MS;
@@ -441,6 +457,7 @@ export function createMediaPurgeRunner({
                 if (checked.error) throw refuse("INVALID_MEDIA_PURGE", checked.error);
                 if (run?.state === "running")
                     throw refuse("PURGE_RUNNING", "a media purge runs for this account already");
+                if (lost(checked.value)) return view();
                 const mine = {
                     id: randomBytes(9).toString("base64url"),
                     state: "running",
@@ -448,6 +465,8 @@ export function createMediaPurgeRunner({
                     report: null,
                     error: null,
                     cancelled: false,
+                    told: false,
+                    bounds: checked.value,
                     askedAt: now(),
                 };
                 run = mine;

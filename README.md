@@ -29,7 +29,6 @@ Engine do dự án tự viết theo giao thức của Zalo (từ 3.0, không cò
 > ```bash
 > zalo-mcp init --skills claude            # .claude/skills của dự án (Claude Code)
 > zalo-mcp init --skills agents --scope user   # ~/.agents/skills (Codex, Antigravity)
-> clawhub install zalo-agent               # OpenClaw: skill dùng CLI
 > ```
 > 27 nhóm lệnh · 359 lệnh · listen mode + webhook · 60+ ngân hàng VN · đa tài khoản + proxy
 > Xem [docs/skills.vi.md](docs/skills.vi.md) · [Hướng dẫn CLI](docs/cli-guide.md) · [Tham chiếu lệnh đầy đủ](skills/zalo-cli/references/commands.md) · [Eval scenarios](tests/evals/eval-scenarios.md)
@@ -252,7 +251,6 @@ Its engine is this project's own implementation of Zalo's protocol (since 3.0, n
 > ```bash
 > zalo-mcp init --skills claude                  # the project's .claude/skills (Claude Code)
 > zalo-mcp init --skills agents --scope user     # ~/.agents/skills (Codex, Antigravity)
-> clawhub install zalo-agent                     # OpenClaw: the CLI skill
 > ```
 > 27 command groups · 359 commands · listen mode + webhook · 60+ VN banks · multi-account + proxy
 > See [docs/skills.md](docs/skills.md) · [CLI guide](docs/cli-guide.md) · [Full command reference](skills/zalo-cli/references/commands.md) · [Eval scenarios](tests/evals/eval-scenarios.md)

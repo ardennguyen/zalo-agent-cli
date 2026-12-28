@@ -391,20 +391,9 @@ export function accountMCPConfig(ownId) {
 }
 
 /**
- * Where an account's server keeps its media when that is not the account's folder: `--media-dir` / `ZALO_MEDIA_DIR`,
- * else `media.downloadDir` of its config. Whoever measures an account's media measures this folder, as its daemon does.
- *
- * @param {string} ownId
- * @param {object} [config] - the account's config, when it was read already
- * @returns {string|null}
- */
-export function accountMediaRoot(ownId, config = accountMCPConfig(ownId).config) {
-    return MEDIA_DIR || config?.media?.downloadDir || null;
-}
-
-/**
- * {@link accountMCPConfig} and {@link accountMediaRoot} for a figure somebody deletes by: a config file that cannot be
- * read is an error, because the wrong folder would be measured.
+ * {@link accountMCPConfig}, and the folder the account's server saves media into when that is not the account's own
+ * (`--media-dir` / `ZALO_MEDIA_DIR`, else `media.downloadDir`), for a figure somebody deletes by: a config file that
+ * cannot be read is an error, because the wrong folder would be measured.
  *
  * @param {string} ownId
  * @returns {{config: object, mediaRoot: string|null}}
@@ -413,7 +402,7 @@ export function accountMediaRoot(ownId, config = accountMCPConfig(ownId).config)
 export function accountStorageConfig(ownId) {
     const { config, problem } = accountMCPConfig(ownId);
     if (problem) throw new Error(problem);
-    return { config, mediaRoot: accountMediaRoot(ownId, config) };
+    return { config, mediaRoot: MEDIA_DIR || config?.media?.downloadDir || null };
 }
 
 /**

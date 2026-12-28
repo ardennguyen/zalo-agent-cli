@@ -308,8 +308,10 @@ const CONTACT_ACTIONS = new Set(["recommened.user", "recommened.vip"]);
 /** A bank account's card. */
 const BANK_CARD_ACTION = "zinstant.bankcard";
 
+/** An http address as Zalo sent it; null for anything else. */
+const webUrl = (v) => (typeof v === "string" && /^https?:\/\//i.test(v) ? v : null);
 /** An http address, the JPEG copy of a JPEG XL picture instead of it; null for anything else. */
-const shownUrl = (v) => (typeof v === "string" && /^https?:\/\//i.test(v) ? (jpegTwinUrl(v) ?? v) : null);
+const shownUrl = (v) => (webUrl(v) ? (jpegTwinUrl(v) ?? v) : null);
 const textOf = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 const positive = (v) => (Number(v) > 0 ? Number(v) : null);
 
@@ -326,12 +328,15 @@ function mediaOf(kind, att, params) {
     };
 }
 
-/** A file's name with its extension, as Zalo shows it. `folder`: it was sent as a folder, zipped. */
+/**
+ * A file's name with its extension, as Zalo shows it, and the address Zalo sent with it (not fetched or renewed here, and never
+ * another copy of the file). `folder`: it was sent as a folder, zipped.
+ */
 function fileOf(att, params) {
     const ext = textOf(att.ext ?? params.fileExt)?.toLowerCase() ?? null;
     const title = textOf(att.fileName ?? att.title);
     const name = title && ext && !title.toLowerCase().endsWith(`.${ext}`) ? `${title}.${ext}` : title;
-    return { name, ext, ...(Number(params.fType) === 2 && { folder: true }) };
+    return { name, ext, url: webUrl(att.url), ...(Number(params.fType) === 2 && { folder: true }) };
 }
 
 /** Who a contact card is about; `qr` is the picture of their QR code. A card of an official account says `official`. */

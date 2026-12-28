@@ -289,7 +289,23 @@ describe("details: the parts a screen draws", () => {
                 params: JSON.stringify({ fileExt: "PDF", fileSize: "10", fType: 2 }),
             },
         });
-        assert.deepEqual(messageDetails(row).file, { name: "report.pdf", ext: "pdf", folder: true });
+        assert.deepEqual(messageDetails(row).file, {
+            name: "report.pdf",
+            ext: "pdf",
+            url: "https://file.example.invalid/x",
+            folder: true,
+        });
+    });
+
+    it("a file's address is the one Zalo sent, whatever the file is; null when there is none, and only in the details", () => {
+        const file = (href) =>
+            storedNew({ msgType: "share.file", content: { title: "a.jxl", href, params: '{"fileExt":"jxl"}' } });
+        const sent = "https://photo.example.invalid/jxl/a.jxl";
+        assert.equal(messageDetails(file(sent)).file.url, sent);
+        for (const none of ["", undefined, "file:///c:/a.jxl", "javascript:alert(1)"])
+            assert.equal(messageDetails(file(none)).file.url, null);
+        assert.equal(JSON.stringify(messageExtras(file(sent))).includes(sent), false);
+        assert.deepEqual(messageDetails({ ...file(sent), type: "deleted" }), {});
     });
 
     it("a link: the page's title apart from the words sent with it", () => {

@@ -16,6 +16,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   older ones than those held, and an error that begins with `MESSAGE_NOT_FOUND` says that the message is nowhere to be had,
   apart from one that says Zalo could not be asked. Where Zalo refuses the request for the messages on both sides of one,
   the page that ends with it is asked for instead.
+- **A file's `details` say its address.** `file.url` is the one Zalo sent with the message, as pictures already have theirs
+  (`null` when it sent none). It is not fetched or renewed, and only those who can read the message get it, with `details: true`.
 
 #### Fixed
 

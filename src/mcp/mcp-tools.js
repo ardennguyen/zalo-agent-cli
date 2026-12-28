@@ -119,12 +119,13 @@ import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
 import { askGroupFaces } from "../core/member-lookup.js";
-import { groupFace, mutualGroupsOrError } from "../core/mutual-groups.js";
+import { groupFace, profileExtraOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { chatEventOf } from "../core/chat-events.js";
 import { storedBlockSharing } from "../core/block-sharing.js";
 import { accountKindFields } from "../core/account-kind.js";
 import { pictureOf } from "../core/pictures.js";
+import { profileFields } from "../core/people-details.js";
 import { strangerWarning } from "../core/stranger-rank.js";
 import { conversationDetails, listMarks, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
@@ -3990,7 +3991,7 @@ export function registerTools(
         {
             title: "Lookup Zalo User",
             description:
-                "Look up a Zalo user by `phone`, `username` or `userId`, or this account's own profile (`self: true`, with `myDocumentsId`). `accountKind`: person, official, bot or myDocuments. A user's `userId` is also the `threadId` of your DM with them. Replies include `mutualGroups`.",
+                "Look up a Zalo user by `phone`, `username` or `userId`, or this account's own profile (`self: true`, with `myDocumentsId`). `accountKind`: person, official, bot or myDocuments. A user's `userId` is also the `threadId` of your DM with them. Replies include `mutualGroups`, `photos`, `cover`, `isBlocked`, `official` (an OA's card).",
             inputSchema: z
                 .object({
                     allowUnknown: allowUnknownInput(),
@@ -4032,9 +4033,9 @@ export function registerTools(
                         profile: p,
                     });
                 }
-                // The groups shared with a found user, as Zalo shows on a profile (src/core/mutual-groups.js).
+                // The groups shared with a found user and the photos they share, as on a profile (src/core/mutual-groups.js).
                 const shared = (id) =>
-                    mutualGroupsOrError(api, id, {
+                    profileExtraOrError(api, id, {
                         ownId: ownIdOf(api) || null,
                         hidden: hiddenMode() === "include" ? null : hiddenSet(),
                     });
@@ -4050,7 +4051,8 @@ export function registerTools(
                         ...(await foundUserNames(api, found, user)),
                         ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
-                        mutualGroups: await shared(found),
+                        ...(await shared(found)),
+                        ...profileFields(user),
                         user: user || null,
                     });
                 }
@@ -4065,7 +4067,8 @@ export function registerTools(
                         ...(await foundUserNames(api, found, user)),
                         ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
-                        mutualGroups: await shared(found),
+                        ...(await shared(found)),
+                        ...profileFields(user),
                         user: user || null,
                     });
                 }
@@ -4079,7 +4082,8 @@ export function registerTools(
                     ...personNameFields(userId, changed),
                     displayName: personNameFields(userId, changed).displayName ?? (cachedDisplayName(userId) || null),
                     avatar: changed?.avatar || null,
-                    mutualGroups: await shared(userId),
+                    ...(await shared(userId)),
+                    ...profileFields(changed),
                     ...accountKindFields(userId, { api, profile: changed }),
                     ...(await strangerWarning(api, userId, changed)),
                     profile: changed || info || null,

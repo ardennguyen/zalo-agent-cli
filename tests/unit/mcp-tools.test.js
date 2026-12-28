@@ -1465,7 +1465,24 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
                 fetchAccountInfo: async () => ({ profile: { userId: "u_self", displayName: "Tôi" } }),
                 findUser: async (p) => ({ uid: "u_phone", display_name: `Phone ${p}` }),
                 findUserByUsername: async (u) => ({ uid: "u_name", display_name: `User ${u}` }),
-                getUserInfo: async (id) => ({ changed_profiles: { [id]: { displayName: "Profile Name" } } }),
+                getUserInfo: async (id) => ({
+                    changed_profiles: {
+                        [id]: {
+                            displayName: "Profile Name",
+                            cover: "https://p.example.invalid/cover.jpg",
+                            isBlocked: 0,
+                            ...(id === "oa1" && {
+                                cover: "",
+                                oaInfo: {
+                                    description: "Bán hoa",
+                                    category: { label: "Danh mục", value: "Cửa hàng", icon: "" },
+                                    hotline: { label: "Điện thoại", value: "", icon: "" },
+                                },
+                                oa_status: { blocked: 1, enable_dnr: 1, dnr_type: 1, dnr_string: null },
+                            }),
+                        },
+                    },
+                }),
             },
         });
 
@@ -1489,6 +1506,21 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
         const idOut = payloadOf(await server.call("zalo_lookup_user", { userId: "u2" }));
         assert.equal(idOut.mode, "userId");
         assert.equal(idOut.displayName, "Profile Name");
+        assert.deepEqual(
+            [idOut.cover, idOut.isBlocked, "official" in idOut],
+            ["https://p.example.invalid/cover.jpg", false, false],
+        );
+        const oaOut = payloadOf(await server.call("zalo_lookup_user", { userId: "oa1" }));
+        assert.deepEqual([oaOut.cover, oaOut.isBlocked], [null, true]);
+        assert.deepEqual(oaOut.official, {
+            category: "Cửa hàng",
+            address: null,
+            hotline: null,
+            openTime: null,
+            website: null,
+            description: "Bán hoa",
+            noMessages: { type: 1, text: null },
+        });
     });
 
     it("zalo_lookup_user names a person found by phone as the account shows them, not by their own name", async () => {

@@ -25,6 +25,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   group lists that are read anyway and follow the live member events, `memberCount` too. People the store does not know yet are asked about
   together, beside the reply (`namesPending`), up to 300 in one request and only for the rows given; `name` and `avatarUrl` are `null`
   until then. Who Zalo gives nothing about is not asked for again for a day. A group joined meanwhile is read once.
+- **A person's profile:** `zalo_lookup_user` also gives `cover`, `photos` (`{total, urls}`, those the person shares), `isBlocked`, and for an
+  Official Account `official` (category, address, hotline, open time, website, description, `noMessages` when it takes none). `zalo_friend` `biz`
+  names the `category` (`{id, vi, en}`). No request more than before.
 - **Until when Zalo keeps a file:** `file.keptUntil` (epoch ms) in a message's `details`: 14 days after it was sent, 7 for one over 100 MB.
 
 #### Fixed

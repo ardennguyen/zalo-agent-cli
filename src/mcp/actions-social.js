@@ -16,7 +16,7 @@ import { lastOnlineStatus } from "../core/last-online.js";
 import { recordOwnExit } from "../core/group-exit.js";
 import { SEND_SOURCE_NAMES, blockedFrom, toIso } from "../core/friend-requests.js";
 import { callReadAll } from "../zalo/reads.js";
-import { avatarOf } from "../core/people-details.js";
+import { avatarOf, businessCategory } from "../core/people-details.js";
 import { planDisperse, runDisperse } from "../core/group-departure.js";
 import { groupFace, groupNames } from "../core/mutual-groups.js";
 import { pickPictureMembers } from "../core/group-picture.js";
@@ -157,7 +157,9 @@ export const FRIEND_EXTRA_ACTIONS = {
     biz: {
         needs: ["userId"],
         async run(a, { api }) {
-            return { userId: a.userId, data: (await api.getBizAccount(a.userId)) ?? null };
+            const data = (await api.getBizAccount(a.userId)) ?? null;
+            const category = businessCategory(api, data?.cate ?? data?.biz?.cate);
+            return { userId: a.userId, data, ...(category && { category }) };
         },
     },
     // Hides this account's posts from the user, not the user's posts from this account.

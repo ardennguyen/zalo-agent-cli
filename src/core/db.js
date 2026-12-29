@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
 import { assertLeaseCurrent } from "./fleet-lease.js";
 import { albumOf } from "./album.js";
-import { installBusyWaits } from "./busy-wait.js";
+import { DAEMON_WRITE_WAIT_MS, installBusyWaits } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
@@ -99,6 +99,8 @@ export function initDb(dbPath) {
     // 2.x is encrypted here, once, before anything reads it. WAL and secure_delete are set by the opener.
     db = openDatabase(dbPath);
     busyWaits = installBusyWaits(db);
+    // A daemon opens the file more than once (SyncManager does too): the limit is the process's, not one connection's.
+    if (busyLimit !== null) busyWaits.limit(busyLimit);
     dbGeneration++;
     // Row MACs (./row-mac.js): the triggers that keep them call this function, so it is registered before any
     // statement below that could fire one.
@@ -834,6 +836,7 @@ function rowMacKeysFor(dbPath) {
 export function closeDb() {
     if (db?.open) db.close();
     db = undefined;
+    busyLimit = null;
     dbGeneration++;
     rowMacKeys = null;
     searchReady = false;
@@ -1100,6 +1103,8 @@ export function runExclusive(fn) {
 
 /** The short waits of this connection's writes (./busy-wait.js). @type {ReturnType<typeof installBusyWaits>|null} */
 let busyWaits = null;
+/** What {@link limitBusyWaits} was last asked for (ms); null: no limit. */
+let busyLimit = null;
 
 /**
  * For a daemon: a held database never stops this thread for long (./busy-wait.js). To be called once after
@@ -1107,7 +1112,8 @@ let busyWaits = null;
  *
  * @param {number} [waitMs]
  */
-export function limitBusyWaits(waitMs) {
+export function limitBusyWaits(waitMs = DAEMON_WRITE_WAIT_MS) {
+    busyLimit = waitMs;
     busyWaits?.limit(waitMs);
 }
 

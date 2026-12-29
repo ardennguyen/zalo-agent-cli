@@ -19,6 +19,7 @@ assertSandboxed(CONFIG_DIR);
 
 const MARKER = "copy-test-words";
 const PIECE = 32 * 1024;
+const OWN = "1000000000000000300";
 let n = 0;
 let file;
 let dir;
@@ -42,7 +43,7 @@ describe("a copy beside a writer, rollback journal", () => {
 
     beforeEach(() => {
         process.env[SQLITE_JOURNAL_ENV] = "truncate";
-        const id = String(1000000000000001200n + BigInt(n++));
+        const id = String(BigInt(OWN) + BigInt(n++));
         file = getAccountDbPath(id);
         dir = getAccountDir(id);
         out = join(CONFIG_DIR, `copies-${n}`);
@@ -142,7 +143,7 @@ describe("a copy beside a writer, rollback journal", () => {
         const foreign = left("film.partial", (p) => writeFileSync(p, Buffer.alloc(9000, 7)));
         const fresh = join(folder, "running.db.partial");
         snapshotDatabase(file, fresh);
-        const other = getAccountDbPath(String(1000000000000001900n + BigInt(n)));
+        const other = getAccountDbPath(String(BigInt(OWN) + 50n + BigInt(n)));
         closeDb();
         initDb(other);
         const theirs = left("other.db.partial", (p) => snapshotDatabase(other, p));

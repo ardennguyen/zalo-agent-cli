@@ -133,7 +133,8 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
     });
 
     it("the coverage timer survives; the stamp comes at a later beat, with that beat's time", async () => {
-        let at = Date.now();
+        // In the past: a gap may not reach into the future.
+        let at = Date.now() - 10 * HEARTBEAT_MS;
         const syncManager = new SyncManager(null, ownId);
         const tracker = createGapTracker({
             syncManager,
@@ -144,10 +145,14 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
         const before = getSyncState("lastConnectedAt");
         hold();
         at += HEARTBEAT_MS;
-        tracker.heartbeat();
-        tracker.noteDown();
-        at += 5000;
-        tracker.noteUp();
+        // The sync manager opened the file again: its connection waits no longer than the first one.
+        const stood = took(() => {
+            tracker.heartbeat();
+            tracker.noteDown();
+            at += 5000;
+            tracker.noteUp();
+        });
+        assert.ok(stood < 10 * WAIT_MS, `the loop stood still for ${stood} ms`);
         assert.equal(getSyncState("lastConnectedAt"), before);
         assert.equal(getPendingSyncGaps().length, 0);
         letGo();
@@ -189,7 +194,7 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
             threadId: "2000000000000000903",
             data: { groupName: "New name", sourceId: PEER, time: 1_750_000_000_003 },
         });
-        assert.equal(getMessageById("5000000000001"), undefined);
+        assert.equal(getMessageById("5000000000001"), null);
         assert.ok(writesWaiting() >= 6);
         letGo();
         await settle();

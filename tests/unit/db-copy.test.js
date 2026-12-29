@@ -7,7 +7,16 @@
 import { assertSandboxed } from "../helpers/sandbox.js";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    readdirSync,
+    rmSync,
+    truncateSync,
+    utimesSync,
+    writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
 import { closeDb, initDb, insertMessage, setSyncState, verifyMessageRows } from "../../src/core/db.js";
@@ -167,6 +176,12 @@ describe("a copy beside a writer, rollback journal", () => {
         writeFileSync(file, half);
         writeFileSync(`${file}-journal`, journal);
         assert.throws(() => openDatabase(file, { readonly: true }), { code: "SQLITE_READONLY_ROLLBACK" });
+        // Not beside a daemon that is there: the commit may be under way (its locks do not show on every shared storage).
+        const lock = join(dir, "daemon.lock");
+        writeFileSync(lock, "4242\nhost=another-machine\n");
+        assert.throws(() => copyDatabase(file, out), /process 4242 on another-machine.*nothing was copied/);
+        assert.equal(readFileSync(`${file}-journal`).length, journal.length, "the journal is left as it was");
+        rmSync(lock);
         assert.equal(copyDatabase(file, out).messages, 150);
         assert.equal(inCopy(out, "SELECT count(*) FROM messages WHERE senderName = 'half done'"), 0);
     });

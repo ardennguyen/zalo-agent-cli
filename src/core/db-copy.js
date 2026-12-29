@@ -36,7 +36,10 @@ import {
     rmSync,
     writeSync,
 } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { leaseHeldHere } from "./fleet-lease.js";
+import { checkLock } from "./lock.js";
 import { hasOpenConnection, openDatabase } from "./sqlite.js";
 
 /** What is read under one lock. */
@@ -145,7 +148,22 @@ export function snapshotDatabase(file, out, o = {}) {
         if (e?.code !== "SQLITE_READONLY_ROLLBACK") throw e;
         // A writer died in the middle of a commit. Its journal has to be rolled back before anybody reads, which a
         // read-only connection may not do; with no daemon to do it (a stopped account) no copy would ever be made.
-        // Opening the database for writing does it, under SQLite's own locks.
+        // Opening the database for writing does it, under SQLite's own locks. Never beside a daemon that is there (on
+        // this machine or, on a shared storage, on another): its transaction is under way, and it rolls its own back.
+        const dir = dirname(resolve(file));
+        const lock = checkLock(dir);
+        if (lock.locked || !leaseHeldHere(basename(dir))) {
+            const who = lock.locked
+                ? `the account's daemon (process ${lock.pid}${lock.host ? ` on ${lock.host}` : ""}) is there`
+                : "another engine may hold this account's lease";
+            throw Object.assign(
+                new Error(
+                    `the database has the journal of an unfinished commit, and ${who}: it is left alone, and nothing was ` +
+                        "copied. Try again; if it stays, stop the daemon or start it again.",
+                ),
+                { code: "JOURNAL_IN_USE", cause: e },
+            );
+        }
         openDatabase(file).close();
         rmSync(out, { force: true });
         return snapshot(file, out, o);

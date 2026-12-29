@@ -34,9 +34,9 @@
  * every lock the process holds on it, and SQLite does not notice. In a rollback journal another process then writes into a
  * transaction that is under way (a worker thread's, say), or takes its journal for a dead one's and rolls it back. With a
  * write-ahead log the next command that closes could take itself for the last user and delete the log under this process;
- * the SQLite bundled here looks at the lock of the `-shm` file too and does not, an older one does. So the connections opened here are known by the
- * file's device and inode ({@link hasOpenConnection}), {@link dbFileState} answers for such a file without opening it, and
- * whoever wants to read, copy or hash a database file asks first.
+ * the SQLite bundled here looks at the lock of the `-shm` file too and does not, an older one does. So the connections
+ * opened here are known by the file's device and inode ({@link hasOpenConnection}), {@link dbFileState} answers for such a
+ * file without opening it, and whoever wants to read, copy or hash a database file asks first.
  */
 import {
     closeSync,

@@ -129,9 +129,11 @@ export function storeWaiting({ sliceMs = Infinity } = {}) {
             waiting.shift();
             say(`${item.label} was not stored: its database is closed`);
             item.dropped?.();
+            restUntil = 0;
             continue;
         }
         putBack = [];
+        const faults = storageFaults().count;
         let done = true;
         try {
             done = item.run() !== false;
@@ -143,7 +145,8 @@ export function storeWaiting({ sliceMs = Infinity } = {}) {
         const back = putBack;
         putBack = null;
         // The file was free a moment ago: it is the storage that refuses, or somebody came between.
-        if (!done || back.length) restUntil = Date.now() + (storageFailed() ? STORAGE_AGAIN_MS : 0);
+        const refused = storageFaults().count !== faults;
+        restUntil = refused && (!done || back.length) ? Date.now() + STORAGE_AGAIN_MS : 0;
         if (!done) return false;
         // Handed back by the write itself (againWhenBusy): the same write, still first in line.
         waiting.splice(0, 1, ...back);
@@ -151,15 +154,6 @@ export function storeWaiting({ sliceMs = Infinity } = {}) {
         if (performance.now() >= until) return waiting.length > 0;
     }
     return false;
-}
-
-let faultsSeen = 0;
-/** Whether the storage refused a write since the last question. */
-function storageFailed() {
-    const { count } = storageFaults();
-    const more = count !== faultsSeen;
-    faultsSeen = count;
-    return more;
 }
 
 /** Whether the database takes a write; one that fails for another reason does: the write itself says what is wrong. */

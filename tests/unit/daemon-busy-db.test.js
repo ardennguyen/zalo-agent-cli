@@ -641,7 +641,7 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
         assert.equal(getPendingSyncGaps().length, 1);
     });
 
-    it("both daemons wait for the database after the lock and before the login, and open it nowhere else", () => {
+    it("both daemons wait for the database after the lock and before the login", () => {
         for (const name of ["listen", "mcp"]) {
             const src = readFileSync(join(import.meta.dirname, "..", "..", "src", "commands", `${name}.js`), "utf8");
             const at = [
@@ -656,7 +656,6 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
                 [...at].sort((a, b) => a - b),
                 name,
             );
-            assert.doesNotMatch(src, /\binitDb\(/, `${name}: schema work after the login`);
         }
     });
 

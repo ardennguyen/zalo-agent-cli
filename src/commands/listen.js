@@ -68,6 +68,7 @@ import {
 import {
     clearSyncState,
     dbUsedBytes,
+    initDb,
     initDbWhenFree,
     limitBusyWaits,
     getMessageById,
@@ -403,9 +404,10 @@ export function registerListenCommand(program) {
                 log: (m) => console.error(`[listen] ${m}`),
             });
             // The cache first, and before the login: a start that has to wait for a database another process holds (a
-            // backup), or that gives up, does not sign in to Zalo again and again.
+            // backup), or that gives up, does not sign in to Zalo again and again. A new account's is made after it.
             try {
-                await initDbWhenFree(join(accountDir, "zalo.db"), { log: (l) => console.error(`[listen] ${l}`) });
+                const file = join(accountDir, "zalo.db");
+                if (existsSync(file)) await initDbWhenFree(file, { log: (l) => console.error(`[listen] ${l}`) });
             } catch (err) {
                 releaseLock(accountDir);
                 error(`Failed to initialize local DB: ${err.message}`);
@@ -465,6 +467,7 @@ export function registerListenCommand(program) {
             });
             try {
                 // Another process that holds the database (a backup) does not stop this loop.
+                initDb(join(accountDir, "zalo.db"));
                 limitBusyWaits();
                 info(`Local database initialized at ${accountDir}/zalo.db`);
                 // The search index is built beside the daemon, never inline in a search (src/core/search-index.js).

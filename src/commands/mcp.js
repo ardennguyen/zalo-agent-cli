@@ -7,7 +7,7 @@
 
 import { createWebhookSecretSource } from "../core/webhook-secret.js";
 import { createHmac } from "crypto";
-import { readFileSync, rmSync } from "fs";
+import { existsSync, readFileSync, rmSync } from "fs";
 import { join } from "path";
 import { getApi, clearSession, renewLoginWithQR } from "../core/zalo-client.js";
 import { leadingMentions, mentionSpans, withoutMentions } from "../core/message-router.js";
@@ -91,6 +91,7 @@ import { readControls } from "../zalo/queues/control-queue.js";
 import {
     clearSyncState,
     dbUsedBytes,
+    initDb,
     initDbWhenFree,
     limitBusyWaits,
     runExclusive,
@@ -868,9 +869,10 @@ export function registerMCPCommands(program) {
                 log: (m) => console.error(`[mcp] ${m}`),
             });
             // The cache first, and before the login: a start that has to wait for a database another process holds (a
-            // backup), or that gives up, does not sign in to Zalo again and again.
+            // backup), or that gives up, does not sign in to Zalo again and again. A new account's is made after it.
             try {
-                await initDbWhenFree(join(accountDir, "zalo.db"), { log: (l) => console.error(`[mcp] ${l}`) });
+                const file = join(accountDir, "zalo.db");
+                if (existsSync(file)) await initDbWhenFree(file, { log: (l) => console.error(`[mcp] ${l}`) });
             } catch (e) {
                 dropLock();
                 console.error(`[mcp] Failed to initialize local DB: ${e.message}`);
@@ -947,6 +949,7 @@ export function registerMCPCommands(program) {
             }
             try {
                 // Another process that holds the database (a backup) does not stop this loop.
+                initDb(join(accountDir, "zalo.db"));
                 limitBusyWaits();
                 console.error(`[mcp] Local cache: ${join(accountDir, "zalo.db")}`);
                 // The search index is built beside the daemon, never inline in a search (src/core/search-index.js).

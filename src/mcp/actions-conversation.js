@@ -7,6 +7,7 @@
 import { z } from "zod";
 import { MUTE_ACTION } from "../zalo/enums.js";
 import { assertWithin } from "../core/account-limits.js";
+import { storeWhenFree } from "../core/busy-writes.js";
 import { getMessages, getOrphanThreads, markThreadGone } from "../core/db.js";
 import { emitConversationGone } from "../core/conversation-gone.js";
 import { markConversationRead, seenMessages, unreadMarkAnchor } from "../core/receipts.js";
@@ -530,7 +531,7 @@ export const CONVERSATION_ACTIONS = {
             });
             // Zalo forgets it; the cache flags it, so its leftovers surface as orphaned (see `conv delete`).
             try {
-                markThreadGone(String(a.threadId));
+                storeWhenFree("a deleted conversation", () => markThreadGone(String(a.threadId)));
             } catch {
                 /* no local cache for this thread is fine */
             }

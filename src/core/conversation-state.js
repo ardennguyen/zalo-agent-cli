@@ -564,13 +564,17 @@ export function createConversationStateSync({
         }),
         tap.on(
             CMD_PUSH_CONTROLS,
-            whenFree("a control", (frame) => {
-                try {
-                    onControls(frame);
-                } catch (e) {
-                    say(`could not store a control: ${e?.message || e}`);
-                }
-            }),
+            whenFree(
+                "a control",
+                (frame) => {
+                    try {
+                        onControls(frame);
+                    } catch (e) {
+                        say(`could not store a control: ${e?.message || e}`);
+                    }
+                },
+                { writes: (frame) => readControls(frame?.data).length > 0 },
+            ),
         ),
     ];
     const self = { moved, tell, reread };

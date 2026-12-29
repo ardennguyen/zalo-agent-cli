@@ -13,6 +13,7 @@
  * another id, and a power cut that loses the last moments of the database.
  */
 import { createHash } from "node:crypto";
+import { isBusyError } from "./busy-wait.js";
 import { storeWhenFree, untilFree } from "./busy-writes.js";
 import { dropSend, findMessageByClientId, getSend, isDbOpen, putSend, sweepSends } from "./db.js";
 import { isRefusal } from "../zalo/errors.js";
@@ -55,11 +56,24 @@ const hashOf = (content) =>
         .update(JSON.stringify(content ?? null, inOrder))
         .digest("hex");
 
+/**
+ * Records that wait for a database another process holds, by key: the newest state of each, null for one to be dropped.
+ * They count as stored for this process; one that ends before they are leaves the record from before the send.
+ */
+const unsaved = new Map();
 /** Where records go while no database is open: this process only. */
 const inMemory = new Map();
 const store = {
-    get: (key) => (isDbOpen() ? getSend(key) : (inMemory.get(key) ?? null)),
-    put: (key, rec) => (isDbOpen() ? putSend(key, rec) : inMemory.set(key, { ...rec })),
+    get: (key) => {
+        if (unsaved.has(key)) return unsaved.get(key);
+        return isDbOpen() ? getSend(key) : (inMemory.get(key) ?? null);
+    },
+    /** On disk when it returns. */
+    put: (key, rec) => {
+        if (isDbOpen()) putSend(key, rec);
+        else inMemory.set(key, { ...rec });
+        unsaved.delete(key);
+    },
     drop: (key) => (isDbOpen() ? dropSend(key) : inMemory.delete(key)),
     sweep: (before) => {
         if (isDbOpen()) return sweepSends(before);
@@ -69,8 +83,38 @@ const store = {
 
 /** How long a send waits for a database another process holds, before it is refused (nothing was sent then). */
 const FREE_WAIT_MS = 5000;
-/** What a send that is on its way, or over, leaves in its record: kept in memory while the database is held. */
-const later = (fn) => storeWhenFree("a send's record", fn);
+/**
+ * What a send that Zalo was asked for leaves in its record (null: no record), stored as soon as the database is free. Only
+ * for what can no longer send a message twice: that it was asked for is written before it is.
+ */
+function later(key, rec) {
+    unsaved.set(key, rec && { ...rec });
+    storeWhenFree(
+        "a send's record",
+        () => {
+            // Written meanwhile, by a newer send with the id or an entry before this one.
+            if (!unsaved.has(key)) return;
+            const newest = unsaved.get(key);
+            if (newest) store.put(key, newest);
+            else store.drop(key);
+            unsaved.delete(key);
+        },
+        { always: true },
+    );
+}
+
+const NOT_RECORDED =
+    "SEND_NOT_STARTED: the message database is in use by another process, and a message with a `clientId` is sent only " +
+    "once that is recorded. Nothing was sent: try again with the same `clientId`.";
+
+/** A record that must be on disk before the send goes on; the send ends here when it cannot be written. */
+function putNow(key, rec) {
+    try {
+        store.put(key, rec);
+    } catch (e) {
+        throw isBusyError(e) ? Object.assign(new Error(NOT_RECORDED), { code: "SEND_NOT_STARTED", cause: e }) : e;
+    }
+}
 
 /** Sends still running in this process: key -> their answer. */
 const running = new Map();
@@ -114,12 +158,17 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
         refuse(
             "CLIENT_ID_USED: this `clientId` belongs to another message; give each message its own. Nothing was sent.",
         );
-    await untilFree({ maxMs: FREE_WAIT_MS });
+    // Not for what others wait to store: a send's record has nothing to do with it.
+    if (!(await untilFree({ maxMs: FREE_WAIT_MS, others: false }))) return refuse(NOT_RECORDED);
     for (let live; (live = running.get(key));) {
         if (!mine(live)) return other();
         await live.done;
     }
-    store.sweep(now() - SEND_ONCE_MS);
+    try {
+        store.sweep(now() - SEND_ONCE_MS);
+    } catch (e) {
+        if (!isBusyError(e)) throw e; // swept by a later send
+    }
     const before = store.get(key);
     if (before) {
         if (!mine(before)) return other();
@@ -140,38 +189,41 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
     let end;
     running.set(key, { ...rec, done: new Promise((r) => (end = r)) });
     try {
-        store.put(key, rec);
+        putNow(key, rec);
         let failure = null;
         const attempt = {
             expects: (n) => (rec.expected = n),
             asks: () => {
-                store.put(key, { ...rec, asked: true });
+                if (rec.asked) return;
+                putNow(key, { ...rec, asked: true });
                 rec.asked = true;
             },
             failed: (e, out = 0, asked = null) => (failure = { e, out, asked }),
         };
         const note = (clientId) => {
             const ids = [...new Set([...rec.ids, String(clientId)])];
+            // Before the first request: a process that ends right after it must not send the message again. The ids of
+            // further parts only help to find them.
+            if (rec.asked) later(key, { ...rec, ids });
+            else putNow(key, { ...rec, ids, asked: true });
             Object.assign(rec, { ids, asked: true });
-            const now = { ...rec };
-            later(() => store.put(key, now));
         };
         let answer;
         try {
             answer = await watchClientIds(note, () => send(attempt));
         } catch (e) {
-            if (wentNowhere(e, 0, rec)) later(() => store.drop(key));
+            if (wentNowhere(e, 0, rec)) later(key, null);
             throw e;
         }
         const { ok, body, error, data } = read(answer);
         if (ok) {
             const reply = Object.fromEntries(KEPT.filter((k) => body?.[k] !== undefined).map((k) => [k, body[k]]));
-            later(() => store.put(key, { ...rec, state: "done", reply }));
+            later(key, { ...rec, state: "done", reply });
         } else if (!failure || wentNowhere(failure.e, failure.out, rec, failure.asked)) {
             // Nothing went out: the same id may be tried again.
-            later(() => store.drop(key));
+            later(key, null);
         } else if (failure.out > 0 || failure.e?.partial?.attachment?.length) {
-            later(() => store.put(key, { ...rec, state: "failed", reply: { error, data: data ?? null } }));
+            later(key, { ...rec, state: "failed", reply: { error, data: data ?? null } });
         }
         return answer;
     } finally {
@@ -188,7 +240,7 @@ function settle(key, rec, { repeat, refuse }) {
         .map((m) => ({ msgId: String(m.row.msgId), cliMsgId: m.clientId }));
     if (rec.expected && back.length >= rec.expected) {
         const reply = { success: true, ...back[0], ...(back.length > 1 && { splitInto: back.length, parts: back }) };
-        store.put(key, { ...rec, state: "done", reply });
+        later(key, { ...rec, state: "done", reply });
         return repeat({ ...reply, repeated: true });
     }
     const seen = back.length ? ` Of it, ${back.map((b) => b.msgId).join(", ")} is there.` : "";

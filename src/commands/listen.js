@@ -93,7 +93,7 @@ import {
 import { downloadSyncedMedia } from "../core/sync-v2/media.js";
 import { SyncManager } from "../core/sync.js";
 import { keepRunningWhenBusy } from "../core/busy-wait.js";
-import { storeWaiting, storeWhenFree, whenFree, writesWaiting } from "../core/busy-writes.js";
+import { storeWhenFree, whenFree } from "../core/busy-writes.js";
 import { describeGap } from "../core/sync-v2/gap-advice.js";
 import { createDeliveredReceipts } from "../zalo/receipts.js";
 import { envForAccount, resolveWebhookDelivery, resolveWebhookUrl } from "../mcp/mcp-config.js";
@@ -456,9 +456,8 @@ export function registerListenCommand(program) {
             });
             try {
                 initDb(join(accountDir, "zalo.db"));
-                // Another process that holds the database (a backup) neither stops this loop nor ends this process.
+                // Another process that holds the database (a backup) does not stop this loop.
                 limitBusyWaits();
-                keepRunningWhenBusy();
                 info(`Local database initialized at ${accountDir}/zalo.db`);
                 // The search index is built beside the daemon, never inline in a search (src/core/search-index.js).
                 startSearchIndexBuilder({ log: (l) => console.error(`[listen] ${l}`) });
@@ -641,14 +640,18 @@ export function registerListenCommand(program) {
             const startupReason = parkedStamp
                 ? startupGapReason({ lastConnectedAt, parkedAt: parkedStamp })
                 : "startup-gap";
-            storeWhenFree("the start-up coverage", () => {
-                if (parkedStamp) clearSyncState(PARKED_AT_KEY);
-                if (!reportGap(lastConnectedAt, startupReason)) {
-                    // Nothing filed -- no prior connection on record, or a gap under
-                    // the floor. Either way we are caught up as of now.
-                    syncManager.markConnected();
-                }
-            });
+            storeWhenFree(
+                "the start-up coverage",
+                () => {
+                    if (parkedStamp) clearSyncState(PARKED_AT_KEY);
+                    if (!reportGap(lastConnectedAt, startupReason)) {
+                        // Nothing filed -- no prior connection on record, or a gap under
+                        // the floor. Either way we are caught up as of now.
+                        syncManager.markConnected();
+                    }
+                },
+                { always: true },
+            );
             const heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
 
             const startTime = Date.now();
@@ -1188,7 +1191,7 @@ export function registerListenCommand(program) {
                         // a msgId that names only the notification.
                         if (isRemovalMessage(msg.data)) {
                             const remove = (tries) => {
-                                const r = storeLiveDelete(msg);
+                                const r = storeLiveDelete(msg, { inOrder: true });
                                 if (againWhenBusy(r, tries, remove)) return;
                                 // Someone (a group's owner or admin) deleted it for the whole conversation.
                                 const { everyone, removedBy } = deletedForEveryone(msg.data);
@@ -1226,7 +1229,7 @@ export function registerListenCommand(program) {
                         // and the type vocabulary (photo, not chat.photo) is
                         // shared with it.
                         const store = (tries) => {
-                            const stored = storeLiveMessage(msg);
+                            const stored = storeLiveMessage(msg, { inOrder: true });
                             if (!stored.stored) {
                                 const later = againWhenBusy(stored, tries, store);
                                 console.error(`[listen] message not stored${later ? " yet" : ""}: ${stored.reason}`);
@@ -1464,7 +1467,7 @@ export function registerListenCommand(program) {
                 // afterwards is retaining something they took back. This is the
                 // one event that must never be opt-in.
                 api.listener.on("undo", function onUndo(u, tries = 0) {
-                    const r = storeLiveUndo(u);
+                    const r = storeLiveUndo(u, { inOrder: true });
                     if (againWhenBusy(r, tries, (n) => onUndo(u, n))) return;
                     // The recalled id comes from content, not from the
                     // notification's own msgId -- printing the latter named a
@@ -1651,6 +1654,8 @@ export function registerListenCommand(program) {
                 stopping = true;
                 lifecycle.setStopping();
                 health.noteStopping();
+                // What still waits for the database, while the webhook can take it.
+                lifecycle.storeLast();
                 daemonPresence?.stop();
                 channel?.stop();
                 policyRuntime.stop();
@@ -1675,9 +1680,8 @@ export function registerListenCommand(program) {
                 // the NEXT launch an accurate window to backfill from,
                 // rather than treating this whole downtime as unknown.
                 // Not while something still waits for the database: it is lost with this process.
-                storeWaiting();
                 try {
-                    if (!writesWaiting()) syncManager.markConnected();
+                    lifecycle.stampLast();
                 } catch (e) {
                     console.error(`[listen] Failed to stamp shutdown state: ${e.message}`);
                 }
@@ -1736,6 +1740,9 @@ export function registerListenCommand(program) {
                 warning(`Daemon channel unavailable (${e.message}).`);
                 warning("Attachment sends will open their own session, and `zalo-agent sync` will refuse to run.");
             }
+
+            // Started: from here on a write that meets a held database does not end this process.
+            keepRunningWhenBusy();
 
             // Keep alive until Ctrl+C or `listen --stop`
             await new Promise(() => {

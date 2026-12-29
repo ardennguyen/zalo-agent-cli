@@ -41,6 +41,7 @@ import {
     storeLiveReaction,
     storeLiveUndo,
     storeLiveDelete,
+    tellsInstead,
     deletedForEveryone,
     isRemovalMessage,
     attachLiveStore,
@@ -128,11 +129,11 @@ describe("storeLiveMessage", () => {
                 const store = (tries) => {
                     const again = storeLiveMessage(msg);
                     if (!againWhenBusy(again, tries, store, 5)) resolve(tries);
-                    if (tries === 2) other.exec("COMMIT");
+                    if (tries === 1) setTimeout(() => other.exec("COMMIT"), 30);
                 };
                 store(1);
             });
-            assert.equal(await done, 3);
+            assert.equal(await done, 2);
             assert.equal(getMessages("t1")[0].text, "hello");
         } finally {
             other.close();
@@ -168,7 +169,8 @@ describe("storeLiveMessage", () => {
             store(0);
             return out;
         };
-        const pause = () => new Promise((r) => setTimeout(r, 60));
+        // Longer than a held database is left alone between two tries (src/core/busy-wait.js).
+        const pause = () => new Promise((r) => setTimeout(r, 500));
 
         for (const [how, remove, left] of [
             ["recalled", () => storeLiveUndo(undo({ globalMsgId: "m1", cliMsgId: 7 })), "recall"],
@@ -202,12 +204,22 @@ describe("storeLiveMessage", () => {
             assert.deepEqual([out.told, getMessages("t1")[0].text], [1, "secret"]);
         });
 
-        it("a message a catch-up stored meanwhile is not handled a second time", async () => {
+        it("a message a catch-up stored and told of meanwhile is not handled a second time", async () => {
+            const out = handle(text());
+            other.exec("COMMIT");
+            assert.equal(storeHistoryMessage(text()).stored, true);
+            assert.equal(tellsInstead("m1"), true);
+            await pause();
+            assert.deepEqual([out.tries, out.told, getMessages("t1").length], [1, 0, 1]);
+        });
+
+        it("one a history fetch stored meanwhile, which tells nobody, is still told once", async () => {
             const out = handle(text());
             other.exec("COMMIT");
             assert.equal(storeHistoryMessage(text()).stored, true);
             await pause();
-            assert.deepEqual([out.tries, out.told, getMessages("t1").length], [1, 0, 1]);
+            assert.deepEqual([out.told, getMessages("t1").length], [1, 1]);
+            assert.equal(tellsInstead("m1"), true, "nothing waits any more");
         });
 
         it("nor does a catch-up bring back one that was recalled while it waited", async () => {

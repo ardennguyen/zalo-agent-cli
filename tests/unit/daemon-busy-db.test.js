@@ -23,27 +23,30 @@ import {
     getMessageById,
     getPendingSyncGaps,
     getReactions,
+    getSend,
     getSyncState,
     initDb,
     limitBusyWaits,
     setSyncState,
 } from "../../src/core/db.js";
 import { SQLITE_JOURNAL_ENV, openDatabase } from "../../src/core/sqlite.js";
-import { survivesBusy } from "../../src/core/busy-wait.js";
+import { keepRunningWhenBusy, survivesBusy } from "../../src/core/busy-wait.js";
+import { resetConversationGone, setConversationGoneSink } from "../../src/core/conversation-gone.js";
 import {
     MAX_WAITING,
     keepForLater,
     storeWaiting,
     storeWhenFree,
-    takeLostSince,
     untilFree,
     whenFree,
+    writesLostSince,
     writesWaiting,
 } from "../../src/core/busy-writes.js";
 import {
     againWhenBusy,
     attachLiveStore,
     storeGroupEventRow,
+    storeHistoryMessage,
     storeLiveMessage,
     storeLiveUndo,
 } from "../../src/core/live-store.js";
@@ -93,6 +96,13 @@ const reactionOn = (msgId) => ({
         content: { rIcon: "/-heart", rType: 5, rMsg: [{ gMsgID: msgId }] },
     },
 });
+
+/** A live message stored as a daemon does it. */
+function listenerMessage(msgId) {
+    const msg = message(msgId);
+    const store = (tries) => againWhenBusy(storeLiveMessage(msg, { inOrder: true }), tries, store);
+    store(0);
+}
 
 describe("a daemon beside a long reader of a rollback-journal database", () => {
     const journal = process.env[SQLITE_JOURNAL_ENV];
@@ -271,12 +281,240 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
         const syncManager = { markConnected() {}, markDisconnected() {} };
         createGapTracker({ syncManager, reportGap: (from, reason) => filed.push(reason) }).heartbeat();
         assert.deepEqual(filed, [BUSY_GAP_REASON]);
-        assert.equal(takeLostSince(), null);
+        assert.equal(writesLostSince(), null);
     });
 
-    it("the last net lets only a held database pass", () => {
+    it("a line that stays full over several beats is one gap, from the first refusal to when it is filed", async () => {
+        const began = Date.now();
+        const syncManager = new SyncManager(null, ownId);
+        syncManager.markConnected();
+        const before = getSyncState("lastConnectedAt");
+        let at = began;
+        const tracker = createGapTracker({
+            syncManager,
+            reportGap: (from, reason, to) => Boolean(syncManager.recordGap(from, to, reason)),
+            now: () => at,
+        });
+        hold();
+        for (let i = 0; i < MAX_WAITING; i++) keepForLater("a test", () => !reader.inTransaction);
+        const refuse = () =>
+            assert.equal(
+                storeWhenFree("a test", () => assert.fail("it was refused")),
+                null,
+            );
+        refuse();
+        const lost = writesLostSince();
+        for (let beat = 1; beat <= 3; beat++) {
+            at += HEARTBEAT_MS;
+            tracker.heartbeat();
+            await new Promise((r) => setTimeout(r, 20));
+            refuse();
+            assert.equal(writesLostSince(), lost, "the first refusal stands");
+        }
+        assert.equal(writesWaiting(), MAX_WAITING + 1, "the gap waits with the others, once");
+        assert.equal(tracker.stampLast(), false);
+        letGo();
+        await settle();
+        const gaps = getPendingSyncGaps();
+        assert.deepEqual(
+            gaps.map((g) => [g.reason, Number(g.fromTs)]),
+            [[BUSY_GAP_REASON, lost]],
+        );
+        assert.ok(Number(gaps[0].toTs) >= began + 60, "up to the moment it was filed, not to the first beat");
+        assert.equal(writesLostSince(), null);
+        assert.equal(getSyncState("lastConnectedAt"), before);
+        at += HEARTBEAT_MS;
+        tracker.heartbeat();
+        assert.notEqual(getSyncState("lastConnectedAt"), before);
+    });
+
+    it("whoever waits for the database finds stored what waited before it", async () => {
+        const syncManager = new SyncManager(null, ownId);
+        const at = Date.now();
+        const tracker = createGapTracker({
+            syncManager,
+            reportGap: (from, reason, to) => Boolean(syncManager.recordGap(from, to, reason)),
+        });
+        syncManager.markConnected();
+        hold();
+        storeWhenFree("a coverage gap", () => syncManager.recordGap(at - 30_000, at, "reconnect-gap"));
+        tracker.noteDown();
+        letGo();
+        assert.equal(getPendingSyncGaps().length, 0);
+        assert.equal(await untilFree({ maxMs: 5000, stepMs: 20 }), true);
+        assert.deepEqual([writesWaiting(), getPendingSyncGaps().length], [0, 1]);
+        // Nor does it say so while one of them cannot be stored.
+        let free = false;
+        keepForLater("a test", () => free);
+        assert.equal(await untilFree({ maxMs: 100, stepMs: 20 }), false);
+        assert.equal(await untilFree({ maxMs: 100, stepMs: 20, others: false }), true);
+        free = true;
+    });
+
+    it("a new message does not overtake those that wait, and one a history fetch brought is told once", async () => {
+        const told = [];
+        const listener = new EventEmitter();
+        attachLiveStore(listener, (what) => told.push(what));
+        hold();
+        listener.emit("message", message("5000000000031"));
+        letGo();
+        listener.emit("message", message("5000000000032"));
+        assert.equal(getMessageById("5000000000032"), null, "behind the first");
+        assert.equal(storeHistoryMessage(message("5000000000031")).stored, true);
+        assert.deepEqual(told, []);
+        await settle();
+        assert.ok(getMessageById("5000000000032"));
+        assert.deepEqual(told, ["message", "message"]);
+    });
+
+    it("a conversation deleted while the database is held is said gone once, when it is", async () => {
+        const gone = [];
+        resetConversationGone();
+        setConversationGoneSink((e) => gone.push([e.threadId, e.reason, getMessageById("5000000000041")]));
+        const listener = new EventEmitter();
+        attachLiveStore(listener);
+        listener.emit("message", message("5000000000041"));
+        const clear = { type: 2, uidFrom: ownId, uidTo: PEER, globalDelMsgId: "5000000000041" };
+        hold();
+        listener.emit("message", {
+            ...message("5000000000042", { msgType: "chat.delete", uidFrom: ownId, content: [clear] }),
+            isSelf: true,
+        });
+        for (let i = 0; i < 3; i++) {
+            storeWaiting();
+            await new Promise((r) => setTimeout(r, 300));
+        }
+        assert.deepEqual(gone, []);
+        letGo();
+        await settle();
+        assert.deepEqual(gone, [[PEER, "deleted", null]]);
+        resetConversationGone();
+    });
+
+    it("a daemon that stops stores what waits for a limited time, and stamps only what is stored", async () => {
+        const syncManager = new SyncManager(null, ownId);
+        syncManager.markConnected();
+        const before = getSyncState("lastConnectedAt");
+        const tracker = createGapTracker({ syncManager, reportGap: () => true });
+        hold();
+        listenerMessage("5000000000051");
+        tracker.storeLast();
+        assert.deepEqual([tracker.stampLast(), getSyncState("lastConnectedAt")], [false, before]);
+        letGo();
+        await new Promise((r) => setTimeout(r, 300));
+        tracker.storeLast();
+        assert.ok(getMessageById("5000000000051"));
+        assert.equal(tracker.stampLast(), true);
+        // The time is limited.
+        const slow = () => {
+            const until = performance.now() + 20;
+            while (performance.now() < until);
+            return true;
+        };
+        for (let i = 0; i < 20; i++) keepForLater("a test", slow);
+        assert.ok(took(() => assert.equal(storeWaiting({ sliceMs: 60 }), true)) < 300);
+        assert.ok(writesWaiting() > 0);
+    });
+
+    it("a send with an id is asked for only once that is on disk, so a process that ends cannot repeat it", async () => {
+        const as = {
+            read: (r) => ({ ok: !r.error, body: r, error: r.error ?? null }),
+            repeat: (body) => body,
+            refuse: (error) => ({ error }),
+        };
+        const id = { key: "k2", threadId: PEER, content: "x" };
+        let sent = 0;
+        const send = (before) => async (attempt) => {
+            try {
+                before();
+                attempt.asks();
+            } catch (e) {
+                attempt.failed(e);
+                return { error: e.message };
+            }
+            sent++;
+            assert.equal(getSend(id.key).asked, true, "on disk before the request");
+            hold();
+            return { success: true, msgId: "5000000000061" };
+        };
+        // Held by the time Zalo would be asked: nothing is sent.
+        assert.match((await sendOnce(id, send(hold), as)).error, /^SEND_NOT_STARTED/);
+        assert.equal(sent, 0);
+        letGo();
+        await settle();
+        assert.equal(
+            (
+                await sendOnce(
+                    id,
+                    send(() => {}),
+                    as,
+                )
+            ).msgId,
+            "5000000000061",
+        );
+        letGo();
+        // Another process with the same database, before this one could store the answer.
+        const { sendOnce: restarted } = await import("../../src/core/send-once.js?ended");
+        await new Promise((r) => setTimeout(r, 300));
+        assert.match((await restarted(id, () => assert.fail("sent twice"), as)).error, /^SEND_UNSURE/);
+        await settle();
+        assert.equal((await sendOnce(id, () => assert.fail("sent twice"), as)).msgId, "5000000000061");
+        assert.equal(sent, 1);
+    });
+
+    it("a read mark that says nothing new takes no lock", () => {
+        const taps = [];
+        const tap = { on: (cmd, fn) => (taps.push([cmd, fn]), () => {}) };
+        createReadStateSync({ tap, ownId, log: () => {} });
+        const frame = {
+            cmd: 504,
+            data: { clearUnreads: [{ idTo: PEER, isGroup: 0, lastMsgId: "5000000000071", ts: 1 }] },
+        };
+        const say = (data) => taps.filter(([cmd]) => cmd === 504).forEach(([, fn]) => fn({ cmd: 504, data }));
+        say(frame.data);
+        assert.equal(getConvState(PEER).lastReadMsgId, "5000000000071");
+        hold();
+        assert.ok(took(() => (say(frame.data), say({}))) < WAIT_MS / 2);
+        assert.equal(writesWaiting(), 0);
+        letGo();
+    });
+
+    it("an upgrade that cannot add its column fails to open, and is not run without it", () => {
+        const file = getAccountDbPath(ownId);
+        const db = initDb(file);
+        db.exec("ALTER TABLE reactions DROP COLUMN seen");
+        hold();
+        assert.throws(() => initDb(file), { code: "SQLITE_BUSY" });
+        letGo();
+        assert.ok(initDb(file).prepare("SELECT 1 FROM pragma_table_info('reactions') WHERE name = 'seen'").get());
+    });
+
+    it("the last net lets only a held database pass, and nothing while the daemon starts", () => {
+        const busy = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+        assert.equal(survivesBusy(busy), false);
+        keepRunningWhenBusy();
         assert.equal(survivesBusy(Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })), true);
         assert.equal(survivesBusy(Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" })), false);
         assert.equal(survivesBusy(new TypeError("x")), false);
+    });
+});
+
+describe("a daemon on a write-ahead log", () => {
+    it("waits for another writer as long as it always did, every time", () => {
+        const db = initDb(getAccountDbPath(String(BigInt(OWN) + 90n)));
+        assert.equal(db.pragma("journal_mode", { simple: true }), "wal");
+        limitBusyWaits(10);
+        db.pragma("busy_timeout = 150");
+        const other = openDatabase(db.name);
+        try {
+            other.exec("BEGIN IMMEDIATE");
+            for (let i = 0; i < 3; i++)
+                assert.ok(took(() => assert.throws(() => setSyncState("a", 1), { code: "SQLITE_BUSY" })) >= 100);
+            other.exec("COMMIT");
+            setSyncState("a", 1);
+        } finally {
+            other.close();
+            closeDb();
+        }
     });
 });

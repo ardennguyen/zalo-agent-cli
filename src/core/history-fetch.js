@@ -215,9 +215,11 @@ async function fetchAround(api, thread, type, msgId, { limit, cache, onProgress 
     if (cache) {
         const ids = frames.map((f) => String(f.data.msgId));
         const held = new Set(ids.filter((id) => getMessageById(id)));
-        await untilFree({ maxMs: FREE_WAIT_MS });
-        for (const f of frames) if (storeHistoryMessage(f).stored) added++;
-        noteStretch(thread, ids, held);
+        // Still held: nothing of the page is kept, so nothing is noted of it either.
+        if (await untilFree({ maxMs: FREE_WAIT_MS })) {
+            for (const f of frames) if (storeHistoryMessage(f).stored) added++;
+            noteStretch(thread, ids, held);
+        }
     }
     return {
         frames,
@@ -564,8 +566,8 @@ export async function fetchAndCacheHistory(api, threadId, threadType, opts = {})
     const cache = opts.cache !== false;
     let added = 0;
     if (cache) {
-        await untilFree({ maxMs: FREE_WAIT_MS });
-        for (const f of frames) if (storeHistoryMessage(f).stored) added++;
+        if (await untilFree({ maxMs: FREE_WAIT_MS }))
+            for (const f of frames) if (storeHistoryMessage(f).stored) added++;
     }
     return {
         frames,

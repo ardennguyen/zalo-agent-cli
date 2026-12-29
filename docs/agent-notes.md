@@ -2771,8 +2771,12 @@ to keep them:
   once goes through `storeWhenFree` / `whenFree` (`src/core/busy-writes.js`) or `againWhenBusy`; async work awaits
   `untilFree()` before it stores. A handler given to `whenFree` runs in an exclusive transaction, so it must be
   synchronous, and it cannot meet BUSY half way. No coverage is stamped while something waits.
-- Waiting inside SQLite stops the event loop, so `src/core/busy-wait.js` lets a daemon wait 2 s once and then makes writes
-  fail at once until one goes in (a 50 ms try every 250 ms).
+- What waits is in order: a listener's handler asks with `inOrder` (or through `whenFree`), or it would overtake what came
+  before it. `untilFree()` is true only when nothing waits any more. What must be on disk before a request leaves (a send's
+  `clientId`) is never put in that line: the send is refused.
+- Waiting inside SQLite stops the event loop, so with a rollback journal `src/core/busy-wait.js` lets a daemon wait 2 s once
+  and then makes writes fail at once until one goes in (a 50 ms try every 250 ms). In WAL a write keeps its 5 s.
+- The net under uncaught BUSY errors goes up when the start is over: a daemon that is busy at its start must end.
 - A reader takes its lock in steps (`src/core/db-copy.js` for the copy, `verifyRows`): between two statements a waiting
   writer goes first, since SQLite lets no new reader in once a writer waits. The online backup API is no way out: the
   driver opens its target unkeyed, and SQLite3MC refuses a copy between differently encrypted files.

@@ -683,7 +683,10 @@ export function attachControlEvents({
         }
     };
     // Said once: while another process holds the database the frame waits (./busy-writes.js).
-    const off = tap.on(CMD_PUSH_CONTROLS, whenFree("a control", onControls));
+    const off = tap.on(
+        CMD_PUSH_CONTROLS,
+        whenFree("a control", onControls, { writes: (f) => readControls(f?.data).length > 0 }),
+    );
     return {
         stop() {
             off();

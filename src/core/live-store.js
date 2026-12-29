@@ -35,7 +35,6 @@ import {
     recordReceipt,
     findMessageByClientId,
     getMessageById,
-    removedForMe,
     clearThreadUpTo,
     countThreadUpTo,
     deleteThreadChunkUpTo,
@@ -47,7 +46,7 @@ import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { isPinEvent } from "../zalo/listener/friend-events.js";
 import { stepPause } from "./sync-v2/slices.js";
 import { isBusyError as isBusy } from "./busy-wait.js";
-import { AGAIN_MS, keepForLater, storeWhenFree, untilFree, whenFree } from "./busy-writes.js";
+import { AGAIN_MS, behindOthers, keepForLater, storeWhenFree, untilFree, whenFree } from "./busy-writes.js";
 import { emitConversationGone } from "./conversation-gone.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
 import { aliasSnapshot, nameFor, profileNamesFor } from "./contact-names.js";
@@ -164,7 +163,7 @@ function dropMediaFile(localPath) {
  * meanwhile.
  *
  * @type {Map<string, {msgId: string, cliMsgId: unknown, msg: object, removals: Array<{reason: string, at: number,
- *   removedBy: string|null}>}>}
+ *   removedBy: string|null}>, told?: boolean}>}
  */
 const waiting = new Map();
 const failure = (e) => ({ stored: false, reason: e.message, ...(isBusy(e) && { busy: true }) });
@@ -178,16 +177,30 @@ function applyWaitingRemovals(msgId) {
     return true;
 }
 
-/** Whether a waiting message was stored by another way meanwhile (a catch-up); null when that cannot be read now. */
-function storedMeanwhile(msgId) {
-    try {
-        if (!getMessageById(msgId) && !removedForMe(msgId)) return false;
-        runInTransaction(() => applyWaitingRemovals(msgId));
-        return true;
-    } catch (e) {
-        return isBusy(e) ? null : false;
-    }
+/**
+ * For a catch-up that stored a message and tells the consumers of it: whether it is to. The live push of the same message
+ * may still wait for the database, and then only one of the two may tell. Not the catch-up when the message was recalled
+ * or deleted meanwhile: the waiting one is applied with its removal, and nobody hears of it.
+ *
+ * @param {string|number} msgId
+ * @returns {boolean}
+ */
+export function tellsInstead(msgId) {
+    const w = waiting.get(String(msgId));
+    if (!w) return true;
+    if (w.removals.length) return false;
+    w.told = true;
+    return true;
 }
+
+/** What a live message, recall or deletion is answered while others wait for the database: it goes behind them. */
+const inLine = () => ({ stored: false, reason: "it waits for the database behind others", busy: true });
+/** Whether a removal has to wait too. One of a message that waits itself does not: it is kept with the message. */
+const removalWaits = (...targets) =>
+    behindOthers() &&
+    !targets.every(
+        (t) => waiting.has(String(t.msgId)) || [...waiting.values()].some((w) => isSameId(w.cliMsgId, t.cliMsgId)),
+    );
 
 /**
  * Apply a removal to the message it names, wherever the id came from.
@@ -232,6 +245,8 @@ function applyRemoval(target, reason, at, removedBy = null) {
  *   caller has one (the MCP server's thread-name cache does). Supplying it
  *   replaces a weaker stored name; without it the write can only fill a blank.
  * @param {(info: object, msg: object) => void} [opts.onStored] - called after a successful write
+ * @param {boolean} [opts.inOrder] - from a listener that hands a busy result to {@link againWhenBusy}: nothing is stored
+ *   ahead of what already waits for the database
  * @returns {{stored: boolean, info?: object, reason?: string, busy?: boolean, msg?: object, removed?: boolean}}
  *   `busy`: another writer held the database too long; the message is lost unless it is stored again
  *   ({@link againWhenBusy}). `removed`: it was recalled or deleted while it waited; nobody is to hear of it
@@ -242,9 +257,10 @@ export function storeLiveMessage(msg, opts = {}) {
 
     // A "delete for me" frame rides the message channel but is not a message.
     if (REMOVAL_MSG_TYPES.has(data.msgType)) {
-        const removal = storeLiveDelete(msg);
+        const removal = storeLiveDelete(msg, opts);
         return { stored: removal.stored, removal, info: null };
     }
+    if (opts.inOrder && behindOthers()) return { ...inLine(), msg };
 
     const info = classifyLiveMessage(data);
     const authoritative = typeof opts.threadName === "string" && opts.threadName !== "";
@@ -260,8 +276,10 @@ export function storeLiveMessage(msg, opts = {}) {
     try {
         removed = runInTransaction(() => {
             storeLiveMessageRows(msg, data, info, opts, authoritative, threadId, timestamp);
-            // No row after a wait: its conversation was deleted meanwhile, or it for this account.
-            return applyWaitingRemovals(msgId) || (isRetry && !getMessageById(msgId));
+            if (applyWaitingRemovals(msgId)) return true;
+            // After a wait: no row, its conversation was deleted meanwhile, or it for this account; or a removed one,
+            // which another way brought.
+            return isRetry && (getMessageById(msgId)?.type ?? "deleted") === "deleted";
         });
     } catch (e) {
         const failed = failure(e);
@@ -278,7 +296,8 @@ export function storeLiveMessage(msg, opts = {}) {
 /**
  * Have a live message, or a removal, handled again when the database was busy for longer than a write waits: Zalo sends
  * it once. It waits in line with everything else that waits (./busy-writes.js), for as long as the database is held. A
- * message is not handled again when it was stored by another way meanwhile.
+ * message that another way stored meanwhile (a history fetch, a sync) is handled again all the same: that way told nobody
+ * of it. Only a catch-up that did ({@link tellsInstead}) ends its wait.
  *
  * @param {{stored: boolean, busy?: boolean, msg?: object}} result - {@link storeLiveMessage}'s, {@link storeLiveUndo}'s
  *   or {@link storeLiveDelete}'s
@@ -295,10 +314,11 @@ export function againWhenBusy(result, tries, again, waitMs = AGAIN_MS) {
     // Zalo sent it a second time: the first one waits already.
     if (known && known.msg !== msg) return true;
     const run = () => {
-        const there = msg ? storedMeanwhile(msgId) : false;
-        if (there === null) return false;
-        if (there) waiting.delete(msgId);
-        else again(tries + 1);
+        if (waiting.get(msgId)?.told) {
+            // A removal that came after the catch-up told of it is still to be applied; busy, and it is tried again.
+            runInTransaction(() => applyWaitingRemovals(msgId));
+            waiting.delete(msgId);
+        } else again(tries + 1);
         return true;
     };
     if (!keepForLater(msg ? "a live message" : "a removal", run, { waitMs })) {
@@ -623,9 +643,10 @@ export function storeLiveReaction(reaction, opts = {}) {
  * shows that something was said and when.
  *
  * @param {object} undo - the listener's undo event
+ * @param {{inOrder?: boolean}} [o] - as for {@link storeLiveMessage}
  * @returns {{stored: boolean, msgId?: string, reason?: string}}
  */
-export function storeLiveUndo(undo) {
+export function storeLiveUndo(undo, { inOrder = false } = {}) {
     const d = undo?.data || {};
     // The recalled message is named INSIDE content. The event's own top-level
     // msgId identifies the notification (the undo has no
@@ -633,6 +654,7 @@ export function storeLiveUndo(undo) {
     // notification's id -- a row that does not exist -- and every live recall
     // silently updated nothing while reporting success.
     const c = d.content || {};
+    if (inOrder && removalWaits({ msgId: c.globalMsgId, cliMsgId: c.cliMsgId })) return inLine();
     try {
         return applyRemoval({ msgId: c.globalMsgId, cliMsgId: c.cliMsgId }, "recall", Number(d.ts) || Date.now());
     } catch (e) {
@@ -655,13 +677,18 @@ export function storeLiveUndo(undo) {
  * the tombstone's `removedAs`.
  *
  * @param {object} msg - the listener's message event with msgType "chat.delete"
+ * @param {{inOrder?: boolean}} [o] - as for {@link storeLiveMessage}
  * @returns {{stored: boolean, msgId?: string, reason?: string, mediaRemoved?: boolean, applied?: object[]}} the first
  *   entry that was applied (else the first), with every applied one under `applied`
  */
-export function storeLiveDelete(msg) {
+export function storeLiveDelete(msg, { inOrder = false } = {}) {
     const d = msg?.data || {};
     const entries = (Array.isArray(d.content) ? d.content : [d.content]).filter((e) => e && typeof e === "object");
     if (!entries.length) return { stored: false, reason: "delete frame carried no target" };
+    const targets = entries.map((e) =>
+        CONVERSATION_DELETE_TYPES.has(Number(e.type)) ? {} : { msgId: e.globalDelMsgId, cliMsgId: e.clientDelMsgId },
+    );
+    if (inOrder && removalWaits(...targets)) return inLine();
     const at = Number(d.ts) || Date.now();
     // The account's own id, when the frame is its own (its uidFrom): a DM entry names the other side in uidTo.
     const ownId = msg?.isSelf && d.uidFrom ? String(d.uidFrom) : null;
@@ -769,18 +796,21 @@ export function clearConversationUpTo(d) {
     const threadId = String(d.threadId);
     // A delete newer than the conversation's marker is news for the consumers (conversation_gone); the same delete
     // seen again (live, then in the cloud queue; a replay) raises nothing and says nothing.
-    if (where.cut > 0 && where.cut > (getThreadDeleteMarker(threadId) ?? 0)) {
-        let threadType = null;
-        try {
-            threadType = getThreadType(threadId);
-        } catch {
-            /* unknown: left out */
-        }
-        emitConversationGone({ threadId, threadType, reason: "deleted", at: Number(d.at) || where.cut });
+    const isNews = where.cut > 0 && where.cut > (getThreadDeleteMarker(threadId) ?? 0);
+    let threadType = null;
+    try {
+        if (isNews) threadType = getThreadType(threadId);
+    } catch {
+        /* unknown: left out */
     }
+    // Said once the delete is in the database: one that has to wait for it is applied, and said, later.
+    const tell = () => {
+        if (isNews) emitConversationGone({ threadId, threadType, reason: "deleted", at: Number(d.at) || where.cut });
+    };
     const count = where.cut > 0 ? countThreadUpTo(threadId, where.cut) : 0;
     if (count <= CLEAR_AT_ONCE_MAX) {
         const res = clearThreadUpTo(threadId, where.cut);
+        tell();
         for (const f of res.localPaths) dropMediaFile(f);
         return { deleted: res.deleted, ...where };
     }
@@ -788,6 +818,7 @@ export function clearConversationUpTo(d) {
     // seconds. The marker goes up now (nothing at or before the cut is stored again), and the rows go
     // CLEAR_CHUNK at a time, the loop handed back between chunks.
     markThreadCleared(threadId, where.cut);
+    tell();
     queueChunkedClear(threadId, where.cut);
     return { deleted: count, ...where, inSteps: true };
 }
@@ -848,7 +879,7 @@ export async function settleConversationClears() {
  */
 export function attachLiveStore(listener, onEvent = () => {}) {
     const store = (msg, tries) => {
-        const r = storeLiveMessage(msg);
+        const r = storeLiveMessage(msg, { inOrder: true });
         againWhenBusy(r.removal ?? r, tries, (n) => store(msg, n));
         if (r.stored && !r.removed) onEvent("message", { threadId: msg.threadId, type: r.info?.type });
     };
@@ -857,7 +888,7 @@ export function attachLiveStore(listener, onEvent = () => {}) {
         if (storeLiveReaction(re).stored) onEvent("reaction", { threadId: re?.threadId });
     });
     const onUndo = (u) => {
-        const r = removeEvenWhenBusy(() => storeLiveUndo(u));
+        const r = removeEvenWhenBusy(() => storeLiveUndo(u, { inOrder: true }));
         if (r.stored) onEvent("undo", { msgId: r.msgId });
     };
 

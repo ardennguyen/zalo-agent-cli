@@ -19,7 +19,7 @@
  */
 import { untilFree } from "./busy-writes.js";
 import { getRecentThreads } from "./db.js";
-import { storeHistoryMessage } from "./live-store.js";
+import { storeHistoryMessage, tellsInstead } from "./live-store.js";
 import { syncFromDate } from "./sync-v2/gap-advice.js";
 
 /** Groups per batch: Zalo's own AFMC batch. Every group is read, batch after batch. */
@@ -136,8 +136,10 @@ export async function repairGroupsFromCloud({
             for (const msg of rows) {
                 if (!(tsOf(msg) > fromTs)) continue;
                 const r = store(msg);
-                if (r?.stored) out.added.push({ msg, info: r.info });
-                else if (r?.failed) note("a message could not be stored");
+                if (r?.stored) {
+                    if (tellsInstead(msg.data?.msgId)) out.added.push({ msg, info: r.info });
+                }
+                if (r?.failed) note("a message could not be stored");
             }
             if (!reached(rows) && (page?.more || page?.filtered)) {
                 note(

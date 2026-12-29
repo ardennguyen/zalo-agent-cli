@@ -10,6 +10,9 @@
  * goes in again, writes are refused at once with the same `SQLITE_BUSY`, but for one short try
  * ({@link PROBE_WAIT_MS}) every {@link PROBE_EVERY_MS}. Whoever must not lose a write keeps it and stores it later
  * (./busy-writes.js). Reads are not touched.
+ *
+ * With a write-ahead log (a local disk) none of this is on: no reader keeps a writer out there, and another writer lets
+ * go within the usual wait, so a write waits as long as it always did.
  */
 
 /** The first wait of a daemon's write, and the longest its loop stands still for a held database at a stretch. */
@@ -26,6 +29,9 @@ export const PROBE_EVERY_MS = 250;
  */
 export const isBusyError = (e) => /^SQLITE_BUSY/.test(e?.code ?? "");
 
+/** Busy for another reason than a held file: the transaction read an older state of a write-ahead log. */
+const isStaleRead = (e) => e?.code === "SQLITE_BUSY_SNAPSHOT";
+
 /** The error of a write that was refused without asking SQLite. */
 function heldError() {
     return Object.assign(new Error("database is locked"), { name: "SqliteError", code: "SQLITE_BUSY" });
@@ -37,8 +43,9 @@ function heldError() {
  *
  * @param {import("better-sqlite3-multiple-ciphers").Database} db - before its first statement is prepared
  * @param {{now?: () => number}} [o]
- * @returns {{limit: (waitMs?: number) => void, held: () => boolean}} `held`: the last write was refused, and none went
- *   in since
+ * @returns {{limit: (waitMs?: number) => void, held: () => boolean, free: () => boolean}} `held`: the last write was
+ *   refused, and none went in since; `free`: whether a write goes in now. Found held, it is a short try, and none at all
+ *   right after the last one, limited or not
  */
 export function installBusyWaits(db, { now = Date.now } = {}) {
     let waitMs = 0; // 0: not limited
@@ -51,10 +58,26 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
     const changed = () => (changes ??= prepare.call(db, "SELECT total_changes()").pluck()).get();
     const setTimeoutMs = (ms) => db.pragma(`busy_timeout = ${ms}`);
 
+    /** Keep in mind that the file was found held; whether the error said that. */
+    const note = (e) => {
+        if (!isBusyError(e) || isStaleRead(e)) return false;
+        held = true;
+        nextTry = now() + PROBE_EVERY_MS;
+        return true;
+    };
+
     /** Run one write: a statement of its own, or a whole transaction (`exclusive`: it had to have the file). */
     const write = (fn, exclusive = false) => {
         // Inside a transaction the lock is this connection's already.
-        if (!waitMs || db.inTransaction) return fn();
+        if (db.inTransaction) return fn();
+        if (!waitMs) {
+            try {
+                return fn();
+            } catch (e) {
+                note(e);
+                throw e;
+            }
+        }
         if (held && now() < nextTry) throw heldError();
         const before = held ? changed() : null;
         const usual = db.pragma("busy_timeout", { simple: true });
@@ -66,11 +89,27 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
             if (held && (exclusive || changed() !== before)) held = false;
             return out;
         } catch (e) {
-            if (isBusyError(e)) {
-                held = true;
-                nextTry = now() + PROBE_EVERY_MS;
-            }
+            note(e);
             throw e;
+        } finally {
+            if (wait !== usual) setTimeoutMs(usual);
+        }
+    };
+
+    const free = () => {
+        if (db.inTransaction) return true;
+        if (held && now() < nextTry) return false;
+        const usual = db.pragma("busy_timeout", { simple: true });
+        const wait = Math.min(usual, held ? PROBE_WAIT_MS : waitMs || usual);
+        if (wait !== usual) setTimeoutMs(wait);
+        try {
+            exec.call(db, "BEGIN EXCLUSIVE");
+            exec.call(db, "COMMIT");
+            held = false;
+            return true;
+        } catch (e) {
+            if (!note(e)) throw e;
+            return false;
         } finally {
             if (wait !== usual) setTimeoutMs(usual);
         }
@@ -110,28 +149,36 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
             held = false;
         },
         held: () => held,
+        free,
     };
 }
 
+/** Whether this process is a daemon whose start is over ({@link keepRunningWhenBusy}). */
+let up = false;
+
 /**
- * In a daemon: a write somewhere that met a held database and that nobody caught must not end the process. Any other
- * uncaught error ends it, as before. ./busy-writes.js is what keeps the writes; this is the last net.
+ * In a daemon that is up: a write somewhere that met a held database and that nobody caught must not end the process.
+ * Any other uncaught error ends it, as before, and so does this one while the daemon is still starting: half started it
+ * would hold the account and do nothing, ended it is started again. ./busy-writes.js is what keeps the writes; this is
+ * the last net.
  *
  * @param {any} e
  * @returns {boolean} whether the error was only that (it is logged)
  */
 export function survivesBusy(e) {
-    if (!isBusyError(e)) return false;
+    if (!up || !isBusyError(e)) return false;
     console.error(`[db] a write met a held database and was skipped: ${e?.stack || e}`);
     return true;
 }
 
-let netOn = false;
-
-/** Put {@link survivesBusy} under a foreground daemon (a background one has it in ./daemon-channel.js). */
+/**
+ * Put {@link survivesBusy} under a daemon, to be called when its start is over: from here on a background one's handler
+ * (./daemon-channel.js) asks it, a foreground one gets a handler here.
+ */
 export function keepRunningWhenBusy() {
-    if (netOn || process.listenerCount("uncaughtException") > 0) return;
-    netOn = true;
+    if (up) return;
+    up = true;
+    if (process.listenerCount("uncaughtException") > 0) return;
     process.on("uncaughtException", (e) => {
         if (survivesBusy(e)) return;
         console.error(e?.stack || e);

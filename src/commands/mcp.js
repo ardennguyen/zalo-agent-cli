@@ -93,6 +93,7 @@ import {
     dbUsedBytes,
     initDb,
     limitBusyWaits,
+    runExclusive,
     getMessageById,
     getThreadType,
     getMessages,
@@ -108,7 +109,7 @@ import {
 import { createBotChannel } from "../core/zbot/channel.js";
 import { SyncManager } from "../core/sync.js";
 import { keepRunningWhenBusy } from "../core/busy-wait.js";
-import { storeWaiting, storeWhenFree, whenFree, writesWaiting } from "../core/busy-writes.js";
+import { storeWhenFree, whenFree } from "../core/busy-writes.js";
 import {
     alarmingGapCount,
     createGapTracker,
@@ -937,9 +938,8 @@ export function registerMCPCommands(program) {
             }
             try {
                 initDb(join(accountDir, "zalo.db"));
-                // Another process that holds the database (a backup) neither stops this loop nor ends this process.
+                // Another process that holds the database (a backup) does not stop this loop.
                 limitBusyWaits();
-                keepRunningWhenBusy();
                 console.error(`[mcp] Local cache: ${join(accountDir, "zalo.db")}`);
                 // The search index is built beside the daemon, never inline in a search (src/core/search-index.js).
                 startSearchIndexBuilder({ log: (l) => console.error(`[mcp] ${l}`) });
@@ -1761,7 +1761,12 @@ export function registerMCPCommands(program) {
                 config,
                 deliver: (n, o) => deliverToAgents(n, o),
                 routing: () => resolveRouting({ config, accountId: activeAcc.ownId }),
-                store: { insert: (row) => insertMessageIfAbsent(row), upsertThread: (t) => upsertThread(t) },
+                store: {
+                    insert: (row) => insertMessageIfAbsent(row),
+                    upsertThread: (t) => upsertThread(t),
+                    inOneStep: runExclusive,
+                    whenFree: storeWhenFree,
+                },
                 // A bot conversation's stored kind (a send reports it), and the name of the account's own group a bot
                 // group is (matched by the same message seen in both).
                 threadTypeOf: (threadId) => getThreadType(threadId),
@@ -1954,10 +1959,14 @@ export function registerMCPCommands(program) {
             const startupReason = parkedStamp
                 ? startupGapReason({ lastConnectedAt, parkedAt: parkedStamp })
                 : "startup-gap";
-            storeWhenFree("the start-up coverage", () => {
-                if (parkedStamp) clearSyncState(PARKED_AT_KEY);
-                if (!reportGap(lastConnectedAt, startupReason)) syncManager.markConnected();
-            });
+            storeWhenFree(
+                "the start-up coverage",
+                () => {
+                    if (parkedStamp) clearSyncState(PARKED_AT_KEY);
+                    if (!reportGap(lastConnectedAt, startupReason)) syncManager.markConnected();
+                },
+                { always: true },
+            );
             const pending = getPendingSyncGaps();
             if (pending.length > 0) {
                 console.error(
@@ -2305,8 +2314,11 @@ export function registerMCPCommands(program) {
                 api.listener.on("message", function onMessage(msg, tries = 0) {
                     // A message Zalo re-sent (534) that is already stored was buffered when it was stored; self-heal
                     // owns re-pushes, so it is not buffered or posted twice.
-                    if (selfHeal.isRepeatedRepush(msg)) return;
-                    undecryptable.note(msg);
+                    // Once: tried again after a wait for the database, a message may be stored and still untold.
+                    if (tries === 0) {
+                        if (selfHeal.isRepeatedRepush(msg)) return;
+                        undecryptable.note(msg);
+                    }
                     // Persist FIRST and unconditionally. The buffer is what an
                     // agent polls; the cache is the durable record, and it must
                     // not depend on whether a thread happens to be watched or
@@ -2315,7 +2327,7 @@ export function registerMCPCommands(program) {
                     // every message it had ever seen.
                     const cachedThread = nameCache?.get(String(msg.threadId));
                     const threadName = cachedThread?.type === "group" ? cachedThread.name || undefined : undefined;
-                    const stored = storeLiveMessage(msg, { threadName });
+                    const stored = storeLiveMessage(msg, { threadName, inOrder: true });
                     // A "delete for me" frame removes a message; it must not be
                     // buffered as one for an agent to read.
                     if (stored.removal) {
@@ -2418,7 +2430,7 @@ export function registerMCPCommands(program) {
                 api.listener.on("typing", (t) => clientEvents.typing(t));
 
                 api.listener.on("undo", function onUndo(u, tries = 0) {
-                    const r = storeLiveUndo(u);
+                    const r = storeLiveUndo(u, { inOrder: true });
                     if (againWhenBusy(r, tries, (n) => onUndo(u, n))) return;
                     if (!r.stored && r.reason) console.error(`[mcp] recall not applied: ${r.reason}`);
                     // The cache is updated above whatever happens next; this is what an agent
@@ -2524,6 +2536,8 @@ export function registerMCPCommands(program) {
                 lifecycle.setStopping();
                 health.noteStopping();
                 daemonPresence?.stop();
+                // What still waits for the database, while the agents, the router and the webhook can take it.
+                lifecycle.storeLast();
                 buffer.bots?.stop();
                 // What the router and the agent records hold goes to disk now, not a moment later.
                 for (const flush of [
@@ -2545,9 +2559,8 @@ export function registerMCPCommands(program) {
                     console.error(`[mcp] Delivered receipts: ${receipts.sent} acknowledged, ${receipts.failed} failed`);
                 }
                 // Not while something still waits for the database: it is lost with this process.
-                storeWaiting();
                 try {
-                    if (!writesWaiting()) syncManager.markConnected();
+                    lifecycle.stampLast();
                 } catch (e) {
                     console.error(`[mcp] Failed to stamp shutdown state: ${e.message}`);
                 }
@@ -2897,6 +2910,9 @@ export function registerMCPCommands(program) {
                 console.error("[mcp] Failed to start listener:", e.message);
                 process.exit(1);
             }
+
+            // Started: from here on a write that meets a held database does not end this process.
+            keepRunningWhenBusy();
 
             // Graceful shutdown on SIGINT / SIGTERM
             process.on("SIGINT", shutdown);

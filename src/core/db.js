@@ -82,6 +82,25 @@ function foldedText(text) {
 }
 
 /**
+ * Add a column an older version's table has not. Only a missing one asks for the file, and one that cannot be added (the
+ * database held by another process) fails the opening: this version must not run without it.
+ *
+ * @param {string} table
+ * @param {string} column - its name and type
+ */
+function addColumn(table, column) {
+    const name = column.split(" ")[0];
+    const there = () => db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, name);
+    if (there()) return;
+    try {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
+    } catch (e) {
+        // Another process that opened the database at the same moment may have added it.
+        if (!there()) throw e;
+    }
+}
+
+/**
  * Open (creating if needed) the account's message cache and bring its schema up to date. The account is the folder
  * the file is in (`accounts/<ownId>/zalo.db`): its key comes from that account's keyring.
  *
@@ -100,7 +119,7 @@ export function initDb(dbPath) {
     db = openDatabase(dbPath);
     busyWaits = installBusyWaits(db);
     // A daemon opens the file more than once (SyncManager does too): the limit is the process's, not one connection's.
-    if (busyLimit !== null) busyWaits.limit(busyLimit);
+    applyBusyLimit();
     dbGeneration++;
     // Row MACs (./row-mac.js): the triggers that keep them call this function, so it is registered before any
     // statement below that could fire one.
@@ -308,48 +327,28 @@ export function initDb(dbPath) {
   `);
 
     // Migration for existing DBs
-    try {
-        db.exec("ALTER TABLE messages ADD COLUMN localPath TEXT");
-    } catch {
-        // column probably already exists
-    }
-    try {
-        db.exec("ALTER TABLE messages ADD COLUMN has_attachment INTEGER DEFAULT 0");
-    } catch {}
-    try {
-        db.exec("ALTER TABLE threads ADD COLUMN sync_timestamp INTEGER DEFAULT 0");
-    } catch {}
+    addColumn("messages", "localPath TEXT");
+    addColumn("messages", "has_attachment INTEGER DEFAULT 0");
+    addColumn("threads", "sync_timestamp INTEGER DEFAULT 0");
     // Conversation-round fields from the mobile sync. Nullable: the listener
     // never learns them, so only a transfer sync fills them in.
-    try {
-        db.exec("ALTER TABLE threads ADD COLUMN respondedByMe INTEGER");
-    } catch {}
-    try {
-        db.exec("ALTER TABLE threads ADD COLUMN lastGlobalId TEXT");
-    } catch {}
-    try {
-        db.exec("ALTER TABLE threads ADD COLUMN lastClientId TEXT");
-    } catch {}
+    addColumn("threads", "respondedByMe INTEGER");
+    addColumn("threads", "lastGlobalId TEXT");
+    addColumn("threads", "lastClientId TEXT");
     // Sync2.Message.MessageStatus: 0 unspecified, 1 fail, 2 sending, 3 sent,
     // 4 received, 5 seen. The mobile sync carries this per message -- it is the
     // only place delivery/read state arrives -- so it gets a real column rather
     // than living unnamed inside raw_data.
-    try {
-        db.exec("ALTER TABLE messages ADD COLUMN msgStatus INTEGER");
-    } catch {}
+    addColumn("messages", "msgStatus INTEGER");
     // When media was deliberately pruned. Pruning clears localPath, which would
     // otherwise put the row straight back in the download queue -- so the next
     // sync would re-fetch exactly what was just deleted on purpose. This marks
     // the decision so automatic fetches skip it.
-    try {
-        db.exec("ALTER TABLE messages ADD COLUMN mediaPrunedAt INTEGER");
-    } catch {}
+    addColumn("messages", "mediaPrunedAt INTEGER");
     // When a media download sorted a row's file as gone: past the CDN's window by its age and not in the local zCloud
     // index. Like mediaPrunedAt it keeps the row out of the automatic queue, so a later run spends nothing on it; a
     // run that re-checks (zCloud, every age) still sees it.
-    try {
-        db.exec("ALTER TABLE messages ADD COLUMN mediaGoneAt INTEGER");
-    } catch {}
+    addColumn("messages", "mediaGoneAt INTEGER");
     // The rows that point at a downloaded file, a few hundred of several hundred thousand: what the media migration
     // (media-store.js referencedMedia) and the retention purge (getDownloadedMediaBefore) read, on a daemon's own
     // thread. Without it each was a walk of the whole table, which on the encrypted database (every page decrypted and
@@ -361,17 +360,13 @@ export function initDb(dbPath) {
     // existed are filled in, and the indexes a search wants are built, the first time a search runs
     // ({@link ensureSearchIndex}): adding a column is instant, building an index on 400,000 messages is not, and no
     // other command should pay for it.
-    try {
-        db.exec("ALTER TABLE messages ADD COLUMN text_norm TEXT");
-    } catch {}
+    addColumn("messages", "text_norm TEXT");
     // What the zCloud queue needs to apply a removal: `zKey` (`cliMsgId_conversation_sender`, the key a remove entry
     // names its victims by), `seenAt` (the start time of the last walk that listed the item, for a full walk's sweep)
     // and the key/algorithm versions the item's `encryptInfo` carries. All nullable; `sync-cloud` fills the first two
     // for rows written before they existed.
     for (const col of ["zKey TEXT", "seenAt INTEGER", "keyVersion INTEGER", "algoVersion INTEGER"]) {
-        try {
-            db.exec(`ALTER TABLE cloud_items ADD COLUMN ${col}`);
-        } catch {}
+        addColumn("cloud_items", col);
     }
     db.exec("CREATE INDEX IF NOT EXISTS idx_cloud_zkey ON cloud_items(zKey)");
     // The fold as an SQL function, for the rows that have none yet.
@@ -465,9 +460,7 @@ export function initDb(dbPath) {
     // When the conversation stopped being ours: dispersed, deleted, or we were
     // removed. Nothing else records this, so without it a vanished group keeps
     // its messages and media forever with no code path that would revisit them.
-    try {
-        db.exec("ALTER TABLE threads ADD COLUMN leftAt INTEGER");
-    } catch {}
+    addColumn("threads", "leftAt INTEGER");
     // The cutoff `msg history` honors, split out of leftAt. leftAt used to be
     // both "this conversation is not ours" and "nothing at or before this
     // comes back from history". The first is now cleared when the account is
@@ -485,42 +478,26 @@ export function initDb(dbPath) {
     // Why a group stopped being ours (./group-exit.js): leave, removed, blocked or disbanded. Set with leftAt by a
     // group exit only; a conversation list or `conv delete` leaves it null. While it is set, only a `join` naming us
     // (or a message dated after leftAt) brings the group back.
-    try {
-        db.exec("ALTER TABLE threads ADD COLUMN goneReason TEXT");
-    } catch {}
+    addColumn("threads", "goneReason TEXT");
     // The read watermark: the newest message this account has read in the
     // conversation, on any device, as the server reports it (./read-state.js).
     // Nullable: nothing is known until the listener sees a report.
-    try {
-        db.exec("ALTER TABLE conv_state ADD COLUMN lastReadMsgId TEXT");
-    } catch {}
-    try {
-        db.exec("ALTER TABLE conv_state ADD COLUMN lastReadTs INTEGER");
-    } catch {}
+    addColumn("conv_state", "lastReadMsgId TEXT");
+    addColumn("conv_state", "lastReadTs INTEGER");
     // Unread reactions (./read-state.js): the newest reaction someone else made in the conversation (its own msgId,
     // from the reaction pushes) and the newest one reported seen (cmd 613 clearUnreads). `conv read` sends
     // react_seen when the first is newer than the second.
-    try {
-        db.exec("ALTER TABLE conv_state ADD COLUMN reactUnreadId TEXT");
-    } catch {}
-    try {
-        db.exec("ALTER TABLE conv_state ADD COLUMN reactSeenId TEXT");
-    } catch {}
+    addColumn("conv_state", "reactUnreadId TEXT");
+    addColumn("conv_state", "reactSeenId TEXT");
     // Archived ("Other"), muted until (epoch ms, -1 until unmuted, 0 not muted), what a mute lets through (bits: 1 a
     // mention of the account, 2 one of everyone, 4 reminders) and the auto-delete time (ms, 0 off), as
     // the account's own lists say (./conversation-state.js). Nullable: a row without one was in no list that was read.
     for (const column of CONV_FACETS) {
-        try {
-            db.exec(`ALTER TABLE conv_state ADD COLUMN ${column} INTEGER`);
-        } catch {}
+        addColumn("conv_state", `${column} INTEGER`);
     }
     // Repeated taps of one icon by one person count, as in Zalo; a row from before counts as one tap (upsertReaction).
-    try {
-        db.exec("ALTER TABLE reactions ADD COLUMN count INTEGER NOT NULL DEFAULT 1");
-    } catch {}
-    try {
-        db.exec("ALTER TABLE reactions ADD COLUMN seen TEXT");
-    } catch {}
+    addColumn("reactions", "count INTEGER NOT NULL DEFAULT 1");
+    addColumn("reactions", "seen TEXT");
     // Messages deleted for this account ("delete for me"), by id only (owner, 2026-11-30): Zalo removes such a message
     // outright, so the row goes too; this guard keeps a sync or a history fetch from writing it back. No content, sender
     // or time of the message is kept.
@@ -1108,14 +1085,27 @@ let busyLimit = null;
 
 /**
  * For a daemon: a held database never stops this thread for long (./busy-wait.js). To be called once after
- * {@link initDb}.
+ * {@link initDb}. It changes nothing for a database with a write-ahead log.
  *
  * @param {number} [waitMs]
  */
 export function limitBusyWaits(waitMs = DAEMON_WRITE_WAIT_MS) {
     busyLimit = waitMs;
-    busyWaits?.limit(waitMs);
+    applyBusyLimit();
 }
+
+function applyBusyLimit() {
+    if (busyLimit === null || !db?.open) return;
+    if (String(db.pragma("journal_mode", { simple: true })).toLowerCase() !== "wal") busyWaits.limit(busyLimit);
+}
+
+/** Whether a write goes in now; a held database is only tried shortly (./busy-wait.js). True without a database. */
+export function databaseFree() {
+    return db?.open ? busyWaits.free() : true;
+}
+
+/** The file of the open database; null without one. */
+export const openDatabaseFile = () => (db?.open ? db.name : null);
 
 /** Whether the last write was refused because another connection holds the database ({@link limitBusyWaits}). */
 export function databaseHeld() {

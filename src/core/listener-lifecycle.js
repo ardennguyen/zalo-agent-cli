@@ -35,7 +35,14 @@
  */
 
 import { isBusyError } from "./busy-wait.js";
-import { storeWhenFree, takeLostSince, writesWaiting } from "./busy-writes.js";
+import {
+    STOP_STORE_MS,
+    lostIsFiled,
+    storeWaiting,
+    storeWhenFree,
+    writesLostSince,
+    writesWaiting,
+} from "./busy-writes.js";
 
 /** How often a healthy socket re-stamps its coverage watermark. */
 export const HEARTBEAT_MS = 60 * 1000;
@@ -109,11 +116,9 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
      * later gap longer, a newer one would claim messages that are not in the database.
      */
     const stamp = () => {
-        const lost = takeLostSince();
-        // Some of what was said could not even wait: it is a gap like any other.
-        if (lost !== null) file(lost, BUSY_GAP_REASON);
+        fileLost();
         let done = false;
-        if (writesWaiting() === 0) {
+        if (writesWaiting() === 0 && writesLostSince() === null) {
             try {
                 syncManager.markConnected();
                 done = true;
@@ -127,7 +132,25 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
     /** File a window as a gap, now or as soon as the database is free; until then no stamp is made. */
     const file = (from, reason) => {
         const to = now();
-        storeWhenFree("a coverage gap", () => reportGap(from, reason, to));
+        storeWhenFree("a coverage gap", () => reportGap(from, reason, to), { always: true });
+    };
+
+    /**
+     * Some of what was said could not even wait: one gap, from the first of it to the moment the gap is written, since
+     * more may be refused until then. The loss is forgotten only once the gap is on disk.
+     */
+    let filingLost = false;
+    const fileLost = () => {
+        if (filingLost || writesLostSince() === null) return;
+        filingLost = true;
+        storeWhenFree(
+            "a coverage gap",
+            () => {
+                filingLost = false;
+                reportGap(writesLostSince(), BUSY_GAP_REASON, Math.max(now(), Date.now()));
+            },
+            { always: true, stored: lostIsFiled },
+        );
     };
     // On-demand presence: the socket was closed on purpose at this time; the window until the wake is planned.
     let parkedAt = null;
@@ -204,6 +227,27 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
             if (t - lastHeartbeatAt < HEARTBEAT_MS) return;
             lastHeartbeatAt = t;
             stamp();
+        },
+
+        /**
+         * The last thing at shutdown, before what hands messages on is stopped: what waits for the database is stored,
+         * for a few seconds at most.
+         */
+        storeLast() {
+            storeWaiting({ sliceMs: STOP_STORE_MS });
+            fileLost();
+        },
+
+        /**
+         * Stamp the moment of the stop, so the next start reports the time since. Not while something still waits, or
+         * was refused: it is lost with this process, and the older stamp makes the next start's gap begin before it.
+         *
+         * @returns {boolean} whether it was stamped
+         */
+        stampLast() {
+            if (writesWaiting() > 0 || writesLostSince() !== null) return false;
+            syncManager.markConnected();
+            return true;
         },
 
         /** Called first on shutdown, so a deliberate close is not mistaken for a drop. */

@@ -49,7 +49,7 @@ import {
     runInTransaction,
     upsertConvState,
 } from "./db.js";
-import { whenFree } from "./busy-writes.js";
+import { behindOthers, whenFree } from "./busy-writes.js";
 import { resolveLossyThreadId } from "./sync-v2/conv-state.js";
 
 /** Every envelope that can carry `clearUnreads` rows. */
@@ -481,13 +481,35 @@ export function createReadStateSync({ tap, ownId = "", onChange = () => {}, log 
         });
     }
 
+    /**
+     * Whether a frame changes anything stored: most name nothing, or what is known already, and take no lock then. With
+     * writes in line the stored state is not the last one yet, so all that name something wait behind them.
+     */
+    const changes = (marksOf, isNews) => ({
+        writes: (frame) => {
+            const marks = marksOf(frame.data);
+            if (!marks.length || behindOthers()) return marks.length > 0;
+            return marks.some((m) => isNews(m, getConvState(m.threadId)));
+        },
+    });
+    const isNewer = (id, known) =>
+        /^0*[1-9]\d*$/.test(String(id ?? "")) && !(/^\d+$/.test(known ?? "") && BigInt(known) >= BigInt(id));
+    const reads = changes(readMarksFrom, (m, st) => isNewer(m.lastMsgId, st?.lastReadMsgId));
+    const unreads = changes(unreadMarksFrom, (m, st) => Boolean(st?.unreadMarked) !== m.marked);
+    const pins = changes(pinMarksFrom, (m, st) => Boolean(st?.pinned) !== m.pinned);
+    const reacted = changes(
+        (data) => unreadReactionsFrom(data, ownId),
+        (m, st) => isNewer(m.reactionId, st?.reactUnreadId),
+    );
+    const reactionsSeen = changes(readMarksFrom, (m, st) => isNewer(m.lastMsgId, st?.reactSeenId));
+
     const offs = [
         // Said once each: while another process holds the database they wait (./busy-writes.js).
-        ...CLEAR_UNREADS_CMDS.map((cmd) => tap.on(cmd, whenFree("a read mark", onEnvelope))),
-        ...REACTION_CMDS.map((cmd) => tap.on(cmd, whenFree("an unread reaction", onReactions))),
-        tap.on(CMD_REACTIONS_SEEN, whenFree("the reactions seen", onReactionsSeen)),
-        tap.on(CMD_PUSH_CTRL, whenFree("an unread mark", onControl)),
-        tap.on(CMD_PUSH_CTRL, whenFree("a pin", onPinControl)),
+        ...CLEAR_UNREADS_CMDS.map((cmd) => tap.on(cmd, whenFree("a read mark", onEnvelope, reads))),
+        ...REACTION_CMDS.map((cmd) => tap.on(cmd, whenFree("an unread reaction", onReactions, reacted))),
+        tap.on(CMD_REACTIONS_SEEN, whenFree("the reactions seen", onReactionsSeen, reactionsSeen)),
+        tap.on(CMD_PUSH_CTRL, whenFree("an unread mark", onControl, unreads)),
+        tap.on(CMD_PUSH_CTRL, whenFree("a pin", onPinControl, pins)),
     ];
     return {
         stop() {

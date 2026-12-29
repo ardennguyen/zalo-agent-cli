@@ -128,6 +128,7 @@ import {
     removeEvenWhenBusy,
     storeHistoryMessage,
     storeLiveDelete,
+    tellsInstead,
     storeLiveUndo,
 } from "./live-store.js";
 import { IDLE_EVICTED_REASON, IDLE_GAP_REASON } from "./listener-lifecycle.js";
@@ -407,10 +408,17 @@ export function createSelfHeal({
         // The saved one may lag while another process holds the database: a restart then asks for more, never less.
         if (unsaved.has(queueName)) return;
         unsaved.add(queueName);
-        storeWhenFree("a queue position", () => {
+        try {
+            const save = () => {
+                unsaved.delete(queueName);
+                setSyncState(cursorKey(queueName), JSON.stringify(cursors.get(queueName)));
+            };
+            // One entry per queue at most, so it is taken always.
+            if (storeWhenFree("a queue position", save, { always: true }) === null) unsaved.delete(queueName);
+        } catch (e) {
             unsaved.delete(queueName);
-            setSyncState(cursorKey(queueName), JSON.stringify(cursors.get(queueName)));
-        });
+            throw e;
+        }
     }
 
     /** Move a queue's cursor forward -- never back. */
@@ -520,14 +528,18 @@ export function createSelfHeal({
     /** M2: the server dropped (evict) or reset a queue -- record the window, once. */
     function recordLoss(fromTs, toTs, reason) {
         if (!(toTs - fromTs >= MIN_GAP_MS) || overlapsPending(fromTs, toTs)) return null;
-        storeWhenFree("a dropped queue's gap", () => {
-            recordSyncGap(fromTs, toTs, reason);
-            const advice = describeGap({ fromTs, toTs, reason, pendingGaps: getPendingSyncGaps() });
-            say(
-                `Zalo reports it dropped part of ${reason.split(":")[1] || "a queue"} ` +
-                    `(${reason.split(":")[0]}): ${advice.span} from ${advice.from} is recorded as a gap — close it with: ${advice.command}`,
-            );
-        });
+        storeWhenFree(
+            "a dropped queue's gap",
+            () => {
+                recordSyncGap(fromTs, toTs, reason);
+                const advice = describeGap({ fromTs, toTs, reason, pendingGaps: getPendingSyncGaps() });
+                say(
+                    `Zalo reports it dropped part of ${reason.split(":")[1] || "a queue"} ` +
+                        `(${reason.split(":")[0]}): ${advice.span} from ${advice.from} is recorded as a gap — close it with: ${advice.command}`,
+                );
+            },
+            { always: true },
+        );
         return { fromTs, toTs, reason };
     }
 
@@ -667,7 +679,10 @@ export function createSelfHeal({
                 return;
             }
             const r = storeHistoryMessage(msg, { src: "offline" });
-            if (r.stored) {
+            // A live push of it that still waits for the database is told of here instead (./live-store.js).
+            if (r.stored && !out.old && !tellsInstead(row.msgId)) {
+                out.untouched++;
+            } else if (r.stored) {
                 out.added.push({ msg, info: r.info });
                 // Handed on from here: a live push of the same message must not announce it a second time. An old
                 // gap's message is handed to nobody, so a push of it is still news.

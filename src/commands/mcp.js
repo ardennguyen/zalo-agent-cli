@@ -92,6 +92,7 @@ import {
     clearSyncState,
     dbUsedBytes,
     initDb,
+    limitBusyWaits,
     getMessageById,
     getThreadType,
     getMessages,
@@ -106,6 +107,8 @@ import {
 } from "../core/db.js";
 import { createBotChannel } from "../core/zbot/channel.js";
 import { SyncManager } from "../core/sync.js";
+import { keepRunningWhenBusy } from "../core/busy-wait.js";
+import { storeWaiting, storeWhenFree, whenFree, writesWaiting } from "../core/busy-writes.js";
 import {
     alarmingGapCount,
     createGapTracker,
@@ -934,6 +937,9 @@ export function registerMCPCommands(program) {
             }
             try {
                 initDb(join(accountDir, "zalo.db"));
+                // Another process that holds the database (a backup) neither stops this loop nor ends this process.
+                limitBusyWaits();
+                keepRunningWhenBusy();
                 console.error(`[mcp] Local cache: ${join(accountDir, "zalo.db")}`);
                 // The search index is built beside the daemon, never inline in a search (src/core/search-index.js).
                 startSearchIndexBuilder({ log: (l) => console.error(`[mcp] ${l}`) });
@@ -1909,11 +1915,11 @@ export function registerMCPCommands(program) {
             // loss detection, and because it never wrote lastConnectedAt a later
             // `listen` filed a bogus 14-day gap over a covered window.
             const syncManager = new SyncManager(apiOrNull(), activeAcc.ownId);
-            const reportGap = (fromTs, reason) => {
+            const reportGap = (fromTs, reason, toTs = Date.now()) => {
                 if (!fromTs) return false;
                 // recordGap(from, to, reason) -- it has a 1-second floor and
                 // returns null under it, which is not a gap worth announcing.
-                const gapId = syncManager.recordGap(fromTs, Date.now(), reason);
+                const gapId = syncManager.recordGap(fromTs, toTs, reason);
                 if (!gapId) return false;
                 // No catch-up follows to say it: a chat client is told now that messages may be missing.
                 if (opts.selfHeal === false) clientEvents.coverage({ pending: getPendingSyncGaps() });
@@ -1948,10 +1954,10 @@ export function registerMCPCommands(program) {
             const startupReason = parkedStamp
                 ? startupGapReason({ lastConnectedAt, parkedAt: parkedStamp })
                 : "startup-gap";
-            if (parkedStamp) clearSyncState(PARKED_AT_KEY);
-            if (!reportGap(lastConnectedAt, startupReason)) {
-                syncManager.markConnected();
-            }
+            storeWhenFree("the start-up coverage", () => {
+                if (parkedStamp) clearSyncState(PARKED_AT_KEY);
+                if (!reportGap(lastConnectedAt, startupReason)) syncManager.markConnected();
+            });
             const pending = getPendingSyncGaps();
             if (pending.length > 0) {
                 console.error(
@@ -2400,11 +2406,13 @@ export function registerMCPCommands(program) {
                 // Everything below is durable state that exists only on this
                 // socket, so it is stored regardless of the watch filter — the
                 // filter decides what an agent is shown, not what is kept.
-                api.listener.on("reaction", (reaction) => {
+                // Said once: while another process holds the database each waits (src/core/busy-writes.js).
+                const onReaction = (reaction) => {
                     const r = storeLiveReaction(reaction);
                     if (!r.stored && r.reason) console.error(`[mcp] reaction not stored: ${r.reason}`);
                     clientEvents.reaction(reaction, r);
-                });
+                };
+                api.listener.on("reaction", whenFree("a reaction", onReaction));
 
                 // Never stored; only a chat client hears of it (`clientEvents`).
                 api.listener.on("typing", (t) => clientEvents.typing(t));
@@ -2430,20 +2438,22 @@ export function registerMCPCommands(program) {
                     );
                 });
 
-                const receipts = (m, status) =>
-                    clientEvents.receipts(storeReceipts(m, status, { ownId: activeAcc.ownId }).moved);
+                const receipts = whenFree("a receipt", (m, status) =>
+                    clientEvents.receipts(storeReceipts(m, status, { ownId: activeAcc.ownId }).moved),
+                );
                 api.listener.on("delivered_messages", (m) => receipts(m, STATUS_RECEIVED));
                 api.listener.on("seen_messages", (m) => receipts(m, STATUS_SEEN));
 
                 // Friends, requests and blocks: a chat client hears of them. A 1-1 pin marks that board stale, as in `listen`.
-                api.listener.on("friend_event", (event) => {
+                const onFriendEvent = (event) => {
                     noteBoardChange(event);
                     clientEvents.friend(event);
-                });
+                };
+                api.listener.on("friend_event", whenFree("a friend event", onFriendEvent));
                 // The owner's aliases and profile changed on another device; daemonAliases reads the names again.
                 api.listener.on("profile_change", (c) => clientEvents.account("profile", c));
 
-                api.listener.on("group_event", (event) => {
+                const onGroupEvent = (event) => {
                     noteBoardChange(event);
                     // Same call as `listen`: our uid tells being removed from removing someone else. A gone group's
                     // later events are skipped until a join names us (as Zalo does).
@@ -2477,7 +2487,8 @@ export function registerMCPCommands(program) {
                             nameCache?.set(tid, { name: groupName, type: "group" });
                         }
                     }
-                });
+                };
+                api.listener.on("group_event", whenFree("a group event", onGroupEvent));
 
                 api.listener.on("connected", () => {
                     socketContext.markUp();
@@ -2533,8 +2544,10 @@ export function registerMCPCommands(program) {
                 if (receipts.calls) {
                     console.error(`[mcp] Delivered receipts: ${receipts.sent} acknowledged, ${receipts.failed} failed`);
                 }
+                // Not while something still waits for the database: it is lost with this process.
+                storeWaiting();
                 try {
-                    syncManager.markConnected();
+                    if (!writesWaiting()) syncManager.markConnected();
                 } catch (e) {
                     console.error(`[mcp] Failed to stamp shutdown state: ${e.message}`);
                 }

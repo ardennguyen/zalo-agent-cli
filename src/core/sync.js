@@ -8,7 +8,9 @@ import {
     countSyncRanges,
     getPendingSyncGaps,
     resolveAllPendingSyncGaps,
+    runInTransaction,
 } from "./db.js";
+import { storeWhenFree } from "./busy-writes.js";
 import { storeLiveMessage } from "./live-store.js";
 
 /** Thread type values, mirrored so this module doesn't import the enum. */
@@ -57,8 +59,12 @@ export class SyncManager {
         const safeTo = Math.min(toTs, Date.now());
         const safeFrom = Math.max(0, Math.max(fromTs, safeTo - MAX_GAP_MS));
         if (safeTo - safeFrom < 1000) return null; // not worth tracking (<1s)
-        const id = recordSyncGap(safeFrom, safeTo, reason);
-        setSyncState("lastConnectionOk", "false");
+        // One commit: a gap filed by half (the database held in between) would be filed again.
+        const id = runInTransaction(() => {
+            const gapId = recordSyncGap(safeFrom, safeTo, reason);
+            setSyncState("lastConnectionOk", "false");
+            return gapId;
+        });
         // stderr: `listen --json` streams one event per stdout line, and a
         // startup gap is recorded while that stream is open.
         console.error(
@@ -72,14 +78,18 @@ export class SyncManager {
      * sync freshness checks have an accurate picture. */
     markConnected() {
         this._ensureDb();
-        setSyncState("lastConnectedAt", Date.now());
-        setSyncState("lastConnectionOk", "true");
+        runInTransaction(() => {
+            setSyncState("lastConnectedAt", Date.now());
+            setSyncState("lastConnectionOk", "true");
+        });
     }
 
     markDisconnected() {
         this._ensureDb();
-        setSyncState("lastDisconnectedAt", Date.now());
-        setSyncState("lastConnectionOk", "false");
+        runInTransaction(() => {
+            setSyncState("lastDisconnectedAt", Date.now());
+            setSyncState("lastConnectionOk", "false");
+        });
     }
 
     /** ms epoch of the last time we know we were connected/caught up, or
@@ -215,22 +225,25 @@ export class SyncManager {
             let settled = false;
             let timer = null;
 
+            this._missedWhileBusy = false;
             const finish = (reason) => {
                 if (settled) return;
                 settled = true;
                 listener.removeListener("old_messages", handler);
                 if (timer) clearTimeout(timer);
-                setSyncState("lastBackfillAt", Date.now());
                 // A completed round-trip means we asked the server what we
                 // missed and were answered, so known gaps are covered. But only
                 // ARM the freshness debounce when we actually stored something —
                 // an empty socket backfill (the common case here) must not mark
                 // us "synced" and thereby suppress a real `sync-mobile --transfer`.
-                // A timeout is a partial answer: it neither resolves gaps nor arms.
-                if (reason === "complete") {
+                // A timeout is a partial answer: it neither resolves gaps nor arms; nor does one with a message that
+                // another process's hold of the database kept out.
+                storeWhenFree("a backfill's end", () => {
+                    setSyncState("lastBackfillAt", Date.now());
+                    if (reason !== "complete" || this._missedWhileBusy) return;
                     resolveAllPendingSyncGaps();
                     if (saved > 0) this.markSyncSuccess("backfill");
-                }
+                });
                 resolve({ status: "backfilled", saved, total, reason });
             };
 
@@ -282,6 +295,7 @@ export class SyncManager {
                 data: msg.data,
                 isSelf: msg.isSelf,
             });
+            if ((r.removal ?? r).busy) this._missedWhileBusy = true;
             if (!r.stored && r.reason)
                 console.error(`[Sync] backfilled message ${msg.data.msgId} not stored: ${r.reason}`);
             return Boolean(r.stored);

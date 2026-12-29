@@ -134,11 +134,6 @@ describe("storeLiveMessage", () => {
             });
             assert.equal(await done, 3);
             assert.equal(getMessages("t1")[0].text, "hello");
-            assert.equal(
-                againWhenBusy({ stored: false, busy: true }, 30, () => {}),
-                false,
-                "not for ever",
-            );
         } finally {
             other.close();
         }

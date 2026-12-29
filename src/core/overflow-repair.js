@@ -17,6 +17,7 @@
  * A drain that returns 0 rows with no `evict` is NOT an overflow: it is a quiet queue (or a cursor from before this
  * device's login, which ./device-since.js handles).
  */
+import { untilFree } from "./busy-writes.js";
 import { getRecentThreads } from "./db.js";
 import { storeHistoryMessage } from "./live-store.js";
 import { syncFromDate } from "./sync-v2/gap-advice.js";
@@ -131,10 +132,12 @@ export async function repairGroupsFromCloud({
                 page = await fetchGroup(api, groupId, maxPerGroup, { untilTs: fromTs });
                 rows = Array.isArray(page?.groupMsgs) ? page.groupMsgs : rows;
             }
+            await untilFree();
             for (const msg of rows) {
                 if (!(tsOf(msg) > fromTs)) continue;
                 const r = store(msg);
                 if (r?.stored) out.added.push({ msg, info: r.info });
+                else if (r?.failed) note("a message could not be stored");
             }
             if (!reached(rows) && (page?.more || page?.filtered)) {
                 note(

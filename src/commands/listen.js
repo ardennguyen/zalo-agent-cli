@@ -69,6 +69,7 @@ import {
     clearSyncState,
     dbUsedBytes,
     initDb,
+    limitBusyWaits,
     getMessageById,
     getPendingSyncGaps,
     getSyncState,
@@ -91,6 +92,8 @@ import {
 } from "../core/live-store.js";
 import { downloadSyncedMedia } from "../core/sync-v2/media.js";
 import { SyncManager } from "../core/sync.js";
+import { keepRunningWhenBusy } from "../core/busy-wait.js";
+import { storeWaiting, storeWhenFree, whenFree, writesWaiting } from "../core/busy-writes.js";
 import { describeGap } from "../core/sync-v2/gap-advice.js";
 import { createDeliveredReceipts } from "../zalo/receipts.js";
 import { envForAccount, resolveWebhookDelivery, resolveWebhookUrl } from "../mcp/mcp-config.js";
@@ -453,6 +456,9 @@ export function registerListenCommand(program) {
             });
             try {
                 initDb(join(accountDir, "zalo.db"));
+                // Another process that holds the database (a backup) neither stops this loop nor ends this process.
+                limitBusyWaits();
+                keepRunningWhenBusy();
                 info(`Local database initialized at ${accountDir}/zalo.db`);
                 // The search index is built beside the daemon, never inline in a search (src/core/search-index.js).
                 startSearchIndexBuilder({ log: (l) => console.error(`[listen] ${l}`) });
@@ -548,9 +554,8 @@ export function registerListenCommand(program) {
              * `recordRestoreSuccess(win, {resolveGaps: true})`.
              */
             /** @returns {number|null} the recorded gap's id, or null when none was filed. */
-            function reportGap(fromTs, reason) {
+            function reportGap(fromTs, reason, toTs = Date.now()) {
                 if (!fromTs) return null;
-                const toTs = Date.now();
                 const gapId = syncManager.recordGap(fromTs, toTs, reason);
                 if (!gapId) return null; // under recordGap's 1-second floor
                 // A parked window (on-demand presence) is planned: one quiet line, the self-heal closes it.
@@ -636,12 +641,14 @@ export function registerListenCommand(program) {
             const startupReason = parkedStamp
                 ? startupGapReason({ lastConnectedAt, parkedAt: parkedStamp })
                 : "startup-gap";
-            if (parkedStamp) clearSyncState(PARKED_AT_KEY);
-            if (!reportGap(lastConnectedAt, startupReason)) {
-                // Nothing filed -- no prior connection on record, or a gap under
-                // the floor. Either way we are caught up as of now.
-                syncManager.markConnected();
-            }
+            storeWhenFree("the start-up coverage", () => {
+                if (parkedStamp) clearSyncState(PARKED_AT_KEY);
+                if (!reportGap(lastConnectedAt, startupReason)) {
+                    // Nothing filed -- no prior connection on record, or a gap under
+                    // the floor. Either way we are caught up as of now.
+                    syncManager.markConnected();
+                }
+            });
             const heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
 
             const startTime = Date.now();
@@ -1267,7 +1274,10 @@ export function registerListenCommand(program) {
                 selfHeal.attach(api.listener);
 
                 // A pin of a 1-1 conversation comes as a friend event; its board is then stale, whatever --events says.
-                api.listener.on("friend_event", (event) => noteBoardChange(event));
+                api.listener.on(
+                    "friend_event",
+                    whenFree("a friend event", (event) => noteBoardChange(event)),
+                );
 
                 // --- Friend events ---
                 if (enabledEvents.has("friend")) {
@@ -1342,7 +1352,7 @@ export function registerListenCommand(program) {
                 // recorded, so its local copy stayed invisible to `conv forget
                 // --orphans`, and a pin or note change never marked its board
                 // stale. Both are durable state; only the printing is optional.
-                api.listener.on("group_event", (event) => {
+                const onGroupEvent = (event) => {
                     // Pin, unpin, note, poll and reminder changes: flag the
                     // board stale so the next sync-boards refetches it. The
                     // event carries a delta, not the item's full shape.
@@ -1396,7 +1406,10 @@ export function registerListenCommand(program) {
                             `Board changed in ${board.threadId} (${event.type}) — run sync-boards to refresh`,
                         );
                     }
-                });
+                };
+                // Said once: while another process holds the database it waits (src/core/busy-writes.js), as do the
+                // reactions and the receipts below.
+                api.listener.on("group_event", whenFree("a group event", onGroupEvent));
 
                 // --- Reaction events ---
                 // Storage is NOT gated on --events. Reactions exist only on
@@ -1405,7 +1418,7 @@ export function registerListenCommand(program) {
                 // --events value does not include them, so gating the write
                 // meant a plain `zalo-agent listen` permanently lost every
                 // reaction it watched go past. --events decides what you SEE.
-                api.listener.on("reaction", (reaction) => {
+                const onReaction = (reaction) => {
                     const r = storeLiveReaction(reaction);
                     if (!r.stored && r.reason) console.error(`[listen] reaction not stored: ${r.reason}`);
                     if (!enabledEvents.has("reaction")) return;
@@ -1431,15 +1444,17 @@ export function registerListenCommand(program) {
                         },
                         `${what} in ${reaction.threadId}${reaction.data?.uidFrom ? ` by ${personLabel(reaction.data.uidFrom, reaction.data.dName)}` : ""}`,
                     );
-                });
+                };
+                api.listener.on("reaction", whenFree("a reaction", onReaction));
 
                 // --- Delivery receipts ---
                 // The sync establishes msgStatus per message; without these it
                 // goes stale the moment the restore finishes. Always on: this is
                 // durable state, not the typing/presence noise it resembles.
                 // Printed with `--events receipt`: how far each person read, or was sent, a conversation.
-                const receipts = (m, status) =>
-                    emitReceipts(storeReceipts(m, status, { ownId: activeAcc.ownId }).moved);
+                const receipts = whenFree("a receipt", (m, status) =>
+                    emitReceipts(storeReceipts(m, status, { ownId: activeAcc.ownId }).moved),
+                );
                 api.listener.on("delivered_messages", (m) => receipts(m, 4));
                 api.listener.on("seen_messages", (m) => receipts(m, 5));
 
@@ -1659,8 +1674,10 @@ export function registerListenCommand(program) {
                 // deliberate close (or the process simply exiting) gives
                 // the NEXT launch an accurate window to backfill from,
                 // rather than treating this whole downtime as unknown.
+                // Not while something still waits for the database: it is lost with this process.
+                storeWaiting();
                 try {
-                    syncManager.markConnected();
+                    if (!writesWaiting()) syncManager.markConnected();
                 } catch (e) {
                     console.error(`[listen] Failed to stamp shutdown state: ${e.message}`);
                 }

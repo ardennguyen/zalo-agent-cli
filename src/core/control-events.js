@@ -57,6 +57,7 @@
  * The events of a replayed page carry `catchUp: true`: they happened while the client was away.
  * `listen` and `mcp start` both build one (AGENTS.md §13); only `listen` prints the events.
  */
+import { whenFree } from "./busy-writes.js";
 import { removeReminder, upsertReminder } from "./db.js";
 import { markBoardStale, storeConversationEventRow } from "./live-store.js";
 import { describeSettingChanges } from "./profile-settings.js";
@@ -646,7 +647,7 @@ export function attachControlEvents({
         }
     };
     const offConnect = tap.on(CMD_AUTHEN, forgetTimes);
-    const off = tap.on(CMD_PUSH_CONTROLS, (frame) => {
+    const onControls = (frame) => {
         if (queueLost(frame?.data)) forgetTimes();
         let events = [];
         try {
@@ -680,7 +681,9 @@ export function attachControlEvents({
                 say(`an event handler failed: ${e?.message || e}`);
             }
         }
-    });
+    };
+    // Said once: while another process holds the database the frame waits (./busy-writes.js).
+    const off = tap.on(CMD_PUSH_CONTROLS, whenFree("a control", onControls));
     return {
         stop() {
             off();

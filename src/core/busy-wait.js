@@ -1,0 +1,140 @@
+/**
+ * How long a daemon's own thread waits for a database that somebody else holds.
+ *
+ * SQLite waits for a lock inside the call: the thread, and with it the event loop (the socket's ping, the health
+ * route, a lease's renewal), stands still for the connection's `busy_timeout`. One wait of a few seconds is fine; one
+ * after another for as long as another process holds the file is a frozen daemon. In a rollback journal (network
+ * filesystems, src/core/sqlite.js `journalModeFor`) a single long reader is enough: no commit goes in while it reads.
+ *
+ * So the first write that finds the database held waits up to {@link DAEMON_WRITE_WAIT_MS}. From then on, until a write
+ * goes in again, writes are refused at once with the same `SQLITE_BUSY`, but for one short try
+ * ({@link PROBE_WAIT_MS}) every {@link PROBE_EVERY_MS}. Whoever must not lose a write keeps it and stores it later
+ * (./busy-writes.js). Reads are not touched.
+ */
+
+/** The first wait of a daemon's write, and the longest its loop stands still for a held database at a stretch. */
+export const DAEMON_WRITE_WAIT_MS = 2000;
+/** While the database is held: how long one try waits, and how long after it the next one may start. */
+export const PROBE_WAIT_MS = 50;
+export const PROBE_EVERY_MS = 250;
+
+/**
+ * Whether an error says that another connection held the database for longer than the write waited.
+ *
+ * @param {any} e
+ * @returns {boolean}
+ */
+export const isBusyError = (e) => /^SQLITE_BUSY/.test(e?.code ?? "");
+
+/** The error of a write that was refused without asking SQLite. */
+function heldError() {
+    return Object.assign(new Error("database is locked"), { name: "SqliteError", code: "SQLITE_BUSY" });
+}
+
+/**
+ * Put the short waits into a connection: every later `prepare().run()` (and a `get`/`all` that writes), `exec` and
+ * `transaction` goes through them once `limit()` was called; before that nothing changes.
+ *
+ * @param {import("better-sqlite3-multiple-ciphers").Database} db - before its first statement is prepared
+ * @param {{now?: () => number}} [o]
+ * @returns {{limit: (waitMs?: number) => void, held: () => boolean}} `held`: the last write was refused, and none went
+ *   in since
+ */
+export function installBusyWaits(db, { now = Date.now } = {}) {
+    let waitMs = 0; // 0: not limited
+    let held = false;
+    let nextTry = 0;
+    const prepare = db.prepare;
+    const exec = db.exec;
+    const transaction = db.transaction;
+    let changes = null;
+    const changed = () => (changes ??= prepare.call(db, "SELECT total_changes()").pluck()).get();
+    const setTimeoutMs = (ms) => db.pragma(`busy_timeout = ${ms}`);
+
+    /** Run one write: a statement of its own, or a whole transaction (`exclusive`: it had to have the file). */
+    const write = (fn, exclusive = false) => {
+        // Inside a transaction the lock is this connection's already.
+        if (!waitMs || db.inTransaction) return fn();
+        if (held && now() < nextTry) throw heldError();
+        const before = held ? changed() : null;
+        const usual = db.pragma("busy_timeout", { simple: true });
+        const wait = held ? Math.min(PROBE_WAIT_MS, waitMs) : Math.min(waitMs, usual);
+        if (wait !== usual) setTimeoutMs(wait);
+        try {
+            const out = fn();
+            // A write that had nothing to change proves nothing: it never needed the file.
+            if (held && (exclusive || changed() !== before)) held = false;
+            return out;
+        } catch (e) {
+            if (isBusyError(e)) {
+                held = true;
+                nextTry = now() + PROBE_EVERY_MS;
+            }
+            throw e;
+        } finally {
+            if (wait !== usual) setTimeoutMs(usual);
+        }
+    };
+
+    db.prepare = function (sql) {
+        const stmt = prepare.call(db, sql);
+        if (stmt.readonly) return stmt;
+        for (const method of ["run", "get", "all"]) {
+            const plain = stmt[method];
+            stmt[method] = function (...args) {
+                return write(() => plain.apply(stmt, args));
+            };
+        }
+        return stmt;
+    };
+    db.exec = function (sql) {
+        write(() => exec.call(db, sql));
+        return db;
+    };
+    db.transaction = function (fn) {
+        const t = transaction.call(db, fn);
+        const kinds = {};
+        for (const kind of ["default", "deferred", "immediate", "exclusive"]) {
+            const plain = t[kind];
+            kinds[kind] = function (...args) {
+                return write(() => plain.apply(this, args), kind === "exclusive");
+            };
+        }
+        const wrapped = kinds.default;
+        for (const kind of Object.keys(kinds)) Object.defineProperty(wrapped, kind, { value: kinds[kind] });
+        return Object.defineProperty(wrapped, "database", { value: db, enumerable: true });
+    };
+    return {
+        limit(ms = DAEMON_WRITE_WAIT_MS) {
+            waitMs = Math.max(0, ms);
+            held = false;
+        },
+        held: () => held,
+    };
+}
+
+/**
+ * In a daemon: a write somewhere that met a held database and that nobody caught must not end the process. Any other
+ * uncaught error ends it, as before. ./busy-writes.js is what keeps the writes; this is the last net.
+ *
+ * @param {any} e
+ * @returns {boolean} whether the error was only that (it is logged)
+ */
+export function survivesBusy(e) {
+    if (!isBusyError(e)) return false;
+    console.error(`[db] a write met a held database and was skipped: ${e?.stack || e}`);
+    return true;
+}
+
+let netOn = false;
+
+/** Put {@link survivesBusy} under a foreground daemon (a background one has it in ./daemon-channel.js). */
+export function keepRunningWhenBusy() {
+    if (netOn || process.listenerCount("uncaughtException") > 0) return;
+    netOn = true;
+    process.on("uncaughtException", (e) => {
+        if (survivesBusy(e)) return;
+        console.error(e?.stack || e);
+        process.exit(1);
+    });
+}

@@ -18,6 +18,7 @@
  */
 import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
 import { fetchBlockSharing, noteBlockSharing, storeBlockSharing } from "./block-sharing.js";
+import { storeWhenFree, untilFree, whenFree } from "./busy-writes.js";
 import { applyControlEvents, CMD_PUSH_CONTROLS } from "./control-events.js";
 import {
     getConvState,
@@ -324,7 +325,10 @@ export async function refreshConversationState({
             for (let round = 1; ; round++) {
                 const before = changesSeen(facet);
                 const res = await fetch();
-                if (changesSeen(facet) === before || round >= 3) return res;
+                if (changesSeen(facet) !== before && round < 3) continue;
+                // Another process may hold the database (./busy-writes.js): the answer is stored when it lets go.
+                await untilFree();
+                return res;
             }
         };
         try {
@@ -352,7 +356,15 @@ let current = null;
  * @param {{threadId: string, threadType?: "dm"|"group", pinned?: boolean, archived?: boolean, mutedUntil?: number|null,
  *   autoDeleteTtl?: number}} change
  */
-export function noteConversationState({ threadId, threadType, ...fields }) {
+export function noteConversationState(change) {
+    try {
+        storeWhenFree("a conversation's state", () => storeOwnChange(change));
+    } catch {
+        /* never throws */
+    }
+}
+
+function storeOwnChange({ threadId, threadType, ...fields }) {
     try {
         const id = String(threadId);
         const changed = {};
@@ -550,13 +562,16 @@ export function createConversationStateSync({
                 if (r?.read.length) lastFull = Date.now();
             });
         }),
-        tap.on(CMD_PUSH_CONTROLS, (frame) => {
-            try {
-                onControls(frame);
-            } catch (e) {
-                say(`could not store a control: ${e?.message || e}`);
-            }
-        }),
+        tap.on(
+            CMD_PUSH_CONTROLS,
+            whenFree("a control", (frame) => {
+                try {
+                    onControls(frame);
+                } catch (e) {
+                    say(`could not store a control: ${e?.message || e}`);
+                }
+            }),
+        ),
     ];
     const self = { moved, tell, reread };
     current = self;

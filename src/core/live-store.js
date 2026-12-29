@@ -46,6 +46,8 @@ import {
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { isPinEvent } from "../zalo/listener/friend-events.js";
 import { stepPause } from "./sync-v2/slices.js";
+import { isBusyError as isBusy } from "./busy-wait.js";
+import { AGAIN_MS, keepForLater, storeWhenFree, untilFree, whenFree } from "./busy-writes.js";
 import { emitConversationGone } from "./conversation-gone.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
 import { aliasSnapshot, nameFor, profileNamesFor } from "./contact-names.js";
@@ -165,7 +167,6 @@ function dropMediaFile(localPath) {
  *   removedBy: string|null}>}>}
  */
 const waiting = new Map();
-const isBusy = (e) => /^SQLITE_BUSY/.test(e?.code ?? "");
 const failure = (e) => ({ stored: false, reason: e.message, ...(isBusy(e) && { busy: true }) });
 const isSameId = (a, b) => Boolean(a) && Boolean(b) && String(a) !== "0" && String(a) === String(b);
 
@@ -274,39 +275,37 @@ export function storeLiveMessage(msg, opts = {}) {
     return { stored: true, info };
 }
 
-/** How long after a refused write a live message is stored again, and how often that is tried. */
-const BUSY_AGAIN_MS = 1000;
-const BUSY_TRIES = 30;
-
 /**
  * Have a live message, or a removal, handled again when the database was busy for longer than a write waits: Zalo sends
- * it once. A message is not handled again when it was stored by another way meanwhile.
+ * it once. It waits in line with everything else that waits (./busy-writes.js), for as long as the database is held. A
+ * message is not handled again when it was stored by another way meanwhile.
  *
  * @param {{stored: boolean, busy?: boolean, msg?: object}} result - {@link storeLiveMessage}'s, {@link storeLiveUndo}'s
  *   or {@link storeLiveDelete}'s
  * @param {number} tries - how often it was tried again before
  * @param {(tries: number) => void} again
  * @param {number} [waitMs] - (tests)
- * @returns {boolean} whether it will be
+ * @returns {boolean} whether it will be; false too when there was no room for it
  */
-export function againWhenBusy(result, tries, again, waitMs = BUSY_AGAIN_MS) {
+export function againWhenBusy(result, tries, again, waitMs = AGAIN_MS) {
     if (result.stored || !result.busy) return false;
     const { msg } = result;
     const msgId = msg ? String(msg.data.msgId) : null;
     const known = waiting.get(msgId);
     // Zalo sent it a second time: the first one waits already.
     if (known && known.msg !== msg) return true;
-    if (tries >= BUSY_TRIES) {
+    const run = () => {
+        const there = msg ? storedMeanwhile(msgId) : false;
+        if (there === null) return false;
+        if (there) waiting.delete(msgId);
+        else again(tries + 1);
+        return true;
+    };
+    if (!keepForLater(msg ? "a live message" : "a removal", run, { waitMs })) {
         waiting.delete(msgId);
         return false;
     }
     if (msg && !known) waiting.set(msgId, { msgId, cliMsgId: msg.data.cliMsgId, msg, removals: [] });
-    setTimeout(() => {
-        const there = msg ? storedMeanwhile(msgId) : false;
-        if (there) waiting.delete(msgId);
-        else if (there === null) againWhenBusy(result, tries + 1, again, waitMs);
-        else again(tries + 1);
-    }, waitMs);
     return true;
 }
 
@@ -608,7 +607,7 @@ export function storeLiveReaction(reaction, opts = {}) {
             msgIds.push(msgId);
             changed += res?.changes ?? 0;
         } catch (e) {
-            return { stored: false, reason: e.message };
+            return failure(e);
         }
     }
     if (!stored) return { stored: false, reason: "reaction target not resolvable" };
@@ -809,7 +808,14 @@ function queueChunkedClear(threadId, cut) {
             for (;;) {
                 // The loop handed back, and the last chunk's WAL pages written back in a small step of their own.
                 await stepPause();
-                const r = deleteThreadChunkUpTo(threadId, cut, CLEAR_CHUNK);
+                let r;
+                try {
+                    r = deleteThreadChunkUpTo(threadId, cut, CLEAR_CHUNK);
+                } catch (e) {
+                    // Held by another process: this chunk again when it lets go.
+                    if (!isBusy(e) || !(await untilFree())) throw e;
+                    continue;
+                }
                 for (const f of r.localPaths) dropMediaFile(f);
                 if (r.deleted < CLEAR_CHUNK) break;
             }
@@ -847,9 +853,9 @@ export function attachLiveStore(listener, onEvent = () => {}) {
         if (r.stored && !r.removed) onEvent("message", { threadId: msg.threadId, type: r.info?.type });
     };
     const onMessage = (msg) => store(msg, 0);
-    const onReaction = (re) => {
+    const onReaction = whenFree("a reaction", (re) => {
         if (storeLiveReaction(re).stored) onEvent("reaction", { threadId: re?.threadId });
-    };
+    });
     const onUndo = (u) => {
         const r = removeEvenWhenBusy(() => storeLiveUndo(u));
         if (r.stored) onEvent("undo", { msgId: r.msgId });
@@ -1311,7 +1317,7 @@ export function markBoardStale(threadId) {
     try {
         // A key per thread, so `sync-boards` can refresh only what moved rather
         // than walking every conversation again.
-        setSyncState(`boardStale:${threadId}`, String(Date.now()));
+        storeWhenFree("a changed board", () => setSyncState(`boardStale:${threadId}`, String(Date.now())));
     } catch {
         return { stale: false };
     }

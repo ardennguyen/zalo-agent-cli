@@ -27,9 +27,15 @@
  * - **The heartbeat may not claim coverage while down.** `markConnected()` means
  *   "coverage is good up to now"; stamping it on a bare timer kept advancing
  *   `lastConnectedAt` through an outage, so a crash mid-drop erased it.
+ * - **A held database moves nothing.** Another process may hold the file for a while (a copy or a check of it). A stamp
+ *   it refuses is skipped and made at a later beat, with that beat's time; a gap waits in memory, and no stamp is made
+ *   before it is filed, nor while a message waits to be stored.
  * - **A deliberate stop is not a drop.** `listener.stop()` closes with 1000,
  *   which is indistinguishable from a real failure.
  */
+
+import { isBusyError } from "./busy-wait.js";
+import { storeWhenFree, takeLostSince, writesWaiting } from "./busy-writes.js";
 
 /** How often a healthy socket re-stamps its coverage watermark. */
 export const HEARTBEAT_MS = 60 * 1000;
@@ -42,6 +48,9 @@ export const IDLE_GAP_REASON = "idle";
 
 /** What a parked window becomes when the offline queue no longer holds all of it: a real gap, alarmed on. */
 export const IDLE_EVICTED_REASON = "idle-evicted";
+
+/** Messages came while another process held the database, more than could wait in memory (./busy-writes.js). */
+export const BUSY_GAP_REASON = "database-busy";
 
 /** The sync_state key holding when the socket was last parked (ms). */
 export const PARKED_AT_KEY = "presenceParkedAt";
@@ -80,7 +89,7 @@ export function startupGapReason({ lastConnectedAt, parkedAt }) {
 /**
  * @param {object} opts
  * @param {import("./sync.js").SyncManager} opts.syncManager - owns the persisted watermarks
- * @param {(fromTs: number, reason: string) => boolean} opts.reportGap - files and announces a gap;
+ * @param {(fromTs: number, reason: string, toTs: number) => boolean} opts.reportGap - files and announces a gap;
  *   returns whether one was actually filed, exactly as listen.js's reportGap does
  * @param {(key: string, value: unknown) => void} [opts.setState] - sync_state writer (the park stamp)
  * @param {(key: string) => void} [opts.deleteState] - sync_state remover
@@ -93,6 +102,33 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
     let downSince = null;
     let stopping = false;
     let lastHeartbeatAt = 0;
+
+    /**
+     * Move the coverage watermark to now. Skipped, and tried at the next beat, while the database is held by another
+     * process or something the socket said still waits to be stored (./busy-writes.js): an older watermark only makes a
+     * later gap longer, a newer one would claim messages that are not in the database.
+     */
+    const stamp = () => {
+        const lost = takeLostSince();
+        // Some of what was said could not even wait: it is a gap like any other.
+        if (lost !== null) file(lost, BUSY_GAP_REASON);
+        let done = false;
+        if (writesWaiting() === 0) {
+            try {
+                syncManager.markConnected();
+                done = true;
+            } catch (e) {
+                if (!isBusyError(e)) throw e;
+            }
+        }
+        if (!done) lastHeartbeatAt = 0;
+    };
+
+    /** File a window as a gap, now or as soon as the database is free; until then no stamp is made. */
+    const file = (from, reason) => {
+        const to = now();
+        storeWhenFree("a coverage gap", () => reportGap(from, reason, to));
+    };
     // On-demand presence: the socket was closed on purpose at this time; the window until the wake is planned.
     let parkedAt = null;
 
@@ -101,7 +137,12 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
         noteDown() {
             if (stopping || parkedAt !== null) return;
             if (downSince === null) downSince = now();
-            syncManager.markDisconnected();
+            try {
+                syncManager.markDisconnected();
+            } catch (e) {
+                // Only a note: the window is known from `downSince`, and after a crash from the last stamp.
+                if (!isBusyError(e)) throw e;
+            }
         },
 
         /** The socket is up. Files the outage window, if there was one, BEFORE claiming coverage. */
@@ -110,10 +151,10 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
             // An up without a noteWake() (a wake the daemon did not announce): the parked window is still filed.
             if (parkedAt !== null) this.noteWake();
             if (downSince !== null) {
-                reportGap(downSince, "reconnect-gap");
+                file(downSince, "reconnect-gap");
                 downSince = null;
             }
-            syncManager.markConnected();
+            stamp();
         },
 
         /**
@@ -124,11 +165,11 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
             if (stopping) return;
             // A drop that was still open when the park began is filed now: the parked window must not swallow it.
             if (downSince !== null) {
-                reportGap(downSince, "reconnect-gap");
+                file(downSince, "reconnect-gap");
                 downSince = null;
             }
             parkedAt = now();
-            syncManager.markConnected();
+            stamp();
             try {
                 setState?.(PARKED_AT_KEY, syncManager.getLastConnectedAt?.() ?? parkedAt);
             } catch {
@@ -144,7 +185,7 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
             if (stopping || parkedAt === null) return;
             const from = parkedAt;
             parkedAt = null;
-            reportGap(from, IDLE_GAP_REASON);
+            file(from, IDLE_GAP_REASON);
             try {
                 deleteState?.(PARKED_AT_KEY);
             } catch {
@@ -162,7 +203,7 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
             const t = now();
             if (t - lastHeartbeatAt < HEARTBEAT_MS) return;
             lastHeartbeatAt = t;
-            syncManager.markConnected();
+            stamp();
         },
 
         /** Called first on shutdown, so a deliberate close is not mistaken for a drop. */

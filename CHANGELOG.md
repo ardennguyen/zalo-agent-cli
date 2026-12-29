@@ -9,6 +9,15 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Fixed
+
+- **A daemon no longer ends with `SQLITE_BUSY` while another process reads its message database for long** (a backup, an export, `db verify`). It happened on a network
+  filesystem, where the database keeps a rollback journal and a reader keeps every commit out. The coverage stamp is skipped and made at a later beat; messages, recalls, reactions,
+  receipts, read marks, group events and gaps wait in memory, in order, for as long as it takes, and no coverage is claimed while one of them waits. The daemon's thread stands still for
+  2 seconds at most when it meets the lock, then only for a 50 ms try now and then, so the socket, the health route and a lease go on.
+- **A catch-up waits for a held database** instead of counting the messages it could not store as done, and a repair of the groups that could not store one says so (the gap stays pending).
+- **A sent message is not reported as failed because its `clientId` record could not be written:** the record is written when the database is free.
+
 ## [4.10.0] — 2026-12-29
 
 #### Added

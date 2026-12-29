@@ -13,6 +13,7 @@
  * another id, and a power cut that loses the last moments of the database.
  */
 import { createHash } from "node:crypto";
+import { storeWhenFree, untilFree } from "./busy-writes.js";
 import { dropSend, findMessageByClientId, getSend, isDbOpen, putSend, sweepSends } from "./db.js";
 import { isRefusal } from "../zalo/errors.js";
 import { watchClientIds } from "../zalo/send-watch.js";
@@ -66,6 +67,11 @@ const store = {
     },
 };
 
+/** How long a send waits for a database another process holds, before it is refused (nothing was sent then). */
+const FREE_WAIT_MS = 5000;
+/** What a send that is on its way, or over, leaves in its record: kept in memory while the database is held. */
+const later = (fn) => storeWhenFree("a send's record", fn);
+
 /** Sends still running in this process: key -> their answer. */
 const running = new Map();
 
@@ -108,6 +114,7 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
         refuse(
             "CLIENT_ID_USED: this `clientId` belongs to another message; give each message its own. Nothing was sent.",
         );
+    await untilFree({ maxMs: FREE_WAIT_MS });
     for (let live; (live = running.get(key));) {
         if (!mine(live)) return other();
         await live.done;
@@ -145,25 +152,26 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
         };
         const note = (clientId) => {
             const ids = [...new Set([...rec.ids, String(clientId)])];
-            store.put(key, { ...rec, ids, asked: true });
             Object.assign(rec, { ids, asked: true });
+            const now = { ...rec };
+            later(() => store.put(key, now));
         };
         let answer;
         try {
             answer = await watchClientIds(note, () => send(attempt));
         } catch (e) {
-            if (wentNowhere(e, 0, rec)) store.drop(key);
+            if (wentNowhere(e, 0, rec)) later(() => store.drop(key));
             throw e;
         }
         const { ok, body, error, data } = read(answer);
         if (ok) {
             const reply = Object.fromEntries(KEPT.filter((k) => body?.[k] !== undefined).map((k) => [k, body[k]]));
-            store.put(key, { ...rec, state: "done", reply });
+            later(() => store.put(key, { ...rec, state: "done", reply }));
         } else if (!failure || wentNowhere(failure.e, failure.out, rec, failure.asked)) {
             // Nothing went out: the same id may be tried again.
-            store.drop(key);
+            later(() => store.drop(key));
         } else if (failure.out > 0 || failure.e?.partial?.attachment?.length) {
-            store.put(key, { ...rec, state: "failed", reply: { error, data: data ?? null } });
+            later(() => store.put(key, { ...rec, state: "failed", reply: { error, data: data ?? null } }));
         }
         return answer;
     } finally {

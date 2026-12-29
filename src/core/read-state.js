@@ -49,6 +49,7 @@ import {
     runInTransaction,
     upsertConvState,
 } from "./db.js";
+import { whenFree } from "./busy-writes.js";
 import { resolveLossyThreadId } from "./sync-v2/conv-state.js";
 
 /** Every envelope that can carry `clearUnreads` rows. */
@@ -481,11 +482,12 @@ export function createReadStateSync({ tap, ownId = "", onChange = () => {}, log 
     }
 
     const offs = [
-        ...CLEAR_UNREADS_CMDS.map((cmd) => tap.on(cmd, onEnvelope)),
-        ...REACTION_CMDS.map((cmd) => tap.on(cmd, onReactions)),
-        tap.on(CMD_REACTIONS_SEEN, onReactionsSeen),
-        tap.on(CMD_PUSH_CTRL, onControl),
-        tap.on(CMD_PUSH_CTRL, onPinControl),
+        // Said once each: while another process holds the database they wait (./busy-writes.js).
+        ...CLEAR_UNREADS_CMDS.map((cmd) => tap.on(cmd, whenFree("a read mark", onEnvelope))),
+        ...REACTION_CMDS.map((cmd) => tap.on(cmd, whenFree("an unread reaction", onReactions))),
+        tap.on(CMD_REACTIONS_SEEN, whenFree("the reactions seen", onReactionsSeen)),
+        tap.on(CMD_PUSH_CTRL, whenFree("an unread mark", onControl)),
+        tap.on(CMD_PUSH_CTRL, whenFree("a pin", onPinControl)),
     ];
     return {
         stop() {

@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
 import { assertLeaseCurrent } from "./fleet-lease.js";
 import { albumOf } from "./album.js";
+import { installBusyWaits } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
@@ -97,6 +98,7 @@ export function initDb(dbPath) {
     // Encrypted at rest (SQLCipher, keyed from the account's data key; src/core/sqlite.js). A plaintext database from
     // 2.x is encrypted here, once, before anything reads it. WAL and secure_delete are set by the opener.
     db = openDatabase(dbPath);
+    busyWaits = installBusyWaits(db);
     dbGeneration++;
     // Row MACs (./row-mac.js): the triggers that keep them call this function, so it is registered before any
     // statement below that could fire one.
@@ -1082,6 +1084,36 @@ export function deleteSyncRanges(partitions) {
 export function runInTransaction(fn) {
     if (!db) throw new Error("Database not initialized");
     return db.transaction(fn)();
+}
+
+/**
+ * Run `fn` in a transaction that has the database file to itself from the start: another connection that holds it is
+ * met before `fn` ran (`SQLITE_BUSY`), never inside it. Inside a transaction already begun it just runs.
+ *
+ * @param {() => void} fn - synchronous
+ */
+export function runExclusive(fn) {
+    if (!db) throw new Error("Database not initialized");
+    if (db.inTransaction) fn();
+    else db.transaction(fn).exclusive();
+}
+
+/** The short waits of this connection's writes (./busy-wait.js). @type {ReturnType<typeof installBusyWaits>|null} */
+let busyWaits = null;
+
+/**
+ * For a daemon: a held database never stops this thread for long (./busy-wait.js). To be called once after
+ * {@link initDb}.
+ *
+ * @param {number} [waitMs]
+ */
+export function limitBusyWaits(waitMs) {
+    busyWaits?.limit(waitMs);
+}
+
+/** Whether the last write was refused because another connection holds the database ({@link limitBusyWaits}). */
+export function databaseHeld() {
+    return Boolean(busyWaits?.held());
 }
 
 /** insertMessage's statement, and the database generation it was compiled for. */

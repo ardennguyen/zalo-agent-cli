@@ -244,7 +244,9 @@ describe("both daemons call the two guards first in their message handler", () =
                 }
             });
             assert.ok(handler, `${file}: no listener.on("message") in ${attachFn}`);
-            const body = handler.body.body;
+            let body = handler.body.body;
+            // Asked when the message comes, not when it is tried again after a wait for the database.
+            if (/^if \(tries === 0\) \{/.test(text(src, body[0]))) body = body[0].consequent.body;
             // Red if the guard is missing, or comes after the handler announced or stored the message.
             assert.match(text(src, body[0]), /^if \(selfHeal\.isRepeatedRepush\(msg\)\)/);
             assert.match(text(src, body[1]), /^undecryptable\.note\(msg\);$/);

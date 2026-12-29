@@ -2762,6 +2762,30 @@ options were weighed:
   clients); but every commit creates and unlinks the journal, two metadata round trips on NFS.
 - `journal_mode=TRUNCATE` (chosen): as DELETE, but the journal is truncated in place, not unlinked.
 
+**What a rollback journal costs: a reader blocks every commit** (4.10.1). In WAL a `VACUUM INTO` beside a daemon is
+free; in TRUNCATE its SHARED lock kept the daemon from committing for the minutes a large file took, a coverage stamp
+threw `SQLITE_BUSY` after 5 s in a timer, and the process ended. Three things follow, and each new writer or reader has
+to keep them:
+
+- A daemon's write may fail with BUSY at any time. What can be made again later is skipped (a stamp); what the socket says
+  once goes through `storeWhenFree` / `whenFree` (`src/core/busy-writes.js`) or `againWhenBusy`; async work awaits
+  `untilFree()` before it stores. A handler given to `whenFree` runs in an exclusive transaction, so it must be
+  synchronous, and it cannot meet BUSY half way. No coverage is stamped while something waits.
+- What waits is in order: a listener's handler asks with `inOrder` (or through `whenFree`), or it would overtake what came
+  before it. `untilFree()` is true only when nothing waits any more. What must be on disk before a request leaves (a send's
+  `clientId`) is never put in that line: the send is refused.
+- Waiting inside SQLite stops the event loop, so with a rollback journal `src/core/busy-wait.js` lets a daemon wait 2 s once
+  and then makes writes fail at once until one goes in (a 50 ms try every 250 ms). In WAL a write keeps its 5 s.
+- On POSIX, closing **any** descriptor of a file drops every lock the process has on it. So a database this process has
+  open is never read, copied or hashed beside SQLite: `hasOpenConnection()` (`src/core/sqlite.js`) says whether it has.
+  `initDb()` of the open file returns the open connection.
+- A write the storage refuses (a full disk) is not "busy" but waits the same way: `mayPass()`. A handler that catches the
+  error itself is found out by `storageFaults()`; it cannot run twice, so its window is noted as lost and becomes a gap.
+- The net under uncaught BUSY errors goes up when the start is over: a daemon that is busy at its start must end.
+- A reader takes its lock in steps (`src/core/db-copy.js` for the copy, `verifyRows`): between two statements a waiting
+  writer goes first, since SQLite lets no new reader in once a writer waits. The online backup API is no way out: the
+  driver opens its target unkeyed, and SQLite3MC refuses a copy between differently encrypted files.
+
 `auto` picks TRUNCATE only where the folder is on a network filesystem (statfs magic: NFS, SMB/CIFS, 9p, FUSE, Ceph,
 AFS, GFS2, OCFS2, Lustre) and keeps WAL on a local disk, where WAL is far faster (on a Windows laptop's SSD with
 SQLCipher: about 7,700 single-row commits/s in WAL against 65 in TRUNCATE, which fsyncs twice per commit;

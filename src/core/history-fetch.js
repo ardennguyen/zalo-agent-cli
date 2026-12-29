@@ -36,11 +36,15 @@
  * insert-if-absent, so a message
  * zalo.db already holds is left exactly as it is.
  */
+import { untilFree } from "./busy-writes.js";
 import { getMessageById, getMessageForAction, getMessagesAround, getOldestCachedMsgId } from "./db.js";
 import { closeHole, holeAbove, holeBelow, holesOf, noteFill, noteRefusal, noteStretch } from "./history-holes.js";
 import { storeHistoryMessage } from "./live-store.js";
 import { classifyServerError, errorCodeOf, errorReason } from "../zalo/errors.js";
 import { RATE_LIMITED_CODE } from "../zalo/paging.js";
+
+/** How long an answer waits for a database another process holds. */
+const FREE_WAIT_MS = 30_000;
 
 /** THREAD_TYPE.Group */
 const THREAD_GROUP = 1;
@@ -211,8 +215,11 @@ async function fetchAround(api, thread, type, msgId, { limit, cache, onProgress 
     if (cache) {
         const ids = frames.map((f) => String(f.data.msgId));
         const held = new Set(ids.filter((id) => getMessageById(id)));
-        for (const f of frames) if (storeHistoryMessage(f).stored) added++;
-        noteStretch(thread, ids, held);
+        // Still held: nothing of the page is kept, so nothing is noted of it either.
+        if (await untilFree({ maxMs: FREE_WAIT_MS })) {
+            for (const f of frames) if (storeHistoryMessage(f).stored) added++;
+            noteStretch(thread, ids, held);
+        }
     }
     return {
         frames,
@@ -346,6 +353,7 @@ export async function fetchOlder(api, threadId, threadType, { now = Date.now(), 
 
     let added = 0;
     let deletedHere = false;
+    await untilFree({ maxMs: FREE_WAIT_MS });
     for (const m of page.groupMsgs) {
         const r = storeHistoryMessage({ threadId: thread, type, data: m.data });
         if (r.failed) throw new Error(`the messages Zalo returned could not be stored: ${r.reason}`);
@@ -406,6 +414,7 @@ export async function fetchNewer(api, threadId, threadType, hole) {
         return { added: 0, refused: e.message };
     }
     let added = 0;
+    await untilFree({ maxMs: FREE_WAIT_MS });
     for (const m of page.groupMsgs) {
         const r = storeHistoryMessage({ threadId: thread, type, data: m.data });
         if (r.failed) throw new Error(`the messages Zalo returned could not be stored: ${r.reason}`);
@@ -557,7 +566,8 @@ export async function fetchAndCacheHistory(api, threadId, threadType, opts = {})
     const cache = opts.cache !== false;
     let added = 0;
     if (cache) {
-        for (const f of frames) if (storeHistoryMessage(f).stored) added++;
+        if (await untilFree({ maxMs: FREE_WAIT_MS }))
+            for (const f of frames) if (storeHistoryMessage(f).stored) added++;
     }
     return {
         frames,

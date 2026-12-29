@@ -682,14 +682,22 @@ describe("listen and mcp start hand storeGroupEvent the account's own id", () =>
             };
             const [fn] = nodes(ast, (n) => n.type === "FunctionDeclaration" && n.id?.name === attachFn);
             assert.ok(fn, `${attachFn} not found -- this guard has drifted`);
-            const [handler] = nodes(
+            const [attached] = nodes(
                 fn,
                 (n) =>
                     n.type === "CallExpression" &&
                     n.callee?.property?.name === "on" &&
                     n.arguments[0]?.value === "group_event",
             );
-            assert.ok(handler, `no group_event handler in ${attachFn}`);
+            assert.ok(attached, `no group_event handler in ${attachFn}`);
+            // The handler goes through whenFree (src/core/busy-writes.js): a held database must not lose the event.
+            const waits = attached.arguments[1];
+            assert.equal(waits?.callee?.name, "whenFree", `${file} must keep a group event for a held database`);
+            const [handler] = nodes(
+                fn,
+                (n) => n.type === "VariableDeclarator" && n.id?.name === waits.arguments[1]?.name,
+            );
+            assert.ok(handler, `the group_event handler of ${file} was not found`);
             const calls = nodes(
                 handler,
                 (n) =>

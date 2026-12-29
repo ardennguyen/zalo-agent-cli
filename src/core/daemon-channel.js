@@ -81,6 +81,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { checkLock, hostName, isRecordedProcessAlive, isRemoteRecord, processStartTicks } from "./lock.js";
 import { spawn, spawnSync } from "node:child_process";
+import { survivesBusy } from "./busy-wait.js";
 import { createLogSink, createRotatingFile, resolveLogSettings } from "./log-sink.js";
 import { installStderrPrivacy, setStderrPrivacy } from "./log-privacy.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -1437,6 +1438,8 @@ export function attachDaemonLogIfChild() {
     };
     for (const w of settings.warnings) sink.write(`[logging] ${w}\n`);
     process.on("uncaughtException", (err) => {
+        // A write that met a database another process holds is no reason to end the daemon.
+        if (survivesBusy(err)) return;
         sink.write(`${err?.stack || err}\n`);
         sink.flush();
         process.exit(1);

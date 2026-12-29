@@ -12,7 +12,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openRawWriter } from "./support/raw-db.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { findMessageByClientId, initDb, insertMessage } from "../../src/core/db.js";
+import { closeDb, findMessageByClientId, initDb, insertMessage } from "../../src/core/db.js";
 
 describe("findMessageByClientId", () => {
     let file;
@@ -101,6 +101,7 @@ describe("findMessageByClientId", () => {
     it("works again after the database is reopened (the prepared lookups belong to a connection)", () => {
         insertMessage(row("g1", "t1", "c-1"));
         assert.equal(findMessageByClientId("c-1", "t1")?.msgId, "g1");
+        closeDb();
         initDb(file);
         assert.equal(findMessageByClientId("c-1", "t1")?.msgId, "g1");
     });

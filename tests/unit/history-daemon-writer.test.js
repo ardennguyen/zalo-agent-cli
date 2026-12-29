@@ -28,7 +28,7 @@ import { fork } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { initDb, getMessageById, setMessageLocalPath, setMessageStatus } from "../../src/core/db.js";
+import { closeDb, initDb, getMessageById, setMessageLocalPath, setMessageStatus } from "../../src/core/db.js";
 import { storeLiveMessage } from "../../src/core/live-store.js";
 import { getDaemonChannel, startDaemonChannel } from "../../src/core/daemon-channel.js";
 import { registerMsgCommands } from "../../src/commands/msg.js";
@@ -181,7 +181,10 @@ describe("msg history beside a running daemon", () => {
         fake = installFakeZalo();
         api = await loginFake();
         spy = spyOnDbWrites();
-        openDb = openDbStatements(spy, () => initDb(DB_PATH));
+        openDb = openDbStatements(spy, () => {
+            closeDb();
+            initDb(DB_PATH);
+        });
         assert.ok(openDb.size > 0, "the spy saw nothing while initDb ran, so it could not see a write either");
     });
 

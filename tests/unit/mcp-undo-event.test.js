@@ -164,7 +164,7 @@ describe("the mcp start undo handler", () => {
         const src = readFileSync(resolve(import.meta.dirname, "../../src/commands/mcp.js"), "utf8");
         const start = src.indexOf('api.listener.on("undo"');
         assert.ok(start > 0, "the undo handler exists");
-        const body = src.slice(start, src.indexOf("});", start));
+        const body = src.slice(start, src.indexOf("\n                });", start));
         // deliverToAgents is the buffer push behind the hidden-chat policy (a recall in a hidden chat must not
         // reach an agent either), so it is the last step here and must itself still push.
         const order = ["storeLiveUndo(", "isSelf", "normalizeUndo(", "shouldWatch(", "deliverToAgents("];

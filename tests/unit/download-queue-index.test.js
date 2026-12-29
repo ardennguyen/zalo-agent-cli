@@ -10,6 +10,7 @@ import { mkdirSync } from "node:fs";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
 import {
     buildQueueIndex,
+    closeDb,
     ensureSearchIndex,
     getAttachmentMessages,
     initDb,
@@ -117,7 +118,9 @@ describe("the download queue's index", () => {
         await resetSearchIndexBuilder();
 
         db.exec("DROP INDEX idx_messages_queue");
-        const reopened = initDb(db.name);
+        const file = db.name;
+        closeDb();
+        const reopened = initDb(file);
         assert.equal(queueIndexReady(), false);
         assert.equal(ensureSearchIndex({ budgetMs: 0 }).ready, true);
         const again = startSearchIndexBuilder({ log: () => {} });

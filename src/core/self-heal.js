@@ -117,14 +117,18 @@ import {
     recordSyncGap,
     resolveSyncGap,
     runInTransaction,
+    runExclusive,
     setSyncState,
 } from "./db.js";
+import { isBusyError } from "./busy-wait.js";
+import { storeWhenFree, untilFree, whenFree } from "./busy-writes.js";
 import { refreshAfterLoss } from "./state-refresh.js";
 import {
     isRemovalMessage,
     removeEvenWhenBusy,
     storeHistoryMessage,
     storeLiveDelete,
+    tellsInstead,
     storeLiveUndo,
 } from "./live-store.js";
 import { IDLE_EVICTED_REASON, IDLE_GAP_REASON } from "./listener-lifecycle.js";
@@ -395,10 +399,26 @@ export function createSelfHeal({
         return c;
     }
 
+    /** Queues whose position in memory waits to be saved. */
+    const unsaved = new Set();
+
     function writeCursor(queueName, { id, ts, from, cause }) {
         const c = { id, ts, ...(from && { from }), ...(from && cause && { cause }) };
-        setSyncState(cursorKey(queueName), JSON.stringify(c));
         cursors.set(queueName, c);
+        // The saved one may lag while another process holds the database: a restart then asks for more, never less.
+        if (unsaved.has(queueName)) return;
+        unsaved.add(queueName);
+        try {
+            const save = () => {
+                unsaved.delete(queueName);
+                setSyncState(cursorKey(queueName), JSON.stringify(cursors.get(queueName)));
+            };
+            // One entry per queue at most, so it is taken always.
+            if (storeWhenFree("a queue position", save, { always: true }) === null) unsaved.delete(queueName);
+        } catch (e) {
+            unsaved.delete(queueName);
+            throw e;
+        }
     }
 
     /** Move a queue's cursor forward -- never back. */
@@ -508,11 +528,17 @@ export function createSelfHeal({
     /** M2: the server dropped (evict) or reset a queue -- record the window, once. */
     function recordLoss(fromTs, toTs, reason) {
         if (!(toTs - fromTs >= MIN_GAP_MS) || overlapsPending(fromTs, toTs)) return null;
-        recordSyncGap(fromTs, toTs, reason);
-        const advice = describeGap({ fromTs, toTs, reason, pendingGaps: getPendingSyncGaps() });
-        say(
-            `Zalo reports it dropped part of ${reason.split(":")[1] || "a queue"} ` +
-                `(${reason.split(":")[0]}): ${advice.span} from ${advice.from} is recorded as a gap — close it with: ${advice.command}`,
+        storeWhenFree(
+            "a dropped queue's gap",
+            () => {
+                recordSyncGap(fromTs, toTs, reason);
+                const advice = describeGap({ fromTs, toTs, reason, pendingGaps: getPendingSyncGaps() });
+                say(
+                    `Zalo reports it dropped part of ${reason.split(":")[1] || "a queue"} ` +
+                        `(${reason.split(":")[0]}): ${advice.span} from ${advice.from} is recorded as a gap — close it with: ${advice.command}`,
+                );
+            },
+            { always: true },
         );
         return { fromTs, toTs, reason };
     }
@@ -587,7 +613,8 @@ export function createSelfHeal({
     /**
      * {@link storeRows} for an offline backlog, which can be thousands of rows (every page of hours offline): the
      * event loop is handed back whenever the rows have held it for `sliceMs`, so the socket and live
-     * messages are served while the backlog is written.
+     * messages are served while the backlog is written. While another process holds the database the row waits for it;
+     * should it never let go, the rest counts as not stored and the queue is asked again.
      */
     async function storeRowsSliced(queue, rows, ownId, cursorId, { old = false } = {}) {
         const out = { ...newStoreOut(), old };
@@ -597,7 +624,21 @@ export function createSelfHeal({
                 await stepPause();
                 since = performance.now();
             }
-            storeRow(queue, raw, ownId, cursorId, out);
+            // The file is had before anything of the row is written, so a row that had to wait is simply done again.
+            for (let done = false; !done;) {
+                try {
+                    runExclusive(() => storeRow(queue, raw, ownId, cursorId, out));
+                    done = true;
+                } catch (e) {
+                    if (!isBusyError(e)) throw e;
+                    if (!(await untilFree())) {
+                        out.failed++;
+                        out.stopped = true;
+                        return out;
+                    }
+                    since = performance.now();
+                }
+            }
         }
         return out;
     }
@@ -638,7 +679,10 @@ export function createSelfHeal({
                 return;
             }
             const r = storeHistoryMessage(msg, { src: "offline" });
-            if (r.stored) {
+            // A live push of it that still waits for the database is told of here instead (./live-store.js).
+            if (r.stored && !out.old && !tellsInstead(row.msgId)) {
+                out.untouched++;
+            } else if (r.stored) {
                 out.added.push({ msg, info: r.info });
                 // Handed on from here: a live push of the same message must not announce it a second time. An old
                 // gap's message is handed to nobody, so a push of it is still news.
@@ -773,7 +817,7 @@ export function createSelfHeal({
             // The server's word that nothing is left ends the hold -- unless the socket was replaced meanwhile: what the
             // new one missed is for the run its own handshake asked for.
             const current = held.get(queueName) === hold;
-            if (current && (r.complete || r.resetTo)) releaseQueue(queueName);
+            if (current && !s.stopped && (r.complete || r.resetTo)) releaseQueue(queueName);
             // Rows from before the cursor: this drain proves nothing, so a later one claims from here on only.
             if (s.older) setFrom(queueName, readCursor(queueName).ts);
             handOn(s.added);
@@ -784,9 +828,17 @@ export function createSelfHeal({
                 );
             }
             // Not a full answer, whatever `more` said.
-            const complete = r.complete && !s.older && current;
+            const complete = r.complete && !s.older && !s.stopped && current;
             if (complete && !r.evicted && !drainedHere.has(queueName)) drainedHere.set(queueName, p.cursor.id);
-            const reason = !r.complete ? r.reason : s.older ? "out-of-order" : current ? r.reason : "reconnected";
+            const reason = !r.complete
+                ? r.reason
+                : s.stopped
+                  ? "database-busy"
+                  : s.older
+                    ? "out-of-order"
+                    : current
+                      ? r.reason
+                      : "reconnected";
             results.push({ queue: p.queue, cursor: p.cursor, ...r, ...s, complete, reason });
         }
         const controlsDone = replayControls(listener, left());
@@ -825,6 +877,7 @@ export function createSelfHeal({
             if (from !== null && Number.isFinite(from)) coverage = { from, to: now(), cause };
         }
 
+        await untilFree();
         const done = coverage ? resolveCovered(coverage) : { resolved: 0, remainders: [] };
         // Claimed: the next run counts from its own cursor again.
         if (coverage) for (const r of results) setFrom(r.queue.queueName);
@@ -1366,7 +1419,7 @@ export function createSelfHeal({
         tap.on(CMD_CONTROL, noteControls);
         if (verifier) {
             tap.on(CMD_VERIFY, (frame) => verifier.handleReply(frame));
-            tap.on(CMD_PUSH_MISS, noteMissedPush);
+            tap.on(CMD_PUSH_MISS, whenFree("a re-sent message", noteMissedPush));
         }
     }
 

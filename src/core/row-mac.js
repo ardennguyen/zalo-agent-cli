@@ -263,8 +263,42 @@ export function checkRow(db, keys, row) {
     return "bad";
 }
 
+/** Rows one step of {@link verifyRows} reads: a reader holds a rollback-journal database only for that long. */
+const VERIFY_STEP = 2000;
+
+/** The rows of a check: one thread's by its index, else the whole table in steps, a read of its own each. */
+function* rowsToVerify(db, select, where, args, threadId) {
+    if (threadId) {
+        yield* db.prepare(`${select} WHERE ${where.join(" AND ")}`).all(...args);
+        return;
+    }
+    const step = db.prepare(`${select} WHERE ${[...where, "m.rowid > ?", "m.rowid <= ?"].join(" AND ")}`);
+    const ends = db.prepare("SELECT min(rowid) AS first, max(rowid) AS last FROM messages");
+    const { first, last } = ends.get();
+    if (last === null) return;
+    for (let from = first - 1; from < last; from += VERIFY_STEP) {
+        yield* step.all(...args, from, Math.min(from + VERIFY_STEP, last));
+    }
+}
+
+/** How many MACs name no message, read in steps too. */
+function countOrphanMacs(db) {
+    const step = db.prepare(
+        `SELECT x.msgId, EXISTS (SELECT 1 FROM messages m WHERE m.msgId = x.msgId) AS there FROM ${ROW_MAC_TABLE} x
+         WHERE x.msgId > ? ORDER BY x.msgId LIMIT ${VERIFY_STEP}`,
+    );
+    let orphans = 0;
+    for (let after = ""; ;) {
+        const rows = step.all(after);
+        orphans += rows.filter((r) => !r.there).length;
+        if (rows.length < VERIFY_STEP) return orphans;
+        after = rows[rows.length - 1].msgId;
+    }
+}
+
 /**
- * Check every message (or one thread's, or those since a time): `db verify`.
+ * Check every message (or one thread's, or those since a time): `db verify`. The table is read in steps, so a daemon
+ * beside it goes on writing; a message stored while it runs may or may not be among those checked.
  *
  * @param {import("better-sqlite3-multiple-ciphers").Database} db
  * @param {Buffer[]} keys - current first
@@ -280,7 +314,8 @@ export function verifyRows(db, keys, { threadId, since, listMax = 50 } = {}) {
     const started = Date.now();
     const where = [];
     const args = [];
-    if (threadId !== undefined && threadId !== null && threadId !== "") {
+    const oneThread = threadId !== undefined && threadId !== null && threadId !== "";
+    if (oneThread) {
         where.push("m.threadId = ?");
         args.push(String(threadId));
     }
@@ -288,11 +323,11 @@ export function verifyRows(db, keys, { threadId, since, listMax = 50 } = {}) {
         where.push("m.timestamp >= ?");
         args.push(since);
     }
-    const sql =
+    const select =
         `SELECT ${ROW_MAC_FIELDS.map((f) => `m.${f}`).join(", ")}, x.mac AS _mac FROM messages m ` +
-        `LEFT JOIN ${ROW_MAC_TABLE} x ON x.msgId = m.msgId${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
+        `LEFT JOIN ${ROW_MAC_TABLE} x ON x.msgId = m.msgId`;
     const out = { checked: 0, ok: 0, bad: 0, missing: 0, oldKey: 0, failures: [] };
-    for (const row of db.prepare(sql).iterate(...args)) {
+    for (const row of rowsToVerify(db, select, where, args, oneThread)) {
         out.checked++;
         let state = "missing";
         if (row._mac) {
@@ -311,13 +346,7 @@ export function verifyRows(db, keys, { threadId, since, listMax = 50 } = {}) {
         }
     }
     const filtered = where.length > 0;
-    const orphanMacs = filtered
-        ? 0
-        : db
-              .prepare(
-                  `SELECT count(*) AS n FROM ${ROW_MAC_TABLE} x WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.msgId = x.msgId)`,
-              )
-              .get().n;
+    const orphanMacs = filtered ? 0 : countOrphanMacs(db);
     const marker = markerState(db, keys[0]);
     const seal = marker.sealed
         ? "sealed"

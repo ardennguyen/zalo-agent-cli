@@ -593,6 +593,7 @@ export function createBotWorker({
                         continue;
                     }
                     let upTo = null;
+                    let refused = false;
                     for (const e of got) {
                         const slot = slots.get(String(e?.bot ?? ""));
                         if (slot && slot.cfg.mode === "webhook" && slot.cfg.enabled) {
@@ -607,6 +608,7 @@ export function createBotWorker({
                                 log(
                                     `[bots] event stream: an event of ${slot.slug} was not stored; it and the ${got.length - got.indexOf(e) - 1} after it stay queued at the edge`,
                                 );
+                                refused = true;
                                 break;
                             }
                             slot.lastEventAt = now();
@@ -619,7 +621,11 @@ export function createBotWorker({
                     }
                     // The status (lastEventAt, lastPullAt) reaches the daemon after every pull that brought events.
                     if (got.length) report();
-                    backoff = 0;
+                    if (refused) {
+                        // The edge gives the same events again at once: the daemon needs a moment (a held database).
+                        backoff = Math.min(Math.max(BACKOFF_MIN_MS, backoff * 2), POLL_BACKOFF_MAX_MS);
+                        await sleepOrChange(backoff);
+                    } else backoff = 0;
                 } catch (e) {
                     if (stopped) break;
                     backoff = Math.min(Math.max(BACKOFF_MIN_MS, backoff * 2), BACKOFF_MAX_MS);

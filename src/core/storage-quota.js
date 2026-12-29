@@ -74,7 +74,7 @@ import { knownAccountFileLimit } from "./zalo-file-limit.js";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 import * as cacheDb from "./db.js";
 import { checkLock } from "./lock.js";
-import { openDatabase } from "./sqlite.js";
+import { hasOpenConnection, openDatabase } from "./sqlite.js";
 import { purgeKeptGoneGroups, purgeKeptGoneGroupsSync } from "./group-exit.js";
 import { STORE_SLICE_MS, stepPause } from "./sync-v2/slices.js";
 import { performance } from "node:perf_hooks";
@@ -555,21 +555,27 @@ export function recordMediaPurge(ownId, { freedBytes, now = Date.now(), usage = 
     });
 }
 
+/** The bytes in use of a database file, by a read-only connection. */
+function usedBytesOf(file, accountDir) {
+    const db = openDatabase(file, { readonly: true, accountDir });
+    try {
+        const pages = Number(db.pragma("page_count", { simple: true })) || 0;
+        const free = Number(db.pragma("freelist_count", { simple: true })) || 0;
+        return Math.max(0, pages - free) * (Number(db.pragma("page_size", { simple: true })) || 0);
+    } finally {
+        db.close();
+    }
+}
+
 /** {@link usedBytesFromCopy} with the copy made by async calls (the files sit on the shared volume). */
 async function usedBytesFromCopyAsync(dir, scratch) {
+    if (hasOpenConnection(join(dir, "zalo.db"))) return usedBytesOf(join(dir, "zalo.db"));
     const tmp = await mkdtemp(join(scratch, ".usage-"));
     try {
         const copy = join(tmp, "zalo.db");
         await copyFile(join(dir, "zalo.db"), copy);
         await copyFile(join(dir, "zalo.db-wal"), `${copy}-wal`).catch(() => {});
-        const db = openDatabase(copy, { readonly: true, accountDir: dir });
-        try {
-            const pages = Number(db.pragma("page_count", { simple: true })) || 0;
-            const free = Number(db.pragma("freelist_count", { simple: true })) || 0;
-            return Math.max(0, pages - free) * (Number(db.pragma("page_size", { simple: true })) || 0);
-        } finally {
-            db.close();
-        }
+        return usedBytesOf(copy, dir);
     } finally {
         await rm(tmp, { recursive: true, force: true });
     }
@@ -659,26 +665,21 @@ export async function measurePeersAsync(ownId, { log = () => {}, scratch } = {})
  * The bytes in use of an account's database, read from a copy: a reader opening the database itself in WAL mode
  * creates its `-wal` / `-shm` files, which would be a write into the other account's folder. The copy (the file and
  * its WAL, still encrypted) goes into a private temporary folder, is opened read-only with the account's own keys
- * (same host, same provider), and is removed.
+ * (same host, same provider), and is removed. One this process has open is asked itself: copying it would drop the
+ * process's locks on it (./sqlite.js).
  *
  * @param {string} dir - the account's folder
  * @param {string} scratch - where the temporary folder goes
  * @returns {number}
  */
 function usedBytesFromCopy(dir, scratch) {
+    if (hasOpenConnection(join(dir, "zalo.db"))) return usedBytesOf(join(dir, "zalo.db"));
     const tmp = mkdtempSync(join(scratch, ".usage-"));
     try {
         const copy = join(tmp, "zalo.db");
         copyFileSync(join(dir, "zalo.db"), copy);
         if (existsSync(join(dir, "zalo.db-wal"))) copyFileSync(join(dir, "zalo.db-wal"), `${copy}-wal`);
-        const db = openDatabase(copy, { readonly: true, accountDir: dir });
-        try {
-            const pages = Number(db.pragma("page_count", { simple: true })) || 0;
-            const free = Number(db.pragma("freelist_count", { simple: true })) || 0;
-            return Math.max(0, pages - free) * (Number(db.pragma("page_size", { simple: true })) || 0);
-        } finally {
-            db.close();
-        }
+        return usedBytesOf(copy, dir);
     } finally {
         rmSync(tmp, { recursive: true, force: true });
     }

@@ -28,11 +28,18 @@
  *
  * `serialize()` returns the decrypted database in memory, so it is disabled on every handle opened here (and a test
  * forbids it in src/). `backup()` to a file is refused by SQLite3MC for an encrypted source; `VACUUM INTO` writes an
- * encrypted copy under the same key.
+ * encrypted copy under the same key, in one read transaction (./db-copy.js: what that means for a writer beside it).
+ *
+ * **No descriptor of our own on a database this process has open.** On POSIX, closing any descriptor of a file drops
+ * every lock the process holds on it, and SQLite does not notice. In a rollback journal another process then writes into a
+ * transaction that is under way (a worker thread's, say), or takes its journal for a dead one's and rolls it back. With a
+ * write-ahead log the next command that closes could take itself for the last user and delete the log under this process;
+ * the SQLite bundled here looks at the lock of the `-shm` file too and does not, an older one does. So the connections
+ * opened here are known by the file's device and inode ({@link hasOpenConnection}), {@link dbFileState} answers for such a
+ * file without opening it, and whoever wants to read, copy or hash a database file asks first.
  */
 import {
     closeSync,
-    copyFileSync,
     existsSync,
     fstatSync,
     fsyncSync,
@@ -153,6 +160,64 @@ const ENCRYPTING = ".encrypting";
 const ENCRYPTED = ".encrypted";
 const PLAINTEXT_OLD = ".plaintext-old";
 
+/** The connections this module opened, by the file they are on ({@link fileId}). @type {Map<string, Set<WeakRef>>} */
+const connections = new Map();
+
+/** Which file a path is now (device and inode); null when there is none. */
+function fileId(file) {
+    try {
+        const s = statSync(file, { bigint: true });
+        return `${s.dev}:${s.ino}`;
+    } catch (e) {
+        if (e.code === "ENOENT" || e.code === "ENOTDIR") return null;
+        throw e;
+    }
+}
+
+/** The connections still open on a file; one that was collected without a close is not. */
+function openOn(id) {
+    const on = connections.get(id);
+    if (!on) return 0;
+    for (const ref of on) if (!ref.deref()?.open) on.delete(ref);
+    if (!on.size) connections.delete(id);
+    return on.size;
+}
+
+function register(db, file) {
+    const id = fileId(file);
+    if (id === null) return db;
+    openOn(id);
+    if (!connections.has(id)) connections.set(id, new Set());
+    connections.get(id).add(new WeakRef(db));
+    return db;
+}
+
+/**
+ * Whether this thread has a connection to a database file. While it has, nothing here may open and close that file
+ * beside SQLite (see the module comment). A worker thread's connection is not known here; the thread that started it has
+ * one of its own on the same file.
+ *
+ * @param {string} file
+ * @returns {boolean}
+ */
+export function hasOpenConnection(file) {
+    const id = fileId(file);
+    return id !== null && openOn(id) > 0;
+}
+
+/**
+ * Whether a connection is still open on the file a path names now, and not on one that was replaced.
+ *
+ * @param {import("better-sqlite3-multiple-ciphers").Database|undefined|null} db
+ * @param {string} file
+ * @returns {boolean}
+ */
+export function isOpenOn(db, file) {
+    if (!db?.open || inMemory(file)) return false;
+    const id = fileId(file);
+    return id !== null && openOn(id) > 0 && [...connections.get(id)].some((ref) => ref.deref() === db);
+}
+
 /**
  * What a database file is on disk, from its first 16 bytes (no key needed).
  *
@@ -160,6 +225,13 @@ const PLAINTEXT_OLD = ".plaintext-old";
  * @returns {"absent"|"empty"|"plaintext"|"encrypted"}
  */
 export function dbFileState(file) {
+    // A connection opened here had a key: only an encrypted database (or one with nothing written yet) opens with it.
+    if (hasOpenConnection(file)) return statSync(file).size === 0 ? "empty" : "encrypted";
+    return headerState(file);
+}
+
+/** {@link dbFileState} from the file's first bytes: only for a file no connection of this process has open. */
+function headerState(file) {
     let fd;
     try {
         fd = openSync(file, "r");
@@ -231,7 +303,7 @@ function tryKey(file, key, { readonly }) {
         applyKey(db, key);
         // The first read is where a wrong key (or a file that is no database) shows.
         db.prepare("SELECT count(*) AS n FROM sqlite_master").get();
-        return db;
+        return register(db, file);
     } catch (e) {
         db.close();
         if (e.code === "SQLITE_NOTADB") return null;
@@ -493,6 +565,22 @@ export function shredFile(file) {
     rmSync(file, { force: true });
 }
 
+/** Write what an open descriptor reads, from its start, to a new file. */
+function copyFrom(fd, out) {
+    const to = openSync(out, "wx", fstatSync(fd).mode & 0o777);
+    try {
+        const buf = Buffer.allocUnsafe(1 << 20);
+        for (let pos = 0; ;) {
+            const n = readSync(fd, buf, 0, buf.length, pos);
+            if (n === 0) break;
+            for (let put = 0; put < n;) put += writeSync(to, buf, put, n - put, pos + put);
+            pos += n;
+        }
+    } finally {
+        closeSync(to);
+    }
+}
+
 /** Row count of every table of a connection, by name. */
 function tableCounts(db) {
     const names = db
@@ -562,6 +650,8 @@ export function migratePlaintextDatabase(
         const tmp = path + ENCRYPTING;
         removeDbFiles(tmp);
         let src = new Database(path, { timeout: BUSY_TIMEOUT_MS });
+        // Closed after the connection: closing it drops the write lock that keeps the plaintext as it is.
+        let raw = null;
         let tables;
         try {
             // Everything into the main file, then hold the write lock so nothing changes while it is copied.
@@ -580,7 +670,8 @@ export function migratePlaintextDatabase(
                 }
             }
             tables = tableCounts(src);
-            copyFileSync(path, tmp);
+            raw = openSync(path, "r");
+            copyFrom(raw, tmp);
             hooks.afterCopy?.(tmp);
 
             const enc = new Database(tmp, { timeout: BUSY_TIMEOUT_MS });
@@ -605,7 +696,7 @@ export function migratePlaintextDatabase(
                       ? "quick_check failed"
                       : JSON.stringify(tableCounts(check)) !== JSON.stringify(tables)
                         ? "the row counts differ"
-                        : dbFileState(tmp) !== "encrypted"
+                        : headerState(tmp) !== "encrypted"
                           ? "the copy is still plaintext"
                           : null;
                 if (problem) {
@@ -625,6 +716,7 @@ export function migratePlaintextDatabase(
             if (src.inTransaction) src.exec("ROLLBACK");
             src.close();
             src = null;
+            if (raw !== null) closeSync(raw);
         }
 
         // The swap. Windows refuses to move a file another process holds open (an older version still running).

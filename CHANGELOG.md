@@ -9,6 +9,38 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.10.1] — 2026-12-30
+
+#### Fixed
+
+- **A daemon that is up no longer ends with `SQLITE_BUSY` while another process reads its message database for long** (a backup, an export). It happened on a network filesystem,
+  where the database keeps a rollback journal and a reader keeps every commit out. The coverage stamp is skipped and made at a later beat; messages, recalls, reactions, receipts,
+  read marks, group events and polled bot messages wait in memory, in order, and are stored and handed on when the database is free. Up to 20,000 entries of any kind wait; past that the
+  window is filed as a gap. No coverage is claimed while one of them waits. The daemon's thread stands still for 2 seconds when it meets the lock, then only for a 50 ms try now and then.
+  A daemon that ends meanwhile, or that is stopped and cannot store them within 5 seconds, loses what was only in its memory; its next start reports that window as a gap (a Zalo Bot's polled message cannot be fetched
+  again). With a write-ahead
+  log (a local disk) a write waits as long as before.
+- **`db backup`, and `db export` run by the command, no longer keep a daemon from writing for minutes on a network filesystem.** The encrypted file is copied in steps of 8 MB (a write waits for
+  one step); when the daemon writes meanwhile the copy begins again, and after three times it reads the file once in one go, during which writes wait: its size divided by the storage's reading
+  speed. The check and an export's changes run on the copy. `--json` says `heldMs` (the longest one read could keep a write waiting) and `restarts`. A backup made this way keeps the file's free
+  pages, so it can be larger than before. An export a running daemon makes itself still holds the file as long as before.
+- **A backup of an account whose daemon was killed in the middle of a commit is made** where the database keeps a rollback journal: it failed until the daemon ran again. While a daemon holds the
+  account it is left to that daemon, and the backup says so.
+- **A daemon keeps its locks on its message database (macOS and Linux).** It opened the file a second time at its start and read its first bytes with a descriptor of its own; closing that dropped
+  every lock of the process. With a rollback journal (a network filesystem) another process could then write into a transaction that was under way, or roll it back. With a write-ahead log a program with
+  an older SQLite could delete the log the daemon was writing. The database is opened once, and a file the process has open is never opened beside SQLite.
+- **A daemon that starts while another process reads the database waits for it,** up to 30 minutes, before it logs in, and says so in its log. It ended with `SQLITE_BUSY`, after the login.
+- **A message a full disk or an unreachable storage refuses is kept and stored later,** and no coverage is claimed over it; what cannot be kept becomes a gap.
+- **A stop while the connection is down or parked no longer claims coverage up to the stop.**
+- **What a killed backup left (`<file>.partial`) is removed** by the account's next backup or export into the same folder, whatever its name, when it is an hour old and opens with the account's key.
+- **`db verify` reads in steps,** so a daemon beside it goes on writing (with `--thread` it reads that conversation at once).
+- **A new version's column that cannot be added because another process holds the database fails the opening,** instead of running without it.
+- **A catch-up waits for a held database** instead of counting the messages it could not store as done, and a repair of the groups that could not store one says so (the gap stays pending).
+- **A message with a `clientId` is sent only once that is on disk;** when the database cannot take it the call is refused with `SEND_NOT_STARTED`, nothing was sent, and the same id may be tried
+  again. An id already sent is answered from its record, also while the database is held. A sent message is not reported as failed because its answer could not be written: that is written when the database is free.
+- **`conversation_gone` is said once the conversation is deleted in the cache,** not before.
+- **A Zalo Bot's message is stored whole or not at all,** so one the event stream delivers again reaches the agents.
+
 ## [4.10.0] — 2026-12-29
 
 #### Added
@@ -2408,7 +2440,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.1...v3.0-dev
+[4.10.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.1
 [4.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.0
 [4.9.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.9.0
 [4.8.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.8.0

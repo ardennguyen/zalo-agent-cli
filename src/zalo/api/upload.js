@@ -441,7 +441,7 @@ async function uploadGif(s, g, group, params, watch) {
             finished = r.data;
             // Zalo may have made the message already: from here on it counts as sent.
             if (chunkId < total) {
-                tookClientId(g.clientId);
+                tookClientId(g.clientId, { left: true });
                 watch.sending();
             }
         }

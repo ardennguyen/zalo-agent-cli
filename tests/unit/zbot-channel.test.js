@@ -67,6 +67,7 @@ function rig({
     ownId: fixedId = null,
     kickedNotice = null,
     clock = { t: T0 },
+    lineOf = null,
 } = {}) {
     const ownId = fixedId ?? String(nextId++);
     const accountDir = getAccountDir(ownId);
@@ -101,6 +102,7 @@ function rig({
                 return { changes: 1 };
             },
             upsertThread: (t) => threads.push(t),
+            ...lineOf?.({ rows, threads }),
         },
         fetchMedia: (threadId, msgId) => media.push([threadId, msgId]),
         leaseCurrent: lease,
@@ -230,6 +232,53 @@ describe("the worker process", () => {
 });
 
 describe("ingest", () => {
+    it("a polled update that meets a held database waits, and is handed on once, when it is stored", async () => {
+        const line = [];
+        const a = rig({ lineOf: () => ({ whenFree: (_label, fn, o) => (line.push([fn, o]), false) }) });
+        a.ch.noteAccountState("connected");
+        const item = { slug: "shop", update: text("w1"), source: "poll" };
+        assert.deepEqual(await a.ch.handleUpdate(item), { stored: true, waiting: true });
+        assert.deepEqual([a.rows.length, a.delivered.length], [0, 0]);
+        assert.equal((await a.ch.handleUpdate(item)).duplicate, true);
+        assert.equal(line.length, 1);
+        const [fn, o] = line[0];
+        fn();
+        assert.equal(a.delivered.length, 0, "not before it is committed");
+        o.stored();
+        assert.deepEqual([a.rows.length, a.threads.length, a.delivered.length], [1, 1, 1]);
+        // No room: said to the worker as not stored, never as stored.
+        const full = rig({ lineOf: () => ({ whenFree: () => null }) });
+        full.ch.noteAccountState("connected");
+        assert.equal((await full.ch.handleUpdate(item)).stored, false);
+    });
+
+    it("a pulled event is stored whole or not at all, so its redelivery reaches the agents", async () => {
+        let busy = true;
+        const a = rig({
+            lineOf: ({ rows, threads }) => ({
+                upsertThread: (t) => {
+                    if (busy) throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+                    threads.push(t);
+                },
+                inOneStep: (fn) => {
+                    const had = rows.length;
+                    try {
+                        fn();
+                    } catch (e) {
+                        rows.length = had;
+                        throw e;
+                    }
+                },
+            }),
+        });
+        a.ch.noteAccountState("connected");
+        const item = { slug: "shop", update: text("w2"), source: "webhook" };
+        assert.deepEqual(await a.ch.handleUpdate(item), { stored: false });
+        busy = false;
+        assert.deepEqual(await a.ch.handleUpdate(item), { stored: true });
+        assert.deepEqual([a.rows.length, a.delivered.length], [1, 1]);
+    });
+
     it("stores the message and its conversation, notes the contact, and hands it to the companion", async () => {
         const { ch, rows, threads, delivered } = rig();
         ch.noteAccountState("connected");

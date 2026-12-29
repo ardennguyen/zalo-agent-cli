@@ -10,6 +10,7 @@
  * Plain reads, a few, one after the other and only after a loss: nothing is marked read and the phone is not asked.
  * What comes back is stored forwards only, as a live one is.
  */
+import { untilFree } from "./busy-writes.js";
 import { getMessages, getReadStates, getRecentThreads, recordReadWatermark } from "./db.js";
 import { storeReceipts } from "./live-store.js";
 import { getGroupInfoWatched } from "./group-exit.js";
@@ -97,6 +98,7 @@ export async function refreshAfterLoss({ api, ownId, log = () => {}, read = call
                 oneone: oneone.slice(i, i + LAST_SEEN_BATCH),
                 group: group.slice(i, i + LAST_SEEN_BATCH),
             });
+            await untilFree();
             for (const mark of readMarksFrom({ clearUnreads: answer?.clearUnreadInfo })) {
                 if (!recordReadWatermark({ threadId: mark.threadId, msgId: mark.lastMsgId, ts: mark.ts })) continue;
                 reads.push({
@@ -128,6 +130,7 @@ export async function refreshAfterLoss({ api, ownId, log = () => {}, read = call
             if (isGroup && !ids.length) continue;
             const data = [isGroup ? { tId: threadId, ids } : { tId: threadId }];
             const answer = await read(api, isGroup ? "group-message-status" : "message-status", { data });
+            await untilFree();
             for (const { status, receipt } of statusReceipts(answer, { threadId, isGroup })) {
                 moved.push(...storeReceipts(receipt, status, { ownId }).moved);
             }

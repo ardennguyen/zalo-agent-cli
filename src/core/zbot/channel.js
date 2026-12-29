@@ -240,7 +240,9 @@ const SEND_ERRORS = Object.freeze({
  * @param {object} [deps.config] - the merged MCP config (`bots`, `botEvents`)
  * @param {(n: object, opts: object) => void} deps.deliver - hand a message to the agents (router, buffer, webhook)
  * @param {() => {agents: object[], cfg: object}} [deps.routing] - the account's routing (agents: the handler's target)
- * @param {{insert: (row: object) => {changes: number}, upsertThread: (t: object) => void}} [deps.store]
+ * @param {{insert: (row: object) => {changes: number}, upsertThread: (t: object) => void,
+ *   inOneStep?: (fn: () => void) => void, whenFree?: typeof import("../busy-writes.js").storeWhenFree}} [deps.store] -
+ *   `inOneStep`: a transaction; `whenFree`: the line of writes that wait for a held database
  * @param {(threadId: string, msgId: string) => void} [deps.fetchMedia]
  * @param {() => string|null} [deps.eventSecret] - the account's webhook signing secret (signs the stream's requests)
  * @param {() => boolean} [deps.leaseCurrent] - false once the pool lease ended
@@ -519,7 +521,8 @@ export function createBotChannel({
      * One update from the worker (or a test): stored, then handed to the agents.
      *
      * @param {{slug: string, update: object, source?: string, eventId?: string}} item
-     * @returns {Promise<{stored: boolean, duplicate?: boolean, leaseLost?: boolean, skipped?: string}>}
+     * @returns {Promise<{stored: boolean, waiting?: boolean, duplicate?: boolean, leaseLost?: boolean,
+     *   skipped?: string}>} `waiting`: kept in memory until the database is free
      */
     async function handleUpdate({ slug, update, source = "poll" }) {
         if (!leaseCurrent()) return { stored: false, leaseLost: true };
@@ -549,10 +552,30 @@ export function createBotChannel({
         }
         let fresh = true;
         if (store) {
-            try {
-                const r = store.insert(n.row);
-                if (r?.changes === 0) fresh = false;
+            // Both or none: half of it stored would make the redelivery of an event look like a repeated one.
+            const put = () => {
+                fresh = store.insert(n.row)?.changes !== 0;
                 if (fresh) store.upsertThread({ ...threadRow(b, n), lastUpdate: n.message.timestamp });
+            };
+            try {
+                if (source === "poll" && store.whenFree) {
+                    // Zalo gives a polled update once: while another process holds the database it waits in memory, and
+                    // is handed on when it is stored. A pulled event is not acknowledged and comes again.
+                    let later = false;
+                    const ran = store.whenFree("a bot's message", put, {
+                        again: true,
+                        stored: () => {
+                            if (later) handOn({ slug, b, n, fresh });
+                        },
+                    });
+                    if (ran === null) throw new Error("the database is in use, and too much waits for it already");
+                    if (ran === false) {
+                        later = true;
+                        seen.add(n.message.msgId);
+                        log(`[bots] ${slug}: a ${n.message.type} message waits for the database`);
+                        return { stored: true, waiting: true };
+                    }
+                } else (store.inOneStep ?? ((fn) => fn()))(put);
             } catch (e) {
                 if (e?.code === "LEASE_LOST") return { stored: false, leaseLost: true };
                 log(`[bots] ${slug}: update not stored (${e.message})`);
@@ -560,6 +583,11 @@ export function createBotChannel({
             }
         }
         seen.add(n.message.msgId);
+        return handOn({ slug, b, n, fresh });
+    }
+
+    /** An update that is stored: handed to the agents, or held for them; not one that was stored before (`fresh`). */
+    function handOn({ slug, b, n, fresh }) {
         if (!fresh) {
             log(`[bots] ${slug}: an update already stored: not handed to the agents again`);
             return { stored: true, duplicate: true };
@@ -692,12 +720,19 @@ export function createBotChannel({
         );
     }
 
+    /** One write of the bots' own, now or as soon as the database is free. */
+    function keep(label, write) {
+        if (!store?.whenFree) write();
+        else if (store.whenFree(label, write, { again: true }) === null)
+            throw new Error("the database did not take it");
+    }
+
     /** Give a bot group the name of the account's own group it is (its group seen sending the same text). */
     function nameBotGroup(threadId, groupId) {
         const name = personalThreadName(String(groupId));
         if (!name || name === String(groupId) || !store) return;
         try {
-            store.upsertThread({ threadId, type: "group", name, lastUpdate: null });
+            keep("a bot group's name", () => store.upsertThread({ threadId, type: "group", name, lastUpdate: null }));
         } catch (e) {
             log(`[bots] a bot group's name was not stored (${e.message})`);
         }
@@ -771,18 +806,17 @@ export function createBotChannel({
             const id = r?.message_id ? String(r.message_id) : null;
             if (!id) continue;
             try {
-                store?.insert(
-                    botSentRow({
-                        bot: b.slug,
-                        botId: b.rec.botId ?? null,
-                        chatId,
-                        messageId: id,
-                        type: "text",
-                        text: part,
-                        timestamp: Number(r.date) > 0 ? Number(r.date) : now(),
-                        sentBy: null,
-                    }),
-                );
+                const row = botSentRow({
+                    bot: b.slug,
+                    botId: b.rec.botId ?? null,
+                    chatId,
+                    messageId: id,
+                    type: "text",
+                    text: part,
+                    timestamp: Number(r.date) > 0 ? Number(r.date) : now(),
+                    sentBy: null,
+                });
+                keep("a bot's sent message", () => store?.insert(row));
             } catch (e) {
                 log(`[bots] ${b.slug}: a sent notice was not stored (${e.message})`);
             }
@@ -1022,7 +1056,7 @@ export function createBotChannel({
             });
             msgIds.push(row.msgId);
             try {
-                store?.insert(row);
+                keep("a bot's sent message", () => store?.insert(row));
             } catch (e) {
                 log(`[bots] ${t.bot}: a sent message was not stored (${e.message})`);
             }

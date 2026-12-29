@@ -39,8 +39,25 @@ const times = (v) => {
     return list.length ? list : null;
 };
 
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
 /**
- * The session's settings: what the server sent after sign-in, over what the sign-in answer itself carried.
+ * The `features` of the two answers as one, as Zalo merges them: a feature only one answer names keeps that answer's
+ * value; for one both name, the later answer wins. A feature that is an object is merged one level deep, its values are
+ * taken whole; what is not an object never replaces one.
+ */
+function mergeFeatures(earlier, later) {
+    const merged = { ...earlier };
+    for (const [name, value] of Object.entries(later)) {
+        if (!isObject(merged[name])) merged[name] = value;
+        else if (isObject(value)) merged[name] = { ...merged[name], ...value };
+    }
+    return merged;
+}
+
+/**
+ * The session's settings: what the server sent after sign-in, over what the sign-in answer itself carried. Their
+ * `features` are merged one by one ({@link mergeFeatures}), every other group is taken whole.
  *
  * @param {object|null|undefined} api - logged-in session
  * @returns {object} `{}` when the session has none
@@ -48,7 +65,15 @@ const times = (v) => {
 export function sessionSettings(api) {
     try {
         const ctx = api?.getContext?.();
-        return { ...ctx?.loginInfo?.settings, ...ctx?.settings };
+        const signIn = ctx?.loginInfo?.settings;
+        const server = ctx?.settings;
+        const settings = { ...signIn, ...server };
+        if (isObject(signIn?.features)) {
+            settings.features = isObject(server?.features)
+                ? mergeFeatures(signIn.features, server.features)
+                : signIn.features;
+        }
+        return settings;
     } catch {
         return {};
     }

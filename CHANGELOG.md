@@ -98,6 +98,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
+- **Settings Zalo sends only in its sign-in answer are no longer lost.** Zalo sends an account's switches and limits twice, in the
+  answer to the sign-in and once more after it, and the second list replaced the first. The two are now merged as Zalo does it: a
+  switch only one of them names counts, and for one both name the later value does.
 - **Nothing is passed over after a jump to an old message.** The messages around it were stored far from the newest ones,
   and paging back (`before`) or on (`since` with a `limit`) then went straight from the one stretch to the other, as if
   nothing lay between them. The place is now remembered (also over a restart). A reader who comes to it, from either side,

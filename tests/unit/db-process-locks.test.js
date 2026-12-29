@@ -11,7 +11,7 @@ import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDbPath } from "../../src/core/credentials.js";
 import { SQLITE_JOURNAL_ENV, openDatabase } from "../../src/core/sqlite.js";
@@ -37,6 +37,28 @@ async function holder(env = {}) {
     };
 }
 
+async function kill(child) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const gone = once(child, "exit");
+    child.kill("SIGKILL");
+    await gone;
+}
+
+/**
+ * The locks the other process holds on a file, as the kernel lists them (`READ`, `WRITE`); null where it does not.
+ *
+ * @returns {string[]|null}
+ */
+function locksOf(child, file) {
+    if (!existsSync("/proc/locks")) return null;
+    const { ino } = statSync(file);
+    return readFileSync("/proc/locks", "utf8")
+        .split("\n")
+        .map((l) => l.trim().split(/\s+/))
+        .filter((f) => f[1] === "POSIX" && f[4] === String(child.pid) && f[5]?.endsWith(`:${ino}`))
+        .map((f) => f[3]);
+}
+
 /** What a command does: open for writing, write, close. */
 function command(file, sql) {
     const db = openDatabase(file);
@@ -60,11 +82,7 @@ const posix = { skip: process.platform === "win32" && "a lock belongs to the han
 
 describe("a process keeps its locks on a database it opens again", posix, () => {
     afterEach(async () => {
-        for (const child of children.splice(0)) {
-            const gone = once(child, "exit");
-            child.kill("SIGKILL");
-            await gone;
-        }
+        for (const child of children.splice(0)) await kill(child);
     });
     const next = () => {
         const id = String(BigInt(OWN) + BigInt(n++));
@@ -76,7 +94,10 @@ describe("a process keeps its locks on a database it opens again", posix, () => 
         const daemon = await holder({ [SQLITE_JOURNAL_ENV]: "wal" });
         await daemon("open", { file });
         await daemon("exec", { sql: "CREATE TABLE t (x); INSERT INTO t VALUES ('first')" });
+        const held = locksOf(children[0], file);
         await daemon("open", { file });
+        assert.deepEqual(locksOf(children[0], file), held, "opening it again dropped the lock of the first connection");
+        if (held) assert.deepEqual(held, ["READ"]);
 
         command(file, "INSERT INTO t VALUES ('command')");
         assert.ok(existsSync(`${file}-wal`), "the log of a process that still has the database open was deleted");
@@ -96,9 +117,7 @@ describe("a process keeps its locks on a database it opens again", posix, () => 
         command(file, "INSERT INTO sync_state (key, value) VALUES ('a', '1')");
         await daemon("message", { msgId: "m2" });
         assert.equal(read(file, "SELECT count(*) FROM messages"), 2);
-        const gone = once(children[0], "exit");
-        children[0].kill("SIGKILL");
-        await gone;
+        await kill(children[0]);
         assert.equal(read(file, "SELECT count(*) FROM messages"), 2, "lost with the process");
     });
 

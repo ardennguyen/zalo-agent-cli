@@ -14,6 +14,8 @@ import { assertSandboxed } from "../helpers/sandbox.js";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { CONFIG_DIR, getAccountDbPath } from "../../src/core/credentials.js";
 import {
@@ -637,6 +639,25 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
         letGo();
         await settle();
         assert.equal(getPendingSyncGaps().length, 1);
+    });
+
+    it("both daemons wait for the database after the lock and before the login, and open it nowhere else", () => {
+        for (const name of ["listen", "mcp"]) {
+            const src = readFileSync(join(import.meta.dirname, "..", "..", "src", "commands", `${name}.js`), "utf8");
+            const at = [
+                "if (!acquireLock(",
+                "await initDbWhenFree(",
+                "await loginDaemonAccount(",
+                "limitBusyWaits();",
+            ].map((step) => src.indexOf(step));
+            assert.ok(at[0] > 0, name);
+            assert.deepEqual(
+                at,
+                [...at].sort((a, b) => a - b),
+                name,
+            );
+            assert.doesNotMatch(src, /\binitDb\(/, `${name}: schema work after the login`);
+        }
     });
 
     it("a read mark that says nothing new takes no lock", () => {

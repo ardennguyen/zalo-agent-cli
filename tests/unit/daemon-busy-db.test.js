@@ -360,6 +360,8 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
         letGo();
         listener.emit("message", message("5000000000032"));
         assert.equal(getMessageById("5000000000032"), null, "behind the first");
+        // A held database is left alone for a moment between two tries; the line has its turn after a second.
+        await new Promise((r) => setTimeout(r, 300));
         assert.equal(storeHistoryMessage(message("5000000000031")).stored, true);
         assert.deepEqual(told, []);
         await settle();

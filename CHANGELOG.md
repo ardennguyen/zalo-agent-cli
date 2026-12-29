@@ -15,7 +15,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   where the database keeps a rollback journal and a reader keeps every commit out. The coverage stamp is skipped and made at a later beat; messages, recalls, reactions, receipts,
   read marks, group events and polled bot messages wait in memory, in order, and are stored and handed on when the database is free. Up to 20,000 entries of any kind wait; past that the
   window is filed as a gap. No coverage is claimed while one of them waits. The daemon's thread stands still for 2 seconds when it meets the lock, then only for a 50 ms try now and then.
-  A daemon that ends meanwhile, or that is stopped and cannot store them within 5 seconds, loses what was only in its memory; its next start reports that window as a gap. With a write-ahead
+  A daemon that ends meanwhile, or that is stopped and cannot store them within 5 seconds, loses what was only in its memory; its next start reports that window as a gap (a Zalo Bot's polled message cannot be fetched
+  again). With a write-ahead
   log (a local disk) a write waits as long as before.
 - **`db backup`, and `db export` run by the command, no longer keep a daemon from writing for minutes on a network filesystem.** The encrypted file is copied in steps of 8 MB (a write waits for
   one step); when the daemon writes meanwhile the copy begins again, and after three times it reads the file once in one go, during which writes wait: its size divided by the storage's reading

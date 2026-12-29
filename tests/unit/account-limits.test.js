@@ -274,6 +274,71 @@ describe("the limits of an account", () => {
         assert.deepEqual(sessionSettings({}), {});
         assert.deepEqual(sessionSettings(null), {});
     });
+
+    describe("the features of the two answers", () => {
+        const merged = (signIn, server) => {
+            const ctx = { loginInfo: { settings: signIn }, settings: server };
+            const before = structuredClone(ctx);
+            const settings = sessionSettings({ getContext: () => ctx });
+            assert.deepEqual(ctx, before, "the session's own settings are left as they were");
+            return settings;
+        };
+        const features = (signIn, server) => merged({ features: signIn }, { features: server }).features;
+
+        it("a switch only one of them names keeps that one's value, a 0 and a false too", () => {
+            assert.deepEqual(features({ a: 0, b: false }, { c: 1 }), { a: 0, b: false, c: 1 });
+            assert.deepEqual(features({ a: 1 }, { c: 0, d: false }), { a: 1, c: 0, d: false });
+        });
+
+        it("a switch both name has the value sent after sign-in", () => {
+            assert.deepEqual(features({ a: 1, b: 0 }, { a: 0, b: 1 }), { a: 0, b: 1 });
+        });
+
+        it("a feature that is an object is merged one level deep, no deeper", () => {
+            assert.deepEqual(
+                features(
+                    { x: { only: 1, both: 1, inner: { a: 1 }, list: [1, 2] } },
+                    { x: { both: 2, more: 3, inner: { b: 2 }, list: [3] } },
+                ),
+                { x: { only: 1, both: 2, more: 3, inner: { b: 2 }, list: [3] } },
+            );
+        });
+
+        it("what is not an object does not replace one, an object replaces anything else", () => {
+            assert.deepEqual(features({ x: { a: 1 }, y: 1, z: [1] }, { x: null, y: { b: 2 }, z: [2] }), {
+                x: { a: 1 },
+                y: { b: 2 },
+                z: [2],
+            });
+        });
+
+        it("one answer without features leaves the other's", () => {
+            assert.deepEqual(merged({ features: { a: 1 } }, {}).features, { a: 1 });
+            assert.deepEqual(merged({ features: { a: 1 } }, { features: null }).features, { a: 1 });
+            assert.deepEqual(merged({}, { features: { a: 1 } }).features, { a: 1 });
+            assert.deepEqual(merged(undefined, { features: { a: 1 } }).features, { a: 1 });
+            assert.deepEqual(merged({ features: { a: 1 } }, undefined).features, { a: 1 });
+        });
+
+        it("every other group of settings is taken whole", () => {
+            assert.deepEqual(merged({ chat: { a: 1 }, group: { b: 1 } }, { chat: { c: 1 } }), {
+                chat: { c: 1 },
+                group: { b: 1 },
+            });
+        });
+
+        it("a limit only the sign-in answer names is used", () => {
+            const l = accountLimits(
+                merged(
+                    { features: { max_msg_per_recall: 7, report_v2: { max_msg_attach: 4, max_img_attach: 2 } } },
+                    { features: { forward_conv_limit: 9, report_v2: { max_img_attach: 3 } } },
+                ),
+            );
+            assert.deepEqual(l.recall.messages, live(7));
+            assert.deepEqual(l.forward.conversations, live(9));
+            assert.deepEqual([l.report.messages, l.report.pictures], [live(4), live(3)]);
+        });
+    });
 });
 
 describe("the limits in account-status", () => {

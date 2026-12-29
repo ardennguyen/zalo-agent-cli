@@ -163,12 +163,8 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
         refuse(
             "CLIENT_ID_USED: this `clientId` belongs to another message; give each message its own. Nothing was sent.",
         );
-    /** The answer of an earlier send with the id; null when there is none (or it never left). */
-    const earlier = async () => {
-        for (let live; (live = running.get(key));) {
-            if (!mine(live)) return { reply: other() };
-            await live.done;
-        }
+    /** The recorded answer of an earlier send with the id; null when there is none (or it never left). */
+    const earlier = () => {
         const before = store.get(key);
         if (!before || before.at < now() - SEND_ONCE_MS) return null;
         if (!mine(before)) return { reply: other() };
@@ -177,20 +173,27 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
         return before.asked ? { reply: settle(key, before, { repeat, refuse }) } : null;
     };
     // Read first: a held database can still be read, and a message that went out is never answered "nothing was sent".
-    let known = null;
-    let unread = null;
-    try {
-        known = await earlier();
-    } catch (e) {
-        if (!isBusyError(e)) throw e;
-        unread = e;
+    for (let free = false; ; free = true) {
+        for (let live; (live = running.get(key));) {
+            if (!mine(live)) return other();
+            await live.done;
+        }
+        let known = null;
+        let unread = false;
+        try {
+            known = earlier();
+        } catch (e) {
+            if (!isBusyError(e)) throw e;
+            unread = true;
+        }
+        if (known) return known.reply;
+        // Nothing is awaited from the look at `running` to the entry made in it below: of two calls one sends.
+        if (free && !unread) break;
+        // Only a new record needs the file. Not for what others wait to store: it has nothing to do with it. Another call
+        // with the id may come meanwhile, so all is looked at again.
+        if (free || !(await untilFree({ maxMs: FREE_WAIT_MS, others: false })))
+            return refuse(unread ? NOT_READ : NOT_RECORDED);
     }
-    if (known) return known.reply;
-    // Only a new record needs the file. Not for what others wait to store: it has nothing to do with it.
-    if (!(await untilFree({ maxMs: FREE_WAIT_MS, others: false }))) return refuse(unread ? NOT_READ : NOT_RECORDED);
-    // Another call with the id may have come meanwhile.
-    known = await earlier();
-    if (known) return known.reply;
     try {
         store.sweep(now() - SEND_ONCE_MS);
     } catch (e) {

@@ -12,6 +12,9 @@
  *   160 ms at 100 to 50 MB/s;
  * - every commit rewrites the first page (its change counter; encrypted, with a new nonce), so a first page that is not
  *   the one the copy began with says that a writer came between: the copy starts again, {@link COPY_TRIES} times in all;
+ * - every lock is asked for the journal mode too: once another process switched the database to a write-ahead log, new
+ *   commits are in the log and not in the file, so the copy begins again as `VACUUM INTO`. One check per lock is enough,
+ *   also for the last piece: the mode can only be switched with the file to oneself;
  * - a daemon that commits more often than the file can be read is then held once for the whole read: the size of the
  *   file divided by the reading speed of its storage, 15 to 30 s for 1.5 GB at 100 to 50 MB/s. The daemon lives with
  *   that (./busy-writes.js). Nothing else is done under the lock: the check, and an export's changes, run on the copy.
@@ -22,7 +25,17 @@
  * holds on it. So the descriptor is closed only after the connection, and a process that has the database open for
  * writing (a daemon) must not use this: it passes `raw: false`.
  */
-import { closeSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, writeSync } from "node:fs";
+import {
+    closeSync,
+    existsSync,
+    fstatSync,
+    fsyncSync,
+    ftruncateSync,
+    openSync,
+    readSync,
+    rmSync,
+    writeSync,
+} from "node:fs";
 import { performance } from "node:perf_hooks";
 import { openDatabase } from "./sqlite.js";
 
@@ -50,12 +63,23 @@ function writeAt(fd, buf, length, pos) {
     for (let put = 0; put < length;) put += writeSync(fd, buf, put, length - put, pos + put);
 }
 
-/** Run `fn` in a read transaction: no writer commits before it returns. How long that was is added to `held`. */
+const isWal = (src) => String(src.pragma("journal_mode", { simple: true })).toLowerCase() === "wal";
+
+/** Another process gave the database a write-ahead log: commits no longer show in the file, nor wait for a reader. */
+class NowWal extends Error {}
+
+/**
+ * Run `fn` in a read transaction of a rollback-journal database: no writer commits, and none changes the journal mode,
+ * before it returns. `held` keeps the longest such time.
+ *
+ * @throws {NowWal} when the database has a write-ahead log by now
+ */
 function underReadLock(src, held, fn) {
     src.exec("BEGIN");
     try {
-        // The lock is taken by the first read, and with it the journal of a writer that died is rolled back.
+        // The first read takes the lock, and learns the journal mode the file is in now.
         src.prepare("SELECT count(*) AS n FROM sqlite_master").get();
+        if (isWal(src)) throw new NowWal();
         const at = performance.now();
         try {
             return fn();
@@ -113,30 +137,40 @@ function copyPieces({ from, to, pageSize, pieceBytes, lock, between }) {
  * @returns {{keyId: string, method: "vacuum"|"pieces"|"held", restarts: number, heldMs: number}} `heldMs`: the longest
  *   a writer could have been kept waiting by one read; 0 where a reader keeps nobody waiting
  */
-export function snapshotDatabase(
-    file,
-    out,
-    { raw = true, pieceBytes = PIECE_BYTES, tries = COPY_TRIES, between } = {},
-) {
+export function snapshotDatabase(file, out, o = {}) {
+    try {
+        return snapshot(file, out, o);
+    } catch (e) {
+        if (e?.code !== "SQLITE_READONLY_ROLLBACK") throw e;
+        // A writer died in the middle of a commit. Its journal has to be rolled back before anybody reads, which a
+        // read-only connection may not do; with no daemon to do it (a stopped account) no copy would ever be made.
+        // Opening the database for writing does it, under SQLite's own locks.
+        openDatabase(file).close();
+        rmSync(out, { force: true });
+        return snapshot(file, out, o);
+    }
+}
+
+function snapshot(file, out, { raw = true, pieceBytes = PIECE_BYTES, tries = COPY_TRIES, between } = {}) {
+    if (existsSync(out)) throw new Error(`${out} exists: nothing was copied.`);
     let from = null;
     let to = null;
     const src = openDatabase(file, { readonly: true });
     try {
         const { keyId } = src;
-        const wal = () => String(src.pragma("journal_mode", { simple: true })).toLowerCase() === "wal";
         const held = { ms: 0 };
-        if (!raw || wal()) {
-            const blocks = !wal();
+        let restarts = 0;
+        const vacuum = () => {
             const at = performance.now();
             src.prepare("VACUUM INTO ?").run(out);
-            const ms = blocks ? performance.now() - at : 0;
-            return { keyId, method: "vacuum", restarts: 0, heldMs: Math.round(ms) };
-        }
+            if (!isWal(src)) held.ms = Math.max(held.ms, performance.now() - at);
+            return { keyId, method: "vacuum", restarts, heldMs: Math.round(held.ms) };
+        };
+        if (!raw || isWal(src)) return vacuum();
         src.pragma(`busy_timeout = ${READ_WAIT_MS}`);
         const pageSize = Number(src.pragma("page_size", { simple: true }));
         from = openSync(file, "r");
         to = openSync(out, "wx", 0o600);
-        let restarts = 0;
         const done = (method, size) => {
             // An attempt before this one may have copied a longer file.
             ftruncateSync(to, size);
@@ -144,14 +178,25 @@ export function snapshotDatabase(
             return { keyId, method, restarts, heldMs: Math.round(held.ms) };
         };
         const lock = (fn) => underReadLock(src, held, fn);
-        for (; restarts < tries; restarts++) {
-            const step = between && ((copied) => between(copied, restarts));
-            const size = copyPieces({ from, to, pageSize, pieceBytes, lock, between: step });
-            if (size !== null) return done("pieces", size);
+        try {
+            for (; restarts < tries; restarts++) {
+                const step = between && ((copied) => between(copied, restarts));
+                const size = copyPieces({ from, to, pageSize, pieceBytes, lock, between: step });
+                if (size !== null) return done("pieces", size);
+            }
+            const whole = lock(() => copyPieces({ from, to, pageSize, pieceBytes, lock: (fn) => fn() }));
+            if (whole === null)
+                throw new Error("the database changed while it was held for reading: nothing was copied");
+            return done("held", whole);
+        } catch (e) {
+            if (!(e instanceof NowWal)) throw e;
+            // What was copied may lack what is only in the log. In WAL a reader blocks nobody: begin again as there.
+            closeSync(to);
+            to = null;
+            rmSync(out, { force: true });
+            restarts++;
+            return vacuum();
         }
-        const whole = lock(() => copyPieces({ from, to, pageSize, pieceBytes, lock: (fn) => fn() }));
-        if (whole === null) throw new Error("the database changed while it was held for reading: nothing was copied");
-        return done("held", whole);
     } finally {
         if (to !== null) closeSync(to);
         src.close();

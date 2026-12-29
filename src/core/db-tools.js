@@ -413,7 +413,8 @@ function isOwnPartial(path, accountDir) {
         return true;
     } catch (e) {
         // Cut off in the middle: the key opened its first page, the rest is not there.
-        return /^SQLITE_(CORRUPT|IOERR)/.test(e?.code ?? "");
+        // Any other failure to read it (the storage does not answer) says nothing about whose it is.
+        return e?.code === "SQLITE_CORRUPT" || e?.code === "SQLITE_IOERR_SHORT_READ";
     }
 }
 

@@ -24,6 +24,7 @@ let n = 0;
 let file;
 let dir;
 let out;
+let writer;
 
 const add = (i, text = `${MARKER} ${i} ${"x".repeat(2000)}`) =>
     insertMessage({ msgId: `m${i}`, threadId: "t1", senderId: "1", text, timestamp: 1000 + i, type: "text" });
@@ -47,7 +48,7 @@ describe("a copy beside a writer, rollback journal", () => {
         file = getAccountDbPath(id);
         dir = getAccountDir(id);
         out = join(CONFIG_DIR, `copies-${n}`);
-        initDb(file);
+        writer = initDb(file);
         for (let i = 0; i < 150; i++) add(i);
         mkdirSync(out);
         out = join(out, "backup-1.db");
@@ -109,6 +110,57 @@ describe("a copy beside a writer, rollback journal", () => {
         const r = snapshotDatabase(file, out);
         assert.deepEqual([r.method, r.heldMs], ["vacuum", 0]);
         assert.equal(inCopy(out, COUNT), 150);
+    });
+
+    it("a switch to a write-ahead log between two pieces: the copy begins again and has what is only in the log", () => {
+        let switched = false;
+        const r = snapshotDatabase(file, out, {
+            pieceBytes: PIECE,
+            between: () => {
+                if (switched) return;
+                switched = true;
+                assert.equal(writer.pragma("journal_mode = WAL", { simple: true }), "wal");
+                add(1000);
+            },
+        });
+        assert.deepEqual([r.method, r.restarts], ["vacuum", 1]);
+        assert.equal(inCopy(out, COUNT), 151);
+    });
+
+    it("a switch before the first piece is seen too", () => {
+        const exec = writer.constructor.prototype.exec;
+        let done = false;
+        // The first BEGIN of the copy's own connection: after it asked for the mode, before it reads.
+        writer.constructor.prototype.exec = function (sql) {
+            if (sql === "BEGIN" && this !== writer && !done) {
+                done = true;
+                writer.pragma("journal_mode = WAL");
+                add(1000);
+            }
+            return exec.call(this, sql);
+        };
+        try {
+            assert.equal(snapshotDatabase(file, out, { pieceBytes: PIECE }).method, "vacuum");
+        } finally {
+            writer.constructor.prototype.exec = exec;
+        }
+        assert.equal(done, true);
+        assert.equal(inCopy(out, COUNT), 151);
+    });
+
+    it("the journal of a writer that died in a commit is rolled back, and the backup is made", () => {
+        writer.pragma("cache_size = 5");
+        writer.exec("BEGIN");
+        writer.exec("UPDATE messages SET senderName = 'half done'");
+        const [half, journal] = [readFileSync(file), readFileSync(`${file}-journal`)];
+        writer.exec("ROLLBACK");
+        closeDb();
+        assert.ok(journal.length > 0, "the test wrote no journal");
+        writeFileSync(file, half);
+        writeFileSync(`${file}-journal`, journal);
+        assert.throws(() => openDatabase(file, { readonly: true }), { code: "SQLITE_READONLY_ROLLBACK" });
+        assert.equal(copyDatabase(file, out).messages, 150);
+        assert.equal(inCopy(out, "SELECT count(*) FROM messages WHERE senderName = 'half done'"), 0);
     });
 
     it("a backup and a decrypted copy say how long a writer waited, and the decrypted one opens anywhere", () => {

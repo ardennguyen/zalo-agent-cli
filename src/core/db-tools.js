@@ -405,33 +405,22 @@ const PARTIAL = ".partial";
 /** An unfinished copy nobody wrote to for this long is a killed command's. */
 const PARTIAL_STALE_MS = 60 * 60_000;
 
-/** Whether a file is an unfinished copy this account's `db backup` / `db export` wrote. */
+/** Whether a file is an unfinished encrypted copy of this account: its key opens it. */
 function isOwnPartial(path, accountDir) {
-    const state = dbFileState(path);
-    if (state !== "encrypted" && state !== "plaintext") return false;
-    let db;
+    if (dbFileState(path) !== "encrypted") return false;
     try {
-        db =
-            state === "plaintext"
-                ? new Database(path, { readonly: true, fileMustExist: true })
-                : openDatabase(path, { readonly: true, accountDir });
-        // An encrypted one opened with this account's key; a decrypted one must hold this engine's own table.
-        return Boolean(
-            state === "encrypted" ||
-            db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(ROW_MAC_TABLE),
-        );
+        openDatabase(path, { readonly: true, accountDir }).close();
+        return true;
     } catch (e) {
         // Cut off in the middle: the key opened its first page, the rest is not there.
-        return state === "encrypted" && /^SQLITE_(CORRUPT|IOERR)/.test(e?.code ?? "");
-    } finally {
-        db?.close();
+        return /^SQLITE_(CORRUPT|IOERR)/.test(e?.code ?? "");
     }
 }
 
 /**
  * Remove the unfinished copies a killed backup or export of this account left in the target's folder. A backup's file
  * is usually named after its time, so the next one would never meet the last one's leftover by name. Anything that is
- * not provably this account's stays.
+ * not provably this account's stays, a decrypted leftover too (no key says whose it is).
  *
  * @param {string} dir
  * @param {string} accountDir

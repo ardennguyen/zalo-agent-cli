@@ -7,20 +7,23 @@
  *   a check of the SQL text that refuses writes, ATTACH / DETACH, any PRAGMA but a few that only describe the schema
  *   (so `PRAGMA key` / `rekey` never reach the cipher), and the functions that reach outside the database. At most
  *   `limit` rows are returned (the reply says when there were more).
- * - {@link copyDatabase}: `VACUUM INTO` a temporary file next to the target, which SQLite3MC writes encrypted under the
- *   same key (a consistent snapshot, safe beside a daemon that writes), then verified (`quick_check`, the message
- *   count) and renamed into place, created 0600. With `plaintext` the copy is decrypted in place (`PRAGMA rekey = ''`)
+ * - {@link copyDatabase}: a snapshot in a temporary file next to the target, encrypted under the same key
+ *   (./db-copy.js: a daemon goes on writing beside it), then verified (`quick_check`, the message count) and renamed
+ *   into place, created 0600. With `plaintext` the copy is decrypted in place (`PRAGMA rekey = ''`)
  *   before that, and verified again as a plain SQLite file.
  *
  * Hidden chats (src/core/hidden-chats.js) stay hidden here until the PIN is given: with `excludeThreadIds` both work on
  * a copy with every row of those threads removed ({@link stripHiddenThreads}), so no SQL text, however it is written
  * (the search tables, `sqlite_master`, joins), reaches them: they are not in the file it reads.
  *
- * Nothing here writes to the account's database: a running `listen` / `mcp start` keeps writing while it runs (WAL).
+ * Nothing here writes to the account's database: a running `listen` / `mcp start` keeps writing while it runs. In WAL
+ * no read here is in its way. In a rollback journal (network filesystems) a commit waits for the read lock of the moment:
+ * a copy takes it in short pieces, a `db query` holds it for as long as its statement runs.
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { snapshotDatabase } from "./db-copy.js";
 import { Database, dbFileState, openDatabase } from "./sqlite.js";
 import { BLOCK_SHARING_KEY, storedBlockSharing } from "./block-sharing.js";
 import { ROW_MAC_TABLE } from "./row-mac.js";
@@ -325,12 +328,7 @@ function filteredCopy(file, threadIds) {
         for (const s of ["", "-wal", "-shm", "-journal"]) rmSync(path + s, { force: true });
     };
     try {
-        const src = openDatabase(file, { readonly: true });
-        try {
-            src.prepare("VACUUM INTO ?").run(path);
-        } finally {
-            src.close();
-        }
+        snapshotDatabase(file, path);
         chmodSync(path, 0o600);
         const w = openDatabase(path, { accountDir });
         try {
@@ -402,6 +400,66 @@ export function runReadOnlyQuery(file, sql, { limit = null, params = [], exclude
     }
 }
 
+/** The unfinished copy's name. */
+const PARTIAL = ".partial";
+/** An unfinished copy nobody wrote to for this long is a killed command's. */
+const PARTIAL_STALE_MS = 60 * 60_000;
+
+/** Whether a file is an unfinished copy this account's `db backup` / `db export` wrote. */
+function isOwnPartial(path, accountDir) {
+    const state = dbFileState(path);
+    if (state !== "encrypted" && state !== "plaintext") return false;
+    let db;
+    try {
+        db =
+            state === "plaintext"
+                ? new Database(path, { readonly: true, fileMustExist: true })
+                : openDatabase(path, { readonly: true, accountDir });
+        // An encrypted one opened with this account's key; a decrypted one must hold this engine's own table.
+        return Boolean(
+            state === "encrypted" ||
+            db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(ROW_MAC_TABLE),
+        );
+    } catch (e) {
+        // Cut off in the middle: the key opened its first page, the rest is not there.
+        return state === "encrypted" && /^SQLITE_(CORRUPT|IOERR)/.test(e?.code ?? "");
+    } finally {
+        db?.close();
+    }
+}
+
+/**
+ * Remove the unfinished copies a killed backup or export of this account left in the target's folder. A backup's file
+ * is usually named after its time, so the next one would never meet the last one's leftover by name. Anything that is
+ * not provably this account's stays.
+ *
+ * @param {string} dir
+ * @param {string} accountDir
+ * @param {number} [now]
+ * @returns {string[]} the names removed
+ */
+export function sweepPartials(dir, accountDir, now = Date.now()) {
+    const removed = [];
+    let names = [];
+    try {
+        names = readdirSync(dir).filter((name) => name.endsWith(PARTIAL));
+    } catch {
+        return removed;
+    }
+    for (const name of names) {
+        const path = join(dir, name);
+        try {
+            const st = statSync(path);
+            if (!st.isFile() || now - st.mtimeMs < PARTIAL_STALE_MS || !isOwnPartial(path, accountDir)) continue;
+            for (const s of ["", "-wal", "-shm", "-journal"]) rmSync(path + s, { force: true });
+            removed.push(basename(path));
+        } catch {
+            /* another account's, gone already, or not ours to touch */
+        }
+    }
+    return removed;
+}
+
 /**
  * Copy an account's database to `out`: encrypted under the same key (a backup, which opens only with this account's
  * keyring), or with `plaintext` decrypted. Refuses to overwrite a file.
@@ -413,37 +471,33 @@ export function runReadOnlyQuery(file, sql, { limit = null, params = [], exclude
  *   `VACUUM`, so no freed page keeps them); `exportInfo`: an export (not a backup) gets the `export_info` and
  *   `export_hidden_threads` tables ({@link markExport}), `hiddenIds` being the hidden threads it holds;
  *   `leaveOutBlocked`: conversations that block sharing are left out too, and `blockedSharing` says how many (null when
- *   that is not known)
+ *   that is not known); `raw`: false in a process that has the database open for writing (./db-copy.js)
  * @returns {{file: string, bytes: number, encrypted: boolean, keyId: string|null, messages: number, quickCheck: string,
- *   hiddenChats: "excluded"|"included"|null, hiddenThreads: number, blockedSharing?: number|null, ms: number}}
+ *   hiddenChats: "excluded"|"included"|null, hiddenThreads: number, blockedSharing?: number|null, heldMs: number,
+ *   restarts: number, ms: number}}
  */
 export function copyDatabase(
     file,
     out,
-    { plaintext = false, excludeThreadIds = [], exportInfo = null, leaveOutBlocked = false } = {},
+    { plaintext = false, excludeThreadIds = [], exportInfo = null, leaveOutBlocked = false, raw = true } = {},
 ) {
     const target = resolve(out);
     if (!existsSync(file)) throw new Error(`There is no message database for this account yet (${file}).`);
     if (existsSync(target)) throw new Error(`${target} exists: name a new file (nothing was written).`);
     if (!existsSync(dirname(target))) throw new Error(`The folder ${dirname(target)} does not exist.`);
     const accountDir = dirname(resolve(file));
-    const tmp = `${target}.partial`;
+    const tmp = target + PARTIAL;
     const clean = () => {
         for (const s of ["", "-wal", "-shm", "-journal"]) rmSync(tmp + s, { force: true });
     };
     const started = Date.now();
     clean();
+    sweepPartials(dirname(target), accountDir);
     try {
-        const src = openDatabase(file, { readonly: true });
-        let keyId;
-        try {
-            keyId = src.keyId;
-            // A snapshot of one read transaction: a daemon may go on writing meanwhile.
-            src.prepare("VACUUM INTO ?").run(tmp);
-        } finally {
-            src.close();
-        }
+        const { keyId, method, restarts, heldMs } = snapshotDatabase(file, tmp, { raw });
         chmodSync(tmp, 0o600);
+        // An export is for others: the pages of deleted rows a copy of the file as it is brings along are left out.
+        const compact = method !== "vacuum" && Boolean(exportInfo || plaintext);
         /** The conversations that block sharing (./block-sharing.js); null when that is not known. */
         let blocked = null;
         if (excludeThreadIds?.length || exportInfo || leaveOutBlocked) {
@@ -458,7 +512,7 @@ export function copyDatabase(
                     const hiddenIds = (exportInfo.hiddenIds ?? []).filter((id) => !gone.has(bareId(id)));
                     markExport(w, { ...exportInfo, hiddenIds, excluded: Boolean(excludeThreadIds?.length) });
                 }
-                if (out.length) w.exec("VACUUM");
+                if (out.length || compact) w.exec("VACUUM");
             } finally {
                 w.close();
             }
@@ -468,6 +522,7 @@ export function copyDatabase(
             try {
                 // SQLite3MC decrypts (as it encrypts) only out of WAL.
                 w.pragma("journal_mode = DELETE");
+                if (compact && !exportInfo) w.exec("VACUUM");
                 w.pragma("rekey = ''");
             } finally {
                 w.close();
@@ -498,6 +553,9 @@ export function copyDatabase(
             hiddenChats: excludeThreadIds?.length ? "excluded" : exportInfo?.hiddenIds?.length ? "included" : null,
             hiddenThreads: excludeThreadIds?.length ? 0 : new Set((exportInfo?.hiddenIds ?? []).map(bareId)).size,
             ...(leaveOutBlocked && { blockedSharing: blocked === null ? null : blocked.length }),
+            // How a writer beside it fared: the longest one read kept it waiting, and how often the copy began again.
+            heldMs,
+            restarts,
             ms: Date.now() - started,
         };
     } catch (e) {

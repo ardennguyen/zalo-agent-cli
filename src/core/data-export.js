@@ -93,6 +93,7 @@ export function sweepExportTemps(dir) {
  * @param {string} [args.workDir] - where the decrypted temporary copy of a password export is made (the account's
  *   folder by default: private)
  * @param {{N: number, r: number, p: number}} [args.kdf]
+ * @param {boolean} [args.raw] - false in a process that has the database open for writing (./db-copy.js)
  * @returns {Promise<{file: string, bytes: number, encryption: string, messages: number, hiddenChats: string,
  *   hiddenThreads: number, blockedSharing: number|null, kdf?: object}>} `blockedSharing`: how many conversations were
  *   left out because they block sharing, null when that is not known
@@ -106,6 +107,7 @@ export async function buildExport({
     hiddenIds = [],
     workDir,
     kdf,
+    raw = true,
 }) {
     const exportInfo = { hiddenIds: excludeThreadIds.length ? [] : hiddenIds };
     const summary = (r, extra = {}) => ({
@@ -124,6 +126,7 @@ export async function buildExport({
             excludeThreadIds,
             exportInfo,
             leaveOutBlocked: true,
+            raw,
         });
         return summary(r);
     }
@@ -137,7 +140,13 @@ export async function buildExport({
     sweepExportTemps(dir);
     const tmp = join(dir, `${TEMP_PREFIX}${process.pid}-${randomBytes(6).toString("hex")}.db`);
     try {
-        const r = copyDatabase(dbFile, tmp, { plaintext: true, excludeThreadIds, exportInfo, leaveOutBlocked: true });
+        const r = copyDatabase(dbFile, tmp, {
+            plaintext: true,
+            excludeThreadIds,
+            exportInfo,
+            leaveOutBlocked: true,
+            raw,
+        });
         const enc = await encryptExportFile(tmp, out, password, kdf ? { kdf } : {});
         return summary(r, { kdf: enc.kdf });
     } finally {
@@ -323,6 +332,8 @@ export function createExportApi({
                 hiddenIds,
                 workDir: dir,
                 kdf,
+                // This process may be the daemon, with the database open for writing (./db-copy.js).
+                raw: false,
             });
             password = null;
             if ((links.revokeEpoch ?? 0) !== epoch || job.endedBecause) {

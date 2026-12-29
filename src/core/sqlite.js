@@ -28,7 +28,7 @@
  *
  * `serialize()` returns the decrypted database in memory, so it is disabled on every handle opened here (and a test
  * forbids it in src/). `backup()` to a file is refused by SQLite3MC for an encrypted source; `VACUUM INTO` writes an
- * encrypted copy under the same key.
+ * encrypted copy under the same key, in one read transaction (./db-copy.js: what that means for a writer beside it).
  */
 import {
     closeSync,

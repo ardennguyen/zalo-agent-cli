@@ -68,7 +68,7 @@ import {
 import {
     clearSyncState,
     dbUsedBytes,
-    initDb,
+    initDbWhenFree,
     limitBusyWaits,
     getMessageById,
     getPendingSyncGaps,
@@ -402,6 +402,15 @@ export function registerListenCommand(program) {
                 settings: startup,
                 log: (m) => console.error(`[listen] ${m}`),
             });
+            // The cache first, and before the login: a start that has to wait for a database another process holds (a
+            // backup), or that gives up, does not sign in to Zalo again and again.
+            try {
+                await initDbWhenFree(join(accountDir, "zalo.db"), { log: (l) => console.error(`[listen] ${l}`) });
+            } catch (err) {
+                releaseLock(accountDir);
+                error(`Failed to initialize local DB: ${err.message}`);
+                process.exit(1);
+            }
             await gate.enter();
             try {
                 await loginDaemonAccount(activeAcc);
@@ -455,7 +464,6 @@ export function registerListenCommand(program) {
                 mediaLinks.revokeWhere((l) => l.threadId !== null && set.isHidden(l.threadId), "its chat was hidden");
             });
             try {
-                initDb(join(accountDir, "zalo.db"));
                 // Another process that holds the database (a backup) does not stop this loop.
                 limitBusyWaits();
                 info(`Local database initialized at ${accountDir}/zalo.db`);

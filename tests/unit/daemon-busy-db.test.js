@@ -26,6 +26,8 @@ import {
     getSend,
     getSyncState,
     initDb,
+    initDbWhenFree,
+    isDbOpen,
     limitBusyWaits,
     setSyncState,
 } from "../../src/core/db.js";
@@ -35,6 +37,7 @@ import { resetConversationGone, setConversationGoneSink } from "../../src/core/c
 import {
     MAX_WAITING,
     keepForLater,
+    noteLost,
     storeWaiting,
     storeWhenFree,
     untilFree,
@@ -54,6 +57,7 @@ import { BUSY_GAP_REASON, HEARTBEAT_MS, createGapTracker } from "../../src/core/
 import { SyncManager } from "../../src/core/sync.js";
 import { createReadStateSync } from "../../src/core/read-state.js";
 import { sendOnce } from "../../src/core/send-once.js";
+import { tookClientId } from "../../src/zalo/send-watch.js";
 
 assertSandboxed(CONFIG_DIR);
 
@@ -454,14 +458,185 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
             ).msgId,
             "5000000000061",
         );
+        // Read, and answered, while the file is held: never "nothing was sent" for one that went out.
+        assert.equal((await sendOnce(id, () => assert.fail("sent twice"), as)).msgId, "5000000000061");
         letGo();
         // Another process with the same database, before this one could store the answer.
         const { sendOnce: restarted } = await import("../../src/core/send-once.js?ended");
         await new Promise((r) => setTimeout(r, 300));
+        hold();
         assert.match((await restarted(id, () => assert.fail("sent twice"), as)).error, /^SEND_UNSURE/);
+        letGo();
         await settle();
         assert.equal((await sendOnce(id, () => assert.fail("sent twice"), as)).msgId, "5000000000061");
         assert.equal(sent, 1);
+    });
+
+    it("a message Zalo made before it was asked to is never answered as not sent", async () => {
+        const as = {
+            read: (r) => ({ ok: !r.error, body: r, error: r.error ?? null }),
+            repeat: (body) => body,
+            refuse: (error) => ({ error }),
+        };
+        const id = { key: "k3", threadId: PEER, content: "a GIF in chunks" };
+        const upload = async () => {
+            // The answer of a chunk said that the upload made the message; the file is held by now.
+            hold();
+            tookClientId(7, { left: true });
+            tookClientId(7);
+            throw new Error("the line is down");
+        };
+        await assert.rejects(sendOnce(id, upload, as), /the line is down/);
+        assert.match((await sendOnce(id, () => assert.fail("sent twice"), as)).error, /^SEND_UNSURE/);
+        letGo();
+        await settle();
+        assert.equal(getSend(id.key).asked, true);
+    });
+
+    it("what a full disk refuses is not taken for stored", async () => {
+        const db = initDb(getAccountDbPath(ownId));
+        const syncManager = new SyncManager(null, ownId);
+        syncManager.markConnected();
+        const before = getSyncState("lastConnectedAt");
+        const later = Date.now() + 2 * HEARTBEAT_MS;
+        const tracker = createGapTracker({
+            syncManager,
+            reportGap: (from, reason, to) => Boolean(syncManager.recordGap(from, to, reason)),
+            now: () => later,
+        });
+        const full = () => db.pragma(`max_page_count = ${db.pragma("page_count", { simple: true })}`);
+        const big = "x".repeat(200_000);
+        // It waits in line for another process, and then the disk is full.
+        hold();
+        const msg = message("5000000000081", { content: big });
+        const store = (tries) => againWhenBusy(storeLiveMessage(msg, { inOrder: true }), tries, store);
+        store(0);
+        letGo();
+        await new Promise((r) => setTimeout(r, 300));
+        full();
+        storeWaiting();
+        assert.deepEqual([getMessageById("5000000000081"), writesWaiting()], [null, 1], "it stays in line");
+        tracker.heartbeat();
+        assert.equal(getSyncState("lastConnectedAt"), before, "no coverage is claimed over it");
+        assert.equal(tracker.stampLast(), false);
+        db.pragma("max_page_count = 1000000");
+        storeWaiting();
+        assert.ok(getMessageById("5000000000081"));
+        // A handler that catches the refusal itself cannot run twice: the window is noted.
+        full();
+        const swallows = () => {
+            try {
+                setSyncState("big", big);
+            } catch {
+                /* its own log line */
+            }
+        };
+        assert.equal(storeWhenFree("a test", swallows), null);
+        assert.notEqual(writesLostSince(), null);
+        db.pragma("max_page_count = 1000000");
+        tracker.heartbeat();
+        await settle();
+        assert.equal(writesLostSince(), null);
+        assert.deepEqual(
+            getPendingSyncGaps().map((g) => g.reason),
+            [BUSY_GAP_REASON],
+        );
+    });
+
+    it("a gap that left the line unwritten is filed by the next beat", async () => {
+        const filed = [];
+        const syncManager = { markConnected() {}, markDisconnected() {} };
+        let at = Date.now();
+        const tracker = createGapTracker({
+            syncManager,
+            reportGap: (_from, reason) => filed.push(reason),
+            now: () => (at += 2 * HEARTBEAT_MS),
+        });
+        noteLost("a test", "a test");
+        hold();
+        tracker.heartbeat();
+        letGo();
+        const file = getAccountDbPath(ownId);
+        initDb(file).close();
+        storeWaiting();
+        initDb(getAccountDbPath(String(BigInt(ownId) + 1000n)));
+        storeWaiting();
+        assert.deepEqual(filed, []);
+        tracker.heartbeat();
+        assert.deepEqual(filed, [BUSY_GAP_REASON]);
+        initDb(file);
+    });
+
+    it("a handler another database refuses runs once, and does not hold up the line", async () => {
+        let runs = 0;
+        const other = () => {
+            runs++;
+            throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+        };
+        hold();
+        storeWhenFree("a test", other);
+        storeWhenFree("a test", () => setSyncState("after", "1"));
+        letGo();
+        await settle();
+        assert.deepEqual([runs, getSyncState("after"), writesWaiting()], [1, "1", 0]);
+    });
+
+    it("a stop while the socket is down or parked claims nothing up to the stop", () => {
+        const syncManager = new SyncManager(null, ownId);
+        for (const [note, up] of [
+            ["noteDown", "noteUp"],
+            ["noteParking", "noteWake"],
+        ]) {
+            const tracker = createGapTracker({ syncManager, reportGap: () => true });
+            tracker[note]();
+            const stamp = getSyncState("lastConnectedAt");
+            tracker.setStopping();
+            tracker.storeLast();
+            assert.equal(tracker.stampLast(), false, note);
+            assert.equal(getSyncState("lastConnectedAt"), stamp);
+            const back = createGapTracker({ syncManager, reportGap: () => true });
+            back[note]();
+            back[up]();
+            assert.equal(back.stampLast(), true, up);
+        }
+    });
+
+    it("a start beside a reader waits before the login, says so, and then needs the file no more", async () => {
+        const file = getAccountDbPath(ownId);
+        new SyncManager(null, ownId).markConnected();
+        closeDb();
+        const said = [];
+        const log = (l) => said.push(l);
+        hold();
+        await assert.rejects(initDbWhenFree(file, { log, maxMs: 0 }), {
+            code: "SQLITE_BUSY",
+            message: /before logging in/,
+        });
+        assert.equal(isDbOpen(), false);
+        const starting = initDbWhenFree(file, { log, stepMs: 20 });
+        setTimeout(letGo, 1500);
+        const db = await starting;
+        assert.equal(said.filter((l) => /waiting for the message database/.test(l)).length, 1, "said once a minute");
+        assert.match(said.at(-1), /is free/);
+        // The next backup begins during the login: the rest of the start neither ends nor claims anything.
+        limitBusyWaits(WAIT_MS);
+        hold();
+        const syncManager = new SyncManager(null, ownId);
+        assert.ok(took(() => syncManager.getLastConnectedAt()) < WAIT_MS, "no second connection, no schema work");
+        assert.equal(initDb(file), db);
+        const lifecycle = createGapTracker({ syncManager, reportGap: () => true });
+        storeWhenFree(
+            "the start-up coverage",
+            () => syncManager.recordGap(Date.now() - 60_000, Date.now(), "startup-gap"),
+            {
+                always: true,
+            },
+        );
+        lifecycle.noteUp();
+        assert.equal(getPendingSyncGaps().length, 0);
+        letGo();
+        await settle();
+        assert.equal(getPendingSyncGaps().length, 1);
     });
 
     it("a read mark that says nothing new takes no lock", () => {

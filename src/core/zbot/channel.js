@@ -563,6 +563,7 @@ export function createBotChannel({
                     // is handed on when it is stored. A pulled event is not acknowledged and comes again.
                     let later = false;
                     const ran = store.whenFree("a bot's message", put, {
+                        again: true,
                         stored: () => {
                             if (later) handOn({ slug, b, n, fresh });
                         },
@@ -722,7 +723,8 @@ export function createBotChannel({
     /** One write of the bots' own, now or as soon as the database is free. */
     function keep(label, write) {
         if (!store?.whenFree) write();
-        else if (store.whenFree(label, write) === null) throw new Error("too much waits for the database already");
+        else if (store.whenFree(label, write, { again: true }) === null)
+            throw new Error("the database did not take it");
     }
 
     /** Give a bot group the name of the account's own group it is (its group seen sending the same text). */

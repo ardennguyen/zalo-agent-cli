@@ -34,7 +34,7 @@
  *   which is indistinguishable from a real failure.
  */
 
-import { isBusyError } from "./busy-wait.js";
+import { mayPass } from "./busy-wait.js";
 import {
     STOP_STORE_MS,
     lostIsFiled,
@@ -123,7 +123,7 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
                 syncManager.markConnected();
                 done = true;
             } catch (e) {
-                if (!isBusyError(e)) throw e;
+                if (!mayPass(e)) throw e;
             }
         }
         if (!done) lastHeartbeatAt = 0;
@@ -149,7 +149,8 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
                 filingLost = false;
                 reportGap(writesLostSince(), BUSY_GAP_REASON, Math.max(now(), Date.now()));
             },
-            { always: true, stored: lostIsFiled },
+            // Dropped before it ran (its database was closed): the next beat files it.
+            { always: true, stored: lostIsFiled, dropped: () => (filingLost = false) },
         );
     };
     // On-demand presence: the socket was closed on purpose at this time; the window until the wake is planned.
@@ -164,7 +165,7 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
                 syncManager.markDisconnected();
             } catch (e) {
                 // Only a note: the window is known from `downSince`, and after a crash from the last stamp.
-                if (!isBusyError(e)) throw e;
+                if (!mayPass(e)) throw e;
             }
         },
 
@@ -240,11 +241,13 @@ export function createGapTracker({ syncManager, reportGap, setState, deleteState
 
         /**
          * Stamp the moment of the stop, so the next start reports the time since. Not while something still waits, or
-         * was refused: it is lost with this process, and the older stamp makes the next start's gap begin before it.
+         * was refused: it is lost with this process, and the older stamp makes the next start's gap begin before it. Nor
+         * while the socket is down or parked: nothing was heard since, and the next start reports it from the older stamp.
          *
          * @returns {boolean} whether it was stamped
          */
         stampLast() {
+            if (downSince !== null || parkedAt !== null) return false;
             if (writesWaiting() > 0 || writesLostSince() !== null) return false;
             syncManager.markConnected();
             return true;

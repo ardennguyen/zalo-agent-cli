@@ -91,7 +91,7 @@ import { readControls } from "../zalo/queues/control-queue.js";
 import {
     clearSyncState,
     dbUsedBytes,
-    initDb,
+    initDbWhenFree,
     limitBusyWaits,
     runExclusive,
     getMessageById,
@@ -867,6 +867,15 @@ export function registerMCPCommands(program) {
                 settings: startup,
                 log: (m) => console.error(`[mcp] ${m}`),
             });
+            // The cache first, and before the login: a start that has to wait for a database another process holds (a
+            // backup), or that gives up, does not sign in to Zalo again and again.
+            try {
+                await initDbWhenFree(join(accountDir, "zalo.db"), { log: (l) => console.error(`[mcp] ${l}`) });
+            } catch (e) {
+                dropLock();
+                console.error(`[mcp] Failed to initialize local DB: ${e.message}`);
+                process.exit(1);
+            }
             // Kicked, yielded or signed out when its daemon last ran, and not taken back since (owner, 2026-12-09): this
             // start (a rebuild, a crash, a reboot) logs in to nothing and opens no Zalo connection; the daemon serves
             // its port, its status and its Zalo Bots (notice-only) until an explicit take-back (src/core/kick-marker.js).
@@ -937,7 +946,6 @@ export function registerMCPCommands(program) {
                 }
             }
             try {
-                initDb(join(accountDir, "zalo.db"));
                 // Another process that holds the database (a backup) does not stop this loop.
                 limitBusyWaits();
                 console.error(`[mcp] Local cache: ${join(accountDir, "zalo.db")}`);

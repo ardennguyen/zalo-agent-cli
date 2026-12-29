@@ -29,6 +29,20 @@ export const PROBE_EVERY_MS = 250;
  */
 export const isBusyError = (e) => /^SQLITE_BUSY/.test(e?.code ?? "");
 
+/** The storage did not take the write: the disk is full, the file cannot be written or reached. It may take it later. */
+const isStorageError = (e) => /^SQLITE_(FULL|IOERR|READONLY|CANTOPEN|NOMEM|PROTOCOL)/.test(e?.code ?? "");
+/** The database itself is damaged: trying again does not help. */
+const isDamage = (e) => /^SQLITE_(CORRUPT|NOTADB)/.test(e?.code ?? "");
+
+/**
+ * Whether a write failed for a reason that may pass (a held database, a full disk, a storage that is away), so that it
+ * can be stored later and must not be taken for handled.
+ *
+ * @param {any} e
+ * @returns {boolean}
+ */
+export const mayPass = (e) => isBusyError(e) || isStorageError(e);
+
 /** Busy for another reason than a held file: the transaction read an older state of a write-ahead log. */
 const isStaleRead = (e) => e?.code === "SQLITE_BUSY_SNAPSHOT";
 
@@ -43,9 +57,11 @@ function heldError() {
  *
  * @param {import("better-sqlite3-multiple-ciphers").Database} db - before its first statement is prepared
  * @param {{now?: () => number}} [o]
- * @returns {{limit: (waitMs?: number) => void, held: () => boolean, free: () => boolean}} `held`: the last write was
+ * @returns {{limit: (waitMs?: number) => void, held: () => boolean, free: () => boolean,
+ *   faults: () => {count: number, damaged: boolean}}} `held`: the last write was
  *   refused, and none went in since; `free`: whether a write goes in now. Found held, it is a short try, and none at all
- *   right after the last one, limited or not
+ *   right after the last one, limited or not; `faults`: how many writes the storage refused, also those whose error a
+ *   caller caught, and whether the last said that the file is damaged
  */
 export function installBusyWaits(db, { now = Date.now } = {}) {
     let waitMs = 0; // 0: not limited
@@ -66,8 +82,23 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
         return true;
     };
 
+    const faults = { count: 0, damaged: false };
+    /** Run a write, and count a refusal of the storage. */
+    const counted = (fn) => {
+        try {
+            return fn();
+        } catch (e) {
+            if (isStorageError(e) || isDamage(e)) {
+                faults.count++;
+                faults.damaged = isDamage(e);
+            }
+            throw e;
+        }
+    };
+
     /** Run one write: a statement of its own, or a whole transaction (`exclusive`: it had to have the file). */
-    const write = (fn, exclusive = false) => {
+    const write = (plain, exclusive = false) => {
+        const fn = () => counted(plain);
         // Inside a transaction the lock is this connection's already.
         if (db.inTransaction) return fn();
         if (!waitMs) {
@@ -150,6 +181,7 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
         },
         held: () => held,
         free,
+        faults: () => ({ ...faults }),
     };
 }
 

@@ -2779,6 +2779,8 @@ to keep them:
 - On POSIX, closing **any** descriptor of a file drops every lock the process has on it. So a database this process has
   open is never read, copied or hashed beside SQLite: `hasOpenConnection()` (`src/core/sqlite.js`) says whether it has.
   `initDb()` of the open file returns the open connection.
+- A write the storage refuses (a full disk) is not "busy" but waits the same way: `mayPass()`. A handler that catches the
+  error itself is found out by `storageFaults()`; it cannot run twice, so its window is noted as lost and becomes a gap.
 - The net under uncaught BUSY errors goes up when the start is over: a daemon that is busy at its start must end.
 - A reader takes its lock in steps (`src/core/db-copy.js` for the copy, `verifyRows`): between two statements a waiting
   writer goes first, since SQLite lets no new reader in once a writer waits. The online backup API is no way out: the

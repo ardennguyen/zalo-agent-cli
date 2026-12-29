@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { isOpenOn, openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
 import { assertLeaseCurrent } from "./fleet-lease.js";
 import { albumOf } from "./album.js";
-import { DAEMON_WRITE_WAIT_MS, installBusyWaits } from "./busy-wait.js";
+import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
@@ -108,10 +108,12 @@ function addColumn(table, column) {
  * no second one, no schema work that would have to wait for another process.
  *
  * @param {string} dbPath
+ * @param {{freeFirst?: boolean}} [o] - `freeFirst`: ask for the file before the schema work, so that one another process
+ *   holds is found out at once (`SQLITE_BUSY`, {@link initDbWhenFree}) and not after a wait per statement
  * @returns {import("better-sqlite3-multiple-ciphers").Database}
  * @throws {import("./keystore/container.js").KeystoreError} when the database's key cannot be had (fail closed)
  */
-export function initDb(dbPath) {
+export function initDb(dbPath, { freeFirst = false } = {}) {
     if (isOpenOn(db, dbPath)) {
         // After a rekey in this process the keys are read anew.
         const keyId = rowMacKeys?.keyId;
@@ -119,7 +121,7 @@ export function initDb(dbPath) {
     }
     const before = db;
     try {
-        return openAndUpgrade(dbPath);
+        return openAndUpgrade(dbPath, freeFirst);
     } catch (e) {
         // Never a connection whose schema was left half done.
         if (db !== before) {
@@ -131,7 +133,57 @@ export function initDb(dbPath) {
     }
 }
 
-function openAndUpgrade(dbPath) {
+/** How long a start asks for the file before it says that another process holds it. */
+const FREE_TRY_MS = 1000;
+/** How long a start waits for a database another process holds, before it ends (and is started again, to wait again). */
+const START_WAIT_MS = 30 * 60_000;
+
+/**
+ * {@link initDb} for a daemon's start: while another process holds the database (a backup reads it on a network
+ * filesystem) it waits, and says so, instead of ending. To be called before the login, so that a start that has to wait,
+ * or gives up, does not log in for nothing.
+ *
+ * @param {string} dbPath
+ * @param {{log?: (line: string) => void, maxMs?: number, stepMs?: number}} [o]
+ * @returns {Promise<import("better-sqlite3-multiple-ciphers").Database>}
+ * @throws {Error} `SQLITE_BUSY` when it was still held after `maxMs`
+ */
+export async function initDbWhenFree(
+    dbPath,
+    { log = (l) => console.error(l), maxMs = START_WAIT_MS, stepMs = 2000 } = {},
+) {
+    const began = Date.now();
+    let said = 0;
+    for (;;) {
+        try {
+            const opened = initDb(dbPath, { freeFirst: true });
+            if (said) log(`the message database is free after ${Math.round((Date.now() - began) / 1000)} s: starting`);
+            return opened;
+        } catch (e) {
+            if (!isBusyError(e)) throw e;
+            const waited = Date.now() - began;
+            if (waited >= maxMs) {
+                throw Object.assign(
+                    new Error(
+                        `another process has held the message database (${dbPath}) for ${Math.round(waited / 1000)} s ` +
+                            "(a backup, an export or a check?): the start gave up before logging in",
+                    ),
+                    { code: e.code, cause: e },
+                );
+            }
+            if (!said || Date.now() - said >= 60_000) {
+                said = Date.now();
+                log(
+                    `waiting for the message database: another process holds it (a backup, an export or a check of ` +
+                        `${dbPath}?). No login until it is free; the start gives up after ${Math.round(maxMs / 60_000)} min`,
+                );
+            }
+            await new Promise((r) => setTimeout(r, stepMs));
+        }
+    }
+}
+
+function openAndUpgrade(dbPath, freeFirst) {
     // A fresh login has no accounts/<ownId>/ yet: only a daemon taking its
     // lock (lock.js) used to create it, so every command that opened the
     // cache before a listener had ever run crashed (sync-cloud, live
@@ -144,6 +196,13 @@ function openAndUpgrade(dbPath) {
     // A daemon opens the file more than once (SyncManager does too): the limit is the process's, not one connection's.
     applyBusyLimit();
     dbGeneration++;
+    if (freeFirst) {
+        const usual = db.pragma("busy_timeout", { simple: true });
+        db.pragma(`busy_timeout = ${FREE_TRY_MS}`);
+        db.exec("BEGIN EXCLUSIVE");
+        db.exec("COMMIT");
+        db.pragma(`busy_timeout = ${usual}`);
+    }
     // Row MACs (./row-mac.js): the triggers that keep them call this function, so it is registered before any
     // statement below that could fire one.
     rowMacKeys = rowMacKeysFor(dbPath);
@@ -1126,6 +1185,9 @@ function applyBusyLimit() {
 export function databaseFree() {
     return db?.open ? busyWaits.free() : true;
 }
+
+/** What the storage refused of this process's writes to the database so far (./busy-wait.js). */
+export const storageFaults = () => (db?.open ? busyWaits.faults() : { count: 0, damaged: false });
 
 /** The file of the open database; null without one. */
 export const openDatabaseFile = () => (db?.open ? db.name : null);

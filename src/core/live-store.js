@@ -45,8 +45,8 @@ import {
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { isPinEvent } from "../zalo/listener/friend-events.js";
 import { stepPause } from "./sync-v2/slices.js";
-import { isBusyError as isBusy } from "./busy-wait.js";
-import { AGAIN_MS, behindOthers, keepForLater, storeWhenFree, untilFree, whenFree } from "./busy-writes.js";
+import { isBusyError as isBusy, mayPass } from "./busy-wait.js";
+import { AGAIN_MS, behindOthers, keepForLater, noteLost, storeWhenFree, untilFree, whenFree } from "./busy-writes.js";
 import { emitConversationGone } from "./conversation-gone.js";
 import { resolveCurrentUserNames } from "./current-user-names.js";
 import { aliasSnapshot, nameFor, profileNamesFor } from "./contact-names.js";
@@ -166,7 +166,7 @@ function dropMediaFile(localPath) {
  *   removedBy: string|null}>, told?: boolean}>}
  */
 const waiting = new Map();
-const failure = (e) => ({ stored: false, reason: e.message, ...(isBusy(e) && { busy: true }) });
+const failure = (e) => ({ stored: false, reason: e.message, ...(mayPass(e) && { busy: true }) });
 const isSameId = (a, b) => Boolean(a) && Boolean(b) && String(a) !== "0" && String(a) === String(b);
 
 /** Apply the removals a waiting message collected to its row, just stored; whether the message is removed. */
@@ -248,7 +248,7 @@ function applyRemoval(target, reason, at, removedBy = null) {
  * @param {boolean} [opts.inOrder] - from a listener that hands a busy result to {@link againWhenBusy}: nothing is stored
  *   ahead of what already waits for the database
  * @returns {{stored: boolean, info?: object, reason?: string, busy?: boolean, msg?: object, removed?: boolean}}
- *   `busy`: another writer held the database too long; the message is lost unless it is stored again
+ *   `busy`: another writer held the database too long, or the storage took no write; the message is lost unless it is stored again
  *   ({@link againWhenBusy}). `removed`: it was recalled or deleted while it waited; nobody is to hear of it
  */
 export function storeLiveMessage(msg, opts = {}) {
@@ -284,6 +284,7 @@ export function storeLiveMessage(msg, opts = {}) {
     } catch (e) {
         const failed = failure(e);
         if (failed.busy) return { ...failed, msg };
+        if (/^SQLITE_(CORRUPT|NOTADB)/.test(e?.code ?? "")) noteLost("a live message", failed.reason);
         if (isRetry) waiting.delete(msgId);
         return failed;
     }
@@ -316,7 +317,12 @@ export function againWhenBusy(result, tries, again, waitMs = AGAIN_MS) {
     const run = () => {
         if (waiting.get(msgId)?.told) {
             // A removal that came after the catch-up told of it is still to be applied; busy, and it is tried again.
-            runInTransaction(() => applyWaitingRemovals(msgId));
+            try {
+                runInTransaction(() => applyWaitingRemovals(msgId));
+            } catch (e) {
+                if (mayPass(e)) return false;
+                throw e;
+            }
             waiting.delete(msgId);
         } else again(tries + 1);
         return true;

@@ -107,6 +107,11 @@ const NOT_RECORDED =
     "SEND_NOT_STARTED: the message database is in use by another process, and a message with a `clientId` is sent only " +
     "once that is recorded. Nothing was sent: try again with the same `clientId`.";
 
+/** The same when not even the earlier record could be read: whether an earlier call sent it is not known. */
+const NOT_READ =
+    "SEND_NOT_STARTED: the message database is in use by another process, so it cannot be told whether this `clientId` was " +
+    "sent before. This call sent nothing: try again with the same `clientId`.";
+
 /** A record that must be on disk before the send goes on; the send ends here when it cannot be written. */
 function putNow(key, rec) {
     try {
@@ -158,23 +163,38 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
         refuse(
             "CLIENT_ID_USED: this `clientId` belongs to another message; give each message its own. Nothing was sent.",
         );
-    // Not for what others wait to store: a send's record has nothing to do with it.
-    if (!(await untilFree({ maxMs: FREE_WAIT_MS, others: false }))) return refuse(NOT_RECORDED);
-    for (let live; (live = running.get(key));) {
-        if (!mine(live)) return other();
-        await live.done;
+    /** The answer of an earlier send with the id; null when there is none (or it never left). */
+    const earlier = async () => {
+        for (let live; (live = running.get(key));) {
+            if (!mine(live)) return { reply: other() };
+            await live.done;
+        }
+        const before = store.get(key);
+        if (!before || before.at < now() - SEND_ONCE_MS) return null;
+        if (!mine(before)) return { reply: other() };
+        if (before.state === "done") return { reply: repeat({ ...before.reply, repeated: true }) };
+        if (before.state === "failed") return { reply: refuse(before.reply.error, before.reply.data) };
+        return before.asked ? { reply: settle(key, before, { repeat, refuse }) } : null;
+    };
+    // Read first: a held database can still be read, and a message that went out is never answered "nothing was sent".
+    let known = null;
+    let unread = null;
+    try {
+        known = await earlier();
+    } catch (e) {
+        if (!isBusyError(e)) throw e;
+        unread = e;
     }
+    if (known) return known.reply;
+    // Only a new record needs the file. Not for what others wait to store: it has nothing to do with it.
+    if (!(await untilFree({ maxMs: FREE_WAIT_MS, others: false }))) return refuse(unread ? NOT_READ : NOT_RECORDED);
+    // Another call with the id may have come meanwhile.
+    known = await earlier();
+    if (known) return known.reply;
     try {
         store.sweep(now() - SEND_ONCE_MS);
     } catch (e) {
         if (!isBusyError(e)) throw e; // swept by a later send
-    }
-    const before = store.get(key);
-    if (before) {
-        if (!mine(before)) return other();
-        if (before.state === "done") return repeat({ ...before.reply, repeated: true });
-        if (before.state === "failed") return refuse(before.reply.error, before.reply.data);
-        if (before.asked) return settle(key, before, { repeat, refuse });
     }
     const rec = {
         threadId: String(threadId),
@@ -200,11 +220,11 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
             },
             failed: (e, out = 0, asked = null) => (failure = { e, out, asked }),
         };
-        const note = (clientId) => {
+        const note = (clientId, { left = false } = {}) => {
             const ids = [...new Set([...rec.ids, String(clientId)])];
             // Before the first request: a process that ends right after it must not send the message again. The ids of
-            // further parts only help to find them.
-            if (rec.asked) later(key, { ...rec, ids });
+            // further parts only help to find them. What left already is noted, never refused.
+            if (rec.asked || left) later(key, { ...rec, ids, asked: true });
             else putNow(key, { ...rec, ids, asked: true });
             Object.assign(rec, { ids, asked: true });
         };

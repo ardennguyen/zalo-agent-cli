@@ -45,6 +45,7 @@ import {
     uploadMethods,
     uploadSettings,
 } from "../../src/zalo/api/upload.js";
+import { watchClientIds } from "../../src/zalo/send-watch.js";
 import { watchUploads } from "../../src/zalo/upload-watch.js";
 import { startFakeSocket } from "../helpers/fake-zalo/socket.js";
 import { controlBody } from "../helpers/fake-zalo/sync.js";
@@ -1039,6 +1040,22 @@ describe("wire: attachments", () => {
                 assert.equal(r.whole, false, `${path}: never told as sent`);
                 assert.deepEqual([r.partial.began, r.partial.unsure, r.sent], [false, false, []], path);
             }
+        });
+
+        it("a chunk that made the message is told as one that left: nobody may stop the send then", async () => {
+            const told = [];
+            const run = await watchClientIds(
+                (_id, o) => told.push(Boolean(o?.left)),
+                () =>
+                    runOwn(wire, "sendMessage", [{ msg: "", attachments: [made.bigGif] }, USER, 0], {
+                        replies: {
+                            ...replies(),
+                            "/gif": () => ({ data: { msgId: gifMsgIdOf("big.gif"), isFinish: 1 } }),
+                        },
+                    }),
+            );
+            assert.equal(run.error, null);
+            assert.deepEqual(told, [true, false], "the early finish, then the last chunk");
         });
 
         it("in a GIF's chunk before its last: nothing was sent", async () => {

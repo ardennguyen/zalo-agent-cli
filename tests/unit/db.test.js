@@ -17,6 +17,7 @@ import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+    closeDb,
     initDb,
     insertMessage,
     getMessages,
@@ -45,6 +46,8 @@ const ROOT = mkdtempSync(join(tmpdir(), "zalo-db-test-"));
  */
 const opened = [];
 function open(path) {
+    // The same file while it is open is the same connection (initDb), and no schema work.
+    closeDb();
     const handle = initDb(path);
     opened.push(handle);
     return handle;

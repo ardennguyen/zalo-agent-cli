@@ -2776,6 +2776,9 @@ to keep them:
   `clientId`) is never put in that line: the send is refused.
 - Waiting inside SQLite stops the event loop, so with a rollback journal `src/core/busy-wait.js` lets a daemon wait 2 s once
   and then makes writes fail at once until one goes in (a 50 ms try every 250 ms). In WAL a write keeps its 5 s.
+- On POSIX, closing **any** descriptor of a file drops every lock the process has on it. So a database this process has
+  open is never read, copied or hashed beside SQLite: `hasOpenConnection()` (`src/core/sqlite.js`) says whether it has.
+  `initDb()` of the open file returns the open connection.
 - The net under uncaught BUSY errors goes up when the start is over: a daemon that is busy at its start must end.
 - A reader takes its lock in steps (`src/core/db-copy.js` for the copy, `verifyRows`): between two statements a waiting
   writer goes first, since SQLite lets no new reader in once a writer waits. The online backup API is no way out: the

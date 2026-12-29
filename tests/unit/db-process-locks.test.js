@@ -3,8 +3,8 @@
  *
  * On POSIX a process that closes any descriptor of a file loses every lock it holds on it, and SQLite does not notice.
  * A daemon that opened its database a second time and looked at the file's first bytes with a descriptor of its own did
- * that: the next command took itself for the last user, wrote the log back and deleted it, and the daemon went on
- * writing into a deleted file; in a rollback journal a transaction under way was taken for a dead one and rolled back.
+ * that: in a rollback journal another process could then write into a transaction that was under way. With a write-ahead
+ * log the lock was lost as well; the SQLite bundled here still does not delete the log then, older ones do.
  */
 import { assertSandboxed } from "../helpers/sandbox.js";
 import { afterEach, describe, it } from "node:test";

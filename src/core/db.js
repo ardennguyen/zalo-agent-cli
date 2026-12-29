@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { dirname } from "node:path";
-import { openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
+import { isOpenOn, openDatabase, openWriterConnection, writerSecretsOf } from "./sqlite.js";
 import { assertLeaseCurrent } from "./fleet-lease.js";
 import { albumOf } from "./album.js";
 import { DAEMON_WRITE_WAIT_MS, installBusyWaits } from "./busy-wait.js";
@@ -104,11 +104,34 @@ function addColumn(table, column) {
  * Open (creating if needed) the account's message cache and bring its schema up to date. The account is the folder
  * the file is in (`accounts/<ownId>/zalo.db`): its key comes from that account's keyring.
  *
+ * The same database again (a daemon's start, then its SyncManager, then every restore) is the connection that is open:
+ * no second one, no schema work that would have to wait for another process.
+ *
  * @param {string} dbPath
  * @returns {import("better-sqlite3-multiple-ciphers").Database}
  * @throws {import("./keystore/container.js").KeystoreError} when the database's key cannot be had (fail closed)
  */
 export function initDb(dbPath) {
+    if (isOpenOn(db, dbPath)) {
+        // After a rekey in this process the keys are read anew.
+        const keyId = rowMacKeys?.keyId;
+        if (keyId && rowMacKeysFor(dbPath).keyId === keyId) return db;
+    }
+    const before = db;
+    try {
+        return openAndUpgrade(dbPath);
+    } catch (e) {
+        // Never a connection whose schema was left half done.
+        if (db !== before) {
+            db.close();
+            db = undefined;
+            dbGeneration++;
+        }
+        throw e;
+    }
+}
+
+function openAndUpgrade(dbPath) {
     // A fresh login has no accounts/<ownId>/ yet: only a daemon taking its
     // lock (lock.js) used to create it, so every command that opened the
     // cache before a listener had ever run crashed (sync-cloud, live

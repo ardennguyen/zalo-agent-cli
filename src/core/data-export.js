@@ -93,7 +93,7 @@ export function sweepExportTemps(dir) {
  * @param {string} [args.workDir] - where the decrypted temporary copy of a password export is made (the account's
  *   folder by default: private)
  * @param {{N: number, r: number, p: number}} [args.kdf]
- * @param {boolean} [args.raw] - false in a process that has the database open for writing (./db-copy.js)
+ * @param {boolean} [args.raw] - as for ./db-copy.js `snapshotDatabase`
  * @returns {Promise<{file: string, bytes: number, encryption: string, messages: number, hiddenChats: string,
  *   hiddenThreads: number, blockedSharing: number|null, kdf?: object}>} `blockedSharing`: how many conversations were
  *   left out because they block sharing, null when that is not known
@@ -107,7 +107,7 @@ export async function buildExport({
     hiddenIds = [],
     workDir,
     kdf,
-    raw = true,
+    raw,
 }) {
     const exportInfo = { hiddenIds: excludeThreadIds.length ? [] : hiddenIds };
     const summary = (r, extra = {}) => ({

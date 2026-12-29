@@ -7,7 +7,16 @@
 import { assertSandboxed } from "../helpers/sandbox.js";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    readdirSync,
+    rmSync,
+    truncateSync,
+    utimesSync,
+    writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
 import { closeDb, initDb, insertMessage, setSyncState, verifyMessageRows } from "../../src/core/db.js";
@@ -63,6 +72,7 @@ describe("a copy beside a writer, rollback journal", () => {
     it("a writer commits between two pieces; the copy begins again and is whole", () => {
         let wrote = 0;
         const r = snapshotDatabase(file, out, {
+            raw: true,
             pieceBytes: PIECE,
             between: (copied, attempt) => {
                 if (attempt > 0 || copied < 4 * PIECE || wrote) return;
@@ -80,6 +90,7 @@ describe("a copy beside a writer, rollback journal", () => {
     it("a commit that changes only a row the copy has already passed is noticed too", () => {
         let wrote = false;
         const r = snapshotDatabase(file, out, {
+            raw: true,
             pieceBytes: PIECE,
             between: () => {
                 if (!wrote) setSyncState("late", 1);
@@ -92,7 +103,11 @@ describe("a copy beside a writer, rollback journal", () => {
 
     it("a writer that never pauses is held once, for one read of the file", () => {
         let wrote = 0;
-        const r = snapshotDatabase(file, out, { pieceBytes: PIECE, between: () => setSyncState("beat", ++wrote) });
+        const r = snapshotDatabase(file, out, {
+            raw: true,
+            pieceBytes: PIECE,
+            between: () => setSyncState("beat", ++wrote),
+        });
         assert.deepEqual([r.method, r.restarts], ["held", COPY_TRIES]);
         assert.ok(wrote >= COPY_TRIES);
         assert.equal(inCopy(out, "SELECT value FROM sync_state WHERE key = 'beat'"), String(wrote));
@@ -100,6 +115,7 @@ describe("a copy beside a writer, rollback journal", () => {
 
     it("a daemon's process, which has the database open for writing, copies through SQLite alone", () => {
         assert.equal(snapshotDatabase(file, out, { raw: false }).method, "vacuum");
+        assert.equal(snapshotDatabase(file, `${out}.2`).method, "vacuum", "found out by itself");
         assert.equal(inCopy(out, COUNT), 150);
     });
 
@@ -107,7 +123,7 @@ describe("a copy beside a writer, rollback journal", () => {
         closeDb();
         process.env[SQLITE_JOURNAL_ENV] = "wal";
         initDb(file);
-        const r = snapshotDatabase(file, out);
+        const r = snapshotDatabase(file, out, { raw: true });
         assert.deepEqual([r.method, r.heldMs], ["vacuum", 0]);
         assert.equal(inCopy(out, COUNT), 150);
     });
@@ -115,6 +131,7 @@ describe("a copy beside a writer, rollback journal", () => {
     it("a switch to a write-ahead log between two pieces: the copy begins again and has what is only in the log", () => {
         let switched = false;
         const r = snapshotDatabase(file, out, {
+            raw: true,
             pieceBytes: PIECE,
             between: () => {
                 if (switched) return;
@@ -140,7 +157,7 @@ describe("a copy beside a writer, rollback journal", () => {
             return exec.call(this, sql);
         };
         try {
-            assert.equal(snapshotDatabase(file, out, { pieceBytes: PIECE }).method, "vacuum");
+            assert.equal(snapshotDatabase(file, out, { raw: true, pieceBytes: PIECE }).method, "vacuum");
         } finally {
             writer.constructor.prototype.exec = exec;
         }
@@ -164,10 +181,10 @@ describe("a copy beside a writer, rollback journal", () => {
     });
 
     it("a backup and a decrypted copy say how long a writer waited, and the decrypted one opens anywhere", () => {
-        const r = copyDatabase(file, out);
+        const r = copyDatabase(file, out, { raw: true });
         assert.deepEqual([r.messages, r.quickCheck, r.restarts, r.encrypted], [150, "ok", 0, true]);
         assert.ok(Number.isInteger(r.heldMs));
-        const plain = copyDatabase(file, `${out}.plain.db`, { plaintext: true });
+        const plain = copyDatabase(file, `${out}.plain.db`, { plaintext: true, raw: true });
         assert.equal(plain.messages, 150);
         const db = new Database(plain.file, { readonly: true });
         assert.equal(db.prepare(COUNT).pluck().get(), 150);
@@ -188,17 +205,17 @@ describe("a copy beside a writer, rollback journal", () => {
             return path;
         };
         const cut = left("backup-0.db.partial", (p) => {
-            snapshotDatabase(file, p);
+            snapshotDatabase(file, p, { raw: true });
             truncateSync(p, 64 * 1024);
         });
-        const whole = left("backup-00.db.partial", (p) => snapshotDatabase(file, p));
+        const whole = left("backup-00.db.partial", (p) => snapshotDatabase(file, p, { raw: true }));
         const foreign = left("film.partial", (p) => writeFileSync(p, Buffer.alloc(9000, 7)));
         const fresh = join(folder, "running.db.partial");
-        snapshotDatabase(file, fresh);
+        snapshotDatabase(file, fresh, { raw: true });
         const other = getAccountDbPath(String(BigInt(OWN) + 50n + BigInt(n)));
         closeDb();
         initDb(other);
-        const theirs = left("other.db.partial", (p) => snapshotDatabase(other, p));
+        const theirs = left("other.db.partial", (p) => snapshotDatabase(other, p, { raw: true }));
 
         copyDatabase(file, out);
         assert.deepEqual([cut, whole].map(existsSync), [false, false]);

@@ -22,8 +22,8 @@
  * SQLite's own online backup cannot do this here: its target would have to be keyed, and the driver opens it plain.
  *
  * Reading the file beside SQLite has one trap: on POSIX, closing any descriptor of a file drops every lock the process
- * holds on it. So the descriptor is closed only after the connection, and a process that has the database open for
- * writing (a daemon) must not use this: it passes `raw: false`.
+ * holds on it. So the descriptor is closed only after the connection, and in a process that has the database open (a
+ * daemon) the copy is made by SQLite (`VACUUM INTO`).
  */
 import {
     closeSync,
@@ -37,7 +37,7 @@ import {
     writeSync,
 } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { openDatabase } from "./sqlite.js";
+import { hasOpenConnection, openDatabase } from "./sqlite.js";
 
 /** What is read under one lock. */
 export const PIECE_BYTES = 8 * 1024 * 1024;
@@ -132,7 +132,8 @@ function copyPieces({ from, to, pageSize, pieceBytes, lock, between }) {
  * @param {string} file - `accounts/<ownId>/zalo.db`
  * @param {string} out - must not exist
  * @param {{raw?: boolean, pieceBytes?: number, tries?: number, between?: (copied: number, attempt: number) => void}} [o] -
- *   `raw`: false in a process that has the database open for writing; `pieceBytes`, `tries` and `between` (called
+ *   `raw`: whether the file may be read beside SQLite; unset, when this process does not have the database open (true
+ *   where it has is for tests); `pieceBytes`, `tries` and `between` (called
  *   without a lock, after each piece) are for tests
  * @returns {{keyId: string, method: "vacuum"|"pieces"|"held", restarts: number, heldMs: number}} `heldMs`: the longest
  *   a writer could have been kept waiting by one read; 0 where a reader keeps nobody waiting
@@ -151,7 +152,11 @@ export function snapshotDatabase(file, out, o = {}) {
     }
 }
 
-function snapshot(file, out, { raw = true, pieceBytes = PIECE_BYTES, tries = COPY_TRIES, between } = {}) {
+function snapshot(
+    file,
+    out,
+    { raw = !hasOpenConnection(file), pieceBytes = PIECE_BYTES, tries = COPY_TRIES, between } = {},
+) {
     if (existsSync(out)) throw new Error(`${out} exists: nothing was copied.`);
     let from = null;
     let to = null;

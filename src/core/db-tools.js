@@ -461,7 +461,7 @@ export function sweepPartials(dir, accountDir, now = Date.now()) {
  *   `VACUUM`, so no freed page keeps them); `exportInfo`: an export (not a backup) gets the `export_info` and
  *   `export_hidden_threads` tables ({@link markExport}), `hiddenIds` being the hidden threads it holds;
  *   `leaveOutBlocked`: conversations that block sharing are left out too, and `blockedSharing` says how many (null when
- *   that is not known); `raw`: false in a process that has the database open for writing (./db-copy.js)
+ *   that is not known); `raw`: as for ./db-copy.js `snapshotDatabase`
  * @returns {{file: string, bytes: number, encrypted: boolean, keyId: string|null, messages: number, quickCheck: string,
  *   hiddenChats: "excluded"|"included"|null, hiddenThreads: number, blockedSharing?: number|null, heldMs: number,
  *   restarts: number, ms: number}}
@@ -469,7 +469,7 @@ export function sweepPartials(dir, accountDir, now = Date.now()) {
 export function copyDatabase(
     file,
     out,
-    { plaintext = false, excludeThreadIds = [], exportInfo = null, leaveOutBlocked = false, raw = true } = {},
+    { plaintext = false, excludeThreadIds = [], exportInfo = null, leaveOutBlocked = false, raw } = {},
 ) {
     const target = resolve(out);
     if (!existsSync(file)) throw new Error(`There is no message database for this account yet (${file}).`);

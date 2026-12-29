@@ -23,6 +23,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   speed. The check and an export's changes run on the copy. `--json` says `heldMs` (the longest one read could keep a write waiting) and `restarts`. A backup made this way keeps the file's free
   pages, so it can be larger than before. An export a running daemon makes itself still holds the file as long as before.
 - **A backup of an account whose daemon was killed in the middle of a commit is made** where the database keeps a rollback journal: it failed until the daemon ran again.
+- **A daemon keeps its locks on its message database (macOS and Linux).** It opened the file a second time at its start and read its first bytes with a descriptor of its own; closing that dropped
+  every lock of the process. With a rollback journal (a network filesystem) another process could then write into a transaction that was under way, or roll it back. With a write-ahead log a program with
+  an older SQLite could delete the log the daemon was writing. The database is opened once, and a file the process has open is never opened beside SQLite.
 - **What a killed backup left (`<file>.partial`) is removed** by the account's next backup or export into the same folder, whatever its name, when it is an hour old and opens with the account's key.
 - **`db verify` reads in steps,** so a daemon beside it goes on writing (with `--thread` it reads that conversation at once).
 - **A new version's column that cannot be added because another process holds the database fails the opening,** instead of running without it.

@@ -485,6 +485,7 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
         const file = getAccountDbPath(ownId);
         const db = initDb(file);
         db.exec("ALTER TABLE reactions DROP COLUMN seen");
+        db.close();
         hold();
         assert.throws(() => initDb(file), { code: "SQLITE_BUSY" });
         letGo();

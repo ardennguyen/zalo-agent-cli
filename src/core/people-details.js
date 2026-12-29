@@ -69,6 +69,92 @@ export const avatarOf = (p) => text(p?.avatar);
  */
 export const isBusiness = (p) => Number(p?.bizPkg?.pkgId) > 0 && Boolean(p.bizPkg.label);
 
+/** An address a client may show; http and https only. */
+const address = (v) => (/^https?:\/\//i.test(String(v ?? "").trim()) ? String(v).trim() : null);
+
+/** The value of one line of an Official Account's own card (`{label, value, icon}`). */
+const lineOf = (v) => text(v?.value);
+
+/**
+ * What an Official Account says about itself, and whether it takes messages. Null for anyone else.
+ *
+ * `noMessages`: writing to it is not possible now; `text` is Zalo's own words by language when it sent some, `type` its
+ * number for the reason (0 to 3).
+ *
+ * @param {object|null|undefined} p - a person Zalo describes
+ * @returns {{category: string|null, address: string|null, hotline: string|null, openTime: string|null,
+ *   website: string|null, description: string|null, noMessages: {type: number, text: object|string|null}|null}|null}
+ */
+export function officialDetails(p) {
+    const oa = p?.oaInfo;
+    if (!oa || typeof oa !== "object") return null;
+    const state = p.oa_status;
+    return {
+        category: lineOf(oa.category),
+        address: lineOf(oa.address),
+        hotline: lineOf(oa.hotline),
+        openTime: lineOf(oa.openTime),
+        website: lineOf(oa.website),
+        description: text(oa.description),
+        noMessages: Number(state?.enable_dnr)
+            ? { type: Number(state.dnr_type) || 0, text: state.dnr_string || null }
+            : null,
+    };
+}
+
+/**
+ * Whether this account blocked the person or the Official Account; null when Zalo did not say.
+ *
+ * @param {object|null|undefined} p
+ * @returns {boolean|null}
+ */
+export function blockedOf(p) {
+    const said = p?.oa_status?.blocked ?? p?.isBlocked;
+    return said === undefined || said === null ? null : Boolean(Number(said));
+}
+
+/**
+ * What a profile page shows besides the names and the picture. Nothing is asked for it: it is in the answer.
+ *
+ * @param {object|null|undefined} p - a person Zalo describes; null answers nothing
+ * @returns {{cover?: string|null, isBlocked?: boolean|null, official?: object}}
+ */
+export function profileFields(p) {
+    if (!p || typeof p !== "object") return {};
+    const official = officialDetails(p);
+    return { cover: address(p.cover), isBlocked: blockedOf(p), ...(official && { official }) };
+}
+
+/**
+ * The photos a person shares on their profile, from the profile's extra fields.
+ *
+ * @param {object|null|undefined} extra
+ * @returns {{total: number, urls: string[]}} `urls`: those Zalo gives here; `total` may be more
+ */
+export function photosOf(extra) {
+    const urls = (Array.isArray(extra?.photos) ? extra.photos : []).map(address).filter(Boolean);
+    return { total: Math.max(Number(extra?.totalPhotos) || 0, urls.length), urls };
+}
+
+/**
+ * The name of a business account's category, from the list the login gives. "0" is Zalo's "none".
+ *
+ * @param {object} api - current session
+ * @param {unknown} id
+ * @returns {{id: string, vi: string|null, en: string|null}|null}
+ */
+export function businessCategory(api, id) {
+    if (id === undefined || id === null || String(id) === "" || String(id) === "0") return null;
+    let list = null;
+    try {
+        list = api.getContext?.()?.settings?.features?.ba_config?.extra?.cate_shop;
+    } catch {
+        /* no session settings */
+    }
+    const found = (Array.isArray(list) ? list : []).find((c) => String(c?.id) === String(id));
+    return { id: String(id), vi: text(found?.vi), en: text(found?.en) };
+}
+
 /**
  * The details of one entry of the friend list. `birthday` is Zalo's own text (`DD/MM/YYYY`), `null` when the friend
  * does not show it; `official` is an Official Account; `closed` is an account Zalo no longer has in use.

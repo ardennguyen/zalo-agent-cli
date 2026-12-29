@@ -9,6 +9,7 @@ import { findMessageByClientId, getCloudItems, getThreadNames } from "../core/db
 import { CLEANUP_WARNING, applyCloudCleanup, planCloudCleanup } from "../core/cloud-plan.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { findGifs } from "../core/gifs.js";
+import { recentStickers } from "../core/recent-stickers.js";
 import { searchStickers, stickerPack, stickerPacks, suggestedStickers } from "../core/stickers.js";
 
 const MB = 1024 * 1024;
@@ -38,6 +39,13 @@ export const STICKER_ACTIONS = {
             return { count: packs.length, packs };
         },
     },
+    recent: {
+        run(_a, ctx) {
+            const hidden = ctx.hiddenMode?.() === "include" ? [] : (ctx.hidden?.().ids ?? []);
+            const recent = recentStickers(ctx.ownId() ?? null, hidden);
+            return { count: recent.length, recent };
+        },
+    },
     pack: {
         needs: ["packId"],
         run: (a, { api }) => stickerPack(api, a.packId),
@@ -60,7 +68,7 @@ export const STICKER_ACTIONS = {
 export const STICKER_META = {
     title: "Find Zalo Stickers",
     description:
-        "Find stickers: search (keyword to sticker ids), suggest (while a text is typed), packs, pack (its stickers) and detail (stickerIds); or `gifs` (trending, or by keyword). Send one with zalo_send_message `sticker`, `stickerId` or `gif`.",
+        "Find stickers: search (keyword to sticker ids), suggest (while a text is typed), packs, pack (its stickers) and detail (stickerIds), recent (last sent); or `gifs` (trending, or by keyword). Send one with zalo_send_message `sticker`, `stickerId` or `gif`.",
     inputSchema: z
         .object({
             action: z.enum(Object.keys(STICKER_ACTIONS)).describe("Sticker operation"),

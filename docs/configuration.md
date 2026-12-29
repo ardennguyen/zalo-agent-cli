@@ -800,7 +800,7 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   (`BOARD_ACTION_NEEDS`, src/mcp/routed-threads.js): `zalo_reminder` `list`, `info`, `responses`, `zalo_note` `list`
   and `zalo_poll` `info` read; `zalo_reminder` `create` (in a DM or a group), `zalo_note` `create` and `zalo_poll`
   `create`, `vote`, `unvote`, `add_options`, `share` are `reply`, as is `zalo_reminder` `answer`; `zalo_reminder`
-  `edit`, `remove`, `zalo_note` `edit`, `remove`, `pin_item`, `unpin_item`, `pin_message`, `unpin_message` and
+  `edit`, `remove`, `zalo_note` `edit`, `remove`, `pin_item`, `unpin_item`, `pin_message`, `unpin_message`, `pin_top`, `star`, `unstar` and
   `zalo_poll` `lock` are `full` (`remove` and `lock` are also asked about
   first). Every tool and list uses the one decision: a
   conversation the call names is checked there (a message, a poll or a reminder named without it, in the one the cache
@@ -814,8 +814,19 @@ The levels are the account's Behaviour groups, in order, the first that matches 
 - **Refusals** (nothing reaches Zalo): `CALLER_LEVEL` (the level does not allow it), `OUTSIDE_SENDER_RULE` (outside
   the conversation of the message named, its sender's rule does not reach), `UNKNOWN_MESSAGE` (the `forMsgId` named is
   not known here), `FOR_MSG_REQUIRED` (a connection that is not the owner's, an agent on a server that asks for
-  no token, named no message and asked for a conversation's content, a send or a change). Each is a `refusedSend` routing event with its `code`. `NO_WORK_POWER` (an agent whose `powers.work` is off, above) is a `power` event instead. `CALL_CLOSED` and `OUTSIDE_CALL` are never
+  no token, named no message and asked for a conversation's content, a send or a change), `CONVERSATION_HELD` (a person
+  has the conversation, below). Each is a `refusedSend` routing event with its `code`. `NO_WORK_POWER` (an agent whose `powers.work` is off, above) is a `power` event instead. `CALL_CLOSED` and `OUTSIDE_CALL` are never
   sent any more.
+- **A conversation a person has: `routing.held`** (4.10.0; the account's own policy; at most 2000) lists
+  `{"threadId": "<id>", "since": "<ISO time>", "until": "<ISO time>"}`. While one is held, every call of an AI connection
+  that needs `reply` or `full` there is refused with `CONVERSATION_HELD`, naming a message or not, in Zalo Bot
+  conversations (`zb:`) too, and the absence auto-reply is not sent. Still allowed: reading, `zalo_sync`, the
+  credentials of `unmarkedCredentials` (people), a staff member's relayed answer, and a call naming a message by which
+  the owner himself called a responder (a trigger, a mention, a reply to it, or any message in My Documents).
+  Messages are routed and delivered as always. `until` is compared with this machine's clock at each call; without it the
+  hold lasts until the list no longer names the conversation. The check is made when a call starts and again
+  before each message: an upload under way runs to its end, but what it was for is not sent, nor is the rest of a send of
+  several messages.
 - **On a message** an agent reads: **`call: {id: null, level, owner, group, callerId, by, forMsgId}`**, its sender's
   rule as it reached this agent: `level` the sender's level, `by` how it reached it (`trigger`, `rule`, `observe`,
   `absence`, `pass`, `companion`, ...), `forMsgId` the message's `msgId`; `id` is always null (kept one release for older
@@ -844,7 +855,7 @@ The levels are the account's Behaviour groups, in order, the first that matches 
 
 **The owner's guidelines for the agents (`routing.guidelines`, account).** The guidelines the owner writes for his
 assistant can reach the other agents bound to the account too. The block holds `items` (at most 400: `id`, `title`,
-`text` up to 65,536 characters, 1,048,576 in all, `scope`, `routed`), the account's permission groups `groups` (at most
+`text` up to 65,536 characters, 1,048,576 in all, `scope`, `routed`, `except`), the account's permission groups `groups` (at most
 100, in order: the first that matches a conversation is its group, as the assistant matches its senders) and
 `instructionsMax` (default **4000** characters, 500 to 16,000):
 
@@ -870,7 +881,8 @@ assistant can reach the other agents bound to the account too. The block holds `
 - **Scopes**: `all` (the whole account), `agents` (every agent bound to the account), `agent:<slug>` (one agent),
   `chat:<conversation id>`, `group:<permission group id>`, and (3.9.0) an **audience** `{who, where}`: `who`
   `{kind: owner | people | labels | everyone, users?, phones?, labels?}` (or the kind alone, `"owner"`; default
-  everyone) and `where` as on the Behaviour groups (default any). **`routed`** (default `true`): `false` keeps an `all`,
+  everyone) and `where` as on the Behaviour groups (default any). **`except`** (4.10.0; conversation ids, at most 200, not on a `chat:`
+  guideline) names the conversations a guideline is not used in, for the owner's own requests there too. **`routed`** (default `true`): `false` keeps an `all`,
   `chat`, `group` or audience guideline for the assistant only; `agents` and `agent:` are for the agents by definition. The assistant
   itself (an agent of kind `companion`) gets none through the engine: its rules come with its own settings.
 - **Permission groups**: the same shape as the `routing.access` groups without a `level`: `who` `owner` (the owner:
@@ -1291,7 +1303,7 @@ Keep the engine on loopback and put a TLS reverse proxy in front of it.
 - Files: [`env/internet-server.env`](config-samples/env/internet-server.env), [`mcp-config/internet.json`](config-samples/mcp-config/internet.json), and one proxy sample: [`proxy/Caddyfile.internet`](config-samples/proxy/Caddyfile.internet) or [`proxy/nginx.internet.conf`](config-samples/proxy/nginx.internet.conf).
 - The proxy must not buffer responses and must allow reads of at least 310 s: `/events/wait` holds a request for up to 300 s. Both samples are tested for it.
 - **Authentication:** a bearer token for scripts and backends; OAuth 2.1 for remote connectors that insist on it (below). Set `ZALO_MCP_PUBLIC_URL` (or `publicUrl`) to the public `https://` address: the OAuth issuer, the MCP endpoint and every link to a one-time page are built from it. Without it the links use the server's own address, and the OAuth metadata and the `WWW-Authenticate` header are built from the request's `Host` header (`X-Forwarded-Host` / `X-Forwarded-Proto` only from a proxy in `trustedProxies`); with OAuth on and the server listening off loopback, it refuses to start without one. (`ZALO_MCP_ISSUER_URL`, `--issuer-url` and `oauth.issuerUrl` are its deprecated 2.x names and still work.)
-- **Files from remote agents.** A remote caller cannot pass a path: it sends `{data, name}` (small files), `{url}` (the server downloads it, public addresses only) or `{fileId}`. `zalo_file` `upload_begin` returns a one-time `<publicUrl>/zalo/files/u/<token>` to `PUT` the file to, with no token; a client holding the bearer can `POST <publicUrl>/zalo/files?name=<file>`. Let the proxy pass request bodies up to `uploads.maxBytes` (the account's Zalo file limit, 1 GB on current settings) on `/zalo/files` and up to about 4/3 of `uploads.inlineMaxBytes` plus 1 MB (15 MB with the defaults) on the MCP endpoint, and give uploads the same read timeout as `/events/wait`. A path a remote caller passes is refused with what to send instead, unless it lies under `uploads.localPathRoots`.
+- **Files from remote agents.** A remote caller cannot pass a path: it sends `{data, name}` (small files), `{url}` (the server downloads it, public addresses only) or `{fileId}`. `zalo_file` `upload_begin` returns a one-time `<publicUrl>/zalo/files/u/<token>` to `PUT` the file to, with no token; a client holding the bearer can `POST <publicUrl>/zalo/files?name=<file>`, or send a large file in parts of about 8 MB that go on after a lost connection (`/zalo/files/parts`, see `skills/zalo-cli/references/mcp-tools.md`). Let the proxy pass request bodies up to `uploads.maxBytes` (the account's Zalo file limit, 1 GB on current settings) on `/zalo/files` and up to about 4/3 of `uploads.inlineMaxBytes` plus 1 MB (15 MB with the defaults) on the MCP endpoint, and give uploads the same read timeout as `/events/wait`. A path a remote caller passes is refused with what to send instead, unless it lies under `uploads.localPathRoots`.
 - Native HTTPS (`--cert` / `--key`) without a proxy works, but the engine **also tries to listen on port 443** next to your port. Prefer the proxy.
 - Add what the engine does not have: an IP allow-list at the proxy, and a log that never records the `Authorization` header. The engine limits only the OAuth endpoints' request rate. The server answers most origins with `Access-Control-Allow-Origin: *` (not a `/register` answer carrying a client secret); strip or replace the header at the proxy if browsers should not call it.
 

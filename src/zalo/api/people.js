@@ -492,7 +492,7 @@ export function peopleMethods(s) {
                 return await s.call(FIND_BY_PHONE, { phone: phoneNumber });
             } catch (e) {
                 if (e instanceof ZaloApiError && PHONE_SEARCH_LIMIT_CODES.includes(e.code)) {
-                    throw new ZaloApiError(`Phone search limit reached, try again later: ${e.message}`, e.code);
+                    throw new ZaloApiError(`Phone search limit reached, try again later: ${e.message}`, e.code, e.data);
                 }
                 throw e;
             }

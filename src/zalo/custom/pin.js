@@ -7,6 +7,7 @@
  *   group pin    POST {group_board}/api/board/topic/createv2
  *   group unpin  GET  {group_board}/api/board/unpinv2
  *   1-1 pin      GET  {friend_board}/api/friendboard/create
+ *   pins' order   POST {group_board}/api/board/pin/update, GET {friend_board}/api/friendboard/reorder
  *   1-1 unpin    GET  {friend_board}/api/friendboard/multi_unpin
  *
  * A pinned message is a board "topic" of type 2 whose `params` name the
@@ -38,6 +39,10 @@ const TEXT_PIN_EMOJI = "📌";
 /** Zalo's number and icon for the kinds of message a pin can show. */
 const PIN_KINDS = Object.freeze({
     text: { type: 1, emoji: TEXT_PIN_EMOJI },
+    voice: { type: 31, emoji: "📎" },
+    sticker: { type: 36, emoji: "📎" },
+    location: { type: 43, emoji: "📍" },
+    contact: { type: 38, emoji: "📎" },
     photo: { type: 32, emoji: "🌄" },
     doodle: { type: 37, emoji: "🌄" },
     link: { type: 38, emoji: "🔗" },
@@ -46,8 +51,35 @@ const PIN_KINDS = Object.freeze({
     gif: { type: 49, emoji: "🌄" },
 });
 
+/** The layout of a picture shown without a frame: a photo sticker. */
+export const NO_BORDER_LAYOUT = 3;
+
 /** The first non-empty value, "" when there is none. */
 const orEmpty = (v) => v || "";
+
+/** What a pinned photo that is shown as a sticker carries beside its picture. */
+function photoStickerFields(params) {
+    let p = params;
+    try {
+        if (typeof params === "string") p = JSON.parse(params);
+    } catch {
+        p = null;
+    }
+    return {
+        msgBubbleLayoutType: NO_BORDER_LAYOUT,
+        pStickerType: p?.pStickerType ?? 0,
+        ...(p && { webpUrl: orEmpty(p.webp?.url), subType: 1 }),
+    };
+}
+
+/** What a pinned contact card carries. */
+const contactFields = ({ href, thumb, title, action }) => ({
+    href,
+    thumb,
+    title,
+    linkCaption: title,
+    extra: { action, ...(action === "recommened.user" && { dpn: title }) },
+});
 
 /** What a pinned link carries beside its address, picture and title: its `params`, some of them opened. */
 function linkFields({ href, thumb, title, params }) {
@@ -88,6 +120,8 @@ function linkFields({ href, thumb, title, params }) {
  * @param {boolean} [m.converted] - `thumb` is the JPEG copy of a JPEG XL picture
  * @param {string} [m.href] - a link's address
  * @param {unknown} [m.params] - a file's or a link's own `params`
+ * @param {string} [m.action] - which card a contact is
+ * @param {object|boolean} [m.sticker] - a sticker's own content; for a photo, that it is shown as a sticker
  * @returns {{params: string, emoji: string}} `params` is the JSON string Zalo expects
  */
 export function pinParams({ cliMsgId, msgId, senderUid, senderName, kind = "text", ...m }) {
@@ -95,7 +129,11 @@ export function pinParams({ cliMsgId, msgId, senderUid, senderName, kind = "text
     const picture = { ...(m.converted && { convertible: "jxl" }), thumb: m.thumb };
     const shown = {
         text: () => ({ title: m.title }),
-        photo: () => ({ ...picture, title: m.title }),
+        photo: () => ({ ...picture, title: m.title, ...(m.sticker && { extra: photoStickerFields(m.params) }) }),
+        voice: () => ({}),
+        sticker: () => ({ extra: m.sticker }),
+        location: () => ({ title: m.title }),
+        contact: () => contactFields(m),
         doodle: () => ({ ...picture, title: m.title }),
         video: () => ({ thumb: m.thumb, title: m.title }),
         gif: () => ({ thumb: m.thumb }),
@@ -306,6 +344,12 @@ function itemType(kind) {
     return PIN_ITEM_KINDS[kind];
 }
 
+/** The kind of a listed pin: a poll is listed by its poll id, and a reminder as a note that has a start time. */
+function boardItemType(t) {
+    const n = Number(t?.type ?? (t?.poll_id !== undefined ? PIN_ITEM_KINDS.poll : PIN_ITEM_KINDS.note));
+    return n === PIN_ITEM_KINDS.note && Number(t?.startTime) > 0 ? PIN_ITEM_KINDS.reminder : n;
+}
+
 /**
  * Pin a group's note, poll or reminder.
  *
@@ -326,17 +370,64 @@ export async function pinBoardItem(api, { groupId, itemId, kind = "note" }) {
  */
 export async function unpinBoardItem(api, { groupId, itemId, kind = "note" }) {
     const type = itemType(kind);
-    // A pinned poll is listed by its poll id, and a reminder as a note that has a start time.
-    const typeOf = (t) => {
-        const n = Number(t?.type ?? (t?.poll_id !== undefined ? PIN_ITEM_KINDS.poll : PIN_ITEM_KINDS.note));
-        return n === PIN_ITEM_KINDS.note && Number(t?.startTime) > 0 ? PIN_ITEM_KINDS.reminder : n;
-    };
     const find = (topics) => {
         const list = Array.isArray(topics) ? topics : [];
-        const hit = list.find((t) => typeOf(t) === type && String(t?.id ?? t?.poll_id) === String(itemId));
+        const hit = list.find((t) => boardItemType(t) === type && String(t?.id ?? t?.poll_id) === String(itemId));
         return hit ? { ...hit, id: hit.id ?? hit.poll_id } : null;
     };
     return unpinGroupTopic(api, String(groupId), find, type);
+}
+
+/** A pinned topic as the order names it. A pinned poll is listed by its poll id. */
+const orderEntry = (t) => ({
+    topicId: String(t?.id ?? t?.topicId ?? t?.poll_id),
+    topicType: Number(t?.type ?? t?.topicType ?? PIN_ITEM_KINDS.poll),
+});
+
+/**
+ * Move one pin to the top of its conversation's pins, as every member sees them: the whole order goes out, the chosen
+ * one first.
+ *
+ * @param {object} api - a logged-in session
+ * @param {{threadId: string, isGroup: boolean, msgId?: string, itemId?: string|number, kind?: string}} what - the
+ *   pinned message, or a group's note, poll or reminder
+ * @param {boolean} [retry] - read the pins again and retry once on a stale board version
+ * @returns {Promise<{topicId?: string, notPinned?: boolean, already?: boolean}>} `already`: it was the first one
+ */
+export async function pinToTop(api, { threadId, isGroup, msgId, itemId, kind = "note" }, retry = true) {
+    const id = String(threadId);
+    const board = isGroup ? await listGroupPins(api, id) : await api.getFriendBoardList(id);
+    const listed = isGroup ? groupTopics(board) : board?.data;
+    const topics = Array.isArray(listed) ? listed : [];
+    const chosen = msgId
+        ? findPinnedTopic(topics, msgId)
+        : topics.find((t) => boardItemType(t) === itemType(kind) && orderEntry(t).topicId === String(itemId));
+    if (!chosen) return { notPinned: true };
+    const { topicId } = orderEntry(chosen);
+    if (topics[0] === chosen) return { topicId, already: true };
+    const order = [chosen, ...topics.filter((t) => t !== chosen)].map(orderEntry);
+    try {
+        await customCall(api, (ctx, utils) =>
+            isGroup
+                ? postWithParams(utils, `${api.zpwServiceMap.group_board[0]}/api/board/pin/update`, {
+                      groupId: id,
+                      topics: order,
+                      boardVersion: board?.boardVersion ?? 0,
+                  })
+                : getWithParams(utils, `${api.zpwServiceMap.friend_board[0]}/api/friendboard/reorder`, {
+                      conversationId: id,
+                      topics: order,
+                      version: Number(board?.version) || 0,
+                      lang: ctx.language || "vi",
+                      imei: ctx.imei,
+                  }),
+        );
+    } catch (e) {
+        if (retry && Number(e?.code) === INVALID_BOARD_VERSION)
+            return pinToTop(api, { threadId, isGroup, msgId, itemId, kind }, false);
+        throw e;
+    }
+    return { topicId };
 }
 
 /**

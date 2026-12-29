@@ -35,8 +35,7 @@ const NUMERIC_INPUTS = {
  * @param {string} which - the actions it applies to, for the description
  * @returns {import("zod").ZodOptional<import("zod").ZodBoolean>}
  */
-export const confirmInput = (which) =>
-    z.boolean().optional().describe(`true: go ahead with ${which} (see confirmationRequired)`);
+export const confirmInput = (which) => z.boolean().optional().describe(`true: go ahead with ${which}`);
 
 /**
  * `ticket`: the token of a one-time secure page (src/core/secure-page.js) the account owner completed, which the call
@@ -45,12 +44,7 @@ export const confirmInput = (which) =>
  * @returns {import("zod").ZodOptional<import("zod").ZodString>}
  */
 export const ticketInput = () =>
-    z
-        .string()
-        .min(1)
-        .max(64)
-        .optional()
-        .describe("From a confirmationRequired/pinRequired reply, once the owner approved");
+    z.string().min(1).max(64).optional().describe("From a confirmationRequired/pinRequired reply");
 
 /**
  * `dryRun` for the same tools: a preview that sends nothing.
@@ -58,7 +52,7 @@ export const ticketInput = () =>
  * @param {string} _which - the actions it applies to (kept for the callers; the text is the same for all)
  * @returns {import("zod").ZodOptional<import("zod").ZodBoolean>}
  */
-export const dryRunInput = (_which) => z.boolean().optional().describe("Say what would happen, send nothing");
+export const dryRunInput = (_which) => z.boolean().optional().describe("Only say what would happen");
 
 /** True for an input the caller left out or left empty. */
 function missing(v) {

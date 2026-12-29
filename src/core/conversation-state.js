@@ -44,6 +44,7 @@ export const STATE_FACETS = Object.freeze(["pins", "archived", "muted", "labels"
 export const STATE_FIELDS = Object.freeze([
     "archived",
     "mutedUntil",
+    "muteExcept",
     "labels",
     "markedUnread",
     "autoDeleteTtl",
@@ -51,6 +52,8 @@ export const STATE_FIELDS = Object.freeze([
     "accountVerified",
     "isFriend",
     "mention",
+    "urgent",
+    "reaction",
 ]);
 
 /** `sync_state` keys: when each facet was last read whole (without it the facet is unknown, not empty). */
@@ -77,8 +80,21 @@ export function muteUntil(entry, nowMs = Date.now()) {
     return now - from > duration ? 0 : (from + duration) * 1000;
 }
 
-/** What Zalo's advanced mute settings of a conversation silence, by its number. */
-const MENTIONS_MUTED = Object.freeze({ 2: ["me"], 3: ["me", "all"], 4: ["all"] });
+/** Which mentions a muted group still tells, by the number of its advanced setting; any other number: none. */
+const MENTIONS_TOLD = Object.freeze({ 2: ["me"], 3: ["me", "all"], 4: ["all"] });
+/** The number that lets reminders through. */
+const REMINDERS_TOLD = 2;
+
+/** What a mute lets through, as one number to store (./db.js) and as words. */
+const LET_THROUGH = Object.freeze({ me: 1, all: 2, reminders: 4 });
+const letThrough = (bits) => Object.keys(LET_THROUGH).filter((k) => bits & LET_THROUGH[k]);
+
+/** The same number from the advanced settings Zalo sends. */
+function letBits(advanced) {
+    const told = MENTIONS_TOLD[num(advanced?.groupMention)] ?? [];
+    const reminders = num(advanced?.reminder) === REMINDERS_TOLD ? LET_THROUGH.reminders : 0;
+    return told.reduce((bits, k) => bits | LET_THROUGH[k], reminders);
+}
 
 /**
  * One entry of the mute list as `conv muted` and `zalo_conversation` `muted` report it.
@@ -94,8 +110,10 @@ export function muteDetails(entry, nowMs = Date.now()) {
     const reminder = num(adv?.reminder);
     return {
         mutedUntil: muteUntil(entry, nowMs) || null,
-        ...(mention !== null && { mentionsMuted: MENTIONS_MUTED[mention] ?? [] }),
-        ...(reminder !== null && { remindersMuted: reminder === 2 }),
+        ...(mention !== null && {
+            mentionsMuted: ["me", "all"].filter((k) => !MENTIONS_TOLD[mention]?.includes(k)),
+        }),
+        ...(reminder !== null && { remindersMuted: reminder !== REMINDERS_TOLD }),
     };
 }
 
@@ -139,9 +157,10 @@ function labelsByThread(labels) {
  *
  * @param {number} [nowMs] - a mute past its time reads as not muted
  * @returns {(threadId: string) => {archived?: boolean, mutedUntil?: number|null,
- *   labels?: Array<{id: number, name: string, color: string|null, emoji: string|null}>, markedUnread?: boolean,
- *   autoDeleteTtl?: number}} a facet that was never read is left out; `mutedUntil`: epoch ms, -1 until unmuted, null not
- *   muted; `autoDeleteTtl`: ms, 0 off
+ *   muteExcept?: Array<"me"|"all"|"reminders">, markedUnread?: boolean, autoDeleteTtl?: number,
+ *   labels?: Array<{id: number, name: string, color: string|null, emoji: string|null}>}} a facet that was never
+ *   read is left out; `mutedUntil`: epoch ms, -1 until unmuted, null not muted; `muteExcept`: what a muted one still
+ *   tells, left out for nothing; `autoDeleteTtl`: ms, 0 off
  */
 export function conversationStateReader(nowMs = Date.now()) {
     const known = Object.fromEntries(STATE_FACETS.map((f) => [f, getSyncState(readKey(f)) !== null]));
@@ -151,10 +170,12 @@ export function conversationStateReader(nowMs = Date.now()) {
         const id = String(threadId);
         const row = rows.get(id);
         const until = Number(row?.mutedUntil) || 0;
+        const muted = until === -1 || until > nowMs;
         const has = (facet, column) => known[facet] || (row?.[column] ?? null) !== null;
         return {
             ...(has("archived", "archived") && { archived: Boolean(row?.archived) }),
-            ...(has("muted", "mutedUntil") && { mutedUntil: until === -1 || until > nowMs ? until : null }),
+            ...(has("muted", "mutedUntil") && { mutedUntil: muted ? until : null }),
+            ...(muted && row.muteExcept > 0 && { muteExcept: letThrough(row.muteExcept) }),
             ...(labels && { labels: labels.get(id) ?? [] }),
             ...(has("pins", "unreadMarked") && { markedUnread: Boolean(row?.unreadMarked) }),
             ...(has("autoDelete", "autoDeleteTtl") && { autoDeleteTtl: Number(row?.autoDeleteTtl) || 0 }),
@@ -166,6 +187,7 @@ export function conversationStateReader(nowMs = Date.now()) {
 const FIELD_OF = Object.freeze({
     archived: (v) => ({ archived: Boolean(v) }),
     mutedUntil: (v) => ({ mutedUntil: v || null }),
+    muteExcept: (v) => ({ muteExcept: letThrough(v) }),
     autoDeleteTtl: (v) => ({ autoDeleteTtl: v }),
 });
 
@@ -233,6 +255,7 @@ const FACETS = {
         if (!res || typeof res !== "object") return { changes: [], failed: "the answer has no list" };
         const threads = cachedThreads();
         const values = new Map();
+        const lets = new Map();
         const types = new Map();
         for (const [list, type] of [
             [res.chatEntries, "dm"],
@@ -242,10 +265,12 @@ const FACETS = {
                 const id = exactId(entry?.id, type, threads);
                 if (!id) continue;
                 values.set(id, muteUntil(entry));
+                lets.set(id, letBits(entry.advanced));
                 types.set(id, type);
             }
         }
-        return { changes: storeFacet("mutedUntil", values, types, { whole: true }) };
+        const except = storeFacet("muteExcept", lets, types, { whole: true });
+        return { changes: [...storeFacet("mutedUntil", values, types, { whole: true }), ...except] };
     },
     async labels(api, once) {
         const res = await once(() => api.getLabels());
@@ -498,6 +523,9 @@ export function createConversationStateSync({
                 const value = ev.muted ? muteUntil(ev.control) : 0;
                 const types = new Map([[ev.threadId, ev.threadType]]);
                 tell(storeFacet("mutedUntil", new Map([[ev.threadId, value]]), types));
+                // A push that names no advanced settings leaves the ones of the last list.
+                if (ev.muted && ev.control?.advanced)
+                    tell(storeFacet("muteExcept", new Map([[ev.threadId, letBits(ev.control.advanced)]]), types));
             } else if (ev.event === "auto_delete_changed" && ev.threadId && ev.ttl !== null) {
                 if (isOld("autoDelete", ev.ts)) continue;
                 moved("autoDelete");

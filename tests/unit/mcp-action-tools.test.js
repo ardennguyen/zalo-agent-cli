@@ -190,7 +190,7 @@ const HAPPY = {
         ["block_sharing", { threadId: PEER, enabled: true }, "http"],
         ["unread", { threadId: PEER }, "addUnreadMark"],
         ["hidden", {}, "getHiddenConversations"],
-        ["hide", { threadIds: [PEER, "778"] }, "setHiddenConversations", HIDDEN_WITH_PIN],
+        ["hide", { threadIds: [PEER, "778"], pin: "1234" }, "setHiddenConversations", HIDDEN_WITH_PIN, PIN_INPUT],
         [
             "unhide",
             { threadIds: [PEER], confirm: true, pin: "1234" },
@@ -291,7 +291,11 @@ const HAPPY = {
             "banks",
             { query: "vietcom" },
             "getListBank",
-            { getListBank: { banks: [{ bin: 970436, short_name: "VCB", name: "Vietcombank" }] } },
+            {
+                getListBank: {
+                    banks: [{ bin: 970436, short_name: "VCB", name: "Vietcombank", logo: "https://example.com/v.png" }],
+                },
+            },
         ],
         ["accounts", {}, "getListBankAccount"],
         ["add", { bank: "vcb", accountNumber: "0123456789", holderName: "A" }, "createBankAccount"],
@@ -319,6 +323,7 @@ const HAPPY = {
         ["suggest", { keyword: "xin chào" }, "getStickers", { getStickers: [1, 2] }],
         ["detail", { stickerIds: ["1"] }, "getStickersDetail"],
         ["packs", {}, "http"],
+        ["recent", {}, null],
         ["gifs", {}, "http"],
         ["gifs", { keyword: "mèo", offset: 10, limit: 20 }, "http"],
         [

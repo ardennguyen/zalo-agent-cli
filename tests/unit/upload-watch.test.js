@@ -31,10 +31,16 @@ describe("watchUploads", () => {
             const w = uploadWatcher(10);
             await null;
             w.took("a", 6);
-            w.took("b", 6);
+            w.took("b", 4);
+            assert.equal(w.began, false);
+            w.sending();
+            w.sending();
+            assert.equal(w.began, true);
         });
+        // Red when all bytes taken reads as sent: `total` says that the first message goes out.
         assert.deepEqual(told, [
             { fileName: "a", sent: 6, total: 10 },
+            { fileName: "b", sent: 9, total: 10 },
             { fileName: "b", sent: 10, total: 10 },
         ]);
         const bad = () => {
@@ -42,6 +48,16 @@ describe("watchUploads", () => {
         };
         watchUploads({ onProgress: bad }, () => uploadWatcher(1).took("a", 1));
         uploadWatcher(1).took("a", 1); // nobody watches
+    });
+
+    it("a send stopped before its first message throws there, and never says that it began", () => {
+        const told = [];
+        watchUploads({ onProgress: (p) => told.push(p), signal: AbortSignal.abort(new Error("stopped")) }, () => {
+            const w = uploadWatcher(10);
+            assert.throws(() => w.sending(), /stopped/);
+            assert.equal(w.began, false);
+        });
+        assert.deepEqual(told, []);
     });
 });
 
@@ -55,6 +71,7 @@ describe("zalo_send_message with a file", () => {
                 const w = uploadWatcher(1000);
                 seen = w.signal;
                 for (let i = 0; i < 1000; i++) w.took("plan.txt", 1);
+                w.sending();
                 return { message: null, attachment: [{ msgId: "1", cliMsgId: "2" }] };
             },
         };

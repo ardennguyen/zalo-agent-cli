@@ -33,7 +33,7 @@ These are asked about first and take `dryRun` / `confirm` / `ticket` (see the za
 - **Last seen:** `zalo_friend` `{action: "last_online", userId}` (`cached: true` reads the presence cache and sends nothing).
 - **Conversation list state:** `zalo_conversation` `pin`/`unpin`, `archive`/`unarchive`, `mute` (`durationSeconds`, default forever)/`unmute`, `auto_delete` (`ttl` 1h, 1d, 7d, 14d or off), `typing`.
 - **Read marks:** `zalo_conversation` `read` and `seen` mark the chat read for the owner on every device (the sender sees "Seen"). Use them only when the owner asks; `zalo_mark_read` is only your own cursor.
-- **Hidden chats:** `hide` needs a PIN set; `unhide`, `hidden` and `hidden_pin` answer `pinRequired` with a one-time `secureUrl` where the owner types the PIN. Never ask for the PIN in chat.
+- **Hidden chats:** `hide` needs a PIN set; `hide`, `unhide`, `hidden` and `hidden_pin` answer `pinRequired` with a one-time `secureUrl` where the owner types the PIN. Never ask for the PIN in chat.
 - **`delete` vs `forget`:** `delete` removes the conversation's history on Zalo for this account; `forget` removes only this machine's copy and contacts nobody.
 - **Labels:** `list`, `create` `{labelText, color?, emoji?}`, `rename` `{labelId|labelText, newText?, color?, emoji?}`, `assign`/`unassign` `{labelId|labelText, threadId|threadIds}`. Prefer these to the raw `update`.
 - **Polls (groups only):** `create` `{groupId, question, options (2 to 30)}`, `info`, `vote` `{pollId, optionIds}`, `lock` closes it for everyone.

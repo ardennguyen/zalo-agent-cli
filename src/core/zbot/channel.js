@@ -957,6 +957,7 @@ export function createBotChannel({
         sticker,
         sentBy = null,
         forSenderId = null,
+        beforeNext = null,
     }) {
         const { t, b } = openBotThread(threadId);
         if (!state.hasContact(t.bot, t.chatId))
@@ -992,6 +993,7 @@ export function createBotChannel({
             await pacer.take(t.chatId);
             let r;
             try {
+                if (msgIds.length) beforeNext?.();
                 r = await callWithRetry(t.bot, () => sendOne(client, t.chatId, it), limits);
             } catch (e) {
                 // The earlier messages are out: a caller that sends all of it again would send them twice.

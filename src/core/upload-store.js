@@ -8,11 +8,14 @@
  *   <fileId>/meta.json      {fileId, name, mimeType, size, createdAt, expiresAt}
  *   <fileId>/f/<name>       the file, under the caller's own name (Zalo shows a sent file by its name)
  *   .partial/<random>       an upload still arriving; moved into place once complete
+ *   .parts/<fileId>/        an upload arriving in parts (meta.json and data): kept over a lost connection and a restart, so
+ *                           its sender goes on where it stopped; moved into place with the last byte
  *   .tmp/<random>/<name>    a file one call fetched or decoded (a `url` or `data` item), removed when the call ends
  *
  * Folders are 0700 and files 0600. A file is kept until `uploads.ttl` after it arrived (24 h), then swept; the store
  * holds at most `uploads.quota` (two files of the account's Zalo limit) at once, and an upload that would go over it
- * is refused. A file a send used goes as soon as its message is recorded (`markSent`, `reapSent`). Nothing here is
+ * is refused. An upload in parts counts in full from its start, and goes 6 hours after its last byte when it is never
+ * finished. A file a send used goes as soon as its message is recorded (`markSent`, `reapSent`). Nothing here is
  * ever sent anywhere by itself: a file leaves only when a send names its fileId.
  */
 
@@ -27,6 +30,7 @@ import {
     renameSync,
     rmSync,
     statSync,
+    statfsSync,
     writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -38,16 +42,24 @@ export const FILE_ID_SHAPE = /^f_[A-Za-z0-9_-]{24}$/;
 export const UPLOAD_TOKEN_SHAPE = /^[A-Za-z0-9_-]{32}$/;
 /** A partial upload or a call's scratch folder older than this is left over from a crash. */
 const STALE_SCRATCH_MS = 6 * 3_600_000;
+/** How large a part an upload in parts asks for. */
+export const PART_BYTES = 8 * 1024 * 1024;
+/** Uploads in parts one account may have open at once. */
+export const MAX_OPEN_PARTS = 60;
+/** What an upload in parts leaves free on the disk. */
+export const DISK_RESERVE_BYTES = 1024 * 1024 * 1024;
 
 /** A refusal of an upload, with a code the HTTP route maps to a status. */
 export class UploadError extends Error {
     /**
      * @param {string} message
-     * @param {string} code - TOO_LARGE, QUOTA, EMPTY, NOT_FOUND, ABORTED
+     * @param {string} code - TOO_LARGE, QUOTA, EMPTY, NOT_FOUND, ABORTED, OFFSET, DISK, TOO_MANY
+     * @param {{offset?: number}} [more] - OFFSET: where the upload stands
      */
-    constructor(message, code) {
+    constructor(message, code, more = {}) {
         super(message);
         this.code = code;
+        if (more.offset !== undefined) this.offset = more.offset;
     }
 }
 
@@ -79,11 +91,14 @@ export function uploadsDirOf(accountDir) {
 export class UploadStore {
     /**
      * @param {string} dir - `<accountDir>/uploads`
-     * @param {{now?: () => number}} [opts]
+     * @param {{now?: () => number, freeBytes?: () => number|null}} [opts] - `freeBytes`: what the disk has free (tests)
      */
-    constructor(dir, { now = Date.now } = {}) {
+    constructor(dir, { now = Date.now, freeBytes = null } = {}) {
         this.dir = dir;
         this.now = now;
+        this.freeBytes = freeBytes ?? (() => diskFree(this.dir));
+        /** fileId -> {stop, done} of the part now being written, one per upload. */
+        this.writers = new Map();
         /** token -> {fileId, name, mimeType, maxBytes, ttlMs, expiresAt, used} of the upload links handed out */
         this.links = new Map();
         /** Bytes of uploads under way, counted against the quota before they land. */
@@ -123,6 +138,7 @@ export class UploadStore {
             size: m.size,
             createdAt: new Date(m.createdAt).toISOString(),
             expiresAt: new Date(m.expiresAt).toISOString(),
+            ...(m.asFile ? { asFile: true } : {}),
             status: !c ? "stored" : c.removedAt ? "consumed" : "sent",
             ...(c
                 ? {
@@ -334,7 +350,10 @@ export class UploadStore {
             }
         }
         for (const [token, l] of this.links) if (l.expiresAt <= t) this.links.delete(token);
-        for (const sub of [".partial", ".tmp"]) {
+        for (const p of this.#openParts()) {
+            if (t - p.touchedAt > STALE_SCRATCH_MS && !this.writers.has(p.fileId)) this.#dropParts(p.fileId);
+        }
+        for (const sub of [".partial", ".tmp", ".parts"]) {
             const root = join(this.dir, sub);
             let names = [];
             try {
@@ -343,6 +362,8 @@ export class UploadStore {
                 continue;
             }
             for (const n of names) {
+                // One a crash left without its record; the others were looked at above.
+                if (sub === ".parts" && this.#part(n)) continue;
                 try {
                     if (t - statSync(join(root, n)).mtimeMs > STALE_SCRATCH_MS)
                         rmSync(join(root, n), { recursive: true, force: true });
@@ -375,7 +396,7 @@ export class UploadStore {
     ) {
         this.sweep();
         this.#ensure();
-        const room = Math.max(0, quotaBytes - this.usage().bytes - this.inflight);
+        const room = this.#room(quotaBytes);
         const cap = Math.min(maxBytes, room);
         const over = (n) =>
             n > maxBytes
@@ -451,6 +472,232 @@ export class UploadStore {
         } finally {
             this.inflight -= reserve;
         }
+    }
+
+    /** What the store may still take. */
+    #room(quotaBytes) {
+        const promised = this.#openParts().reduce((n, p) => n + p.size, 0);
+        return Math.max(0, quotaBytes - this.usage().bytes - this.inflight - promised);
+    }
+
+    #partsDir(fileId) {
+        return join(this.dir, ".parts", fileId);
+    }
+
+    /** The uploads in parts under way, with how much of each arrived and when the last byte did. */
+    #openParts() {
+        let ids = [];
+        try {
+            ids = readdirSync(join(this.dir, ".parts")).filter((n) => FILE_ID_SHAPE.test(n));
+        } catch {
+            return [];
+        }
+        return ids.map((id) => this.#part(id)).filter(Boolean);
+    }
+
+    #part(fileId) {
+        if (!FILE_ID_SHAPE.test(String(fileId ?? ""))) return null;
+        try {
+            const m = JSON.parse(readFileSync(join(this.#partsDir(fileId), "meta.json"), "utf8"));
+            const st = statSync(join(this.#partsDir(fileId), "data"));
+            return { ...m, offset: st.size, touchedAt: st.mtimeMs };
+        } catch {
+            return null;
+        }
+    }
+
+    #dropParts(fileId) {
+        try {
+            rmSync(this.#partsDir(fileId), { recursive: true, force: true });
+        } catch {
+            /* the next sweep tries again */
+        }
+    }
+
+    /**
+     * Open an upload that comes in parts. Its whole size counts against the quota from now on.
+     *
+     * @param {object} spec
+     * @param {string} spec.name
+     * @param {number} spec.size - the whole file's bytes
+     * @param {string|null} [spec.mimeType]
+     * @param {boolean} [spec.asFile] - a photo or GIF to be sent as a file
+     * @param {number} spec.maxBytes
+     * @param {number} spec.quotaBytes
+     * @param {number} spec.ttlMs
+     * @returns {{fileId: string, offset: number, size: number, partBytes: number, done: boolean}}
+     * @throws {UploadError}
+     */
+    beginParts({ name, size, mimeType = null, asFile = false, maxBytes, quotaBytes, ttlMs }) {
+        this.sweep();
+        if (!Number.isSafeInteger(size) || size < 1) throw new UploadError("the upload is empty", "EMPTY");
+        if (size > maxBytes)
+            throw new UploadError(`the file is over the ${sizeText(maxBytes)} limit for one upload`, "TOO_LARGE");
+        if (this.#openParts().length >= MAX_OPEN_PARTS)
+            throw new UploadError(`${MAX_OPEN_PARTS} uploads are open already: finish or delete one`, "TOO_MANY");
+        const room = this.#room(quotaBytes);
+        if (size > room)
+            throw new UploadError(
+                `the account's upload store is full (${sizeText(quotaBytes)}; ${sizeText(room)} free)`,
+                "QUOTA",
+            );
+        this.#ensure();
+        const free = this.freeBytes();
+        const toCome = this.#openParts().reduce((n, p) => n + p.size - p.offset, 0);
+        if (free !== null && size > free - DISK_RESERVE_BYTES - toCome)
+            throw new UploadError("the server's disk has no room for this file", "DISK");
+        const fileId = newFileId();
+        const dir = this.#partsDir(fileId);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const meta = {
+            fileId,
+            name: safeMediaName(name, "upload"),
+            mimeType: mimeType || null,
+            size,
+            ttlMs,
+            ...(asFile ? { asFile: true } : {}),
+        };
+        writeFileSync(join(dir, "data"), "", { mode: 0o600 });
+        writeFileSync(join(dir, "meta.json"), JSON.stringify(meta), { mode: 0o600 });
+        return { fileId, offset: 0, size, partBytes: PART_BYTES, done: false };
+    }
+
+    /**
+     * How far an upload in parts is; one that is complete (or was sent) says `done`.
+     *
+     * @param {string} fileId
+     * @returns {{fileId: string, offset: number, size: number, partBytes: number, done: boolean, status?: string}|null}
+     */
+    partsStatus(fileId) {
+        const p = this.#part(fileId);
+        if (p) return { fileId, offset: p.offset, size: p.size, partBytes: PART_BYTES, done: false };
+        const whole = this.status(fileId);
+        if (!whole) return null;
+        return {
+            fileId,
+            offset: whole.size,
+            size: whole.size,
+            partBytes: PART_BYTES,
+            done: true,
+            status: whole.status,
+        };
+    }
+
+    /**
+     * Add the next bytes of an upload in parts. What arrives is kept even when the connection breaks off, and a part that
+     * comes while an earlier one still hangs on a dead connection takes its place.
+     *
+     * @param {string} fileId
+     * @param {number} offset - where these bytes begin: it must be where the upload stands
+     * @param {import("node:stream").Readable} source
+     * @returns {Promise<{fileId: string, offset: number, size: number, partBytes: number, done: boolean}>}
+     * @throws {UploadError} OFFSET (with `offset`, where to go on), NOT_FOUND, TOO_LARGE, DISK, ABORTED
+     */
+    async appendPart(fileId, offset, source) {
+        for (let before; (before = this.writers.get(fileId));) {
+            before.stop();
+            await before.done;
+        }
+        const p = this.#part(fileId);
+        if (!p) {
+            const whole = this.partsStatus(fileId);
+            if (whole) return whole;
+            throw new UploadError("no such upload, or its time is up", "NOT_FOUND");
+        }
+        if (offset !== p.offset)
+            throw new UploadError(`the upload stands at ${p.offset}, not at ${offset}`, "OFFSET", { offset: p.offset });
+        const writer = {};
+        writer.done = new Promise((r) => (writer.ended = r));
+        this.writers.set(fileId, writer);
+        try {
+            const at = p.offset + (await this.#write(fileId, source, p.size - p.offset, writer));
+            if (at < p.size) return { fileId, offset: at, size: p.size, partBytes: PART_BYTES, done: false };
+            this.#finishParts(p);
+            return { fileId, offset: p.size, size: p.size, partBytes: PART_BYTES, done: true, status: "stored" };
+        } finally {
+            this.writers.delete(fileId);
+            writer.ended();
+        }
+    }
+
+    /** Append a stream to the upload's data, at most `most` bytes; resolves once they are on disk. */
+    #write(fileId, source, most, writer) {
+        return new Promise((resolve, reject) => {
+            const out = createWriteStream(join(this.#partsDir(fileId), "data"), { flags: "a", mode: 0o600 });
+            let n = 0;
+            let problem = null;
+            let closing = false;
+            // What came before a break is written and kept: the end is always the file's own close.
+            const end = (why) => {
+                problem ??= why;
+                if (closing) return;
+                closing = true;
+                source.off?.("data", onData);
+                source.on?.("error", () => {});
+                if (why) source.pause?.();
+                if (out.destroyed) return;
+                out.end();
+            };
+            const onData = (chunk) => {
+                if (n + chunk.length > most)
+                    return end(new UploadError("the part goes past the file's size", "TOO_LARGE"));
+                n += chunk.length;
+                if (!out.write(chunk)) {
+                    source.pause();
+                    out.once("drain", () => !closing && source.resume());
+                }
+            };
+            const broke = () => end(new UploadError("the upload broke off", "ABORTED"));
+            writer.stop = broke;
+            source.on("data", onData);
+            source.on("end", () => end(null));
+            source.on("aborted", broke);
+            source.on("error", broke);
+            source.on("close", () => !closing && broke());
+            out.on("error", (e) => {
+                problem =
+                    e.code === "ENOSPC" ? new UploadError("the server's disk has no room for this file", "DISK") : e;
+                closing = true;
+                source.pause?.();
+            });
+            out.on("close", () => (problem ? reject(problem) : resolve(n)));
+        });
+    }
+
+    /** The last byte is there: the file joins the store under its fileId. */
+    #finishParts(p) {
+        const target = join(this.dir, p.fileId);
+        mkdirSync(join(target, "f"), { recursive: true, mode: 0o700 });
+        renameSync(join(this.#partsDir(p.fileId), "data"), join(target, "f", p.name));
+        const t = this.now();
+        const meta = {
+            fileId: p.fileId,
+            name: p.name,
+            mimeType: p.mimeType,
+            size: p.size,
+            createdAt: t,
+            expiresAt: t + p.ttlMs,
+            ...(p.asFile ? { asFile: true } : {}),
+        };
+        writeFileSync(join(target, "meta.json"), JSON.stringify(meta), { mode: 0o600 });
+        this.#dropParts(p.fileId);
+    }
+
+    /**
+     * Drop an upload in parts, finished or not, with what arrived of it.
+     *
+     * @param {string} fileId
+     * @returns {Promise<boolean>} whether there was one
+     */
+    async dropUpload(fileId) {
+        const writer = this.writers.get(fileId);
+        if (writer) {
+            writer.stop();
+            await writer.done;
+        }
+        if (!this.#part(fileId)) return this.delete(fileId);
+        this.#dropParts(fileId);
+        return true;
     }
 
     /**
@@ -530,6 +777,16 @@ export class UploadStore {
                 }
             },
         };
+    }
+}
+
+/** Bytes free on the disk of a folder, or null when the system does not say. */
+function diskFree(dir) {
+    try {
+        const s = statfsSync(dir);
+        return s.bavail * s.bsize;
+    } catch {
+        return null;
     }
 }
 

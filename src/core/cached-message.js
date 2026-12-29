@@ -131,7 +131,7 @@ const QUOTED_TYPE = Object.freeze({
 
 /** The part of a message a reply quotes (`{start, len}`, UTF-16 offsets in it), or null when it quotes all of it. */
 function quotedPart(quote) {
-    const p = objectOf(quote.partialQuote);
+    const p = objectOf(quote.partialQuote ?? objectOf(quote.attach).partialQuote);
     const start = Number(p.pos);
     const len = Number(p.len);
     return Number.isInteger(start) && start >= 0 && Number.isInteger(len) && len > 0 ? { start, len } : null;

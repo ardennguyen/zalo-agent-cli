@@ -30,7 +30,7 @@ Engine do dự án tự viết theo giao thức của Zalo (từ 3.0, không cò
 > zalo-mcp init --skills claude            # .claude/skills của dự án (Claude Code)
 > zalo-mcp init --skills agents --scope user   # ~/.agents/skills (Codex, Antigravity)
 > ```
-> 27 nhóm lệnh · 359 lệnh · listen mode + webhook · 60+ ngân hàng VN · đa tài khoản + proxy
+> 27 nhóm lệnh · 360 lệnh · listen mode + webhook · 60+ ngân hàng VN · đa tài khoản + proxy
 > Xem [docs/skills.vi.md](docs/skills.vi.md) · [Hướng dẫn CLI](docs/cli-guide.md) · [Tham chiếu lệnh đầy đủ](skills/zalo-cli/references/commands.md) · [Eval scenarios](tests/evals/eval-scenarios.md)
 
 > [!NOTE]
@@ -172,7 +172,7 @@ Xem thêm: [Đa tài khoản & Proxy](https://github.com/ardennguyen/zalo-agent-
 
 - Đăng nhập QR qua HTTP server tự động (browser + terminal), báo ngay khi bị **từ chối trên điện thoại** thay vì treo tới khi mã hết hạn; trang QR báo đăng nhập thành công hay thất bại, và mã hết hạn có nút "Lấy mã mới"
 - Đa tài khoản với proxy riêng biệt (1:1), device fingerprint riêng cho từng tài khoản; chạy **nhiều tài khoản live đồng thời** (mỗi tài khoản một tiến trình `mcp start` hoặc `listen` kèm `--account <ID>`, và truyền `--account <ID>` / `ZALO_ACCOUNT` trên mọi lệnh CLI mà không ghi đè `accounts.json`)
-- **359 lệnh** phủ hết tính năng Zalo cá nhân, cùng API chính thức OA, ZBS, Social API và Zalo Bot
+- **360 lệnh** phủ hết tính năng Zalo cá nhân, cùng API chính thức OA, ZBS, Social API và Zalo Bot
 - **Zalo Bot** (`bot …`, Bot API chính thức) — nhiều bot theo tên, token được niêm phong và không bao giờ hiện ra, gửi văn bản/ảnh/tệp/tin thoại/sticker, long polling, webhook có secret; daemon MCP của tài khoản chạy bot bên cạnh phiên cá nhân (tin bot đến agent, agent trả lời bằng `zalo_send_message`); xem [docs/zalo-bot.vi.md](docs/zalo-bot.vi.md)
 - **Zalo Official Account (OA) API và ZBS Template Message** — OAuth login, tin tư vấn, người dùng, tag, bài viết, nhóm chat GMF, gọi thoại, tin template qua SĐT hoặc UID, webhook listener, multi-OA
 - **MCP server** (stdio + HTTP/HTTPS + OAuth 2.0) — 39 tools cho Claude Code, Gemini và các MCP client: đọc, chờ tin nhắn đến (`zalo_wait_for_message`), gửi (văn bản, đính kèm file/ảnh trên máy, link preview, danh thiếp, vào My Documents, đánh dấu Quan trọng/Khẩn cấp), tìm kiếm tin nhắn trong cache, tra cứu người dùng, gắn/gỡ nhãn hội thoại (`zalo_label`), quản lý bạn bè và lời mời kết bạn (`zalo_friend`), quản trị nhóm đầy đủ (`zalo_group`), cài đặt hội thoại (`zalo_conversation`), hồ sơ (`zalo_profile`), trả lời tự động, tin nhắn nhanh, catalog, tài khoản ngân hàng, chỉ mục zCloud, sticker và link, thả cảm xúc, thu hồi, chuyển tiếp, xóa tin, nhắc hẹn, ghi chú/ghim tin, bình chọn, xem thành viên nhóm, liệt kê hội thoại gần đây và kiểm tra độ đầy đủ của cache; mọi lệnh CLI của tài khoản cá nhân đều có hành động MCP tương ứng
@@ -192,6 +192,7 @@ Xem thêm: [Đa tài khoản & Proxy](https://github.com/ardennguyen/zalo-agent-
 - **Vận hành nhiều tài khoản**: `/health`, `/ready`, `/status` và `/metrics` (Prometheus), `fleet status|start|stop|restart|purge|generate|serve`, mức log + xoay vòng `daemon.log`, `ZALO_START_JITTER` / `ZALO_LOGIN_SLOTS` / `ZALO_CONNECT_SLOTS` — xem [docs/deployment.vi.md](docs/deployment.vi.md) §4.7–4.8 và [bộ cấu hình mẫu theo từng trường hợp](docs/config-samples/use-cases/) (máy cá nhân, LAN, VPS, backend CRM, SaaS với KMS)
 - Hàng đợi offline của Zalo tính theo thiết bị: đăng nhập lại bằng QR giữ nguyên mã thiết bị; độ phủ của cache không bao giờ tính từ trước khi thiết bị này bắt đầu dùng (`deviceSince`), và khi Zalo báo tràn hàng đợi, tin nhóm được bù từ kho tin trên cloud (sự kiện `queue_overflow`)
 - Tin nhắn **Markdown** được chuyển thành định dạng thật của Zalo (đậm, nghiêng, màu, cỡ chữ, danh sách, tiêu đề), và tin có định dạng được đọc lại thành Markdown — `zalo_send_message` mặc định, `msg send --markdown`
+- **Tệp lớn và thư mục**: tệp vài GB được gửi lên máy chủ theo từng phần và tiếp tục sau khi mất kết nối; cả thư mục gửi đi dưới dạng .zip; mỗi ảnh trong album có chú thích riêng; `clientId` bảo đảm gửi lại không thành hai tin
 - `logout` hủy phiên **phía server** thật sự; `logout --purge` / `account remove` xóa sạch dữ liệu cục bộ
 - Output `--json` cho mọi lệnh — scripting & AI agents
 - Credentials lưu cục bộ với quyền 0600, được niêm phong trên đĩa; `account export` ghi phiên đăng nhập ra file rõ chỉ khi có `--yes`
@@ -252,7 +253,7 @@ Its engine is this project's own implementation of Zalo's protocol (since 3.0, n
 > zalo-mcp init --skills claude                  # the project's .claude/skills (Claude Code)
 > zalo-mcp init --skills agents --scope user     # ~/.agents/skills (Codex, Antigravity)
 > ```
-> 27 command groups · 359 commands · listen mode + webhook · 60+ VN banks · multi-account + proxy
+> 27 command groups · 360 commands · listen mode + webhook · 60+ VN banks · multi-account + proxy
 > See [docs/skills.md](docs/skills.md) · [CLI guide](docs/cli-guide.md) · [Full command reference](skills/zalo-cli/references/commands.md) · [Eval scenarios](tests/evals/eval-scenarios.md)
 
 > [!NOTE]
@@ -358,7 +359,7 @@ See also: [Multi-Account & Proxy](https://github.com/ardennguyen/zalo-agent-cli/
 
 - QR login over an auto-started HTTP server (browser + terminal), reporting a **decline on the phone** immediately instead of hanging until the code expires; the QR page says whether the login succeeded or failed, and an expired code has a "Get a new code" button
 - Multi-account with a dedicated proxy (1:1) and a per-account device fingerprint; run **multiple live accounts simultaneously** (one `mcp start` or `listen` process per account with `--account <ID>`, plus `--account <ID>` / `ZALO_ACCOUNT` on any CLI command without mutating `accounts.json`)
-- **359 commands** covering the personal-account Zalo surface plus the official OA, ZBS, Social and Zalo Bot APIs
+- **360 commands** covering the personal-account Zalo surface plus the official OA, ZBS, Social and Zalo Bot APIs
 - **Zalo Bot** (`bot …`, the official Bot API) — several bots by name, tokens sealed and never shown, text/photo/file/voice/sticker sends, long polling, a webhook with a secret; an account's MCP daemon runs its bots beside the personal session (bot messages reach the agents, who answer with `zalo_send_message`); see [docs/zalo-bot.md](docs/zalo-bot.md)
 - **Zalo Official Account (OA) API and ZBS Template Message** — OAuth login, consultation messages, users, tags, articles, GMF group chats, voice calls, template messages by phone number or UID, webhook listener, multi-OA
 - **MCP server** (stdio + HTTP/HTTPS + OAuth 2.0) — 39 tools for Claude Code, Gemini and other MCP clients: read, wait for incoming messages (`zalo_wait_for_message`), send (text, local file/image attachments, link previews, contact cards, to My Documents too, marked Important/Urgent), search cached messages, look up users, manage conversation labels (`zalo_label`), friends and friend requests (`zalo_friend`), full group administration (`zalo_group`), conversation settings (`zalo_conversation`), the profile (`zalo_profile`), auto-replies, quick messages, the catalog, bank accounts, the zCloud index, stickers and links, react, recall, forward, delete, reminders, group notes/pins, group polls, list a group's members, list recent conversations, and check how complete the cache is; every personal CLI command has an MCP action
@@ -378,6 +379,7 @@ See also: [Multi-Account & Proxy](https://github.com/ardennguyen/zalo-agent-cli/
 - **Running many accounts**: `/health`, `/ready`, `/status` and `/metrics` (Prometheus), `fleet status|start|stop|restart|purge|generate|serve`, log levels and `daemon.log` rotation, `ZALO_START_JITTER` / `ZALO_LOGIN_SLOTS` / `ZALO_CONNECT_SLOTS` — see [docs/deployment.md](docs/deployment.md) §4.7–4.8 and the [complete config set per use case](docs/config-samples/use-cases/) (desktop, LAN, VPS, CRM backend, SaaS with KMS)
 - Zalo's offline queue is per device: a QR re-login keeps the device id; cache coverage never starts before this device came into use (`deviceSince`), and when Zalo reports a queue overflow the groups are repaired from their cloud message store (a `queue_overflow` event)
 - **Markdown** messages become real Zalo formatting (bold, italic, colors, sizes, lists, headings), and a styled message is read back as Markdown: the default in `zalo_send_message`, `msg send --markdown` on the CLI
+- **Large files and folders**: a file of several GB goes up to the server in parts and continues after a broken connection; a whole folder is sent from its .zip; each photo of an album can have its own caption; `clientId` keeps a retry from becoming a second message
 - `logout` performs a real **server-side** session invalidation; `logout --purge` / `account remove` wipe all local data
 - `--json` output on every command — scripting and AI agents
 - Credentials stored locally with 0600 permissions and sealed at rest; `account export` writes the login out in plaintext only with `--yes`

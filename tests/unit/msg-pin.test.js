@@ -277,6 +277,49 @@ describe("msg pin", () => {
         });
     });
 
+    it("a voice message, a sticker, a place, a contact and a photo shown as a sticker are pinned too", async () => {
+        assert.deepEqual(await pinOf(71, "voice", { content: { href: "https://v.example/a.m4a" } }), {
+            emoji: "📎",
+            msg_type: 31,
+        });
+        assert.deepEqual(await pinOf(72, "sticker", { content: { id: 21, catId: 10, type: 7 } }), {
+            emoji: "📎",
+            extra: { id: 21, catId: 10, type: 7 },
+            msg_type: 36,
+        });
+        const place = { content: { title: "", desc: "1 Lê Lợi", params: '{"latitude":10,"longitude":106}' } };
+        assert.deepEqual(await pinOf(73, "location", place), { emoji: "📍", title: "1 Lê Lợi", msg_type: 43 });
+        const card = {
+            title: "Lan",
+            href: "https://qr.example/1",
+            thumb: "https://a.example/1.jpg",
+            action: "recommened.user",
+        };
+        assert.deepEqual(await pinOf(74, "link", { content: card }), {
+            emoji: "📎",
+            href: card.href,
+            thumb: card.thumb,
+            title: "Lan",
+            linkCaption: "Lan",
+            extra: { action: "recommened.user", dpn: "Lan" },
+            msg_type: 38,
+        });
+        const drawn = {
+            property: { type: 3 },
+            content: {
+                href: "https://p.example/a.png",
+                params: '{"webp":{"url":"https://p.example/a.webp"},"pStickerType":1}',
+            },
+        };
+        assert.deepEqual(await pinOf(75, "photo", drawn), {
+            emoji: "🌄",
+            thumb: "https://p.example/a.png",
+            title: "",
+            extra: { msgBubbleLayoutType: 3, pStickerType: 1, webpUrl: "https://p.example/a.webp", subType: 1 },
+            msg_type: 32,
+        });
+    });
+
     it("refuses a photo whose picture is not cached rather than pin an empty one", async () => {
         await checkOffline(["msg", "pin", P1.msgId], {}, (r) => {
             assert.deepEqual(r.requests, [], r.all);
@@ -382,6 +425,29 @@ describe("msg unpin", () => {
                 assert.deepEqual(Object.keys(unpin.params), ["grid", "imei", "topic", "boardVersion"]);
             },
         );
+    });
+
+    it("pin-top sends the whole order with the chosen pin first: a group's and a DM's", async () => {
+        const topics = [NOTE, pinnedTopic("910000078", G1), pinnedTopic("910000079", G2)];
+        const group = { "/api/board/pin/list": groupBoard(1790000000222, ...topics) };
+        await checkOffline(["msg", "pin-top", G2.msgId], { responses: group }, (r) => {
+            const { groupId, topics: order, boardVersion } = only(r, "/api/board/pin/update").params;
+            assert.deepEqual([groupId, boardVersion], [GROUP, 1790000000222]);
+            assert.deepEqual(order, [
+                { topicId: "910000079", topicType: 2 },
+                { topicId: "910000077", topicType: 0 },
+                { topicId: "910000078", topicType: 2 },
+            ]);
+        });
+        const dm = { "/api/friendboard/list": { data: [NOTE, pinnedTopic("6", D1)], version: 4 } };
+        await checkOffline(["msg", "pin-top", D1.msgId], { responses: dm }, (r) => {
+            const q = only(r, "/api/friendboard/reorder").params;
+            assert.deepEqual([q.conversationId, q.version, q.topics[0]], [PEER, 4, { topicId: "6", topicType: 2 }]);
+        });
+        const first = { "/api/friendboard/list": { data: [pinnedTopic("6", D1)], version: 4 } };
+        await checkOffline(["msg", "pin-top", D1.msgId], { responses: first }, (r) => {
+            assert.equal(requestsTo(r.requests, "/api/friendboard/reorder").length, 0, "already the first");
+        });
     });
 
     it("group: a stale board version (183) is refetched and retried once", async () => {

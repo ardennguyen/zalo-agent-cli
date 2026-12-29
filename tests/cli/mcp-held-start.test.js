@@ -13,7 +13,8 @@ import { kickFile, writeKickMarker } from "../../src/core/kick-marker.js";
 import { runCli } from "../helpers/cli.js";
 
 const OWN = "1000000000000000731";
-const PORT = 20000 + Math.floor(Math.random() * 20000);
+// Below the range the system gives to servers on port 0 (from 32768 on Linux): the other suites run beside this one.
+const PORT = 20000 + Math.floor(Math.random() * 10000);
 
 before(() => {
     assertSandboxed(CONFIG_DIR);
@@ -38,7 +39,8 @@ describe("mcp start with the account's kick marker present", () => {
         while (!health && Date.now() - t0 < 40_000) {
             await new Promise((r) => setTimeout(r, 500));
             try {
-                const r = await fetch(`http://127.0.0.1:${PORT}/health`);
+                // A bounded wait: a request that another server on this port took, and never answers, would hold the loop.
+                const r = await fetch(`http://127.0.0.1:${PORT}/health`, { signal: AbortSignal.timeout(2000) });
                 if (r.ok) health = await r.json();
             } catch {
                 /* not up yet */

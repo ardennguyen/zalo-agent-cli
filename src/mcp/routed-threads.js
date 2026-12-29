@@ -12,6 +12,7 @@
  * name the conversation).
  */
 import { NO_WORK_MESSAGE, NO_WORK_POWER } from "../core/agent-powers.js";
+import { CONVERSATION_HELD } from "../core/conversation-holds.js";
 import { readThreadIds } from "../core/hidden-chats.js";
 import { CONVERSATION_UNCHECKED, GROUP_NOT_OURS } from "./known-id-guard.js";
 
@@ -85,7 +86,11 @@ export const ROUTED_THREADS = {
     zalo_cloud: (a) => list(a.threadIds),
     zalo_sync: (a) => [id(a.threadId), ...list(a.threadIds)],
     zalo_read: (a) => readThreadIds(a.args ?? {}),
-    zalo_write: (a) => readThreadIds(a.args ?? {}),
+    zalo_write: (a) => [
+        ...readThreadIds(a.args ?? {}),
+        // The one write that names its conversation by the person in it.
+        ...(a.name === "pin-reorder-1on1" ? [id(a.args?.userId)] : []),
+    ],
 };
 
 /**
@@ -246,6 +251,9 @@ export const BOARD_ACTION_NEEDS = Object.freeze({
         unpin_item: "full",
         pin_message: "full",
         unpin_message: "full",
+        pin_top: "full",
+        star: "full",
+        unstar: "full",
     }),
     zalo_poll: Object.freeze({
         info: "read",
@@ -361,6 +369,11 @@ export function accessRefusal(tool, args, { check, look, limitedCode = null, wor
     for (const t of threads) {
         if (typeof t === "object") {
             if (!limitedCode) continue;
+            if (limitedCode === CONVERSATION_HELD)
+                return (
+                    `${limitedCode}: a person has a conversation of this account, and it may be the one of ${t.unknown}, ` +
+                    "which is not known here. Nothing was done; this says nothing about any other conversation."
+                );
             return (
                 `${limitedCode}: the conversation of ${t.unknown} is not known here, so its rule cannot be checked; ` +
                 "name the conversation (threadId or groupId)."

@@ -54,6 +54,7 @@ import { FILES, IMAGES } from "../fixtures/index.js";
 import { jpegWithMetadata } from "../helpers/metadata-images.js";
 import { stripImageMetadata } from "../../src/zalo/strip-metadata.js";
 import { installFakeZalo } from "./fake-zalo-session.js";
+import { zipOf } from "./support/zip.js";
 
 const USER = "1000000000000000001";
 const GROUP = "2000000000000000002";
@@ -285,7 +286,7 @@ function installAnswers(fake, answers) {
  * @param {string} name
  * @param {unknown[]} args
  * @param {{replies?: Record<string, object|Function>, raw?: (fake: object) => void,
- *   during?: (clock: ReturnType<typeof freezeTime>) => Promise<void>}} [fixture]
+ *   during?: (clock: ReturnType<typeof freezeTime>) => Promise<void>, failed?: (e: any) => void}} [fixture]
  * @returns {Promise<{requests: object[], result: unknown, error: object|null}>}
  */
 async function runOwn(wire, name, args, fixture = {}) {
@@ -310,6 +311,7 @@ async function runOwn(wire, name, args, fixture = {}) {
         try {
             result = await call;
         } catch (e) {
+            fixture.failed?.(e);
             error = normalizeError(e);
         }
     } finally {
@@ -947,22 +949,169 @@ describe("wire: attachments", () => {
         );
     });
 
-    it("a caption beside a file goes first, through sendMessage, and the file takes the next clientId", async () => {
+    it("a caption beside a file goes first, through sendMessage, once the file is uploaded", async () => {
         captionCalls.length = 0;
         const raw = await wire.run("sendMessage", [{ msg: "see the file", attachments: [FILES.pdf.path] }, GROUP, 1], {
             replies: replies(),
             during: playFileDone(reg, ["document.pdf"], "settle"),
         });
-        // The caption is handed to the text half, before any upload, without the attachments.
+        // The caption is handed to the text half without the attachments.
         assert.equal(captionCalls.length, 1);
         const [call] = captionCalls;
         assert.equal(call.message.msg, "see the file");
         assert.equal("attachments" in call.message, false);
         assert.deepEqual([call.threadId, call.type], [GROUP, 1]);
-        // The first request came after the caption: the fake had the same count then as when the run began.
-        assert.equal(call.requestsBefore, currentFake.requests.length - raw.own.requests.length);
-        assert.deepEqual(raw.own.result.message, { msgId: TEXT_MSG_ID, cliMsgId: String(T0) });
+        // Red if the words went before the upload: one that breaks would leave them behind alone.
+        assert.deepEqual(raw.own.requests.map(requestKind), ["chunk", "file"]);
+        assert.equal(call.requestsBefore, currentFake.requests.length - 1);
+        assert.deepEqual(raw.own.result.message, { msgId: TEXT_MSG_ID, cliMsgId: String(T0 + 1) });
         await expectGolden("upload", "sendMessage/caption-separate", raw.own);
+    });
+
+    it("words of its own on a photo of an album and on a GIF, with their mentions; the message's words go before", async () => {
+        captionCalls.length = 0;
+        const mentions = [{ pos: 0, uid: USER, len: 4 }];
+        const attachments = [
+            { path: IMAGES.png.path, caption: "@Ann one", mentions },
+            IMAGES.jpg.path,
+            { path: IMAGES.gif.path, caption: "moves" },
+        ];
+        const rec = await runOwn(wire, "sendMessage", [{ msg: "all", attachments }, GROUP, 1], { replies: replies() });
+        assert.equal(rec.error, null);
+        assert.equal(captionCalls[0].message.msg, "all");
+        const sent = ofKind(rec.requests, "photo").map((r) => [r.params.desc, r.params.mentionInfo]);
+        assert.deepEqual(sent, [
+            ["@Ann one", JSON.stringify([{ pos: 0, uid: USER, len: 4, type: 0 }])],
+            ["", undefined],
+        ]);
+        assert.equal(ofKind(rec.requests, "gif")[0].params.msg, "moves");
+
+        // One photo with words of its own: the message's words are not lost behind them.
+        captionCalls.length = 0;
+        const one = [{ path: IMAGES.png.path, caption: "mine" }];
+        const alone = await runOwn(wire, "sendMessage", [{ msg: "all", attachments: one }, USER, 0], {
+            replies: replies(),
+        });
+        assert.equal(captionCalls.length, 1);
+        assert.equal(ofKind(alone.requests, "photo")[0].params.desc, "mine");
+
+        const file = [{ path: FILES.pdf.path, caption: "x" }];
+        const refused = await runOwn(wire, "sendMessage", [{ msg: "", attachments: file }, USER, 0], {
+            replies: replies(),
+        });
+        assert.match(refused.error.message, /no caption/);
+        assert.equal(refused.requests.length, 0);
+    });
+
+    // A break at every step of a send with words, a photo, a file and a GIF of several chunks.
+    describe("a send that breaks", () => {
+        const refused = { inner: { error_code: 114, error_message: "no", data: null } };
+        const gone = { status: 502 };
+        const ALL = () => [made.bigGif, IMAGES.png.path, FILES.pdf.path];
+        const chunksOk = (r) =>
+            r.params.chunkId < r.params.totalChunk
+                ? { inner: { error_code: 220, error_message: "chunk received", data: { isFinish: 0 } } }
+                : { data: { msgId: gifMsgIdOf(r.params.fileName), isFinish: 1 } };
+        /** The send with `more` answers, watched: what Zalo was asked, the error's `partial`, the progress told. */
+        async function broken(more, { watch = {}, waits = true } = {}) {
+            captionCalls.length = 0;
+            const told = [];
+            let partial;
+            const run = await watchUploads({ onProgress: (p) => told.push(p), ...watch }, () =>
+                runOwn(wire, "sendMessage", [{ msg: "words", attachments: ALL() }, USER, 0], {
+                    replies: { ...replies(), "/gif": chunksOk, ...more },
+                    ...(waits && { during: playFileDone(reg, ["document.pdf"], "callback") }),
+                    failed: (e) => (partial = e.partial),
+                }),
+            );
+            const sent = (partial?.attachment ?? []).map((a) => a.msgId);
+            return { run, partial, sent, whole: told.some((p) => p.sent === p.total), words: captionCalls.length };
+        }
+        const PHOTO = () => msgIdOf(photoIdOf("image-64x48.png"));
+        const FILE = () => msgIdOf(fileIdOf("document.pdf"));
+
+        it("in the photo's, the file's or the GIF's upload: nothing was sent, and it says so", async () => {
+            for (const path of ["/photo_original/upload", "/asyncfile/upload", "/upthumb"]) {
+                const r = await broken({ [path]: gone }, { waits: path === "/upthumb" });
+                assert.ok(r.run.error, path);
+                assert.equal(r.words, 0, `${path}: the words stayed`);
+                assert.equal(r.run.requests.filter((q) => ["photo", "file"].includes(requestKind(q))).length, 0, path);
+                assert.equal(r.whole, false, `${path}: never told as sent`);
+                assert.deepEqual([r.partial.began, r.partial.unsure, r.sent], [false, false, []], path);
+            }
+        });
+
+        it("in a GIF's chunk before its last: nothing was sent", async () => {
+            const r = await broken({ "/gif": (q) => (q.params.chunkId === 2 ? gone : chunksOk(q)) });
+            assert.equal(r.words, 0);
+            assert.deepEqual([r.partial.began, r.sent, r.whole], [false, [], false]);
+        });
+
+        it("at the photo, the file or the GIF's message: what went before it is told, and whether it is sure", async () => {
+            const last = (answer) => (q) => (q.params.chunkId === q.params.totalChunk ? answer : chunksOk(q));
+            const cases = [
+                ["/photo_original/send", (a) => a, []],
+                ["/asyncfile/msg", (a) => a, [PHOTO()]],
+                ["/gif", last, [PHOTO(), FILE()]],
+            ];
+            for (const [path, at, sent] of cases)
+                for (const [answer, unsure] of [
+                    [refused, false],
+                    [gone, true],
+                ]) {
+                    const r = await broken({ [path]: at(answer) });
+                    assert.ok(r.run.error, path);
+                    assert.equal(r.words, 1, path);
+                    assert.equal(r.partial.message.msgId, TEXT_MSG_ID, path);
+                    assert.deepEqual([r.sent, r.partial.began, r.partial.unsure], [sent, true, unsure], path);
+                    assert.equal(r.whole, true, path);
+                }
+        });
+
+        it("stopped before the first message: nothing goes; stopped after it: all of it goes", async () => {
+            const stop = new AbortController();
+            const early = await broken(
+                { "/gif": (q) => (q.params.chunkId === 2 && stop.abort(), chunksOk(q)) },
+                { watch: { signal: stop.signal } },
+            );
+            assert.ok(early.run.error);
+            assert.deepEqual([early.words, early.partial.began, early.sent], [0, false, []]);
+            const late = new AbortController();
+            const r = await broken(
+                { "/photo_original/send": (q) => (late.abort(), replies()["/photo_original/send"](q)) },
+                { watch: { signal: late.signal } },
+            );
+            assert.equal(r.run.error, null);
+            assert.equal(r.run.result.attachment.length, 3);
+        });
+    });
+
+    it("beforeSend runs after the upload and before the message, for files and for a video", async () => {
+        const at = [];
+        const beforeSend = async () => at.push(currentFake.requests.length);
+        const files = await runOwn(
+            wire,
+            "sendMessage",
+            [{ msg: "", attachments: [IMAGES.png.path], beforeSend }, USER, 0],
+            {
+                replies: replies(),
+            },
+        );
+        assert.equal(files.error, null);
+        assert.equal(at[0], currentFake.requests.length - 1);
+        const video = {
+            file: made.clip,
+            thumbnailUrl: "https://photo.zalo.invalid/t.jpg",
+            width: 2,
+            height: 2,
+            beforeSend,
+        };
+        const sent = await runOwn(wire, "sendVideoFile", [video, USER, 0], {
+            replies: replies(),
+            during: playFileDone(reg, ["clip.mp4"], "callback"),
+        });
+        assert.equal(sent.error, null);
+        assert.equal(at[1], currentFake.requests.length - 1);
     });
 
     it("an inner error_code 1 on a chunk is Zalo's 'already uploaded': the photo is sent", async () => {
@@ -999,6 +1148,34 @@ describe("wire: attachments", () => {
 
         const up = await wire.run("uploadAttachment", [[made.exifPhoto], USER, 0], { replies: replies() });
         assert.deepEqual([up.own.result[0].totalSize, up.own.result[0].hdSize], [clean.length, clean.length]);
+    });
+
+    it("a photo named in asFiles goes as a file, its bytes as they are, with the words before it", async () => {
+        const original = readFileSync(made.exifPhoto);
+        const rec = await wire.run(
+            "sendMessage",
+            [{ msg: "", attachments: [made.exifPhoto], asFiles: [made.exifPhoto] }, USER, 0],
+            { replies: replies(), during: playFileDone(reg, ["camera.jpg"], "callback") },
+        );
+        assert.equal(rec.own.error, null);
+        const [chunk] = ofKind(rec.own.requests, "chunk");
+        assert.equal(chunk.path, "/api/message/asyncfile/upload");
+        assert.equal(chunk.parts[0].sha256, sha256(original));
+        assert.equal(ofKind(rec.own.requests, "photo").length, 0);
+        assert.equal(ofKind(rec.own.requests, "file")[0].params.extension, "jpg");
+    });
+
+    it("a .zip named in folders goes as a whole folder, saying what is in it", async () => {
+        const zip = join(DIR, "Trip.zip");
+        writeFileSync(zip, zipOf(["a/", "a/1.jpg", "b.txt"]));
+        const rec = await wire.run("sendMessage", [{ msg: "", attachments: [zip], folders: [zip] }, USER, 0], {
+            replies: replies(),
+            during: playFileDone(reg, ["Trip.zip"], "callback"),
+        });
+        assert.equal(rec.own.error, null);
+        const { fType, fileCount, fdata, fileName, extension } = ofKind(rec.own.requests, "file")[0].params;
+        assert.deepEqual([fType, fileCount, fileName, extension], [2, 2, "Trip.zip", "zip"]);
+        assert.deepEqual(JSON.parse(fdata), { type: 1, cntImg: 1, total: 2, ver: 2 });
     });
 
     it("a video's local thumbnail goes up without its metadata", async () => {

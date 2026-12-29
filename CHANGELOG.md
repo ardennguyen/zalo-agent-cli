@@ -9,6 +9,112 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.10.0] — 2026-12-29
+
+#### Added
+
+- **`zalo_get_history` `around` with `scan: 0` answers from the cache alone, at once.** A client that jumps to an old message
+  shows it without waiting for Zalo when it is stored, and asks without `scan` only when it is not (`count: 0`). An `around` reply says `olderOnZalo: true` when Zalo may have
+  older ones than those held, and an error that begins with `MESSAGE_NOT_FOUND` says that the message is nowhere to be had,
+  apart from one that says Zalo could not be asked. Where Zalo refuses the request for the messages on both sides of one,
+  the page that ends with it is asked for instead.
+- **A file's `details` say its address.** `file.url` is the one Zalo sent with the message, as pictures already have theirs
+  (`null` when it sent none). It is not fetched or renewed, and only those who can read the message get it, with `details: true`.
+- **A message sent at most once:** `zalo_send_message` takes `clientId`, the caller's own id for the message. The same id again within 24 hours, also after a restart of the
+  server and while a person has the conversation, gives the first answer (`repeated: true`), or waits for it, and sends nothing. The id with other words, files or another quote is refused as `CLIENT_ID_USED`: a retry names the same files by the same ids, and "Nothing was sent" there is about the retry only, the first send may have gone out. What Zalo refused, and what broke
+  before Zalo was asked (an upload, a server that stopped meanwhile), may be tried again under the same id. When a connection broke before Zalo
+  answered, the repeat is refused as `SEND_UNSURE` until the message itself comes back. It holds per account and caller, for Zalo Bot conversations too; an API key made again under the same name is the same caller.
+- **A hold stops a long message half way:** when a person takes the conversation over (`routing.held`) while a text goes out in parts, the rest is not sent, nor the file or link behind its words; the error names the parts that went.
+- **Cards with stickers and stickers sent as a picture:** with `details` a message has `ecard` (`{kind, title, text, picture, userId, stickers}`; `kind` `friend`, `birthday` or
+  `stickers`: what the card offers to send back, each `{stickerId, catId, type}`) and `photoSticker` (`{id, url, webpUrl, width, height}`; forwarding its `msgId` sends it on as a sticker).
+- **Who may write:** `sendLocked: true` on a group of `zalo_list_conversations` where only the owner and admins may write and this account is neither; it follows the live events.
+- **Important and urgent messages:** `account-status` `limits.marked` has the day's most (`day`, -1: no limit), the time between two to one person (`gapMs`) and how many this account
+  sent since midnight in Vietnam (`today`, counted in the cache, so on any device; a message only the phone's copy brought does not say it was one).
+- **Bank logos:** `zalo_bank` `banks` and `accounts` give each bank's `logo`, from Zalo's own list.
+- **More on a row of the conversation list** (`include: ["state"]`): `urgent` (the highest mark among its unread messages), `reaction` (the newest one somebody gave a message of the
+  account that it has not looked at yet: `{msgId, userId, name, icon, at}`), `community`, and `muteExcept` (what a muted group still tells: `me`, `all`, `reminders`).
+- **Two lists over every conversation:** `zalo_search_messages` `focus: "mentions"` (messages that name the account or everyone, or are important or urgent) and `focus: "reactions"`
+  (its own messages others reacted to, with who gave what), from the cache. A row of the first says `readOnZalo`, one of the second `reaction` (`{userId, name, icon, at, seen}`, the newest, which
+  the list is sorted by); `readOnZalo` and `seen` are left out when not known.
+- **A group by a member's name:** `zalo_search_threads` with `members: true` adds the groups with a member of that name (`member: {userId, name}`).
+- **`zalo_group` `create` says `existed: true`** when Zalo gave the group these people already have instead of a new one. A hidden one is not named: the call is refused.
+- **Phone look-ups used up:** the refusal of `zalo_lookup_user` has `structuredContent.retryAt`, until when, if Zalo said it.
+- **`account-status` `limits.autoDelete.groupMembers`:** the largest group messages may disappear in.
+- **A caption for each photo:** `zalo_send_message` `captions`, in the order of `files`, for photos and GIFs, in an album too (2000 bytes each);
+  `text` still goes before them all. In the library `attachments` takes `{path, caption, mentions}` beside a path.
+- **A whole folder:** `zalo_send_message` with `folder: true` sends each .zip of `files` as a folder, which opens as one on the other side and says how many files it has.
+- **`zalo_sticker` `recent`: the stickers and GIFs the account sent last,** on any of its devices, 12 at most, from the cache. A sticker
+  sent as a picture is among them (`kind: "photo"`), and forwarding one now keeps it a sticker.
+- **The picture of a group that has none.** Zalo draws it from the group's first members. `zalo_list_conversations` gives them as
+  `avatarMembers` (`userId`, `name`, `avatarUrl`), and so do `zalo_group` `info` and `invite_boxes` with `details`, and the groups in
+  `zalo_friend` `common_groups`, which now also have `avatarUrl` and `memberCount`. Up to four members: all of them. More: three, the
+  owner first and this account left out unless it is the owner; the fourth place is for `memberCount`. The members come from the
+  group lists that are read anyway and follow the live member events, `memberCount` too. People the store does not know yet are asked about
+  together, beside the reply (`namesPending`), up to 300 in one request and only for the rows given; `name` and `avatarUrl` are `null`
+  until then. Who Zalo gives nothing about is not asked for again for a day. A group joined meanwhile is read once.
+- **Report a person with pictures:** `zalo_conversation` `report` takes `files` (each a fileId from `zalo_file`, or a path), beside `msgIds`. Too many pictures (5), one over
+  1 MB or over 2560 pixels a side is refused before anything is sent, by the account's own limits; `msg report --image` checks the same.
+- **Hidden chats ask the PIN before a chat is hidden**, as they do before one is shown: `zalo_conversation` `hide` answers `pinRequired` with a `secureUrl`, then takes the `ticket`, and `conv hide`
+  asks it (`--pin-stdin`). Six wrong PINs in a row lock it for 3 minutes, six more for 6, then 9, until a right one (it was one try per growing wait); the PIN page counts the time down and stays open.
+- **Who is typing:** the `typing` event says `onComputer`, `folder` for a folder on its way and `ended` when the sending was stopped; photos on their way as an album are no longer called a file.
+- **Conversation list:** `answered` on a stranger this account wrote to on any device (with `include: ["state"]`), and `hidden: true` on a hidden chat where the policy lists it.
+- **A pin to the top:** `zalo_note` `pin_top` (and `msg pin-top`) moves a pinned message, or a group's pinned note, poll or reminder, to the first place, for everyone.
+- **Pins:** a voice message, a sticker, a place, a contact and a photo shown as a sticker can be pinned too (`msg pin`, `zalo_note` `pin_message`).
+- **Reply to a part of a message:** `zalo_send_message` takes `quotePart` (`{start, len}`, UTF-16 offsets in the quoted text) beside `quoteMsgId`, for a text and
+  the words of a picture, a film, a link or a card; at most 3000 bytes. A message that quotes a part already says so in `replyTo.part`.
+- **Starred messages:** `zalo_note` `star` and `unstar` (`msgId`, or `msgIds` for an album), `zalo_search_messages` with `starred: true` lists them, last
+  starred first, and `details` give a message's `starredAt`. The list is this device's own, as at Zalo: nothing is sent.
+- **A person's profile:** `zalo_lookup_user` also gives `cover`, `photos` (`{total, urls}`, those the person shares), `isBlocked`, and for an
+  Official Account `official` (category, address, hotline, open time, website, description, `noMessages` when it takes none). `zalo_friend` `biz`
+  names the `category` (`{id, vi, en}`). No request more than before.
+- **Large files in parts.** `POST /zalo/files/parts` opens an upload of a known size, `PUT /zalo/files/parts/<fileId>?offset=N`
+  adds to it, `GET` says how far it is and `DELETE` drops it, all with the server's own bearer. What arrived is kept when the
+  connection breaks off and over a restart, so a file of a gigabyte goes on where it stopped. It counts in full against
+  `uploads.quota` from its start, at least 1 GB of the disk stays free, 60 may be open at once, and one nobody went on with is removed
+  after 6 hours. With `asFile: true` a photo or GIF is sent as a file, untouched.
+- **`zalo_read` `account-status` says the largest photo:** `limits.photo.bytes`.
+- **A person takes a conversation over:** `routing.held` in an account's live policy lists conversations (`{threadId, since, until}`) in which no AI
+  connection writes: every tool that sends, reacts, types, marks as read or changes something there is refused with `CONVERSATION_HELD`, Zalo Bot
+  conversations, the automatic absence text and a friend request to that person and a label set by `zalo_write` included; so is one that names a poll or reminder whose conversation is not known here, and the refusal says so. The credentials of `routing.unmarkedCredentials` (people) write as before, and so does an
+  agent the owner calls himself (by name, a mention, a reply to it, or in My Documents). Messages are delivered and read as always. A hold
+  ends by its `until`, by this machine's clock, or when the policy no longer names the conversation.
+- **A guideline that is not used in some conversations:** `except` (conversation ids, at most 200) on an item of `routing.guidelines`.
+- **Until when Zalo keeps a file:** `file.keptUntil` (epoch ms) in a message's `details`: 14 days after it was sent, 7 for one over 100 MB.
+
+#### Changed
+
+- **The first start after the update takes a little longer, once.** Two indexes are built over the stored messages: some seconds for a very large account (about 2 s each for 400,000 messages), in
+  which the server does not answer.
+- **Files are uploaded before anything of their message goes out.** The words beside them (also a reply's, a video's and a
+  bank QR's) went first, so an upload that broke left them in the conversation alone, and sending again sent them twice; a
+  GIF was uploaded after the other files had gone out. Now an upload that breaks, or is stopped, has sent nothing. The order in
+  the conversation is the same: words, photos and files, GIFs. The progress of an upload reaches its total when the first message goes out, not when
+  the last byte is taken, and from then on a cancelled call no longer stops the send.
+- **A send that breaks half way says as data what went out:** `structuredContent.wentOut` of the error, beside the sentence:
+  `text` (`true`, `false`, or `"part"` of a long one), `files` (`index` among the call's files, with the ids) and `unsure` when Zalo
+  never said whether the message that failed went out, a plain text too: look in the conversation before sending that one again.
+- **A photo or GIF over Zalo's photo limit goes as a file,** as Zalo does it (10 MB unless the account's settings say otherwise), and
+  the photos of an album are read into memory one at a time.
+
+#### Fixed
+
+- **Settings Zalo sends only in its sign-in answer are no longer lost.** Zalo sends an account's switches and limits twice, in the
+  answer to the sign-in and once more after it, and the second list replaced the first. The two are now merged as Zalo does it: a
+  switch only one of them names counts, and for one both name the later value does.
+- **Nothing is passed over after a jump to an old message.** The messages around it were stored far from the newest ones,
+  and paging back (`before`) or on (`since` with a `limit`) then went straight from the one stretch to the other, as if
+  nothing lay between them. The place is now remembered (also over a restart). A reader who comes to it, from either side,
+  gets the messages that lie there: one page asked of Zalo, stored, and given. When Zalo has none, or withholds them, the two
+  stretches are read as neighbors. When it refuses them (a group that was left), the stored messages behind the place are given with a
+  `note` that says between which times others may be missing, and Zalo is asked again after 15 minutes. When it cannot be asked now (a limit, a broken
+  connection), the page ends there with `hasMore: true` and a `note`, or the call is refused when it would be empty.
+  A page cut short at such a place always says `hasMore: true`.
+  A `gallery` waits at such a place too, so an item from between is not left out. Nothing changes for a 1-1 conversation:
+  Zalo keeps no history of it.
+- **`conv muted` says the right way round what a mute silences.** `mentionsMuted` and `remindersMuted` named what the group still tells as silent, and the other way round.
+- **`zalo_view_media` gives a sticker to a client that asks for a link or a file.** A sticker is fetched and not stored, so it
+  has neither; the call was refused. Its picture now comes inline instead, where the server allows inline media.
+
 ## [4.9.0] — 2026-12-28
 
 #### Changed
@@ -2302,7 +2408,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.9.0...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.0...v3.0-dev
+[4.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.0
 [4.9.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.9.0
 [4.8.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.8.0
 [4.7.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.7.0

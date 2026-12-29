@@ -2,12 +2,16 @@
  * What Zalo allows this account, from the settings the session already holds from sign-in: the general limits, and the
  * row of the account's zBusiness package in Zalo's own table. Nothing here asks Zalo anything.
  *
+ * `marked.today` is no limit but what is used of one, counted in this copy (source `"cache"`).
+ *
  * Every limit is `{value, source}`: `"zalo"` when the account's settings carry it, `"default"` when they do not and
  * Zalo assumes this number, and `{value: null, source: null}` when it depends on a plan that is not known. A 0 is
  * always Zalo's own (a free account has 0 auto-replies), never "not known".
  *
  * The checks before a request ({@link assertWithin}) use the same numbers, so a limit Zalo changes needs no release.
  */
+
+import { photoLimit } from "../zalo/photo-limit.js";
 
 /** The live settings' value, or the default. */
 const from = (live, fallback) =>
@@ -35,8 +39,25 @@ const times = (v) => {
     return list.length ? list : null;
 };
 
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
 /**
- * The session's settings: what the server sent after sign-in, over what the sign-in answer itself carried.
+ * The `features` of the two answers as one, as Zalo merges them: a feature only one answer names keeps that answer's
+ * value; for one both name, the later answer wins. A feature that is an object is merged one level deep, its values are
+ * taken whole; what is not an object never replaces one.
+ */
+function mergeFeatures(earlier, later) {
+    const merged = { ...earlier };
+    for (const [name, value] of Object.entries(later)) {
+        if (!isObject(merged[name])) merged[name] = value;
+        else if (isObject(value)) merged[name] = { ...merged[name], ...value };
+    }
+    return merged;
+}
+
+/**
+ * The session's settings: what the server sent after sign-in, over what the sign-in answer itself carried. Their
+ * `features` are merged one by one ({@link mergeFeatures}), every other group is taken whole.
  *
  * @param {object|null|undefined} api - logged-in session
  * @returns {object} `{}` when the session has none
@@ -44,7 +65,15 @@ const times = (v) => {
 export function sessionSettings(api) {
     try {
         const ctx = api?.getContext?.();
-        return { ...ctx?.loginInfo?.settings, ...ctx?.settings };
+        const signIn = ctx?.loginInfo?.settings;
+        const server = ctx?.settings;
+        const settings = { ...signIn, ...server };
+        if (isObject(signIn?.features)) {
+            settings.features = isObject(server?.features)
+                ? mergeFeatures(signIn.features, server.features)
+                : signIn.features;
+        }
+        return settings;
     } catch {
         return {};
     }
@@ -108,6 +137,12 @@ function autoDeleteTimes(durations, row, pkgId) {
     return { value: (general ?? AUTO_DELETE_MS).filter((t) => allowed.includes(t)), source: "zalo" };
 }
 
+/** The largest photo that goes as one, in bytes. */
+function photoBytes(share) {
+    const { mb, known } = photoLimit(share);
+    return { value: mb * 1024 * 1024, source: known ? "zalo" : "default" };
+}
+
 /** Original photos: a switch in the settings, and a paid zCloud plan. */
 function originalPhotos(enabled, zcloudPaid) {
     const on = count(enabled);
@@ -123,9 +158,10 @@ function originalPhotos(enabled, zcloudPaid) {
  * @param {number|null} [plan.pkgId] - the zBusiness package, 0 for none, null when not known
  * @param {boolean|null} [plan.zcloudPaid] - whether zCloud is on a paid plan (not in its grace time), null: not known
  * @param {{bytes: number, planAllowsBytes: number, fromSettings: boolean}|null} [plan.file] - `zaloFileLimit`'s answer
+ * @param {number|null} [plan.markedToday] - messages sent today as important or urgent, null: not counted
  * @returns {Record<string, any>} each leaf `{value, source}`
  */
-export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file = null } = {}) {
+export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file = null, markedToday = null } = {}) {
     const s = settings ?? {};
     const f = s.features ?? {};
     const table = f.ba_config?.ba_pkg_config;
@@ -140,6 +176,8 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
         recall: { messages: from(num(f.max_msg_per_recall), 50) },
         select: { messages: from(num(f.limit_selected_item), 100) },
         autoDeleteMs: autoDeleteTimes(f.ttl?.durations, row, pkgId),
+        // The largest group messages may disappear in; null: any. A community has none, whatever its size.
+        autoDelete: { groupMembers: from(num(f.ttl?.support_group_size), null) },
         quickMessages: {
             max: quickMessageCount(quick.max_creation_quantity, row, pkgId),
             keyword: from(num(quick.max_keyword_length), 20),
@@ -169,7 +207,11 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
                     : { ...UNKNOWN },
             count: from(num(f.sharefile?.max_file), 9),
         },
-        photo: { original: originalPhotos(f.file_photo_limit?.enable_upload_original, zcloudPaid) },
+        photo: {
+            // A photo over this goes as a file.
+            bytes: photoBytes(f.sharefile),
+            original: originalPhotos(f.file_photo_limit?.enable_upload_original, zcloudPaid),
+        },
         pins: {
             main: from(num(s.common?.limit_pin_messages), 5),
             other: from(num(f.pin_setting?.maxPinOther), 5),
@@ -179,8 +221,20 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
             people: from(num(s.group?.max_invited_users), 50),
             groups: from(num(invite?.max_invite), 10),
         },
+        // Important and urgent messages: a day's most, for all conversations together, and the time between two to one
+        // person (none in a group). A day's most of -1: no limit, and no time between either.
+        marked: {
+            day: from(num(f.important_msg_config?.limit_send_11, -1), 30),
+            gapMs: from(num(f.important_msg_config?.gap_send_11, 0), 600_000),
+            today: markedToday === null ? { ...UNKNOWN } : { value: markedToday, source: "cache" },
+        },
         group: { members: from(num(s.group?.max_member), 100) },
-        report: { messages: from(num(f.report_v2?.max_msg_attach), 10) },
+        report: {
+            messages: from(num(f.report_v2?.max_msg_attach), 10),
+            pictures: from(num(f.report_v2?.max_img_attach), 5),
+            pictureBytes: from(num(f.report_v2?.max_img_file_size), 1_048_576),
+            pictureSide: from(num(f.report_v2?.max_img_dim), 2560),
+        },
         friends: fromRow(count(row.contact?.limit_num_friend)),
         groupsJoined: fromRow(count(row.group?.limit_group_joined)),
         communitiesOwned: fromRow(count(row.group?.quota_community_owner)),
@@ -219,6 +273,7 @@ const CHECKS = {
     inviteGroups: [(l) => l.invite.groups, "One invitation", "groups"],
     autoReplyPeople: [(l) => l.autoReplies.people, "An auto-reply rule", "chosen people"],
     reportMessages: [(l) => l.report.messages, "A report", "messages"],
+    reportPictures: [(l) => l.report.pictures, "A report", "pictures"],
 };
 
 const sizeOf = (check, v) => {

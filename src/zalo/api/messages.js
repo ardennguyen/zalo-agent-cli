@@ -32,6 +32,7 @@ import { ZaloApiError } from "../errors.js";
 import { THREAD_TYPE } from "../enums.js";
 import { settingsForSend } from "../custom/send-settings.js";
 import { boundUtils } from "../kernel/bound.js";
+import { tookClientId } from "../send-watch.js";
 
 /** How long the HEAD to a user-given video URL may take. */
 export const HEAD_TIMEOUT_MS = 8000;
@@ -277,7 +278,7 @@ async function hostedSize(ctx, url, what, timeoutMs) {
 export function messageMethods(s) {
     /**
      * Send a forward-endpoint message (card, voice, video) in the expected key order: the thread keys, `ttl`,
-     * `zsource` when the send is tracked, `msgType`, `clientId`, `msgInfo`.
+     * `zsource` when the send is tracked, `msgType`, `clientId` (a draft), `msgInfo`.
      */
     async function forward({ threadId, group, ttl, zsource, msgType, clientId, msgInfo }) {
         const own = await settingsForSend(s, threadId, group, ttl);
@@ -287,6 +288,7 @@ export function messageMethods(s) {
         params.msgType = msgType;
         params.clientId = clientId;
         params.msgInfo = JSON.stringify(msgInfo);
+        tookClientId(clientId);
         const data = await s.call(group ? ENDPOINTS.groupForward : ENDPOINTS.forward, { params });
         return stamp(data, clientId);
     }
@@ -358,6 +360,7 @@ export function messageMethods(s) {
                 if (quote.attach !== undefined) params.qmsgAttach = JSON.stringify(quote.attach);
                 def = ENDPOINTS.quote;
             }
+            if (quote.part) params.qmsgPartialQuote = JSON.stringify({ pos: quote.part.start, len: quote.part.len });
             params.qmsgTTL = quote.ttl ?? NO_TTL;
             params.ttl = ttl;
         } else if (group && mentions.length) {
@@ -407,7 +410,7 @@ export function messageMethods(s) {
             group: isGroupType(type),
             ttl: options.ttl,
             msgType: FORWARD_TYPE.CONTACT,
-            clientId: String(s.nextClientId()),
+            clientId: String(s.draftClientId()),
             msgInfo,
         });
     }
@@ -598,7 +601,7 @@ export function messageMethods(s) {
         const t = Number(type);
         if (t !== THREAD_TYPE.USER && t !== THREAD_TYPE.GROUP) throw new ZaloApiError("Thread type is invalid");
         if (!options?.voiceUrl) throw new ZaloApiError("Missing voiceUrl");
-        const clientId = String(s.nextClientId());
+        const clientId = String(s.draftClientId());
         return forward({
             threadId,
             group: t === THREAD_TYPE.GROUP,
@@ -634,7 +637,7 @@ export function messageMethods(s) {
                 "A video needs its width and height (Zalo refuses one without them, code 114); none was given",
             );
         }
-        const clientId = String(s.nextClientId());
+        const clientId = String(s.draftClientId());
         const fileSize = Number.isFinite(options.fileSize)
             ? options.fileSize
             : await hostedSize(s.ctx, options.videoUrl, "video", options.timeoutMs ?? HEAD_TIMEOUT_MS);

@@ -10,7 +10,7 @@ import { assertWithin } from "../core/account-limits.js";
 import { getMessages, getOrphanThreads, markThreadGone } from "../core/db.js";
 import { emitConversationGone } from "../core/conversation-gone.js";
 import { markConversationRead, seenMessages, unreadMarkAnchor } from "../core/receipts.js";
-import { reportMessages } from "../core/report-evidence.js";
+import { reportMessages, reportPictures } from "../core/report-evidence.js";
 import { sendTyping } from "../core/typing.js";
 import { setBlockSharing } from "../core/block-sharing.js";
 import { pinnedEntries } from "../core/sync-v2/conv-state.js";
@@ -26,8 +26,9 @@ import {
     setConversationPinned,
 } from "../core/conversation-actions.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
+import { fileIdSchema, withFiles } from "./file-input.js";
 import { allowUnknownInput } from "./known-id-guard.js";
-import { pinFailure, pinFailureLine, withoutHidden } from "../core/hidden-chats.js";
+import { pinFailureLine, pinRefusal, withoutHidden } from "../core/hidden-chats.js";
 import { changeHiddenPin, readHidden, resetHiddenPinAndDelete } from "../core/hidden-chat-actions.js";
 import { askOnSecurePage } from "../core/secure-page.js";
 import { resolveAllowPinArgument, resolveApproval } from "../core/deploy-policy.js";
@@ -99,7 +100,7 @@ const PIN_INPUT_OFF =
  *
  * @returns {Promise<{ok: true} | {error: string} | {needsReply: object}>}
  */
-async function pinGate(a, ctx, extra, { action, target, description, lead = null }) {
+async function pinGate(a, ctx, extra, { action, target, description, lead = null, heading = null }) {
     const set = ctx.hidden();
     await set.refresh(ctx.api);
     if (!set.hasPin) return { error: pinFailureLine({ reason: "no-pin" }) };
@@ -128,15 +129,12 @@ async function pinGate(a, ctx, extra, { action, target, description, lead = null
             kind: "pin",
             title: "Zalo hidden chats",
             description,
-            ...(lead && { view: { lead } }),
+            ...(lead && { view: { lead, heading } }),
+            lockedMs: () => set.lockoutStatus().retryAfterMs,
             onSubmit: ({ pin }) => {
                 const r = set.verifyPin(pin);
                 if (r.ok) return { status: "approved", message: "Unlocked. The agent can go on now." };
-                return {
-                    status: r.reason === "locked" ? "failed" : "retry",
-                    message: pinFailureLine(r),
-                    failure: pinFailure(r),
-                };
+                return pinRefusal(r);
             },
         },
     });
@@ -367,15 +365,24 @@ export const CONVERSATION_ACTIONS = {
     },
     hide: {
         needs: ["threadIds"],
-        async run(a, ctx) {
+        async run(a, ctx, extra) {
             const type = oneType(ctx, a.threadIds, a.threadType);
             if (type?.error) throw new Error(type.error);
-            const set = ctx.hidden();
-            await set.refresh(ctx.api);
-            // Zalo asks for a PIN before the first hide: a hidden chat with no PIN would be hidden from nobody.
-            if (!set.hasPin) throw new Error(`${pinFailureLine({ reason: "no-pin" })} Then hide them.`);
+            // As in Zalo: a PIN has to be set first (without one a chat would be hidden from nobody), and it is asked.
+            const held = await pinGate(a, ctx, extra, {
+                action: "conv.hide",
+                target: { threadIds: a.threadIds },
+                description: `Hide ${a.threadIds.length} conversation(s). Type the PIN to allow it.`,
+                heading: { en: "Enter your PIN to hide the conversation", vi: "Nhập mã PIN để ẩn trò chuyện" },
+                lead: {
+                    en: `${a.threadIds.length} conversation(s) will be hidden behind your PIN.`,
+                    vi: `${a.threadIds.length} cuộc trò chuyện sẽ được ẩn sau mã PIN của bạn.`,
+                },
+            });
+            if (held.needsReply) return held;
+            if (held.error) throw new Error(held.error);
             await ctx.api.setHiddenConversations(true, a.threadIds, type);
-            for (const id of a.threadIds) set.ids.add(String(id));
+            for (const id of a.threadIds) ctx.hidden().ids.add(String(id));
             return { success: true, threadIds: a.threadIds, threadType: ctx.threadTypeName(type) };
         },
     },
@@ -439,6 +446,7 @@ export const CONVERSATION_ACTIONS = {
                     description: set.hasPin
                         ? "Type the current PIN, then the new 4-digit PIN twice."
                         : "Type the new 4-digit PIN twice.",
+                    lockedMs: () => (set.hasPin ? set.lockoutStatus().retryAfterMs : 0),
                     onSubmit: async (typed) => {
                         const r = await changeHiddenPin(ctx.api, set, typed);
                         if (r.ok)
@@ -588,12 +596,18 @@ export const CONVERSATION_ACTIONS = {
         async run(a, ctx) {
             const type = ctx.threadType(a.threadId, a.threadType);
             const options = parseReportReason(a.reason, a.content);
-            if (a.msgIds && ctx.threadTypeName(type) === "group") {
-                throw new Error("msgIds are evidence for a person's report, not a group's.");
+            if ((a.msgIds || a.files) && ctx.threadTypeName(type) === "group") {
+                throw new Error("msgIds and files are evidence for a person's report, not a group's.");
             }
             if (a.msgIds) assertWithin(ctx.api, { reportMessages: a.msgIds });
             if (a.msgIds) options.messages = reportMessages(a.threadId, a.msgIds, ctx.ownId());
-            const res = await ctx.api.sendReport(options, a.threadId, type);
+            const send = () => ctx.api.sendReport(options, a.threadId, type);
+            const res = a.files
+                ? await withFiles(a.files.map(asFileItem), "files", ctx, (paths) => {
+                      options.images = reportPictures(ctx.api, paths);
+                      return send();
+                  })
+                : await send();
             return {
                 success: true,
                 threadId: a.threadId,
@@ -603,6 +617,9 @@ export const CONVERSATION_ACTIONS = {
         },
     },
 };
+
+/** A picture named by one string: an upload's id, else a path. */
+const asFileItem = (v) => (fileIdSchema().safeParse(v).success ? { fileId: v } : v);
 
 /** The conversations `forget` removes: the one named, or every orphan in the cache. */
 function forgetTargets(a) {
@@ -651,6 +668,12 @@ export const CONVERSATION_META = {
                 .max(50)
                 .optional()
                 .describe("seen: cached messages (default: newest); report: theirs (max 10)"),
+            files: z
+                .array(z.string().min(1))
+                .min(1)
+                .max(20)
+                .optional()
+                .describe("report: pictures of a person's, each a fileId (zalo_file) or a local path"),
             enabled: z.boolean().optional().describe("block_sharing: on or off"),
             confirm: confirmInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),
             dryRun: dryRunInput("'unhide', 'hidden_pin_reset', 'delete' and 'forget'"),

@@ -31,6 +31,23 @@ import { ACCOUNT_CHANGES, boardView, friendView, groupView, reminderBoardView } 
 /** How long Zalo shows someone as typing, or as sending a file, after the last word of it. */
 export const TYPING_MS = Object.freeze({ typing: 10_000, fsending: 20_000 });
 
+/** What a file-sending push says (`act`) and what is sent (`fType`). */
+const FILE_ACT = { stopped: 2, albumBegins: 3, albumEnds: 4 };
+const FOLDER = 2;
+
+/** The marks of a file-sending push; null for an album on its way, which Zalo does not show as a file. */
+function fileSending(data) {
+    let f = data?.fdata;
+    try {
+        if (typeof f === "string") f = JSON.parse(f);
+    } catch {
+        f = null;
+    }
+    const act = Number(f?.act);
+    if (act === FILE_ACT.albumBegins || act === FILE_ACT.albumEnds) return null;
+    return { ...(Number(f?.fType) === FOLDER && { folder: true }), ...(act === FILE_ACT.stopped && { ended: true }) };
+}
+
 /** How long the latest receipt of a person, or their last-online time, is kept for a client that has not read it. */
 const RECEIPT_MS = 60 * 60_000;
 const PRESENCE_MS = 5 * 60_000;
@@ -387,6 +404,8 @@ export function createClientEvents({
 
         /** Someone else typing or sending a file (the listener's `typing` event; this account's own never comes). */
         typing(event) {
+            const file = event?.action === "fsending" ? fileSending(event.data) : {};
+            if (!file) return false;
             const threadId = String(event?.threadId ?? "");
             const userId = String(event?.data?.uid ?? "");
             const threadType = event?.type === 1 ? "group" : "dm";
@@ -400,6 +419,8 @@ export function createClientEvents({
                     threadType,
                     userId,
                     action,
+                    ...(Number(event.data.isPC) === 1 && { onComputer: true }),
+                    ...file,
                     forClient: true,
                     text: `${action === "fsending" ? "Sending a file" : "Typing"}: ${userId} in ${threadId}`,
                 },

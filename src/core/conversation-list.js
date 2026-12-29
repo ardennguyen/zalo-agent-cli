@@ -5,12 +5,26 @@
 import { accountKind, canBeStranger } from "./account-kind.js";
 import { parseRawData } from "./cached-message.js";
 import { personNameFields, senderNameFields } from "./contact-names.js";
-import { LIVE_GROUP_EVENT_PREFIX, getMessageForAction, newestMessages, unreadWithMentions } from "./db.js";
+import {
+    LIVE_GROUP_EVENT_PREFIX,
+    getConvState,
+    getMessageForAction,
+    hasOwnMessage,
+    newestMessages,
+    newestReactionToOwn,
+    unreadUrgency,
+    unreadWithMentions,
+} from "./db.js";
+import { isCommunity } from "./group-picture.js";
+import { storedUserName } from "./stored-names.js";
 import { isKnownFriend } from "./typing.js";
 import { isBotId } from "./zbot/ingest.js";
 
 /** The longest preview text, in characters. */
 export const PREVIEW_CHARS = 120;
+/** The names of an urgency's numbers, as a message gives them. */
+const URGENT = Object.freeze({ 1: "important", 2: "urgent" });
+
 /** The uid of `@All`. */
 const MENTION_ALL = "-1";
 
@@ -147,11 +161,14 @@ export function conversationDetails(t, { ownId, read, rowsOf = newestMessages, b
  * and, for a person, whether they are a friend; the unread message that names the account (groups), to jump to.
  * `isFriend` is never said of My Documents, an Official Account or a bot: Zalo has them neither as friends nor as
  * strangers. Nor of a conversation of the account's own Zalo Bot (`zb:`), whose person has no id on the account.
+ * `community`: the group is one. {@link unseenMarks} for both kinds. `answered`: the account wrote to this stranger, on any device; Zalo then lists them with the other conversations.
  *
  * @param {object} t - a row of recentConversations
  * @param {{ownId: string, read?: object, isFriend?: (id: string) => boolean|null, api?: object|null}} o -
  *   `api`: current session, to know My Documents by its login
- * @returns {{accountKind?: string, accountVerified?: true, isFriend?: boolean, mention?: {msgId: string, kind: "me"|"all"}}}
+ * @returns {{accountKind?: string, accountVerified?: true, isFriend?: boolean, answered?: true,
+ *   mention?: {msgId: string, kind: "me"|"all"}, community?: true, urgent?: "important"|"urgent",
+ *   reaction?: {msgId: string, userId: string, name: string|null, icon: string, at: string}}}
  */
 export function listMarks(t, { ownId, read, isFriend = isKnownFriend, api = null }) {
     const id = String(t.threadId);
@@ -163,8 +180,39 @@ export function listMarks(t, { ownId, read, isFriend = isKnownFriend, api = null
             ...(kind && { accountKind: kind }),
             ...(verified && { accountVerified: true }),
             ...(friend !== null && { isFriend: friend }),
+            ...(friend === false && hasOwnMessage(id, ownId) && { answered: true }),
+            ...unseenMarks(id, ownId, read),
         };
     }
     const mention = read?.unreadAfter > 0 ? unreadMention(id, ownId, read) : null;
-    return mention ? { mention } : {};
+    return {
+        ...(isCommunity(id) && { community: true }),
+        ...(mention && { mention }),
+        ...unseenMarks(id, ownId, read),
+    };
+}
+
+/**
+ * What waits unseen in a conversation beside its count: `urgent`, the highest mark among its unread messages, and
+ * `reaction`, the newest one somebody gave a message of the account since it last looked, on any device.
+ */
+function unseenMarks(id, ownId, read) {
+    const urgent = read?.unreadAfter > 0 ? URGENT[unreadUrgency(id, read.lastReadMsgId, ownId)] : null;
+    const { reactUnreadId: newest, reactSeenId: seen } = getConvState(id) ?? {};
+    const unseen = newest && !(seen && BigInt(seen) >= BigInt(newest)) ? newestReactionToOwn(id, ownId) : null;
+    // Reading what came after the reaction is looking as well.
+    const given = unseen && !(Number(read?.lastReadTs) >= unseen.timestamp) ? unseen : null;
+    const { name, source } = given ? storedUserName(given.userId) : {};
+    return {
+        ...(urgent && { urgent }),
+        ...(given && {
+            reaction: {
+                msgId: String(given.msgId),
+                userId: String(given.userId),
+                name: source === "uid" ? null : name,
+                icon: given.icon,
+                at: new Date(given.timestamp).toISOString(),
+            },
+        }),
+    };
 }

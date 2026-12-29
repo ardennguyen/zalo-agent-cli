@@ -38,6 +38,7 @@ import {
     writeUserProfileNames,
     writeUserProfileTypes,
 } from "./db.js";
+import { noteGroupMembers } from "./group-picture.js";
 import { notePictures } from "./pictures.js";
 import { eachInTransactions } from "./sync-v2/slices.js";
 
@@ -317,7 +318,8 @@ export function noteProfiles(profiles) {
 }
 
 /**
- * Take the pictures of the groups a group read gave (./pictures.js).
+ * Take the pictures of the groups a group read gave (./pictures.js), and the first members of each, who make the
+ * picture of one that has none (./group-picture.js).
  *
  * @param {object|null|undefined} infoMap - `gridInfoMap`: group id -> its info
  */
@@ -325,6 +327,7 @@ export function noteGroupPictures(infoMap) {
     if (!infoMap || typeof infoMap !== "object") return;
     const entries = Object.entries(infoMap).map(([id, g]) => [id, g?.fullAvt || g?.avt]);
     notePictures(entries, { group: true, persist: current().persist });
+    noteGroupMembers(infoMap);
 }
 
 /**

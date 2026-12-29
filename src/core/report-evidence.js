@@ -1,8 +1,46 @@
 /**
- * What a report of a person can carry as evidence: messages they sent, by msgId, each as the text Zalo shows for it.
+ * What a report of a person can carry as evidence: messages they sent, by msgId, each as the text Zalo shows for it, and
+ * pictures.
  */
+import { readFileSync } from "node:fs";
+import { basename, extname, resolve } from "node:path";
+import { imageSize } from "image-size";
+import { stripImageMetadata } from "../zalo/strip-metadata.js";
+import { accountLimits, assertWithin, sessionSettings } from "./account-limits.js";
 import { cachedText, parseRawData } from "./cached-message.js";
 import { getMessageForAction } from "./db.js";
+
+const PICTURE_TYPE = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
+
+/**
+ * Local pictures as evidence, each without what the camera wrote into it.
+ *
+ * @param {object} api - logged-in session: its settings carry how many, how large and how wide they may be
+ * @param {string[]} paths
+ * @returns {Array<{name: string, type: string, bytes: Uint8Array}>}
+ * @throws {Error} naming the first picture Zalo would not take
+ */
+export function reportPictures(api, paths) {
+    assertWithin(api, { reportPictures: paths });
+    const { pictureBytes, pictureSide } = accountLimits(sessionSettings(api)).report;
+    return [...new Set(paths)].map((path) => {
+        const name = basename(path);
+        const refuse = (why) => new Error(`${name} ${why}. Nothing was sent.`);
+        const type = PICTURE_TYPE[extname(path).toLowerCase()];
+        if (!type) throw refuse("is not a jpg, png or webp picture");
+        const bytes = readFileSync(resolve(path));
+        if (bytes.length > pictureBytes.value) throw refuse(`is larger than ${pictureBytes.value} bytes`);
+        let size;
+        try {
+            size = imageSize(bytes);
+        } catch {
+            throw refuse("is not a picture that can be read");
+        }
+        const side = pictureSide.value;
+        if (size.width > side || size.height > side) throw refuse(`is larger than ${side}x${side}`);
+        return { name, type, bytes: stripImageMetadata(bytes)?.bytes ?? bytes };
+    });
+}
 
 /** The kinds whose address says more than their words. */
 const BY_ADDRESS = new Set(["photo", "video", "voice"]);

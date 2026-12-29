@@ -6,6 +6,10 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { countMarkedSince, initDb, insertMessage } from "../../src/core/db.js";
 import {
     accountLimits,
     assertAutoDeleteTime,
@@ -86,8 +90,51 @@ const settings = () => ({
             limit_length_des: 25,
         },
         report_v2: { max_msg_attach: 2 },
+        important_msg_config: { limit_send_11: 21, gap_send_11: 1234 },
     },
 });
+it("the largest group messages may disappear in, when Zalo names one", () => {
+    const max = (ttl) => accountLimits({ features: { ttl } }).autoDelete.groupMembers;
+    assert.deepEqual(max({ support_group_size: 40 }), { value: 40, source: "zalo" });
+    assert.deepEqual(max({}), { value: null, source: "default" });
+});
+
+describe("important and urgent messages", () => {
+    it("a day's most, the time between two, and how many went out since midnight", () => {
+        const { marked } = accountLimits(settings(), { markedToday: 4 });
+        assert.deepEqual(marked, {
+            day: { value: 21, source: "zalo" },
+            gapMs: { value: 1234, source: "zalo" },
+            today: { value: 4, source: "cache" },
+        });
+        const none = accountLimits({ features: { important_msg_config: { limit_send_11: -1 } } }).marked;
+        assert.deepEqual([none.day.value, none.gapMs.value, none.today.value], [-1, 600_000, null]);
+    });
+
+    it("counts the account's own ones only, of every conversation", () => {
+        const dir = mkdtempSync(join(tmpdir(), "zalo-marked-"));
+        const handle = initDb(join(dir, "a.db"));
+        const add = (msgId, senderId, timestamp, urgency) =>
+            insertMessage({
+                msgId,
+                threadId: "7",
+                senderId,
+                text: "x",
+                type: "text",
+                timestamp,
+                raw_data: JSON.stringify({ urgency }),
+            });
+        add("1", "0", 5000, 1);
+        add("2", "100", 6000, 2);
+        add("3", "200", 6000, 2);
+        add("4", "0", 6000, undefined);
+        add("5", "0", 4000, 1);
+        assert.equal(countMarkedSince("100", 5000), 2);
+        handle.close();
+        rmSync(dir, { recursive: true, force: true });
+    });
+});
+
 /** A session holding `s`, on a package; every other call is recorded and answered with `{}` or from `replies`. */
 function session(s, { pkgId, replies = {} } = {}) {
     const sent = [];
@@ -161,6 +208,13 @@ describe("the limits of an account", () => {
         );
     });
 
+    it("the largest photo that goes as one: the larger of the settings' two numbers, else 10 MB", () => {
+        const of = (sharefile) => accountLimits({ features: { sharefile } }).photo.bytes;
+        assert.deepEqual(of({ max_size_photo: 12 }), live(12 * 1024 * 1024));
+        assert.deepEqual(of({ max_size_photo: 12, max_resize_photo: 20 }), live(20 * 1024 * 1024));
+        assert.deepEqual(of({}), assumed(10 * 1024 * 1024));
+    });
+
     it("says default for what the settings leave out, and null for what only a plan could tell", () => {
         for (const empty of [{}, null, { features: { quick_message: { max_keyword_length: 0 } } }]) {
             const l = accountLimits(empty, { pkgId: 1 });
@@ -219,6 +273,71 @@ describe("the limits of an account", () => {
         assert.deepEqual(sessionSettings(api), { a: 1, b: 2 });
         assert.deepEqual(sessionSettings({}), {});
         assert.deepEqual(sessionSettings(null), {});
+    });
+
+    describe("the features of the two answers", () => {
+        const merged = (signIn, server) => {
+            const ctx = { loginInfo: { settings: signIn }, settings: server };
+            const before = structuredClone(ctx);
+            const settings = sessionSettings({ getContext: () => ctx });
+            assert.deepEqual(ctx, before, "the session's own settings are left as they were");
+            return settings;
+        };
+        const features = (signIn, server) => merged({ features: signIn }, { features: server }).features;
+
+        it("a switch only one of them names keeps that one's value, a 0 and a false too", () => {
+            assert.deepEqual(features({ a: 0, b: false }, { c: 1 }), { a: 0, b: false, c: 1 });
+            assert.deepEqual(features({ a: 1 }, { c: 0, d: false }), { a: 1, c: 0, d: false });
+        });
+
+        it("a switch both name has the value sent after sign-in", () => {
+            assert.deepEqual(features({ a: 1, b: 0 }, { a: 0, b: 1 }), { a: 0, b: 1 });
+        });
+
+        it("a feature that is an object is merged one level deep, no deeper", () => {
+            assert.deepEqual(
+                features(
+                    { x: { only: 1, both: 1, inner: { a: 1 }, list: [1, 2] } },
+                    { x: { both: 2, more: 3, inner: { b: 2 }, list: [3] } },
+                ),
+                { x: { only: 1, both: 2, more: 3, inner: { b: 2 }, list: [3] } },
+            );
+        });
+
+        it("what is not an object does not replace one, an object replaces anything else", () => {
+            assert.deepEqual(features({ x: { a: 1 }, y: 1, z: [1] }, { x: null, y: { b: 2 }, z: [2] }), {
+                x: { a: 1 },
+                y: { b: 2 },
+                z: [2],
+            });
+        });
+
+        it("one answer without features leaves the other's", () => {
+            assert.deepEqual(merged({ features: { a: 1 } }, {}).features, { a: 1 });
+            assert.deepEqual(merged({ features: { a: 1 } }, { features: null }).features, { a: 1 });
+            assert.deepEqual(merged({}, { features: { a: 1 } }).features, { a: 1 });
+            assert.deepEqual(merged(undefined, { features: { a: 1 } }).features, { a: 1 });
+            assert.deepEqual(merged({ features: { a: 1 } }, undefined).features, { a: 1 });
+        });
+
+        it("every other group of settings is taken whole", () => {
+            assert.deepEqual(merged({ chat: { a: 1 }, group: { b: 1 } }, { chat: { c: 1 } }), {
+                chat: { c: 1 },
+                group: { b: 1 },
+            });
+        });
+
+        it("a limit only the sign-in answer names is used", () => {
+            const l = accountLimits(
+                merged(
+                    { features: { max_msg_per_recall: 7, report_v2: { max_msg_attach: 4, max_img_attach: 2 } } },
+                    { features: { forward_conv_limit: 9, report_v2: { max_img_attach: 3 } } },
+                ),
+            );
+            assert.deepEqual(l.recall.messages, live(7));
+            assert.deepEqual(l.forward.conversations, live(9));
+            assert.deepEqual([l.report.messages, l.report.pictures], [live(4), live(3)]);
+        });
     });
 });
 

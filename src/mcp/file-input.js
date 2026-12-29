@@ -105,11 +105,24 @@ export const singleFileOf = (a) => (a.file !== undefined ? a.file : a.filePath);
  * @returns {Promise<T>}
  */
 export async function withSingleFile(a, ctx, fn) {
-    const label = a.file !== undefined ? "file" : "filePath";
-    const out = await ctx.files.run([singleFileOf(a)], label, async ([f]) => {
-        const value = await fn(f.path);
+    return withFiles([singleFileOf(a)], a.file !== undefined ? "file" : "filePath", ctx, ([path]) => fn(path));
+}
+
+/**
+ * Run a call with its files as paths; a refusal of one is thrown as the action's error.
+ *
+ * @template T
+ * @param {Array<string|object>} items
+ * @param {string} label - the input's name, for a refusal
+ * @param {{files: ReturnType<typeof fileResolver>}} ctx
+ * @param {(paths: string[]) => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withFiles(items, label, ctx, fn) {
+    const out = await ctx.files.run(items, label, async (files) => {
+        const value = await fn(files.map((f) => f.path));
         // Used: an uploaded image goes now (an avatar or a product photo is no message to record).
-        ctx.files.consume?.([f], { needsRecord: false });
+        ctx.files.consume?.(files, { needsRecord: false });
         return { value };
     });
     if (out.fileError) throw new Error(out.fileError);

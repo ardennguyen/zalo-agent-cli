@@ -41,7 +41,7 @@ The approval page may ask the owner for a password or PIN. Never ask the user fo
 
 ## Raw endpoints: `zalo_read` and `zalo_write`
 
-- `zalo_read`: omit `name` to list every read-only endpoint no other tool covers (sticker and GIF catalogs, profile rank, block list, nicknames, delivery and seen status, group quota and role, …) with its arguments; then `{name, args}`. It changes nothing.
+- `zalo_read`: omit `name` to list every read-only endpoint no other tool covers (sticker and GIF catalogs, profile rank, block list, nicknames, delivery and seen status, group quota and role, …) with its arguments; then `{name, args}`. It changes nothing. `translate` (`args: {msgId, to?}`) hands that one message's text to Zalo for its translation: use it only when the user asks for exactly that message.
 - `zalo_write`: omit `name` to list every state-changing endpoint, each with `risk` (private, visible to others, destructive), its arguments, `verified` (a live success was seen) and a `note` when not. Always call it with `dryRun: true` first: the reply is the request that would be sent. Then `confirm: true`, even where the confirm mode is `off`. Try an unverified write on something disposable first.
 - Enum-like arguments take Zalo's own names or numbers, as `list` shows them; ids are strings.
 

@@ -164,6 +164,20 @@ export const READS = {
         local: localRead("voice-transcript"),
         verified: true,
     },
+    // The application finds the message, refuses what may not go, and asks Zalo (./translate.js).
+    translate: {
+        host: "local",
+        path: "-",
+        cmd: null,
+        what: "Zalo's translation of one cached message: its text goes to Zalo and the translation comes back, stored nowhere (only where `account-status` says `translate.enabled` true)",
+        args: [
+            arg("msgId", "string", "the message", true),
+            arg("to", "string", "vi, en, zh-hans or ko (default: vi, or en for a Vietnamese text)"),
+            arg("from", "string", "the language it is in, when it cannot be told: vi, en, zh-hans, zh-hant or ko"),
+        ],
+        local: localRead("translate"),
+        verified: false,
+    },
     "account-status": {
         host: "local",
         path: "-",

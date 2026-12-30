@@ -276,6 +276,8 @@ describe("each read goes out the way Zalo expects it", () => {
                     "server-settings",
                     "voice-transcript",
                     "account-status",
+                    // tests/unit/translate.test.js
+                    "translate",
                 ].includes(n),
         );
         assert.deepEqual(missing, []);
@@ -501,6 +503,7 @@ describe("the table", () => {
                 "sticker-ai",
                 "sticker-categories",
                 "sticker-effect",
+                "translate",
             ],
         );
     });

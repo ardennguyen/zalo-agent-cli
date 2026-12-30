@@ -166,6 +166,7 @@ describe("every MCP path, by hiddenChats policy", () => {
                 ["zalo_get_history", { threadId: HIDDEN }],
                 ["zalo_get_messages", { threadId: HIDDEN }],
                 ["zalo_read", { name: "last-seen", args: { oneone: [HIDDEN] } }],
+                ["zalo_read", { name: "translate", args: { msgId: "2001" } }],
             ]) {
                 const r = await t.call(tool, args);
                 // Under include the call goes on to Zalo (which this stand-in session may not answer); otherwise

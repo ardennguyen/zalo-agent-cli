@@ -19,7 +19,8 @@ import {
     upsertReminder,
 } from "../../src/core/db.js";
 import { forwardContent } from "../../src/core/cached-message.js";
-import { messageDetails, messageExtras, withDetails } from "../../src/core/message-extras.js";
+import { forwardCached } from "../../src/core/forward.js";
+import { canStar, messageDetails, messageExtras, withDetails } from "../../src/core/message-extras.js";
 import { classifyLiveMessage, classifySyncMessage } from "../../src/zalo/transfer-sync/message-types.js";
 import { buildForwardReference } from "../../src/zalo/custom/forward.js";
 import { normalizeMessage } from "../../src/commands/mcp.js";
@@ -522,5 +523,64 @@ describe("zalo_send_message refuses what it cannot send", () => {
         assert.equal(content.quote.msgId, "101");
         assert.equal(content.urgency, 1);
         assert.equal(content.captionApart, true);
+    });
+});
+
+describe("a live location, and a changed background", () => {
+    const LIVE = "4123456789012345678";
+    const shared = (over = {}, params = {}) =>
+        storedNew({
+            msgType: "chat.livelocation",
+            content: {
+                params: JSON.stringify({
+                    live_location_id: "ID",
+                    lat: 10.7,
+                    long: 106.6,
+                    start_time: SENT_AT,
+                    expired_time: SENT_AT + 3_600_000,
+                    ...params,
+                }).replace('"ID"', LIVE),
+            },
+            ...over,
+        });
+    const liveOf = (row) => messageDetails(row).liveLocation;
+
+    it("says the place, when it began and ends, and that it is over once its time is", () => {
+        const row = shared();
+        assert.deepEqual([row.type, row.text, row.has_attachment], ["live_location", "[live location]", 0]);
+        assert.deepEqual(liveOf(row), {
+            id: LIVE,
+            lat: 10.7,
+            lng: 106.6,
+            state: "ended",
+            startedAt: SENT_AT,
+            endsAt: SENT_AT + 3_600_000,
+        });
+    });
+
+    it("is live until its time is over or the message says it ended; times may be in seconds", () => {
+        const later = Math.floor(Date.now() / 1000) + 3600;
+        const running = liveOf(shared({}, { expired_time: later }));
+        assert.deepEqual([running.state, running.endsAt], ["live", later * 1000]);
+        assert.equal(liveOf(shared({}, { expired_time: later, isEnd: true })).state, "ended");
+        assert.equal(liveOf(shared({}, { expired_time: later, isLive: false })).state, "ended");
+        const bare = liveOf(shared({}, { expired_time: undefined, lat: undefined }));
+        assert.deepEqual([bare.state, bare.lat, bare.lng], [null, null, null], "nothing is made up");
+    });
+
+    it("is not forwarded", async () => {
+        const row = shared();
+        await assert.rejects(
+            forwardCached({}, row, { threadId: "8", type: 0, ownId: "1", resendLocal: null }),
+            /no send path/,
+        );
+    });
+
+    it("a changed background is one line, with nothing to star or fetch", () => {
+        const row = storedNew({ msgType: "chat.sync.theme", content: { params: JSON.stringify({ id: "5" }) } });
+        assert.deepEqual([row.type, row.text, row.has_attachment], ["theme", "Đã đổi hình nền", 0]);
+        assert.deepEqual(messageDetails(row), {});
+        assert.equal(canStar(row), false);
+        assert.equal(canStar(shared()), true);
     });
 });

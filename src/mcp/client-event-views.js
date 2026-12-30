@@ -6,6 +6,7 @@
  * Pure functions: `null` for a change a chat client has nothing to do for.
  */
 import { requestSource } from "../core/people-details.js";
+import { isFrozen, isStatus } from "../core/group-picture.js";
 import { FRIEND_EVENT_TYPE as F } from "../zalo/listener/friend-events.js";
 
 const text = (v) => (v === undefined || v === null || v === "" ? null : String(v));
@@ -84,6 +85,7 @@ const GROUP_ACTIONS = Object.freeze({
     join_request: "join_request",
     join_accept: "join_request",
     group_type: "type",
+    update_status: "status",
     new_group_invitation: "invitations",
     update_group_invitation: "invitations",
     remove_group_invitation: "invitations",
@@ -94,7 +96,7 @@ const GROUP_ACTIONS = Object.freeze({
  *
  * @param {object} event - the listener's `group_event`
  * @returns {{action: string, actorId: string|null, memberIds: string[], name?: string, avatar?: string, settings?: object,
- *   link?: string, pending?: number, isSelf: boolean}|null}
+ *   link?: string, pending?: number, sendFrozen?: boolean, isSelf: boolean}|null}
  */
 export function groupView(event) {
     const action = GROUP_ACTIONS[event?.act ?? event?.type];
@@ -110,6 +112,8 @@ export function groupView(event) {
     if (action === "avatar" && text(d.avt ?? d.fullAvt)) out.avatar = String(d.avt ?? d.fullAvt);
     if (action === "settings" && objectOf(d.groupSetting)) out.settings = objectOf(d.groupSetting);
     if (action === "link" && text(d.info?.group_link)) out.link = String(d.info.group_link);
+    // Whether nobody may write there for now; left out when the event does not say, and the group is then read again.
+    if (action === "status" && isStatus(d.status)) out.sendFrozen = isFrozen(d.status);
     const pending = number(d.totalPending ?? objectOf(d.extraData)?.totalPending);
     if (pending !== null) out.pending = pending;
     return out;

@@ -170,6 +170,33 @@ async function run(api, o) {
     }
 }
 
+const readingAgain = new Set();
+
+/**
+ * Read one group again beside the caller, for what its last read said may no longer hold. Never throws; one request at
+ * a time for a group, none while other look-ups rest. Whoever shows the rows is told ({@link onFacesLearned}).
+ *
+ * @param {object} api - current session
+ * @param {string} groupId
+ * @param {{ownId: string|null, log?: (line: string) => void}} o
+ * @returns {Promise<boolean>} whether it was read
+ */
+export async function readGroupAgain(api, groupId, { ownId, log = userInfoLog }) {
+    const id = String(groupId);
+    if (readingAgain.has(id) || lookupsCoolingDown()) return false;
+    readingAgain.add(id);
+    try {
+        await getGroupInfoWatched(api, ownId, [id]);
+        for (const fn of learned) fn();
+        return true;
+    } catch (e) {
+        log(`group status: not read again (${describeLookupError(e)})`);
+        return false;
+    } finally {
+        readingAgain.delete(id);
+    }
+}
+
 /** Forget what is waiting (tests). */
 export function resetGroupFaces() {
     clearTimeout(timer);

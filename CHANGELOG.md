@@ -15,6 +15,24 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   `sticker` of a message and in the lists of `zalo_sticker` (`search` with `details`, `suggest`, `pack`, `recent`, `detail`).
   Left out while it is not known; `detail` always says it.
 - **`lastMessage.text` of the conversation lists names the people it tags** as the account calls them now, and `@All`.
+- **Zalo's translation of one message** (`read run translate --arg msgId=…`, MCP `zalo_read` `translate`): between
+  Vietnamese and English, Chinese or Korean, with mentions, links and emoji put back in their places. The text of a message
+  goes to Zalo only when a person or a tool asks for exactly that message; the translation is stored nowhere. Only where
+  Zalo switched it on for the account: `account-status` says so in `translate.enabled`, for an app to show or hide its
+  button. Each refusal has a stable `code` (too long, too many, language, zCloud needed, …) and `canRetry`. Not yet seen
+  answered by a live account.
+- **Two kinds of message that were stored under Zalo's raw names are known**: a live location somebody shares (type
+  `live_location`; with `details` also `liveLocation`: the place, `state` `live` or `ended`, when it began and ends) and a
+  changed background (type `theme`, "Đã đổi hình nền"). Messages stored before get the new type. They are only read:
+  nothing sends, forwards or pins them. Written from Zalo's format, not yet seen on a live account.
+- **A group where nobody may write for a time:** `sendFrozen: true` on its row in `zalo_list_conversations` and in
+  `zalo_group` `info` (the CLI's `group info` shows the raw `status`), before anything is written there. It follows
+  the live change of the group's status (the `group` event `status`, with `sendFrozen` true or false) and each read of the
+  group, and opening such a group with `zalo_get_history` reads it again, at most once an hour. A send is still tried and
+  Zalo's answer counts. Not yet seen on a live account.
+- **An invitation to a community** has `community: true` in `zalo_group` `invite_boxes` with `details`.
+- **A community by its size:** a group of type 0 with more than 100 members counts as one, as on Zalo: `community: true`
+  on its row in `zalo_list_conversations` (`include: ["state"]`) and now in `zalo_group` `info` too, for either kind.
 
 #### Fixed
 

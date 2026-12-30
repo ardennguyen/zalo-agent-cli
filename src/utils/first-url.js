@@ -14,12 +14,8 @@ const URL_RE = new RegExp(
 /** What closes a sentence, not an address. */
 const TAIL = /[.,;:!?)\]}'"…]+$/;
 
-/**
- * @param {unknown} text
- * @returns {string|null} the address, with `https://` in front when the text has no scheme; null when there is none
- */
-export function firstUrl(text) {
-    if (typeof text !== "string" || text.length < 4) return null;
+/** Every web address in a text: where it is, and the address with `https://` in front when the text has no scheme. */
+function* addresses(text) {
     for (const m of text.matchAll(URL_RE)) {
         // The host of an e-mail address is not a link.
         if (text[m.index - 1] === "@") continue;
@@ -27,10 +23,26 @@ export function firstUrl(text) {
         const url = /^https?:\/\//i.test(found) ? found : `https://${found}`;
         try {
             const { hostname, username } = new URL(url);
-            if (hostname.includes(".") && !username) return url;
+            if (hostname.includes(".") && !username) yield { start: m.index, len: found.length, url };
         } catch {
             /* not an address */
         }
     }
-    return null;
 }
+
+/**
+ * @param {unknown} text
+ * @returns {string|null} the address, with `https://` in front when the text has no scheme; null when there is none
+ */
+export function firstUrl(text) {
+    if (typeof text !== "string" || text.length < 4) return null;
+    return addresses(text).next().value?.url ?? null;
+}
+
+/**
+ * Where the web addresses of a text are.
+ *
+ * @param {string} text
+ * @returns {Array<{start: number, len: number}>}
+ */
+export const urlRanges = (text) => [...addresses(text)].map(({ start, len }) => ({ start, len }));

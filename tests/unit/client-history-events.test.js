@@ -861,7 +861,16 @@ describe("clientEvents: what other people and the account's other devices change
         );
         events.group(ev("remove_topic", { sourceId: "u1", groupTopic: { id: "r1", type: 0, startTime: 5 } }));
         assert.equal(events.group(ev("something_new", {})), false);
-        const [out, name, note, reminder] = all();
+        for (const data of [{ status: 1 }, { status: 0 }, {}]) events.group(ev("update_status", data));
+        const [out, name, note, reminder, ...status] = all();
+        assert.deepEqual(
+            status.map((e) => [e.action, e.sendFrozen]),
+            [
+                ["status", true],
+                ["status", false],
+                ["status", undefined],
+            ],
+        );
         assert.deepEqual(
             [out.type, out.threadId, out.action, out.actorId, out.memberIds],
             ["group", "g1", "removed", "u1", ["u2"]],

@@ -1123,7 +1123,7 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)`, `packId`, and `gifId` inside `gif` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
 | a phone call in a chat | `phoneCall` | `{missed, reason, video, duration}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
-| what a message shows | `media`, `file`, `link`, `contact`, `location`, `bank`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
+| what a message shows | `media`, `file`, `link`, `contact`, `location`, `liveLocation`, `bank`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
 | the people a group without a picture is drawn from (4.10) | `avatarMembers` | `[{userId, name, avatarUrl}]` in the order of their places, only when the group has no picture; chosen once in `src/core/group-picture.js`, never a request for it alone |
 | what a line of the board is about | `poll`, `note`, `reminder` | `{pollId, act}`, `{noteId, act, title}`, `{reminderId, act, ...}` on a history row and a live message; the id is read from the line's data, never from its words |
 | a message's marks | `forwarded`, `urgency`, `countUnread`, `expiresAt` | on a history row and a live message, only when set |
@@ -2008,7 +2008,7 @@ its sessions with the phone and needs no new registration. The store accepts eve
 
 ## Reads: Zalo's read-only endpoints (v3.0, 2026-10-26)
 
-**What it is.** `src/zalo/reads.js` is a table of 48 reads (41 until 2026-12-26, when the galleries, the sticker packs, one effect and the AI stickers were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
+**What it is.** `src/zalo/reads.js` is a table of 49 reads (48 until `translate`, 2026-12-31; 41 until 2026-12-26, when the galleries, the sticker packs, one effect and the AI stickers were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
 command id and the body it encrypts into `params`. They all use the session cipher (a GET with `params` in the query, or a POST with `params` in the form
 body); the two login-host reads (`check-update`, `server-settings`) have plain replies, with `data` unencrypted.
 `callRead` sends one; `buildRead` shows the request without sending it. Surfaces: `read list` and `read run`
@@ -2599,7 +2599,7 @@ dir, so nothing here opened a second socket on it: every call was a plain HTTP o
 
 The three todo reads (`todo-get`, `todo-list`, `todo-verify`) and the six todo writes (`todo-create`, `todo-update`,
 `todo-status`, `todo-ding`, `todo-ding-ack`, `todo-delete`) are gone, with the todo status enum, their tests and their
-lines in the docs. There are 48 reads and 28 writes now, and 26 of the 28 writes have been seen working.
+lines in the docs. There are 49 reads and 28 writes now, and 26 of the 28 writes have been seen working.
 
 **Why.** The owner reported that Zalo's To-Do mini app (`task.chat.zalo.me`) still opens but picking people no longer
 works, and that the page does not load in a plain browser (which proves nothing alone: it is a mini app that loads
@@ -3060,3 +3060,22 @@ thousand quick ones.
   one that never does fails with `notSent`, which a send may report as "nothing was sent". Not known means it may have left.
 - **The stall's line** says "running <tool or job> (n statements, s in the database, s at a stretch)" and the processor
   time: little of it in a long stall is waiting, for the disk or a lock. Give a new periodic job a name with `working()`.
+
+## Translating a message, two kinds of message, a frozen group (2026-12-31)
+
+All of it is written from Zalo's format and **not yet seen on a live account**.
+
+- **Translation** (`src/zalo/translate.js` sends, `src/core/translate.js` decides): a read by message id, never by free
+  text, so only what is in the cache and may be read can be handed to Zalo, and only one message a call. The hidden-chat
+  and routing checks of `zalo_read` therefore look at the named message's conversation (`readConversations`,
+  `routed-threads.js`). It is refused unless `features.ai_translation.enabled` is true: the login's settings and the later
+  ones both carry `features`, and either may hold it, so read it from `sessionSettings`, never from one of them. Mentions,
+  links and emoji go as ranges that Zalo gives back with new places; `putBack` puts the original words there, since the
+  words of the reply at those places may differ. The language is guessed on this machine from letters and common words, and
+  not guessed when unsure. A lost session is thrown as it is, not as a `TranslateError`.
+- **`live_location` and `theme`**: a live location holds only the first place; how later moves arrive is not known. Its
+  times may be seconds or milliseconds, so `millis` takes both.
+- **`sendFrozen`**: any bit of a group's `status`, from each read of the group and from the live group event
+  `update_status` (`data.status`). An event without a usable number has the group read again (`readGroupAgain`). A missed
+  event leaves it out of date, so it never blocks a send, and opening such a group (the newest page of `zalo_get_history`)
+  reads it again, at most once an hour (`takeFrozenRead`).

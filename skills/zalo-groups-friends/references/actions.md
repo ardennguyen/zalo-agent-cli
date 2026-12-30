@@ -23,7 +23,7 @@ Guarded actions are marked (G). Required arguments follow each action.
 | `pending` / `approve` / `reject_member` | join requests, admins only; `userIds` for approve and reject; `pending` `details?` (`avatar`, `addedBy`) |
 | `enable_link` / `disable_link` (G) / `link_info` | the invite link |
 | `link_preview` / `join` | `link` (no groupId) |
-| `invite_boxes` | invitations received (no groupId), every page unless `page`; `details?` (group `avatar`, `totalMember`, inviter, `expiresAt`) |
+| `invite_boxes` | invitations received (no groupId), every page unless `page`; `details?` (group `avatar`, `totalMember`, `community: true` for a community, inviter, `expiresAt`) |
 | `invite_info` / `join_invite` | one invitation by `groupId`; `join_invite` answers `status`: `joined`, or `waiting_approval` (an admin has to let the account in) |
 | `delete_invite` | `groupIds`, `blockFutureInvites?` |
 | `invite_to` | `userId`, `groupIds` (at most 10) |

@@ -126,6 +126,8 @@ const QUOTED_TYPE = Object.freeze({
     46: "file",
     49: "gif",
     52: "event",
+    54: "theme",
+    59: "live_location",
     61: "event",
 });
 

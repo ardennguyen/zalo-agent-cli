@@ -42,6 +42,9 @@ export const SYNC_MSG_TYPES = {
     23: "gif",
     24: "event", // zinstant template event (reminders, todos, ...)
     26: "poll_event",
+    // Not yet seen in a restore: the numbers Zalo gives chat.sync.theme and chat.livelocation.
+    29: "theme", // somebody changed the conversation's background
+    32: "live_location", // attach params: see liveLocationOf in src/core/message-extras.js
     36: "deleted", // undone/recalled; content empty, params.is_deleted
 };
 
@@ -267,6 +270,8 @@ export function extractSyncText(msg, type, attachments = []) {
     // into the attachment title so the style ranges have something to index.
     // Returning `content` alone stored the literal string "[text]" for it.
     if (type === "text") return content || a.title || "";
+    // The message names the new background only by an id: who changed it is its sender.
+    if (type === "theme") return "Đã đổi hình nền";
     if (content && type !== "deleted") {
         // A real caption / body — keep it verbatim.
         if (type !== "event" && type !== "group_event" && type !== "poll_event") return content;
@@ -277,6 +282,8 @@ export function extractSyncText(msg, type, attachments = []) {
             return "[deleted]";
         case "sticker":
             return a.catId ? `[sticker ${a.catId}/${a.stickerId}]` : "[sticker]";
+        case "live_location":
+            return "[live location]";
         case "file":
             return a.fileName ? `[file] ${a.fileName}` : "[file]";
         case "photo":
@@ -380,6 +387,8 @@ export const LIVE_MSG_TYPES = {
     "chat.recommended": "link",
     "chat.zalo.me": "link",
     "chat.location.new": "location",
+    "chat.livelocation": "live_location",
+    "chat.sync.theme": "theme",
     "chat.todo": "event",
     // Zalo's "zinstant" rich content -- a bank card is one. Measured: the same
     // action zinstant.bankcard arrives as chat.webcontent live and as msgType 24

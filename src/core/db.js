@@ -490,10 +490,16 @@ function openAndUpgrade(dbPath, freeFirst) {
                WHEN 'chat.webcontent' THEN 'event'
                -- msgType 2 is a doodle: live says chat.doodle for the same message.
                WHEN 'type_2' THEN 'doodle'
+               -- Stored under Zalo's own names until the maps learned them.
+               WHEN 'chat.livelocation' THEN 'live_location'
+               WHEN 'type_32' THEN 'live_location'
+               WHEN 'chat.sync.theme' THEN 'theme'
+               WHEN 'type_29' THEN 'theme'
                ELSE type END
              WHERE type IN ('chat.undo','chat.delete','webchat','chat.photo','chat.video.msg','share.file',
                             'chat.gif','chat.sticker','chat.voice','chat.doodle','chat.ecard',
-                            'chat.recommended','chat.link','type_18','chat.webcontent','type_2')`,
+                            'chat.recommended','chat.link','type_18','chat.webcontent','type_2',
+                            'chat.livelocation','type_32','chat.sync.theme','type_29')`,
         ).run();
     } catch {
         /* a fresh database has nothing to normalize */

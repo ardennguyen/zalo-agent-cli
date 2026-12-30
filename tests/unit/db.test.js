@@ -599,3 +599,29 @@ describe("migration: voice notes stored as type_6", () => {
         assert.equal(JSON.parse(row.raw_data).attachments[0].kind, "voice");
     });
 });
+
+describe("migration: kinds stored under Zalo's raw names", () => {
+    it("a live location and a changed background get their type, from a restore or live", () => {
+        const path = join(ROOT, `kinds-${Math.random().toString(36).slice(2)}.db`);
+        open(path);
+        const kinds = {
+            "chat.livelocation": "live_location",
+            type_32: "live_location",
+            "chat.sync.theme": "theme",
+            type_29: "theme",
+        };
+        for (const type of Object.keys(kinds))
+            insertMessage({
+                msgId: type,
+                threadId: "g1",
+                senderId: "u1",
+                senderName: "",
+                text: `[${type}]`,
+                timestamp: 1,
+                type,
+                raw_data: {},
+            });
+        open(path);
+        assert.deepEqual(Object.fromEntries(getMessages("g1", 10).map((r) => [r.msgId, r.type])), kinds);
+    });
+});

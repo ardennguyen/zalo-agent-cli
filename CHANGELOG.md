@@ -17,6 +17,10 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   Zalo switched it on for the account: `account-status` says so in `translate.enabled`, for an app to show or hide its
   button. Each refusal has a stable `code` (too long, too many, language, zCloud needed, …) and `canRetry`. Not yet seen
   answered by a live account.
+- **Two kinds of message that were stored under Zalo's raw names are known**: a live location somebody shares (type
+  `live_location`; with `details` also `liveLocation`: the place, `state` `live` or `ended`, when it began and ends) and a
+  changed background (type `theme`, "Đã đổi hình nền"). Messages stored before get the new type. They are only read:
+  nothing sends, forwards or pins them. Written from Zalo's format, not yet seen on a live account.
 
 #### Fixed
 

@@ -408,14 +408,52 @@ function locationOf(att, params) {
     return { lat, lng, title: textOf(att.title), address: textOf(att.description) };
 }
 
+/** A time Zalo gives in seconds or in milliseconds, in milliseconds; null for none. */
+function millis(v) {
+    const n = positive(v);
+    return n === null ? null : n < 1e11 ? n * 1000 : n;
+}
+
+/** The long id of a shared trip, which a number does not keep. */
+const LIVE_LOCATION_IDS = ["live_location_id"];
+
+/**
+ * A live location: where the person was when the message was sent, and whether they still share it. It ends when the
+ * message says so or its time is over. How the place moves on is not part of the message, so `lat` and `lng` stay the
+ * first ones.
+ */
+function liveLocationOf(raw, att) {
+    const given = objectOf(raw.content).params ?? att.params;
+    const p = objectOf(typeof given === "string" ? preParse(given, LIVE_LOCATION_IDS) : given);
+    const lat = Number(p.lat ?? NaN);
+    const lng = Number(p.long ?? NaN);
+    const placed = Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0);
+    const endsAt = millis(p.expired_time);
+    const flag = (v) => (v === undefined || v === null ? null : v === true || Number(v) === 1);
+    const live = flag(p.isLive);
+    const said = flag(p.isEnd) ?? (live === null ? null : !live);
+    const ended = said === true || (endsAt !== null && endsAt <= Date.now());
+    // An id a number could not hold is left out rather than told wrong.
+    const id = p.live_location_id;
+    return {
+        id: typeof id === "string" || Number.isSafeInteger(id) ? idOf(id) : null,
+        lat: placed ? lat : null,
+        lng: placed ? lng : null,
+        state: ended ? "ended" : endsAt !== null || said === false ? "live" : null,
+        startedAt: millis(p.start_time),
+        endsAt,
+    };
+}
+
 /**
  * The parts of a message a screen draws: `media` (a picture, GIF, doodle or video), `file`, `link`, `contact`,
- * `location`, `bank` or `ecard` (a card with stickers), whichever it is, and `photoSticker` beside the `media` of a
+ * `location`, `liveLocation`, `bank` or `ecard` (a card with stickers), whichever it is, and `photoSticker` beside the `media` of a
  * sticker sent as a picture; null for what Zalo left out. Addresses are Zalo's own and stop working after a while.
  * `starredAt` when the owner starred it (./stars.js).
  *
  * @param {object} row - a `messages` row
- * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object, bank?: object,
+ * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object,
+ *   liveLocation?: object, bank?: object,
  *   ecard?: object, photoSticker?: object, starredAt?: number}}
  */
 export function messageDetails(row) {
@@ -432,7 +470,7 @@ export function messageDetails(row) {
  * @returns {boolean}
  */
 export function canStar(row) {
-    if (!row || row.type === "deleted" || row.type === "event") return false;
+    if (!row || ["deleted", "event", "theme"].includes(row.type)) return false;
     const kept = recordOf(row).attachments;
     return !(Array.isArray(kept) && kept[0] && callOf(kept[0]));
 }
@@ -500,6 +538,7 @@ function partOf(row) {
     else if (VISUAL_KINDS.has(kind)) [name, part] = ["media", mediaOf(kind, att, params)];
     else if (kind === "file") [name, part] = ["file", fileOf(att, params, row.timestamp)];
     else if (kind === "location") [name, part] = ["location", locationOf(att, params)];
+    else if (kind === "live_location") [name, part] = ["liveLocation", liveLocationOf(raw, att)];
     else if (att.action === BANK_CARD_ACTION) [name, part] = ["bank", bankOf()];
     else if (CONTACT_ACTIONS.has(att.action)) [name, part] = ["contact", contactOf(raw, att)];
     else if (kind === "link" && !callOf(att)) [name, part] = ["link", linkOf(att, params)];

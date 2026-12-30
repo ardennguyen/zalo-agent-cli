@@ -508,14 +508,15 @@ describe("a daemon beside a long reader of a rollback-journal database", () => {
         });
         const full = () => db.pragma(`max_page_count = ${db.pragma("page_count", { simple: true })}`);
         const big = "x".repeat(200_000);
-        // It waits in line for another process, and then the disk is full.
+        // It waits in line for another process, and then the disk is full: set first, for the line has its own timer and
+        // would store the message as soon as the other process lets go.
+        full();
         hold();
         const msg = message("5000000000081", { content: big });
         const store = (tries) => againWhenBusy(storeLiveMessage(msg, { inOrder: true }), tries, store);
         store(0);
         letGo();
         await new Promise((r) => setTimeout(r, 300));
-        full();
         storeWaiting();
         assert.deepEqual([getMessageById("5000000000081"), writesWaiting()], [null, 1], "it stays in line");
         tracker.heartbeat();

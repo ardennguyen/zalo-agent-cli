@@ -59,7 +59,7 @@ Chính sách nhận `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocu
 `media.capability.*`, `media.autoOpen`, `webhook`, `webhookBatchSize`, `webhookMaxAge`, `webhookOwnMoved`, `quota.*`, `retention.*`,
 `groups.onLeave`, `presence.*`, `session.renew.*`, `pages.brand`, `bots`, `botEvents` và `logging.supportContent` (chỉ trong chính sách riêng của tài khoản) và các giới hạn `uploads.*` (trừ `uploads.localPaths`, `localPathRoots` và `allowPrivateUrls`) (`presence.alwaysOn.*` chỉ có trong chính sách của tenant hoặc người dùng;
 `quota.tenant.*` chỉ có trong chính sách của tenant). Khóa chỉ đọc khi khởi động (`httpPort`, `host`, `publicUrl`, `tls`,
-`oauth`, `trustedProxies`, `admin`, `media.downloadDir`, bộ cung cấp khóa và các tùy chọn của nó, `accounts`) và mọi bí
+`oauth`, `trustedProxies`, `localPeers`, `admin`, `media.downloadDir`, bộ cung cấp khóa và các tùy chọn của nó, `accounts`) và mọi bí
 mật (`webhookSecret`) bị từ chối với `restartRequired`; khóa khác bị từ chối vì không biết. Các tệp được niêm phong bằng
 khóa boot của tài khoản (của tenant và người dùng thì bằng `keyring.json` trong thư mục của chúng) và có số phiên bản
 (`rev`) tăng sau mỗi lần đổi.
@@ -1077,6 +1077,7 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_MCP_ADMIN_TOKEN` | có | chính token của admin API (khi phát triển; nên dùng tệp hoặc token niêm phong). Token của agent luôn bị từ chối ở đó, kể cả khi hai token trùng nhau | | |
 | `ZALO_MCP_ADMIN_CLIENT_CA` | có | chứng chỉ CA (PEM): chứng chỉ client do CA này ký được vào admin API (mTLS). Cần `--cert`/`--key` | | `admin.clientCa` |
 | `ZALO_MCP_TRUSTED_PROXIES` | có | danh sách địa chỉ reverse proxy (phân tách bằng dấu phẩy) mà `X-Forwarded-For` của nó được tin (`127.0.0.1`, hoặc `loopback`). Mặc định không có: địa chỉ client là đầu kia của kết nối | | `trustedProxies` |
+| `ZALO_MCP_LOCAL_PEERS` | có | chỉ cho máy chủ **không có token**: danh sách (phân tách bằng dấu phẩy) những địa chỉ là chính máy này dù nhìn không giống: một địa chỉ, một mạng (`172.18.0.0/16`) hoặc `gateway` (máy chứa container hay máy ảo NAT mà máy chủ chạy bên trong). Mặc định không có; xem mục 3.2 | | `localPeers` |
 | `ZALO_MCP_GROUP_CONFIRM` |  | đã lỗi thời: `0` nghĩa là chế độ `off`, `1` là `agent`; chế độ xác nhận đặt rõ được ưu tiên | | `groupConfirm` |
 | `ZALO_SYNC_NAME_REFRESH_MAX` |  | giới hạn tùy chọn số tên DM không phải bạn bè mà một lần restore tra. Không đặt (mặc định) = tra tất cả, mỗi yêu cầu 500 id như Zalo; khi bị từ chối mã 221 thì dừng làm mới trong lần đó và tạm gác các id bị từ chối một giờ (hoặc đến `nextTs` của máy chủ) | | |
 | `ZALO_SYNC_CODECS` |  | cách một lần restore giải mã và đọc dữ liệu điện thoại gửi. Không đặt (mặc định) = `own`: mọi chunk được giải mã bằng bộ giải mã riêng của engine (có kiểm tra chữ ký và tag) và đọc bằng schema protobuf riêng của engine; chunk nào bộ giải mã của engine không mở được thì được giải mã bằng module giải mã tải từ Zalo (chạy bằng bộ nạp riêng của engine sau khi đã đối chiếu import và export, glue tải về đứng chờ), và chunk nào schema không đọc được thì đọc bằng các module protobuf tải về. Khi không nạp được module, bộ giải mã của engine chạy một mình. `wasm` = module tải về giải mã mọi chunk (chạy bằng bộ nạp riêng của engine, đọc bằng schema riêng của engine). `zalo` = chỉ dùng glue và các module protobuf tải về, như trước 3.17.0. Lựa chọn được ghi một dòng `sync codecs: …` trong log của lần restore, và mỗi lần chạy có một dòng `sync decrypt: …` đếm số chunk mỗi bộ giải mã đã mở | | |
@@ -1177,6 +1178,7 @@ Các API chính thức không có khóa `mcp-config.json` nào; biến môi trư
 | `uploads.localPathRoots` | `[]` | các thư mục mà mọi client đều được ghi đường dẫn bên trong (thư mục một container khác chia sẻ với máy chủ). Chỉ trong tệp |
 | `uploads.allowPrivateUrls` | `false` | tệp `{url}` được trỏ tới địa chỉ private, loopback hoặc link-local (một mạng LAN tự phục vụ tệp). Chỉ trong tệp |
 | `trustedProxies` | `null` (không có) | các reverse proxy mà `X-Forwarded-For` được tin (xem `ZALO_MCP_TRUSTED_PROXIES`). Ghi địa chỉ proxy của bạn, nếu không giới hạn theo client chỉ thấy một client |
+| `localPeers` | `null` (không có) | các địa chỉ là chính máy này dù nhìn không giống, cho máy chủ không có token (xem `ZALO_MCP_LOCAL_PEERS`) |
 | `notify.enabled`, `.thread`, `.on`, `.cooldown` | tắt | báo vào một nhóm Zalo khi agent vắng mặt |
 | `webhook`, `webhookSecret` | `null` | đẩy mỗi tin tới một URL, có ký (nên dùng `ZALO_WEBHOOK_SECRET`) |
 | `webhookBatchSize` | `1` | số sự kiện mỗi POST webhook (1–100) |
@@ -1270,7 +1272,10 @@ zalo-agent --env-file ~/.zalo-agent-cli/loopback.env mcp start --account 1000000
 
 - Tệp: [`env/loopback-server.env`](config-samples/env/loopback-server.env). Token không nằm trên dòng lệnh, nơi `ps` và lịch sử shell sẽ hiện nó.
 
-- Bind mặc định là `127.0.0.1`: không gì từ ngoài máy kết nối được. **Vẫn nên đặt token**: nếu không, bất kỳ người dùng cục bộ nào, và bất kỳ trang web nào trong trình duyệt trên máy, đều có thể chạm tới (máy chủ trả lời mọi origin).
+- Bind mặc định là `127.0.0.1`: không gì từ ngoài máy kết nối được. **Vẫn nên đặt token**: không có token, mọi chương trình của mọi người dùng trên máy đều đọc được tài khoản và gửi tin thay tài khoản.
+- **Khi không có token (và không có API key hay OAuth), máy chủ chỉ phục vụ chính máy của nó**, dù lắng nghe ở địa chỉ nào. Máy khác, request được proxy chuyển tới, request dùng tên miền công khai và trang web của site khác đều nhận `403` (`"error": "local_only"`, kèm lý do). Các link có token dùng một lần của riêng chúng (đăng nhập QR, trang bảo mật, media), `/health`, `/ready` và admin API vẫn truy cập được.
+- **Chính máy của nó gồm cả container và máy ảo chạy trên máy**: các địa chỉ trong mạng mà Docker, Podman, WSL 2, Hyper-V (Default Switch), VMware (VMnet1, VMnet8), VirtualBox (host-only), libvirt và LXC tạo cho máy khách. Máy khách nối cầu (bridge) thẳng ra mạng thật thì trông như mọi máy khác: đặt token cho nó, hoặc ghi địa chỉ của nó vào `ZALO_MCP_LOCAL_PEERS`.
+- **Khi chính máy chủ chạy trong container hoặc máy ảo**, máy chứa nó đi vào qua địa chỉ gateway: đặt `ZALO_MCP_LOCAL_PEERS=gateway` và chỉ publish port trên loopback của máy chứa (`docker run -p 127.0.0.1:3847:3847 …`), vì với port publish ra mọi địa chỉ, cả mạng có thể đi vào dưới địa chỉ gateway. Với WSL 2, `http://localhost:3847` từ Windows dùng được ngay, không cần cài đặt gì.
 - Container truy cập máy chủ bind loopback qua `host.docker.internal` trên Docker Desktop (Windows, macOS). Trên Linux, cho container `--add-host=host.docker.internal:host-gateway` và bind vào địa chỉ cầu Docker (`ZALO_MCP_HOST=172.17.0.1`) thay vì `0.0.0.0`.
 - Lấy [`env/crm-backend.env`](config-samples/env/crm-backend.env) làm điểm xuất phát và bỏ các dòng webhook nếu không cần.
 
@@ -1281,7 +1286,7 @@ zalo-agent --env-file /etc/zalo-mcp/lan.env mcp start --account 1000000000000000
 ```
 
 - Tệp: [`env/lan-server.env`](config-samples/env/lan-server.env) và, nếu muốn, [`mcp-config/lan.json`](config-samples/mcp-config/lan.json).
-- Bind vào địa chỉ LAN (`ZALO_MCP_HOST=192.168.1.20`), không dùng `0.0.0.0` trên máy nhiều giao diện mạng. **Token là bắt buộc**: không có token, máy chủ in `WARNING: no --auth token` và phục vụ bất kỳ ai tới được port.
+- Bind vào địa chỉ LAN (`ZALO_MCP_HOST=192.168.1.20`), không dùng `0.0.0.0` trên máy nhiều giao diện mạng. **Token là bắt buộc**: không có token, máy chủ chỉ trả lời chính máy của nó, các máy khác nhận `403`.
 - Chặn port bằng firewall theo mạng con (`ufw allow from 192.168.1.0/24 to any port 3847`).
 - HTTP trên LAN tin cậy là chấp nhận được; nếu LAN dùng chung, thêm TLS bằng `ZALO_MCP_TLS_CERT` / `ZALO_MCP_TLS_KEY` (chứng chỉ từ CA riêng hoặc `mkcert`).
 - Client dùng `http://192.168.1.20:3847/mcp` với `Authorization: Bearer <token>`.
@@ -1295,7 +1300,7 @@ Giữ engine trên loopback và đặt reverse proxy TLS phía trước.
 - **Xác thực:** bearer token cho script và backend; OAuth 2.1 cho các connector từ xa đòi hỏi nó (bên dưới). Đặt `ZALO_MCP_PUBLIC_URL` (hoặc `publicUrl`) là địa chỉ `https://` công khai: OAuth issuer, endpoint MCP và mọi link tới trang dùng một lần đều được dựng từ đó. Nếu không, link dùng địa chỉ của chính server, còn metadata OAuth và header `WWW-Authenticate` được dựng từ header `Host` của request (`X-Forwarded-Host` / `X-Forwarded-Proto` chỉ được tin khi đến từ một proxy trong `trustedProxies`); khi OAuth bật và server nghe ngoài loopback, server từ chối khởi động nếu thiếu nó. (`ZALO_MCP_ISSUER_URL`, `--issuer-url` và `oauth.issuerUrl` là tên cũ của nó từ 2.x, vẫn dùng được.)
 - **Tệp từ agent ở xa.** Client ở máy khác không gửi được đường dẫn: nó gửi `{data, name}` (tệp nhỏ), `{url}` (máy chủ tự tải về, chỉ địa chỉ công khai) hoặc `{fileId}`. `upload_begin` của `zalo_file` trả về link dùng một lần `<publicUrl>/zalo/files/u/<token>` để `PUT` tệp lên, không cần token; client có bearer có thể `POST <publicUrl>/zalo/files?name=<tệp>`, hoặc gửi tệp lớn theo từng phần khoảng 8 MB, mất kết nối thì gửi tiếp từ chỗ dừng (`/zalo/files/parts`, xem `skills/zalo-cli/references/mcp-tools.md`). Cho proxy nhận thân request tới `uploads.maxBytes` (giới hạn tệp Zalo của tài khoản, 1 GB với cài đặt hiện tại) trên `/zalo/files` và khoảng 4/3 của `uploads.inlineMaxBytes` cộng 1 MB (15 MB với mặc định) trên endpoint MCP, và để các lần tải lên cùng thời gian đọc như `/events/wait`. Đường dẫn do client ở xa gửi bị từ chối kèm hướng dẫn gửi cách khác, trừ khi nó nằm trong `uploads.localPathRoots`.
 - HTTPS gốc (`--cert` / `--key`) không qua proxy chạy được, nhưng engine **còn cố nghe thêm port 443** bên cạnh port của bạn. Nên dùng proxy.
-- Thêm những gì engine không có: danh sách IP được phép tại proxy, và log không bao giờ ghi header `Authorization`. Engine chỉ giới hạn tốc độ request ở các endpoint OAuth. Máy chủ trả `Access-Control-Allow-Origin: *` cho hầu hết origin (trừ câu trả lời `/register` có chứa client secret); xóa hoặc thay header này tại proxy nếu không muốn trình duyệt gọi.
+- Thêm những gì engine không có: danh sách IP được phép tại proxy, và log không bao giờ ghi header `Authorization`. Engine chỉ giới hạn tốc độ request ở các endpoint OAuth. Khi có token, máy chủ trả `Access-Control-Allow-Origin: *` cho hầu hết origin (trừ câu trả lời `/register` có chứa client secret); xóa hoặc thay header này tại proxy nếu không muốn trình duyệt gọi.
 
 #### OAuth cho connector từ xa (Claude.ai, Claude Desktop, Gemini)
 
@@ -1377,7 +1382,7 @@ Một tài khoản là một tiến trình, một WebSocket, một tệp SQLite 
 
 | Kiểm tra | Lý do |
 |---|---|
-| đã đặt token (`ZALO_MCP_AUTH_TOKEN`), 32+ byte ngẫu nhiên | không có token, máy chủ phục vụ bất kỳ ai tới được, và chỉ nói điều đó trong log |
+| đã đặt token (`ZALO_MCP_AUTH_TOKEN`), 32+ byte ngẫu nhiên | không có token, máy chủ chỉ phục vụ chính máy của nó (nơi khác nhận `403`), và mọi chương trình trên máy đều dùng được tài khoản |
 | token nằm trong tệp env quyền `0600`, không nằm trong cờ | cờ hiện trong `ps` và `/proc/<pid>/cmdline`; dòng log của daemon có che, `ps` thì không |
 | `ZALO_MCP_HOST` là `127.0.0.1` sau proxy, hoặc một địa chỉ LAN cụ thể | `0.0.0.0` nghe trên mọi giao diện, kể cả giao diện công khai |
 | TLS kết thúc tại proxy, hoặc đã đặt `--cert`/`--key` | bearer token qua HTTP thường đọc được trên đường truyền |

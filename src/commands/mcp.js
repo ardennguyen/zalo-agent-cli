@@ -73,6 +73,7 @@ import {
     resolveMediaDelivery,
     resolveMediaLinkAuth,
     resolvePublicUrl,
+    resolveLocalPeers,
     resolveTrustedProxies,
     resolveUploads,
 } from "../core/deploy-policy.js";
@@ -208,6 +209,7 @@ import { registerMCPAgentsCommand } from "./mcp-agents.js";
 import { createMCPServer } from "../mcp/mcp-server.js";
 import { registerTools } from "../mcp/mcp-tools.js";
 import { createHTTPServer } from "../mcp/mcp-http-transport.js";
+import { localPeerList } from "../mcp/open-access.js";
 import { oauthStartCheck } from "../mcp/mcp-oauth.js";
 import { createAdminApi, resolveAdminCredentials } from "../core/admin-api.js";
 import { createExportApi } from "../core/data-export.js";
@@ -549,7 +551,10 @@ export function registerMCPCommands(program) {
         .description("Start MCP server (stdio, HTTP, or HTTPS transport)")
         .option("--config <path>", "Config file path (default: ~/.zalo-agent-cli/mcp-config.json)")
         .option("--http <port>", "Use HTTP/HTTPS transport on specified port (default: stdio)")
-        .option("--auth <token>", "Bearer token for HTTP/HTTPS auth (or set ZALO_MCP_AUTH_TOKEN in .env)")
+        .option(
+            "--auth <token>",
+            "Bearer token for HTTP/HTTPS auth (or set ZALO_MCP_AUTH_TOKEN in .env); without one only this machine is served",
+        )
         .option("--host <address>", "HTTP/HTTPS bind address (default: 127.0.0.1, only with --http)")
         .option("--cert <path>", "TLS certificate file path (PEM) to serve HTTPS (requires --http and --key)")
         .option("--key <path>", "TLS private key file path (PEM) to serve HTTPS (requires --http and --cert)")
@@ -754,6 +759,8 @@ export function registerMCPCommands(program) {
                     publicUrl: publicUrl.publicUrl,
                 });
                 if (check.problem) failStart(`Refusing to start: ${check.problem}.`);
+                const peers = localPeerList(resolveLocalPeers({ config, accountId: activeAcc.ownId }));
+                if (peers.problem) failStart(`Refusing to start: ${peers.problem}.`);
             }
 
             if (!tlsOptions) {
@@ -1348,6 +1355,7 @@ export function registerMCPCommands(program) {
                         hiddenEvents,
                         mediaLinks,
                         trustedProxies,
+                        localPeers: localPeerList(resolveLocalPeers({ config, accountId: activeAcc.ownId })).list,
                         presence: presenceDoor,
                         leases: leaseDoor,
                     };
@@ -1431,8 +1439,10 @@ export function registerMCPCommands(program) {
                     console.error(`[mcp] ${scheme} server started on port ${port}`);
                     if (!authToken && !oauthCheck.enabled) {
                         console.error(
-                            `[mcp] WARNING: no --auth token. Anyone who can reach ${host}:${port} can read this ` +
-                                "account's messages and send as it.",
+                            "[mcp] No --auth token: every program on this machine can read this account's messages and " +
+                                "send as it. Other machines, proxies and web pages of other sites are refused, unless the " +
+                                "account has API keys or OAuth. A container or a virtual machine of this machine that " +
+                                "is refused: ZALO_MCP_LOCAL_PEERS.",
                         );
                     }
                 } else {

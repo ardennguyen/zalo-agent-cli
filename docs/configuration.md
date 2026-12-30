@@ -59,7 +59,7 @@ The policy takes `confirmMode`, `hiddenChats`, `allowPinArgument`, `ownMyDocumen
 `media.capability.*`, `media.autoOpen`, `webhook`, `webhookBatchSize`, `webhookMaxAge`, `webhookOwnMoved`, `quota.*`, `retention.*`,
 `groups.onLeave`, `presence.*`, `session.renew.*`, `pages.brand`, `bots`, `botEvents` and `logging.supportContent` (an account's own policy only) and the `uploads.*` caps (not `uploads.localPaths`, `localPathRoots` or `allowPrivateUrls`) (`presence.alwaysOn.*` only in a tenant's or a user's policy; `quota.tenant.*` only
 in a tenant's).
-A key read only at start (`httpPort`, `host`, `publicUrl`, `tls`, `oauth`, `trustedProxies`, `admin`,
+A key read only at start (`httpPort`, `host`, `publicUrl`, `tls`, `oauth`, `trustedProxies`, `localPeers`, `admin`,
 `media.downloadDir`, the key provider and its options, `accounts`) and every secret (`webhookSecret`) is refused with
 `restartRequired`; any other key is refused as unknown.
 The files are sealed under the account's boot key (the tenants' and users' under their folder's `keyring.json`) and
@@ -1087,6 +1087,7 @@ restart; a `signed_out` or `yielded` daemon comes back, a parked one keeps it fo
 | `ZALO_MCP_ADMIN_TOKEN` | yes | the admin API's token itself (development; prefer the file or the sealed token). The agent's token is always refused there, even if both are the same | | |
 | `ZALO_MCP_ADMIN_CLIENT_CA` | yes | a CA certificate (PEM): a client certificate it signed admits to the admin API (mTLS). Needs `--cert`/`--key` | | `admin.clientCa` |
 | `ZALO_MCP_TRUSTED_PROXIES` | yes | comma list of reverse-proxy addresses whose `X-Forwarded-For` is believed (`127.0.0.1`, or `loopback`). Default none: the client address is the connection's peer | | `trustedProxies` |
+| `ZALO_MCP_LOCAL_PEERS` | yes | only for a server with **no token**: comma list of addresses that are this machine although they do not look it: an address, a network (`172.18.0.0/16`) or `gateway` (the host of the container or NAT virtual machine the server runs in). Default none; see [3.2](#32-local--same-machine--http-on-loopback) | | `localPeers` |
 | `ZALO_MCP_GROUP_CONFIRM` |  | deprecated: `0` means confirm mode `off`, `1` means `agent`; an explicit confirm mode wins | | `groupConfirm` |
 | `ZALO_SYNC_NAME_REFRESH_MAX` |  | opt-in cap on the non-friend DM names one sync restore looks up. Unset (default) = all of them, in requests of 500 as Zalo does; a 221 refusal stops the refresh for that run and parks the refused ids for an hour (or until the server's `nextTs`) | | |
 | `ZALO_SYNC_CODECS` |  | how a sync restore decrypts and reads what the phone sends. Unset (default) = `own`: every chunk is decrypted by the engine's own decryptor (signature and tags checked) and read with the engine's own protobuf schema; a chunk the engine's decryptor cannot open is decrypted by the decryption module downloaded from Zalo instead (run by the engine's own loader after its imports and exports were checked, the downloaded glue standing by), and a chunk the schema cannot read by the downloaded protobuf modules. When the module cannot be loaded, the engine's decryptor runs alone. `wasm` = the downloaded module decrypts every chunk (run by the engine's own loader, read with its own schema). `zalo` = only the downloaded glue and protobuf modules, as before 3.17.0. The choice is one `sync codecs: …` line in the restore's log, and one `sync decrypt: …` line per run counts the chunks each decryptor opened | | |
@@ -1187,6 +1188,7 @@ The official APIs take no `mcp-config.json` key; their only environment variable
 | `uploads.localPathRoots` | `[]` | folders whose paths any caller may name (a folder another container shares with this one). File only |
 | `uploads.allowPrivateUrls` | `false` | a `{url}` item may reach a private, loopback or link-local address (a LAN that serves its own files). File only |
 | `trustedProxies` | `null` (none) | reverse proxies whose `X-Forwarded-For` is believed (see `ZALO_MCP_TRUSTED_PROXIES`). List your proxy's address, or the per-client limits see one client |
+| `localPeers` | `null` (none) | addresses that are this machine although they do not look it, for a server with no token (see `ZALO_MCP_LOCAL_PEERS`) |
 | `notify.enabled`, `.thread`, `.on`, `.cooldown` | off | notify a Zalo group when the agent is away |
 | `webhook`, `webhookSecret` | `null` | push each message to a URL, signed (prefer `ZALO_WEBHOOK_SECRET`) |
 | `webhookBatchSize` | `1` | events per webhook POST (1–100) |
@@ -1280,7 +1282,10 @@ zalo-agent --env-file ~/.zalo-agent-cli/loopback.env mcp start --account 1000000
 
 - File: [`env/loopback-server.env`](config-samples/env/loopback-server.env). The token stays out of the command line, where `ps` and the shell history would show it.
 
-- The default bind is `127.0.0.1`: nothing off the machine can connect. **Still set a token**: any local user, and any web page in a browser on the machine, can otherwise reach it (the server answers every origin).
+- The default bind is `127.0.0.1`: nothing off the machine can connect. **Still set a token**: without one, every program of every local user can read the account and send as it.
+- **With no token (and no API key or OAuth) the server serves its own machine only**, whatever address it listens on. Another machine, a request a proxy passed on, a request under a public host name and a web page of another site get `403` (`"error": "local_only"`, with the reason). Links that carry their own one-time token (QR login, secure page, media), `/health`, `/ready` and the admin API stay reachable.
+- **Its own machine includes the containers and virtual machines it runs**: addresses on the networks Docker, Podman, WSL 2, Hyper-V (Default Switch), VMware (VMnet1, VMnet8), VirtualBox (host-only), libvirt and LXC make for their guests. A guest bridged onto the real network looks like any other machine: give it a token, or name its address in `ZALO_MCP_LOCAL_PEERS`.
+- **When the server itself runs in a container or a virtual machine**, its host reaches it as the gateway: set `ZALO_MCP_LOCAL_PEERS=gateway` and publish the port on the host's loopback only (`docker run -p 127.0.0.1:3847:3847 …`), because through a port published to every address the whole network can arrive as the gateway. In WSL 2, `http://localhost:3847` from Windows works with no setting.
 - A Docker container reaches a loopback-bound server through `host.docker.internal` on Docker Desktop (Windows, macOS). On Linux, give the container `--add-host=host.docker.internal:host-gateway` and bind to the Docker bridge address (`ZALO_MCP_HOST=172.17.0.1`) rather than `0.0.0.0`.
 - Use [`env/crm-backend.env`](config-samples/env/crm-backend.env) as the starting point and remove the webhook lines if you do not need them.
 
@@ -1291,7 +1296,7 @@ zalo-agent --env-file /etc/zalo-mcp/lan.env mcp start --account 1000000000000000
 ```
 
 - Files: [`env/lan-server.env`](config-samples/env/lan-server.env) and, if you want one, [`mcp-config/lan.json`](config-samples/mcp-config/lan.json).
-- Bind to the LAN address (`ZALO_MCP_HOST=192.168.1.20`), not `0.0.0.0` on a multi-homed host. **The token is mandatory**: without one the server prints `WARNING: no --auth token` and serves anyone who can reach the port.
+- Bind to the LAN address (`ZALO_MCP_HOST=192.168.1.20`), not `0.0.0.0` on a multi-homed host. **The token is mandatory**: without one the server answers its own machine only, and the others get `403`.
 - Firewall the port to the subnet as well (`ufw allow from 192.168.1.0/24 to any port 3847`).
 - HTTP on a trusted LAN is acceptable; if the LAN is shared, add TLS with `ZALO_MCP_TLS_CERT` / `ZALO_MCP_TLS_KEY` (a certificate from your own CA or `mkcert`).
 - A client uses `http://192.168.1.20:3847/mcp` with `Authorization: Bearer <token>`.
@@ -1305,7 +1310,7 @@ Keep the engine on loopback and put a TLS reverse proxy in front of it.
 - **Authentication:** a bearer token for scripts and backends; OAuth 2.1 for remote connectors that insist on it (below). Set `ZALO_MCP_PUBLIC_URL` (or `publicUrl`) to the public `https://` address: the OAuth issuer, the MCP endpoint and every link to a one-time page are built from it. Without it the links use the server's own address, and the OAuth metadata and the `WWW-Authenticate` header are built from the request's `Host` header (`X-Forwarded-Host` / `X-Forwarded-Proto` only from a proxy in `trustedProxies`); with OAuth on and the server listening off loopback, it refuses to start without one. (`ZALO_MCP_ISSUER_URL`, `--issuer-url` and `oauth.issuerUrl` are its deprecated 2.x names and still work.)
 - **Files from remote agents.** A remote caller cannot pass a path: it sends `{data, name}` (small files), `{url}` (the server downloads it, public addresses only) or `{fileId}`. `zalo_file` `upload_begin` returns a one-time `<publicUrl>/zalo/files/u/<token>` to `PUT` the file to, with no token; a client holding the bearer can `POST <publicUrl>/zalo/files?name=<file>`, or send a large file in parts of about 8 MB that go on after a lost connection (`/zalo/files/parts`, see `skills/zalo-cli/references/mcp-tools.md`). Let the proxy pass request bodies up to `uploads.maxBytes` (the account's Zalo file limit, 1 GB on current settings) on `/zalo/files` and up to about 4/3 of `uploads.inlineMaxBytes` plus 1 MB (15 MB with the defaults) on the MCP endpoint, and give uploads the same read timeout as `/events/wait`. A path a remote caller passes is refused with what to send instead, unless it lies under `uploads.localPathRoots`.
 - Native HTTPS (`--cert` / `--key`) without a proxy works, but the engine **also tries to listen on port 443** next to your port. Prefer the proxy.
-- Add what the engine does not have: an IP allow-list at the proxy, and a log that never records the `Authorization` header. The engine limits only the OAuth endpoints' request rate. The server answers most origins with `Access-Control-Allow-Origin: *` (not a `/register` answer carrying a client secret); strip or replace the header at the proxy if browsers should not call it.
+- Add what the engine does not have: an IP allow-list at the proxy, and a log that never records the `Authorization` header. The engine limits only the OAuth endpoints' request rate. With a token the server answers most origins with `Access-Control-Allow-Origin: *` (not a `/register` answer carrying a client secret); strip or replace the header at the proxy if browsers should not call it.
 
 #### OAuth for remote connectors (Claude.ai, Claude Desktop, Gemini)
 
@@ -1387,7 +1392,7 @@ One account is one process, one WebSocket, one SQLite file and one port: there i
 
 | Check | Why |
 |---|---|
-| a token is set (`ZALO_MCP_AUTH_TOKEN`), 32+ random bytes | with none, the server serves anyone who can reach it, and says so only in the log |
+| a token is set (`ZALO_MCP_AUTH_TOKEN`), 32+ random bytes | with none, the server serves its own machine only (`403` for everyone else), and every local program can use the account |
 | the token is in an env file at `0600`, not in a flag | a flag shows in `ps` and `/proc/<pid>/cmdline`; the daemon's own log line masks it, `ps` does not |
 | `ZALO_MCP_HOST` is `127.0.0.1` behind a proxy, a specific LAN address otherwise | `0.0.0.0` listens on every interface, including a public one |
 | TLS terminates at the proxy, or `--cert`/`--key` are set | a bearer token over plain HTTP is readable on the wire |

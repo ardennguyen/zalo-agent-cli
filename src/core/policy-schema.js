@@ -399,6 +399,7 @@ export const RESTART_KEYS = Object.freeze([
     "tls",
     "oauth",
     "trustedProxies",
+    "localPeers",
     "admin",
     "webhookSecret",
     "media.downloadDir",

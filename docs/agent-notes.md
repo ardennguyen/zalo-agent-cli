@@ -2008,7 +2008,7 @@ its sessions with the phone and needs no new registration. The store accepts eve
 
 ## Reads: Zalo's read-only endpoints (v3.0, 2026-10-26)
 
-**What it is.** `src/zalo/reads.js` is a table of 48 reads (41 until 2026-12-26, when the galleries, the sticker packs, one effect and the AI stickers were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
+**What it is.** `src/zalo/reads.js` is a table of 49 reads (48 until `translate`, 2026-12-31; 41 until 2026-12-26, when the galleries, the sticker packs, one effect and the AI stickers were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
 command id and the body it encrypts into `params`. They all use the session cipher (a GET with `params` in the query, or a POST with `params` in the form
 body); the two login-host reads (`check-update`, `server-settings`) have plain replies, with `data` unencrypted.
 `callRead` sends one; `buildRead` shows the request without sending it. Surfaces: `read list` and `read run`
@@ -2599,7 +2599,7 @@ dir, so nothing here opened a second socket on it: every call was a plain HTTP o
 
 The three todo reads (`todo-get`, `todo-list`, `todo-verify`) and the six todo writes (`todo-create`, `todo-update`,
 `todo-status`, `todo-ding`, `todo-ding-ack`, `todo-delete`) are gone, with the todo status enum, their tests and their
-lines in the docs. There are 48 reads and 28 writes now, and 26 of the 28 writes have been seen working.
+lines in the docs. There are 49 reads and 28 writes now, and 26 of the 28 writes have been seen working.
 
 **Why.** The owner reported that Zalo's To-Do mini app (`task.chat.zalo.me`) still opens but picking people no longer
 works, and that the page does not load in a plain browser (which proves nothing alone: it is a mini app that loads

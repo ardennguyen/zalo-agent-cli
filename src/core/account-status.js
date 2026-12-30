@@ -26,6 +26,7 @@ import { accountLimits, packageIdOf, resolveBizLimits, sessionSettings } from ".
 import { countMarkedSince, isDbOpen } from "./db.js";
 import { noteCloudPlan } from "./cloud-proof.js";
 import { describeStorageAsync } from "./storage-quota.js";
+import { translateSetting } from "./translate.js";
 import { voiceToTextSetting } from "./voice-text.js";
 import { zaloFileLimit } from "./zalo-file-limit.js";
 
@@ -242,6 +243,8 @@ export async function readAccountStatus(
         limits,
         // Whether Zalo offers voice to text here (its own per-account switch, sent at login).
         voiceToText: voiceToTextSetting(features),
+        // Whether Zalo translates a message here (`translate`), and between which languages.
+        translate: translateSetting(features),
         // This machine's own storage of the account (src/core/storage-quota.js): usage, quota and retention.
         storage: await localStorage(ownId, storage),
     };
@@ -323,6 +326,8 @@ export function describeAccountStatus(s) {
     if (s.enterprise?.isEnterprise) out.push("Enterprise account: yes.");
     const v2t = s.voiceToText?.enabled ?? null;
     if (v2t !== null) out.push(`Voice to text: ${v2t ? "on" : "off"} for this account.`);
+    const translate = s.translate?.enabled ?? null;
+    if (translate !== null) out.push(`Translation of a message: ${translate ? "on" : "off"} for this account.`);
     const z = s.zcloud;
     if (!z) out.push("zCloud: not read.");
     else {

@@ -426,8 +426,9 @@ zalo-agent --json label delete "Partners" --dry-run           # guarded: --yes t
 zalo-agent read list                                  # what there is, what each takes, which a live account has answered
 zalo-agent read run gif-search --arg keyword=cat      # sticker/GIF catalogs and search, profile rank, block list, nicknames, status…
 zalo-agent read run profile-rank --args '{"id":"<userId>"}'
+zalo-agent read run translate --arg msgId=<msgId> --arg to=en   # Zalo's translation of one cached message (its text goes to Zalo)
 ```
-Reads only: nothing is sent, marked or changed. MCP: `zalo_read` (omit `name` to list).
+Reads only: no message is sent, nothing is marked or changed. MCP: `zalo_read` (omit `name` to list).
 
 ### Write: Zalo's state-changing endpoints with no command of their own
 ```bash

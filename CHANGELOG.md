@@ -9,6 +9,15 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **Zalo's translation of one message** (`read run translate --arg msgId=…`, MCP `zalo_read` `translate`): between
+  Vietnamese and English, Chinese or Korean, with mentions, links and emoji put back in their places. The text of a message
+  goes to Zalo only when a person or a tool asks for exactly that message; the translation is stored nowhere. Only where
+  Zalo switched it on for the account: `account-status` says so in `translate.enabled`, for an app to show or hide its
+  button. Each refusal has a stable `code` (too long, too many, language, zCloud needed, …) and `canRetry`. Not yet seen
+  answered by a live account.
+
 #### Fixed
 
 - **A daemon of a large account no longer stands still for seconds when its conversations are listed**, above all with its

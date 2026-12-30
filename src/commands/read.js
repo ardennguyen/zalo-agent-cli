@@ -8,10 +8,12 @@
 import chalk from "chalk";
 import { getApi } from "../core/zalo-client.js";
 import { callReadAll, describeReads, READS, ReadUsageError } from "../zalo/reads.js";
-import "../core/local-reads.js";
+import { readConversations, readMessageId } from "../core/local-reads.js";
 import { error, info, output, warning } from "../utils/output.js";
 import { getActive } from "../core/accounts.js";
-import { readThreadIds } from "../core/hidden-chats.js";
+import { getAccountDbPath } from "../core/credentials.js";
+import { initDb } from "../core/db.js";
+import { TranslateError } from "../core/translate.js";
 import { addHiddenOptions, hiddenAccess, PIN_REQUIRED_EXIT_CODE } from "../utils/hidden-access.js";
 
 /**
@@ -140,8 +142,9 @@ export function registerReadCommands(program) {
             const args = argsFromOptions(name, opts);
             // A read about one conversation names it in its args; a hidden one is refused as `msg history` does,
             // unless --include-hidden and the PIN (zalo_read refuses it the same way).
-            const named = readThreadIds(args);
             const active = getActive();
+            if (readMessageId(name, args) && active) initDb(getAccountDbPath(active.ownId));
+            const named = readConversations(name, args);
             if (named.length && active) {
                 const hidden = await hiddenAccess(opts, { ownId: active.ownId, api: getApi(), json });
                 const hit = hidden.mode === "include" ? undefined : named.find((id) => hidden.set.isHidden(id));
@@ -160,7 +163,10 @@ export function registerReadCommands(program) {
             if (paging?.note) warning(paging.note);
             output(result ?? null, program.opts().json);
         } catch (e) {
-            error(e instanceof ReadUsageError ? e.message : `${name} failed: ${e.message}`);
+            if (json && e instanceof TranslateError) {
+                const { message, code, canRetry } = e;
+                console.log(JSON.stringify({ error: message, code, canRetry }, null, 2));
+            } else error(e instanceof ReadUsageError ? e.message : `${name} failed: ${e.message}`);
             process.exit(1);
         }
     });

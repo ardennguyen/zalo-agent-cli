@@ -139,7 +139,8 @@ import { strangerWarning } from "../core/stranger-rank.js";
 import { conversationFields, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
-import "../core/local-reads.js";
+import { readConversations } from "../core/local-reads.js";
+import { TranslateError } from "../core/translate.js";
 import { REPEAT_MODES, WEEKDAYS, repeatFields, repeatOf } from "../zalo/repeat-rule.js";
 import { ENUMS, buildWrite, callWrite, describeWrites, WRITE_NAMES, WRITES } from "../zalo/writes.js";
 import { describeReadState, readOnZalo } from "../core/read-state.js";
@@ -183,7 +184,7 @@ import { NO_WORK_MESSAGE, NO_WORK_POWER, modeUnderPowers, powersInEffect } from 
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
 import { createLabel, deleteLabel, renameLabel, setLabelConversations } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
-import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
+import { hiddenChatsFor, hiddenEventView, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
 import { ownMessageOrigin } from "./self-messages.js";
 import { botSendRefusal, botThreadsMiddleware } from "./bot-threads.js";
@@ -5820,13 +5821,20 @@ export function registerTools(
         },
         async ({ name, args }) => {
             if (!name) return ok({ reads: describeReads() });
-            // A read about one conversation names it in its args; a hidden one is left out like everywhere else.
-            if (readThreadIds(args).some(isHiddenThread)) return err(HIDDEN_THREAD);
             try {
+                // A read about one conversation names it, or a message of it; a hidden one is left out like
+                // everywhere else.
+                if (readConversations(name, args).some(isHiddenThread)) return err(HIDDEN_THREAD);
                 // A paged read with no page chosen is read to its end (READ_PAGERS in src/zalo/reads.js).
                 const { data, paging } = await callReadAll(api, name, args || {});
                 return ok({ name, data: data ?? null, ...(paging?.note && { note: paging.note }) });
             } catch (e) {
+                // Why a message was not translated, as data beside the sentence: a stable code, and whether asking
+                // again can help.
+                if (e instanceof TranslateError) {
+                    const { message, code, canRetry } = e;
+                    return { ...err(message), structuredContent: { error: message, code, canRetry } };
+                }
                 if (!(e instanceof ReadUsageError)) console.error("[mcp-tools] zalo_read error:", e.message);
                 return err(e.message);
             }

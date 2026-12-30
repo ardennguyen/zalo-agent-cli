@@ -233,6 +233,7 @@ describe("reading an account with a zBusiness package and a paid zCloud plan", (
         assert.equal(status.zbusiness.limits.ar.limit_template_create, 3);
         assert.deepEqual(status.enterprise, { isEnterprise: false });
         assert.deepEqual(status.voiceToText, { enabled: null, formats: [] }, "the login did not say");
+        assert.equal(status.translate.enabled, null);
         assert.equal(status.name, "Fake Owner");
     });
 

@@ -232,7 +232,7 @@ async function withServer({ token = null, deps = {} }, fn) {
             r.end(body);
         });
     try {
-        await fn(ask);
+        await fn(ask, port);
     } finally {
         server.closeAllConnections?.();
         await new Promise((r) => server.close(r));
@@ -269,6 +269,8 @@ describe("a server with no token", () => {
                 ["/status", { headers: EVIL }],
                 ["/metrics", { headers: EVIL }],
                 ["/zalo/files?name=a.txt", { method: "POST", headers: EVIL, body: "x" }],
+                ["/zalo/files/parts?size=1", { method: "POST", headers: EVIL }],
+                ["/zalo/files/u/", { method: "PUT", headers: EVIL, body: "x" }],
             ]) {
                 const r = await ask(path, req);
                 assert.equal(r.status, 403, `${req.method ?? "GET"} ${path}`);
@@ -295,6 +297,20 @@ describe("a server with no token", () => {
             assert.equal(r.headers["access-control-allow-origin"], origin);
             assert.match(r.headers.vary, /Origin/);
         });
+    });
+
+    it("leaves a one-time upload link to its own token", async () => {
+        const accountDir = mkdtempSync(join(tmpdir(), "open-access-"));
+        try {
+            await withServer({ deps: { accountDir } }, async (ask) => {
+                const headers = { "x-forwarded-for": "203.0.113.9" };
+                const r = await ask(`/zalo/files/u/${"a".repeat(32)}`, { method: "PUT", headers, body: "x" });
+                assert.equal(r.status, 404, r.body);
+                assert.match(r.body, /No such upload link/);
+            });
+        } finally {
+            rmSync(accountDir, { recursive: true, force: true });
+        }
     });
 
     it("keeps /health open for a probe, without letting another site's page read it", async () => {
@@ -326,6 +342,32 @@ describe("a server with a credential is as before", () => {
             assert.equal((await ask("/mcp", init(EVIL))).status, 401);
             on = false;
             assert.equal((await ask("/mcp", init(EVIL))).status, 403);
+        });
+    });
+
+    it("still asks for the credential when the last key goes while the body is on its way", async () => {
+        let on = true;
+        let asked = null;
+        const apiKeys = { any: () => (asked?.(), on), verify: () => false, identify: () => null };
+        await withServer({ deps: { apiKeys } }, async (_ask, port) => {
+            const gate = new Promise((r) => (asked = r));
+            const status = await new Promise((resolve, reject) => {
+                const headers = { "content-type": "application/json", "content-length": 2, ...EVIL };
+                const req = http.request(
+                    { host: "127.0.0.1", port, path: "/status", method: "POST", headers },
+                    (res) => {
+                        res.resume();
+                        resolve(res.statusCode);
+                    },
+                );
+                req.on("error", reject);
+                req.write("{");
+                gate.then(() => {
+                    on = false;
+                    req.end("}");
+                });
+            });
+            assert.equal(status, 401);
         });
     });
 

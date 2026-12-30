@@ -44,7 +44,7 @@ function bookOf(api) {
         // `own`: the account's own status as a push told it (a removal ends at 0), undefined while no push did. Whether the
         // friends' list names the account itself is not known: one it does not name is not "shows none".
         book = { statuses: null, own: undefined, dueAt: 0, pictures: new Map(), picturesVersion: null };
-        Object.assign(book, { picturesDueAt: 0, running: null, timer: null });
+        Object.assign(book, { picturesDueAt: 0, running: null, timer: null, readAt: -Infinity, restUntil: 0 });
         books.set(own, book);
     }
     return book;
@@ -115,7 +115,10 @@ async function readStatuses(api, book, how) {
         if (items.length) await readPictures(api, book, how).catch(() => {});
         if (JSON.stringify([...book.statuses]) !== before) onChange?.();
     } catch {
-        book.dueAt = now() + FAILED_MS;
+        book.restUntil = now() + FAILED_MS;
+        book.dueAt = book.restUntil;
+    } finally {
+        book.readAt = now();
     }
 }
 
@@ -158,6 +161,22 @@ export function emojiStatusFields(api, userId, now = Date.now()) {
     return book.statuses ? { emojiStatus: shown(book, listed, now) } : {};
 }
 
+/** Read the list again after `ms`, but never sooner than {@link LEAST_MS} after the last read, nor in a failure's pause. */
+function readAgain(api, book, ms, how) {
+    if (book.timer) return;
+    const { now = Date.now } = how;
+    const at = Math.max(now() + ms, book.readAt + LEAST_MS, book.restUntil);
+    book.timer = setTimeout(() => {
+        book.timer = null;
+        // A read that is going on, or came meanwhile, may be older than the push.
+        if (book.running || now() < Math.max(book.readAt + LEAST_MS, book.restUntil))
+            return void readAgain(api, book, PUSH_MS, how);
+        book.dueAt = 0;
+        refreshEmojiStatuses(api, how).catch(() => {});
+    }, at - now());
+    book.timer.unref?.();
+}
+
 /**
  * A push about a status (the control `emoji_status`): the account's own is taken from it, as Zalo does, and the list is
  * read again a little later if anybody asked for it before.
@@ -166,9 +185,10 @@ export function emojiStatusFields(api, userId, now = Date.now()) {
  * @param {{userId: string|null, action: "set"|"removed", status: object|null, waitSec: number|null}} push - from
  *   ./control-events.js
  * @param {number} [now]
+ * @param {Parameters<typeof refreshEmojiStatuses>[1]} [how] - test seams
  * @returns {{emojiStatus?: object|null}} the status it sets, to show; null for one it removes
  */
-export function noteEmojiStatus(api, { userId, action, status, waitSec }, now = Date.now()) {
+export function noteEmojiStatus(api, { userId, action, status, waitSec }, now = Date.now(), how = {}) {
     const own = id(api?.getOwnId?.());
     if (!own || !emojiStatusOn(api)) return {};
     const book = bookOf(api);
@@ -179,17 +199,7 @@ export function noteEmojiStatus(api, { userId, action, status, waitSec }, now = 
         if (userId === own && (book.own ? same(book.own) : !held || same(held))) book.own = { from: now, until: 0 };
         if (same(held)) book.statuses.delete(userId);
     } else if (userId === own && next && next.until > now && !(book.own?.from > next.from)) book.own = next;
-    if (book.statuses && !book.timer) {
-        book.timer = setTimeout(
-            () => {
-                book.timer = null;
-                book.dueAt = 0;
-                refreshEmojiStatuses(api).catch(() => {});
-            },
-            waitSec > 0 ? waitSec * 1000 : PUSH_MS,
-        );
-        book.timer.unref?.();
-    }
+    if (book.statuses) readAgain(api, book, waitSec > 0 ? waitSec * 1000 : PUSH_MS, how);
     if (action === "removed") return { emojiStatus: null };
     return next ? { emojiStatus: shown(book, next, now) } : {};
 }

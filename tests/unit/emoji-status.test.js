@@ -21,6 +21,8 @@ const ANN = "1002";
 const BEN = "1003";
 const T0 = 1_750_000_000_000;
 const HOUR = 3_600_000;
+/** The pause after a read that failed. */
+const FAILED_MS = 5 * 60_000;
 
 const session = (enable = 1) => ({
     getOwnId: () => OWN,
@@ -122,6 +124,43 @@ describe("the control `emoji_status`", () => {
         assert.equal(emojiStatusFields(api, OWN, T0).emojiStatus.text, "Away");
         assert.deepEqual(noteEmojiStatus(api, push("removed", status(OWN)), T0), { emojiStatus: null });
         assert.deepEqual(emojiStatusFields(api, OWN, T0), { emojiStatus: null });
+    });
+
+    it("lets the list be read again a little later, never within a minute of the last read nor in the pause after a failure", async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        let clock = T0;
+        const pass = async (ms) => {
+            clock += ms;
+            t.mock.timers.tick(ms);
+            for (let i = 0; i < 20; i++) await Promise.resolve();
+        };
+        const api = session();
+        const z = zalo([{ emojiStatuses: [] }, { emojiStatuses: [] }, new Error("down"), { emojiStatuses: [] }]);
+        const how = { ...z, now: () => clock };
+        const pushed = () => noteEmojiStatus(api, push("set", status(ANN)), clock, how);
+        const reads = () => z.asked.filter((name) => name === "emoji-status-friends").length;
+        pushed();
+        await pass(10_000);
+        assert.equal(reads(), 0, "nobody asked for it before");
+        await refreshEmojiStatuses(api, how);
+        pushed();
+        await pass(59_000);
+        pushed();
+        assert.equal(reads(), 1);
+        await pass(1_000);
+        assert.equal(reads(), 2);
+
+        await pass(120_000);
+        pushed();
+        await pass(4_000);
+        assert.equal(reads(), 2);
+        await pass(1_000);
+        assert.equal(reads(), 3, "this one fails");
+        pushed();
+        await pass(FAILED_MS - 1_000);
+        assert.equal(reads(), 3);
+        await pass(1_000);
+        assert.equal(reads(), 4);
     });
 
     it("becomes one event, for `listen` and for a chat client", () => {

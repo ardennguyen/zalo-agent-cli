@@ -17,8 +17,10 @@ import {
     noteMemberEvent,
     pickPictureMembers,
     pictureMembersOf,
+    sendFrozen,
     sendLocked,
 } from "../../src/core/group-picture.js";
+import { groupInfoFrom } from "../../src/core/group-admin.js";
 import { groupFace } from "../../src/core/mutual-groups.js";
 import {
     FACES_JOIN_MS,
@@ -77,6 +79,24 @@ describe("a group where only its admins write", () => {
         event("update_setting", { groupSetting: { lockSendMsg: 0 } });
         assert.deepEqual(locked(), [false, false, false]);
         assert.equal(sendLocked("8", OWN), false, "a group never read");
+    });
+});
+
+describe("a group where nobody may write for a time", () => {
+    it("is one by any reason in its status, for the owner too, until a read says otherwise", () => {
+        for (const status of [1, 2, 3]) {
+            read(["1", OWN, "3"], { status });
+            assert.equal(sendFrozen("7"), true, String(status));
+        }
+        for (const id of ["3", OWN]) assert.equal(groupFace("7", id).sendFrozen, true);
+        assert.equal(groupInfoFrom({ gridInfoMap: { 7: { status: 1 } } }, "7").sendFrozen, true);
+        for (const status of [0, undefined, null, -1, 1.5, "x", true]) {
+            read(["1", OWN, "3"], { status });
+            assert.equal(sendFrozen("7"), false, String(status));
+            assert.equal("sendFrozen" in groupFace("7", OWN), false);
+            assert.equal("sendFrozen" in groupInfoFrom({ gridInfoMap: { 7: { status } } }, "7"), false);
+        }
+        assert.equal(sendFrozen("8"), false, "a group never read");
     });
 });
 

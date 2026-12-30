@@ -3946,6 +3946,7 @@ export function registerTools(
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         ...(face?.sendLocked && { sendLocked: true }),
+                        ...(face?.sendFrozen && { sendFrozen: true }),
                         ...(!avatarUrl && face?.avatarMembers && { avatarMembers: face.avatarMembers }),
                         // Listed because the policy shows hidden chats: marked, so a page can keep it apart.
                         ...(hidden.isHidden(id) && { hidden: true }),

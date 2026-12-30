@@ -3043,3 +3043,19 @@ thousand quick ones.
   one that never does fails with `notSent`, which a send may report as "nothing was sent". Not known means it may have left.
 - **The stall's line** says "running <tool or job> (n statements, s in the database, s at a stretch)" and the processor
   time: little of it in a long stall is waiting, for the disk or a lock. Give a new periodic job a name with `working()`.
+
+## Translating a message, two kinds of message, a frozen group (2026-12-31)
+
+All of it is written from Zalo's format and **not yet seen on a live account**.
+
+- **Translation** (`src/zalo/translate.js` sends, `src/core/translate.js` decides): a read by message id, never by free
+  text, so only what is in the cache and may be read can be handed to Zalo, and only one message a call. The hidden-chat
+  and routing checks of `zalo_read` therefore look at the named message's conversation (`readConversations`,
+  `routed-threads.js`). It is refused unless `features.ai_translation.enabled` is true: the login's settings and the later
+  ones both carry `features`, and either may hold it, so read it from `sessionSettings`, never from one of them. Mentions,
+  links and emoji go as ranges that Zalo gives back with new places; `putBack` puts the original words there, since the
+  words of the reply at those places may differ. The language is guessed on this machine from letters and common words, and
+  not guessed when unsure. A lost session is thrown as it is, not as a `TranslateError`.
+- **`live_location` and `theme`**: a live location holds only the first place; how later moves arrive is not known. Its
+  times may be seconds or milliseconds, so `millis` takes both.
+- **`sendFrozen`**: any bit of a group's `status`. No live event is known to carry a change, so it never blocks a send.

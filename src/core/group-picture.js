@@ -36,6 +36,15 @@ const COMMUNITY = 2;
 const onlyAdminsWrite = (setting) => Number(setting?.lockSendMsg) === 1;
 
 /**
+ * Whether Zalo holds a group's members back from writing for a time. A group's `status` is a set of reasons, one bit
+ * each: with any of them set nobody writes there, the owner and the admins included.
+ *
+ * @param {unknown} status - `status` of a group's info
+ * @returns {boolean} false as well when it is missing or no such number
+ */
+export const isFrozen = (status) => typeof status === "number" && Number.isSafeInteger(status) && status > 0;
+
+/**
  * Take the members a group read lists: the owner first, then the admins, then the others as Zalo gives them.
  *
  * @param {object|null|undefined} infoMap - `gridInfoMap`: group id -> its info; one without a member list says nothing
@@ -54,6 +63,7 @@ export function noteGroupMembers(infoMap) {
             creatorId,
             adminIds: listOf(g.adminIds).map(idOf).filter(Boolean),
             locked: onlyAdminsWrite(g.setting),
+            frozen: isFrozen(g.status),
             community: Number(g.type) === COMMUNITY,
             members: listed,
         });
@@ -138,6 +148,15 @@ export function sendLocked(groupId, ownId) {
     if (!held?.locked || !ownId) return false;
     return held.creatorId !== String(ownId) && !held.adminIds.includes(String(ownId));
 }
+
+/**
+ * Whether nobody may write in a group for now ({@link isFrozen}), by the last read of it. No live event carries it, so
+ * it can be out of date either way: a send is tried all the same, and Zalo's answer is the one that counts.
+ *
+ * @param {string} groupId
+ * @returns {boolean} false as well when it is not known
+ */
+export const sendFrozen = (groupId) => current().get(String(groupId))?.frozen === true;
 
 /**
  * The members in the picture, in the order of their places. Up to four members: all of them. More: three, the owner

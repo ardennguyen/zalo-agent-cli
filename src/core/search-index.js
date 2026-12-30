@@ -19,6 +19,7 @@ import {
     galleryIndexReady,
     isDbOpen,
     messageKindsRepaired,
+    opaqueIdsNoted,
     queueIndexReady,
     stickerIndexReady,
     writerSecrets,
@@ -65,7 +66,8 @@ export function startSearchIndexBuilder({
     configureSearchIndex({ budgetMs: 0 });
     if (current) return current;
     const searchDone = !isDbOpen() || indexReady();
-    const othersDone = () => queueIndexReady() && messageKindsRepaired() && stickerIndexReady() && galleryIndexReady();
+    const othersDone = () =>
+        queueIndexReady() && messageKindsRepaired() && opaqueIdsNoted() && stickerIndexReady() && galleryIndexReady();
     if (!isDbOpen() || (searchDone && othersDone())) {
         const yes = Promise.resolve(true);
         current = { ready: yes, queue: yes, gallery: yes, state: () => ({ state: "ready" }), stop: async () => {} };

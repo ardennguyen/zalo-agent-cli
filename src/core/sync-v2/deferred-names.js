@@ -19,6 +19,7 @@ import { writeFileAtomic } from "../../zalo/kernel/atomic-file.js";
 import { resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import { LOOKUP_COOL_DOWN_MS, lookupsCoolingDown, runPacedBatches } from "../../zalo/custom/user-info.js";
 import {
+    ASK_TIMES,
     anyStoredName,
     askedInVain,
     fillBlankSenderName,
@@ -222,9 +223,8 @@ export async function fillDeferredNames(
     return { skipped: false, filled, left: still, chats: chatsMoved };
 }
 
-/** Ids one request asks for; how often an id is asked for before a name decides; groups looked at for names per run. */
+/** Ids one request asks for; groups looked at for names per run. */
 const ID_STEP = 50;
-const ASK_TIMES = 2;
 const NAME_GROUPS = 5;
 /** Counted for an id that neither Zalo nor a name told: it is left alone. */
 const GIVEN_UP = 1000;
@@ -232,7 +232,8 @@ const GIVEN_UP = 1000;
 /**
  * Find out whose the noted opaque ids are (../opaque-ids.js): Zalo is asked; for one it does not tell, twice, the
  * members of the group it is tagged in decide, when exactly one of them has the tag's very name. Then it is kept as
- * matched by name, and Zalo's word replaces it. Otherwise it stays unknown.
+ * matched by name, and Zalo's word replaces it. Otherwise it stays unknown. A tag that came without an id is matched by
+ * name at once.
  *
  * @param {object} api
  * @param {object} [o]

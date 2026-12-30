@@ -70,7 +70,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   in every synced message, and a tag of the account was missing from its unread mentions and the `mentions` list. They are
   translated now, also in messages already stored, without a new sync: the daemon asks Zalo whose they are in the
   background. Where Zalo does not tell, a tag takes the group's member of exactly its name when there is only one, else it
-  stays null.
+  stays null. A tag that comes from the phone without any id is matched by its name in the same way, and one that names
+  everybody counts as `@All`.
 - **A sync no longer takes from a message what its live copy said**: the user ids, the urgency, whether it counts as
   unread, and what a read receipt needs.
 - **`zalo_coverage` over MCP** failed for a client that checks answers: its `unknown` is a list of sentences, and the

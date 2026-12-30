@@ -14,6 +14,7 @@ import {
     initDb,
     insertMessage,
     noteStoredOpaqueIds,
+    opaqueIdsNoted,
     openOpaqueIds,
     rememberOpaqueIds,
     userOfOpaqueId,
@@ -264,6 +265,58 @@ describe("whose the ids are", () => {
         assert.equal(tagged(1)[0].userId, BEN);
         rememberOpaqueIds([[id(A), ANN]], { byName: true });
         assert.equal(userOfOpaqueId(id(A)), BEN);
+    });
+
+    it("a tag that came without an id is matched by its name alone, and Zalo is not asked for it", async () => {
+        const bare = (uid, more) => ({
+            meta: { attachsList: [], mentionsList: [{ uid, pos: 0, len: 4, type: 0, ...more }] },
+        });
+        putCopy(1, bare(""));
+        putCopy(2, bare("0"));
+        putCopy(3, bare("", { type: 1 }));
+        putCopy(4, bare("", { gUid: id(A) }));
+        assert.deepEqual(tagged(1), [{ start: 0, len: 4, userId: null }]);
+        assert.equal(tagged(3)[0].userId, "-1", "a tag of everybody");
+        const asked = [];
+        const run = (members) =>
+            findOpaqueIds(
+                {},
+                {
+                    resolveUsers: async (_api, ids, _log, { onAnswer }) => (asked.push(...ids), onAnswer(), new Map()),
+                    membersOf: async () => members,
+                },
+            );
+        assert.equal((await run([{ uid: ANN, name: "Ann" }])).byName, 1);
+        assert.deepEqual(new Set(asked), new Set([id(A)]));
+        assert.equal(tagged(1)[0].userId, ANN);
+        assert.equal(tagged(2)[0].userId, ANN, "the same name in the same group");
+        assert.equal(tagged(4)[0].userId, null, "one with an id of its own waits for Zalo's word");
+        rememberOpaqueIds([[id(A), BEN]]);
+        assert.equal(tagged(4)[0].userId, BEN);
+    });
+
+    it("gives the tags stored without an id one, in the same steps", async () => {
+        for (let n = 1; n <= 4; n++) putCopy(n, { author: null });
+        const bare = JSON.stringify({
+            src: "sync-v2",
+            content: "@Ann hello",
+            mentions: [{ uid: "", pos: 0, len: 4, type: 0 }],
+        });
+        db.prepare("UPDATE messages SET raw_data = ?").run(bare);
+        db.prepare("DELETE FROM opaque_ids").run();
+        db.prepare("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('opaqueIdsNoted', '1')").run();
+        assert.equal(noteStoredOpaqueIds({ rows: 2 }), true);
+        assert.equal(opaqueIdsNoted(), false, "a daemon stopped here goes on at its next start");
+        while (noteStoredOpaqueIds({ rows: 2 }));
+        assert.equal(opaqueIdsNoted(), true);
+        assert.equal(noteStoredOpaqueIds(), false);
+        const open = openOpaqueIds({ most: 10, limit: 10 });
+        assert.deepEqual(
+            open.map((r) => [r.asked, r.threadId, r.name]),
+            [[2, GROUP, "Ann"]],
+        );
+        await findOpaqueIds({}, { resolveUsers: users({}), membersOf: async () => [{ uid: ANN, name: "Ann" }] });
+        for (let n = 1; n <= 4; n++) assert.equal(tagged(n)[0].userId, ANN);
     });
 
     it("a request that failed does not count", async () => {

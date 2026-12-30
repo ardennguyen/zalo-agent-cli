@@ -6,10 +6,79 @@
  * so a row stored before its ids were known is right as soon as they are.
  */
 
+import { createHash } from "node:crypto";
+
 /** Such an id, whole. */
 export const OPAQUE_ID = /^[0-9A-V]{32}$/;
 /** Such ids inside a text. */
 export const OPAQUE_IDS = /\b[0-9A-V]{32}\b/g;
+
+/** What the ids of tags without one begin with ({@link withTagIds}). Zalo is never asked for these: they are not its ids. */
+const BY_NAME = "NAMEDTAG";
+
+/**
+ * Whether an id stands for "whoever has this name in this group": made here, for a tag that came without an id.
+ *
+ * @param {unknown} id
+ * @returns {boolean}
+ */
+export const isNameId = (id) => typeof id === "string" && id.startsWith(BY_NAME) && OPAQUE_ID.test(id);
+
+const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
+
+/** The id of a name in a group. */
+const nameId = (threadId, name) =>
+    BY_NAME +
+    [...createHash("sha256").update(`${threadId}\0${name}`).digest().subarray(0, 24)]
+        .map((b) => DIGITS[b & 31])
+        .join("");
+
+/** The words of a record its tags are ranges of. */
+const wordsOf = (raw) => (typeof raw?.content === "string" ? raw.content : raw?.attachments?.[0]?.title);
+
+/** The name a tag shows, without its "@"; null when the range holds none. */
+function tagName(words, m) {
+    const tag = typeof words === "string" ? words.slice(Number(m?.pos), Number(m?.pos) + Number(m?.len)) : "";
+    return tag.startsWith("@") && tag.length > 1 ? tag.slice(1) : null;
+}
+
+/**
+ * A phone's record whose tags all have an id. A tag may come without one: then it takes the phone's other id of the
+ * person where there is one, `-1` when it names everybody, and else an id made of the group and the name it shows, which
+ * the members of the group are searched for (./sync-v2/deferred-names.js). One that shows no name stays as it came.
+ *
+ * @param {object|null} raw
+ * @param {string} threadId
+ * @returns {object|null} the record itself when it has no such tag
+ */
+export function withTagIds(raw, threadId) {
+    const empty = (m) => m && typeof m === "object" && ["", "0"].includes(String(m.uid ?? ""));
+    if (raw?.src !== "sync-v2" || !Array.isArray(raw.mentions) || !raw.mentions.some(empty)) return raw;
+    const words = wordsOf(raw);
+    const idFor = (m) => {
+        if (Number(m.type) === 1) return "-1";
+        if (OPAQUE_ID.test(String(m.gUid ?? ""))) return m.gUid;
+        const name = tagName(words, m);
+        return name ? nameId(threadId, name) : m.uid;
+    };
+    return { ...raw, mentions: raw.mentions.map((m) => (empty(m) ? { ...m, uid: idFor(m) } : m)) };
+}
+
+/**
+ * The opaque ids of a record with what is needed to find each by its name.
+ *
+ * @param {object} raw
+ * @param {string} threadId
+ * @returns {{id: string, threadId: string, name: string|undefined}[]}
+ */
+export function namedIdsIn(raw, threadId) {
+    const names = new Map();
+    for (const m of Array.isArray(raw.mentions) ? raw.mentions : []) {
+        const name = tagName(wordsOf(raw), m);
+        if (name) names.set(m.uid, name);
+    }
+    return opaqueIdsIn(raw).map((id) => ({ id, threadId, name: names.get(id) }));
+}
 
 /**
  * The opaque ids a record names people by, in the places a reader shows: tags, the quoted author, a contact card.
@@ -39,7 +108,8 @@ let sink = null;
 export function wantId(id) {
     if (typeof id !== "string" || !OPAQUE_ID.test(id) || noted.has(id) || noted.size >= 50_000) return;
     noted.add(id);
-    wanted.add(id);
+    // One made of a name is in the table since its message was stored; what is left is to look for it.
+    if (!isNameId(id)) wanted.add(id);
     sink?.();
 }
 
@@ -99,8 +169,11 @@ export function idPairs(a, b) {
         const same = tags(b).filter((n) => Number(n?.pos) === Number(m?.pos) && Number(n?.len) === Number(m?.len));
         if (same.length === 1) pairs.push([m?.uid, same[0].uid]);
     }
-    return pairs
-        .map(([x, y]) => [String(x ?? ""), String(y ?? "")])
-        .map(([x, y]) => (OPAQUE_ID.test(x) ? [x, y] : [y, x]))
-        .filter(([opaque, uid]) => OPAQUE_ID.test(opaque) && /^[1-9]\d*$/.test(uid));
+    return (
+        pairs
+            .map(([x, y]) => [String(x ?? ""), String(y ?? "")])
+            .map(([x, y]) => (OPAQUE_ID.test(x) ? [x, y] : [y, x]))
+            // Whom one tag names says nothing of others of that name.
+            .filter(([opaque, uid]) => OPAQUE_ID.test(opaque) && !isNameId(opaque) && /^[1-9]\d*$/.test(uid))
+    );
 }

@@ -3035,6 +3035,11 @@ translated. And the phone's copy replaced the whole record of a message that had
   Zalo), and the daemon's `findOpaqueIds`, which asks for what readers and the one pass over old tags
   (`noteStoredOpaqueIds`, in the index builder) noted. An id Zalo does not tell after two answers is matched by name
   (`byName`), only with the group's whole member list and one single member of that very name.
+- **A tag may come without an id** (`uid` empty or 0). `withTagIds` gives it one when the message is stored: the phone's
+  other id of the person when there is one (`gUid`), `-1` for a tag of everybody (type 1), else an id made of the group and
+  the name the tag shows (it begins with `NAMEDTAG`). That one is never sent to Zalo: it is noted as asked for already, so
+  the members of the group decide at once, by the rule above. One answer serves every such tag of that name in that group.
+  The pass over old tags runs once more for them (`opaqueIdsNoted` is now `2`).
 - **`underLive`** joins the two records: the live one stays, the copy adds what is missing and its file addresses. A
   removal and a live message without its text (encrypted) are replaced as before.
 

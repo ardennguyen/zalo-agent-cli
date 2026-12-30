@@ -8,7 +8,7 @@ import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait
 import { stripVietnamese } from "../utils/vn-text.js";
 import { OUTDATED_TYPES, classifyStored, liveEndOf } from "../zalo/transfer-sync/message-types.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
-import { OPAQUE_ID, OPAQUE_IDS, idPairs, opaqueIdsIn, underLive } from "./opaque-ids.js";
+import { OPAQUE_ID, OPAQUE_IDS, idPairs, isNameId, namedIdsIn, underLive, withTagIds } from "./opaque-ids.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
 import { readStorageFile } from "./keystore/config.js";
 import {
@@ -1531,7 +1531,8 @@ export function insertMessage(msg) {
         }
     }
 
-    const record = msg.type === "deleted" ? rawObj : besideStored(msg, rawObj);
+    const record = msg.type === "deleted" ? rawObj : besideStored(msg, withTagIds(rawObj, String(msg.threadId)));
+    if (record?.src === "sync-v2" && record.mentions?.length) wantOpaqueIds(namedIdsIn(record, String(msg.threadId)));
     const raw_data = record ? JSON.stringify(record) : msg.raw_data;
     if (rawObj?.undecryptable === true) noteUnreadable(msg.msgId, msg.timestamp);
 
@@ -1638,8 +1639,12 @@ export function rememberOpaqueIds(pairs, { byName = false } = {}) {
     return fresh.length;
 }
 
+/** How often Zalo is asked whose an id is before the name of its tag decides. */
+export const ASK_TIMES = 2;
+
 /**
- * Note ids to find out ({@link openOpaqueIds}); one that is noted or known stays as it is.
+ * Note ids to find out ({@link openOpaqueIds}); one that is noted or known stays as it is. One made of a name
+ * (./opaque-ids.js) counts as asked for already: only the members of its group tell.
  *
  * @param {{id: string, threadId?: string|null, name?: string|null}[]} ids
  */
@@ -1648,9 +1653,10 @@ export function wantOpaqueIds(ids) {
     const has = db.prepare("SELECT 1 FROM opaque_ids WHERE id = ?");
     const fresh = ids.filter(({ id }) => OPAQUE_ID.test(id) && !has.get(id));
     if (!fresh.length) return;
-    const put = db.prepare("INSERT OR IGNORE INTO opaque_ids (id, threadId, name) VALUES (?, ?, ?)");
+    const put = db.prepare("INSERT OR IGNORE INTO opaque_ids (id, asked, threadId, name) VALUES (?, ?, ?, ?)");
     runInTransaction(() => {
-        for (const { id, threadId, name } of fresh) put.run(id, threadId ?? null, name ?? null);
+        for (const { id, threadId, name } of fresh)
+            put.run(id, isNameId(id) ? ASK_TIMES : 0, threadId ?? null, name ?? null);
     });
 }
 
@@ -1683,44 +1689,50 @@ export function askedInVain(ids, times = 1) {
     });
 }
 
+const IDS_NOTED = "2";
+
+/** Whether {@link noteStoredOpaqueIds} went through every message. */
+export const opaqueIdsNoted = () => getSyncState("opaqueIdsNoted") === IDS_NOTED;
+
 /**
  * Note the ids of the messages stored before this table was there, a step at a time, in the index builder's thread
  * (./search-index-worker.js): of those that tag somebody, which their index names without reading the others. The
- * author of a quote elsewhere is noted when it is read.
+ * author of a quote elsewhere is noted when it is read. A tag stored without an id gets one here. A database an earlier
+ * version did ("1") is gone through once more for those.
  *
  * @param {{rows?: number}} [o] - messages read in one step
  * @returns {boolean} whether more is to do
  */
 export function noteStoredOpaqueIds({ rows = 200 } = {}) {
     if (!db) throw new Error("Database not initialized");
-    if (getSyncState("opaqueIdsNoted") === "1") return false;
+    if (opaqueIdsNoted()) return false;
     const [thread, after] = JSON.parse(getSyncState("opaqueIdsCursor") ?? "[null,0]");
     const page = thread
         ? db
               .prepare(
-                  `SELECT ${COUNTED_ID_EXPR} AS n, raw_data FROM messages
+                  `SELECT ${COUNTED_ID_EXPR} AS n, msgId, raw_data FROM messages
                    WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND ${HAS_MENTIONS_EXPR} ORDER BY n LIMIT ?`,
               )
               .safeIntegers()
               .all(thread, BigInt(after), rows)
         : [];
     const found = [];
-    for (const { raw_data } of page) {
+    const changed = [];
+    for (const { msgId, raw_data } of page) {
         let raw;
         try {
             raw = JSON.parse(raw_data);
         } catch {
             continue;
         }
-        const words = typeof raw.content === "string" ? raw.content : raw.attachments?.[0]?.title;
-        const names = new Map();
-        for (const m of raw.mentions ?? []) {
-            const tag = typeof words === "string" ? words.slice(Number(m?.pos), Number(m?.pos) + Number(m?.len)) : "";
-            if (tag.startsWith("@") && tag.length > 1) names.set(m.uid, tag.slice(1));
-        }
-        for (const id of opaqueIdsIn(raw)) found.push({ id, threadId: thread, name: names.get(id) });
+        const full = withTagIds(raw, thread);
+        if (full !== raw) changed.push([JSON.stringify(full), msgId, raw_data]);
+        found.push(...namedIdsIn(full, thread));
     }
+    // Only the record that was read is replaced: another connection may have stored the message again meanwhile.
+    const put = db.prepare("UPDATE messages SET raw_data = ? WHERE msgId = ? AND raw_data = ?");
     runInTransaction(() => {
+        for (const row of changed) put.run(...row);
         wantOpaqueIds(found);
         if (page.length === rows) {
             setSyncState("opaqueIdsCursor", JSON.stringify([thread, String(page.at(-1).n)]));
@@ -1732,11 +1744,11 @@ export function noteStoredOpaqueIds({ rows = 200 } = {}) {
             .get(thread ?? "");
         if (next) setSyncState("opaqueIdsCursor", JSON.stringify([next, "0"]));
         else {
-            setSyncState("opaqueIdsNoted", "1");
+            setSyncState("opaqueIdsNoted", IDS_NOTED);
             clearSyncState("opaqueIdsCursor");
         }
     });
-    return getSyncState("opaqueIdsNoted") !== "1";
+    return !opaqueIdsNoted();
 }
 
 /**

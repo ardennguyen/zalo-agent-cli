@@ -45,6 +45,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **What Zalo says about an Official Account's place in the list:** `officialAccount: {groupMsg, topOut}` on its row in
   `zalo_list_conversations` with `include: ["state"]` (`conv recent --state`), for an app to keep promotion apart as Zalo
   does. Nothing is left out here. `topOut` is known from messages received live from now on.
+- **The emoji status a friend shows beside the picture:** `emojiStatus: {emoji, pictureUrl, text, endsAt}` (null for none)
+  in `zalo_lookup_user` (the account's own with `self: true`), `zalo_friend` `list` with `details`, and a person's row in
+  `zalo_list_conversations` with `include: ["state"]`. With `clientEvents` apps get the event `emoji_status` when one is
+  set or removed, and `listen --events emoji-status` prints it. Read only when wanted, and only where Zalo switched it on
+  for the account. Not yet seen with real statuses.
 - **Who shares a zCloud plan** and the space each person uses: `zcloud.family` in `account status --json` and the read
   `account-status` (`owner`, `members` with `userId`, `name`, `avatar`, `usedBytes`, `accepted`, `totalBytes`,
   `usedBytes`; null when the plan is not shared). Not yet seen for an account with a family plan.

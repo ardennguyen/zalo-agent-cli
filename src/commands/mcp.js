@@ -233,6 +233,7 @@ import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { nameFor, noteGroupPictures, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
 import { forgetGroupMembers, noteMemberEvent } from "../core/group-picture.js";
 import { onFacesLearned, readGroupAgain } from "../core/member-lookup.js";
+import { onEmojiStatuses } from "../core/emoji-status.js";
 import { onNamesLearned } from "../core/stored-names.js";
 import { startDeferredNames } from "../core/sync-v2/deferred-names.js";
 import { messageExtras } from "../core/message-extras.js";
@@ -1910,6 +1911,7 @@ export function registerMCPCommands(program) {
             tellNames = (what) => clientEvents.account(what);
             onNamesLearned(() => tellNames("names"));
             onFacesLearned(() => tellNames("names"));
+            onEmojiStatuses(() => clientEvents.account("emoji_statuses"));
             // For a chat client behind the webhook (`webhookOwnMoved`, off by default): one of the account's own messages
             // was stored, ids only (src/mcp/own-moved.js).
             const ownMoved = createOwnMoved({

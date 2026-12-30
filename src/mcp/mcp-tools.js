@@ -135,6 +135,7 @@ import { storedBlockSharing } from "../core/block-sharing.js";
 import { accountKindFields } from "../core/account-kind.js";
 import { pictureOf } from "../core/pictures.js";
 import { profileFields } from "../core/people-details.js";
+import { emojiStatusFields, refreshEmojiStatuses } from "../core/emoji-status.js";
 import { star, starredPage, unstar } from "../core/stars.js";
 import { strangerWarning } from "../core/stranger-rank.js";
 import { conversationFields, removalOf } from "../core/conversation-list.js";
@@ -3919,6 +3920,8 @@ export function registerTools(
                     ownId,
                     readGroups: nameCache?.groupsRead === true,
                 });
+                // The statuses are read beside the reply; a client is told when they changed.
+                if (kinds) void refreshEmojiStatuses(api);
                 const namesPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() }) || facesPending;
                 const [stateOf, blocked] = readTogether(() => [
                     kinds ? conversationStateReader() : null,
@@ -3949,6 +3952,7 @@ export function registerTools(
                         readState: describeReadState(read),
                         ...fields,
                         ...stateOf?.(id),
+                        ...(kinds && !isGroup && fields.accountKind === "person" && emojiStatusFields(api, id)),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         ...(face?.sendLocked && { sendLocked: true }),
@@ -4309,6 +4313,10 @@ export function registerTools(
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
         },
         async ({ self, phone, username, userId }) => {
+            const emojiStatusOf = async (id) => {
+                await refreshEmojiStatuses(api);
+                return emojiStatusFields(api, id);
+            };
             try {
                 if (self) {
                     const info = await api.fetchAccountInfo();
@@ -4330,6 +4338,7 @@ export function registerTools(
                         zaloName: p.zaloName || null,
                         phoneNumber: p.phoneNumber || null,
                         avatar: p.avatar || null,
+                        ...(ownId && (await emojiStatusOf(ownId))),
                         profile: p,
                     });
                 }
@@ -4352,6 +4361,7 @@ export function registerTools(
                         ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
                         ...(await shared(found)),
+                        ...(found && (await emojiStatusOf(found))),
                         ...profileFields(user),
                         user: user || null,
                     });
@@ -4368,6 +4378,7 @@ export function registerTools(
                         ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
                         ...(await shared(found)),
+                        ...(found && (await emojiStatusOf(found))),
                         ...profileFields(user),
                         user: user || null,
                     });
@@ -4383,6 +4394,7 @@ export function registerTools(
                     displayName: personNameFields(userId, changed).displayName ?? (cachedDisplayName(userId) || null),
                     avatar: changed?.avatar || null,
                     ...(await shared(userId)),
+                    ...(await emojiStatusOf(userId)),
                     ...profileFields(changed),
                     ...accountKindFields(userId, { api, profile: changed }),
                     ...(await strangerWarning(api, userId, changed)),
@@ -5483,6 +5495,10 @@ export function registerTools(
                         const all = await api.getAllFriends();
                         if (Array.isArray(all)) noteProfiles(all);
                         const { total, friends } = friendsFrom(all, limit, { details });
+                        if (details) {
+                            await refreshEmojiStatuses(api);
+                            for (const f of friends) Object.assign(f, emojiStatusFields(api, f.userId));
+                        }
                         return ok({ action, total, count: friends.length, truncated: friends.length < total, friends });
                     }
                     case "alias": {

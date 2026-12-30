@@ -52,6 +52,7 @@ export const STATE_FIELDS = Object.freeze([
     "accountKind",
     "accountVerified",
     "officialAccount",
+    "emojiStatus",
     "isFriend",
     "mention",
     "urgent",

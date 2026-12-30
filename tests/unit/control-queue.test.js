@@ -89,8 +89,6 @@ describe("readControls", () => {
         const out = readControls({
             controls: [
                 control("41", "media_send2me", "remove_media"),
-                control("44", "emoji_status", "add"),
-                control("45", "emoji_status", "delete"),
                 control("46", "contact_tab", "clicked"),
                 control("47", "transfer_msg", "transfer_after_login"),
             ],
@@ -102,7 +100,7 @@ describe("readControls", () => {
         }
         assert.deepEqual(
             out.map((c) => c.kind),
-            ["self-chat-media", "emoji-status", "emoji-status", "ui", "sync"],
+            ["self-chat-media", "ui", "sync"],
         );
     });
 

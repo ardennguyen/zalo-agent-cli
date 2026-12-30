@@ -2740,7 +2740,7 @@ each one means:
   `reset_cloud` answered by the forced walk rather than by emptying the index from one entry.
 - **Known, nothing to do**, with the reason in the map (`ignored` in src/zalo/queues/control-queue.js,
   `IGNORED_ACTIONS` and `IGNORED_COMMANDS` in src/core/unknown-acts.js): `media_send2me` (the My Cloud media panel; the
-  zCloud index follows cmd 620/621, not this), `emoji_status`, `contact_tab`,
+  zCloud index follows cmd 620/621, not this), `contact_tab`,
   `transfer_msg/transfer_after_login` (read by `login`'s auto sync; a daemon never starts a phone-backed restore, and
   its `temp_key` is never logged or stored), 602 `recent_search`, cmd 530 (the download marks of
   shared files).
@@ -3120,3 +3120,10 @@ a sync is not known.
   numbers on; the engine applies no rule. `group_msg` is kept in `user_profile_types.groupMsg` and a profile without
   `oaInfo` does not clear it; `topOut` is on the live message only (0 on ordinary ones too), never on the phone's copy.
   The meaning of `topOut` 2 is not known.
+- **Emoji status** (src/core/emoji-status.js). A status names its person in `noisedOwnerId`, in the id form of every other
+  reply, and ends at `createdTime` + `duration` (ms). As Zalo does, the friends' list is one paged read, read again after
+  its `expireTime` (seconds) or a while (`debounceTime`, seconds) after a control `emoji_status` `add`/`delete`; the
+  account's own status is taken from the control itself. Whether the friends' list names the account too is not known, so
+  its own status is left out until a push or the list names it. Nothing is asked before somebody wants a person's status,
+  nor where `emoji_status.enable` in the login settings is not 1 (Zalo's default is off). `pictureUrl` is the `thumb` of
+  `emoji-status-config`, `text` the status's own `caption`. Not yet seen with real statuses.

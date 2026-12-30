@@ -11,7 +11,8 @@
  *   far someone read, or was sent, a conversation), `recall` (the account's own message; another person's comes to every
  *   reader as `undo`), `message_changed` (its live location or live video ended), `message_deleted` and `conversation_deleted` (for this account only), `friend`, `group`, `board`
  *   (pins, notes, polls, reminders), `reminder_due`, `conversation_state` (pin, mute, archive, labels, auto-delete),
- *   `account_state_changed` (`what`: a list or setting to read again), `presence` and `resync` (./client-event-views.js);
+ *   `account_state_changed` (`what`: a list or setting to read again), `emoji_status` (a friend's, or the account's own,
+ *   set or removed), `presence` and `resync` (./client-event-views.js);
  *   one that happened while the client was away carries `catchUp: true`, so nobody rings a bell for it;
  * - after a catch-up, how many messages came back and whether some may still be missing, as a system event `coverage`
  *   (counts and times only, #86). A client reads the messages themselves from the history.
@@ -285,6 +286,19 @@ export function createClientEvents({
             if (ev?.event === "block_sharing_changed") {
                 const { threadId, threadType, blocked, catchUp } = ev;
                 return this.conversationState({ threadId, threadType, blockSharing: blocked }, { catchUp });
+            }
+            if (ev?.event === "emoji_status") {
+                const { userId, action, emojiStatus, catchUp } = ev;
+                if (!userId || !mayName(userId)) return false;
+                return tell({
+                    type: "emoji_status",
+                    userId,
+                    action,
+                    isSelf: userId === String(ownId),
+                    ...(emojiStatus !== undefined && { emojiStatus }),
+                    catchUp,
+                    text: `Emoji status ${action}: ${who(userId)}`,
+                });
             }
             const what = ACCOUNT_CHANGES[ev?.event];
             return what ? this.account(what, { changed: ev.changed, catchUp: ev.catchUp }) : false;

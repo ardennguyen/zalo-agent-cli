@@ -27,6 +27,9 @@
  *   conversation's content was blocked or allowed: `block_sharing_changed`; the listener keeps it as a line of the
  *   conversation (./live-store.js) and ./conversation-state.js keeps which conversations have it.
  *   None of these five was seen live: the field names are Zalo's.
+ * - **`emoji_status` / `add`, `delete`** (`{emojiStatus: {noisedOwnerId, emojiStatusId, emojiId, caption, createdTime,
+ *   duration}, debounceTime}`; seen live, key names of the control only): a friend, or the account itself, set or removed
+ *   the emoji beside its picture: `emoji_status`, and ./emoji-status.js reads the list again.
  * - **`my_settings` / `update`**. Zalo merges the changed settings into its store. This reports them as a
  *   `settings_changed` event (`listen --events settings`); nothing is stored.
  * - **`user_devices` / `update_user_devices`**. A trusted device checks the new, signed device list it
@@ -60,6 +63,7 @@
 import { whenFree } from "./busy-writes.js";
 import { removeReminder, upsertReminder } from "./db.js";
 import { markBoardStale, storeConversationEventRow } from "./live-store.js";
+import { noteEmojiStatus } from "./emoji-status.js";
 import { describeSettingChanges } from "./profile-settings.js";
 import { readControls } from "../zalo/queues/control-queue.js";
 import { CMD_AUTHEN } from "../zalo/listener/socket-tap.js";
@@ -358,6 +362,22 @@ export function blockSharingEvent(c) {
     };
 }
 
+/** What an `emoji_status` control did, by its act. */
+const EMOJI_STATUS_ACTIONS = Object.freeze({ add: "set", delete: "removed" });
+
+/**
+ * An `emoji_status` control as an event, or null for an act Zalo does nothing for.
+ *
+ * @param {{act: string, data: object|null, ts: number|null}} c
+ * @returns {{event: "emoji_status", action: "set"|"removed", userId: string|null, ts: number|null, control: object}|null}
+ */
+export function emojiStatusEvent(c) {
+    const action = EMOJI_STATUS_ACTIONS[c.act];
+    const status = c.data?.emojiStatus;
+    if (!action || !status || typeof status !== "object") return null;
+    return { event: "emoji_status", action, userId: str(status.noisedOwnerId), ts: c.ts, control: c.data };
+}
+
 /**
  * Apply and report the controls of one `601` frame.
  *
@@ -428,6 +448,9 @@ export function applyControlEvents({
                 userIds: uids.map(str).filter(Boolean),
                 ts: c.ts,
             });
+        } else if (c.kind === "emoji-status") {
+            const ev = emojiStatusEvent(c);
+            if (ev) out.push(ev);
         } else if (c.kind === "stickers") {
             out.push({ event: "stickers_changed", version: num(c.data?.version), ts: c.ts });
         } else if (c.kind === "poll") {
@@ -533,6 +556,7 @@ export const CONTROL_EVENT_KINDS = Object.freeze({
     bank_accounts_changed: "settings",
     oa_block_changed: "settings",
     stickers_changed: "settings",
+    emoji_status: "emoji-status",
     quick_messages_changed: "quick-message",
 });
 
@@ -571,6 +595,8 @@ export function describeControlEvent(ev) {
             return `Official account ${ev.blocked ? "blocked" : "unblocked"}: ${ev.userIds.join(", ") || "?"}`;
         case "stickers_changed":
             return "The account's sticker packs changed on another device";
+        case "emoji_status":
+            return `Emoji status ${ev.action}: ${ev.userId ?? "?"}${ev.emojiStatus?.text ? ` "${ev.emojiStatus.text}"` : ""}`;
         case "poll_changed":
             return `Poll changed in ${ev.threadId} — run sync-boards to refresh`;
         case "block_sharing_changed":
@@ -666,6 +692,15 @@ export function attachControlEvents({
         for (const ev of events) {
             if (ev.event === "auto_delete_changed" || ev.event === "block_sharing_changed") {
                 storeLine(ev, { ownId });
+            }
+            if (ev.event === "emoji_status") {
+                const { userId, action, control } = ev;
+                const push = { userId, action, status: control.emojiStatus, waitSec: num(control.debounceTime) };
+                try {
+                    Object.assign(ev, noteEmojiStatus(getApi(), push));
+                } catch (e) {
+                    say(`could not note an emoji status: ${e?.message || e}`);
+                }
             }
             if (ev.event === "auto_delete_changed") {
                 // The next message here carries the new time (src/zalo/custom/send-settings.js).

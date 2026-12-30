@@ -760,11 +760,8 @@ export function registerMCPCommands(program) {
                 });
                 if (check.problem) failStart(`Refusing to start: ${check.problem}.`);
                 const peers = localPeerList(resolveLocalPeers({ config, accountId: activeAcc.ownId }));
-                if (peers.problem) {
-                    // Used only by a server with no credential: with one it is a note.
-                    if (!resolved.authToken && !check.enabled) failStart(`Refusing to start: ${peers.problem}.`);
-                    console.error(`[mcp] WARNING: ${peers.problem}`);
-                }
+                // Not used then: the server refuses more, never less.
+                if (peers.problem) console.error(`[mcp] WARNING: ${peers.problem}; localPeers is not used`);
                 for (const name of missingAdapters(peers.peers)) {
                     console.error(
                         `[mcp] WARNING: localPeers names the adapter "${name}", which is not on this machine`,

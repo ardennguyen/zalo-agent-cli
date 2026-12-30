@@ -91,7 +91,8 @@ describe("whose address it is", () => {
         for (const peers of [null, localPeerList(["interface:docker0"]).peers]) {
             const own = (ip) => isOwnMachine(ip, { interfaces: linkLocal, container: false, peers });
             assert.deepEqual(["fe80::bad%eth0", "169.254.9.9"].map(own), [false, false]);
-            assert.deepEqual(["fe80::42:1%docker0", "169.254.3.1"].map(own), [true, true]);
+            // Unique on one link only: the LAN can hold the very address a guest adapter has.
+            assert.deepEqual(["fe80::42:1%eth0", "fe80::42:1%docker0"].map(own), [false, false]);
         }
     });
 
@@ -184,6 +185,8 @@ describe("whyNotLocal", () => {
         assert.equal(why("172.17.0.2", { host }), null, "a container's name, from a guest");
         assert.equal(why("127.0.0.1", { host }), "host", "a one-word name the LAN can answer for");
         assert.equal(why("127.0.0.1", { host, origin: "http://zalo-engine:3847" }), "host");
+        for (const ip of ["172.17.0.1", "192.168.1.20"])
+            assert.equal(why(ip, { host }), "host", `${ip} is this machine itself, its browser included`);
     });
 
     it("names the reason of a refusal", () => {
@@ -191,7 +194,15 @@ describe("whyNotLocal", () => {
         assert.equal(why("127.0.0.1", { "x-forwarded-for": "127.0.0.1" }), "forwarded");
         for (const h of ["forwarded", "via", "x-forwarded-proto", "cf-connecting-ip", "true-client-ip", "x-client-ip"])
             assert.equal(why("127.0.0.1", { [h]: "x" }), "forwarded", h);
-        for (const host of ["evil.example:3847", "localhost.evil.example", "evil.local", "0.0.0.0:3847", "", undefined])
+        for (const host of [
+            "evil.example:3847",
+            "localhost.evil.example",
+            "evil.local",
+            "host.evil.internal",
+            "0.0.0.0:3847",
+            "",
+            undefined,
+        ])
             assert.equal(why("127.0.0.1", { host }), "host", String(host));
         for (const origin of ["https://evil.example", "null", "http://localhost.evil.example", "file://", ""])
             assert.equal(why("127.0.0.1", { origin }), "origin", origin);

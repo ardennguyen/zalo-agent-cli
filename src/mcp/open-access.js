@@ -174,7 +174,10 @@ export function missingAdapters(peers, interfaces = networkInterfaces) {
     return [...(peers?.interfaces ?? [])].filter((n) => !have.has(n));
 }
 
-/** Link-local: the same range on every adapter, the LAN's too, so it never says which network a caller is on. */
+/**
+ * Link-local: the same range on every adapter, the LAN's too, and an address in it is unique on one link only, so it never
+ * says who a caller is. Such a caller is never this machine's own.
+ */
 const isLinkLocal = (ip) => /^fe[89ab][0-9a-f]:/i.test(ip) || ip.startsWith("169.254.");
 
 /**
@@ -191,7 +194,7 @@ export function isOwnMachine(
     const ip = normalizeIp(address).split("%")[0];
     if (isLoopbackIp(ip)) return true;
     const family = familyOf(ip);
-    if (!family) return false;
+    if (!family || isLinkLocal(ip)) return false;
     if (peers?.list.check(ip, family)) return true;
     for (const [name, addresses] of Object.entries(interfaces())) {
         const chosen = Boolean(peers?.interfaces.has(name.toLowerCase()));
@@ -200,7 +203,7 @@ export function isOwnMachine(
         for (const a of addresses ?? []) {
             if (normalizeIp(a.address) === ip) return true;
             const guests = named || VBOX_HOST_ONLY.test(a.mac ?? "");
-            if (!guests || !a.cidr || isLinkLocal(ip) || familyOf(a.address) !== family) continue;
+            if (!guests || !a.cidr || familyOf(a.address) !== family) continue;
             const net = new BlockList();
             net.addSubnet(a.address, Number(a.cidr.split("/")[1]), family);
             if (net.check(ip, family)) return true;
@@ -227,33 +230,42 @@ const isLoopbackName = (name) => name === "localhost" || name === "[::1]" || /^1
  * for. So pass: an address, localhost, this machine's own name, the names container software gives the host, and, for a
  * guest, a one-word name (a container's).
  * @param {string} name
- * @param {boolean} guest - the caller is not on a loopback address
+ * @param {boolean} guest - the caller is on neither a loopback address nor another one of this machine
  * @returns {boolean}
  */
 function isPlainHost(name, guest) {
     const n = name.replace(/\.$/, "");
-    if (n === "0.0.0.0" || n === "[::]") return false;
+    if (["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(n)) return false;
     if (n.startsWith("[") || isIP(n)) return true;
-    if (n === "localhost" || n.endsWith(".localhost") || /^(host|gateway)\.[a-z0-9-]+\.internal$/.test(n)) return true;
+    if (
+        n === "localhost" ||
+        n.endsWith(".localhost") ||
+        /^(host|gateway)\.(docker|containers|orb|lima|minikube)\.internal$/.test(n)
+    )
+        return true;
     const own = hostname().split(".")[0].toLowerCase();
     if ([own, `${own}.local`, `${own}.mshome.net`].includes(n)) return true;
     return guest && !n.includes(".");
 }
 
-const isGuest = (req) => !isLoopbackIp(req.socket?.remoteAddress);
+const isGuest = (req, { interfaces = networkInterfaces } = {}) => {
+    const ip = normalizeIp(req.socket?.remoteAddress);
+    return !isLoopbackIp(ip) && !Object.values(interfaces()).some((l) => l?.some((a) => normalizeIp(a.address) === ip));
+};
 
 /**
  * Whether an `Origin` header is a page of this machine: served from loopback, or by this very server. `null` (a
  * sandboxed frame, a file) is not.
  * @param {import("node:http").IncomingMessage} req
+ * @param {Parameters<typeof isOwnMachine>[1]} [deps]
  * @returns {boolean}
  */
-export function isLocalOrigin(req) {
+export function isLocalOrigin(req, deps) {
     const origin = parsed(String(req.headers?.origin ?? ""));
     if (!origin) return false;
     if (isLoopbackName(origin.hostname)) return true;
     const host = parsed(`${origin.protocol}//${req.headers.host ?? ""}`);
-    return Boolean(host) && host.host === origin.host && isPlainHost(host.hostname, isGuest(req));
+    return Boolean(host) && host.host === origin.host && isPlainHost(host.hostname, isGuest(req, deps));
 }
 
 /**
@@ -273,8 +285,8 @@ export function whyNotLocal(req, deps) {
     if (!isOwnMachine(req.socket?.remoteAddress, deps)) return "peer";
     if (FORWARDED.some((name) => h[name] !== undefined)) return "forwarded";
     const host = h.host ? parsed(`http://${h.host}`) : null;
-    if (!host || !isPlainHost(host.hostname, isGuest(req))) return "host";
-    if (h.origin !== undefined) return isLocalOrigin(req) ? null : "origin";
+    if (!host || !isPlainHost(host.hostname, isGuest(req, deps))) return "host";
+    if (h.origin !== undefined) return isLocalOrigin(req, deps) ? null : "origin";
     // A picture, a frame or a link of another site sends no Origin; the browser says it here.
     return h["sec-fetch-site"] === "cross-site" ? "origin" : null;
 }

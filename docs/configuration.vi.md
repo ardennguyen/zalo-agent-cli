@@ -1286,24 +1286,26 @@ zalo-agent --env-file ~/.zalo-agent-cli/loopback.env mcp start --account 1000000
   | VirtualBox, host-only | mạng máy khách | - trên Windows và Linux; trên macOS `interface:<card mạng>` |
   | VMware, NAT hoặc host-only | mạng máy khách | -; nếu bị từ chối (macOS), `interface:<card mạng>` |
   | Docker Desktop (`host.docker.internal`) | `127.0.0.1` | - |
+  | Docker hoặc Podman rootless trên Linux | địa chỉ của chính máy chứa (bridge không nằm trên máy chứa) | - |
   | Docker hoặc Podman trên Linux, mạng bridge | mạng máy khách, ví dụ `172.17.0.1` (Docker: `--add-host=host.docker.internal:host-gateway`) | -; bridge có tên tự đặt thì `interface:<tên>` |
   | Docker hoặc Podman, mạng host | `127.0.0.1` | - |
   | libvirt, LXC, LXD, Incus, bridge của chúng | mạng máy khách | -; bridge có tên tự đặt thì `interface:<tên>` |
   | sản phẩm bất kỳ, nối cầu ra LAN (WSL 2 bridged, external switch của Hyper-V) | địa chỉ LAN của máy chứa | địa chỉ của máy khách, hoặc token |
   | Docker macvlan hoặc ipvlan, macvtap | máy khách loại này không tới được chính máy chứa của nó qua mạng đó: thêm cho nó một mạng thứ hai | |
 
-  | Máy chủ chạy trong | Nơi gọi | `ZALO_MCP_LOCAL_PEERS` |
-  |---|---|---|
-  | WSL 2 | Windows, `http://localhost:3847` | - |
-  | WSL 2, NAT | Windows, địa chỉ của WSL | `gateway` |
-  | container có publish port | máy chứa | `gateway`, hoặc địa chỉ ghi trong log (Docker Desktop, rootless) |
-  | container | container khác cùng mạng | token (nên dùng), hoặc `interface:eth0` |
-  | container dùng mạng host | máy chứa, `localhost` | -; không bao giờ dùng `gateway`, ở đó nó là router của LAN |
-  | máy khách NAT của VirtualBox hoặc QEMU, có port forwarding | máy chứa | `gateway`, hoặc `10.0.2.2` |
-  | máy khách NAT của VMware | máy chứa | địa chỉ của máy chứa trên VMnet8, thường kết thúc bằng `.1` (gateway là `.2`) |
-  | máy khách host-only hoặc internal switch của Hyper-V | máy chứa | địa chỉ của máy chứa trong mạng đó (VirtualBox: mặc định `192.168.56.1`) |
-  | máy khách bridged | máy chứa | địa chỉ LAN của máy chứa, hoặc token |
+  | Máy chủ chạy trong | Nơi gọi | Lắng nghe ở | `ZALO_MCP_LOCAL_PEERS` |
+  |---|---|---|---|
+  | WSL 2 | Windows, `http://localhost:3847` | `127.0.0.1` | - |
+  | WSL 2, NAT | Windows, địa chỉ của WSL | địa chỉ của chính máy khách | `gateway` |
+  | container có publish port | máy chứa | `0.0.0.0` | `gateway`, hoặc địa chỉ ghi trong log (Docker Desktop, rootless) |
+  | container | container khác cùng mạng | `0.0.0.0` | token (nên dùng), hoặc `interface:eth0` |
+  | container dùng mạng host | máy chứa, `localhost` | `127.0.0.1` | -; không bao giờ dùng `gateway`, ở đó nó là router của LAN |
+  | máy khách NAT của VirtualBox hoặc QEMU, có port forwarding | máy chứa | `0.0.0.0` | `gateway`, hoặc `10.0.2.2` |
+  | máy khách NAT của VMware | máy chứa | địa chỉ của chính máy khách | địa chỉ của máy chứa trên VMnet8, thường kết thúc bằng `.1` (gateway là `.2`) |
+  | máy khách host-only hoặc internal switch của Hyper-V | máy chứa | địa chỉ của chính máy khách | địa chỉ của máy chứa trong mạng đó (VirtualBox: mặc định `192.168.56.1`) |
+  | máy khách bridged | máy chứa | địa chỉ của chính máy khách | địa chỉ LAN của máy chứa, hoặc token |
 
+- Địa chỉ trong mạng máy khách chỉ tồn tại khi mạng đó đang chạy (của WSL xuất hiện khi WSL chạy, và có thể đổi), và máy chủ lắng nghe ở đó thì không còn trả lời ở `127.0.0.1`.
 - `gateway` chỉ đọc được trên Linux: trong máy khách Windows hoặc macOS hãy ghi địa chỉ.
 - **Chỉ publish hoặc forward port trên loopback của máy chứa** (`docker run -p 127.0.0.1:3847:3847 …`, địa chỉ host của rule là `127.0.0.1`): qua port mở ra mọi địa chỉ, cả LAN có thể đi vào dưới địa chỉ đã ghi mà máy chủ không phân biệt được. Podman rootless trước 3.0.1 chuyển những nơi gọi đó vào dưới địa chỉ `127.0.0.1`: hãy cập nhật. Ghi một mạng có nối cầu ra LAN là cho cả LAN vào: ở đó hãy dùng token.
 - Lấy [`env/crm-backend.env`](config-samples/env/crm-backend.env) làm điểm xuất phát và bỏ các dòng webhook nếu không cần.

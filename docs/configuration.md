@@ -1296,24 +1296,26 @@ zalo-agent --env-file ~/.zalo-agent-cli/loopback.env mcp start --account 1000000
   | VirtualBox, host-only | guest network | - on Windows and Linux; on macOS `interface:<adapter>` |
   | VMware, NAT or host-only | guest network | -; where it is refused (macOS), `interface:<adapter>` |
   | Docker Desktop (`host.docker.internal`) | `127.0.0.1` | - |
+  | rootless Docker or Podman on Linux | the host's own address (the bridge is not on the host) | - |
   | Docker or Podman on Linux, bridge network | guest network, e.g. `172.17.0.1` (Docker: `--add-host=host.docker.internal:host-gateway`) | -; for a bridge with a name of its own, `interface:<name>` |
   | Docker or Podman, host network | `127.0.0.1` | - |
   | libvirt, LXC, LXD, Incus, their own bridges | guest network | -; for a bridge with a name of its own, `interface:<name>` |
   | any product, bridged onto the LAN (WSL 2 bridged, Hyper-V external switch) | the host's LAN address | the guest's address, or a token |
   | Docker macvlan or ipvlan, macvtap | such a guest does not reach its own host over that network: give it a second one | |
 
-  | Server in | Caller | `ZALO_MCP_LOCAL_PEERS` |
-  |---|---|---|
-  | WSL 2 | Windows, `http://localhost:3847` | - |
-  | WSL 2, NAT | Windows, the WSL address | `gateway` |
-  | a container, port published | its host | `gateway`, or the address the log names (Docker Desktop, rootless) |
-  | a container | another container of its network | a token (recommended), or `interface:eth0` |
-  | a container on the host network | its host, `localhost` | -; never `gateway`, which is the LAN's router there |
-  | a VirtualBox or QEMU NAT guest, port forwarded | its host | `gateway`, or `10.0.2.2` |
-  | a VMware NAT guest | its host | the host's address on VMnet8, usually ending in `.1` (the gateway is `.2`) |
-  | a host-only or Hyper-V internal guest | its host | the host's address on that network (VirtualBox: `192.168.56.1` by default) |
-  | a bridged guest | its host | the host's LAN address, or a token |
+  | Server in | Caller | Listen on | `ZALO_MCP_LOCAL_PEERS` |
+  |---|---|---|---|
+  | WSL 2 | Windows, `http://localhost:3847` | `127.0.0.1` | - |
+  | WSL 2, NAT | Windows, the WSL address | the guest's own address | `gateway` |
+  | a container, port published | its host | `0.0.0.0` | `gateway`, or the address the log names (Docker Desktop, rootless) |
+  | a container | another container of its network | `0.0.0.0` | a token (recommended), or `interface:eth0` |
+  | a container on the host network | its host, `localhost` | `127.0.0.1` | -; never `gateway`, which is the LAN's router there |
+  | a VirtualBox or QEMU NAT guest, port forwarded | its host | `0.0.0.0` | `gateway`, or `10.0.2.2` |
+  | a VMware NAT guest | its host | the guest's own address | the host's address on VMnet8, usually ending in `.1` (the gateway is `.2`) |
+  | a host-only or Hyper-V internal guest | its host | the guest's own address | the host's address on that network (VirtualBox: `192.168.56.1` by default) |
+  | a bridged guest | its host | the guest's own address | the host's LAN address, or a token |
 
+- An address of a guest network exists only while that network is up (WSL's appears when WSL runs, and can change), and a server that listens on it no longer answers on `127.0.0.1`.
 - `gateway` is read on Linux only: in a Windows or macOS guest name the address.
 - **Publish or forward the port on the host's loopback only** (`docker run -p 127.0.0.1:3847:3847 …`, `127.0.0.1` as the rule's host address): through a port open to every address the whole LAN can arrive under the address you named, and the server cannot tell. Rootless Podman before 3.0.1 passed such callers on as `127.0.0.1`: update it. Naming a network that is also bridged to the LAN lets the LAN in: use a token there.
 - Use [`env/crm-backend.env`](config-samples/env/crm-backend.env) as the starting point and remove the webhook lines if you do not need them.

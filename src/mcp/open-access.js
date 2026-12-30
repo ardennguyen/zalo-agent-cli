@@ -40,6 +40,12 @@ const GUEST_NETWORKS = [
     /^vEthernet \((WSL\b.*|Default Switch|nat|DockerNAT)\)$/i, // Hyper-V's own NAT switches, WSL 2 among them
 ];
 
+/**
+ * The hardware address VirtualBox gives the host's side of its host-only networks. Windows often calls that adapter
+ * "Ethernet 3", so its name alone does not tell.
+ */
+const VBOX_HOST_ONLY = /^0a:00:27:/i;
+
 const FORWARDED = ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded"];
 
 /** The IP family name node:net's BlockList wants, or null when it is not an address. */
@@ -123,8 +129,9 @@ export function isOwnMachine(address, { peers = null, interfaces = networkInterf
     if (!family) return false;
     if (peers?.check(ip, family)) return true;
     for (const [name, addresses] of Object.entries(interfaces())) {
-        const guests = GUEST_NETWORKS.some((re) => re.test(name));
+        const named = GUEST_NETWORKS.some((re) => re.test(name));
         for (const a of addresses ?? []) {
+            const guests = named || VBOX_HOST_ONLY.test(a.mac ?? "");
             if (normalizeIp(a.address) === ip) return true;
             if (!guests || !a.cidr || familyOf(a.address) !== family) continue;
             const net = new BlockList();

@@ -167,6 +167,7 @@ import {
     sentRequestsFrom,
     suggestionsFrom,
 } from "../core/friend-requests.js";
+import { sameIdsMiddleware } from "../core/same-ids.js";
 import { ZaloApiError, errorCodeOf, isRefusal, neverSent } from "../zalo/errors.js";
 import { PHONE_SEARCH_LIMIT_CODES } from "../zalo/api/people.js";
 import { photoLimit } from "../zalo/photo-limit.js";
@@ -1770,13 +1771,14 @@ export function registerTools(
         },
     });
 
-    // The one tool layer (./tool-layer.js), outermost first: the Zalo Bot conversations, the fleet lease (before
+    // The one tool layer (./tool-layer.js), outermost first: the ids in one form, the Zalo Bot conversations, the fleet lease (before
     // presence, so a tool whose lease ended wakes nothing), the daemon's presence, the caller's access and agent
     // presence, and the per-account id check closest to the tool.
     // The hints and result shapes (./tool-meta.js) come first; a stand-in server (tests) gets no result shape, as it
     // validates nothing.
     const realServer = typeof server?.server?.setRequestHandler === "function";
     const tools = createToolLayer(server, [
+        sameIdsMiddleware(err),
         loopWorkMiddleware(),
         realServer ? structuredResultMiddleware() : null,
         toolMetaMiddleware({ outputSchemas: realServer }),

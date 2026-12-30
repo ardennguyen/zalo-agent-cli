@@ -17,7 +17,7 @@ import { readThreadIds } from "../core/hidden-chats.js";
 import { CONVERSATION_UNCHECKED, GROUP_NOT_OURS } from "./known-id-guard.js";
 
 /** A value as a conversation id, or null. */
-const id = (v) => (v === undefined || v === null || String(v).trim() === "" ? null : String(v));
+const id = (v) => (v === undefined || v === null || String(v).trim() === "" ? null : String(v).trim());
 const list = (v) => (Array.isArray(v) ? v.map(id).filter(Boolean) : []);
 
 /**
@@ -86,11 +86,7 @@ export const ROUTED_THREADS = {
     zalo_cloud: (a) => list(a.threadIds),
     zalo_sync: (a) => [id(a.threadId), ...list(a.threadIds)],
     zalo_read: (a) => readThreadIds(a.args ?? {}),
-    zalo_write: (a) => [
-        ...readThreadIds(a.args ?? {}),
-        // The one write that names its conversation by the person in it.
-        ...(a.name === "pin-reorder-1on1" ? [id(a.args?.userId)] : []),
-    ],
+    zalo_write: (a) => readThreadIds(a.args ?? {}),
 };
 
 /**

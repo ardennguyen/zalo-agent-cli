@@ -1,0 +1,101 @@
+/** Ids are read the same way everywhere (src/core/same-ids.js). Every id is invented. */
+import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
+import { before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { IdError, conversationKey, oneId, sameIds, sameRawIds } from "../../src/core/same-ids.js";
+import { readThreadIds } from "../../src/core/hidden-chats.js";
+import { argsFromOptions } from "../../src/commands/read.js";
+import { ReadUsageError } from "../../src/zalo/reads.js";
+
+before(() => assertSandboxed(SANDBOX_CONFIG_DIR));
+
+describe("one id", () => {
+    it("ordinary ids stay as they are, numbers too", () => {
+        for (const id of ["1001", "g1001", "me", "ME", "-1", "0", "zb:shop:42", "ge:7:5:leave", "m-1", 1001, -1, ""])
+            assert.equal(oneId(id, "threadId"), id);
+        assert.equal(oneId(undefined, "threadId"), undefined);
+        assert.equal(oneId(null, "threadId"), null);
+        assert.equal(oneId("\t1001\n", "threadId"), "1001");
+    });
+
+    it("what is not one id is refused, with the argument's name", () => {
+        for (const id of [
+            "10 01",
+            "01001",
+            "+1001",
+            "1001.0",
+            "1e3",
+            "1,001",
+            "1001\u200b",
+            "\uff11",
+            1.5,
+            ["1001"],
+            {},
+            true,
+        ])
+            assert.throws(
+                () => oneId(id, "groupId"),
+                (e) => e instanceof IdError && e.field === "groupId" && /^groupId is not/.test(e.message),
+                JSON.stringify(id),
+            );
+    });
+
+    it("compares a group with and without its letter", () => {
+        assert.equal(conversationKey(" g1001 "), "1001");
+        assert.equal(conversationKey(1001), "1001");
+        assert.equal(conversationKey("zb:shop:1"), "zb:shop:1");
+    });
+});
+
+describe("the ids of a call", () => {
+    it("every input that names one, and nothing else", () => {
+        assert.deepEqual(sameIds("zalo_react", { threadId: " 1 ", msgIds: ["2 ", 3], text: " hi ", forMsgId: " 4" }), {
+            threadId: "1",
+            msgIds: ["2", 3],
+            text: " hi ",
+            forMsgId: "4",
+        });
+        assert.throws(() => sameIds("zalo_react", { msgIds: ["2", "3 4"] }), /^IdError: msgIds is not/);
+    });
+
+    it("of a raw read or write: lists, objects, objects by id, and lists given as text", () => {
+        assert.deepEqual(
+            sameRawIds({
+                uid: " 1",
+                data: [{ tId: "2 ", ids: [" 3"], note: " x " }],
+                items: { " 4 ": " y " },
+                groups: '[" 5 "]',
+                keyword: " z ",
+            }),
+            {
+                uid: "1",
+                data: [{ tId: "2", ids: ["3"], note: " x " }],
+                items: { 4: " y " },
+                groups: '["5"]',
+                keyword: " z ",
+            },
+        );
+        assert.throws(() => sameRawIds({ data: [{ tId: "2 3" }] }), /data\.tId is not/);
+        assert.throws(() => sameRawIds({ uid: ["1"] }), /uid is not/);
+    });
+
+    it("the conversations of a raw call are found wherever it names them", () => {
+        for (const args of [
+            { groups: ["1001"] },
+            { userId: "1001" },
+            { items: { 1001: "5" } },
+            { items: { g1001: "5" } },
+            { items: [{ tId: "1001" }] },
+            { queueInfo: { 1001: "5" } },
+            { queueInfo: '{"1001":"5"}' },
+            { group: ["g1001"] },
+        ])
+            assert.deepEqual(readThreadIds(args), ["1001"], JSON.stringify(args));
+        assert.deepEqual(readThreadIds({ queueInfo: {}, lastActId: "0" }), []);
+    });
+
+    it("`read run` takes them the same way", () => {
+        assert.deepEqual(argsFromOptions("important-messages", { arg: ["uid= 1001 "] }), { uid: "1001" });
+        assert.throws(() => argsFromOptions("important-messages", { arg: ["uid=10 01"] }), ReadUsageError);
+    });
+});

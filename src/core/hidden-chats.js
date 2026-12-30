@@ -18,6 +18,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { readSealedJson, scopeOfDir, writeSealedJson } from "./keystore/index.js";
 import { dirname, join } from "node:path";
+import { jsonIn } from "./same-ids.js";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
 
 /** Wrong PINs in a row that lock it, and how long the first lock is; each further one is that much longer (Zalo's). */
@@ -328,8 +329,8 @@ export function pinRefusal(r) {
 }
 
 /**
- * The conversation ids a raw read or write (`zalo_read`, `zalo_write`, `read run`) names in its args (`uid`, `groupId`, `threadId`, `tId`,
- * the id lists `group`/`oneone`/`items`/`data`, and those a label takes: `conversations`/`add`/`remove`), so a hidden or held
+ * The conversation ids a raw read or write (`zalo_read`, `zalo_write`, `read run`) names in its args (`uid`, `userId`, `groupId`, `threadId`, `tId`,
+ * the id lists `group`/`groups`/`oneone`/`items`/`queueInfo`/`data`, an object by id counts too, and those a label takes: `conversations`/`add`/`remove`), so a hidden or held
  * conversation can be refused before Zalo is asked. A group named with Zalo's `g` in front is given by its id.
  *
  * @param {object|undefined} args
@@ -338,6 +339,7 @@ export function pinRefusal(r) {
 export function readThreadIds(args) {
     const out = [];
     const take = (v) => {
+        v = jsonIn(v) ?? v;
         if (v === undefined || v === null) return;
         if (Array.isArray(v)) {
             v.forEach(take);
@@ -345,6 +347,8 @@ export function readThreadIds(args) {
         }
         if (typeof v === "object") {
             for (const k of ["tId", "threadId", "id", "uid", "groupId", "toid"]) take(v[k]);
+            // An object by conversation (`items`, `queueInfo`).
+            for (const k of Object.keys(v)) if (/^[a-z]?\d+$/i.test(k.trim())) out.push(hiddenKey(k));
             return;
         }
         out.push(hiddenKey(v));
@@ -353,11 +357,14 @@ export function readThreadIds(args) {
         "uid",
         "groupId",
         "groupIds",
+        "groups",
+        "userId",
         "threadId",
         "tId",
         "group",
         "oneone",
         "items",
+        "queueInfo",
         "data",
         "toid",
         "toId",

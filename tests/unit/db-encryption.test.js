@@ -69,8 +69,12 @@ function dump(db) {
         .all()
         .map((r) => r.name)
         .filter((t) => !t.startsWith("messages_fts"));
-    // message_macs is a WITHOUT ROWID table: ordered by its key.
-    const order = (t) => (t === "message_macs" ? "msgId" : "rowid");
+    // A WITHOUT ROWID table is ordered by its primary key.
+    const order = (t) => {
+        if (!db.prepare("SELECT wr FROM pragma_table_list(?)").get(t).wr) return "rowid";
+        const key = db.prepare("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk").all(t);
+        return key.map((c) => `"${c.name}"`).join(", ");
+    };
     return Object.fromEntries(names.map((t) => [t, db.prepare(`SELECT * FROM "${t}" ORDER BY ${order(t)}`).all()]));
 }
 

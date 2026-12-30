@@ -7,6 +7,7 @@ import { albumOf } from "./album.js";
 import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
+import { OPAQUE_ID, OPAQUE_IDS, idPairs, opaqueIdsIn, underLive } from "./opaque-ids.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
 import { readStorageFile } from "./keystore/config.js";
 import {
@@ -391,6 +392,19 @@ function openAndUpgrade(dbPath, freeFirst) {
       unreadMarkedAt INTEGER,
       updatedAt INTEGER
     );
+
+    -- Whose the ids of the phone's copies are (./opaque-ids.js). uid NULL: to be found out; asked: how often Zalo was
+    -- asked in vain; byName: Zalo did not tell, a group had one member of the tag's name. threadId, name: where a
+    -- message tags them, and as whom.
+    CREATE TABLE IF NOT EXISTS opaque_ids (
+      id TEXT PRIMARY KEY,
+      uid TEXT,
+      asked INTEGER NOT NULL DEFAULT 0,
+      byName INTEGER NOT NULL DEFAULT 0,
+      threadId TEXT,
+      name TEXT
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_opaque_ids_open ON opaque_ids(asked) WHERE uid IS NULL;
 
     CREATE INDEX IF NOT EXISTS idx_reactions_msg ON reactions(msgId);
     CREATE INDEX IF NOT EXISTS idx_reactions_msg_user ON reactions(msgId, userId);
@@ -1247,6 +1261,7 @@ export function fillOpaqueSender(opaqueId, uid, name, { limit } = {}) {
     if (!db) throw new Error("Database not initialized");
     if (!/^[1-9][0-9]*$/.test(String(uid)) || !/[^0-9]/.test(String(opaqueId))) return 0;
     assertLeaseCurrent();
+    rememberOpaqueIds([[opaqueId, uid]]);
     const params = { uid: String(uid), name: String(name || ""), opaque: String(opaqueId) };
     const set = `UPDATE messages SET senderId = @uid,
                senderName = CASE WHEN COALESCE(senderName, '') = '' THEN @name ELSE senderName END`;
@@ -1509,8 +1524,8 @@ export function insertMessage(msg) {
         }
     }
 
-    const raw_data =
-        typeof msg.raw_data === "object" && msg.raw_data !== null ? JSON.stringify(msg.raw_data) : msg.raw_data;
+    const record = msg.type === "deleted" ? rawObj : besideStored(msg, rawObj);
+    const raw_data = record ? JSON.stringify(record) : msg.raw_data;
     if (rawObj?.undecryptable === true) noteUnreadable(msg.msgId, msg.timestamp);
 
     return stmt.run({
@@ -1527,6 +1542,192 @@ export function insertMessage(msg) {
         has_attachment: msg.has_attachment ? 1 : 0,
         msgStatus: inheritedStatus,
     });
+}
+
+/**
+ * The record a message is stored with when it is stored already: the phone's copy does not take away what the live one
+ * says. The two together also tell whose the copy's ids are.
+ */
+function besideStored(msg, raw) {
+    if (!raw || !(raw.src === "sync-v2" || raw.src === "listen")) return raw;
+    const row = db.prepare("SELECT senderId, type, raw_data FROM messages WHERE msgId = ?").get(String(msg.msgId));
+    if (!row || row.type === "deleted") return raw;
+    let stored;
+    try {
+        stored = JSON.parse(row.raw_data);
+    } catch {
+        return raw; // an old record, or none
+    }
+    learnIds({ senderId: row.senderId, raw: stored }, { senderId: msg.senderId, raw });
+    return raw.src === "sync-v2" ? underLive(stored, raw) : raw;
+}
+
+/** Keep whose the opaque ids of a message are, when two records of it say so ({@link rememberOpaqueIds}). */
+function learnIds(a, b) {
+    const sender = idPairs({ quote: { ownerId: a.senderId } }, { quote: { ownerId: b.senderId } });
+    const pairs = [...sender, ...idPairs(a.raw, b.raw)];
+    if (pairs.length) rememberOpaqueIds(pairs);
+}
+
+/** User ids by opaque id, of the open database: what was looked up before. */
+let knownIds = { gen: -1, map: new Map() };
+
+/**
+ * The user id an opaque id stands for, or null while it is not known.
+ *
+ * @param {string} id
+ * @returns {string|null}
+ */
+export function userOfOpaqueId(id) {
+    if (!db) return null;
+    if (knownIds.gen !== dbGeneration || knownIds.map.size > 50_000) knownIds = { gen: dbGeneration, map: new Map() };
+    let uid = knownIds.map.get(id);
+    if (uid) return uid;
+    try {
+        uid = db.prepare("SELECT uid FROM opaque_ids WHERE id = ?").pluck().get(id);
+    } catch {
+        return null; // a database opened to be read only, before this table was made
+    }
+    if (uid) knownIds.map.set(id, uid);
+    return uid || null;
+}
+
+/**
+ * A stored record's text with the user ids in place of the opaque ones that are known.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function withUserIds(raw) {
+    return raw.replace(OPAQUE_IDS, (id) => userOfOpaqueId(id) ?? id);
+}
+
+/**
+ * Remember whose opaque ids are. What Zalo said is never changed; what only a name told is, by what Zalo says.
+ *
+ * @param {Iterable<[string, string]>} pairs - opaque id, user id; others are left out
+ * @param {{byName?: boolean}} [o] - told by a name alone
+ * @returns {number} how many were not known
+ */
+export function rememberOpaqueIds(pairs, { byName = false } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    const has = db.prepare("SELECT 1 FROM opaque_ids WHERE id = ? AND uid IS NOT NULL AND byName <= ?");
+    const fresh = [...pairs].filter(
+        ([id, uid]) => OPAQUE_ID.test(String(id)) && /^[1-9]\d*$/.test(String(uid)) && !has.get(id, byName ? 1 : 0),
+    );
+    if (!fresh.length) return 0;
+    const put = db.prepare(
+        `INSERT INTO opaque_ids (id, uid, byName) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET uid = excluded.uid, byName = excluded.byName`,
+    );
+    runInTransaction(() => {
+        for (const [id, uid] of fresh) {
+            put.run(id, String(uid), byName ? 1 : 0);
+            knownIds.map.delete(id);
+        }
+    });
+    return fresh.length;
+}
+
+/**
+ * Note ids to find out ({@link openOpaqueIds}); one that is noted or known stays as it is.
+ *
+ * @param {{id: string, threadId?: string|null, name?: string|null}[]} ids
+ */
+export function wantOpaqueIds(ids) {
+    if (!db) throw new Error("Database not initialized");
+    const has = db.prepare("SELECT 1 FROM opaque_ids WHERE id = ?");
+    const fresh = ids.filter(({ id }) => OPAQUE_ID.test(id) && !has.get(id));
+    if (!fresh.length) return;
+    const put = db.prepare("INSERT OR IGNORE INTO opaque_ids (id, threadId, name) VALUES (?, ?, ?)");
+    runInTransaction(() => {
+        for (const { id, threadId, name } of fresh) put.run(id, threadId ?? null, name ?? null);
+    });
+}
+
+/**
+ * The ids to find out, those asked for least first.
+ *
+ * @param {{most: number, limit: number}} o - `most`: asked for fewer times than this
+ * @returns {{id: string, asked: number, threadId: string|null, name: string|null}[]}
+ */
+export function openOpaqueIds({ most, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "SELECT id, asked, threadId, name FROM opaque_ids WHERE uid IS NULL AND asked < ? ORDER BY asked LIMIT ?",
+        )
+        .all(most, limit);
+}
+
+/**
+ * Zalo was asked for these and did not tell.
+ *
+ * @param {string[]} ids
+ * @param {number} [times] - counted as so many
+ */
+export function askedInVain(ids, times = 1) {
+    if (!db) throw new Error("Database not initialized");
+    const put = db.prepare("UPDATE opaque_ids SET asked = asked + ? WHERE id = ? AND uid IS NULL");
+    runInTransaction(() => {
+        for (const id of ids) put.run(times, id);
+    });
+}
+
+/**
+ * Note the ids of the messages stored before this table was there, a step at a time, in the index builder's thread
+ * (./search-index-worker.js): of those that tag somebody, which their index names without reading the others. The
+ * author of a quote elsewhere is noted when it is read.
+ *
+ * @param {{rows?: number}} [o] - messages read in one step
+ * @returns {boolean} whether more is to do
+ */
+export function noteStoredOpaqueIds({ rows = 200 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (getSyncState("opaqueIdsNoted") === "1") return false;
+    const [thread, after] = JSON.parse(getSyncState("opaqueIdsCursor") ?? "[null,0]");
+    const page = thread
+        ? db
+              .prepare(
+                  `SELECT ${COUNTED_ID_EXPR} AS n, raw_data FROM messages
+                   WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND ${HAS_MENTIONS_EXPR} ORDER BY n LIMIT ?`,
+              )
+              .safeIntegers()
+              .all(thread, BigInt(after), rows)
+        : [];
+    const found = [];
+    for (const { raw_data } of page) {
+        let raw;
+        try {
+            raw = JSON.parse(raw_data);
+        } catch {
+            continue;
+        }
+        const words = typeof raw.content === "string" ? raw.content : raw.attachments?.[0]?.title;
+        const names = new Map();
+        for (const m of raw.mentions ?? []) {
+            const tag = typeof words === "string" ? words.slice(Number(m?.pos), Number(m?.pos) + Number(m?.len)) : "";
+            if (tag.startsWith("@") && tag.length > 1) names.set(m.uid, tag.slice(1));
+        }
+        for (const id of opaqueIdsIn(raw)) found.push({ id, threadId: thread, name: names.get(id) });
+    }
+    runInTransaction(() => {
+        wantOpaqueIds(found);
+        if (page.length === rows) {
+            setSyncState("opaqueIdsCursor", JSON.stringify([thread, String(page.at(-1).n)]));
+            return;
+        }
+        const next = db
+            .prepare(`SELECT MIN(threadId) FROM messages WHERE threadId > ? AND ${HAS_MENTIONS_EXPR}`)
+            .pluck()
+            .get(thread ?? "");
+        if (next) setSyncState("opaqueIdsCursor", JSON.stringify([next, "0"]));
+        else {
+            setSyncState("opaqueIdsNoted", "1");
+            clearSyncState("opaqueIdsCursor");
+        }
+    });
+    return getSyncState("opaqueIdsNoted") !== "1";
 }
 
 /** Remember that a message was stored without its text. */
@@ -1578,6 +1779,8 @@ export function insertMessageIfAbsent(msg) {
     if (belowFloor(msg)) return { changes: 0, belowRetentionFloor: true };
     if (belowDeleteMarker(msg?.threadId, msg?.timestamp)) return { changes: 0, belowDeleteMarker: true };
     if (removedForMe(msg?.msgId)) return { changes: 0, removedForMe: true };
+    // The stored row stays, but the two may tell whose its ids are.
+    if (msg?.raw_data && typeof msg.raw_data === "object") besideStored(msg, { ...msg.raw_data, src: "listen" });
 
     const stmt = db.prepare(`
     INSERT INTO messages (msgId, threadId, senderId, senderName, text, text_norm, timestamp, type, raw_data, localPath, has_attachment, msgStatus)

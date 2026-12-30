@@ -22,6 +22,7 @@ import {
     stickerIndexReady,
     writerSecrets,
 } from "./db.js";
+import { wantStoredIds } from "./opaque-ids.js";
 import { startHeartbeat } from "./worker-heartbeat.js";
 
 /** How long a search waits for the index being built before it is refused, by default. */
@@ -136,6 +137,10 @@ export function startSearchIndexBuilder({
         } else if (m?.waiting) {
             if (!waited) log("[search] the indexes wait: another process holds the message database");
             waited = true;
+        } else if (m?.idsReady) {
+            wantStoredIds();
+        } else if (m?.idsError) {
+            log(`[ids] the people tagged in older messages could not be noted (${m.idsError})`);
         } else if (m?.stickersReady) {
             log("[media] the index of the stickers sent is built");
         } else if (m?.stickersError) {

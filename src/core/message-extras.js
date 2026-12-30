@@ -9,6 +9,7 @@
 import { albumOf } from "./album.js";
 import { forwardedReference, parseRawData } from "./cached-message.js";
 import { getMessageForAction, getReactionTotals, getReminderById } from "./db.js";
+import { wantId } from "./opaque-ids.js";
 import { mediaPlainSize } from "./keystore/media-seal.js";
 import { isLineStyle } from "../zalo/format/ranges.js";
 import { zaloToMarkdown } from "../zalo/format/to-markdown.js";
@@ -104,7 +105,8 @@ function stylesOf(raw, text) {
 
 /**
  * The mentions of a cached text (`userId` "-1": @All), as ranges on the text the row holds, moved as the styles are. A
- * range outside the text is left out. `userId` is null where the record names the person by no readable id.
+ * range outside the text is left out. `userId` is null while it is not known whom the record names (the phone's own id
+ * of a person, ./opaque-ids.js): the tag is there, the person is not.
  *
  * @param {object} raw - the row's record
  * @param {string} text - the text the reader gets
@@ -116,12 +118,13 @@ export function mentionRanges(raw, text) {
     const sent = typeof raw.content === "string" ? raw.content : (raw.content?.title ?? att?.title);
     const from = typeof sent === "string" && sent ? textStart(sent, text) : 0;
     if (from === null) return [];
+    const userOf = (uid) => {
+        if (/^(-1|\d+)$/.test(String(uid ?? ""))) return String(uid);
+        wantId(uid);
+        return null;
+    };
     return raw.mentions
-        .map((m) => ({
-            start: Number(m?.pos) - from,
-            len: Number(m?.len),
-            userId: /^(-1|\d+)$/.test(String(m?.uid ?? "")) ? String(m.uid) : null,
-        }))
+        .map((m) => ({ start: Number(m?.pos) - from, len: Number(m?.len), userId: userOf(m?.uid) }))
         .filter((m) => Number.isInteger(m.start) && Number.isInteger(m.len))
         .filter((m) => m.start >= 0 && m.len > 0 && m.start + m.len <= text.length);
 }
@@ -357,6 +360,7 @@ function fileOf(att, params, sentAt) {
 function contactOf(raw, att) {
     const about = objectOf(att.description);
     const given = raw.content && typeof raw.content === "object" ? raw.content.params : att.params;
+    wantId(given);
     return {
         userId: typeof given === "string" ? idOf(given) : null,
         name: textOf(att.title),

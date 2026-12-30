@@ -3017,6 +3017,23 @@ sender that hands its file to a running daemon hears no progress: that channel a
 a media address that ran out is never renewed for the reader anyway. A video forward has its own renewal in
 `api/upload.js`.
 
+## The phone's ids of people (2026-12-31)
+
+A message from the phone names nobody by user id: its sender, each tag, the author of a quote, the user of a contact card
+and those inside a poll or a system line are 32 characters (`0-9A-V`) that stand for a user. Only the sender's was
+translated. And the phone's copy replaced the whole record of a message that had come live, with its ids, urgency,
+`countUnread` and `st`/`at`/`cmd`.
+
+- **The record keeps the ids as they came; the table `opaque_ids` holds whose they are** (`src/core/opaque-ids.js`), and
+  `parseRawData` puts the user ids in at each read. So nothing stored has to be rewritten, and an old row is right as soon as
+  its ids are known. A reader of `raw_data` that needs ids must go through `parseRawData`.
+- **Where the pairs come from**: every lookup of a restore, the same message live and from the phone (or read again from
+  Zalo), and the daemon's `findOpaqueIds`, which asks for what readers and the one pass over old tags
+  (`noteStoredOpaqueIds`, in the index builder) noted. An id Zalo does not tell after two answers is matched by name
+  (`byName`), only with the group's whole member list and one single member of that very name.
+- **`underLive`** joins the two records: the live one stays, the copy adds what is missing and its file addresses. A
+  removal and a live message without its text (encrypted) are replaced as before.
+
 ## A loop that stands still (2026-12-31)
 
 The daemon of a large account stood still for 3 to 19 seconds when its conversations were listed. Not one slow query: ten

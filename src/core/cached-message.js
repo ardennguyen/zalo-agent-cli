@@ -12,21 +12,23 @@
  * the active account's first, and `mcp start` opened it at start-up.
  */
 
-import { findMessageByClientId, getMessageForAction } from "./db.js";
+import { findMessageByClientId, getMessageForAction, withUserIds } from "./db.js";
+import { wantId } from "./opaque-ids.js";
 import { senderNameFields } from "./contact-names.js";
 
 /**
  * `raw_data` as an object, whatever shape its writer used.
  *
  * The live path stores the payload directly, some rows nest it under `data`,
- * and an old writer stored a bare string -- which is "no metadata", not an error.
+ * and an old writer stored a bare string -- which is "no metadata", not an error. The phone's ids of people are
+ * replaced by user ids where they are known (./opaque-ids.js).
  *
  * @param {string|null|undefined} rawData
  * @returns {object}
  */
 export function parseRawData(rawData) {
     try {
-        const parsed = JSON.parse(rawData || "{}");
+        const parsed = JSON.parse(rawData ? withUserIds(rawData) : "{}");
         if (!parsed || typeof parsed !== "object") return {};
         return parsed.data && typeof parsed.data === "object" ? parsed.data : parsed;
     } catch {
@@ -137,7 +139,7 @@ function quotedPart(quote) {
     return Number.isInteger(start) && start >= 0 && Number.isInteger(len) && len > 0 ? { start, len } : null;
 }
 
-/** A Zalo user id is all digits; a synced row's author can be an opaque noised id, which no tool takes. */
+/** A Zalo user id is all digits; a synced row's author can be an opaque id nobody looked up yet, which no tool takes. */
 const USER_ID = /^\d+$/;
 
 /**
@@ -159,6 +161,7 @@ export function quotedReply(quote) {
     if (!msgId && !cliMsgId) return null;
     const owner = id(quote.ownerId);
     const senderId = owner && USER_ID.test(owner) ? owner : null;
+    if (!senderId) wantId(owner);
     const attach = typeof quote.attach === "string" ? quote.attach.trim() : quote.attach;
     const type = QUOTED_TYPE[Number(quote.cliMsgType)];
     const part = quotedPart(quote);

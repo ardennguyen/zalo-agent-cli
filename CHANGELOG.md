@@ -24,6 +24,14 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   time limit is reported as a timeout, not as "Failed to parse response data". Nothing is sent twice.
 - **A message whose request never left this machine** (no connection to Zalo) is reported as `SEND_NOT_STARTED` and no longer
   as `unsure`, and its `clientId` may be used again.
+- **Tags and quotes of messages from the phone name their person again.** The phone does not send user ids but ids of its
+  own; only the sender's was translated, so `mentions[].userId`, `replyTo.senderId` and the user of a contact card were null
+  in every synced message, and a tag of the account was missing from its unread mentions and the `mentions` list. They are
+  translated now, also in messages already stored, without a new sync: the daemon asks Zalo whose they are in the
+  background. Where Zalo does not tell, a tag takes the group's member of exactly its name when there is only one, else it
+  stays null.
+- **A sync no longer takes from a message what its live copy said**: the user ids, the urgency, whether it counts as
+  unread, and what a read receipt needs.
 - **`zalo_coverage` over MCP** failed for a client that checks answers: its `unknown` is a list of sentences, and the
   output schema said objects.
 - **Messages Zalo withholds between two stored stretches of a group are told.** Where Zalo serves nothing older than this

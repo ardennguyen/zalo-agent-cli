@@ -15,10 +15,12 @@ import {
     findMessageByClientId,
     getThreadType,
     insertMessage,
+    rememberOpaqueIds,
     replaceLiveGroupEventPlaceholder,
     runInTransaction,
     upsertThread,
 } from "../db.js";
+import { opaqueIdsIn } from "../opaque-ids.js";
 import { classifySyncMessage } from "../../zalo/transfer-sync/message-types.js";
 import { STORE_SLICE, eachInTransactions, fillInSlices, writeInSlices } from "./slices.js";
 
@@ -45,7 +47,8 @@ export function syncMsgId(msg, threadId = null) {
 }
 
 /**
- * What the main thread needs to plan the store of decoded message chunks: their partitions and their senders.
+ * What the main thread needs to plan the store of decoded message chunks: their partitions and their senders, with the
+ * other people the messages name by an id of the phone's (../opaque-ids.js).
  *
  * @param {object[]} objs - decoded `SyncChunk` objects
  * @returns {{partitions: string[], senders: string[], messages: number}}
@@ -59,6 +62,8 @@ export function summarizeChunks(objs) {
             partitions.add(part.id);
             for (const msg of part.messagesList || []) {
                 senders.add(String(msg.senderId || ""));
+                const { mentionsList: mentions, quote, attachsList: attachments } = msg.meta ?? {};
+                for (const id of opaqueIdsIn({ mentions, quote, attachments })) senders.add(id);
                 messages++;
             }
         }
@@ -127,6 +132,8 @@ export async function storeChunks(
         transactions: 0,
         longestTxMs: 0,
     };
+    // The messages keep the phone's ids; whose they are is kept once.
+    rememberOpaqueIds(Object.entries(plan.senders).map(([opaque, { id }]) => [opaque, id]));
     const failed = new Set();
     const now = () => performance.now();
     const { slices } = await writeInSlices(rows.length, {

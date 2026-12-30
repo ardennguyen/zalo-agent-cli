@@ -35,6 +35,19 @@ export const COMMUNITY = 2;
 /** A group nobody may write in is read again when it is opened, at most this often, as Zalo does. */
 export const FROZEN_READ_MS = 60 * 60_000;
 
+/** A group of no type (0) is a community above this many members. */
+const COMMUNITY_ABOVE = 100;
+
+/**
+ * Whether a group is a community: by its type, or a group of type 0 by its size, as Zalo counts it.
+ *
+ * @param {unknown} type - `type` of a group's info; 1 is a normal group of any size
+ * @param {unknown} totalMember
+ * @returns {boolean}
+ */
+export const isCommunityOf = (type, totalMember) =>
+    Number(type) === COMMUNITY || ((type === 0 || type === "0") && Number(totalMember) > COMMUNITY_ABOVE);
+
 /** Whether a group's settings let only its owner and admins write. */
 const onlyAdminsWrite = (setting) => Number(setting?.lockSendMsg) === 1;
 
@@ -76,7 +89,7 @@ export function noteGroupMembers(infoMap) {
             locked: onlyAdminsWrite(g.setting),
             frozen: isFrozen(g.status),
             checkedAt: Date.now(),
-            community: Number(g.type) === COMMUNITY,
+            type: g.type,
             members: listed,
         });
     }
@@ -105,7 +118,7 @@ export function noteMemberEvent(event) {
     if (d.groupSetting && typeof d.groupSetting === "object" && d.groupSetting.lockSendMsg !== undefined)
         held.locked = onlyAdminsWrite(d.groupSetting);
     // A group can become a community, never the other way.
-    if (Number(d.groupType) === COMMUNITY) held.community = true;
+    if (Number(d.groupType) === COMMUNITY) held.type = COMMUNITY;
     if (act === "join") for (const id of people) held.members.add(id);
     if (["leave", "remove_member", "block_member"].includes(act)) for (const id of people) held.members.delete(id);
     if (act === "add_admin") held.adminIds = [...new Set([...held.adminIds, ...people])];
@@ -150,7 +163,10 @@ export const groupSize = (groupId) => current().get(String(groupId))?.total ?? n
  * @param {string} groupId
  * @returns {boolean}
  */
-export const isCommunity = (groupId) => current().get(String(groupId))?.community === true;
+export function isCommunity(groupId) {
+    const held = current().get(String(groupId));
+    return held ? isCommunityOf(held.type, held.total) : false;
+}
 
 /** Every group read, with the ids of all its members known. @returns {[string, Set<string>][]} */
 export const groupsWithMembers = () => [...current()].map(([id, g]) => [id, g.members]);

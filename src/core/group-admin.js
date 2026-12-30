@@ -7,7 +7,7 @@
  * its membership.
  */
 import { extractErrorCode, toIso } from "./friend-requests.js";
-import { isFrozen } from "./group-picture.js";
+import { isCommunityOf, isFrozen } from "./group-picture.js";
 import { errorCodeOf } from "../zalo/errors.js";
 
 /**
@@ -135,6 +135,7 @@ export function groupInfoFrom(result, groupId, { details = false } = {}) {
         name: g.name ?? null,
         description: g.desc || null,
         type: g.type ?? null,
+        ...(isCommunityOf(g.type, g.totalMember) && { community: true }),
         creatorId: g.creatorId ?? null,
         adminIds: Array.isArray(g.adminIds) ? g.adminIds.map(String) : [],
         totalMember: g.totalMember ?? null,

@@ -27,6 +27,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   group, and opening such a group with `zalo_get_history` reads it again, at most once an hour. A send is still tried and
   Zalo's answer counts. Not yet seen on a live account.
 - **An invitation to a community** has `community: true` in `zalo_group` `invite_boxes` with `details`.
+- **A community by its size:** a group of type 0 with more than 100 members counts as one, as on Zalo: `community: true`
+  on its row in `zalo_list_conversations` (`include: ["state"]`) and now in `zalo_group` `info` too, for either kind.
 
 #### Fixed
 

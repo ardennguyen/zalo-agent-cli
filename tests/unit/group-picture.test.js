@@ -223,6 +223,25 @@ describe("a community, and a group found by a member's name", () => {
         assert.equal(isCommunity("8"), false);
     });
 
+    it("a group of type 0 is one above 100 members, and follows who comes and goes; no other type is", () => {
+        const sized = (type, totalMember) => read(["1", "3"], { type, totalMember });
+        const both = (type, totalMember) => {
+            sized(type, totalMember);
+            const info = groupInfoFrom({ gridInfoMap: { 7: { type, totalMember } } }, "7");
+            assert.equal(info.community === true, isCommunity("7"), "the list and the details agree");
+            return isCommunity("7");
+        };
+        assert.deepEqual(
+            [both(0, 100), both(0, 101), both(1, 500), both(undefined, 500), both(2, 3)],
+            [false, true, false, false, true],
+        );
+        sized(0, 100);
+        event("join", { updateMembers: people("8"), totalMembers: 101 });
+        assert.equal(isCommunity("7"), true);
+        event("leave", { updateMembers: people("8"), totalMembers: 100 });
+        assert.equal(isCommunity("7"), false);
+    });
+
     it("names the member that matched; a group whose own name matches is left to the search by name", () => {
         noteProfiles(new Map([["1", { userId: "1", zaloName: "Đặng Thu", displayName: "Đặng Thu" }]]));
         read(["1", "3"]);

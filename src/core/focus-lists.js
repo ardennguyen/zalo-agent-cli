@@ -22,7 +22,7 @@ function asksFor(row, own) {
     if (Number(raw.urgency) > 0) return true;
     if (own.has(String(row.senderId))) return false;
     const mentions = Array.isArray(raw.mentions) ? raw.mentions : [];
-    return mentions.some((m) => String(m?.uid) === MENTION_ALL || own.has(String(m?.uid)));
+    return mentions.some((m) => String(m?.uid) === MENTION_ALL || (!m?.byName && own.has(String(m?.uid))));
 }
 
 /**

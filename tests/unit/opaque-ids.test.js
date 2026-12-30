@@ -17,13 +17,15 @@ import {
     opaqueIdsNoted,
     openOpaqueIds,
     rememberOpaqueIds,
+    replaceLiveGroupEventPlaceholder,
     userOfOpaqueId,
 } from "../../src/core/db.js";
 import { cachedReplyTo, parseRawData } from "../../src/core/cached-message.js";
 import { messageDetails, messageExtras } from "../../src/core/message-extras.js";
 import { focusPage } from "../../src/core/focus-lists.js";
 import { onWantedIds, takeWantedIds } from "../../src/core/opaque-ids.js";
-import { storeHistoryMessage } from "../../src/core/live-store.js";
+import { conversationDetails } from "../../src/core/conversation-list.js";
+import { storeGroupEventRow, storeHistoryMessage } from "../../src/core/live-store.js";
 import { createStoreState, storeChunks, summarizeChunks } from "../../src/core/sync-v2/store-core.js";
 import { findOpaqueIds, startDeferredNames } from "../../src/core/sync-v2/deferred-names.js";
 import { classifyLiveMessage, classifySyncMessage } from "../../src/zalo/transfer-sync/message-types.js";
@@ -234,6 +236,70 @@ describe("whose the ids are", () => {
         assert.match(plan[0].detail, /idx_opaque_ids_open/);
     });
 
+    /** One run in which Zalo tells nothing and the group has these members. */
+    const byMembers = (members) =>
+        findOpaqueIds(
+            {},
+            {
+                resolveUsers: async (_api, _ids, _log, { onAnswer }) => (onAnswer(), new Map()),
+                membersOf: async () => members,
+            },
+        );
+    const bareTag = { author: null, meta: { attachsList: [], mentionsList: [{ uid: "", pos: 0, len: 4, type: 0 }] } };
+
+    it("a person only a name told is marked so, and the message does not ask for them", async () => {
+        putCopy(1, bareTag);
+        await byMembers([{ uid: ANN, name: "Ann" }]);
+        assert.deepEqual(tagged(1), [{ start: 0, len: 4, userId: ANN, byName: true }]);
+        const asks = () => focusPage("mentions", { ownId: ANN }).hits.length;
+        const mentioned = () =>
+            conversationDetails(
+                { threadId: GROUP, type: "group" },
+                { ownId: ANN, read: { unreadAfter: 1, lastReadMsgId: "0" } },
+            ).mentioned;
+        assert.equal(asks(), 0);
+        assert.equal(mentioned(), false);
+
+        putCopy(2, { tag: id(A), author: null });
+        rememberOpaqueIds([[id(A), ANN]]);
+        assert.deepEqual(tagged(2), [{ start: 0, len: 4, userId: ANN }]);
+        assert.equal(asks(), 1);
+        assert.equal(mentioned(), true);
+    });
+
+    it("a name is compared with today's members for each message", async () => {
+        putCopy(1, bareTag);
+        putCopy(2, { tag: id(A), author: null });
+        await byMembers([{ uid: ANN, name: "Ann" }]);
+        await byMembers([{ uid: ANN, name: "Ann" }]);
+        assert.deepEqual([tagged(1)[0].userId, tagged(2)[0].userId], [ANN, ANN]);
+        putCopy(2, { tag: id(A), author: null });
+        assert.equal(tagged(2)[0].userId, ANN, "the same message again is nothing new");
+
+        putCopy(3, bareTag);
+        putCopy(4, { tag: id(A), author: null });
+        assert.deepEqual([tagged(3)[0].userId, tagged(4)[0].userId], [null, null]);
+        await byMembers([{ uid: BEN, name: "Ann" }]);
+        assert.deepEqual([tagged(3)[0].userId, tagged(4)[0].userId], [BEN, BEN]);
+        assert.equal(tagged(1)[0].userId, ANN);
+
+        rememberOpaqueIds([[id(A), ANN]]);
+        putCopy(5, { tag: id(A), author: null });
+        assert.equal(tagged(5)[0].userId, ANN, "what Zalo said stays");
+    });
+
+    it("who joined after the message is not whom it tags, also when the phone's line took the place of the event", async () => {
+        putCopy(1, bareTag);
+        putCopy(9, bareTag);
+        const joined = (uid, time) =>
+            storeGroupEventRow({ type: "join", threadId: GROUP, data: { time, updateMembers: [{ id: uid }] } });
+        joined(ANN, TS + 5);
+        joined(ANN, TS + 5000);
+        replaceLiveGroupEventPlaceholder(GROUP, TS + 5);
+        await byMembers([{ uid: ANN, name: "Ann" }]);
+        assert.deepEqual([tagged(1)[0].userId, tagged(9)[0].userId], [null, ANN]);
+    });
+
     it("one Zalo does not tell is matched by its name only when a single member has it, and Zalo's word replaces it", async () => {
         putCopy(1, { tag: id(A), author: null });
         while (noteStoredOpaqueIds());
@@ -304,7 +370,10 @@ describe("whose the ids are", () => {
         });
         db.prepare("UPDATE messages SET raw_data = ?").run(bare);
         db.prepare("DELETE FROM opaque_ids").run();
-        db.prepare("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('opaqueIdsNoted', '1')").run();
+        // An older version's pass, stopped near its end: this one begins at the first message all the same.
+        const state = db.prepare("INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)");
+        state.run("opaqueIdsNoted", "1");
+        state.run("opaqueIdsCursor", JSON.stringify([GROUP, String(7_000_000_000_003)]));
         assert.equal(noteStoredOpaqueIds({ rows: 2 }), true);
         assert.equal(opaqueIdsNoted(), false, "a daemon stopped here goes on at its next start");
         while (noteStoredOpaqueIds({ rows: 2 }));
@@ -313,7 +382,7 @@ describe("whose the ids are", () => {
         const open = openOpaqueIds({ most: 10, limit: 10 });
         assert.deepEqual(
             open.map((r) => [r.asked, r.threadId, r.name]),
-            [[2, GROUP, "Ann"]],
+            Array(4).fill([2, GROUP, "Ann"]),
         );
         await findOpaqueIds({}, { resolveUsers: users({}), membersOf: async () => [{ uid: ANN, name: "Ann" }] });
         for (let n = 1; n <= 4; n++) assert.equal(tagged(n)[0].userId, ANN);

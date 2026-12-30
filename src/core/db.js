@@ -407,6 +407,14 @@ function openAndUpgrade(dbPath, freeFirst) {
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_opaque_ids_open ON opaque_ids(asked) WHERE uid IS NULL;
 
+    -- When somebody was first seen joining a group: a tag from before that does not mean them.
+    CREATE TABLE IF NOT EXISTS group_joins (
+      threadId TEXT,
+      userId TEXT,
+      at INTEGER NOT NULL,
+      PRIMARY KEY (threadId, userId)
+    ) WITHOUT ROWID;
+
     CREATE INDEX IF NOT EXISTS idx_reactions_msg ON reactions(msgId);
     CREATE INDEX IF NOT EXISTS idx_reactions_msg_user ON reactions(msgId, userId);
     CREATE INDEX IF NOT EXISTS idx_reactions_thread ON reactions(threadId);
@@ -648,6 +656,10 @@ function openAndUpgrade(dbPath, freeFirst) {
     );
     // An Official Account's own word on its place in the list, `oaInfo.group_msg` (./conversation-list.js).
     addColumn("user_profile_types", "groupMsg INTEGER");
+    // When the oldest and the newest message that name them were sent. A member who joined after the oldest is not
+    // meant, and a newer one than those a name was compared for asks for the comparison again.
+    addColumn("opaque_ids", "sentAt INTEGER");
+    addColumn("opaque_ids", "lastAt INTEGER");
     // The picture's address of each user (bare id) and group (`g<id>`), as the last read that carried it gave it
     // (./pictures.js). Kept by daemons.
     db.exec("CREATE TABLE IF NOT EXISTS profile_pictures (id TEXT PRIMARY KEY, url TEXT NOT NULL, updatedAt INTEGER)");
@@ -1533,8 +1545,12 @@ export function insertMessage(msg) {
         }
     }
 
-    const record = msg.type === "deleted" ? rawObj : besideStored(msg, withTagIds(rawObj, String(msg.threadId)));
-    if (record?.src === "sync-v2" && record.mentions?.length) wantOpaqueIds(namedIdsIn(record, String(msg.threadId)));
+    const record =
+        msg.type === "deleted"
+            ? rawObj
+            : besideStored(msg, withTagIds(rawObj, String(msg.threadId), String(msg.msgId)));
+    if (record?.src === "sync-v2" && record.mentions?.length)
+        wantOpaqueIds(namedIdsIn(record, String(msg.threadId), Number(msg.timestamp) || undefined));
     const raw_data = record ? JSON.stringify(record) : msg.raw_data;
     if (rawObj?.undecryptable === true) noteUnreadable(msg.msgId, msg.timestamp);
 
@@ -1590,28 +1606,41 @@ let knownIds = { gen: -1, map: new Map() };
  * @param {string} id
  * @returns {string|null}
  */
-export function userOfOpaqueId(id) {
+export const userOfOpaqueId = (id) => knownUser(id)?.uid ?? null;
+
+/** {@link userOfOpaqueId} with whether only a name told it. */
+function knownUser(id) {
     if (!db) return null;
     if (knownIds.gen !== dbGeneration || knownIds.map.size > 50_000) knownIds = { gen: dbGeneration, map: new Map() };
-    let uid = knownIds.map.get(id);
-    if (uid) return uid;
+    let user = knownIds.map.get(id);
+    if (user) return user;
     try {
-        uid = db.prepare("SELECT uid FROM opaque_ids WHERE id = ?").pluck().get(id);
+        user = db.prepare("SELECT uid, byName FROM opaque_ids WHERE id = ? AND uid IS NOT NULL").get(id);
     } catch {
         return null; // a database opened to be read only, before this table was made
     }
-    if (uid) knownIds.map.set(id, uid);
-    return uid || null;
+    // What only a name told may change, in another process too.
+    if (user && !user.byName) knownIds.map.set(id, user);
+    return user ?? null;
 }
 
+/** A tag's person inside a record's text. */
+const TAG_UID = /"uid":"([0-9A-V]{32})"/g;
+
 /**
- * A stored record's text with the user ids in place of the opaque ones that are known.
+ * A stored record's text with the user ids in place of the opaque ones that are known. A tag whose person only a name
+ * told says so (`byName`): it is shown as that person, and nothing is decided by it.
  *
  * @param {string} raw
  * @returns {string}
  */
 export function withUserIds(raw) {
-    return raw.replace(OPAQUE_IDS, (id) => userOfOpaqueId(id) ?? id);
+    return raw
+        .replace(TAG_UID, (tag, id) => {
+            const user = knownUser(id);
+            return user?.byName ? `"uid":"${user.uid}","byName":true` : tag;
+        })
+        .replace(OPAQUE_IDS, (id) => userOfOpaqueId(id) ?? id);
 }
 
 /**
@@ -1645,20 +1674,37 @@ export function rememberOpaqueIds(pairs, { byName = false } = {}) {
 export const ASK_TIMES = 2;
 
 /**
- * Note ids to find out ({@link openOpaqueIds}); one that is noted or known stays as it is. One made of a name
- * (./opaque-ids.js) counts as asked for already: only the members of its group tell.
+ * Note ids to find out ({@link openOpaqueIds}). One made of a name (./opaque-ids.js) counts as asked for already: only
+ * the members of its group tell. One that is known stays so, unless only a name told it and this is another message than
+ * those it was compared for: then it is open again until today's members are compared.
  *
- * @param {{id: string, threadId?: string|null, name?: string|null}[]} ids
+ * @param {{id: string, threadId?: string|null, name?: string|null, sentAt?: number|null}[]} ids
  */
 export function wantOpaqueIds(ids) {
     if (!db) throw new Error("Database not initialized");
-    const has = db.prepare("SELECT 1 FROM opaque_ids WHERE id = ?");
-    const fresh = ids.filter(({ id }) => OPAQUE_ID.test(id) && !has.get(id));
+    const settled = db.prepare(
+        `SELECT 1 FROM opaque_ids WHERE id = @id AND (@sentAt IS NULL OR @name IS NULL OR (uid IS NOT NULL AND byName = 0)
+         OR (sentAt <= @sentAt AND lastAt >= @sentAt))`,
+    );
+    const fresh = ids
+        .filter(({ id }) => OPAQUE_ID.test(id))
+        .map(({ id, threadId = null, name = null, sentAt = null }) => ({ id, threadId, name, sentAt }))
+        .filter(({ id, name, sentAt }) => !settled.get({ id, name, sentAt }));
     if (!fresh.length) return;
-    const put = db.prepare("INSERT OR IGNORE INTO opaque_ids (id, asked, threadId, name) VALUES (?, ?, ?, ?)");
+    const put = db.prepare(
+        `INSERT INTO opaque_ids (id, asked, threadId, name, sentAt, lastAt)
+         VALUES (@id, @asked, @threadId, @name, @sentAt, @sentAt)
+         ON CONFLICT(id) DO UPDATE SET
+             asked = CASE WHEN uid IS NOT NULL OR asked > ${ASK_TIMES} THEN ${ASK_TIMES} ELSE asked END,
+             uid = NULL, byName = 0,
+             threadId = CASE WHEN lastAt >= excluded.lastAt THEN threadId ELSE excluded.threadId END,
+             name = CASE WHEN lastAt >= excluded.lastAt THEN name ELSE excluded.name END,
+             sentAt = MIN(COALESCE(sentAt, excluded.sentAt), excluded.sentAt),
+             lastAt = MAX(COALESCE(lastAt, excluded.lastAt), excluded.lastAt)
+         WHERE excluded.name IS NOT NULL AND excluded.sentAt IS NOT NULL AND (uid IS NULL OR byName = 1)`,
+    );
     runInTransaction(() => {
-        for (const { id, threadId, name } of fresh)
-            put.run(id, isNameId(id) ? ASK_TIMES : 0, threadId ?? null, name ?? null);
+        for (const row of fresh) put.run({ ...row, asked: isNameId(row.id) ? ASK_TIMES : 0 });
     });
 }
 
@@ -1666,13 +1712,13 @@ export function wantOpaqueIds(ids) {
  * The ids to find out, those asked for least first.
  *
  * @param {{most: number, limit: number}} o - `most`: asked for fewer times than this
- * @returns {{id: string, asked: number, threadId: string|null, name: string|null}[]}
+ * @returns {{id: string, asked: number, threadId: string|null, name: string|null, sentAt: number|null}[]}
  */
 export function openOpaqueIds({ most, limit }) {
     if (!db) throw new Error("Database not initialized");
     return db
         .prepare(
-            "SELECT id, asked, threadId, name FROM opaque_ids WHERE uid IS NULL AND asked < ? ORDER BY asked LIMIT ?",
+            "SELECT id, asked, threadId, name, sentAt FROM opaque_ids WHERE uid IS NULL AND asked < ? ORDER BY asked LIMIT ?",
         )
         .all(most, limit);
 }
@@ -1691,16 +1737,47 @@ export function askedInVain(ids, times = 1) {
     });
 }
 
-const IDS_NOTED = "2";
+/**
+ * Somebody was seen joining a group. The first time counts.
+ *
+ * @param {string} threadId
+ * @param {string} userId
+ * @param {number} at - epoch ms
+ */
+export function noteGroupJoin(threadId, userId, at) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare(
+        `INSERT INTO group_joins (threadId, userId, at) VALUES (?, ?, ?)
+         ON CONFLICT(threadId, userId) DO UPDATE SET at = MIN(at, excluded.at)`,
+    ).run(String(threadId), String(userId), at);
+}
+
+/**
+ * When somebody was first seen joining a group, or null when nobody saw it.
+ *
+ * @param {string} threadId
+ * @param {string} userId
+ * @returns {number|null} epoch ms
+ */
+export function firstJoinOf(threadId, userId) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db.prepare("SELECT at FROM group_joins WHERE threadId = ? AND userId = ?");
+    return row.pluck().get(String(threadId), String(userId)) ?? null;
+}
+
+// The pass before this one, which gave a tag without an id none, had `opaqueIdsNoted` and `opaqueIdsCursor`: where that
+// one stopped says nothing of this one.
+const IDS_NOTED = "tagIdsNoted";
+const IDS_CURSOR = "tagIdsCursor";
 
 /** Whether {@link noteStoredOpaqueIds} went through every message. */
-export const opaqueIdsNoted = () => getSyncState("opaqueIdsNoted") === IDS_NOTED;
+export const opaqueIdsNoted = () => getSyncState(IDS_NOTED) === "1";
 
 /**
  * Note the ids of the messages stored before this table was there, a step at a time, in the index builder's thread
  * (./search-index-worker.js): of those that tag somebody, which their index names without reading the others. The
  * author of a quote elsewhere is noted when it is read. A tag stored without an id gets one here. A database an earlier
- * version did ("1") is gone through once more for those.
+ * version did is gone through once more for those, from the start.
  *
  * @param {{rows?: number}} [o] - messages read in one step
  * @returns {boolean} whether more is to do
@@ -1708,11 +1785,11 @@ export const opaqueIdsNoted = () => getSyncState("opaqueIdsNoted") === IDS_NOTED
 export function noteStoredOpaqueIds({ rows = 200 } = {}) {
     if (!db) throw new Error("Database not initialized");
     if (opaqueIdsNoted()) return false;
-    const [thread, after] = JSON.parse(getSyncState("opaqueIdsCursor") ?? "[null,0]");
+    const [thread, after] = JSON.parse(getSyncState(IDS_CURSOR) ?? "[null,0]");
     const page = thread
         ? db
               .prepare(
-                  `SELECT ${COUNTED_ID_EXPR} AS n, msgId, raw_data FROM messages
+                  `SELECT ${COUNTED_ID_EXPR} AS n, msgId, timestamp, raw_data FROM messages
                    WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND ${HAS_MENTIONS_EXPR} ORDER BY n LIMIT ?`,
               )
               .safeIntegers()
@@ -1720,16 +1797,16 @@ export function noteStoredOpaqueIds({ rows = 200 } = {}) {
         : [];
     const found = [];
     const changed = [];
-    for (const { msgId, raw_data } of page) {
+    for (const { msgId, timestamp, raw_data } of page) {
         let raw;
         try {
             raw = JSON.parse(raw_data);
         } catch {
             continue;
         }
-        const full = withTagIds(raw, thread);
+        const full = withTagIds(raw, thread, String(msgId));
         if (full !== raw) changed.push([JSON.stringify(full), msgId, raw_data]);
-        found.push(...namedIdsIn(full, thread));
+        found.push(...namedIdsIn(full, thread, Number(timestamp) || undefined));
     }
     // Only the record that was read is replaced: another connection may have stored the message again meanwhile.
     const put = db.prepare("UPDATE messages SET raw_data = ? WHERE msgId = ? AND raw_data = ?");
@@ -1737,16 +1814,17 @@ export function noteStoredOpaqueIds({ rows = 200 } = {}) {
         for (const row of changed) put.run(...row);
         wantOpaqueIds(found);
         if (page.length === rows) {
-            setSyncState("opaqueIdsCursor", JSON.stringify([thread, String(page.at(-1).n)]));
+            setSyncState(IDS_CURSOR, JSON.stringify([thread, String(page.at(-1).n)]));
             return;
         }
         const next = db
             .prepare(`SELECT MIN(threadId) FROM messages WHERE threadId > ? AND ${HAS_MENTIONS_EXPR}`)
             .pluck()
             .get(thread ?? "");
-        if (next) setSyncState("opaqueIdsCursor", JSON.stringify([next, "0"]));
+        if (next) setSyncState(IDS_CURSOR, JSON.stringify([next, "0"]));
         else {
-            setSyncState("opaqueIdsNoted", IDS_NOTED);
+            setSyncState(IDS_NOTED, "1");
+            clearSyncState(IDS_CURSOR);
             clearSyncState("opaqueIdsCursor");
         }
     });
@@ -1776,16 +1854,17 @@ export function markLiveEnded({ type, msgId, cliMsgId }, threadId, at) {
 }
 
 const KINDS_REPAIRED = "messageKindsRepaired";
-const KINDS_CURSOR = "messageKindsCursor";
+const KINDS_CURSOR = "messageKindsAt";
 
 /** Whether the rows of {@link OUTDATED_TYPES} were stored again under today's kinds. */
 export const messageKindsRepaired = () => Boolean(db) && getSyncState(KINDS_REPAIRED) === "1";
 
 /**
  * Give the messages stored under a kind this version names otherwise ({@link OUTDATED_TYPES}) the right one, a step at a
- * time, in the index builder's thread (./search-index-worker.js), and once: the type index finds them, each step is
- * one short transaction, and what was cut short goes on after the last message done. A stored update of a live location
- * or live video ends that one and goes, for it is no message; any other update stays as it is.
+ * time, in the index builder's thread (./search-index-worker.js), and once: one kind after the other, in the order the
+ * type index has them, so no step reads more than its own messages; each step is one short transaction, and what was cut
+ * short goes on after the last message done. A stored update of a live location or live video ends that one and goes, for
+ * it is no message; any other update stays as it is.
  *
  * @param {{rows?: number}} [o] - messages of one step
  * @returns {boolean} whether more is to do
@@ -1793,12 +1872,11 @@ export const messageKindsRepaired = () => Boolean(db) && getSyncState(KINDS_REPA
 export function repairMessageKinds({ rows = 100 } = {}) {
     if (!db) throw new Error("Database not initialized");
     if (messageKindsRepaired()) return false;
-    const after = getSyncState(KINDS_CURSOR) ?? "";
-    const kinds = OUTDATED_TYPES.map(() => "?").join(", ");
-    const ids = db
-        .prepare(`SELECT msgId FROM messages WHERE type IN (${kinds}) AND msgId > ? ORDER BY msgId LIMIT ?`)
-        .pluck()
-        .all(...OUTDATED_TYPES, after, rows);
+    const [kind, after] = JSON.parse(getSyncState(KINDS_CURSOR) ?? "[0,0]");
+    const page = db
+        .prepare("SELECT rowid AS at, msgId FROM messages WHERE type = ? AND rowid > ? ORDER BY rowid LIMIT ?")
+        .all(OUTDATED_TYPES[kind] ?? null, after, rows);
+    const ids = page.map((r) => r.msgId);
     // The page cache first: the reading is not done under the write lock.
     const read = db.prepare("SELECT msgId, threadId, timestamp, type, text, raw_data FROM messages WHERE msgId = ?");
     for (const id of ids) read.get(id);
@@ -1832,13 +1910,14 @@ export function repairMessageKinds({ rows = 100 } = {}) {
                 media: now.hasAttachment ? 1 : 0,
             });
         }
-        if (ids.length === rows) setSyncState(KINDS_CURSOR, ids.at(-1));
+        if (page.length === rows) setSyncState(KINDS_CURSOR, JSON.stringify([kind, page.at(-1).at]));
+        else if (kind + 1 < OUTDATED_TYPES.length) setSyncState(KINDS_CURSOR, JSON.stringify([kind + 1, 0]));
         else {
             setSyncState(KINDS_REPAIRED, "1");
             clearSyncState(KINDS_CURSOR);
         }
     }).immediate();
-    return ids.length === rows;
+    return !messageKindsRepaired();
 }
 
 /** Remember that a message was stored without its text. */

@@ -26,10 +26,10 @@ export const isNameId = (id) => typeof id === "string" && id.startsWith(BY_NAME)
 
 const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
 
-/** The id of a name in a group. */
-const nameId = (threadId, name) =>
+/** The id of a name in one message of a group: each message is matched on its own, for a name may pass to another. */
+const nameId = (threadId, name, msgId) =>
     BY_NAME +
-    [...createHash("sha256").update(`${threadId}\0${name}`).digest().subarray(0, 24)]
+    [...createHash("sha256").update(`${threadId}\0${name}\0${msgId}`).digest().subarray(0, 24)]
         .map((b) => DIGITS[b & 31])
         .join("");
 
@@ -44,14 +44,15 @@ function tagName(words, m) {
 
 /**
  * A phone's record whose tags all have an id. A tag may come without one: then it takes the phone's other id of the
- * person where there is one, `-1` when it names everybody, and else an id made of the group and the name it shows, which
+ * person where there is one, `-1` when it names everybody, and else an id made of the message and the name it shows, which
  * the members of the group are searched for (./sync-v2/deferred-names.js). One that shows no name stays as it came.
  *
  * @param {object|null} raw
  * @param {string} threadId
+ * @param {string} msgId
  * @returns {object|null} the record itself when it has no such tag
  */
-export function withTagIds(raw, threadId) {
+export function withTagIds(raw, threadId, msgId) {
     const empty = (m) => m && typeof m === "object" && ["", "0"].includes(String(m.uid ?? ""));
     if (raw?.src !== "sync-v2" || !Array.isArray(raw.mentions) || !raw.mentions.some(empty)) return raw;
     const words = wordsOf(raw);
@@ -59,7 +60,7 @@ export function withTagIds(raw, threadId) {
         if (Number(m.type) === 1) return "-1";
         if (OPAQUE_ID.test(String(m.gUid ?? ""))) return m.gUid;
         const name = tagName(words, m);
-        return name ? nameId(threadId, name) : m.uid;
+        return name ? nameId(threadId, name, msgId) : m.uid;
     };
     return { ...raw, mentions: raw.mentions.map((m) => (empty(m) ? { ...m, uid: idFor(m) } : m)) };
 }
@@ -69,15 +70,16 @@ export function withTagIds(raw, threadId) {
  *
  * @param {object} raw
  * @param {string} threadId
- * @returns {{id: string, threadId: string, name: string|undefined}[]}
+ * @param {number} [sentAt] - when the message was sent, epoch ms
+ * @returns {{id: string, threadId: string, name: string|undefined, sentAt: number|undefined}[]}
  */
-export function namedIdsIn(raw, threadId) {
+export function namedIdsIn(raw, threadId, sentAt) {
     const names = new Map();
     for (const m of Array.isArray(raw.mentions) ? raw.mentions : []) {
         const name = tagName(wordsOf(raw), m);
         if (name) names.set(m.uid, name);
     }
-    return opaqueIdsIn(raw).map((id) => ({ id, threadId, name: names.get(id) }));
+    return opaqueIdsIn(raw).map((id) => ({ id, threadId, name: names.get(id), sentAt }));
 }
 
 /**

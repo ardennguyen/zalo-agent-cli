@@ -8,7 +8,6 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import {
-    clearSyncState,
     closeDb,
     getMessageById,
     initDb,
@@ -26,6 +25,7 @@ import { onWantedIds, takeWantedIds } from "../../src/core/opaque-ids.js";
 import { createStoreState, storeChunks } from "../../src/core/sync-v2/store-core.js";
 import {
     classifyLiveMessage,
+    OUTDATED_TYPES,
     classifySyncMessage,
     isUpdateMessage,
     liveEndOf,
@@ -305,16 +305,38 @@ describe("messages stored under an old kind", () => {
         assert.equal(row(3).type, "chat.msg.update");
     });
 
-    it("are found by the index of the kinds", () => {
-        const plan = db
-            .prepare(
-                "EXPLAIN QUERY PLAN SELECT msgId FROM messages WHERE type IN ('a','b') AND msgId > '' ORDER BY msgId LIMIT 5",
-            )
-            .all()
-            .map((p) => p.detail)
-            .join(" ");
-        assert.match(plan, /idx_messages_type/);
-        clearSyncState("messageKindsCursor");
+    it("each step reads the messages of one kind, from its place on, by the index of the kinds", () => {
+        for (let n = 1; n <= 5; n++) stored(n, "type_31", old(31, "type_31", { url: PHOTO }));
+        stored(6, "type_53", old(53, "type_53", { title: "Card" }));
+        const plans = [];
+        const prepare = db.prepare;
+        db.prepare = (sql) => {
+            const st = prepare.call(db, sql);
+            if (/FROM messages WHERE (?!msgId = \?)/.test(sql)) {
+                const all = st.all;
+                st.all = (...args) => {
+                    const page = all.apply(st, args);
+                    const plan = prepare.call(db, `EXPLAIN QUERY PLAN ${sql}`).all(...args);
+                    plans.push([plan.map((r) => r.detail).join("; "), page.length]);
+                    return page;
+                };
+            }
+            return st;
+        };
+        try {
+            while (repairMessageKinds({ rows: 2 }));
+        } finally {
+            db.prepare = prepare;
+        }
+        assert.equal(row(5).type, "photo");
+        assert.equal(row(6).type, "event");
+        assert.ok(plans.length > OUTDATED_TYPES.length);
+        assert.equal(
+            plans.reduce((sum, [, read]) => sum + read, 0),
+            6,
+        );
+        for (const [plan] of plans)
+            assert.match(plan, /^SEARCH messages USING .*idx_messages_type \(type=\? AND rowid>\?\)$/);
     });
 });
 
@@ -329,12 +351,17 @@ describe("who deleted a message for everyone, in the phone's copy", () => {
 
     it("is named once the phone's id of them is known", () => {
         const admin = phoneId(`${seq}1`);
-        assert.deepEqual(gone(36, admin), { removed: "delete-for-everyone", removedBy: null });
+        assert.deepEqual(
+            gone(36, admin),
+            { removed: "recall" },
+            "not said to be deleted while it is not known who did it",
+        );
         assert.deepEqual(takeWantedIds(), [admin], "and is looked up");
         rememberOpaqueIds([[admin, ANN]]);
         const r = removalOf(row(1));
         assert.deepEqual([r.removed, r.removedBy.userId], ["delete-for-everyone", ANN]);
         assert.equal(previewOf([row(1)], BEN).removedBy.userId, ANN);
+        assert.deepEqual(gone(33, phoneId(`${seq}9`)), { removed: "delete-for-everyone", removedBy: null });
     });
 
     it("a line that names nobody, or the sender, is a recall; the kind of an admin's deletion never is", () => {

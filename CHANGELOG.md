@@ -41,7 +41,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   as a message; with `clientEvents` apps get the event `message_changed` (`msgIds`, `change`), and `listen` prints it.
 - **`phoneCall.sim: true`** on a call made over the phone's own line, not over Zalo.
 - **Who deleted a message for everyone** is told for messages from the phone too: `removed: "delete-for-everyone"` with
-  `removedBy`, where Zalo's line names them.
+  `removedBy`, where Zalo's line names them. While it is not known whom the line names, the message is a `recall`.
 - **What Zalo says about an Official Account's place in the list:** `officialAccount: {groupMsg, topOut}` on its row in
   `zalo_list_conversations` with `include: ["state"]` (`conv recent --state`), for an app to keep promotion apart as Zalo
   does. Nothing is left out here. `topOut` is known from messages received live from now on.
@@ -79,7 +79,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   translated now, also in messages already stored, without a new sync: the daemon asks Zalo whose they are in the
   background. Where Zalo does not tell, a tag takes the group's member of exactly its name when there is only one, else it
   stays null. A tag that comes from the phone without any id is matched by its name in the same way, and one that names
-  everybody counts as `@All`.
+  everybody counts as `@All`. A person told only by a name is a guess: the mention says `byName: true` and never counts as
+  a mention of the account, each message is compared with the group's members anew, and a member who was seen joining
+  after the message is not taken.
 - **A sync no longer takes from a message what its live copy said**: the user ids, the urgency, whether it counts as
   unread, and what a read receipt needs.
 - **`zalo_coverage` over MCP** failed for a client that checks answers: its `unknown` is a list of sentences, and the

@@ -107,11 +107,12 @@ function stylesOf(raw, text) {
 /**
  * The mentions of a cached text (`userId` "-1": @All), as ranges on the text the row holds, moved as the styles are. A
  * range outside the text is left out. `userId` is null while it is not known whom the record names (the phone's own id
- * of a person, ./opaque-ids.js): the tag is there, the person is not.
+ * of a person, ./opaque-ids.js): the tag is there, the person is not. `byName`: the one member of the group who has the
+ * name the tag shows, for Zalo did not say whom it means.
  *
  * @param {object} raw - the row's record
  * @param {string} text - the text the reader gets
- * @returns {Array<{start: number, len: number, userId: string|null}>}
+ * @returns {Array<{start: number, len: number, userId: string|null, byName?: true}>}
  */
 export function mentionRanges(raw, text) {
     if (!Array.isArray(raw?.mentions) || typeof text !== "string" || !text) return [];
@@ -125,7 +126,12 @@ export function mentionRanges(raw, text) {
         return null;
     };
     return raw.mentions
-        .map((m) => ({ start: Number(m?.pos) - from, len: Number(m?.len), userId: userOf(m?.uid) }))
+        .map((m) => ({
+            start: Number(m?.pos) - from,
+            len: Number(m?.len),
+            userId: userOf(m?.uid),
+            ...(m?.byName === true && { byName: true }),
+        }))
         .filter((m) => Number.isInteger(m.start) && Number.isInteger(m.len))
         .filter((m) => m.start >= 0 && m.len > 0 && m.start + m.len <= text.length);
 }

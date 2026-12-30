@@ -24,6 +24,7 @@ import {
     upsertReaction,
     markMessageRecalled,
     markThreadBack,
+    noteGroupJoin,
     markGroupGone,
     markLiveEnded,
     getGroupGone,
@@ -1266,6 +1267,9 @@ export function storeGroupEventRow(event, { ownId = null } = {}) {
     const d = event?.data || {};
     const ts = Number(d.time) || Number(d.ts) || Date.now();
     try {
+        // The line below may give way to the phone's, which does not say who joined.
+        if (type === "join" && Array.isArray(d.updateMembers))
+            for (const m of d.updateMembers) if (m?.id) noteGroupJoin(threadId, m.id, ts);
         // A sync that ran after the event already holds the richer row.
         if (hasSyncedGroupEventNear(String(threadId), ts)) return { stored: false, reason: "already synced" };
         const msgId = `${LIVE_GROUP_EVENT_PREFIX}${threadId}:${ts}:${type}`;

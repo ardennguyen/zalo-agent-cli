@@ -24,6 +24,7 @@ import {
     askedInVain,
     fillBlankSenderName,
     fillOpaqueSender,
+    firstJoinOf,
     isDbOpen,
     listOpaqueDms,
     listUntitledDms,
@@ -236,7 +237,8 @@ const groupRest = new Map();
 
 /**
  * Find out whose the noted opaque ids are (../opaque-ids.js): Zalo is asked; for one it does not tell, twice, the
- * members of the group it is tagged in decide, when exactly one of them has the tag's very name. Then it is kept as
+ * members of the group it is tagged in decide, when exactly one of them has the tag's very name and is not known to
+ * have joined after it. Then it is kept as
  * matched by name, and Zalo's word replaces it. Otherwise it stays unknown. A tag that came without an id is matched by
  * name at once.
  *
@@ -286,9 +288,11 @@ export async function findOpaqueIds(
         const ids = tags.map((t) => t.id);
         try {
             const members = await membersOf(groupId);
-            for (const { id, name } of tags) {
+            for (const { id, name, sentAt } of tags) {
                 const same = members.filter((m) => m.name === name);
-                if (same.length === 1) byName += rememberOpaqueIds([[id, same[0].uid]], { byName: true });
+                // Whoever joined after the message was sent is not whom it tags.
+                if (same.length === 1 && !isLater(firstJoinOf(groupId, same[0].uid), sentAt))
+                    byName += rememberOpaqueIds([[id, same[0].uid]], { byName: true });
             }
             groupRest.delete(groupId);
             askedInVain(ids, GIVEN_UP);
@@ -301,6 +305,9 @@ export async function findOpaqueIds(
     if (found || byName) log(`people named in messages from the phone: ${found} found, ${byName} by their name`);
     return { found, byName };
 }
+
+/** Whether somebody joined after a message was sent, as far as both times are known. */
+const isLater = (joined, sentAt) => Boolean(joined && sentAt && joined > sentAt);
 
 /** A group's members with their Zalo names; throws unless every one is known, for a name must be the only one. */
 async function namedMembers(api, groupId) {

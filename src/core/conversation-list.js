@@ -17,6 +17,7 @@ import {
     newestReactionToOwn,
     unreadUrgency,
     unreadWithMentions,
+    withUserIds,
 } from "./db.js";
 import { isCommunity } from "./group-picture.js";
 import { mentionRanges } from "./message-extras.js";
@@ -37,7 +38,7 @@ const DELETED_BY_ADMIN = 33;
 
 /**
  * Who removed a message of the phone's copy, when not its sender: the phone keeps the line Zalo shows for it, which
- * names whoever deleted it for everyone. Null for a recall.
+ * names whoever deleted it for everyone. Null for a recall, and while it is not known whom the line names.
  *
  * @returns {{userId: string|null}|null}
  */
@@ -53,11 +54,12 @@ function phoneRemoval(row, raw) {
     };
     const params = objectOf(raw.attachments?.[0]?.params);
     const by = String(objectOf(params.custom_message).highLightsV2?.[0]?.uid ?? "");
-    const named = by && by !== "0" && by !== String(row.senderId ?? "");
-    if (!named && raw.msgType !== DELETED_BY_ADMIN) return null;
-    if (!named) return { userId: null };
-    wantId(by); // the phone's own id of a person: known at a later read
-    return { userId: /^[1-9]\d*$/.test(by) ? by : null };
+    const known = /^[1-9]\d*$/.test(by);
+    if (by && !known) wantId(by); // the phone's own id of a person: known at a later read
+    const other = known && by !== withUserIds(String(row.senderId ?? ""));
+    // The line of a recall and of an admin's deletion is one kind: until it is known who did it, it is a recall.
+    if (!other && raw.msgType !== DELETED_BY_ADMIN) return null;
+    return { userId: other ? by : null };
 }
 
 /**
@@ -141,10 +143,10 @@ export function previewOf(rows, ownId, now = Date.now()) {
     return null;
 }
 
-/** Whom a message from somebody else names that concerns the account: itself, else everyone, else null. */
+/** Whom a message from somebody else names that concerns the account: itself (never by a name alone), everyone, or null. */
 function mentionKind(row, ownId) {
     const mentions = parseRawData(row.raw_data).mentions;
-    const uids = Array.isArray(mentions) ? mentions.map((m) => String(m?.uid ?? "")) : [];
+    const uids = Array.isArray(mentions) ? mentions.filter((m) => !m?.byName).map((m) => String(m?.uid ?? "")) : [];
     return uids.includes(String(ownId)) ? "me" : uids.includes(MENTION_ALL) ? "all" : null;
 }
 

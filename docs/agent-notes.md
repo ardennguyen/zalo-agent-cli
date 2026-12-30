@@ -3036,10 +3036,15 @@ translated. And the phone's copy replaced the whole record of a message that had
   (`noteStoredOpaqueIds`, in the index builder) noted. An id Zalo does not tell after two answers is matched by name
   (`byName`), only with the group's whole member list and one single member of that very name.
 - **A tag may come without an id** (`uid` empty or 0). `withTagIds` gives it one when the message is stored: the phone's
-  other id of the person when there is one (`gUid`), `-1` for a tag of everybody (type 1), else an id made of the group and
-  the name the tag shows (it begins with `NAMEDTAG`). That one is never sent to Zalo: it is noted as asked for already, so
-  the members of the group decide at once, by the rule above. One answer serves every such tag of that name in that group.
-  The pass over old tags runs once more for them (`opaqueIdsNoted` is now `2`).
+  other id of the person when there is one (`gUid`), `-1` for a tag of everybody (type 1), else an id made of the message
+  and the name the tag shows (it begins with `NAMEDTAG`). That one is never sent to Zalo: it is noted as asked for already,
+  so the members of the group decide at once, by the rule above. The pass over old tags runs once more for them, with keys
+  of its own (`tagIdsNoted`, `tagIdsCursor`): where the earlier pass stopped says nothing of this one.
+- **A name is a guess, and stays marked as one.** `parseRawData` gives such a mention `byName: true`, the reply's
+  `mentions` too, and every check of "does it name the account" (`conversation-list.js`, `focus-lists.js`) skips it: a new
+  check must as well. Rules and routes read the live message's own ids only. Each message is compared on its own: one more
+  message with an id only a name told opens that id again (`wantOpaqueIds`) until today's members are compared. A member
+  whose joining was seen (`group_joins`, from live events only) after the oldest message with the id is not matched.
 - **`underLive`** joins the two records: the live one stays, the copy adds what is missing and its file addresses. A
   removal and a live message without its text (encrypted) are replaced as before.
 
@@ -3101,10 +3106,12 @@ a sync is not known.
 - **`chat.msg.update` (44) edits nothing.** It says that a live location or a live video ended, and is applied to that row
   as `liveEndedAt` in its record (`markLiveEnded`). It is never stored; an update with another action is dropped.
 - **Rows under an old name** are corrected by `repairMessageKinds` in the index builder's thread: the type index finds
-  them, 100 a step, each step one short transaction with its place kept in `sync_state`, once per database. A new kind
+  them, one kind after the other and 100 a step by rowid, each step one short transaction with its place kept in
+  `sync_state`, once per database. A new kind
   added later to `OUTDATED_TYPES` needs a new done-key, or databases already done never look again.
 - **Who deleted a message for everyone** is read when the row is read (`removalOf`), from the line the phone keeps in the
-  removed message's params, so nothing stored had to change. A line that names the sender is a recall.
+  removed message's params, so nothing stored had to change. A line that names the sender is a recall,
+  and so is, until the phone's id in it is known, a line of kind 36: that kind is both.
 
 - **The space of a shared zCloud plan** (`zcloud.family` of `account-status`): asked only on a paid plan or in its grace
   period, as Zalo does, and the usage only when the profile names more than one person. The others' space is the family
@@ -3122,7 +3129,8 @@ a sync is not known.
   The meaning of `topOut` 2 is not known.
 - **Emoji status** (src/core/emoji-status.js). A status names its person in `noisedOwnerId`, in the id form of every other
   reply, and ends at `createdTime` + `duration` (ms). As Zalo does, the friends' list is one paged read, read again after
-  its `expireTime` (seconds) or a while (`debounceTime`, seconds) after a control `emoji_status` `add`/`delete`; the
+  its `expireTime` (seconds) or a while (`debounceTime`, seconds) after a control `emoji_status` `add`/`delete`, a push
+  never sooner than a minute after the last read nor within the pause after a failed one; the
   account's own status is taken from the control itself. Whether the friends' list names the account too is not known, so
   its own status is left out until a push or the list names it. Nothing is asked before somebody wants a person's status,
   nor where `emoji_status.enable` in the login settings is not 1 (Zalo's default is off). `pictureUrl` is the `thumb` of

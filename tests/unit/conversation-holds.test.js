@@ -278,15 +278,28 @@ describe("the tools", () => {
 
     it("an id that could be read as another is refused by the argument's name; ordinary ones work as before", async () => {
         const { run, sent } = tools(HELPER, held(PERSON));
-        for (const id of ["50 01", `0${PERSON}`, `+${PERSON}`, `${PERSON}.0`, `${PERSON}\u200b`]) {
+        for (const id of [
+            "50 01",
+            `g0${PERSON}`,
+            `gg${PERSON}`,
+            `g+${PERSON}`,
+            `0${PERSON}`,
+            `+${PERSON}`,
+            `${PERSON}.0`,
+            `${PERSON}\u200b`,
+        ]) {
             const r = await run("zalo_send_message", { threadId: id, text: "hi" });
-            assert.match(r.text, /^Error: threadId is not/, id);
+            assert.match(r.text, /^Error: BAD_ID: threadId is not/, id);
         }
         const nested = await run("zalo_write", {
             name: "group-kickout-multi",
             args: { groupIds: ["77 00"], userId: "1" },
         });
-        assert.match(nested.text, /^Error: groupIds is not/);
+        assert.match(nested.text, /^Error: BAD_ID: groupIds is not/);
+        const recent = { name: "recent-search-update", args: { listRecent: [{ userId: PERSON, type: 0 }] } };
+        assert.match((await run("zalo_write", recent)).text, /CONVERSATION_HELD/);
+        const deeper = { name: "sync-action-media", args: { actions: [{ item: { destId: PERSON } }] } };
+        assert.match((await run("zalo_write", deeper)).text, /^Error: BAD_ID: actions/);
         assert.deepEqual(sent, []);
         for (const threadId of [OTHER, ` ${OTHER} `, BOT_CHAT])
             assert.equal((await run("zalo_send_message", { threadId, text: "hi" })).refused, false, threadId);

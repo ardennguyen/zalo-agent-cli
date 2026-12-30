@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { initDb, insertMessage, upsertThread } from "../../src/core/db.js";
+import { initDb, insertMessage, upsertBoardItem, upsertReminder, upsertThread } from "../../src/core/db.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { hiddenChatsFor, resetHiddenChatsRegistry } from "../../src/core/hidden-chats.js";
 import { SecurePage, setSecurePage } from "../../src/core/secure-page.js";
@@ -46,6 +46,9 @@ before(async () => {
             raw_data: "{}",
         });
     }
+    const [threadId, threadType] = [HIDDEN, "group"];
+    upsertReminder({ id: `${HIDDEN}:r1`, reminderId: "r1", threadId, threadType });
+    upsertBoardItem({ threadId, threadType, boardType: 3, itemId: "31", title: "Poll" });
     page = new SecurePage({ accountId: OWN });
     await page.ensureServed();
     setSecurePage(page);
@@ -176,6 +179,48 @@ describe("every MCP path, by hiddenChats policy", () => {
                     assert.equal(r.isError, true, `${tool} on a hidden thread under ${hiddenChats}: ${r.text}`);
                     assert.match(r.text, /hidden chats/);
                 }
+            }
+        });
+
+        it(`${hiddenChats}: a conversation's board, members, settings and media`, async () => {
+            const convers = [HIDDEN, VISIBLE].map((destId) => ({ destId, isGroup: 0, ttl: 1, isActor: 1 }));
+            const conversations = [HIDDEN, `g${HIDDEN}`, VISIBLE];
+            const answers = {
+                getAutoDeleteChat: { convers },
+                getLabels: { labelData: [{ id: 1, text: "Work", conversations }], version: 1 },
+            };
+            const t = tools({ config: { hiddenChats }, answers });
+            for (const [tool, args] of [
+                ["zalo_reminder", { action: "list", threadId: HIDDEN, threadType: "group" }],
+                ["zalo_reminder", { action: "info", reminderId: "r1" }],
+                ["zalo_reminder", { action: "responses", reminderId: "r1" }],
+                ["zalo_poll", { action: "info", pollId: "31" }],
+                ["zalo_note", { action: "list", groupId: HIDDEN }],
+                ["zalo_note", { action: "list", threadId: HIDDEN }],
+                ["zalo_get_group_members", { groupId: HIDDEN }],
+                ["zalo_group", { action: "info", groupId: HIDDEN }],
+                ["zalo_group", { action: "pending", groupId: HIDDEN }],
+                ["zalo_view_media", { msgId: "2001" }],
+                ["zalo_cloud", { action: "plan", threadIds: [HIDDEN] }],
+                ["zalo_read", { name: "noise-ids", args: { ids: [HIDDEN] } }],
+            ]) {
+                t.calls.length = 0;
+                const r = await t.call(tool, args);
+                const what = `${tool} ${args.action ?? args.name ?? ""}`;
+                if (shows) assert.doesNotMatch(r.text, /hidden chats/, what);
+                else {
+                    assert.match(r.text, /^Error: That conversation is one of the account's hidden chats/, what);
+                    assert.deepEqual(t.calls, [], `${what}: nothing is asked`);
+                }
+            }
+            for (const [tool, args] of [
+                ["zalo_conversation", { action: "auto_delete_status" }],
+                ["zalo_label", { action: "list" }],
+            ]) {
+                const r = await t.call(tool, args);
+                assert.equal(r.isError, false, r.text);
+                assert.equal(r.text.includes(HIDDEN), shows, tool);
+                assert.equal(r.text.includes(VISIBLE), true, tool);
             }
         });
 

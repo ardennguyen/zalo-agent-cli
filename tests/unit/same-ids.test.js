@@ -27,6 +27,14 @@ describe("one id", () => {
             "1e3",
             "1,001",
             "1001\u200b",
+            "g01001",
+            "gg1001",
+            "g+1001",
+            "g1001.0",
+            "g1e3",
+            "G1001",
+            "0x3e9",
+            '["1001"]',
             "\uff11",
             1.5,
             ["1001"],
@@ -35,7 +43,7 @@ describe("one id", () => {
         ])
             assert.throws(
                 () => oneId(id, "groupId"),
-                (e) => e instanceof IdError && e.field === "groupId" && /^groupId is not/.test(e.message),
+                (e) => e instanceof IdError && e.field === "groupId" && /^BAD_ID: groupId is not/.test(e.message),
                 JSON.stringify(id),
             );
     });
@@ -55,22 +63,22 @@ describe("the ids of a call", () => {
             text: " hi ",
             forMsgId: "4",
         });
-        assert.throws(() => sameIds("zalo_react", { msgIds: ["2", "3 4"] }), /^IdError: msgIds is not/);
+        assert.throws(() => sameIds("zalo_react", { msgIds: ["2", "3 4"] }), /^IdError: BAD_ID: msgIds is not/);
     });
 
     it("of a raw read or write: lists, objects, objects by id, and lists given as text", () => {
         assert.deepEqual(
             sameRawIds({
                 uid: " 1",
-                data: [{ tId: "2 ", ids: [" 3"], note: " x " }],
-                items: { " 4 ": " y " },
+                data: [{ tId: "2 ", ids: [" 3"] }],
+                items: { " 4 ": "y" },
                 groups: '[" 5 "]',
                 keyword: " z ",
             }),
             {
                 uid: "1",
-                data: [{ tId: "2", ids: ["3"], note: " x " }],
-                items: { 4: " y " },
+                data: [{ tId: "2", ids: ["3"] }],
+                items: { 4: "y" },
                 groups: '["5"]',
                 keyword: " z ",
             },
@@ -92,6 +100,52 @@ describe("the ids of a call", () => {
         ])
             assert.deepEqual(readThreadIds(args), ["1001"], JSON.stringify(args));
         assert.deepEqual(readThreadIds({ queueInfo: {}, lastActId: "0" }), []);
+    });
+
+    it("a shape the call does not document is refused, with the argument's name", () => {
+        for (const [name, args] of [
+            ["last-messages", { items: [{ 1001: "5" }] }],
+            ["last-messages", { items: { a: { 1001: "5" } } }],
+            ["last-messages", { items: { 1001: { id: "1002" } } }],
+            ["last-messages", { items: [{ toId: "1001" }] }],
+            ["last-messages", { items: [{ id: "1002", conversationId: "1001" }] }],
+            ["last-messages", { items: JSON.stringify(JSON.stringify({ 1001: "5" })) }],
+            ["last-messages", { items: ['{"1001":"5"}'] }],
+            ["offline-check", { queueInfo: { group: { 1001: "5" } } }],
+            ["offline-check", { queueInfo: ["1001"] }],
+            ["last-seen", { group: [{ tid: "1001" }] }],
+            ["last-seen", { oneone: [["1001"]] }],
+            ["last-seen", { group: ['["1001"]'] }],
+            ["message-status", { data: { tId: "1001" } }],
+            ["message-status", { data: [{ tid: "1001" }] }],
+            ["friend-verify", { versions: ["1001"] }],
+            ["sync-action-media", { actions: [{ a: 1 }] }],
+            ["sync-action-media", { actions: [{ destId: "1001", more: { destId: "1002" } }] }],
+            ["recent-search-update", { listRecent: [{ type: 0 }] }],
+        ])
+            assert.throws(
+                () => sameIds("zalo_read", { name, args }),
+                (e) => e instanceof IdError && e.message.startsWith(`BAD_ID: ${Object.keys(args)[0]}`),
+                JSON.stringify([name, args]),
+            );
+    });
+
+    it("the people and conversations of the calls that name them in their own way", () => {
+        for (const [name, args] of [
+            ["noise-ids", { ids: ["1001"] }],
+            ["mini-profiles", { ids: ["1001"] }],
+            ["friend-context", { ids: "1001" }],
+            ["profile-rank", { id: "1001" }],
+            ["noised-uids", { friends: ["1001"], groups: [] }],
+            ["friend-verify", { versions: ["1001_7"] }],
+            ["recent-search-update", { listRecent: [{ userId: "g1001", isGroup: true, name: "x" }] }],
+            ["sync-action-media", { actions: [{ destId: "1001", isGroup: 0, cmi: 5 }] }],
+        ])
+            assert.deepEqual(readThreadIds(args, name), ["1001"], name);
+        // A label's and an effect's ids are nobody's.
+        assert.deepEqual(readThreadIds({ ids: ["1001"] }, "label-delete"), []);
+        assert.deepEqual(readThreadIds({ id: 1001, add: ["1002"], remove: [] }, "label-update"), ["1002"]);
+        assert.deepEqual(readThreadIds({ id: 1001 }, "sticker-effect"), []);
     });
 
     it("`read run` takes them the same way", () => {

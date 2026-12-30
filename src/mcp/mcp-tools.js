@@ -184,7 +184,7 @@ import { NO_WORK_MESSAGE, NO_WORK_POWER, modeUnderPowers, powersInEffect } from 
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
 import { createLabel, deleteLabel, renameLabel, setLabelConversations } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
-import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
+import { hiddenChatsFor, hiddenEventView, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
 import { ownMessageOrigin } from "./self-messages.js";
 import { botSendRefusal, botThreadsMiddleware } from "./bot-threads.js";
@@ -245,6 +245,12 @@ import {
     routedLabels,
     toolNeed,
 } from "./routed-threads.js";
+import {
+    hiddenReadsMiddleware,
+    listedReminderThreads,
+    noteReminders,
+    ownConversationMiddleware,
+} from "./own-conversation.js";
 import { fileItemSchema, fileResolver, fileSourceSchema } from "./file-input.js";
 import { FILE_META, fileTool } from "./file-tool.js";
 import { generateQrTransferImage, qrTransferCaption } from "../utils/bank-helpers.js";
@@ -1303,7 +1309,11 @@ export function registerTools(
     const look = {
         messageThread: (msgId) => cached(() => getMessageById(String(msgId))?.threadId ?? null),
         pollThreads: (pollId) => cached(() => getBoardThreadsOf("poll", pollId)) ?? [],
-        reminderThreads: (reminderId) => cached(() => getBoardThreadsOf("reminder", reminderId)) ?? [],
+        noteThreads: (noteId) => cached(() => getBoardThreadsOf("note", noteId)) ?? [],
+        reminderThreads: (reminderId) => {
+            const stored = cached(() => getBoardThreadsOf("reminder", reminderId)) ?? [];
+            return stored.length ? stored : listedReminderThreads(ownIdOf(api) ?? null, reminderId);
+        },
     };
     /**
      * The refusal of one tool call by the Behaviour rules, or null (src/mcp/routed-threads.js accessRefusal). The send
@@ -1751,19 +1761,21 @@ export function registerTools(
     const friendExtra = actionTool("zalo_friend", FRIEND_EXTRA_ACTIONS, toolCtx);
     const groupExtra = actionTool("zalo_group", GROUP_EXTRA_ACTIONS, toolCtx);
 
+    /** The id of My Documents, when the session names it. */
+    const send2meIds = () => {
+        try {
+            const id = api.getContext?.()?.loginInfo?.send2me_id;
+            return id ? [String(id)] : [];
+        } catch {
+            return [];
+        }
+    };
     // Ids per account (src/core/known-ids.js): the tools that take a person or a conversation refuse an id this
     // account has never seen (UNKNOWN_TO_ACCOUNT), and the lookups that hand out its ids record them.
     const knownIds = knownIdsMiddleware({
         api,
         ownId: () => ownIdOf(api) || null,
-        selfIds: () => {
-            try {
-                const id = api.getContext?.()?.loginInfo?.send2me_id;
-                return id ? [String(id)] : [];
-            } catch {
-                return [];
-            }
-        },
+        selfIds: send2meIds,
         accountDir: () => accountDir ?? (ownIdOf(api) ? getAccountDir(ownIdOf(api)) : null),
         extraKnown: (id, as) => {
             const t = nameCache?.get?.(String(id))?.type;
@@ -1773,7 +1785,8 @@ export function registerTools(
 
     // The one tool layer (./tool-layer.js), outermost first: the ids in one form, the Zalo Bot conversations, the fleet lease (before
     // presence, so a tool whose lease ended wakes nothing), the daemon's presence, the caller's access and agent
-    // presence, and the per-account id check closest to the tool.
+    // presence, hidden chats left out of the reads (./own-conversation.js), the per-account id check, and the
+    // conversation of what the call names closest to the tool.
     // The hints and result shapes (./tool-meta.js) come first; a stand-in server (tests) gets no result shape, as it
     // validates nothing.
     const realServer = typeof server?.server?.setRequestHandler === "function";
@@ -1786,7 +1799,9 @@ export function registerTools(
         leaseMiddleware(),
         presenceMiddleware(extras?.presence ?? null),
         callAccess,
+        hiddenReadsMiddleware({ look, err, isHidden: isHiddenThread, hiddenText: HIDDEN_THREAD }),
         knownIds,
+        ownConversationMiddleware({ look, err, selfIds: () => [ownIdOf(api), ...send2meIds()] }),
         uploadWatchMiddleware(),
     ]);
 
@@ -4651,6 +4666,7 @@ export function registerTools(
                         threadId,
                         Number(threadType),
                     );
+                    if (result) noteReminders(ownIdOf(api) ?? null, threadId, [result]);
                     return ok({
                         action,
                         success: true,
@@ -4684,6 +4700,7 @@ export function registerTools(
                                   );
                     }
                     const reminders = Array.isArray(result) ? result : [];
+                    noteReminders(ownIdOf(api) ?? null, threadId, reminders);
                     return ok({
                         action,
                         threadId,
@@ -5822,8 +5839,6 @@ export function registerTools(
         },
         async ({ name, args }) => {
             if (!name) return ok({ reads: describeReads() });
-            // A read about one conversation names it in its args; a hidden one is left out like everywhere else.
-            if (readThreadIds(args).some(isHiddenThread)) return err(HIDDEN_THREAD);
             try {
                 // A paged read with no page chosen is read to its end (READ_PAGERS in src/zalo/reads.js).
                 const { data, paging } = await callReadAll(api, name, args || {});

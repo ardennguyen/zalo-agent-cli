@@ -12,9 +12,11 @@
 
 /** One printable word without spaces. */
 const WORD = /^[\x21-\x7e]+$/;
-/** What a number can look like, and the one way an id writes it. */
-const NUMBER_LIKE = /^[+-]?[\d.,_]*\d[\d.,_]*(e[+-]?\d+)?$/i;
-const PLAIN_NUMBER = /^(0|-1|[1-9]\d*)$/;
+/** What a number can look like, with or without a group's letter, and the ways an id writes it. */
+const NUMBER_LIKE = /^g*[+-]?([\d.,_]*\d[\d.,_]*(e[+-]?\d+)?|0[xob][\da-f]+)$/i;
+const PLAIN_NUMBER = /^(0|-1|g?[1-9]\d*)$/;
+/** What a list or an object given as text has, and no id. */
+const NOT_IN_ID = /["{}[\]\\]/;
 
 /** The inputs of the tools that name a conversation, a person, a message or a board item. */
 export const ID_INPUTS = Object.freeze([
@@ -35,38 +37,70 @@ export const ID_INPUTS = Object.freeze([
 /** The ones that take several. */
 export const ID_LIST_INPUTS = Object.freeze(["threadIds", "groupIds", "userIds", "msgIds"]);
 
-/** The arguments of the raw reads and writes that name one id. */
-const RAW_IDS = ["uid", "id", "threadId", "tId", "groupId", "userId", "toId", "toid", "oaId", "topicId", "msgId"];
-/** Those that hold several: a list of ids, a list of objects naming some, or an object by id. */
-const RAW_LISTS = [
-    "ids",
-    "groupIds",
-    "userIds",
-    "oaIds",
-    "friends",
-    "groups",
-    "group",
-    "oneone",
-    "items",
-    "data",
-    "queueInfo",
-    "conversations",
-    "add",
-    "remove",
-    "msgs",
-    "topics",
-];
-/** The fields of such an object that name an id. */
-const RAW_FIELDS = new Set([...RAW_IDS, "cliMsgId", "globalMsgId", "cliMsgIdUndo", "globalMsgIdUndo"]);
-/** Those whose object is keyed by conversation. */
-const KEYED = new Set(["items", "queueInfo"]);
+/** How the elements of a raw call's list name what they name: field by field, `about` a conversation or a person. */
+const MESSAGE = { fields: ["cliMsgIdUndo", "globalMsgId", "cliMsgId"] };
+const TOPIC = { bare: true, fields: ["topicId", "id"], also: ["topicType", "type"] };
+/**
+ * The arguments of the raw reads and writes that name ids, each in its documented shape:
+ * - `one`: one id; `many`: a list of them (one alone is a list of one);
+ * - `each`: a list of objects, whose fields named here hold an id (`fields`), a list of them (`lists`) or something
+ *   else (`also`, any other when `loose`: the request leaves it out); `bare` ids are taken too;
+ * - `byId`: an object by conversation id;
+ * - `versions`: a list of `userId_version`.
+ *
+ * `about` tells the ones that name conversations or people.
+ */
+const RAW_ARGS = {
+    uid: { one: true, about: true },
+    threadId: { one: true, about: true },
+    tId: { one: true, about: true },
+    groupId: { one: true, about: true },
+    userId: { one: true, about: true },
+    toId: { one: true, about: true },
+    toid: { one: true, about: true },
+    id: { one: true },
+    oaId: { one: true },
+    topicId: { one: true },
+    msgId: { one: true },
+    ids: { many: true },
+    oaIds: { many: true },
+    groupIds: { many: true, about: true },
+    userIds: { many: true, about: true },
+    friends: { many: true, about: true },
+    groups: { many: true, about: true },
+    group: { many: true, about: true },
+    oneone: { many: true, about: true },
+    conversations: { many: true, about: true },
+    add: { many: true, about: true },
+    remove: { many: true, about: true },
+    versions: { versions: true, about: true },
+    items: {
+        byId: true,
+        each: { bare: true, fields: ["id", "threadId", "tId"], also: ["msgId", "cliMsgId", "localMsgId"] },
+        about: true,
+    },
+    queueInfo: { byId: true, about: true },
+    data: { each: { fields: ["tId"], lists: ["ids"] }, about: true },
+    listRecent: { each: { fields: ["id", "userId"], loose: true }, about: true },
+    actions: { each: { fields: ["fromUid", "destId"], also: ["isGroup", "cmi"] }, about: true },
+    msgs: { each: MESSAGE },
+    topics: { each: TOPIC },
+};
+/** The calls whose `id` or `ids` are people or conversations (elsewhere: a label's, an effect's). */
+const ABOUT_PEOPLE = {
+    "mini-profiles": { ids: { many: true, about: true } },
+    "friend-context": { ids: { many: true, about: true } },
+    "noise-ids": { ids: { many: true, about: true } },
+    "profile-extra": { id: { one: true, about: true } },
+    "profile-rank": { id: { one: true, about: true } },
+};
 
 /** An argument that is not one id. `field` names it. */
 export class IdError extends Error {
     constructor(field, value) {
         const said = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
         super(
-            `${field} is not a numeric Zalo id or another id as this server gives it (got "${said.slice(0, 60)}"); ` +
+            `BAD_ID: ${field} is not a numeric Zalo id or another id as this server gives it (got "${said.slice(0, 60)}"); ` +
                 "give one id exactly as a reply shows it. Nothing was done.",
         );
         this.name = "IdError";
@@ -92,12 +126,13 @@ export function oneId(value, field) {
     if (typeof value !== "string") throw new IdError(field, value);
     const id = value.trim();
     if (id === "") return id;
-    if (!WORD.test(id) || (NUMBER_LIKE.test(id) && !PLAIN_NUMBER.test(id))) throw new IdError(field, value);
+    if (!WORD.test(id) || NOT_IN_ID.test(id) || (NUMBER_LIKE.test(id) && !PLAIN_NUMBER.test(id)))
+        throw new IdError(field, value);
     return id;
 }
 
 /** The list or object a text holds, or undefined: some raw arguments are given as JSON text. */
-export function jsonIn(value) {
+function jsonIn(value) {
     if (typeof value !== "string" || !/^\s*[[{]/.test(value)) return undefined;
     try {
         return JSON.parse(value);
@@ -106,33 +141,104 @@ export function jsonIn(value) {
     }
 }
 
-/** What a list argument of a raw call holds, each id in it in its one form. */
-function manyIds(value, field, keyed = false) {
-    const held = jsonIn(value);
-    if (held !== undefined) return JSON.stringify(manyIds(held, field, keyed));
-    if (Array.isArray(value)) return value.map((v) => manyIds(v, field));
-    if (!value || typeof value !== "object") return oneId(value, field);
-    return Object.fromEntries(
-        Object.entries(value).map(([k, v]) => {
-            if (RAW_FIELDS.has(k)) return [k, oneId(v, `${field}.${k}`)];
-            if (k === "ids") return [k, manyIds(v, `${field}.${k}`)];
-            return [keyed ? oneId(k, field) : k, v];
-        }),
-    );
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const isPlain = (v) => v === null || ["string", "number", "boolean", "undefined"].includes(typeof v);
+const asList = (v) => (Array.isArray(v) ? v : [v]);
+
+/** An argument in another shape than the documented one. */
+class ShapeError extends IdError {
+    constructor(field) {
+        super(field, "");
+        this.message = `BAD_ID: ${field} is not in the shape this call documents (list the calls to see it). Nothing was done.`;
+    }
 }
 
 /**
- * The arguments of a raw read or write with every id in its one form.
+ * One argument of a raw call with its ids in their one form. Each id that is about a conversation or a person is
+ * handed to `found`.
+ */
+function rawArg(value, field, shape, found) {
+    const id = (v, f = field) => {
+        const same = oneId(v, f);
+        if (shape.about && same !== undefined && same !== null && same !== "") found(String(same));
+        return same;
+    };
+    if (shape.one) return id(value);
+    // A list or an object may be given as JSON text, once.
+    const held = jsonIn(value);
+    if (held !== undefined) return JSON.stringify(rawArg(held, field, shape, found));
+    if (shape.many) return Array.isArray(value) ? value.map((v) => id(v)) : id(value);
+    if (shape.versions) {
+        for (const v of asList(value)) {
+            const m = /^([^_]+)_([\w.-]*)$/.exec(String(v ?? "").trim());
+            if (!m) throw new ShapeError(field);
+            id(m[1]);
+        }
+        return Array.isArray(value) ? value.map((v) => String(v).trim()) : String(value).trim();
+    }
+    if (shape.byId && isObject(value)) {
+        const out = {};
+        for (const [k, v] of Object.entries(value)) {
+            const key = k.trim();
+            if (!/^g?[1-9]\d*$/.test(key)) throw NUMBER_LIKE.test(key) ? new IdError(field, k) : new ShapeError(field);
+            if (!isPlain(v) || jsonIn(v) !== undefined || Object.hasOwn(out, key)) throw new ShapeError(field);
+            out[id(key)] = v;
+        }
+        return out;
+    }
+    const each = shape.each;
+    if (!each || !(Array.isArray(value) || (each.bare && isPlain(value)))) throw new ShapeError(field);
+    const element = (v) => {
+        if (isPlain(v) && each.bare) return id(v);
+        if (!isObject(v)) throw new ShapeError(field);
+        const out = {};
+        for (const [k, x] of Object.entries(v)) {
+            if (each.fields.includes(k)) out[k] = id(x, `${field}.${k}`);
+            else if (each.lists?.includes(k)) out[k] = asList(x).map((y) => oneId(y, `${field}.${k}`));
+            else if (each.loose || (each.also?.includes(k) && isPlain(x))) out[k] = x;
+            else throw new ShapeError(`${field}.${k}`);
+        }
+        if (Object.keys(out).length && !each.fields.some((k) => (out[k] ?? "") !== "")) throw new ShapeError(field);
+        return out;
+    };
+    return Array.isArray(value) ? value.map(element) : element(value);
+}
+
+/** Every argument of a raw call that names ids, in its one form; `found` gets the conversations and people. */
+function rawArgs(args, name, found) {
+    const out = { ...args };
+    for (const k of Object.keys(out)) {
+        const own = Object.hasOwn(ABOUT_PEOPLE, String(name)) ? ABOUT_PEOPLE[name][k] : undefined;
+        const shape = own ?? (Object.hasOwn(RAW_ARGS, k) ? RAW_ARGS[k] : undefined);
+        if (shape && out[k] !== undefined && out[k] !== null) out[k] = rawArg(out[k], k, shape, found);
+    }
+    return out;
+}
+
+/**
+ * The arguments of a raw read or write with every id in its one form. An argument in another shape than the
+ * documented one is refused: nothing would look for the ids in it.
  *
  * @param {any} args
+ * @param {string} [name] - the read or write
  * @returns {any}
  * @throws {IdError}
  */
-export function sameRawIds(args) {
-    if (!args || typeof args !== "object" || Array.isArray(args)) return args;
-    const out = { ...args };
-    for (const k of RAW_IDS) if (out[k] !== undefined) out[k] = oneId(out[k], k);
-    for (const k of RAW_LISTS) if (out[k] !== undefined) out[k] = manyIds(out[k], k, KEYED.has(k));
+export function sameRawIds(args, name) {
+    return isObject(args) ? rawArgs(args, name, () => {}) : args;
+}
+
+/**
+ * The conversations and people the arguments of a raw read or write name.
+ *
+ * @param {any} args
+ * @param {string} [name] - the read or write
+ * @returns {string[]}
+ * @throws {IdError}
+ */
+export function rawPeople(args, name) {
+    const out = [];
+    if (isObject(args)) rawArgs(args, name, (id) => out.push(id));
     return out;
 }
 
@@ -149,7 +255,7 @@ export function sameIds(tool, args) {
     const out = { ...args };
     for (const k of ID_INPUTS) if (out[k] !== undefined) out[k] = oneId(out[k], k);
     for (const k of ID_LIST_INPUTS) if (Array.isArray(out[k])) out[k] = out[k].map((v) => oneId(v, k));
-    if (tool === "zalo_read" || tool === "zalo_write") out.args = sameRawIds(out.args);
+    if (tool === "zalo_read" || tool === "zalo_write") out.args = sameRawIds(out.args, out.name);
     return out;
 }
 

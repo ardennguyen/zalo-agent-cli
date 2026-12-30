@@ -1524,7 +1524,9 @@ export function insertMessage(msg) {
         }
     }
 
-    const record = msg.type === "deleted" ? rawObj : besideStored(msg, rawObj);
+    const beside = msg.type === "deleted" ? { record: rawObj } : besideStored(msg, rawObj);
+    const record = beside.record;
+    msg = { ...msg, ...beside.columns };
     const raw_data = record ? JSON.stringify(record) : msg.raw_data;
     if (rawObj?.undecryptable === true) noteUnreadable(msg.msgId, msg.timestamp);
 
@@ -1546,20 +1548,39 @@ export function insertMessage(msg) {
 
 /**
  * The record a message is stored with when it is stored already: the phone's copy does not take away what the live one
- * says. The two together also tell whose the copy's ids are.
+ * says, in the record or in the columns beside it. The two together also tell whose the copy's ids are.
+ *
+ * @returns {{record: object|null, columns?: object}} `columns`: what the stored row keeps
  */
 function besideStored(msg, raw) {
-    if (!raw || !(raw.src === "sync-v2" || raw.src === "listen")) return raw;
-    const row = db.prepare("SELECT senderId, type, raw_data FROM messages WHERE msgId = ?").get(String(msg.msgId));
-    if (!row || row.type === "deleted") return raw;
+    if (!raw || !(raw.src === "sync-v2" || raw.src === "listen")) return { record: raw };
+    const row = db
+        .prepare("SELECT senderId, text, type, timestamp, has_attachment, raw_data FROM messages WHERE msgId = ?")
+        .get(String(msg.msgId));
+    if (!row || row.type === "deleted") return { record: raw };
     let stored;
     try {
         stored = JSON.parse(row.raw_data);
     } catch {
-        return raw; // an old record, or none
+        return { record: raw }; // an old record, or none
     }
     learnIds({ senderId: row.senderId, raw: stored }, { senderId: msg.senderId, raw });
-    return raw.src === "sync-v2" ? underLive(stored, raw) : raw;
+    if (raw.src !== "sync-v2") return { record: raw };
+    const record = underLive(stored, raw);
+    return record === raw ? { record } : { record, columns: keptColumns(row, msg) };
+}
+
+/** The columns of a stored row that a copy says nothing for: no text (or only its kind, "[photo]"), no known type. */
+function keptColumns(row, msg) {
+    const says = (text) => Boolean(text) && !/^\[\w+\]$/.test(text);
+    const wordless = !says(msg.text) && Boolean(row.text);
+    const typeless = !msg.type || /^type_/.test(msg.type) || (!says(msg.text) && !msg.has_attachment);
+    return {
+        ...(wordless && { text: row.text }),
+        ...(typeless && row.type && { type: row.type }),
+        ...(!(Number(msg.timestamp) > 0) && row.timestamp && { timestamp: row.timestamp }),
+        ...(row.has_attachment && { has_attachment: 1 }),
+    };
 }
 
 /** Keep whose the opaque ids of a message are, when two records of it say so ({@link rememberOpaqueIds}). */
@@ -4044,18 +4065,18 @@ export function removeReminder(reminderId, threadIds) {
 }
 
 /**
- * The conversations the cache knows a poll or a reminder in (none when it does not know it). MCP per-agent privacy
+ * The conversations the cache knows a poll, a note or a reminder in (none when it does not know it). MCP per-agent privacy
  * checks them for a call that gives only the poll's or the reminder's id.
  *
- * @param {"poll"|"reminder"} kind
+ * @param {"poll"|"note"|"reminder"} kind
  * @param {string|number} itemId
  * @returns {string[]}
  */
 export function getBoardThreadsOf(kind, itemId) {
     if (!db) throw new Error("Database not initialized");
     const sql =
-        kind === "poll"
-            ? "SELECT DISTINCT threadId FROM board_items WHERE boardType = 3 AND itemId = ?"
+        kind !== "reminder"
+            ? `SELECT DISTINCT threadId FROM board_items WHERE boardType = ${kind === "poll" ? 3 : 1} AND itemId = ?`
             : "SELECT DISTINCT threadId FROM reminders WHERE reminderId = ?";
     return db
         .prepare(sql)

@@ -79,7 +79,7 @@ export function argsFromDef(def, name, opts) {
     }
     // The ids in one form, before anything looks at them.
     try {
-        return sameRawIds(args);
+        return sameRawIds(args, name);
     } catch (e) {
         throw e instanceof IdError ? new ReadUsageError(e.message) : e;
     }
@@ -147,7 +147,7 @@ export function registerReadCommands(program) {
             const args = argsFromOptions(name, opts);
             // A read about one conversation names it in its args; a hidden one is refused as `msg history` does,
             // unless --include-hidden and the PIN (zalo_read refuses it the same way).
-            const named = readThreadIds(args);
+            const named = readThreadIds(args, name);
             const active = getActive();
             if (named.length && active) {
                 const hidden = await hiddenAccess(opts, { ownId: active.ownId, api: getApi(), json });

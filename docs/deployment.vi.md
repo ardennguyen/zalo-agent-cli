@@ -760,7 +760,7 @@ ZALO_MCP_AUTH_TOKEN="$TOKEN" zalo-agent mcp start --http 3847 --host 127.0.0.1  
 ```
 
 > [!CAUTION]
-> **Không bao giờ bind `0.0.0.0` mà không có `--auth`.** `createHTTPServer` chỉ cài middleware xác thực `if (authToken)`, và `mcp.js` biến một `--auth` rỗng hoặc chỉ có khoảng trắng thành không có token nào (`opts.auth?.trim() || null`) mà không ghi log gì. `--host 0.0.0.0` không có token, hoặc với token rỗng, công bố việc gửi và đọc tin nhắn không xác thực của tài khoản Zalo của bạn cho mọi host với tới được cổng. Không có lớp bảo vệ thứ hai.
+> **Đặt `--auth` mỗi khi có gì khác ngoài chính máy này kết nối tới.** Khi không có token, API key hay OAuth, máy chủ chỉ trả lời chính máy của nó (gồm cả container và máy ảo chạy trên máy, xem `docs/configuration.vi.md` mục 3.2) và từ chối mọi nơi khác bằng `403`, dù lắng nghe ở địa chỉ nào; mọi chương trình trên máy vẫn đọc được tài khoản và gửi tin thay tài khoản. `--auth` rỗng thì máy chủ không khởi động. Các phiên bản đến 4.10.1 không có lớp chặn này: ở đó, `--host 0.0.0.0` không có token trao việc gửi và đọc tin nhắn cho mọi host tới được cổng, và mọi trang web đang mở trên máy đều gọi được.
 
 Kể cả có token, hãy ưu tiên **không** bind công khai. Bind loopback và đặt các consumer từ xa sau đường hầm SSH, một giao diện WireGuard, hoặc một reverse proxy kết thúc TLS và thêm xác thực riêng của nó. Tầng truyền MCP là HTTP thường: token đi trên đường truyền không có TLS là token nằm trong bản bắt gói tin của ai đó.
 

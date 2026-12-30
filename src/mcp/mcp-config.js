@@ -79,6 +79,9 @@ export function getDefaultConfig() {
         // Reverse proxies whose X-Forwarded-For is believed (e.g. ["127.0.0.1"]). Unset (null) means
         // ZALO_MCP_TRUSTED_PROXIES, else none: the client address is the socket's peer.
         trustedProxies: null,
+        // Addresses of this machine that do not look it (["gateway"] in a container): only a server with no token asks
+        // (src/mcp/open-access.js). Unset (null) means ZALO_MCP_LOCAL_PEERS, else none.
+        localPeers: null,
         tls: {
             cert: null,
             key: null,

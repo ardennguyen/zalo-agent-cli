@@ -228,6 +228,11 @@ const ID_STEP = 50;
 const NAME_GROUPS = 5;
 /** Counted for an id that neither Zalo nor a name told: it is left alone. */
 const GIVEN_UP = 1000;
+/** A group whose members could not be read is read again after this pause, so many times. */
+const NAME_PAUSE_MS = 30 * 60_000;
+const NAME_TRIES = 10;
+/** groupId -> when its members may be read again. */
+const groupRest = new Map();
 
 /**
  * Find out whose the noted opaque ids are (../opaque-ids.js): Zalo is asked; for one it does not tell, twice, the
@@ -241,11 +246,17 @@ const GIVEN_UP = 1000;
  * @param {Function} [o.resolveUsers] - opaque ids -> users (a test seam)
  * @param {(groupId: string) => Promise<{uid: string, name: string}[]>} [o.membersOf] - every member of a group with
  *   their Zalo name; throws when they are not all known (a test seam)
+ * @param {() => number} [o.now] - a test seam
  * @returns {Promise<{found: number, byName: number}>}
  */
 export async function findOpaqueIds(
     api,
-    { log = () => {}, resolveUsers = resolveNonFriendDms, membersOf = (id) => namedMembers(api, id) } = {},
+    {
+        log = () => {},
+        resolveUsers = resolveNonFriendDms,
+        membersOf = (id) => namedMembers(api, id),
+        now = Date.now,
+    } = {},
 ) {
     wantOpaqueIds(takeWantedIds().map((id) => ({ id })));
     let found = 0;
@@ -267,24 +278,25 @@ export async function findOpaqueIds(
     }
     let byName = 0;
     const groups = new Map();
-    for (const r of openOpaqueIds({ most: GIVEN_UP, limit: 5000 }))
-        if (r.asked >= ASK_TIMES && r.threadId && r.name)
+    for (const r of openOpaqueIds({ most: ASK_TIMES + NAME_TRIES, limit: 5000 }))
+        if (r.asked >= ASK_TIMES && r.threadId && r.name && !(groupRest.get(r.threadId) > now()))
             groups.set(r.threadId, [...(groups.get(r.threadId) ?? []), r]);
     for (const [groupId, tags] of [...groups].slice(0, NAME_GROUPS)) {
         if (OWN_PACE.resting()) break;
+        const ids = tags.map((t) => t.id);
         try {
             const members = await membersOf(groupId);
             for (const { id, name } of tags) {
                 const same = members.filter((m) => m.name === name);
                 if (same.length === 1) byName += rememberOpaqueIds([[id, same[0].uid]], { byName: true });
             }
+            groupRest.delete(groupId);
+            askedInVain(ids, GIVEN_UP);
         } catch (e) {
+            groupRest.set(groupId, now() + NAME_PAUSE_MS);
+            askedInVain(ids);
             log(`the members of a group could not be read for the names of its tags: ${e?.message || e}`);
         }
-        askedInVain(
-            tags.map((t) => t.id),
-            GIVEN_UP,
-        );
     }
     if (found || byName) log(`people named in messages from the phone: ${found} found, ${byName} by their name`);
     return { found, byName };

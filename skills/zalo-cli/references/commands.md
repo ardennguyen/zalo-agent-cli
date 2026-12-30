@@ -33,6 +33,8 @@ This reference is the source of truth for the command surface: where another doc
 | [session.md](session.md) | `session`: the saved login |
 | [mcp.md](mcp.md) | `mcp`: the MCP server, its webhook outbox, approver, agents and config |
 | [mcp-tools.md](mcp-tools.md) | The MCP tools `mcp start` exposes |
+| [mcp-confirm.md](mcp-confirm.md) | The MCP tools' guarded actions: `confirm`, `dryRun`, confirm modes |
+| [mcp-files.md](mcp-files.md) | Files handed to and given by the MCP tools |
 | [fleet.md](fleet.md) | `fleet`: many accounts on one machine |
 | [official.md](official.md) | `oa`, `zbs`, `social`, `bot`: the official APIs |
 

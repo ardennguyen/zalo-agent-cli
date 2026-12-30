@@ -68,7 +68,7 @@ Read only the file the task needs. Command reference, one self-contained file pe
 | Business | [auto-reply.md](references/auto-reply.md), [quick-msg.md](references/quick-msg.md), [catalog.md](references/catalog.md), [bank.md](references/bank.md) |
 | Raw endpoints | [read.md](references/read.md), [write.md](references/write.md) |
 | Files and storage | [file.md](references/file.md), [cloud.md](references/cloud.md), [db.md](references/db.md), [sync.md](references/sync.md) |
-| Daemons | [listen.md](references/listen.md), [presence.md](references/presence.md), [policy.md](references/policy.md), [mcp.md](references/mcp.md), [mcp-tools.md](references/mcp-tools.md), [fleet.md](references/fleet.md) |
+| Daemons | [listen.md](references/listen.md), [presence.md](references/presence.md), [policy.md](references/policy.md), [mcp.md](references/mcp.md), [mcp-tools.md](references/mcp-tools.md), [mcp-confirm.md](references/mcp-confirm.md) (guarded actions), [mcp-files.md](references/mcp-files.md) (file inputs), [fleet.md](references/fleet.md) |
 | Official APIs | [official.md](references/official.md), [oa-command-reference.md](references/oa-command-reference.md) (every option, webhook events, error codes) |
 
 Guides: [login-flow.md](references/login-flow.md) (QR, headless credentials, proxies, several accounts) and [listen-mode-guide.md](references/listen-mode-guide.md) (webhooks, JSONL, pm2, reliability).

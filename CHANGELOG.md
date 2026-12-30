@@ -24,7 +24,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A group where nobody may write for a time:** `sendFrozen: true` on its row in `zalo_list_conversations` and in
   `zalo_group` `info` (the CLI's `group info` shows the raw `status`), before anything is written there. It follows
   the live change of the group's status (the `group` event `status`, with `sendFrozen` true or false) and each read of the
-  group, and opening such a group with `zalo_get_history` reads it again, at most once an hour. A send is still tried and Zalo's answer counts. Not yet seen on a live account.
+  group, and opening such a group with `zalo_get_history` reads it again, at most once an hour. A send is still tried and
+  Zalo's answer counts. Not yet seen on a live account.
+- **An invitation to a community** has `community: true` in `zalo_group` `invite_boxes` with `details`.
 
 #### Fixed
 

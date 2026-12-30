@@ -30,7 +30,7 @@ const listOf = (v) => (Array.isArray(v) ? v : []);
 const count = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : 0);
 
 /** A group's `type` when it is a community. */
-const COMMUNITY = 2;
+export const COMMUNITY = 2;
 
 /** A group nobody may write in is read again when it is opened, at most this often, as Zalo does. */
 export const FROZEN_READ_MS = 60 * 60_000;

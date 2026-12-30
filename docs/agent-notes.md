@@ -1464,7 +1464,7 @@ completed with it. *(Superseded 2026-10-28: every session is now asked up front,
 **Counters.** `reqId` is `req_<n>` from one counter; `ussidx` counts the sessions of a run from 0 (it was 0 for every
 session, and `reqId` carried the session id). `deviceName` stays the honest label (decision D4).
 
-**A release names why.** 0 cancelled, 1 finished, 2 failed, 3 outdated, acknowledged within 3 s and three attempts. The
+**A release names why.** 0 cancelled, 1 finished, 2 failed, 3 timed out, acknowledged within 3 s and three attempts. The
 phone's own "no" releases with its reason; a run that did not settle its window releases with 2 (it always sent 1
 before, and twice for a session already released). A session released before its request was acknowledged is released
 the moment the ack lands. Sessions are written to `accounts/<ownId>/sync/open-sessions.json` when requested and
@@ -1818,7 +1818,7 @@ connection. 20,000 lookups take 150 ms. The index builds in 0.3 s per 57,000 row
 
 **The phone serves about 32 open sessions and then stops.** Message sessions were released only at the end of the run
 (only the conversation session was released at once). The first full run stored 29 shards, had 3 in flight, and went
-silent; the phone then showed no sync status, and the next start found 32 sessions open to release as outdated. The restore now lets go of a session when it has what it
+silent; the phone then showed no sync status, and the next start found 32 sessions open to release as timed out. The restore now lets go of a session when it has what it
 asked for: each shard's session is released
 as soon as it is stored (finished, or failed when it had an error), in the retry round too. The channel sends one
 release per session however many callers ask. *(Superseded 2026-10-28: a run's sessions are released together, not
@@ -1965,7 +1965,9 @@ are retried after 0, 5, 5 and 10 s; a 4xx/5xx moves to the next zCloud domain of
 URLs are asked for through a 500 ms window (ended early by 50 waiting callers or 100 waiting ids), 100 to a request, and
 reused for 60 s, no longer, because a signed URL is not something to write down.
 `usage-mycloud`, `family-usage` and the family viewer key are read-only reads (`getMyCloudUsage`, `getFamilyUsage`,
-`getFamilyViewerKey`); nothing calls them yet, and which key the family reads want is not measured.
+`getFamilyViewerKey`). `family-usage` takes the account's own key on the zCloud host; the family's profile
+(`getFamilyProfile`) is another service, `zfamily` in the service map, with the header `zfamily-viewer-key` and the
+family's key pair. Its answer was not yet seen for an account with a family plan.
 
 **Item shape.** The blob's key and versions are the item's top-level `encryptInfo {encryptKey, keyVersion, algoVersion,
 cloudUrl}`. `mediaInfo.mediaExtInfo {data, encryptInfo {encryptKey, encryptVer}}` is the file-name and thumbnail
@@ -3098,3 +3100,12 @@ a sync is not known.
   added later to `OUTDATED_TYPES` needs a new done-key, or databases already done never look again.
 - **Who deleted a message for everyone** is read when the row is read (`removalOf`), from the line the phone keeps in the
   removed message's params, so nothing stored had to change. A line that names the sender is a recall.
+
+- **The space of a shared zCloud plan** (`zcloud.family` of `account-status`): asked only on a paid plan or in its grace
+  period, as Zalo does, and the usage only when the profile names more than one person. The others' space is the family
+  usage's, the account's own is the sum of its services from the ordinary usage; somebody who has not accepted counts 0.
+- **The zCloud limit per file is in megabytes** (`cloud_media_file_size_limit`; 0 is no limit), and Zalo holds only
+  files and videos to it. The unit of `my_cloud_file_size_limit` is taken to be the same but nothing shows it, so
+  `perFileBytes` speaks of the first one only.
+- **"Who may call" has two old values.** 0 reads as friends only and 1 as friends and people talked to before
+  (`oldValues` in `src/core/profile-settings.js`). They are named when read and still refused when written.

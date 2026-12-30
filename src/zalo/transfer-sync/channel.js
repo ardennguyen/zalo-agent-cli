@@ -10,7 +10,7 @@
  *    client is not supported"). A timeout on a socket that has since closed is reported as such.
  *  - **Counters.** `reqId` is `req_<n>` from one counter for every sync frame; `ussidx` counts the sessions of
  *    one run from 0.
- *  - **A release names its reason** (0 cancelled, 1 finished, 2 failed, 3 outdated) and is acknowledged too, 3 s
+ *  - **A release names its reason** (0 cancelled, 1 finished, 2 failed, 3 timed out) and is acknowledged too, 3 s
  *    and three attempts. A run releases its sessions together at its end, as Zalo does: all at once, then one more
  *    try, one at a time, for each that was not acknowledged. A session released before its request was acknowledged
  *    is released the moment the ack lands, so the phone never keeps a banner for a session this client has walked
@@ -68,7 +68,7 @@ const REASON_WORDS = Object.freeze({
     [DISPOSE_REASON.CANCELLED]: "cancelled",
     [DISPOSE_REASON.SUCCESS]: "finished",
     [DISPOSE_REASON.ERROR]: "failed",
-    [DISPOSE_REASON.OUTDATED]: "outdated",
+    [DISPOSE_REASON.TIMEOUT]: "timed out",
 });
 
 /** The commands this module sends and hears the acks of. */
@@ -537,7 +537,7 @@ export function createSyncChannel({
         },
 
         /**
-         * Release, with reason 3 (outdated), every session this channel still holds: those of a socket that
+         * Release, with reason 3 (timed out), every session this channel still holds: those of a socket that
          * died. This is done first on every socket opened (sent back to back and
          * before any 590). One that is not acknowledged is no longer this run's: it is left over, for the next
          * clean-up.
@@ -557,9 +557,7 @@ export function createSyncChannel({
             // Each after the previous one's ack: bursts were answered only in part (see RELEASE_BURST).
             for (let i = 0; i < old.length; i += RELEASE_BURST) {
                 await Promise.allSettled(
-                    old
-                        .slice(i, i + RELEASE_BURST)
-                        .map((syncId) => channel.releaseNow(syncId, DISPOSE_REASON.OUTDATED)),
+                    old.slice(i, i + RELEASE_BURST).map((syncId) => channel.releaseNow(syncId, DISPOSE_REASON.TIMEOUT)),
                 );
             }
             for (const syncId of old) {
@@ -570,7 +568,7 @@ export function createSyncChannel({
                     syncId,
                     toDevice: 0,
                     at: s.at,
-                    reason: DISPOSE_REASON.OUTDATED,
+                    reason: DISPOSE_REASON.TIMEOUT,
                     triedAt: now(),
                 });
             }

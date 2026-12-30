@@ -27,7 +27,7 @@ Part of the [zalo-agent command reference](commands.md). Global flags, exit code
 | `seen-status` | 0=hidden, 1=visible |
 | `birthday` | 0=hidden, 1=full (day/month/year), 2=partial (day/month) |
 | `receive-msg` | 1=everyone, 2=friends only |
-| `accept-call` | 2=friends only, 3=everyone, 4=friends + contacted |
+| `accept-call` | 2=friends only, 3=everyone, 4=friends + contacted (an account may still hold the old 0 = friends only or 1 = friends + contacted: shown by name, not accepted here) |
 | `add-by-phone` | 0=disabled, 1=enabled |
 | `add-by-qr` | 0=disabled, 1=enabled |
 | `add-by-group` | 0=disabled, 1=enabled |

@@ -42,6 +42,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`phoneCall.sim: true`** on a call made over the phone's own line, not over Zalo.
 - **Who deleted a message for everyone** is told for messages from the phone too: `removed: "delete-for-everyone"` with
   `removedBy`, where Zalo's line names them.
+- **Who shares a zCloud plan** and the space each person uses: `zcloud.family` in `account status --json` and the read
+  `account-status` (`owner`, `members` with `userId`, `name`, `avatar`, `usedBytes`, `accepted`, `totalBytes`,
+  `usedBytes`; null when the plan is not shared). Not yet seen for an account with a family plan.
+- **The largest file zCloud takes, in bytes:** `zcloud.limits.perFileBytes` (0 = no limit); Zalo's own number is in MB.
+- **"Accept calls from" has a name for its two old values** (0 and 1), which some accounts still hold. They cannot be set.
 - **A community by its size:** a group of type 0 with more than 100 members counts as one, as on Zalo: `community: true`
   on its row in `zalo_list_conversations` (`include: ["state"]`) and now in `zalo_group` `info` too, for either kind.
 

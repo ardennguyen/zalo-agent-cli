@@ -34,6 +34,8 @@ export const SETTING_MAP = {
         key: "accept_stranger_call",
         label: "Accept calls from",
         values: { 2: "friends only", 3: "everyone", 4: "friends + contacted" },
+        // Accounts that never changed this may still hold one of these; they are read, never written.
+        oldValues: { 0: "friends only", 1: "friends + contacted" },
     },
     "add-by-phone": {
         key: "add_friend_via_phone",
@@ -108,6 +110,9 @@ export function settingValue(raw) {
     return Number.isFinite(n) ? n : String(raw);
 }
 
+/** What a setting's value means, an old one included; null for a value nobody names. */
+const meaningOf = (meta, value) => (value === null ? null : (meta.values[value] ?? meta.oldValues?.[value] ?? null));
+
 /** One row of {@link describeSettings}. */
 function settingRow(setting, meta, raw) {
     const value = settingValue(raw?.[meta.key]);
@@ -116,7 +121,7 @@ function settingRow(setting, meta, raw) {
         key: meta.key,
         label: meta.label,
         value,
-        meaning: value === null ? null : (meta.values[value] ?? null),
+        meaning: meaningOf(meta, value),
         ...(meta.changeWith && { changeWith: meta.changeWith }),
     };
 }
@@ -153,7 +158,7 @@ export function describeSettingChanges(changes) {
             (key === QUICK_MESSAGE_WRITE_KEY ? ["quick-messages", READ_ONLY_SETTINGS["quick-messages"]] : null);
         if (!hit) continue;
         const value = settingValue(raw);
-        out.push({ setting: hit[0], key, value, meaning: value === null ? null : (hit[1].values[value] ?? null) });
+        out.push({ setting: hit[0], key, value, meaning: meaningOf(hit[1], value) });
     }
     return out;
 }

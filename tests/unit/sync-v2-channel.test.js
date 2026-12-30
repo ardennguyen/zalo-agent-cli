@@ -423,7 +423,7 @@ describe("the sync channel", () => {
             );
         });
 
-        it("a session of a dead socket whose release is not accepted stays written down as outdated", async () => {
+        it("a session of a dead socket whose release is not accepted stays written down as timed out", async () => {
             const file = join(dir, "sessions.json");
             answer((data) => ok({ reqId: data.reqId, err: data.data?.reason === undefined ? 0 : 9 }));
             await open({ store: createSessionStore(file) });
@@ -434,7 +434,7 @@ describe("the sync channel", () => {
                 createSessionStore(file)
                     .load()
                     .map((s) => [s.syncId, s.reason]),
-                [["sync-a", DISPOSE_REASON.OUTDATED]],
+                [["sync-a", DISPOSE_REASON.TIMEOUT]],
             );
         });
 

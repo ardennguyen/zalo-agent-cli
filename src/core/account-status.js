@@ -21,7 +21,15 @@
  * transaction and product ids of the subscription, the price. Read-only on Zalo, no socket; the plan number is noted for
  * the media purges (./cloud-proof.js).
  */
-import { getCloudSettings, getCloudSubscription, getCloudUsage, summarizeCloudQuota } from "../zalo/zcloud.js";
+import {
+    getCloudSettings,
+    getCloudSubscription,
+    getCloudUsage,
+    getFamilyProfile,
+    getFamilyUsage,
+    summarizeCloudQuota,
+    summarizeFamily,
+} from "../zalo/zcloud.js";
 import { accountLimits, packageIdOf, resolveBizLimits, sessionSettings } from "./account-limits.js";
 import { countMarkedSince, isDbOpen } from "./db.js";
 import { noteCloudPlan } from "./cloud-proof.js";
@@ -118,7 +126,8 @@ const reasonOf = (e) =>
  * @param {string} [opts.ownId]
  * @param {number} [opts.now]
  * @param {() => ({items: number, bytes: number}|null)} [opts.localIndex] - what this machine's zCloud index holds
- * @param {object} [opts.read] - replaces the network calls (tests): `profile`, `usage`, `settings`, `subscription`
+ * @param {object} [opts.read] - replaces the network calls (tests): `profile`, `usage`, `settings`, `subscription`,
+ *   `familyProfile`, `familyUsage`
  * @returns {Promise<object>} the report; a call that failed is named in `problems` and its part is null
  */
 export async function readAccountStatus(
@@ -130,6 +139,8 @@ export async function readAccountStatus(
         usage: () => getCloudUsage(api),
         settings: () => getCloudSettings(api),
         subscription: () => getCloudSubscription(api),
+        familyProfile: () => getFamilyProfile(api),
+        familyUsage: () => getFamilyUsage(api),
         ...read,
     };
     const problems = [];
@@ -179,6 +190,19 @@ export async function readAccountStatus(
         const subscription = paid
             ? summarizeSubscription(await attempt("zcld.cloudinfopcweb", rd.subscription), now)
             : null;
+        const familyProfile = paid ? await attempt("zfamily.family-profile", rd.familyProfile) : null;
+        // Who else uses the plan is only asked where there is somebody else.
+        const shared = (familyProfile?.members?.length ?? 0) > 1;
+        const services = Object.values(usage.service_usage ?? {})
+            .map(Number)
+            .filter(Number.isFinite);
+        const family = shared
+            ? summarizeFamily(familyProfile, await attempt("zcld.family-usage", rd.familyUsage), {
+                  ownId,
+                  usedBytes: services.length ? services.reduce((n, v) => n + v, 0) : q.usageBytes,
+                  totalBytes: q.quotaBytes,
+              })
+            : null;
         const keyBackup = Object.entries(settings?.key_export ?? {})
             .filter(([, v]) => v && typeof v === "object" && Object.keys(v).length)
             .map(([provider]) => provider);
@@ -200,8 +224,13 @@ export async function readAccountStatus(
                     messageBackup: usage.service_usage?.message_backup ?? null,
                 },
             },
+            // The people the plan is shared with, and the space each one uses; null when it is not shared.
+            family,
             limits: {
-                perFileRaw: { cloudMedia: q.perFileLimitRaw, myCloud: q.myCloudPerFileLimitRaw, unit: "undefined" },
+                // The largest file or video zCloud takes, in bytes; 0 is no limit, null not read. Photos and voice
+                // messages have none.
+                perFileBytes: q.perFileLimitBytes,
+                perFileRaw: { cloudMedia: q.perFileLimitRaw, myCloud: q.myCloudPerFileLimitRaw, unit: "MB" },
                 offloadEnabled: settings ? Boolean(Number(settings.enable_offload)) : null,
                 communityStored: settings ? Boolean(Number(settings.enable_community)) : null,
             },
@@ -356,6 +385,14 @@ export function describeAccountStatus(s) {
             `  Used ${fmtBytes(u.usedBytes)} of ${fmtBytes(u.quotaBytes)}${u.percent !== null ? ` (${u.percent}%)` : ""}` +
                 `${u.overQuota ? ", OVER the quota" : ""}: media ${fmtBytes(u.byService.cloudMedia)}, My Cloud ${fmtBytes(u.byService.myCloud)}, text message backup ${fmtBytes(u.byService.messageBackup)}.`,
         );
+        if (z.family) {
+            const f = z.family;
+            const waiting = f.members.filter((m) => !m.accepted).length;
+            out.push(
+                `  Shared by ${f.members.length} people${waiting ? ` (${waiting} not accepted yet)` : ""}, who use ` +
+                    `${fmtBytes(f.usedBytes)} together.`,
+            );
+        }
         const on = Object.entries(z.optIn ?? {})
             .filter(([, v]) => v)
             .map(([k]) => k);

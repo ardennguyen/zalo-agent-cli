@@ -102,7 +102,7 @@ const fakeApi = (table = TABLE) => ({
 });
 
 /** The readers, recording which were called. */
-const readers = ({ profile, usage, settings, subscription = SUBSCRIPTION }) => {
+const readers = ({ profile, usage, settings, subscription = SUBSCRIPTION, familyProfile = null, familyUsage = [] }) => {
     const called = [];
     const make = (name, value) => async () => {
         called.push(name);
@@ -116,6 +116,8 @@ const readers = ({ profile, usage, settings, subscription = SUBSCRIPTION }) => {
             usage: make("usage", usage),
             settings: make("settings", settings),
             subscription: make("subscription", subscription),
+            familyProfile: make("familyProfile", familyProfile),
+            familyUsage: make("familyUsage", familyUsage),
         },
     };
 };
@@ -237,7 +239,7 @@ describe("reading an account with a zBusiness package and a paid zCloud plan", (
         assert.equal(status.name, "Fake Owner");
     });
 
-    it("reports the zCloud plan, the usage by service, the opt-in, the limits as raw numbers and the local index", async () => {
+    it("reports the zCloud plan, the usage by service, the opt-in, the limit per file and the local index", async () => {
         const { status, called } = await run();
         const z = status.zcloud;
         assert.equal(z.state, "paid");
@@ -248,12 +250,69 @@ describe("reading an account with a zBusiness package and a paid zCloud plan", (
         assert.equal(z.usage.overQuota, false);
         assert.deepEqual(z.usage.byService, { cloudMedia: 24 * GIB, myCloud: 1000, messageBackup: 5000 });
         assert.deepEqual(z.optIn, { media: true, mycloud: true, backup: true });
-        assert.equal(z.limits.perFileRaw.unit, "undefined", "the unit of these numbers is not defined anywhere");
+        assert.equal(z.limits.perFileRaw.unit, "MB");
         assert.equal(z.limits.perFileRaw.cloudMedia, 2147483640);
+        assert.equal(z.limits.perFileBytes, 2147483640 * 1024 * 1024);
+        assert.equal(z.family, null, "shared with nobody");
         assert.equal(z.limits.offloadEnabled, true);
         assert.deepEqual(z.keyBackup, ["drive", "icloud"], "provider names only");
         assert.deepEqual(z.localIndex, { items: 321, bytes: 24 * GIB - 1_000_000, deltaVsServerBytes: 1_000_000 });
-        assert.deepEqual(called, ["profile", "usage", "settings", "subscription"]);
+        assert.deepEqual(called, ["profile", "usage", "settings", "subscription", "familyProfile"]);
+    });
+
+    it("names the people a shared plan has, each with the space used", async () => {
+        const me = "u1";
+        const other = "1000000000000000002";
+        const invited = "1000000000000000003";
+        const { status, called } = await run({
+            familyProfile: {
+                manager_uid: me,
+                members: [
+                    { uid: me, status: "ACCEPTED", profile: { username: "Fake Owner", avatar: "https://a.example/1" } },
+                    { uid: other, status: "ACCEPTED", profile: { username: "Fake Friend" } },
+                    { uid: invited, status: "WAITING_ACCEPT", profile: { username: "Fake Guest" } },
+                ],
+            },
+            familyUsage: [
+                { uid: other, usage: 5 * GIB },
+                { uid: invited, usage: 7 },
+            ],
+        });
+        const own = 24 * GIB + 1000 + 5000;
+        assert.deepEqual(called.slice(-2), ["familyProfile", "familyUsage"]);
+        assert.equal(status.zcloud.family.owner, me);
+        assert.equal(status.zcloud.family.totalBytes, 100 * GIB);
+        const rows = status.zcloud.family.members;
+        assert.deepEqual(rows[1], {
+            userId: other,
+            name: "Fake Friend",
+            avatar: null,
+            usedBytes: 5 * GIB,
+            accepted: true,
+        });
+        assert.deepEqual([rows[2].usedBytes, rows[2].accepted], [0, false]);
+        assert.match(describeAccountStatus(status).join("\n"), /Shared by 3 people \(1 not accepted yet\)/);
+        assert.equal(rows[0].usedBytes, own, "the account's own space is its ordinary usage");
+        assert.equal(status.zcloud.family.usedBytes, own + 5 * GIB);
+    });
+
+    it("says a space it could not read is not known, instead of 0", async () => {
+        const { status } = await run({
+            familyProfile: {
+                manager_uid: "1000000000000000002",
+                members: [
+                    { uid: "1000000000000000002", status: "ACCEPTED", profile: { username: "Fake Friend" } },
+                    { uid: "1000000000000000003", status: "ACCEPTED", profile: { username: "Fake Guest" } },
+                ],
+            },
+            familyUsage: new Error("no answer"),
+        });
+        assert.deepEqual(
+            status.zcloud.family.members.map((m) => m.usedBytes),
+            [null, null],
+        );
+        assert.equal(status.zcloud.family.usedBytes, null);
+        assert.ok(status.problems.some((p) => p.source === "zcld.family-usage"));
     });
 
     it("carries no key-backup detail, no subscription id and no price anywhere in the report", async () => {

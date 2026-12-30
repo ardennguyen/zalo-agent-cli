@@ -36,6 +36,7 @@ import {
     markSyncRangesPending,
     setSyncRangeStatus,
 } from "../db.js";
+import { forgetSynced } from "../history-holes.js";
 import { ensureAssets, loadCodecs } from "../../zalo/transfer-sync/assets.js";
 import { CONFIG_DIR } from "../credentials.js";
 import { lookupUserNames, resolveNonFriendDms } from "../../zalo/custom/gid.js";
@@ -234,6 +235,7 @@ export function recordRestoreSuccess(win, opts = {}) {
     setSyncState("lastSyncOkFrom", String(win.from));
     // The last run may be a short window; that everything was fetched once is remembered by itself.
     if (Number(win.from) <= FULL_HISTORY_FROM) setSyncState("fullSyncOkAt", now);
+    forgetSynced(win.from, now);
     let resolvedGaps = 0;
     if (opts.resolveGaps) {
         for (const g of getPendingSyncGaps()) {

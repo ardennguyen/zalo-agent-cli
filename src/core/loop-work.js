@@ -94,6 +94,15 @@ export function noteStatement(sql, { alone, ms = 0 }) {
     if (kinds.size < KINDS_KEPT || kinds.has(sql)) kinds.set(sql, (kinds.get(sql) ?? 0) + 1);
 }
 
+/**
+ * Count time in the database that belongs to no statement of its own: the steps of a walk over rows.
+ *
+ * @param {number} ms
+ */
+export function noteTime(ms) {
+    entryOf(names.getStore() ?? UNNAMED).ms += ms;
+}
+
 /** Count a transaction: it takes the lock once for all it holds. */
 export function noteTransaction() {
     entryOf(names.getStore() ?? UNNAMED).locks++;

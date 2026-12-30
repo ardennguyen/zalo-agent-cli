@@ -3027,16 +3027,19 @@ thousand quick ones.
   synchronous, so 10,000 statements in one go are 10 seconds in which nothing else runs. On a local disk the same code
   takes a tenth, so count statements and locks (`statementsSoFar()` in `src/core/loop-work.js`), never time.
 - **`readTogether(fn)`** (`src/core/db.js`) runs a synchronous piece of reading in one transaction: one lock for all of
-  it. A write inside ends the read transaction first, since turning a read lock into a write lock may be refused without a
+  it. Whatever happens in `fn`, no transaction stays open after it: later writes would be part of it and never be stored. A
+  write inside ends the read transaction first, since turning a read lock into a write lock may be refused without a
   wait. No writer can commit while it is open, so it never spans an `await`.
 - **`readInSlices(items, read)`** (`src/core/read-slices.js`): for a list of any length. At most 200 items or 40 ms in
   one transaction, then the loop is handed back.
 - **`+CAST(...)`.** SQLite compares an expression index with another expression only by its first column when their types
   differ; a unary `+` takes the type away, and the count of unread messages reads the entries after the mark and no others.
 - **`message_stickers`**: sender and time of each sticker, GIF and picture that may be one, kept by triggers and built by
-  the index worker like the gallery's. Until it is there, only the last 300 rows of each type are looked at.
+  the index worker like the gallery's. Until it is there, only the last 300 rows of each type are looked at, everybody's, and the answer says `preparing`.
 - **A timer that fires late** means the loop stood still. Node runs timers before it reads sockets, so an answer lying
   ready was dropped as "no answer within 10 s". `src/zalo/kernel/http.js` gives such a request 2 more seconds, at most five
-  times, and never sends it again.
+  times, and never sends it again. Whether a request has left is told by fetch's diagnostics channels
+  (`undici:request:create`, `undici:client:sendHeaders`): one that has not gets its whole time from the moment it does, and
+  one that never does fails with `notSent`, which a send may report as "nothing was sent". Not known means it may have left.
 - **The stall's line** says "running <tool or job> (n statements, s in the database, s at a stretch)" and the processor
   time: little of it in a long stall is waiting, for the disk or a lock. Give a new periodic job a name with `working()`.

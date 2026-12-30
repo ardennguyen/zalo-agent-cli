@@ -5,7 +5,7 @@
  */
 
 import { z } from "zod";
-import { findMessageByClientId, getCloudItems, getThreadNames } from "../core/db.js";
+import { findMessageByClientId, getCloudItems, getThreadNames, stickerIndexReady } from "../core/db.js";
 import { CLEANUP_WARNING, applyCloudCleanup, planCloudCleanup } from "../core/cloud-plan.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { findGifs } from "../core/gifs.js";
@@ -43,7 +43,8 @@ export const STICKER_ACTIONS = {
         run(_a, ctx) {
             const hidden = ctx.hiddenMode?.() === "include" ? [] : (ctx.hidden?.().ids ?? []);
             const recent = recentStickers(ctx.ownId() ?? null, hidden);
-            return { count: recent.length, recent };
+            // Until the index of the stickers sent is built, once per account, some of them may be missing.
+            return { count: recent.length, recent, ...(!stickerIndexReady() && { preparing: true }) };
         },
     },
     pack: {

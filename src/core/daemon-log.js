@@ -110,9 +110,15 @@ export function summarizeResult(result) {
         .join(" ");
 }
 
-/** The processor time this process has used, in ms: a stall that used little of it was waiting (a disk, a lock). */
+/** Whether the main thread's own processor time can be read (a later Node version than the oldest supported). */
+const OWN_THREAD = typeof process.threadCpuUsage === "function";
+
+/**
+ * The processor time this thread has used, in ms: a stall that used little of it was waiting (a disk, a lock). Where the
+ * Node version cannot tell it, that of the whole process with its worker threads, and the line says so.
+ */
 function cpuNow() {
-    const { user, system } = process.cpuUsage();
+    const { user, system } = OWN_THREAD ? process.threadCpuUsage() : process.cpuUsage();
     return (user + system) / 1000;
 }
 
@@ -175,7 +181,7 @@ export function startEventLoopMonitor({
             log(
                 `event loop was blocked for ${seconds(stall)}s${where ? ` while ${where}` : ""}: ` +
                     "socket pings and reads were not served in that time" +
-                    ` (processor ${seconds(spent)}s${h ? `, heap ${mb(h.used)} of ${mb(h.limit)} MB` : ""})`,
+                    ` (processor ${seconds(spent)}s${OWN_THREAD ? "" : " in all threads"}${h ? `, heap ${mb(h.used)} of ${mb(h.limit)} MB` : ""})`,
             );
         }
     };

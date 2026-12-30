@@ -50,6 +50,7 @@ function indexReady() {
  * @param {(line: string) => void} [o.log]
  * @param {URL|string} [o.workerUrl] - the builder's entry (tests may bring their own)
  * @param {number} [o.stepMs] - how long one step of the builder may run
+ * @param {number} [o.busyMs] - its first pause when another process holds the database
  * @returns {{ready: Promise<boolean>, queue: Promise<boolean>, gallery: Promise<boolean>, state: () => {state: string, phase?: string, done?: number, total?: number|null,
  *   error?: string}, stop: () => Promise<void>}}
  */
@@ -57,6 +58,7 @@ export function startSearchIndexBuilder({
     log = () => {},
     workerUrl = new URL("./search-index-worker.js", import.meta.url),
     stepMs,
+    busyMs,
 } = {}) {
     configureSearchIndex({ budgetMs: 0 });
     if (current) return current;
@@ -82,11 +84,17 @@ export function startSearchIndexBuilder({
     }
     const beat = startHeartbeat();
     const worker = new Worker(workerUrl, {
-        workerData: { db, heartbeat: beat.buffer, ...(Number.isFinite(stepMs) && { stepMs }) },
+        workerData: {
+            db,
+            heartbeat: beat.buffer,
+            ...(Number.isFinite(stepMs) && { stepMs }),
+            ...(Number.isFinite(busyMs) && { busyMs }),
+        },
     });
     worker.unref();
     // An index complete before this start: searches do not wait, only the other indexes are built.
     let status = searchDone ? { state: "ready" } : { state: "building", phase: "fold", done: 0, total: null };
+    let waited = false;
     let settle;
     const ready = new Promise((r) => {
         settle = r;
@@ -125,6 +133,9 @@ export function startSearchIndexBuilder({
                 `[media] the download queue's index could not be built (${m.queueError}); the queue is read without it`,
             );
             settleQueue(false);
+        } else if (m?.waiting) {
+            if (!waited) log("[search] the indexes wait: another process holds the message database");
+            waited = true;
         } else if (m?.stickersReady) {
             log("[media] the index of the stickers sent is built");
         } else if (m?.stickersError) {

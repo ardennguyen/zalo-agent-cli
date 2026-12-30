@@ -9,12 +9,12 @@
  */
 import { assertSandboxed } from "../helpers/sandbox.js";
 import { watchTurns } from "../helpers/loop-watch.js";
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { CONFIG_DIR, getAccountDbPath } from "../../src/core/credentials.js";
 import { conversationDetails, conversationFields, listMarks } from "../../src/core/conversation-list.js";
 import {
     buildStickerIndex,
@@ -31,12 +31,17 @@ import {
     readTogether,
     recordReadWatermark,
     setContactName,
+    setSyncState,
     stickerIndexReady,
     upsertThread,
 } from "../../src/core/db.js";
 import { describeWork, loopWorkMiddleware, statementsSoFar, takeWork, working } from "../../src/core/loop-work.js";
+import { withReactions } from "../../src/core/message-extras.js";
+import { withReceipts } from "../../src/core/message-receipts.js";
 import { readInSlices } from "../../src/core/read-slices.js";
 import { recentStickers } from "../../src/core/recent-stickers.js";
+import { resetSearchIndexBuilder, startSearchIndexBuilder } from "../../src/core/search-index.js";
+import { SQLITE_JOURNAL_ENV, openDatabase } from "../../src/core/sqlite.js";
 import { refreshAfterLoss } from "../../src/core/state-refresh.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 
@@ -210,6 +215,87 @@ describe("reading together", () => {
         assert.equal(db.inTransaction, false, "an error leaves nothing open");
     });
 
+    describe("with a second connection that sees only what is stored", () => {
+        const journal = process.env[SQLITE_JOURNAL_ENV];
+        let other;
+        let account = 1000000000000000950n;
+        beforeEach(() => {
+            process.env[SQLITE_JOURNAL_ENV] = "truncate";
+            const file = getAccountDbPath(String(account++));
+            db = initDb(file);
+            for (let i = 1; i <= 30; i++) put(i, "7");
+            other = openDatabase(file, { readonly: true });
+        });
+        afterEach(() => {
+            other.close();
+            if (journal === undefined) delete process.env[SQLITE_JOURNAL_ENV];
+            else process.env[SQLITE_JOURNAL_ENV] = journal;
+        });
+        const stored = (key) => other.prepare("SELECT value FROM sync_state WHERE key = ?").pluck().get(key);
+
+        it("a walk over rows left open does not keep the transaction, and later writes are stored", () => {
+            const rows = readTogether(() => {
+                const walk = db.prepare("SELECT * FROM messages").iterate();
+                walk.next();
+                return walk;
+            });
+            assert.equal(db.inTransaction, false);
+            assert.equal(rows.next().done, true, "the walk is over");
+            setSyncState("after", "1");
+            assert.equal(stored("after"), "1");
+        });
+
+        it("nor does a write tried while a walk is open", () => {
+            assert.throws(() =>
+                readTogether(() => {
+                    for (const row of db.prepare("SELECT * FROM messages").iterate())
+                        setSyncState("within", String(row.msgId));
+                }),
+            );
+            assert.equal(db.inTransaction, false);
+            setSyncState("after", "2");
+            assert.equal(stored("after"), "2");
+            assert.equal(stored("within"), undefined);
+        });
+
+        it("a write whose walk error is caught inside is told, and what follows it is stored", () => {
+            readTogether(() => {
+                try {
+                    for (const row of db.prepare("SELECT * FROM messages").iterate())
+                        setSyncState("within", String(row.msgId));
+                } catch {
+                    /* the caller goes on */
+                }
+                setSyncState("then", "3");
+            });
+            assert.equal(db.inTransaction, false);
+            assert.equal(stored("then"), "3");
+        });
+
+        it("the reads of a history page write nothing", () => {
+            const wrote = [];
+            const { prepare } = db;
+            db.prepare = (sql) => {
+                const stmt = prepare.call(db, sql);
+                if (!stmt.readonly) wrote.push(sql);
+                return stmt;
+            };
+            try {
+                const rows = [...newestMessages("7", 20)].map((m) => ({ ...m }));
+                withReceipts(withReactions(rows, { details: true, ownId: OWN }), {
+                    threadId: "7",
+                    ownId: OWN,
+                    details: true,
+                });
+                conversationFields([{ threadId: "7", type: "group" }], { ownId: OWN, marks: true });
+            } finally {
+                delete db.prepare;
+                db.prepare = prepare;
+            }
+            assert.deepEqual(wrote, []);
+        });
+    });
+
     it("slices end by time or by number, and none stays open over a pause", async () => {
         open();
         let clock = 0;
@@ -228,16 +314,42 @@ describe("reading together", () => {
 });
 
 describe("a name from the messages", () => {
-    it("is bounded for who wrote a lot, and prefers their own 1-1", () => {
+    it("is the newest one also of who wrote a lot, and the index alone says which messages to read", () => {
         open();
         db.transaction(() => {
-            for (let i = 1; i <= 600; i++) put(i, "9000", { senderId: "300", senderName: "Old" });
-            put(700, "300", { senderId: "300", senderName: "New" });
+            // The conversation whose id sorts first holds only the old name; so does their 1-1.
+            for (let i = 1; i <= 600; i++) put(i, "1000", { senderId: "300", senderName: "Old" });
+            put(650, "300", { senderId: "300", senderName: "Old" });
+            for (let i = 660; i <= 690; i++) put(i, "8000", { senderId: "300", senderName: "Between" });
+            put(695, "9000", { senderId: "300", senderName: "New" });
+            put(696, "9000", { senderId: "300", senderName: "" });
             put(701, "300", { senderId: OWN, senderName: "Me" });
             put(702, "9000", { senderId: "301", senderName: "First" });
             put(703, "9000", { senderId: "301", senderName: "Second" });
         })();
-        assert.equal(getStoredName("300"), "New");
+        const asked = [];
+        const { prepare } = db;
+        db.prepare = (sql) => {
+            asked.push(sql);
+            return prepare.call(db, sql);
+        };
+        try {
+            assert.equal(getStoredName("300"), "New");
+        } finally {
+            delete db.prepare;
+            db.prepare = prepare;
+        }
+        const choosing = asked.filter((sql) => /rowid AS r/.test(sql));
+        assert.equal(choosing.length, 3);
+        for (const sql of choosing) {
+            const bound = sql.includes("@id") ? [{ id: "300" }] : Array(sql.split("?").length - 1).fill("1");
+            const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...bound);
+            for (const { detail } of plan)
+                if (/^(SEARCH|SCAN) (m|messages)\b/.test(detail)) assert.match(detail, /USING COVERING INDEX/);
+        }
+        // Their newest message in the 1-1 wins where it is the newest of all.
+        put(800, "300", { senderId: "300", senderName: "Newest" });
+        assert.equal(getStoredName("300"), "Newest");
         assert.equal(getStoredName("301"), "Second", "the newest of all they wrote");
         assert.equal(getStoredName("302"), null);
         setContactName("300", "Contact");
@@ -268,6 +380,66 @@ describe("the index of the stickers each person sent", () => {
         assert.deepEqual(sent(), ["5", "2", "1"]);
     });
 
+    it("ordinary pictures take no place from the stickers", () => {
+        open();
+        put(1, "7", { type: "sticker", raw_data: sticker(1), senderId: OWN });
+        const pictures = () =>
+            db.transaction(() => {
+                for (let i = 2; i <= 400; i++)
+                    put(i, "7", { type: "photo", senderId: OWN, raw_data: { content: { params: '{"x":"a.webp"}' } } });
+            })();
+        pictures();
+        assert.deepEqual(sent(), ["1"]);
+        while (buildStickerIndex());
+        assert.deepEqual(sent(), ["1"]);
+    });
+
+    it("goes on where it was after the database was closed in the middle", () => {
+        open();
+        const file = db.name;
+        for (let i = 1; i <= 9; i++) put(i, "7", { type: "sticker", raw_data: sticker(i), senderId: OWN });
+        for (let i = 0; i < 4; i++) assert.equal(buildStickerIndex({ sliceRows: 2 }), true);
+        closeDb();
+        db = initDb(file);
+        assert.equal(stickerIndexReady(), false);
+        put(10, "7", { type: "sticker", raw_data: sticker(10), senderId: OWN });
+        let steps = 0;
+        while (buildStickerIndex({ sliceRows: 2 })) steps++;
+        assert.ok(steps <= 8, `${steps} more steps`);
+        assert.deepEqual(sent(), ["10", "9", "8", "7", "6", "5", "4", "3", "2", "1"]);
+    });
+
+    it("a database another process holds delays the builder and does not end it", { timeout: 60_000 }, async () => {
+        open();
+        for (let i = 1; i <= 5; i++) put(i, "7", { type: "sticker", raw_data: sticker(i), senderId: OWN });
+        db.exec("BEGIN IMMEDIATE");
+        let met;
+        const waits = new Promise((resolve) => (met = resolve));
+        const lines = [];
+        const builder = startSearchIndexBuilder({
+            busyMs: 20,
+            log: (line) => {
+                lines.push(line);
+                if (/another process holds/.test(line)) met();
+            },
+        });
+        const alive = setInterval(() => {}, 50); // the builder's thread keeps nothing alive
+        try {
+            await waits;
+            db.exec("COMMIT");
+            assert.equal(await builder.ready, true);
+            assert.equal(await builder.queue, true);
+            assert.equal(await builder.gallery, true);
+            assert.equal(stickerIndexReady(), true);
+            assert.deepEqual(sent(), ["5", "4", "3", "2", "1"]);
+            assert.ok(!lines.some((l) => /could not be built/.test(l)), lines.join("\n"));
+        } finally {
+            clearInterval(alive);
+            if (db.inTransaction) db.exec("COMMIT");
+            await resetSearchIndexBuilder();
+        }
+    });
+
     it("reads a few rows of an account that wrote many messages", async () => {
         open();
         db.transaction(() => {
@@ -280,12 +452,12 @@ describe("the index of the stickers each person sent", () => {
         assert.equal(result.length, 12);
         assert.equal(result[0].stickerId, "40");
         assert.equal(locks, 1);
-        assert.ok(statements <= 8, `${statements} statements`);
+        assert.ok(statements <= 12, `${statements} statements`);
         const plan = db
             .prepare(
-                "EXPLAIN QUERY PLAN SELECT msgId FROM message_stickers WHERE senderId = ? AND timestamp <= ? ORDER BY timestamp DESC, msgId DESC",
+                "EXPLAIN QUERY PLAN SELECT msgId FROM message_stickers WHERE senderId = ? AND picture = ? AND timestamp <= ? ORDER BY timestamp DESC, msgId DESC",
             )
-            .all(OWN, 1)
+            .all(OWN, 0, 1)
             .map((r) => r.detail)
             .join("; ");
         assert.match(plan, /SEARCH message_stickers USING PRIMARY KEY/);

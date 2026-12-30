@@ -328,6 +328,15 @@ describe("zalo_send_message", () => {
         assert.equal(no.structuredContent, undefined);
     });
 
+    it("a text whose request never left is not unsure, says so, and its id may be used again", async () => {
+        const t = tool({ fail: () => Object.assign(new Error("fetch failed"), { notSent: true }) });
+        const args = { threadId: "7", threadType: "dm", text: "hi", clientId: "x-9" };
+        const r = await t.call(args);
+        assert.match(r.content[0].text, /SEND_NOT_STARTED: .*fetch failed/);
+        assert.equal(r.structuredContent, undefined);
+        assert.match((await t.call(args)).content[0].text, /SEND_NOT_STARTED/, "tried again, not held for unsure");
+    });
+
     it("a hold that begins between two parts stops the rest, and the answer names what went", async () => {
         const t = tool({ heldAfter: 1 });
         const r = await t.call({ threadId: "7", threadType: "dm", format: "plain", text: "word ".repeat(1500) });

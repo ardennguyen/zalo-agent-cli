@@ -167,7 +167,7 @@ import {
     sentRequestsFrom,
     suggestionsFrom,
 } from "../core/friend-requests.js";
-import { ZaloApiError, errorCodeOf, isRefusal } from "../zalo/errors.js";
+import { ZaloApiError, errorCodeOf, isRefusal, neverSent } from "../zalo/errors.js";
 import { PHONE_SEARCH_LIMIT_CODES } from "../zalo/api/people.js";
 import { photoLimit } from "../zalo/photo-limit.js";
 import { watchClientIds } from "../zalo/send-watch.js";
@@ -2697,7 +2697,11 @@ export function registerTools(
                     });
                 } catch (e) {
                     console.error("[mcp-tools] zalo_send_message error:", e.message);
-                    const why = withUserIdHint(e, threadId, threadType);
+                    const said = withUserIdHint(e, threadId, threadType);
+                    const before = wordsOut || filesOut.length || e?.sent?.length || e?.partial?.message;
+                    // Certain only when nothing of the message went before the request that never left.
+                    const nothing = neverSent(e) && !before && !e?.partial?.attachment?.length;
+                    const why = nothing ? `SEND_NOT_STARTED: ${said}` : said;
                     // What went out before the failure is the agent's own all the same: its echo is not news to it.
                     const out = wordsOut ?? (e?.sent ?? []).map((r) => idsOfAnswer(r?.message ?? r));
                     attempt?.failed(e, out.length + filesOut.length);

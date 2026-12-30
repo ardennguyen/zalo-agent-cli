@@ -15,13 +15,15 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   data on a network file system, where every statement outside a transaction locks the file over the network.
   `zalo_list_conversations` over all of 5,000 conversations made 23,750 of them in one go; it now takes the lock about 30
   times, in slices with the loop free in between. The last stickers an account sent were found by reading every message it
-  ever sent: they have an index of their own now, built once in the background, in short steps. The name of a person known
-  only from messages no longer takes a read of all they wrote (of somebody with more than 200 messages, the name carried by
-  their newest message in the 1-1, or by one of those 200). The read state asked again after Zalo dropped part of a queue is
+  ever sent: they have an index of their own now, built once in the background, in short steps (`preparing: true` in the
+  answer of `zalo_sticker` `recent` until then: some may be missing). The name of a person known only from messages no longer
+  takes a read of all they wrote. The read state asked again after Zalo dropped part of a queue is
   read in slices too. All while the loop stood still, answers from Zalo were thrown away.
 - **A request to Zalo no longer fails because this process itself stood still past its 10 seconds**: an answer that came
-  meanwhile is read. A body cut off by the time limit is reported as a timeout, not as "Failed to parse response data".
-  Nothing is sent twice.
+  meanwhile is read, and a request that could leave only then has its whole time from that moment. A body cut off by the
+  time limit is reported as a timeout, not as "Failed to parse response data". Nothing is sent twice.
+- **A message whose request never left this machine** (no connection to Zalo) is reported as `SEND_NOT_STARTED` and no longer
+  as `unsure`, and its `clientId` may be used again.
 - **`zalo_coverage` over MCP** failed for a client that checks answers: its `unknown` is a list of sentences, and the
   output schema said objects.
 - **Messages Zalo withholds between two stored stretches of a group are told.** Where Zalo serves nothing older than this
@@ -32,7 +34,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 #### Changed
 
 - The log line of a blocked event loop names the tools and jobs that ran, their statements, the time in the database and
-  the processor time used. Never an argument, an id or content.
+  the processor time of the main thread (of all threads where Node cannot tell it apart). Never an argument, an id or content.
 
 ## [4.10.2] — 2026-12-30
 

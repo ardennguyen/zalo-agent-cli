@@ -983,6 +983,17 @@ export function clearSyncState(key) {
     return db.prepare("DELETE FROM sync_state WHERE key = ?").run(key);
 }
 
+/**
+ * The keys of `sync_state` that begin so.
+ *
+ * @param {string} prefix - a fixed one of ours
+ * @returns {string[]}
+ */
+export function syncStateKeys(prefix) {
+    if (!db) throw new Error("Database not initialized");
+    return db.prepare("SELECT key FROM sync_state WHERE key GLOB ? || '*'").pluck().all(prefix);
+}
+
 /** Record a window of time we may have missed messages in (reason: e.g.
  * "startup-gap", "reconnect-gap", "manual"). Returns the new gap's id. */
 export function recordSyncGap(fromTs, toTs, reason) {
@@ -2148,7 +2159,8 @@ const STICKER_TYPES = Object.freeze(["sticker", "gif", "photo"]);
 const mayBeSticker = (p) =>
     `(${p}.type IN ('sticker', 'gif') OR (${p}.type = 'photo' AND instr(${p}.raw_data, 'webp') > 0))`;
 const stickerEntries = (p, from) =>
-    `SELECT COALESCE(${p}.senderId, ''), COALESCE(${p}.timestamp, 0), ${p}.msgId ${from} ${p}.msgId IS NOT NULL ` +
+    `SELECT COALESCE(${p}.senderId, ''), ${p}.type = 'photo', COALESCE(${p}.timestamp, 0), ${p}.msgId ${from} ` +
+    `${p}.msgId IS NOT NULL ` +
     `AND ${mayBeSticker(p)}`;
 let stickerIndexGen = -1;
 
@@ -2180,7 +2192,7 @@ export function buildStickerIndex({ sliceRows = 200 } = {}) {
     const at = /^(\d+):(\d+)$/.exec(getSyncState("stickerIndexCursor") ?? "");
     if (!at) {
         const remove =
-            "DELETE FROM message_stickers WHERE senderId = COALESCE(old.senderId, '') " +
+            "DELETE FROM message_stickers WHERE senderId = COALESCE(old.senderId, '') AND picture = (old.type = 'photo') " +
             "AND timestamp = COALESCE(old.timestamp, 0) AND msgId = old.msgId;";
         const add =
             remove.replaceAll("old.", "new.") + ` INSERT INTO message_stickers ${stickerEntries("new", "WHERE")};`;
@@ -2188,8 +2200,8 @@ export function buildStickerIndex({ sliceRows = 200 } = {}) {
         db.transaction(() => {
             db.exec(`
                 CREATE TABLE IF NOT EXISTS message_stickers (
-                    senderId TEXT NOT NULL, timestamp INTEGER NOT NULL, msgId TEXT NOT NULL,
-                    PRIMARY KEY (senderId, timestamp, msgId)
+                    senderId TEXT NOT NULL, picture INTEGER NOT NULL, timestamp INTEGER NOT NULL, msgId TEXT NOT NULL,
+                    PRIMARY KEY (senderId, picture, timestamp, msgId)
                 ) WITHOUT ROWID;
                 CREATE TRIGGER IF NOT EXISTS message_stickers_ai AFTER INSERT ON messages
                 WHEN ${mayBeSticker("new")} BEGIN ${add} END;
@@ -2225,35 +2237,37 @@ export function buildStickerIndex({ sliceRows = 200 } = {}) {
 }
 
 /** Rows read at a time by {@link sentStickerRows}. */
-const STICKER_PAGE = 24;
+const STICKER_PAGE = 12;
 
 /**
- * The cached messages of one sender that may be a sticker or a GIF, newest first, read a few at a time. Until their
- * index is built ({@link buildStickerIndex}) only those among the last stored ones of each type are found, so it is
- * short on any account.
+ * The cached messages of one sender that may be a sticker or a GIF, newest first, read a few at a time: the stickers and
+ * GIFs, or the pictures, of which few are one, so that they take no place from the others. Until their index is built
+ * ({@link buildStickerIndex}, {@link stickerIndexReady}) only those among the last stored ones of all senders are found.
  *
  * @param {string} senderId
- * @param {number} most - how many at most
+ * @param {{pictures: boolean, most: number}} o - `most`: how many at most
  * @returns {Generator<object>}
  */
-export function* sentStickerRows(senderId, most) {
+export function* sentStickerRows(senderId, { pictures, most }) {
     if (!db) throw new Error("Database not initialized");
     const sender = String(senderId);
     if (!stickerIndexReady()) {
         const last = db.prepare("SELECT * FROM messages WHERE type = ? ORDER BY rowid DESC LIMIT ?");
-        const rows = STICKER_TYPES.flatMap((t) => last.all(t, most)).filter((m) => String(m.senderId) === sender);
+        const rows = STICKER_TYPES.filter((t) => (t === "photo") === pictures)
+            .flatMap((t) => last.all(t, most))
+            .filter((m) => String(m.senderId) === sender);
         yield* rows.sort((a, b) => b.timestamp - a.timestamp || (a.msgId < b.msgId ? 1 : -1)).slice(0, most);
         return;
     }
     // The message has the last word, as in galleryRows.
     const page = db.prepare(
         `SELECT m.*, s.timestamp AS at FROM message_stickers AS s CROSS JOIN messages AS m ON m.msgId = s.msgId
-         WHERE s.senderId = ? AND s.timestamp <= ? AND (s.timestamp < ? OR s.msgId < ?)
+         WHERE s.senderId = ? AND s.picture = ? AND s.timestamp <= ? AND (s.timestamp < ? OR s.msgId < ?)
          AND m.senderId = s.senderId AND ${mayBeSticker("m")} ORDER BY s.timestamp DESC, s.msgId DESC LIMIT ?`,
     );
     let from = [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, ""];
     for (let left = most; left > 0; left -= STICKER_PAGE) {
-        const rows = page.all(sender, ...from, STICKER_PAGE);
+        const rows = page.all(sender, pictures ? 1 : 0, ...from, STICKER_PAGE);
         for (const { at, ...row } of rows.slice(0, left)) {
             yield row;
             from = [at, at, String(row.msgId)];
@@ -5132,13 +5146,16 @@ export function getDisplayName(userId) {
     return preferredNameFor(id) ?? getStoredName(id);
 }
 
-/** How many of a sender's messages {@link getStoredName} reads for a name. */
+/** How many of a sender's messages {@link getStoredName} reads for a name; conversations and messages in each of them. */
 const NAME_ROWS = 200;
+const NAME_THREADS = 2000;
+const NAME_ROWS_EACH = 20;
 
 /**
- * The name this cache holds for a user without the owner's alias: `contacts`, else the `senderName` a message of theirs
- * carried: the newest of their 1-1, else the newest of the first {@link NAME_ROWS} (reading them all took seconds for
- * who wrote tens of thousands). Null when the uid has never been seen.
+ * The name this cache holds for a user without the owner's alias: `contacts`, else the newest `senderName` (the name
+ * a message carried). Null when the uid has never been seen. Of who wrote more than {@link NAME_ROWS} messages, those are
+ * looked at that were stored last, over all their conversations, and the newest of their 1-1: reading them all took
+ * seconds. Which ones is told by the index alone.
  *
  * @param {string|number} userId
  * @returns {string|null}
@@ -5150,17 +5167,38 @@ export function getStoredName(userId) {
     const contact = db.prepare("SELECT name FROM contacts WHERE userId = ?").get(id);
     if (contact?.name) return contact.name;
 
-    // Of somebody with a 1-1 here, the name their newest message in it carried.
-    const own = db
-        .prepare("SELECT senderId, senderName FROM messages WHERE threadId = ? ORDER BY timestamp DESC LIMIT 50")
-        .iterate(id);
-    for (const r of own) if (r.senderName && String(r.senderId) === id) return r.senderName;
-    // No index gives one sender's messages by time, so only so many are read: all of most people's.
-    const seen = db
-        .prepare("SELECT senderName, timestamp FROM messages WHERE senderId = ? LIMIT ?")
-        .all(id, NAME_ROWS)
-        .filter((r) => r.senderName);
-    return seen.reduce((a, b) => (a && a.timestamp >= b.timestamp ? a : b), null)?.senderName ?? null;
+    let rowids = db
+        .prepare("SELECT rowid AS r FROM messages WHERE senderId = ? LIMIT ?")
+        .all(id, NAME_ROWS + 1)
+        .map((x) => x.r);
+    if (rowids.length > NAME_ROWS) {
+        // The index holds the sender, the conversation and the rowid: from one conversation to the next by a seek each.
+        rowids = db
+            .prepare(
+                `WITH RECURSIVE t(id) AS (
+                   SELECT MIN(threadId) FROM messages WHERE senderId = @id
+                   UNION ALL
+                   SELECT (SELECT MIN(threadId) FROM messages WHERE senderId = @id AND threadId > t.id)
+                   FROM t WHERE t.id IS NOT NULL LIMIT ${NAME_THREADS})
+                 SELECT m.rowid AS r FROM t CROSS JOIN messages AS m INDEXED BY idx_messages_sender_thread
+                 ON m.senderId = @id AND m.threadId = t.id AND m.rowid IN (
+                   SELECT rowid FROM messages WHERE senderId = @id AND threadId = t.id
+                   ORDER BY rowid DESC LIMIT ${NAME_ROWS_EACH})
+                 ORDER BY m.rowid DESC LIMIT ${NAME_ROWS}`,
+            )
+            .all({ id })
+            .map((x) => x.r);
+        const own = db.prepare("SELECT rowid AS r FROM messages WHERE threadId = ? ORDER BY timestamp DESC LIMIT 50");
+        rowids.push(...own.all(id).map((x) => x.r));
+    }
+    return (
+        db
+            .prepare(
+                `SELECT m.senderName FROM json_each(?) AS j CROSS JOIN messages AS m ON m.rowid = j.value
+                 WHERE m.senderId = ? AND m.senderName <> '' ORDER BY m.timestamp DESC LIMIT 1`,
+            )
+            .get(JSON.stringify(rowids), id)?.senderName ?? null
+    );
 }
 
 /**

@@ -9,7 +9,7 @@ import { messageDetails, photoStickerOf, stickerOfRow } from "./message-extras.j
 /** How many Zalo keeps in that tab. */
 export const RECENT_STICKERS = 12;
 
-/** How many of the account's own messages that may be one are looked through. */
+/** How many own messages are looked through: stickers and GIFs, and pictures, of which few are stickers. */
 const LOOK_BACK = 300;
 
 /** A sticker that went as a picture, or null for any other picture. */
@@ -60,7 +60,9 @@ export function recentStickers(ownId, excludeThreadIds = []) {
 
 /** The account's own messages carry its id, or 0 when they came from the live connection: both, newest first. */
 function* ownStickerRows(ownId) {
-    const walks = ["0", ownId].filter(Boolean).map((id) => sentStickerRows(id, LOOK_BACK));
+    const walks = ["0", ownId]
+        .filter(Boolean)
+        .flatMap((id) => [false, true].map((pictures) => sentStickerRows(id, { pictures, most: LOOK_BACK })));
     const heads = walks.map((w) => w.next().value);
     for (;;) {
         const next = heads.reduce((a, h, i) => (h && (a < 0 || h.timestamp > heads[a].timestamp) ? i : a), -1);

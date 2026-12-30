@@ -19,7 +19,7 @@ before(() => {
     keepAlive = setInterval(() => {}, 25);
 });
 after(() => clearInterval(keepAlive));
-import { ZaloApiError } from "../../src/zalo/errors.js";
+import { ZaloApiError, isRefusal } from "../../src/zalo/errors.js";
 import { sealSession } from "../../src/zalo/kernel/cipher.js";
 import { cookieHeader, loadJar } from "../../src/zalo/kernel/cookies.js";
 import {
@@ -359,6 +359,69 @@ describe("httpRequest: timeout", () => {
         } finally {
             await worker.terminate();
         }
+    });
+
+    /** A server in another thread that notes when each request comes and answers after `ms`. */
+    const slow = async (ms, fn) => {
+        const worker = new Worker(
+            `const { parentPort } = require("node:worker_threads");
+             const s = require("node:http").createServer((q, r) => setTimeout(() => r.end("{}"), ${ms}));
+             s.listen(0, "127.0.0.1", () => parentPort.postMessage(s.address().port));`,
+            { eval: true },
+        );
+        try {
+            const port = await new Promise((resolve) => worker.once("message", resolve));
+            const { ctx } = session();
+            ctx.options.polyfill = globalThis.fetch;
+            await fn(ctx, `http://127.0.0.1:${port}`);
+        } finally {
+            await worker.terminate();
+        }
+    };
+
+    it("a request that leaves only after a stall has its whole time for the answer", async () => {
+        await slow(2600, async (ctx, url) => {
+            // Longer than the grace for an answer that lies ready; the connection is not open yet when the loop stops.
+            const asked = httpRequest(ctx, `${url}/a`, { method: "POST", body: "x=1", timeoutMs: 4000 });
+            await Promise.resolve();
+            stall(4800);
+            assert.equal((await asked).status, 200);
+        });
+    });
+
+    it("an error says whether the request had left", async () => {
+        const { ctx } = session();
+        ctx.options.polyfill = globalThis.fetch;
+        const { createServer } = await import("node:net");
+        const taken = createServer().listen(0, "127.0.0.1");
+        await new Promise((resolve) => taken.once("listening", resolve));
+        const { port } = taken.address();
+        await new Promise((resolve) => taken.close(resolve));
+        const post = { method: "POST", body: "x=1" };
+        await assert.rejects(httpRequest(ctx, `http://127.0.0.1:${port}/a`, post), (e) => {
+            assert.equal(e.notSent, true, "refused before anything was written");
+            assert.equal(isRefusal(e), true);
+            return true;
+        });
+        await slow(5000, async (own, url) => {
+            await assert.rejects(httpRequest(own, `${url}/a`, { ...post, timeoutMs: 300 }), (e) => {
+                assert.equal(e.timeout, true);
+                assert.match(e.message, /did not answer/);
+                assert.equal(e.notSent, undefined);
+                assert.equal(isRefusal(e), false, "Zalo may have taken it");
+                return true;
+            });
+        });
+        // A connection that never comes about: made slow by hand, for no address is silent on every network.
+        const { Agent, fetch: fetchOf } = await import("undici");
+        const dispatcher = new Agent({ connect: () => {} });
+        ctx.options.polyfill = (u, init) => fetchOf(u, { ...init, dispatcher });
+        await assert.rejects(httpRequest(ctx, "http://h.zalo.invalid/api/x", { ...post, timeoutMs: 100 }), (e) => {
+            assert.equal(e.timeout, true);
+            assert.equal(e.notSent, true);
+            assert.match(e.message, /could not be reached .* not sent: \/api\/x/);
+            return true;
+        });
     });
 
     it("one that never comes is still a timeout after a stall", async () => {

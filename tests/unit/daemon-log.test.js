@@ -195,7 +195,10 @@ describe("startEventLoopMonitor", () => {
         });
         time.advance(1000 + 4_000);
         mon.tick();
-        assert.match(lines[0], /not served in that time \(processor \d+\.\ds, heap 1900 of 2048 MB\)$/);
+        assert.match(
+            lines[0],
+            /not served in that time \(processor \d+\.\ds( in all threads)?, heap 1900 of 2048 MB\)$/,
+        );
         mon.stop();
     });
 });
@@ -229,7 +232,7 @@ describe("a stall's line", () => {
         assert.equal(lines.length, 1);
         assert.match(
             lines[0],
-            /blocked for 12\.0s while the boards stage was running, running zalo_list_conversations \(12000 statements, 11\.8 s in the database, 12\.0 s at a stretch\), most often SELECT messages \(12000 times\): .*\(processor 1\.5s\)$/,
+            /blocked for 12\.0s while the boards stage was running, running zalo_list_conversations \(12000 statements, 11\.8 s in the database, 12\.0 s at a stretch\), most often SELECT messages \(12000 times\): .*\(processor 1\.5s( in all threads)?\)$/,
         );
         assert.doesNotMatch(lines[0], /earlier/);
     });

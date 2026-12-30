@@ -15,7 +15,7 @@
  * go within the usual wait, so a write waits as long as it always did.
  */
 import { performance } from "node:perf_hooks";
-import { noteStatement, noteTransaction } from "./loop-work.js";
+import { noteStatement, noteTime, noteTransaction } from "./loop-work.js";
 
 /** The first wait of a daemon's write, and the longest its loop stands still for a held database at a stretch. */
 export const DAEMON_WRITE_WAIT_MS = 2000;
@@ -102,10 +102,33 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
     };
 
     let reading = false;
-    /** The end of a {@link read}'s transaction; a storage error may have ended it already. */
+    /** The walks over rows (`iterate`) begun inside a {@link read} and not at their end. */
+    const walks = new Set();
+    /**
+     * End a {@link read}'s transaction before a write in it; a storage error may have ended it already. It throws while a
+     * walk is open, where no write is possible either: the transaction then stays the read's, which ends it.
+     */
     const endRead = () => {
-        reading = false;
         if (db.inTransaction) exec.call(db, "COMMIT");
+        reading = false;
+    };
+    /** Leave no transaction behind, whatever `fn` did: the next write would be part of it, and never be stored. */
+    const closeRead = () => {
+        for (const walk of [...walks]) {
+            try {
+                walk.return?.();
+            } catch {
+                /* the transaction's end says whether it still stands in the way */
+            }
+        }
+        walks.clear();
+        try {
+            endRead();
+        } catch {
+            // Nothing was written in it, so nothing is lost with it.
+            if (db.inTransaction) exec.call(db, "ROLLBACK");
+            reading = false;
+        }
     };
     const read = (fn) => {
         if (db.inTransaction) return fn();
@@ -119,7 +142,7 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
         try {
             return fn();
         } finally {
-            if (reading) endRead();
+            if (reading) closeRead();
         }
     };
 
@@ -192,7 +215,25 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
         const iterate = stmt.iterate;
         stmt.iterate = function (...args) {
             noteStatement(sql, { alone: !db.inTransaction });
-            return iterate.apply(stmt, args);
+            const rows = iterate.apply(stmt, args);
+            const step = (fn) => {
+                const from = performance.now();
+                try {
+                    const r = fn();
+                    if (r.done) walks.delete(rows);
+                    return r;
+                } finally {
+                    noteTime(performance.now() - from);
+                }
+            };
+            if (reading) walks.add(rows);
+            return {
+                next: () => step(() => rows.next()),
+                return: (value) => step(() => ({ ...rows.return(), done: true, value })),
+                [Symbol.iterator]() {
+                    return this;
+                },
+            };
         };
         return stmt;
     };

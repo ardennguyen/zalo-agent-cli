@@ -10,11 +10,12 @@ import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { getMessages, initDb, purgeMessagesThrough } from "../../src/core/db.js";
+import { getMessages, initDb, markMessageRecalled, purgeMessagesThrough, recordSyncGap } from "../../src/core/db.js";
 import { galleryPage, resetGalleries } from "../../src/core/gallery.js";
 import { cachedAround } from "../../src/core/history-fetch.js";
 import { REFUSED_MS, holeAbove, holeBelow, holesOf } from "../../src/core/history-holes.js";
 import { storeHistoryMessage } from "../../src/core/live-store.js";
+import { recordRestoreSuccess } from "../../src/core/sync-v2/index.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { installFakeZalo, loginFake } from "./fake-zalo-session.js";
 
@@ -357,8 +358,20 @@ describe("reading on from an old message", () => {
             assert.match(again.note, /Zalo withholds those between/);
             assert.equal(calls().length, 0);
             assert.equal((await read({ before: tsAt(64), limit: 5 })).note, undefined, "only at that place");
-            // A sync from the phone brought them: a stretch like any other.
+            // One message that comes by itself fills nothing: both sides of it are told.
+            cache(70, 70);
+            const both = await read({ before: tsAt(90), limit: 10, scan: 0 });
+            assert.equal(both.note.match(/ and between /g).length, 1);
+            // Nor does the removal of the message at the edge.
+            markMessageRecalled(idAt(64), Date.now(), { reason: "delete-for-me" });
+            assert.match((await read({ before: tsAt(90), limit: 10, scan: 0 })).note, /Zalo withholds those between/);
+            // A sync that did not reach back so far says nothing of it.
+            recordRestoreSuccess({ from: tsAt(80) }, { now: tsAt(200) });
+            assert.match((await read({ before: tsAt(90), limit: 10, scan: 0 })).note, /Zalo withholds those between/);
+            // One that did brought them: a stretch like any other, also after a later short one.
             cache(65, 89);
+            recordRestoreSuccess({ from: tsAt(10) }, { now: tsAt(300) });
+            recordRestoreSuccess({ from: tsAt(290) }, { now: tsAt(400) });
             const whole = await read({ around: idAt(90), limit: 11, scan: 0 });
             assert.deepEqual([numbers(whole), whole.note], [range(85, 95), undefined]);
         });
@@ -378,6 +391,24 @@ describe("reading on from an old message", () => {
         const older = await read({ before: tsAt(90), limit: 5 });
         assert.deepEqual(numbers(older), range(16, 20));
         assert.match(older.note, /Zalo withholds those between/);
+    });
+
+    it("where this device was connected, a page cut at this login leaves no hole, but where it was not", async () => {
+        const live = (from, to) => {
+            for (const n of range(from, to))
+                storeHistoryMessage({ threadId: GID, type: 1, data: row(n, GID) }, { src: "listen" });
+        };
+        fake.route("/api/cm/rgetv2", () => page(range(90, 95), { isFiltered: 1 }));
+        live(10, 20);
+        live(90, 100);
+        assert.deepEqual(numbers(await read({ around: idAt(92), limit: 11 })), [18, 19, 20, ...range(90, 97)]);
+        assert.deepEqual(holesOf(GID), []);
+        recordSyncGap(tsAt(30), tsAt(40), "startup-gap");
+        await read({ around: idAt(92), limit: 11 });
+        assert.deepEqual(
+            holesOf(GID).map((h) => [h.from.id, h.to.id]),
+            [[idAt(20), idAt(90)]],
+        );
     });
 
     it("a hole ends with the messages it began at", async () => {

@@ -575,6 +575,8 @@ export function classifyLiveMessage(data) {
             urgency: Number(data?.specialMsgType) || undefined,
             // 0: Zalo does not count this message as unread. Kept only then.
             countUnread: isZero(data?.paramsExt?.countUnread) ? 0 : undefined,
+            // Where Zalo lists an Official Account whose message this is (src/core/conversation-list.js `officialPlace`).
+            topOut: frameNumber(data?.topOut),
             // A seen or delivered receipt names its message by these three, and
             // they exist nowhere but on the socket frame: a receipt echoes them
             // back verbatim (e.g. `"st":3,"at":9,"cmd":501`), and `at`

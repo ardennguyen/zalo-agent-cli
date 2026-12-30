@@ -646,6 +646,8 @@ function openAndUpgrade(dbPath, freeFirst) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS user_profile_types (userId TEXT PRIMARY KEY, type INTEGER NOT NULL, updatedAt INTEGER)",
     );
+    // An Official Account's own word on its place in the list, `oaInfo.group_msg` (./conversation-list.js).
+    addColumn("user_profile_types", "groupMsg INTEGER");
     // The picture's address of each user (bare id) and group (`g<id>`), as the last read that carried it gave it
     // (./pictures.js). Kept by daemons.
     db.exec("CREATE TABLE IF NOT EXISTS profile_pictures (id TEXT PRIMARY KEY, url TEXT NOT NULL, updatedAt INTEGER)");
@@ -5105,6 +5107,31 @@ export function getUserProfileTypes() {
     if (!db) throw new Error("Database not initialized");
     const rows = db.prepare("SELECT userId, type FROM user_profile_types").all();
     return new Map(rows.map((r) => [String(r.userId), Number(r.type)]));
+}
+
+/**
+ * Write the `group_msg` Official Accounts' profiles gave, beside their type.
+ *
+ * @param {Map<string, number>} changes
+ */
+export function writeOfficialGroupMsg(changes) {
+    if (!db) throw new Error("Database not initialized");
+    if (!changes?.size) return;
+    const put = db.prepare("UPDATE user_profile_types SET groupMsg = ? WHERE userId = ?");
+    db.transaction(() => {
+        for (const [id, value] of changes) put.run(value, String(id));
+    })();
+}
+
+/**
+ * The `group_msg` of the Official Accounts whose profile gave one.
+ *
+ * @returns {Map<string, number>}
+ */
+export function getOfficialGroupMsg() {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db.prepare("SELECT userId, groupMsg FROM user_profile_types WHERE groupMsg IS NOT NULL").all();
+    return new Map(rows.map((r) => [String(r.userId), Number(r.groupMsg)]));
 }
 
 /**

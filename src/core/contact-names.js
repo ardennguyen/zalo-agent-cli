@@ -29,6 +29,7 @@ import {
     getUserAliases,
     getUserContactNames,
     getUserProfileNames,
+    getOfficialGroupMsg,
     getUserProfileTypes,
     isDbOpen,
     replaceUserAliases,
@@ -36,6 +37,7 @@ import {
     upsertThread,
     writeUserContactNames,
     writeUserProfileNames,
+    writeOfficialGroupMsg,
     writeUserProfileTypes,
 } from "./db.js";
 import { noteGroupMembers } from "./group-picture.js";
@@ -64,6 +66,7 @@ const book = {
     profiles: new Map(),
     profilesLoaded: false,
     types: new Map(),
+    groupMsg: new Map(),
     typesLoaded: false,
 };
 const listeners = new Set();
@@ -84,12 +87,14 @@ function current() {
         book.profiles = new Map();
         book.profilesLoaded = false;
         book.types = new Map();
+        book.groupMsg = new Map();
         book.typesLoaded = false;
     }
     if (!book.typesLoaded && isDbOpen()) {
         try {
             book.types = getUserProfileTypes();
             book.typesLoaded = true;
+            book.groupMsg = getOfficialGroupMsg();
         } catch {
             /* an older database without the table yet: filled by the next profile read */
         }
@@ -225,6 +230,15 @@ export function profileTypeFor(uid) {
 }
 
 /**
+ * What an Official Account's profile says about its place in the list (`oaInfo.group_msg`; 0: among the other
+ * conversations), or null when no profile read said.
+ *
+ * @param {string|number|null} uid
+ * @returns {number|null}
+ */
+export const officialGroupMsg = (uid) => current().groupMsg.get(String(uid ?? "")) ?? null;
+
+/**
  * The name this account knows a user by, as Zalo shows it: the owner's alias, else the contact name, else null (the
  * caller then uses the user's own name).
  *
@@ -254,12 +268,15 @@ export function noteProfiles(profiles) {
     const shown = new Map();
     const own = new Map();
     const types = new Map();
+    const groupMsg = new Map();
     const pictures = [];
     for (const [uid, p] of entries) {
         if (uid === undefined || uid === null || uid === "" || !p || typeof p !== "object") continue;
         const id = String(uid);
         if (p.avatar !== undefined) pictures.push([id, p.avatar]);
         if (Number.isInteger(p.type) && b.types.get(id) !== p.type) types.set(id, p.type);
+        const place = p.oaInfo?.group_msg;
+        if (/^\d+$/.test(String(place ?? "")) && b.groupMsg.get(id) !== Number(place)) groupMsg.set(id, Number(place));
         const displayName = str(p.displayName) ?? str(p.display_name) ?? str(p.dName) ?? str(p.dpn);
         const zaloName = str(p.zaloName) ?? str(p.zalo_name);
         const held = b.profiles.get(id);
@@ -285,6 +302,16 @@ export function noteProfiles(profiles) {
         if (b.persist && isDbOpen()) {
             try {
                 writeUserProfileTypes(types);
+            } catch {
+                /* the in-memory book still serves this process */
+            }
+        }
+    }
+    if (groupMsg.size) {
+        for (const [id, value] of groupMsg) b.groupMsg.set(id, value);
+        if (b.persist && isDbOpen()) {
+            try {
+                writeOfficialGroupMsg(groupMsg);
             } catch {
                 /* the in-memory book still serves this process */
             }
@@ -793,6 +820,7 @@ export function resetAliasBook() {
     book.profiles = new Map();
     book.profilesLoaded = false;
     book.types = new Map();
+    book.groupMsg = new Map();
     book.typesLoaded = false;
     listeners.clear();
     contactListeners.clear();

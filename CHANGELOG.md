@@ -42,6 +42,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **`phoneCall.sim: true`** on a call made over the phone's own line, not over Zalo.
 - **Who deleted a message for everyone** is told for messages from the phone too: `removed: "delete-for-everyone"` with
   `removedBy`, where Zalo's line names them.
+- **What Zalo says about an Official Account's place in the list:** `officialAccount: {groupMsg, topOut}` on its row in
+  `zalo_list_conversations` with `include: ["state"]` (`conv recent --state`), for an app to keep promotion apart as Zalo
+  does. Nothing is left out here. `topOut` is known from messages received live from now on.
 - **Who shares a zCloud plan** and the space each person uses: `zcloud.family` in `account status --json` and the read
   `account-status` (`owner`, `members` with `userId`, `name`, `avatar`, `usedBytes`, `accepted`, `totalBytes`,
   `usedBytes`; null when the plan is not shared). Not yet seen for an account with a family plan.

@@ -12,12 +12,13 @@ import { getGroupInfoWatched } from "../../src/core/group-exit.js";
 import { notePictures, pictureOf } from "../../src/core/pictures.js";
 import { listMarks } from "../../src/core/conversation-list.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { closeDb, initDb, upsertThread } from "../../src/core/db.js";
+import { closeDb, initDb, insertMessage, upsertThread } from "../../src/core/db.js";
 import { isOAProfile } from "../../src/core/last-online.js";
 import { JOIN_MS, onNamesLearned, resetAskedNames } from "../../src/core/stored-names.js";
 import { strangerWarning } from "../../src/core/stranger-rank.js";
 import { rememberFriends, sendTyping } from "../../src/core/typing.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
+import { classifyLiveMessage } from "../../src/zalo/transfer-sync/message-types.js";
 import { ZaloApiError } from "../../src/zalo/errors.js";
 import { resetLookupCoolDown } from "../../src/zalo/custom/user-info.js";
 
@@ -177,12 +178,40 @@ describe("neither friend nor stranger", () => {
         learn();
         const marks = (threadId) => listMarks({ threadId, type: "dm" }, { ownId: OWN, api });
         assert.deepEqual(marks(SELF_CHAT), { accountKind: "myDocuments" });
-        assert.deepEqual(marks(PAGE), { accountKind: "official" });
-        assert.deepEqual(marks(VERIFIED), { accountKind: "official", accountVerified: true });
+        const place = { officialAccount: { groupMsg: null, topOut: null } };
+        assert.deepEqual(marks(PAGE), { accountKind: "official", ...place });
+        assert.deepEqual(marks(VERIFIED), { accountKind: "official", accountVerified: true, ...place });
         assert.deepEqual(marks(BOT), { accountKind: "bot" });
         assert.deepEqual(marks("zb:shop:77"), {});
         assert.deepEqual(marks(PERSON), { accountKind: "person", isFriend: false });
         assert.deepEqual(marks(UNKNOWN), { isFriend: false });
+    });
+
+    it("a row of an Official Account says what Zalo tells of its place in the list", () => {
+        setAliasPersistence(true);
+        learn();
+        noteProfiles([{ ...profile(PAGE, 1), oaInfo: { group_msg: 1 } }]);
+        // A shorter profile, as a friend list gives it, takes nothing back.
+        noteProfiles([profile(PAGE, 1)]);
+        const said = () => listMarks({ threadId: PAGE, type: "dm" }, { ownId: OWN, api: session() }).officialAccount;
+        const store = (n, senderId, topOut) =>
+            insertMessage({
+                msgId: String(9000 + n),
+                threadId: PAGE,
+                senderId,
+                text: "news",
+                type: "text",
+                timestamp: 1_750_000_000_000 + n,
+                raw_data: classifyLiveMessage({ msgType: "webchat", content: "news", topOut }).raw,
+            });
+        assert.deepEqual(said(), { groupMsg: 1, topOut: null });
+        store(1, PAGE, "1");
+        store(2, OWN, "0");
+        assert.deepEqual(said(), { groupMsg: 1, topOut: 1 }, "the account's own message says nothing of it");
+        store(3, PAGE, "0");
+        assert.deepEqual(said(), { groupMsg: 1, topOut: 0 });
+        reopen();
+        assert.deepEqual(said(), { groupMsg: 1, topOut: 0 }, "kept with the account");
     });
 
     it("typing goes to the three, to an Official Account and a bot as to a page; still not to a stranger", async () => {

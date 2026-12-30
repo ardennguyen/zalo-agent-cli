@@ -266,6 +266,41 @@ describe("whose the ids are", () => {
         assert.equal(userOfOpaqueId(id(A)), BEN);
     });
 
+    it("a group whose members could not be read is read again after a pause, not for ever", async () => {
+        putCopy(1, { tag: id(A), author: null });
+        while (noteStoredOpaqueIds());
+        let clock = TS;
+        let read = 0;
+        let fails = true;
+        const run = (after = 0) =>
+            findOpaqueIds(
+                {},
+                {
+                    now: () => (clock += after),
+                    resolveUsers: async (_api, _ids, _log, { onAnswer }) => (onAnswer(), new Map()),
+                    membersOf: async () => {
+                        read++;
+                        if (fails) throw new Error("no network");
+                        return [{ uid: ANN, name: "Ann" }];
+                    },
+                },
+            );
+        await run();
+        await run();
+        assert.equal(read, 1);
+        await run();
+        assert.equal(read, 1, "it rests");
+        fails = false;
+        assert.equal((await run(31 * 60_000)).byName, 1);
+        assert.equal(read, 2);
+        assert.equal(tagged(1)[0].userId, ANN);
+
+        db.prepare("UPDATE opaque_ids SET uid = NULL, asked = 2").run();
+        [fails, read] = [true, 0];
+        for (let i = 0; i < 20; i++) await run(31 * 60_000);
+        assert.equal(read, 10);
+    });
+
     it("a request that failed does not count", async () => {
         putCopy(1, { tag: id(A), author: null });
         while (noteStoredOpaqueIds());

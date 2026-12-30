@@ -151,8 +151,11 @@ export function storeWaiting({ sliceMs = Infinity } = {}) {
         // Handed back by the write itself (againWhenBusy): the same write, still first in line.
         waiting.splice(0, 1, ...back);
         if (back.length) return false;
-        if (performance.now() >= until) return waiting.length > 0;
+        if (performance.now() >= until && waiting.length) return true;
     }
+    // Nothing waits any more: a timer left behind would try the next one that comes before its time.
+    clearTimeout(timer);
+    timer = null;
     return false;
 }
 

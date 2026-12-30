@@ -42,7 +42,7 @@ zalo.example.com {
 		}
 	}
 
-	# The engine answers every origin with `Access-Control-Allow-Origin: *`
+	# With a token set, the engine answers every origin with `Access-Control-Allow-Origin: *`
 	# (the bearer token, not the origin, is the credential). To narrow it, strip
 	# the header here and add your own.
 	# header -Access-Control-Allow-Origin

@@ -9,6 +9,17 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.10.2] — 2026-12-30
+
+#### Security
+
+- **An HTTP server with no token serves its own machine only** (#161, reported by @xuci-LAY). With no `--auth` token, API key or OAuth, `mcp start --http` answered every origin with
+  `Access-Control-Allow-Origin: *`, so any web page open in a browser on the machine could read the account's messages and send as it; with `--host 0.0.0.0` so could every machine that reached the port. Such a server now
+  answers `403` (`local_only`, with the reason) to a web page of another site, a request under a public host name (DNS rebinding), a request that carries a proxy's headers, and another machine. **If you connect from another machine or
+  through a proxy or tunnel without a token, set one** (a proxy that adds no headers cannot be told from a local program): `--auth <token>` or `ZALO_MCP_AUTH_TOKEN`. With a token, an API key or OAuth nothing changes.
+- Its own machine includes its containers and virtual machines: the networks Docker, Podman, WSL 2, Hyper-V, VMware, VirtualBox, libvirt and LXC make for their guests are known to it. A server that itself runs in a container or
+  a virtual machine takes its host's requests with `ZALO_MCP_LOCAL_PEERS=gateway` (or `localPeers` in the config: addresses, networks, `interface:<name>` or `gateway`); the table per kind of network is in `docs/configuration.md` 3.2.
+
 ## [4.10.1] — 2026-12-30
 
 #### Fixed
@@ -2440,7 +2451,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.1...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.2...v3.0-dev
+[4.10.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.2
 [4.10.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.1
 [4.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.0
 [4.9.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.9.0

@@ -758,7 +758,7 @@ ZALO_MCP_AUTH_TOKEN="$TOKEN" zalo-agent mcp start --http 3847 --host 127.0.0.1  
 ```
 
 > [!CAUTION]
-> **Never bind `0.0.0.0` without `--auth`.** `createHTTPServer` installs the auth middleware only `if (authToken)`, and `mcp.js` turns an empty or whitespace-only `--auth` into no token at all (`opts.auth?.trim() || null`) without logging anything. `--host 0.0.0.0` with no token, or an empty one, publishes unauthenticated message-send and message-read for your Zalo account to every host that can reach the port. There is no second guard.
+> **Set `--auth` whenever anything but this machine connects.** With no token, API key or OAuth the server answers its own machine only (its containers and virtual machines included, see `docs/configuration.md` 3.2) and refuses everyone else with `403`, whatever address it listens on; every local program can still read the account and send as it. An empty `--auth` refuses to start. Versions up to 4.10.1 had no such guard: there, `--host 0.0.0.0` with no token gives message-send and message-read to every host that can reach the port, and any web page open on the machine can call it.
 
 Even with a token, prefer **not** to bind publicly. Bind loopback and put remote consumers behind an SSH tunnel, a WireGuard interface, or a reverse proxy that terminates TLS and adds its own auth. The MCP transport is plain HTTP: a token on the wire without TLS is a token in someone's packet capture.
 

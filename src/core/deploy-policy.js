@@ -756,6 +756,27 @@ export function resolveTrustedProxies({ config, env = process.env, accountId } =
     return [];
 }
 
+/**
+ * The addresses that are this machine's own although they do not look it (`localPeers`, `ZALO_MCP_LOCAL_PEERS` as a comma
+ * list): used only by a server with no token, which serves its own machine only (src/mcp/open-access.js). Addresses,
+ * networks (`172.18.0.0/16`), `interface:<name>` (the network of one of its adapters) and `gateway`, the host of a
+ * container or a NAT virtual machine. Empty by default.
+ *
+ * @param {object} [sources]
+ * @param {{localPeers?: unknown}|null} [sources.config]
+ * @param {NodeJS.ProcessEnv} [sources.env]
+ * @param {string} [sources.accountId]
+ * @returns {string[]}
+ */
+export function resolveLocalPeers({ config, env = process.env, accountId } = {}) {
+    for (const [value] of layers("ZALO_MCP_LOCAL_PEERS", config?.localPeers, "localPeers", env, accountId)) {
+        if (value === undefined || value === null || value === "") continue;
+        const list = Array.isArray(value) ? value : String(value).split(",");
+        return list.map((s) => String(s).trim().toLowerCase()).filter(Boolean);
+    }
+    return [];
+}
+
 // ── Files a caller hands the server (src/core/file-inputs.js, src/core/upload-store.js) ─────────────────────────────
 
 /** Which callers may name a file by a path on the machine the server runs on (`uploads.localPaths`). */

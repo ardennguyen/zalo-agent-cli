@@ -25,6 +25,7 @@ import { PRESENCE_PATH_PREFIX } from "../core/presence-leases.js";
 import { approverFor } from "../core/approval.js";
 import { AGENT_PATH, mountOAuth, oauthStartCheck, safeEqual } from "./mcp-oauth.js";
 import { withCallHeader } from "./agents.js";
+import { isLocalOrigin, LOCAL_ONLY_HELP, whyNotLocal } from "./open-access.js";
 import { UPLOAD_PATH_PREFIX, handleUploadRequest, maskUploadPath } from "../core/upload-route.js";
 import { getUploadStore } from "../core/upload-store.js";
 import { resolveUploads } from "../core/deploy-policy.js";
@@ -153,6 +154,23 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
         return isAgentToken(token, req);
     };
 
+    /** @type {Map<string, number>} when a refused address and reason was last logged */
+    const refusals = new Map();
+    // A one-time upload link; a plain upload has no credential of its own.
+    const UPLOAD_LINK = /^\/zalo\/files\/u\/[\w-]+$/;
+    // Whether a request needs a credential is settled when it arrives. A key that is removed or expires while the
+    // body is still coming must not let through a caller that was never asked whether it is local.
+    const needsCredential = new WeakSet();
+    const mustAuthorize = (req) => needsCredential.has(req) || authOn();
+    // Routes that ask for a credential of their own, or say nothing private: open with or without a server token.
+    const ownCredential = (path) =>
+        path === "/health" ||
+        path === "/ready" ||
+        UPLOAD_LINK.test(path) ||
+        [SECURE_PATH_PREFIX, QR_PATH_PREFIX, MEDIA_PATH_PREFIX, `${ADMIN_PATH_PREFIX}/`].some((p) =>
+            path.startsWith(p),
+        );
+
     // CORS headers for browser-based MCP clients and OAuth discovery
     app.use((req, res, next) => {
         const remoteIp = req.socket?.remoteAddress || "";
@@ -172,7 +190,33 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
                 );
             });
         }
-        res.setHeader("Access-Control-Allow-Origin", "*");
+        // With no credential set, only this machine's own programs and pages (src/mcp/open-access.js): asked before
+        // anything else, a preflight included, and on every request (an API key can be added, removed or expire).
+        if (authOn()) {
+            needsCredential.add(req);
+            res.setHeader("Access-Control-Allow-Origin", "*");
+        } else {
+            res.setHeader("Vary", "Origin");
+            if (isLocalOrigin(req)) res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+            const why = ownCredential(req.path) ? null : whyNotLocal(req, { peers: deps.localPeers ?? null });
+            if (why) {
+                // Where a refused caller came from is what `localPeers` would have to name; said once a minute each.
+                const now = Date.now();
+                const who = `${remoteIp || "an unknown address"} (${why})`;
+                if (refusals.size > 1000) refusals.clear();
+                if (now - (refusals.get(who) ?? -Infinity) > 60_000) {
+                    refusals.set(who, now);
+                    console.error(
+                        `[mcp-http] refused a request from ${who}: no token is set, so only this machine is served`,
+                    );
+                }
+                res.removeHeader("Access-Control-Allow-Origin");
+                return res
+                    .status(403)
+                    .set("Cache-Control", "no-store")
+                    .json({ error: "local_only", reason: why, error_description: LOCAL_ONLY_HELP[why] });
+            }
+        }
         res.setHeader(
             "Access-Control-Allow-Headers",
             "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-File-Name",
@@ -224,7 +268,7 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
             req.url = `${MEDIA_PATH_PREFIX}${req.url.replace(/^\//, "")}`;
             handleMediaRequest(req, res, {
                 links: deps.mediaLinks,
-                authorize: authOn() ? isAuthorized : null,
+                authorize: mustAuthorize(req) ? isAuthorized : null,
             })
                 .then((handled) => {
                     if (!handled) next();
@@ -244,7 +288,7 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
             handleUploadRequest(req, res, {
                 store: () => getUploadStore(deps.accountDir),
                 policy: uploadPolicy,
-                authorize: authOn() ? isAuthorized : null,
+                authorize: mustAuthorize(req) ? isAuthorized : null,
                 log: (line) => console.error(line),
             })
                 .then((handled) => {
@@ -336,7 +380,7 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
 
     // ── Bearer auth (static token, a named API key or an OAuth access token): all below but /health, /ready ──
     app.use((req, res, next) => {
-        if (!authOn()) return next();
+        if (!mustAuthorize(req)) return next();
         if (req.path === "/health" || req.path === "/ready") return next();
         const authHeader = String(req.headers.authorization || "");
         const token = /^bearer\s+/i.test(authHeader) ? authHeader.replace(/^bearer\s+/i, "").trim() : "";

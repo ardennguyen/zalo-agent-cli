@@ -11,9 +11,10 @@
  * What comes back is stored forwards only, as a live one is.
  */
 import { untilFree } from "./busy-writes.js";
-import { getMessages, getReadStates, getRecentThreads, recordReadWatermark } from "./db.js";
+import { getReadStates, getRecentThreads, newestMessagesOf, recordReadWatermark } from "./db.js";
 import { storeReceipts } from "./live-store.js";
 import { getGroupInfoWatched } from "./group-exit.js";
+import { readInSlices } from "./read-slices.js";
 import { readMarksFrom } from "./read-state.js";
 import { callRead } from "../zalo/reads.js";
 
@@ -83,11 +84,12 @@ async function groupMembers(api, ownId, groupIds) {
  */
 export async function refreshAfterLoss({ api, ownId, log = () => {}, read = callRead }) {
     const threads = getRecentThreads(1000).filter((t) => isId(t.threadId));
-    const states = getReadStates(
-        threads.map((t) => t.threadId),
-        ownId,
-    );
-    const unread = threads.filter((t) => states.get(String(t.threadId))?.unreadAfter > 0);
+    const ids = threads.map((t) => String(t.threadId));
+    const unreads = await readInSlices(ids, (some) => {
+        const states = getReadStates(some, ownId);
+        return some.map((id) => states.get(id)?.unreadAfter > 0);
+    });
+    const unread = threads.filter((_t, i) => unreads[i]);
     const of = (type) =>
         unread.filter((t) => (t.type === "group") === (type === "group")).map((t) => String(t.threadId));
     const [oneone, group] = [of("dm"), of("group")];
@@ -116,8 +118,10 @@ export async function refreshAfterLoss({ api, ownId, log = () => {}, read = call
     const moved = [];
     try {
         // Only where the account itself spoke last, and nobody is known to have read it.
-        const waiting = threads.slice(0, STATUS_THREADS).filter((t) => {
-            const [last] = getMessages(String(t.threadId), 1);
+        const newest = threads.slice(0, STATUS_THREADS);
+        const lasts = newestMessagesOf(newest.map((t) => String(t.threadId)));
+        const waiting = newest.filter((t) => {
+            const last = lasts.get(String(t.threadId));
             const ours = last && String(last.senderId) === String(ownId) && String(t.threadId) !== String(ownId);
             return ours && !(Number(last.msgStatus) >= SEEN);
         });

@@ -5,8 +5,11 @@
  */
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
+import { ReadableStream } from "node:stream/web";
+import { Worker } from "node:worker_threads";
 
-// The transport's timeout is an unref'd AbortSignal on purpose (a request must never keep a daemon alive). With a
+// The transport's timeout is an unref'd timer on purpose (a request must never keep a daemon alive). With a
 // fake server that never answers and nothing else running, Linux lets the event loop drain before the timer fires,
 // and node:test cancels the pending tests ("Promise resolution is still pending but the event loop has already
 // resolved"); Windows passed. A ref'd interval for the file's length stands in for the daemon's socket, as in
@@ -320,6 +323,70 @@ describe("httpRequest: timeout", () => {
         const p = httpRequest(ctx, "https://h.zalo.me/a", { signal: ac.signal });
         ac.abort();
         await assert.rejects(p, (e) => e?.name === "AbortError" && e.timeout === undefined);
+    });
+
+    /** Hold the event loop, as a long synchronous piece of work does. */
+    const stall = (ms) => {
+        const until = performance.now() + ms;
+        while (performance.now() < until);
+    };
+
+    it("an answer that lies ready when our own loop stood still is read, and nothing is sent twice", async () => {
+        // Over a real socket: the answer waits in it, unread, when the time is over.
+        const worker = new Worker(
+            `const { parentPort } = require("node:worker_threads");
+             let n = 0;
+             const s = require("node:http").createServer((q, r) => {
+                 if (q.url.startsWith("/count")) return r.end(String(n));
+                 n++;
+                 setTimeout(() => r.end('{"error_code":0,"data":{"ok":1}}'), 50);
+             });
+             s.listen(0, "127.0.0.1", () => parentPort.postMessage(s.address().port));`,
+            { eval: true },
+        );
+        try {
+            const port = await new Promise((resolve) => worker.once("message", resolve));
+            const { ctx } = session();
+            ctx.options.polyfill = globalThis.fetch;
+            const url = `http://127.0.0.1:${port}`;
+            await (await httpRequest(ctx, `${url}/count`)).text(); // the connection is open
+            const asked = httpRequest(ctx, `${url}/a`, { method: "POST", body: "x=1", timeoutMs: 200 });
+            await new Promise((resolve) => setTimeout(resolve, 20)); // it is on its way
+            stall(1500);
+            const reply = await decodeReply(ctx, await asked, { encrypted: false });
+            assert.deepEqual(reply, { ok: 1 });
+            assert.equal(await (await httpRequest(ctx, `${url}/count`)).text(), "1");
+        } finally {
+            await worker.terminate();
+        }
+    });
+
+    it("one that never comes is still a timeout after a stall", async () => {
+        const { ctx, seen } = session(hang);
+        const p = httpRequest(ctx, "https://h.zalo.me/a", { timeoutMs: 20 });
+        stall(700);
+        await assert.rejects(p, (e) => e.timeout === true);
+        assert.equal(seen.length, 1);
+    });
+
+    it("a body cut off by the timeout is a timeout, not an unreadable answer", async () => {
+        const { ctx } = session(
+            (_url, init) =>
+                new Response(
+                    new ReadableStream({
+                        start(c) {
+                            c.enqueue(new TextEncoder().encode('{"error_code":0,'));
+                            init.signal.addEventListener("abort", () => c.error(init.signal.reason));
+                        },
+                    }),
+                ),
+        );
+        const res = await httpRequest(ctx, "https://h.zalo.me/api/half", { timeoutMs: 30 });
+        await assert.rejects(decodeReply(ctx, res), (e) => {
+            assert.equal(e.timeout, true);
+            assert.match(e.message, /did not answer within \d+ s: \/api\/half/);
+            return true;
+        });
     });
 });
 

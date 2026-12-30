@@ -28,6 +28,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { createStageLock } from "../../src/core/daemon-channel.js";
+import { initDb, insertMessage, recordSyncGap, upsertThread } from "../../src/core/db.js";
 import { gateMcp } from "../../src/core/confirm-guard.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { newMcpServer } from "../../src/mcp/new-server.js";
@@ -105,6 +106,77 @@ describe("both protocol eras over serveStdio", () => {
             } finally {
                 await c.close();
             }
+        }
+    });
+});
+
+describe("the answers of the tools that read, against their own output schemas", () => {
+    it("are taken by a client that checks them", async () => {
+        const db = initDb(join(ROOT, "answers.sqlite"));
+        upsertThread({ threadId: "7", type: "group", name: "G", lastUpdate: 5 });
+        for (const n of [1, 2, 3])
+            insertMessage({
+                msgId: String(n),
+                threadId: "7",
+                senderId: "200",
+                senderName: "Lan",
+                text: `hello ${n}`,
+                timestamp: n,
+                type: "text",
+                raw_data: {},
+            });
+        recordSyncGap(Date.UTC(2026, 8, 30, 8), Date.UTC(2026, 8, 30, 9), "startup-gap");
+        const buffer = {
+            read: () => ({ messages: [], cursor: 0, hasMore: false }),
+            readCursor: () => 0,
+            getStats: () => [{ threadId: "7", unread: 1 }],
+            getThreadType: () => "group",
+        };
+        const api = { getOwnId: () => "100", getContext: () => ({ uid: "100" }) };
+        const c = await connect({
+            factory: () => {
+                const server = newMcpServer("0.0.0", "", { accountDir: mkdtempSync(join(ROOT, "acc-")) });
+                const f = syncFixture();
+                registerTools(
+                    server,
+                    api,
+                    buffer,
+                    {},
+                    {},
+                    { get: () => null, search: () => [] },
+                    undefined,
+                    f.lock,
+                    f.jobs,
+                );
+                return server;
+            },
+        });
+        try {
+            // The client learns the schemas here and holds each answer against them.
+            const { tools } = await c.client.listTools();
+            const checked = new Set(tools.filter((t) => t.outputSchema).map((t) => t.name));
+            for (const [name, args] of [
+                ["zalo_coverage", {}],
+                ["zalo_list_conversations", {}],
+                ["zalo_list_conversations", { include: ["state"] }],
+                ["zalo_get_history", { threadId: "7", threadType: "group", details: true, scan: 0 }],
+                ["zalo_get_history", { threadId: "7", threadType: "group", around: "2", scan: 0 }],
+                ["zalo_search_messages", { query: "hello" }],
+                ["zalo_search_threads", { query: "G" }],
+                ["zalo_list_threads", {}],
+                ["zalo_sync_status", {}],
+            ]) {
+                assert.ok(checked.has(name), `${name} has an output schema`);
+                const r = await c.client.callTool({ name, arguments: args });
+                assert.ok(!r.isError, `${name}: ${r.content[0]?.text}`);
+                assert.ok(r.structuredContent, name);
+            }
+            const r = await c.client.callTool({ name: "zalo_coverage", arguments: {} });
+            assert.ok(r.structuredContent.unknown.every((s) => typeof s === "string"));
+            assert.ok(r.structuredContent.unknown.length >= 1);
+        } finally {
+            await c.close();
+            db.close();
         }
     });
 });

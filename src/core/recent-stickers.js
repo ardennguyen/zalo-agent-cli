@@ -2,14 +2,14 @@
  * The stickers, GIFs and stickers sent as a picture that this account sent last, on any of its devices: read from the
  * messages kept here, as Zalo fills the "recent" tab of its sticker box. No call to Zalo.
  */
-import { searchMessageRows } from "./db.js";
+import { readTogether, sentStickerRows } from "./db.js";
 import { isGifAddress } from "./gifs.js";
 import { messageDetails, photoStickerOf, stickerOfRow } from "./message-extras.js";
 
 /** How many Zalo keeps in that tab. */
 export const RECENT_STICKERS = 12;
 
-/** How many own messages are looked through: stickers and GIFs, and pictures, of which few are stickers. */
+/** How many of the account's own messages that may be one are looked through. */
 const LOOK_BACK = 300;
 
 /** A sticker that went as a picture, or null for any other picture. */
@@ -43,23 +43,29 @@ function recentOf(row) {
  */
 export function recentStickers(ownId, excludeThreadIds = []) {
     const out = new Set([...excludeThreadIds].map(String));
-    // The account's own messages carry its id, or 0 when they came from the live connection.
-    const rows = ["0", ownId]
-        .filter(Boolean)
-        .flatMap((senderId) => [
-            ...searchMessageRows({ senderId, types: ["sticker", "gif"], limit: LOOK_BACK }),
-            ...searchMessageRows({ senderId, types: ["photo"], limit: LOOK_BACK }),
-        ]);
-    rows.sort((a, b) => b.timestamp - a.timestamp);
-    const seen = new Set();
-    const list = [];
-    for (const row of rows) {
-        if (list.length === RECENT_STICKERS) break;
-        const found = out.has(String(row.threadId)) ? null : recentOf(row);
-        if (!found || seen.has(found.key)) continue;
-        seen.add(found.key);
-        delete found.key;
-        list.push(found);
+    return readTogether(() => {
+        const seen = new Set();
+        const list = [];
+        for (const row of ownStickerRows(ownId)) {
+            const found = out.has(String(row.threadId)) ? null : recentOf(row);
+            if (!found || seen.has(found.key)) continue;
+            seen.add(found.key);
+            delete found.key;
+            list.push(found);
+            if (list.length === RECENT_STICKERS) break;
+        }
+        return list;
+    });
+}
+
+/** The account's own messages carry its id, or 0 when they came from the live connection: both, newest first. */
+function* ownStickerRows(ownId) {
+    const walks = ["0", ownId].filter(Boolean).map((id) => sentStickerRows(id, LOOK_BACK));
+    const heads = walks.map((w) => w.next().value);
+    for (;;) {
+        const next = heads.reduce((a, h, i) => (h && (a < 0 || h.timestamp > heads[a].timestamp) ? i : a), -1);
+        if (next < 0) return;
+        yield heads[next];
+        heads[next] = walks[next].next().value;
     }
-    return list;
 }

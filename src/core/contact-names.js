@@ -41,6 +41,7 @@ import {
 import { noteGroupMembers } from "./group-picture.js";
 import { notePictures } from "./pictures.js";
 import { eachInTransactions } from "./sync-v2/slices.js";
+import { working } from "./loop-work.js";
 
 /**
  * The periodic alias read a daemon runs, as Zalo does: every 7 days. A change comes with an `alias` control, so the full
@@ -743,7 +744,13 @@ export function startAliasRefresh({
         }, debounceMs);
         ensuring.unref?.();
     };
-    const timer = intervalMs > 0 ? setInterval(() => refreshNow("periodic").catch(() => {}), intervalMs) : null;
+    const timer =
+        intervalMs > 0
+            ? setInterval(
+                  () => working("reading the aliases", () => refreshNow("periodic")).catch(() => {}),
+                  intervalMs,
+              )
+            : null;
     timer?.unref?.();
     return {
         trigger,

@@ -148,6 +148,7 @@ import { STORE_SLICE_MS, stepPause } from "./sync-v2/slices.js";
 import { performance } from "node:perf_hooks";
 import { queueOverflowEvent, repairGroupsFromCloud } from "./overflow-repair.js";
 import { OLD_GAP_MARGIN_MS, mayAskOldGap, noteOldGapAsk, positionBefore } from "./old-gaps.js";
+import { working } from "./loop-work.js";
 
 /** THREAD_TYPE.Group; anything else is a 1-1. */
 const THREAD_GROUP = 1;
@@ -1016,7 +1017,9 @@ export function createSelfHeal({
         // The dropped part also told what was read elsewhere, and by whom.
         if (refreshState) {
             try {
-                onRefreshed(await refreshState({ api, ownId, log: say }));
+                onRefreshed(
+                    await working("the state asked again after a loss", () => refreshState({ api, ownId, log: say })),
+                );
             } catch (e) {
                 say(`the state could not be asked again: ${e?.message || e}`);
             }

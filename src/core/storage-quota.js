@@ -78,6 +78,7 @@ import { hasOpenConnection, openDatabase } from "./sqlite.js";
 import { purgeKeptGoneGroups, purgeKeptGoneGroupsSync } from "./group-exit.js";
 import { STORE_SLICE_MS, stepPause } from "./sync-v2/slices.js";
 import { performance } from "node:perf_hooks";
+import { working } from "./loop-work.js";
 
 const DAY_MS = 86_400_000;
 /** The built-in defaults. */
@@ -418,7 +419,7 @@ export function createUsageCache({
             const started = now();
             inflight = (async () => {
                 try {
-                    const u = await walk({ mediaRoot, dbBytes: liveDb() });
+                    const u = await working("measuring the storage", () => walk({ mediaRoot, dbBytes: liveDb() }));
                     figure = {
                         db: num(u.db),
                         media: num(u.media),
@@ -1987,12 +1988,12 @@ export function startStorageJobs({
             args.log?.(`[storage] purging gone groups failed: ${e.message}`);
         }
         try {
-            await exclusive(() => pass({ goneGroups: "skip" }));
+            await exclusive(() => working("the storage pass", () => pass({ goneGroups: "skip" })));
         } catch (e) {
             args.log?.(`[storage] the quota/retention pass failed: ${e.message}`);
         }
         // Beside the purges, and not waited for: it only reads, for minutes on a slow disk.
-        if (!configProblem()) void leftoverJob.count();
+        if (!configProblem()) void working("counting leftovers", () => leftoverJob.count());
         schedule(resolveRetention(args.ownId).purgeEveryMs);
     };
     const schedule = (ms) => {

@@ -341,8 +341,44 @@ describe("reading on from an old message", () => {
             const r = await read({ before: tsAt(90), limit: 10 });
             assert.deepEqual([numbers(r), r.hasMore], [range(55, 64), true]);
             assert.deepEqual(holesOf(GID), []);
+            const between = `${new Date(tsAt(64)).toISOString()} and ${new Date(tsAt(90)).toISOString()}`;
+            const around = await read({ around: idAt(90), limit: 11, scan: 0 });
+            if (!said.isFiltered) {
+                assert.equal(r.note, undefined, "nothing lies between: they are neighbors");
+                assert.deepEqual([numbers(around), around.note], [[...range(60, 64), ...range(90, 95)], undefined]);
+                return;
+            }
+            // Zalo is not asked again, and every reader who comes there is told.
+            assert.match(r.note, new RegExp(`may be missing here: Zalo withholds those between ${between}.*sync`));
+            assert.deepEqual([numbers(around), around.hasMore], [range(90, 95), true], "no neighbors");
+            assert.match(around.note, /Zalo withholds those between/);
+            fake.requests.length = 0;
+            const again = await read({ before: tsAt(90), limit: 10, scan: 0 });
+            assert.match(again.note, /Zalo withholds those between/);
+            assert.equal(calls().length, 0);
+            assert.equal((await read({ before: tsAt(64), limit: 5 })).note, undefined, "only at that place");
+            // A sync from the phone brought them: a stretch like any other.
+            cache(65, 89);
+            const whole = await read({ around: idAt(90), limit: 11, scan: 0 });
+            assert.deepEqual([numbers(whole), whole.note], [range(85, 95), undefined]);
         });
     }
+
+    it("a page Zalo cut at this login ends a stretch, also when all of it was held", async () => {
+        cache(10, 20); // from an earlier login
+        cache(90, 100);
+        fake.route("/api/cm/rgetv2", () => page(range(90, 95), { isFiltered: 1 }));
+        fake.route("/api/cm/getrecentv2", () => page([], { hasMore: 1, isFiltered: 1 }));
+        const r = await read({ around: idAt(92), limit: 11 });
+        assert.deepEqual([numbers(r), r.hasMore], [range(90, 97), true]);
+        assert.deepEqual(
+            holesOf(GID).map((h) => [h.from.id, h.to.id]),
+            [[idAt(20), idAt(90)]],
+        );
+        const older = await read({ before: tsAt(90), limit: 5 });
+        assert.deepEqual(numbers(older), range(16, 20));
+        assert.match(older.note, /Zalo withholds those between/);
+    });
 
     it("a hole ends with the messages it began at", async () => {
         cache(90, 100);

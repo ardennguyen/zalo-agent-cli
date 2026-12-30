@@ -2,19 +2,21 @@
  * The search index builder's thread: folds the messages that have no fold, then builds the trigram index and the
  * timestamp index (src/core/db.js `ensureSearchIndex`), on a database connection of its own, a short step at a time,
  * so a daemon's main thread never builds it inline (18 s on 421,000 messages). Then the download queue's index
- * (`buildQueueIndex`) and that of a conversation's gallery (`buildGalleryIndex`), which the search does not wait for.
+ * (`buildQueueIndex`), that of the stickers each person sent (`buildStickerIndex`) and that of a conversation's gallery
+ * (`buildGalleryIndex`), which the search does not wait for.
  *
  * Started by ./search-index.js with `workerData`: `db` (src/core/db.js `writerSecrets`), `heartbeat`
  * (./worker-heartbeat.js; no step starts while the main thread's loop is held), `stepMs` (how long one step may run)
  * and `gapMs` (the pause between two). It posts `{progress: {phase, done, total}}` as it goes, `{ready: true}` (or
- * `{error}`) when the search index is complete and `{queueReady: true}` (or `{queueError}`) and `{galleryReady: true}` (or
- * `{galleryError}`) at the end, then closes its connection.
+ * `{error}`) when the search index is complete and `{queueReady: true}` (or `{queueError}`), `{stickersReady: true}` (or
+ * `{stickersError}`) and `{galleryReady: true}` (or `{galleryError}`) at the end, then closes its connection.
  */
 import { parentPort, workerData } from "node:worker_threads";
 import {
     attachWriterDb,
     buildGalleryIndex,
     buildQueueIndex,
+    buildStickerIndex,
     closeDb,
     ensureSearchIndex,
     queueIndexReady,
@@ -60,15 +62,20 @@ async function build() {
             // The queue is read without it, as before; the next start tries again.
             parentPort.postMessage({ queueError: e?.message || String(e) });
         }
-        try {
-            for (let missing = true; missing;) {
-                await sleep(gapMs);
-                await mainFirst();
-                missing = buildGalleryIndex();
+        for (const [name, step] of [
+            ["stickers", buildStickerIndex],
+            ["gallery", buildGalleryIndex],
+        ]) {
+            try {
+                for (let missing = true; missing;) {
+                    await sleep(gapMs);
+                    await mainFirst();
+                    missing = step();
+                }
+                parentPort.postMessage({ [`${name}Ready`]: true });
+            } catch (e) {
+                parentPort.postMessage({ [`${name}Error`]: e?.message || String(e) });
             }
-            parentPort.postMessage({ galleryReady: true });
-        } catch (e) {
-            parentPort.postMessage({ galleryError: e?.message || String(e) });
         }
     } finally {
         closeDb();

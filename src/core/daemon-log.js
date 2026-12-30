@@ -26,6 +26,7 @@
  */
 import { getHeapStatistics } from "node:v8";
 import { priv } from "./log-privacy.js";
+import { describeWork, takeWork } from "./loop-work.js";
 
 /** A stall shorter than this is not worth a line. */
 export const DEFAULT_STALL_WARN_MS = 3000;
@@ -109,6 +110,12 @@ export function summarizeResult(result) {
         .join(" ");
 }
 
+/** The processor time this process has used, in ms: a stall that used little of it was waiting (a disk, a lock). */
+function cpuNow() {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+}
+
 /** The V8 heap now, in bytes. */
 function heapNow() {
     const s = getHeapStatistics();
@@ -125,6 +132,8 @@ const mb = (bytes) => Math.round(bytes / 1048576);
  * @param {number} [args.warnMs] - stalls at least this long are logged
  * @param {number} [args.intervalMs]
  * @param {() => string} [args.context] - what to add to a stall line, e.g. the running stage
+ * @param {() => ReturnType<typeof takeWork>} [args.work] - what ran since the last call (./loop-work.js; test seam)
+ * @param {() => number} [args.cpu] - the processor time used so far, in ms (test seam)
  * @param {() => number} [args.now] - test seam
  * @param {{setInterval: Function, clearInterval: Function}} [args.timers] - test seam
  * @param {() => {used: number, limit: number}|null} [args.heap] - the V8 heap in bytes, said with a stall: a heap near
@@ -137,19 +146,26 @@ export function startEventLoopMonitor({
     warnMs = DEFAULT_STALL_WARN_MS,
     intervalMs = 1000,
     context = () => "",
+    work = takeWork,
+    cpu = cpuNow,
     now = Date.now,
     timers = { setInterval, clearInterval },
     heap = heapNow,
 }) {
     let last = now();
     let max = 0;
+    let used = cpu();
+    work(); // what ran before the watch began is not its
     const tick = () => {
         const t = now();
+        const ran = work();
+        const spent = cpu() - used;
+        used += spent;
         const stall = Math.max(0, t - last - intervalMs);
         last = t;
         if (stall > max) max = stall;
         if (stall >= warnMs) {
-            const where = context();
+            const where = [context(), describeWork(ran)].filter(Boolean).join(", ");
             let h = null;
             try {
                 h = heap();
@@ -159,7 +175,7 @@ export function startEventLoopMonitor({
             log(
                 `event loop was blocked for ${seconds(stall)}s${where ? ` while ${where}` : ""}: ` +
                     "socket pings and reads were not served in that time" +
-                    (h ? ` (heap ${mb(h.used)} of ${mb(h.limit)} MB)` : ""),
+                    ` (processor ${seconds(spent)}s${h ? `, heap ${mb(h.used)} of ${mb(h.limit)} MB` : ""})`,
             );
         }
     };

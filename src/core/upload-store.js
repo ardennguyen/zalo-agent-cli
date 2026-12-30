@@ -35,6 +35,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { safeMediaName } from "./media-deliver.js";
+import { working } from "./loop-work.js";
 
 /** A fileId: `f_` and 18 random bytes, base64url (24 characters). */
 export const FILE_ID_SHAPE = /^f_[A-Za-z0-9_-]{24}$/;
@@ -826,14 +827,15 @@ export function startUploadSweeper(accountDir, { intervalMs = 10 * 60_000, reap 
             console.error(`[uploads] sweep failed: ${e?.message ?? e}`);
         }
     };
-    sweep();
-    const timer = setInterval(sweep, intervalMs);
+    const named = () => working("sweeping uploads", sweep);
+    named();
+    const timer = setInterval(named, intervalMs);
     timer.unref?.();
     // Sent uploads are looked at more often: they go as soon as their message is recorded.
     const reaper = reap
         ? setInterval(() => {
               try {
-                  store.reapSent(reap.isRecorded, reap.recordWaitMs());
+                  working("removing sent uploads", () => store.reapSent(reap.isRecorded, reap.recordWaitMs()));
               } catch (e) {
                   console.error(`[uploads] reap failed: ${e?.message ?? e}`);
               }

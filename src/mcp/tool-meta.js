@@ -70,6 +70,7 @@ const RESOURCE_LINK_TOOLS = new Set(["zalo_view_media", "zalo_profile"]);
 
 const any = () => z.unknown().optional();
 const list = () => z.array(z.looseObject({})).optional();
+const sentences = () => z.array(z.string()).optional();
 const shape = (fields) => z.looseObject(fields);
 
 const MESSAGE_LIST = {
@@ -116,7 +117,7 @@ const OUTPUT = {
         command: any(),
         syncReasons: list(),
         lastRun: any(),
-        unknown: list(),
+        unknown: sentences(),
     }),
     zalo_sync_status: shape({
         jobId: any(),

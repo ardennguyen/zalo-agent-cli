@@ -19,6 +19,7 @@
 import { performance } from "node:perf_hooks";
 import { mayPass } from "./busy-wait.js";
 import { databaseFree, isDbOpen, openDatabaseFile, runExclusive, storageFaults } from "./db.js";
+import { working } from "./loop-work.js";
 
 /** How long after a refused try the waiting writes are tried again. */
 export const AGAIN_MS = 1000;
@@ -184,7 +185,7 @@ function tryExclusive(label, fn, { stored, again }) {
             began = true;
             // What the handler stored before it failed stays, as it would without the transaction.
             try {
-                fn();
+                working(`storing ${label}`, fn);
             } catch (e) {
                 failed = { e };
             }

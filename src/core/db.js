@@ -70,6 +70,9 @@ const HAS_MENTIONS_EXPR = `instr(COALESCE(raw_data, ''), '"mentions":[{') > 0`;
 const HAS_URGENCY_EXPR = `instr(COALESCE(raw_data, ''), '"urgency":') > 0`;
 const ASKS_EXPR = `(${HAS_MENTIONS_EXPR} OR ${HAS_URGENCY_EXPR})`;
 const SQL_INTEGER_MAX = 2n ** 63n - 1n;
+/** Ids as one parameter, which `json_each` reads as rows. */
+const idList = (ids) => JSON.stringify([...new Set([...ids].map(String))]);
+
 /** A message id as an SQLite integer (a longer one: the largest there is, as CAST gives). */
 const sqlInteger = (id) => {
     const n = BigInt(id);
@@ -1160,6 +1163,22 @@ export function runExclusive(fn) {
     else db.transaction(fn).exclusive();
 }
 
+/**
+ * Run a synchronous piece of reading in one read transaction. A statement outside one locks the file, looks whether
+ * somebody changed it, and unlocks it: on a network file system that is several requests to the server, so a thousand
+ * statements hold the event loop for seconds. Together they do it once, and see one state of the database.
+ *
+ * Keep it short: in a rollback journal a writer (another process, a worker) waits as long as it lasts. Work over many
+ * rows goes through ./read-slices.js. Inside a transaction already begun, or without a database, `fn` just runs.
+ *
+ * @template T
+ * @param {() => T} fn - synchronous; it only reads (a write in it ends the transaction first, and goes in by itself)
+ * @returns {T}
+ */
+export function readTogether(fn) {
+    return db?.open ? busyWaits.read(fn) : fn();
+}
+
 /** The short waits of this connection's writes (./busy-wait.js). @type {ReturnType<typeof installBusyWaits>|null} */
 let busyWaits = null;
 /** What {@link limitBusyWaits} was last asked for (ms); null: no limit. */
@@ -1694,6 +1713,23 @@ export function* newestMessages(threadId, first = 1, page = 20) {
 }
 
 /**
+ * The newest cached message of each of some conversations, in one statement.
+ *
+ * @param {Iterable<string>} threadIds
+ * @returns {Map<string, object>} those that have one
+ */
+export function newestMessagesOf(threadIds) {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db
+        .prepare(
+            `SELECT m.* FROM json_each(?) AS j CROSS JOIN messages AS m ON m.rowid =
+               (SELECT rowid FROM messages WHERE threadId = j.value ORDER BY timestamp DESC, msgId DESC LIMIT 1)`,
+        )
+        .all(idList(threadIds));
+    return new Map(rows.map((r) => [String(r.threadId), r]));
+}
+
+/**
  * A thread's cached messages in a time window, oldest first, one page at a time (bug-reports #5: a date range instead
  * of paging back 200 at a time to reach one day).
  *
@@ -2105,6 +2141,125 @@ export function galleryRows({ threadId, kind, senderId, since = null, until = nu
         if (rows.length >= limit) break;
     }
     return { rows, last: placeOf(last), more: rows.length >= limit || walked.length >= GALLERY_WALK_ROWS };
+}
+
+/** What may be a sticker or a GIF, by the message's own fields; `p`: the row. A picture sent as a sticker names a webp. */
+const STICKER_TYPES = Object.freeze(["sticker", "gif", "photo"]);
+const mayBeSticker = (p) =>
+    `(${p}.type IN ('sticker', 'gif') OR (${p}.type = 'photo' AND instr(${p}.raw_data, 'webp') > 0))`;
+const stickerEntries = (p, from) =>
+    `SELECT COALESCE(${p}.senderId, ''), COALESCE(${p}.timestamp, 0), ${p}.msgId ${from} ${p}.msgId IS NOT NULL ` +
+    `AND ${mayBeSticker(p)}`;
+let stickerIndexGen = -1;
+
+/**
+ * Whether the index of the stickers and GIFs each person sent is there: as {@link galleryIndexReady}, built beside a
+ * daemon.
+ *
+ * @returns {boolean}
+ */
+export function stickerIndexReady() {
+    if (!db) return false;
+    if (stickerIndexGen === dbGeneration) return true;
+    if (String(getSyncState("stickerIndexReady")) !== "1") return false;
+    stickerIndexGen = dbGeneration;
+    return true;
+}
+
+/**
+ * Build the index of the stickers and GIFs by who sent them and when, a step at a time, as {@link buildGalleryIndex}: a
+ * table with triggers, then the messages that were there. Only the stickers, GIFs and pictures are read, by the index
+ * of the types. Without it the last stickers an account sent took a read of every message it ever sent.
+ *
+ * @param {{sliceRows?: number}} [o] - messages read in one step
+ * @returns {boolean} whether more is to do
+ */
+export function buildStickerIndex({ sliceRows = 200 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (stickerIndexReady()) return false;
+    const at = /^(\d+):(\d+)$/.exec(getSyncState("stickerIndexCursor") ?? "");
+    if (!at) {
+        const remove =
+            "DELETE FROM message_stickers WHERE senderId = COALESCE(old.senderId, '') " +
+            "AND timestamp = COALESCE(old.timestamp, 0) AND msgId = old.msgId;";
+        const add =
+            remove.replaceAll("old.", "new.") + ` INSERT INTO message_stickers ${stickerEntries("new", "WHERE")};`;
+        const changed = ["senderId", "timestamp", "msgId", "type", "raw_data"];
+        db.transaction(() => {
+            db.exec(`
+                CREATE TABLE IF NOT EXISTS message_stickers (
+                    senderId TEXT NOT NULL, timestamp INTEGER NOT NULL, msgId TEXT NOT NULL,
+                    PRIMARY KEY (senderId, timestamp, msgId)
+                ) WITHOUT ROWID;
+                CREATE TRIGGER IF NOT EXISTS message_stickers_ai AFTER INSERT ON messages
+                WHEN ${mayBeSticker("new")} BEGIN ${add} END;
+                CREATE TRIGGER IF NOT EXISTS message_stickers_ad AFTER DELETE ON messages
+                WHEN ${mayBeSticker("old")} BEGIN ${remove} END;
+                CREATE TRIGGER IF NOT EXISTS message_stickers_au AFTER UPDATE OF ${changed.join(", ")} ON messages
+                WHEN (${mayBeSticker("old")} OR ${mayBeSticker("new")})
+                    AND (${changed.map((c) => `old.${c} IS NOT new.${c}`).join(" OR ")})
+                BEGIN ${remove} ${add} END;
+            `);
+            setSyncState("stickerIndexCursor", "0:0");
+        }).immediate();
+        return true;
+    }
+    const [type, after] = [Number(at[1]), Number(at[2])];
+    if (type >= STICKER_TYPES.length) {
+        setSyncState("stickerIndexReady", "1");
+        return false;
+    }
+    const ids = db
+        .prepare("SELECT rowid AS id FROM messages WHERE type = ? AND rowid > ? ORDER BY rowid LIMIT ?")
+        .all(STICKER_TYPES[type], after, sliceRows)
+        .map((r) => r.id);
+    const some = JSON.stringify(ids);
+    const from = "FROM json_each(?) AS j CROSS JOIN messages AS m ON m.rowid = j.value WHERE";
+    // Read before the lock is taken, as the gallery's.
+    if (ids.length) db.prepare(`SELECT COUNT(*) FROM (${stickerEntries("m", from)})`).get(some);
+    db.transaction(() => {
+        if (ids.length) db.prepare(`INSERT OR REPLACE INTO message_stickers ${stickerEntries("m", from)}`).run(some);
+        setSyncState("stickerIndexCursor", ids.length < sliceRows ? `${type + 1}:0` : `${type}:${ids.at(-1)}`);
+    }).immediate();
+    return true;
+}
+
+/** Rows read at a time by {@link sentStickerRows}. */
+const STICKER_PAGE = 24;
+
+/**
+ * The cached messages of one sender that may be a sticker or a GIF, newest first, read a few at a time. Until their
+ * index is built ({@link buildStickerIndex}) only those among the last stored ones of each type are found, so it is
+ * short on any account.
+ *
+ * @param {string} senderId
+ * @param {number} most - how many at most
+ * @returns {Generator<object>}
+ */
+export function* sentStickerRows(senderId, most) {
+    if (!db) throw new Error("Database not initialized");
+    const sender = String(senderId);
+    if (!stickerIndexReady()) {
+        const last = db.prepare("SELECT * FROM messages WHERE type = ? ORDER BY rowid DESC LIMIT ?");
+        const rows = STICKER_TYPES.flatMap((t) => last.all(t, most)).filter((m) => String(m.senderId) === sender);
+        yield* rows.sort((a, b) => b.timestamp - a.timestamp || (a.msgId < b.msgId ? 1 : -1)).slice(0, most);
+        return;
+    }
+    // The message has the last word, as in galleryRows.
+    const page = db.prepare(
+        `SELECT m.*, s.timestamp AS at FROM message_stickers AS s CROSS JOIN messages AS m ON m.msgId = s.msgId
+         WHERE s.senderId = ? AND s.timestamp <= ? AND (s.timestamp < ? OR s.msgId < ?)
+         AND m.senderId = s.senderId AND ${mayBeSticker("m")} ORDER BY s.timestamp DESC, s.msgId DESC LIMIT ?`,
+    );
+    let from = [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, ""];
+    for (let left = most; left > 0; left -= STICKER_PAGE) {
+        const rows = page.all(sender, ...from, STICKER_PAGE);
+        for (const { at, ...row } of rows.slice(0, left)) {
+            yield row;
+            from = [at, at, String(row.msgId)];
+        }
+        if (rows.length < STICKER_PAGE) return;
+    }
 }
 
 /** How many rows still have a text and no fold. */
@@ -4702,6 +4857,20 @@ export function getDbGeneration() {
     return dbGeneration;
 }
 
+/**
+ * {@link getConvState} for some conversations, in one statement.
+ *
+ * @param {Iterable<string>} threadIds
+ * @returns {Map<string, object>} those that have any
+ */
+export function getConvStatesOf(threadIds) {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db
+        .prepare("SELECT c.* FROM json_each(?) AS j CROSS JOIN conv_state AS c ON c.threadId = j.value")
+        .all(idList(threadIds));
+    return new Map(rows.map((r) => [String(r.threadId), r]));
+}
+
 /** Conversation state for one thread, or every thread that has any. */
 export function getConvState(threadId = null) {
     if (!db) throw new Error("Database not initialized");
@@ -4763,29 +4932,29 @@ export function recordReadWatermark({ threadId, msgId, ts }) {
  */
 export function getReadStates(threadIds, ownId) {
     if (!db) throw new Error("Database not initialized");
-    const state = db.prepare(
-        "SELECT threadId, lastReadMsgId, lastReadTs, unreadMarked FROM conv_state WHERE threadId = ?",
+    // One statement for all of them. The index idx_messages_unread alone answers the count: no message is read (nor
+    // decrypted) for it. A CAST of a larger id than SQLite's integers hold gives the largest of them; the `+` takes its type away,
+    // without which SQLite would read every entry of the conversation and not only those after the mark.
+    const known = "c.lastReadMsgId GLOB '[0-9]*' AND c.lastReadMsgId NOT GLOB '*[^0-9]*'";
+    const rows = db
+        .prepare(
+            `SELECT c.threadId, c.unreadMarked, ${known} AS known, c.lastReadMsgId, c.lastReadTs,
+               CASE WHEN ${known} THEN (SELECT COUNT(*) FROM messages WHERE threadId = c.threadId
+                 AND ${COUNTED_ID_EXPR} > +CAST(c.lastReadMsgId AS INTEGER) AND COALESCE(senderId, '') != ?) END AS n
+             FROM json_each(?) AS j CROSS JOIN conv_state AS c ON c.threadId = j.value`,
+        )
+        .all(String(ownId ?? ""), idList(threadIds));
+    return new Map(
+        rows.map((r) => [
+            String(r.threadId),
+            {
+                lastReadMsgId: r.known ? r.lastReadMsgId : null,
+                lastReadTs: r.known ? r.lastReadTs : null,
+                unreadMarked: Boolean(r.unreadMarked),
+                unreadAfter: r.known ? r.n : null,
+            },
+        ]),
     );
-    // The index idx_messages_unread alone answers this: no message is read (nor decrypted) to be counted.
-    const after = db.prepare(
-        `SELECT COUNT(*) AS n FROM messages
-     WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND COALESCE(senderId, '') != ?`,
-    );
-    const out = new Map();
-    for (const threadId of threadIds) {
-        const row = state.get(String(threadId));
-        if (!row) continue;
-        const known = /^\d+$/.test(row.lastReadMsgId ?? "");
-        out.set(String(threadId), {
-            lastReadMsgId: known ? row.lastReadMsgId : null,
-            lastReadTs: known ? row.lastReadTs : null,
-            unreadMarked: Boolean(row.unreadMarked),
-            unreadAfter: known
-                ? after.get(String(threadId), sqlInteger(row.lastReadMsgId), String(ownId ?? "")).n
-                : null,
-        });
-    }
-    return out;
 }
 
 /**
@@ -4963,9 +5132,13 @@ export function getDisplayName(userId) {
     return preferredNameFor(id) ?? getStoredName(id);
 }
 
+/** How many of a sender's messages {@link getStoredName} reads for a name. */
+const NAME_ROWS = 200;
+
 /**
- * The name this cache holds for a user without the owner's alias: `contacts`, else the newest `senderName` (the name
- * a message carried). Null when the uid has never been seen.
+ * The name this cache holds for a user without the owner's alias: `contacts`, else the `senderName` a message of theirs
+ * carried: the newest of their 1-1, else the newest of the first {@link NAME_ROWS} (reading them all took seconds for
+ * who wrote tens of thousands). Null when the uid has never been seen.
  *
  * @param {string|number} userId
  * @returns {string|null}
@@ -4977,14 +5150,17 @@ export function getStoredName(userId) {
     const contact = db.prepare("SELECT name FROM contacts WHERE userId = ?").get(id);
     if (contact?.name) return contact.name;
 
+    // Of somebody with a 1-1 here, the name their newest message in it carried.
+    const own = db
+        .prepare("SELECT senderId, senderName FROM messages WHERE threadId = ? ORDER BY timestamp DESC LIMIT 50")
+        .iterate(id);
+    for (const r of own) if (r.senderName && String(r.senderId) === id) return r.senderName;
+    // No index gives one sender's messages by time, so only so many are read: all of most people's.
     const seen = db
-        .prepare(
-            `SELECT senderName FROM messages
-              WHERE senderId = ? AND senderName IS NOT NULL AND senderName <> ''
-              ORDER BY timestamp DESC LIMIT 1`,
-        )
-        .get(id);
-    return seen?.senderName || null;
+        .prepare("SELECT senderName, timestamp FROM messages WHERE senderId = ? LIMIT ?")
+        .all(id, NAME_ROWS)
+        .filter((r) => r.senderName);
+    return seen.reduce((a, b) => (a && a.timestamp >= b.timestamp ? a : b), null)?.senderName ?? null;
 }
 
 /**

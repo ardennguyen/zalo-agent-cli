@@ -38,7 +38,10 @@ import {
     getBotThreads,
     getConvState,
     getReadStates,
+    readTogether,
 } from "../core/db.js";
+import { loopWorkMiddleware } from "../core/loop-work.js";
+import { readInSlices } from "../core/read-slices.js";
 import { isGifAddress } from "../core/gifs.js";
 import { searchPage } from "../core/search.js";
 import { awaitSearchIndex } from "../core/search-index.js";
@@ -133,7 +136,7 @@ import { pictureOf } from "../core/pictures.js";
 import { profileFields } from "../core/people-details.js";
 import { star, starredPage, unstar } from "../core/stars.js";
 import { strangerWarning } from "../core/stranger-rank.js";
-import { conversationDetails, listMarks, removalOf } from "../core/conversation-list.js";
+import { conversationFields, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
 import "../core/local-reads.js";
@@ -718,7 +721,7 @@ function mapResultLists(result, fn) {
             return c;
         }
         for (const k of ["messages", "results", "conversations", "threads"])
-            if (Array.isArray(body[k])) body[k] = fn(body[k]);
+            if (Array.isArray(body[k])) body[k] = readTogether(() => fn(body[k]));
         if ("message" in body && Array.isArray(body.messages)) {
             body.message = body.messages[0] ?? null;
             if (typeof body.count === "number") body.count = body.messages.length;
@@ -922,7 +925,10 @@ export async function stickerPicture(api, row, buffered, fetchImpl = (...a) => f
  * @param {{ownId: string|null, selfIds?: string[]}} [account] - {@link accountIds}
  * @returns {object} tool payload
  */
-function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache, account = { ownId: null }) {
+const cacheHistoryRange = (...args) => readTogether(() => readHistoryRange(...args));
+
+/** {@link cacheHistoryRange}, inside its read transaction. */
+function readHistoryRange(threadId, { since, until, limit, details }, nameCache, account = { ownId: null }) {
     const { ownId } = account;
     let rows;
     let nextSince = null;
@@ -969,7 +975,10 @@ function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache
  * @param {number|null} [floor] - epoch ms: nothing older, for others may be missing there (src/core/history-holes.js)
  * @returns {object|null} tool payload, or null when the cache is empty/unopened
  */
-function cacheHistory(threadId, limit, before, nameCache, account = { ownId: null }, details = false, floor = null) {
+const cacheHistory = (...args) => readTogether(() => readHistory(...args));
+
+/** {@link cacheHistory}, inside its read transaction. */
+function readHistory(threadId, limit, before, nameCache, account = { ownId: null }, details = false, floor = null) {
     const { ownId } = account;
     let rows;
     try {
@@ -1003,15 +1012,21 @@ function cacheHistory(threadId, limit, before, nameCache, account = { ownId: nul
     };
 }
 
-/** What a page says of the messages it lacks between two times, since Zalo refused to give them; null when none. */
+/** What a page says of the messages it lacks between two times, since Zalo does not give them; null when none. */
 const gapNote = (threadId, lo, hi) => holesNote(passedHoles(String(threadId), lo, hi));
 
 function holesNote(holes) {
     const at = (ts) => new Date(ts).toISOString();
-    const gaps = holes.map((h) => `${at(h.from.ts)} and ${at(h.to.ts)} (${h.message})`);
-    return gaps.length
-        ? `Messages may be missing here: Zalo refused those between ${gaps.join(", and between ")}.`
-        : null;
+    const between = (some) =>
+        some.map((h) => `${at(h.from.ts)} and ${at(h.to.ts)} (${h.message})`).join(", and between ");
+    const refused = holes.filter((h) => !h.withheld);
+    const withheld = holes.filter((h) => h.withheld);
+    const said = [
+        refused.length && `Zalo refused those between ${between(refused)}.`,
+        withheld.length &&
+            `Zalo withholds those between ${between(withheld)}; \`zalo-agent sync\` restores them from the owner's phone.`,
+    ].filter(Boolean);
+    return said.length ? `Messages may be missing here: ${said.join(" ")}` : null;
 }
 
 /** The `details` input of the tools that return messages. */
@@ -1762,6 +1777,7 @@ export function registerTools(
     // validates nothing.
     const realServer = typeof server?.server?.setRequestHandler === "function";
     const tools = createToolLayer(server, [
+        loopWorkMiddleware(),
         realServer ? structuredResultMiddleware() : null,
         toolMetaMiddleware({ outputSchemas: realServer }),
         botThreads,
@@ -2957,10 +2973,12 @@ export function registerTools(
     async function galleryAnswer(threadId, threadType, q, { store = true, stored = false, details: who = false } = {}) {
         const page = await galleryPage(store ? api : null, { ...q, threadId, threadType }, { stageLock, stored });
         const cloudOwnId = cloudOwner(ownIdOf(api));
-        const messages = page.items.map((item) => {
-            const { row, details, ...onlyThere } = item;
-            return { ...(row ? cachedHistoryRow(row, cloudOwnId, true, accountIds(api)) : onlyThere), ...details };
-        });
+        const messages = readTogether(() =>
+            page.items.map((item) => {
+                const { row, details, ...onlyThere } = item;
+                return { ...(row ? cachedHistoryRow(row, cloudOwnId, true, accountIds(api)) : onlyThere), ...details };
+            }),
+        );
         const { failed } = page;
         const note = [
             holesNote(page.passed),
@@ -3132,6 +3150,9 @@ export function registerTools(
                     withReceipts(messages, { threadId, ownId: ownIdOf(api), details });
                     const info = nameCache?.get(String(threadId));
                     if (info) for (const m of messages) m.threadName = info.name;
+                    // Also where the page ends at such a place.
+                    const [first, last] = [page.rows[0], page.rows.at(-1)].map((r) => Number(r.timestamp));
+                    const gap = gapNote(threadId, first - 1, last + 1);
                     // Zalo may have older ones than the oldest held: `before` asks for them.
                     const askable =
                         !page.hasOlder &&
@@ -3147,6 +3168,7 @@ export function registerTools(
                         hasMore: page.hasOlder,
                         hasNewer: page.hasNewer,
                         ...(askable && { olderOnZalo: true }),
+                        ...(gap && { note: gap }),
                     });
                 } catch (e) {
                     return err(`The local cache could not be read: ${e.message}`);
@@ -3861,7 +3883,7 @@ export function registerTools(
         },
         async ({ type, limit, include }) => {
             try {
-                const threads = recentConversations(limit, type, { excludeThreadIds: hiddenIds() });
+                const threads = readTogether(() => recentConversations(limit, type, { excludeThreadIds: hiddenIds() }));
                 // A Zalo Bot conversation (`zb:`) keeps its stored name: its person's id is the bot's, never looked up.
                 const dmIds = threads
                     .filter((t) => t.type !== "group" && !isBotId(t.threadId))
@@ -3887,14 +3909,12 @@ export function registerTools(
                     readGroups: nameCache?.groupsRead === true,
                 });
                 const namesPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() }) || facesPending;
-                const reads = readStatesOf(
-                    api,
-                    threads.map((t) => String(t.threadId)),
-                );
-                const stateOf = include?.includes("state") ? conversationStateReader() : null;
-                const blocked = storedBlockSharing();
+                const [stateOf, blocked] = readTogether(() => [
+                    kinds ? conversationStateReader() : null,
+                    storedBlockSharing(),
+                ]);
                 const hidden = hiddenSet();
-                const conversations = threads.map((t) => {
+                const rowOf = (t, { read, fields }) => {
                     const isGroup = t.type === "group";
                     const ts = Number(t.lastUpdate) || null;
                     const id = String(t.threadId);
@@ -3915,10 +3935,9 @@ export function registerTools(
                             null,
                         lastActivity: ts,
                         lastActivityAt: ts ? new Date(ts).toISOString() : null,
-                        readState: describeReadState(reads.get(id)),
-                        ...conversationDetails(t, { ownId: ownIdOf(api), read: reads.get(id), blocked }),
+                        readState: describeReadState(read),
+                        ...fields,
                         ...stateOf?.(id),
-                        ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id), api })),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         ...(face?.sendLocked && { sendLocked: true }),
@@ -3933,6 +3952,11 @@ export function registerTools(
                             !t.gone &&
                             nameCache?.notMember?.(id, ts) && { gone: true, leftAt: null, goneReason: "notMember" }),
                     };
+                };
+                // Thousands of rows on a large account: read in slices, the loop free in between.
+                const conversations = await readInSlices(threads, (some) => {
+                    const read = conversationFields(some, { ownId, blocked, marks: kinds, api });
+                    return some.map((t, i) => rowOf(t, read[i]));
                 });
                 return ok({
                     conversations,

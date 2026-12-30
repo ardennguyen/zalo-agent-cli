@@ -7,8 +7,8 @@
  * then refused with how far the build is.
  *
  * The same thread then builds the index the attachment download queue reads (src/core/db.js `buildQueueIndex`); until it
- * is there the queue is read the old way. Last comes the index of a conversation's pictures, files and links
- * (`buildGalleryIndex`), in short steps like the search's.
+ * is there the queue is read the old way. Last come the index of the stickers each person sent (`buildStickerIndex`) and
+ * that of a conversation's pictures, files and links (`buildGalleryIndex`), in short steps like the search's.
  *
  * One builder per process (a daemon serves one account).
  */
@@ -19,6 +19,7 @@ import {
     galleryIndexReady,
     isDbOpen,
     queueIndexReady,
+    stickerIndexReady,
     writerSecrets,
 } from "./db.js";
 import { startHeartbeat } from "./worker-heartbeat.js";
@@ -60,7 +61,7 @@ export function startSearchIndexBuilder({
     configureSearchIndex({ budgetMs: 0 });
     if (current) return current;
     const searchDone = !isDbOpen() || indexReady();
-    if (!isDbOpen() || (searchDone && queueIndexReady() && galleryIndexReady())) {
+    if (!isDbOpen() || (searchDone && queueIndexReady() && stickerIndexReady() && galleryIndexReady())) {
         const yes = Promise.resolve(true);
         current = { ready: yes, queue: yes, gallery: yes, state: () => ({ state: "ready" }), stop: async () => {} };
         return current;
@@ -124,6 +125,10 @@ export function startSearchIndexBuilder({
                 `[media] the download queue's index could not be built (${m.queueError}); the queue is read without it`,
             );
             settleQueue(false);
+        } else if (m?.stickersReady) {
+            log("[media] the index of the stickers sent is built");
+        } else if (m?.stickersError) {
+            log(`[media] the index of the stickers sent could not be built (${m.stickersError})`);
         } else if (m?.galleryReady) {
             log("[media] the index of pictures, files and links is built");
             settleGallery(true);

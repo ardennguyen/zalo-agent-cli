@@ -8,9 +8,12 @@ import { personNameFields, senderNameFields } from "./contact-names.js";
 import {
     LIVE_GROUP_EVENT_PREFIX,
     getConvState,
+    getConvStatesOf,
     getMessageForAction,
+    getReadStates,
     hasOwnMessage,
     newestMessages,
+    newestMessagesOf,
     newestReactionToOwn,
     unreadUrgency,
     unreadWithMentions,
@@ -134,12 +137,16 @@ function newestIsMissing(t, newest) {
  * The list fields of one conversation, only the known ones.
  *
  * @param {object} t - a row of recentConversations (`threadId`, `type`, `pinned`)
- * @param {{ownId: string, read?: {unreadAfter: number|null, lastReadMsgId: string|null}, rowsOf?: typeof newestMessages, blocked?: Map<string, {byMe: boolean|null}>|null}} o
+ * @param {{ownId: string, read?: {unreadAfter: number|null, lastReadMsgId: string|null}, rowsOf?: typeof newestMessages,
+ *   blocked?: Map<string, {byMe: boolean|null}>|null, mentionOf?: typeof unreadMention}} o
  *   `read`: its entry of db.js getReadStates; `blocked`: the conversations that block sharing (./block-sharing.js)
  * @returns {{lastMessage?: object, unreadCount?: number, mentioned?: boolean, pinned?: boolean, notSynced?: true,
  *   blockSharing?: {on: true, byMe: boolean|null}}} `notSynced`: its newest message is known but not cached
  */
-export function conversationDetails(t, { ownId, read, rowsOf = newestMessages, blocked = null }) {
+export function conversationDetails(
+    t,
+    { ownId, read, rowsOf = newestMessages, blocked = null, mentionOf = unreadMention },
+) {
     const id = String(t.threadId);
     const lastMessage = previewOf(rowsOf(id), ownId);
     const unread = Number.isInteger(read?.unreadAfter) ? read.unreadAfter : null;
@@ -150,8 +157,7 @@ export function conversationDetails(t, { ownId, read, rowsOf = newestMessages, b
         ...(newestIsMissing(t, newest) && { notSynced: true }),
         ...(block && { blockSharing: { on: true, byMe: block.byMe ?? null } }),
         ...(unread !== null && { unreadCount: unread }),
-        ...(unread !== null &&
-            t.type === "group" && { mentioned: unread > 0 && unreadMention(id, ownId, read) !== null }),
+        ...(unread !== null && t.type === "group" && { mentioned: unread > 0 && mentionOf(id, ownId, read) !== null }),
         ...(typeof t.pinned === "boolean" && { pinned: t.pinned }),
     };
 }
@@ -164,13 +170,17 @@ export function conversationDetails(t, { ownId, read, rowsOf = newestMessages, b
  * `community`: the group is one. {@link unseenMarks} for both kinds. `answered`: the account wrote to this stranger, on any device; Zalo then lists them with the other conversations.
  *
  * @param {object} t - a row of recentConversations
- * @param {{ownId: string, read?: object, isFriend?: (id: string) => boolean|null, api?: object|null}} o -
- *   `api`: current session, to know My Documents by its login
+ * @param {{ownId: string, read?: object, isFriend?: (id: string) => boolean|null, api?: object|null,
+ *   state?: object|null, mentionOf?: typeof unreadMention}} o -
+ *   `api`: current session, to know My Documents by its login; `state`: its `conv_state` row, read when left out
  * @returns {{accountKind?: string, accountVerified?: true, isFriend?: boolean, answered?: true,
  *   mention?: {msgId: string, kind: "me"|"all"}, community?: true, urgent?: "important"|"urgent",
  *   reaction?: {msgId: string, userId: string, name: string|null, icon: string, at: string}}}
  */
-export function listMarks(t, { ownId, read, isFriend = isKnownFriend, api = null }) {
+export function listMarks(
+    t,
+    { ownId, read, isFriend = isKnownFriend, api = null, state = undefined, mentionOf = unreadMention },
+) {
     const id = String(t.threadId);
     if (t.type !== "group") {
         if (isBotId(id)) return {};
@@ -181,14 +191,14 @@ export function listMarks(t, { ownId, read, isFriend = isKnownFriend, api = null
             ...(verified && { accountVerified: true }),
             ...(friend !== null && { isFriend: friend }),
             ...(friend === false && hasOwnMessage(id, ownId) && { answered: true }),
-            ...unseenMarks(id, ownId, read),
+            ...unseenMarks(id, ownId, read, state),
         };
     }
-    const mention = read?.unreadAfter > 0 ? unreadMention(id, ownId, read) : null;
+    const mention = read?.unreadAfter > 0 ? mentionOf(id, ownId, read) : null;
     return {
         ...(isCommunity(id) && { community: true }),
         ...(mention && { mention }),
-        ...unseenMarks(id, ownId, read),
+        ...unseenMarks(id, ownId, read, state),
     };
 }
 
@@ -196,9 +206,9 @@ export function listMarks(t, { ownId, read, isFriend = isKnownFriend, api = null
  * What waits unseen in a conversation beside its count: `urgent`, the highest mark among its unread messages, and
  * `reaction`, the newest one somebody gave a message of the account since it last looked, on any device.
  */
-function unseenMarks(id, ownId, read) {
+function unseenMarks(id, ownId, read, state = getConvState(id)) {
     const urgent = read?.unreadAfter > 0 ? URGENT[unreadUrgency(id, read.lastReadMsgId, ownId)] : null;
-    const { reactUnreadId: newest, reactSeenId: seen } = getConvState(id) ?? {};
+    const { reactUnreadId: newest, reactSeenId: seen } = state ?? {};
     const unseen = newest && !(seen && BigInt(seen) >= BigInt(newest)) ? newestReactionToOwn(id, ownId) : null;
     // Reading what came after the reaction is looking as well.
     const given = unseen && !(Number(read?.lastReadTs) >= unseen.timestamp) ? unseen : null;
@@ -215,4 +225,41 @@ function unseenMarks(id, ownId, read) {
             },
         }),
     };
+}
+
+/**
+ * The fields of some rows of the list, read together: {@link conversationDetails} and, with `marks`, {@link listMarks}.
+ * A few statements for all of them, and one or two more only for a row with something unread. For a long list, a batch
+ * at a time (./read-slices.js).
+ *
+ * @param {object[]} threads - rows of recentConversations
+ * @param {{ownId: string, blocked?: Map<string, {byMe: boolean|null}>|null, marks?: boolean, api?: object|null}} o
+ * @returns {Array<{read: object|undefined, fields: object}>} in the order given; `read`: its entry of db.js getReadStates
+ */
+export function conversationFields(threads, { ownId, blocked = null, marks = false, api = null }) {
+    const ids = threads.map((t) => String(t.threadId));
+    const reads = getReadStates(ids, ownId);
+    const newest = newestMessagesOf(ids);
+    const states = marks ? getConvStatesOf(ids) : null;
+    const rowsOf = function* (id) {
+        const first = newest.get(id);
+        if (!first) return;
+        yield first;
+        let at = 0;
+        for (const row of newestMessages(id, 20)) if (at++ > 0) yield row;
+    };
+    return threads.map((t) => {
+        const id = String(t.threadId);
+        const read = reads.get(id);
+        // Both ask for the unread message that names the account.
+        let mention;
+        const mentionOf = (...a) => (mention === undefined ? (mention = unreadMention(...a)) : mention);
+        return {
+            read,
+            fields: {
+                ...conversationDetails(t, { ownId, read, rowsOf, blocked, mentionOf }),
+                ...(marks && listMarks(t, { ownId, read, api, state: states.get(id) ?? null, mentionOf })),
+            },
+        };
+    });
 }

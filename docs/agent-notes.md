@@ -3016,3 +3016,27 @@ sender that hands its file to a running daemon hears no progress: that channel a
 `custom/renewlink.js` was removed the same day: nothing called it, its request differed from the one Zalo expects, and
 a media address that ran out is never renewed for the reader anyway. A video forward has its own renewal in
 `api/upload.js`.
+
+## A loop that stands still (2026-12-31)
+
+The daemon of a large account stood still for 3 to 19 seconds when its conversations were listed. Not one slow query: ten
+thousand quick ones.
+
+- **What a statement costs.** With a rollback journal on a network file system each statement outside a transaction locks
+  the file, looks whether it changed and unlocks it: two or three requests to the server, 1 to 2 ms. better-sqlite3 is
+  synchronous, so 10,000 statements in one go are 10 seconds in which nothing else runs. On a local disk the same code
+  takes a tenth, so count statements and locks (`statementsSoFar()` in `src/core/loop-work.js`), never time.
+- **`readTogether(fn)`** (`src/core/db.js`) runs a synchronous piece of reading in one transaction: one lock for all of
+  it. A write inside ends the read transaction first, since turning a read lock into a write lock may be refused without a
+  wait. No writer can commit while it is open, so it never spans an `await`.
+- **`readInSlices(items, read)`** (`src/core/read-slices.js`): for a list of any length. At most 200 items or 40 ms in
+  one transaction, then the loop is handed back.
+- **`+CAST(...)`.** SQLite compares an expression index with another expression only by its first column when their types
+  differ; a unary `+` takes the type away, and the count of unread messages reads the entries after the mark and no others.
+- **`message_stickers`**: sender and time of each sticker, GIF and picture that may be one, kept by triggers and built by
+  the index worker like the gallery's. Until it is there, only the last 300 rows of each type are looked at.
+- **A timer that fires late** means the loop stood still. Node runs timers before it reads sockets, so an answer lying
+  ready was dropped as "no answer within 10 s". `src/zalo/kernel/http.js` gives such a request 2 more seconds, at most five
+  times, and never sends it again.
+- **The stall's line** says "running <tool or job> (n statements, s in the database, s at a stretch)" and the processor
+  time: little of it in a long stall is waiting, for the disk or a lock. Give a new periodic job a name with `working()`.

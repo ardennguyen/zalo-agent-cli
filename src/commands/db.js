@@ -270,6 +270,11 @@ export function registerDbCommands(program) {
             }
             output(r, jsonMode, () => {
                 success(`Wrote an encrypted copy (${r.messages} messages, ${r.bytes} bytes) to ${r.file}`);
+                // For the journal of a nightly run: how long the daemon beside it may have stood still.
+                info(
+                    `Took ${(r.ms / 1000).toFixed(1)} s; held writers for at most ${r.heldMs} ms at a time; ` +
+                        `began again ${r.restarts} time(s).`,
+                );
                 info(
                     "It opens only with this account's keyring.json and key provider: back those up too " +
                         "(docs/security.md, backups).",

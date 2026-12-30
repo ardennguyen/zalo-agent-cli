@@ -856,6 +856,26 @@ describe("MCP tools read the local cache", () => {
         assert.equal(res.content[1].mimeType, "image/jpeg");
     });
 
+    it("zalo_view_media gives a photo's HD copy as a link asked for, and the standard one otherwise", async () => {
+        const { accountDir, sealed } = sealedPhoto("d.jpg");
+        const jxl = Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.alloc(64, 3)]);
+        writeSealedMedia(
+            `${sealed}.hd`,
+            scopeOfDir(accountDir),
+            { msgId: "m1", hd: true, mime: "image/jxl", mimeFrom: "bytes", ext: "jxl" },
+            jxl,
+        );
+        const { server } = register({ api: emptyServerApi(), accountDir });
+        const get = async (args) => {
+            const out = payloadOf(await server.call("zalo_view_media", { msgId: "m1", open: false, ...args }));
+            return [out.delivery, out.mimeType, out.hd];
+        };
+        assert.deepEqual(await get({ deliver: "link" }), ["link", "image/jxl", true]);
+        assert.deepEqual(await get({ deliver: "link", size: "standard" }), ["link", "image/jpeg", undefined]);
+        assert.deepEqual(await get({}), ["inline", "image/jpeg", undefined]);
+        assert.deepEqual(await get({ deliver: "tempfile" }), ["tempfile", "image/jpeg", undefined]);
+    });
+
     it("zalo_view_media sends a HEIC photo as a link with a note that says so", async () => {
         const heic = Buffer.concat([
             Buffer.from([0, 0, 0, 24]),

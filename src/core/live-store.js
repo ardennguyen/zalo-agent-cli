@@ -12,7 +12,6 @@
  * Both paths now funnel through here, so a message stored during a sync is
  * byte-for-byte the same row the listener would have written.
  */
-import fs from "node:fs";
 import {
     insertMessage,
     insertMessageIfAbsent,
@@ -45,6 +44,7 @@ import {
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
 import { isPinEvent } from "../zalo/listener/friend-events.js";
 import { stepPause } from "./sync-v2/slices.js";
+import { removeMediaCopies } from "./photo-copies.js";
 import { isBusyError as isBusy, mayPass } from "./busy-wait.js";
 import { AGAIN_MS, behindOthers, keepForLater, noteLost, storeWhenFree, untilFree, whenFree } from "./busy-writes.js";
 import { emitConversationGone } from "./conversation-gone.js";
@@ -150,7 +150,7 @@ export function deletedForEveryone(data) {
 function dropMediaFile(localPath) {
     if (!localPath) return false;
     try {
-        fs.rmSync(localPath, { force: true });
+        removeMediaCopies(localPath);
         return true;
     } catch (e) {
         console.error(`[live-store] could not remove media of a deleted message: ${e.message}`);

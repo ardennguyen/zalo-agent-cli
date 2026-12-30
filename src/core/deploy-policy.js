@@ -443,6 +443,20 @@ export function resolveMediaStore(accountId, { policy } = {}) {
     return { mode: "all", kinds: new Set(MEDIA_KINDS) };
 }
 
+/** What is kept of an HD photo: `one` picture (the default), or `both` the standard one and the HD one. */
+export const MEDIA_PHOTOS = Object.freeze(["one", "both"]);
+
+/**
+ * How an account keeps HD photos (`media.photos` in the runtime policy; src/core/photo-copies.js).
+ *
+ * @param {string|null|undefined} accountId
+ * @param {{policy?: object|null}} [opts] - `policy`: pin the live policy (tests)
+ * @returns {"one"|"both"}
+ */
+export function resolveMediaPhotos(accountId, { policy } = {}) {
+    return livePolicy(policy, accountId)?.media?.photos === "both" ? "both" : "one";
+}
+
 /** The largest file fetched ahead of being opened in a conversation `media.onOpen` lists: Zalo's own limit for that. */
 export const ON_OPEN_MAX_BYTES = 30 * 1024 * 1024;
 

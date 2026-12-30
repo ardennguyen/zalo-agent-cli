@@ -65,6 +65,7 @@ import {
     mediaInfo,
     removeMediaTemp,
 } from "../core/media-deliver.js";
+import { bestCopyOf, isHdCopy } from "../core/photo-copies.js";
 import { ensureMediaServed } from "../core/media-route.js";
 import { SNIFF_HEAD_BYTES, sniffMediaType } from "../core/media-type.js";
 import { describeZaloError } from "../core/sync-v2/board.js";
@@ -3358,7 +3359,10 @@ export function registerTools(
                     .enum(["inline", "link", "tempfile"])
                     .optional()
                     .describe("inline, link or tempfile (omit for the server default)"),
-                size: z.enum(["thumb"]).optional().describe("Only the small picture"),
+                size: z
+                    .enum(["thumb", "standard"])
+                    .optional()
+                    .describe("thumb: small picture; standard: not the HD one"),
                 open: z.boolean().optional().describe("Also open it in this machine's viewer (local stdio only)"),
             }),
         },
@@ -3522,13 +3526,24 @@ export function registerTools(
                 // The cached file stays sealed (keystore/media-seal.js): it is delivered inline, as a link served from
                 // the sealed file, or as a private decrypted copy (src/core/media-deliver.js).
                 // Typed by the file's own bytes (a header written at download, or its head read once).
-                const info = mediaInfo(localPath, { scope: mediaScope(), msgId: row?.msgId ?? msgId });
-                const pick = choose(info.size, info.type);
+                const infoOf = (file) => mediaInfo(file, { scope: mediaScope(), msgId: row?.msgId ?? msgId });
+                let info = infoOf(localPath);
+                let pick = choose(info.size, info.type);
                 if (pick.error) return err(pick.error);
+                // A photo kept twice (`media.photos`): a link asked for gives the HD copy unless the standard one is
+                // named. Else it is the standard one, a JPEG that any client can show.
+                const best = bestCopyOf(localPath, { standard: size === "standard" || deliver !== "link" });
+                if (best !== localPath) {
+                    info = infoOf(best);
+                    const hdPick = choose(info.size, info.type);
+                    if (hdPick.mode === "link") [localPath, pick] = [best, hdPick];
+                    else info = infoOf(localPath);
+                }
                 // A JPEG XL picture stays cached as Zalo keeps it; where it would go inline, the JPEG copy Zalo serves
                 // of it goes instead (fetched now, not kept), as Zalo does.
                 if (
                     info.type === "image/jxl" &&
+                    !isHdCopy(localPath) &&
                     pick.mode === "link" &&
                     choose(info.size, "image/jpeg").mode === "inline"
                 ) {
@@ -3577,6 +3592,7 @@ export function registerTools(
                     ...(info.videoCodec ? { videoCodec: info.videoCodec } : {}),
                     ...(info.audioCodec ? { audioCodec: info.audioCodec } : {}),
                     ...(info.animated ? { animated: true } : {}),
+                    ...(isHdCopy(localPath) ? { hd: true } : {}),
                     ...(out.url ? { url: out.url, auth: out.auth } : {}),
                     ...(out.path ? { path: out.path, opened: pick.open } : {}),
                     ...(out.expiresAt ? { expiresAt: new Date(out.expiresAt).toISOString() } : {}),

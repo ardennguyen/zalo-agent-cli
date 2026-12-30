@@ -28,7 +28,7 @@ import {
     resetPolicyCache,
 } from "../../src/core/policy-store.js";
 import { validatePolicy } from "../../src/core/policy-schema.js";
-import { resolveMediaStore, resolveMediaTempCap } from "../../src/core/deploy-policy.js";
+import { resolveMediaPhotos, resolveMediaStore, resolveMediaTempCap } from "../../src/core/deploy-policy.js";
 import { hostUsage, resolveQuota } from "../../src/core/storage-quota.js";
 import { mediaTempRoot, sweepMediaTemp } from "../../src/core/media-deliver.js";
 import { createAdminApi, resolveAdminCredentials } from "../../src/core/admin-api.js";
@@ -112,6 +112,13 @@ describe("schema: the 3.1 keys", () => {
             "quota.user.limit",
         ]);
         assert.equal(validatePolicy({ limits: { usersPerTenant: 2 } }, { scope: "user" }).errors.length, 1);
+    });
+
+    it("keeps one copy of an HD photo unless media.photos says both", () => {
+        assert.equal(resolveMediaPhotos(null, { policy: null }), "one");
+        assert.equal(resolveMediaPhotos(null, { policy: { media: { photos: "both" } } }), "both");
+        assert.equal(validatePolicy({ media: { photos: "both" } }).policy.media.photos, "both");
+        assert.equal(validatePolicy({ media: { photos: "hd" } }).errors.length, 1);
     });
 
     it("resolves media.store and retention.mediaTempCap", () => {

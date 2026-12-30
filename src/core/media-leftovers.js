@@ -27,6 +27,7 @@ import { getAccountDir } from "./credentials.js";
 import * as cacheDb from "./db.js";
 import { isSealLeftover, mediaFileMeta } from "./keystore/media-seal.js";
 import { anothersFile, hostMediaRootsSteps, mediaWalks } from "./media-usage.js";
+import { hdCopyOf } from "./photo-copies.js";
 import { DEAD_LINKS_FILE } from "./sync-v2/dead-links.js";
 import { stepPause } from "./sync-v2/slices.js";
 import { writeFileAtomic } from "../zalo/kernel/atomic-file.js";
@@ -133,6 +134,8 @@ export function createLeftoverJob({
         const row = meta?.msgId ? db.getMessageById(String(meta.msgId)) : null;
         if (!row) return true;
         if (row.localPath && basename(row.localPath) === basename(file)) return false;
+        if (meta.hd && !(Number(meta.att) > 0))
+            return !row.localPath || basename(hdCopyOf(row.localPath)) !== basename(file);
         return !((Number(meta.att) > 0 || meta.thumb) && !row.mediaPrunedAt);
     };
 

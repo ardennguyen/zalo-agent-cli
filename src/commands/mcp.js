@@ -232,7 +232,7 @@ import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflo
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { nameFor, noteGroupPictures, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
 import { forgetGroupMembers, noteMemberEvent } from "../core/group-picture.js";
-import { onFacesLearned } from "../core/member-lookup.js";
+import { onFacesLearned, readGroupAgain } from "../core/member-lookup.js";
 import { onNamesLearned } from "../core/stored-names.js";
 import { startDeferredNames } from "../core/sync-v2/deferred-names.js";
 import { messageExtras } from "../core/message-extras.js";
@@ -2516,7 +2516,7 @@ export function registerMCPCommands(program) {
                         return;
                     }
                     storeGroupEventRow(event, { ownId: activeAcc.ownId });
-                    noteMemberEvent(event);
+                    if (noteMemberEvent(event)) readGroupAgain(api, event.threadId, { ownId: activeAcc.ownId });
                     if (event?.data?.fullAvt || event?.data?.avt)
                         noteGroupPictures({ [String(event.threadId)]: event.data });
                     const groupName = typeof event?.data?.groupName === "string" ? event.data.groupName.trim() : "";

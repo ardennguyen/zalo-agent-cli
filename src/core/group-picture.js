@@ -42,7 +42,10 @@ const onlyAdminsWrite = (setting) => Number(setting?.lockSendMsg) === 1;
  * @param {unknown} status - `status` of a group's info
  * @returns {boolean} false as well when it is missing or no such number
  */
-export const isFrozen = (status) => typeof status === "number" && Number.isSafeInteger(status) && status > 0;
+export const isFrozen = (status) => isStatus(status) && status > 0;
+
+/** Whether a group's `status` is one that says something: a whole number, 0 for none. */
+export const isStatus = (status) => typeof status === "number" && Number.isSafeInteger(status) && status >= 0;
 
 /**
  * Take the members a group read lists: the owner first, then the admins, then the others as Zalo gives them.
@@ -74,15 +77,21 @@ export function noteGroupMembers(infoMap) {
  * Follow a live member event of a group already read: who came, who went, the new owner, and the count it gives.
  *
  * @param {object} event - the listener's `group_event`
+ * @returns {boolean} whether the group has to be read again: its status changed, and the event does not say to what
  */
 export function noteMemberEvent(event) {
     const d = event?.data;
+    const act = String(event?.act ?? event?.type ?? "");
     const held = current().get(String(event?.threadId ?? ""));
-    if (!held || !d) return;
+    if (act === "update_status") {
+        if (!isStatus(d?.status)) return Boolean(event?.threadId);
+        if (held) held.frozen = isFrozen(d.status);
+        return false;
+    }
+    if (!held || !d) return false;
     const people = listOf(d.updateMembers)
         .map((m) => idOf(m?.id ?? m))
         .filter(Boolean);
-    const act = String(event.act ?? event.type ?? "");
     const total = count(d.totalMembers);
     if (d.groupSetting && typeof d.groupSetting === "object" && d.groupSetting.lockSendMsg !== undefined)
         held.locked = onlyAdminsWrite(d.groupSetting);
@@ -108,6 +117,7 @@ export function noteMemberEvent(event) {
             held.ids = [owner, ...held.ids.filter((id) => id !== owner)].slice(0, KEPT);
         }
     }
+    return false;
 }
 
 /**
@@ -150,8 +160,8 @@ export function sendLocked(groupId, ownId) {
 }
 
 /**
- * Whether nobody may write in a group for now ({@link isFrozen}), by the last read of it. No live event carries it, so
- * it can be out of date either way: a send is tried all the same, and Zalo's answer is the one that counts.
+ * Whether nobody may write in a group for now ({@link isFrozen}), by the last read of it or the last event of its status.
+ * One missed leaves it out of date, so a send is tried all the same, and Zalo's answer is the one that counts.
  *
  * @param {string} groupId
  * @returns {boolean} false as well when it is not known

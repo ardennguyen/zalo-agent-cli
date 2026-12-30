@@ -3058,4 +3058,6 @@ All of it is written from Zalo's format and **not yet seen on a live account**.
   not guessed when unsure. A lost session is thrown as it is, not as a `TranslateError`.
 - **`live_location` and `theme`**: a live location holds only the first place; how later moves arrive is not known. Its
   times may be seconds or milliseconds, so `millis` takes both.
-- **`sendFrozen`**: any bit of a group's `status`. No live event is known to carry a change, so it never blocks a send.
+- **`sendFrozen`**: any bit of a group's `status`, from each read of the group and from the live group event
+  `update_status` (`data.status`). An event without a usable number has the group read again (`readGroupAgain`). A missed
+  event leaves it out of date, so it never blocks a send.

@@ -22,8 +22,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   changed background (type `theme`, "Đã đổi hình nền"). Messages stored before get the new type. They are only read:
   nothing sends, forwards or pins them. Written from Zalo's format, not yet seen on a live account.
 - **A group where nobody may write for a time:** `sendFrozen: true` on its row in `zalo_list_conversations` and in
-  `zalo_group` `info` (the CLI's `group info` shows the raw `status`), before anything is written there. It is what the
-  last read of the group said, so a send is still tried and Zalo's answer counts. Not yet seen on a live account.
+  `zalo_group` `info` (the CLI's `group info` shows the raw `status`), before anything is written there. It follows
+  the live change of the group's status (the `group` event `status`, with `sendFrozen` true or false) and each read of the
+  group; a send is still tried and Zalo's answer counts. Not yet seen on a live account.
 
 #### Fixed
 

@@ -27,6 +27,7 @@ import {
     UNANSWERED_REST_MS,
     askGroupFaces,
     onFacesLearned,
+    readGroupAgain,
     resetGroupFaces,
 } from "../../src/core/member-lookup.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
@@ -97,6 +98,43 @@ describe("a group where nobody may write for a time", () => {
             assert.equal("sendFrozen" in groupInfoFrom({ gridInfoMap: { 7: { status } } }, "7"), false);
         }
         assert.equal(sendFrozen("8"), false, "a group never read");
+    });
+
+    it("follows the live event, and asks for a read when that does not say", () => {
+        read(["1", OWN, "3"], { status: 0 });
+        assert.equal(event("update_status", { status: 2 }), false);
+        assert.equal(sendFrozen("7"), true);
+        for (const data of [undefined, {}, { status: null }, { status: "x" }, { status: -1 }, { status: 0.5 }]) {
+            assert.equal(event("update_status", data), true, JSON.stringify(data));
+            assert.equal(sendFrozen("7"), true, "what was known stays until then");
+        }
+        assert.equal(event("update_status", { status: 0 }), false);
+        assert.equal(sendFrozen("7"), false);
+        assert.equal(event("join", { updateMembers: people("8") }), false);
+    });
+
+    it("read again, it is known, whoever shows it is told, and a failure is only logged", async () => {
+        read(["1", OWN, "3"], { status: 1 });
+        const asked = [];
+        let release;
+        const api = {
+            getGroupInfo: async (ids) => {
+                asked.push(ids);
+                await new Promise((r) => (release = r));
+                return { gridInfoMap: { 7: { memVerList: ["1_0", "3_0"], totalMember: 2, status: 0 } } };
+            },
+        };
+        const told = [];
+        onFacesLearned(() => told.push(1));
+        const first = readGroupAgain(api, "7", { ownId: null });
+        assert.equal(await readGroupAgain(api, "7", { ownId: null }), false, "one at a time");
+        release();
+        assert.equal(await first, true);
+        assert.deepEqual([asked, told.length, sendFrozen("7")], [[["7"]], 1, false]);
+        const lines = [];
+        const down = { getGroupInfo: async () => Promise.reject(new Error("down")) };
+        assert.equal(await readGroupAgain(down, "7", { ownId: null, log: (l) => lines.push(l) }), false);
+        assert.deepEqual([lines.length, told.length], [1, 1]);
     });
 });
 

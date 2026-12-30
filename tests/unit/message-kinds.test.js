@@ -272,7 +272,8 @@ describe("messages stored under an old kind", () => {
         stored(12, "chat.video.memo", { ...rare.raw, msgType: "chat.video.memo" });
         stored(13, "type_28", null);
 
-        assert.equal(repairMessageKinds({ rows: 3 }), true);
+        // One kind after the other: a kind without messages is a step too.
+        while (row(1).type === "type_31") assert.equal(repairMessageKinds({ rows: 3 }), true);
         assert.deepEqual([row(3).type, row(4).type], ["photo", "type_31"]);
         assert.equal(messageKindsRepaired(), false);
         closeDb();
@@ -341,12 +342,15 @@ describe("messages stored under an old kind", () => {
 });
 
 describe("who deleted a message for everyone, in the phone's copy", () => {
+    let n = 0;
+    beforeEach(() => (n = 0));
+    /** A message of its own each time: a stored deletion is final, a later copy does not change it. */
     const gone = (msgType, uid) => {
         const line = uid === undefined ? undefined : JSON.stringify({ highLightsV2: [{ uid }] });
         const params = JSON.stringify({ is_deleted: true, ...(line && { custom_message: line }) });
         const info = classifySyncMessage(synced(msgType, { params }));
-        stored(1, info.type, info.raw, { text: info.text });
-        return removalOf(row(1));
+        stored(++n, info.type, info.raw, { text: info.text });
+        return removalOf(row(n));
     };
 
     it("is named once the phone's id of them is known", () => {

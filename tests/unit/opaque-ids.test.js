@@ -149,7 +149,8 @@ describe("a message from the phone", () => {
             description: "{}",
             thumb: "https://x.invalid/a",
         };
-        putCopy(1, { msgType: 21, content: "", meta: { attachsList: [attach], mentionsList: [] } });
+        // The phone sends a contact card as a link (12); 21 is a card of Zalo's own.
+        putCopy(1, { msgType: 12, content: "", meta: { attachsList: [attach], mentionsList: [] } });
         assert.equal(messageDetails(row(1)).contact.userId, null);
         rememberOpaqueIds([[card, ANN]]);
         assert.equal(messageDetails(row(1)).contact.userId, ANN);
@@ -352,10 +353,10 @@ describe("whose the ids are", () => {
                     membersOf: async () => members,
                 },
             );
-        assert.equal((await run([{ uid: ANN, name: "Ann" }])).byName, 1);
+        assert.equal((await run([{ uid: ANN, name: "Ann" }])).byName, 2, "each message is matched on its own");
         assert.deepEqual(new Set(asked), new Set([id(A)]));
         assert.equal(tagged(1)[0].userId, ANN);
-        assert.equal(tagged(2)[0].userId, ANN, "the same name in the same group");
+        assert.equal(tagged(2)[0].userId, ANN);
         assert.equal(tagged(4)[0].userId, null, "one with an id of its own waits for Zalo's word");
         rememberOpaqueIds([[id(A), BEN]]);
         assert.equal(tagged(4)[0].userId, BEN);

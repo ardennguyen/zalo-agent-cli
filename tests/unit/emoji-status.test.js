@@ -24,9 +24,9 @@ const HOUR = 3_600_000;
 /** The pause after a read that failed. */
 const FAILED_MS = 5 * 60_000;
 
-const session = (enable = 1) => ({
+const session = (emoji_status = { enable: 1 }) => ({
     getOwnId: () => OWN,
-    getContext: () => ({ settings: { features: { emoji_status: { enable } } } }),
+    getContext: () => ({ settings: { features: { emoji_status } } }),
 });
 const status = (who, more = {}) => ({
     emojiStatusId: `s-${who}`,
@@ -67,11 +67,12 @@ after(() => resetEmojiStatuses());
 
 describe("the statuses of friends", () => {
     it("asks nothing, and says nothing, where Zalo has it switched off", async () => {
-        for (const enable of [0, undefined]) {
+        // null: the settings of the login do not name it at all.
+        for (const setting of [{ enable: 0 }, {}, null]) {
             const z = zalo([{ emojiStatuses: [status(ANN)] }]);
-            await refreshEmojiStatuses(session(enable), z);
+            await refreshEmojiStatuses(session(setting), z);
             assert.deepEqual(z.asked, []);
-            assert.deepEqual(emojiStatusFields(session(enable), ANN, T0), {});
+            assert.deepEqual(emojiStatusFields(session(setting), ANN, T0), {});
         }
     });
 

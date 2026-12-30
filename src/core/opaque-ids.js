@@ -24,13 +24,11 @@ const BY_NAME = "NAMEDTAG";
  */
 export const isNameId = (id) => typeof id === "string" && id.startsWith(BY_NAME) && OPAQUE_ID.test(id);
 
-const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
-
 /** The id of a name in one message of a group: each message is matched on its own, for a name may pass to another. */
 const nameId = (threadId, name, msgId) =>
     BY_NAME +
     [...createHash("sha256").update(`${threadId}\0${name}\0${msgId}`).digest().subarray(0, 24)]
-        .map((b) => DIGITS[b & 31])
+        .map((b) => (b & 31).toString(32).toUpperCase())
         .join("");
 
 /** The words of a record its tags are ranges of. */

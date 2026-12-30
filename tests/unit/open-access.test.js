@@ -32,6 +32,10 @@ const interfaces = () => ({
     "vEthernet (External)": [v4("192.168.7.20", 24)],
     "VMware Network Adapter VMnet8": [v4("192.168.80.1", 24)],
     vboxnet0: [v4("192.168.56.1", 24)],
+    "Ethernet 3": [{ ...v4("192.168.57.1", 24), mac: "0a:00:27:00:00:0b" }],
+    "Ethernet 4": [{ ...v4("192.168.58.1", 24), mac: "02:00:00:00:00:01" }],
+    vmnet3: [v4("192.168.83.1", 24)],
+    "vEthernet (Lab)": [v4("192.168.90.1", 24)],
 });
 const request = (remoteAddress, headers = {}) => ({
     socket: { remoteAddress },
@@ -51,8 +55,10 @@ describe("whose address it is", () => {
             "172.23.5.5",
             "192.168.80.130",
             "192.168.56.101",
+            "192.168.57.101",
+            "192.168.83.5",
         ])
-            assert.equal(isOwnMachine(ip, { interfaces }), true, ip);
+            assert.equal(isOwnMachine(ip, { interfaces, container: false }), true, ip);
     });
 
     it("refuses the LAN, bridges onto it, the internet and what is no address", () => {
@@ -60,28 +66,49 @@ describe("whose address it is", () => {
             "192.168.1.21",
             "192.168.5.21",
             "192.168.7.21",
+            "192.168.58.101",
+            "192.168.90.5",
             "172.19.0.2",
             "203.0.113.9",
             "",
             undefined,
             "x",
         ])
-            assert.equal(isOwnMachine(ip, { interfaces }), false, String(ip));
+            assert.equal(isOwnMachine(ip, { interfaces, container: false }), false, String(ip));
     });
 
     it("takes what localPeers names, and nothing next to it", () => {
-        const { list, problem } = localPeerList(["10.0.2.0/24", "fd00::5", "gateway"], { gateway: () => "172.30.0.1" });
+        const { peers, problem } = localPeerList(["10.0.2.0/24", "fd00::5", "gateway"], {
+            gateway: () => "172.30.0.1",
+        });
         assert.equal(problem, null);
-        const own = (ip) => isOwnMachine(ip, { peers: list, interfaces });
+        const own = (ip) => isOwnMachine(ip, { peers, interfaces, container: false });
         assert.deepEqual(["10.0.2.2", "fd00::5", "172.30.0.1"].map(own), [true, true, true]);
         assert.deepEqual(["10.0.3.2", "fd00::6", "172.30.0.2"].map(own), [false, false, false]);
     });
 
+    it("takes the network of an adapter named in localPeers, and no other adapter's", () => {
+        const { peers } = localPeerList(["interface:vethernet (lab)"]);
+        assert.equal(isOwnMachine("192.168.90.5", { peers, interfaces, container: false }), true);
+        assert.equal(isOwnMachine("192.168.7.21", { peers, interfaces, container: false }), false);
+    });
+
+    it("in a container trusts loopback and localPeers only, not the container's own address", () => {
+        const own = () => ({ eth0: [v4("10.88.0.5", 16)] });
+        const { peers } = localPeerList(["gateway"], { gateway: () => "10.88.0.1" });
+        const deps = { interfaces: own, container: true };
+        assert.equal(isOwnMachine("127.0.0.1", deps), true);
+        assert.equal(isOwnMachine("10.88.0.5", deps), false);
+        assert.equal(isOwnMachine("10.88.0.1", deps), false);
+        assert.equal(isOwnMachine("10.88.0.1", { ...deps, peers }), true);
+        assert.equal(isOwnMachine("10.88.0.9", { ...deps, peers }), false);
+    });
+
     it("refuses a localPeers entry it cannot use", () => {
-        for (const bad of ["example.com", "0.0.0.0/0", "10.0.0.0/33", "10.0.0.0/", "10.0.0.0/8/8"])
+        for (const bad of ["example.com", "0.0.0.0/0", "10.0.0.0/33", "10.0.0.0/", "10.0.0.0/8/8", "interface:"])
             assert.match(localPeerList([bad]).problem ?? "", /is not an address/, bad);
         assert.match(localPeerList(["gateway"], { gateway: () => null }).problem, /gateway is not known/);
-        assert.deepEqual(localPeerList([]), { list: null, problem: null });
+        assert.deepEqual(localPeerList([]), { peers: null, problem: null });
     });
 
     it("reads the default gateway from the routing table", () => {
@@ -104,7 +131,7 @@ describe("whose address it is", () => {
 });
 
 describe("whyNotLocal", () => {
-    const why = (ip, headers) => whyNotLocal(request(ip, headers), { interfaces });
+    const why = (ip, headers) => whyNotLocal(request(ip, headers), { interfaces, container: false });
 
     it("serves this machine by the names its guests use", () => {
         const names = [

@@ -1077,7 +1077,7 @@ Dấu "có" ở cột `_<ownId>` nghĩa là tên đó còn tồn tại với id 
 | `ZALO_MCP_ADMIN_TOKEN` | có | chính token của admin API (khi phát triển; nên dùng tệp hoặc token niêm phong). Token của agent luôn bị từ chối ở đó, kể cả khi hai token trùng nhau | | |
 | `ZALO_MCP_ADMIN_CLIENT_CA` | có | chứng chỉ CA (PEM): chứng chỉ client do CA này ký được vào admin API (mTLS). Cần `--cert`/`--key` | | `admin.clientCa` |
 | `ZALO_MCP_TRUSTED_PROXIES` | có | danh sách địa chỉ reverse proxy (phân tách bằng dấu phẩy) mà `X-Forwarded-For` của nó được tin (`127.0.0.1`, hoặc `loopback`). Mặc định không có: địa chỉ client là đầu kia của kết nối | | `trustedProxies` |
-| `ZALO_MCP_LOCAL_PEERS` | có | chỉ cho máy chủ **không có token**: danh sách (phân tách bằng dấu phẩy) những địa chỉ là chính máy này dù nhìn không giống: một địa chỉ, một mạng (`172.18.0.0/16`) hoặc `gateway` (máy chứa container hay máy ảo NAT mà máy chủ chạy bên trong). Mặc định không có; xem mục 3.2 | | `localPeers` |
+| `ZALO_MCP_LOCAL_PEERS` | có | chỉ cho máy chủ **không có token**: danh sách (phân tách bằng dấu phẩy) những địa chỉ là chính máy này dù nhìn không giống: một địa chỉ, một mạng (`172.18.0.0/16`), `interface:<tên>` (mạng của một card mạng trên máy) hoặc `gateway` (máy chứa container hay máy ảo NAT mà máy chủ chạy bên trong). Mặc định không có; xem mục 3.2 | | `localPeers` |
 | `ZALO_MCP_GROUP_CONFIRM` |  | đã lỗi thời: `0` nghĩa là chế độ `off`, `1` là `agent`; chế độ xác nhận đặt rõ được ưu tiên | | `groupConfirm` |
 | `ZALO_SYNC_NAME_REFRESH_MAX` |  | giới hạn tùy chọn số tên DM không phải bạn bè mà một lần restore tra. Không đặt (mặc định) = tra tất cả, mỗi yêu cầu 500 id như Zalo; khi bị từ chối mã 221 thì dừng làm mới trong lần đó và tạm gác các id bị từ chối một giờ (hoặc đến `nextTs` của máy chủ) | | |
 | `ZALO_SYNC_CODECS` |  | cách một lần restore giải mã và đọc dữ liệu điện thoại gửi. Không đặt (mặc định) = `own`: mọi chunk được giải mã bằng bộ giải mã riêng của engine (có kiểm tra chữ ký và tag) và đọc bằng schema protobuf riêng của engine; chunk nào bộ giải mã của engine không mở được thì được giải mã bằng module giải mã tải từ Zalo (chạy bằng bộ nạp riêng của engine sau khi đã đối chiếu import và export, glue tải về đứng chờ), và chunk nào schema không đọc được thì đọc bằng các module protobuf tải về. Khi không nạp được module, bộ giải mã của engine chạy một mình. `wasm` = module tải về giải mã mọi chunk (chạy bằng bộ nạp riêng của engine, đọc bằng schema riêng của engine). `zalo` = chỉ dùng glue và các module protobuf tải về, như trước 3.17.0. Lựa chọn được ghi một dòng `sync codecs: …` trong log của lần restore, và mỗi lần chạy có một dòng `sync decrypt: …` đếm số chunk mỗi bộ giải mã đã mở | | |
@@ -1274,9 +1274,26 @@ zalo-agent --env-file ~/.zalo-agent-cli/loopback.env mcp start --account 1000000
 
 - Bind mặc định là `127.0.0.1`: không gì từ ngoài máy kết nối được. **Vẫn nên đặt token**: không có token, mọi chương trình của mọi người dùng trên máy đều đọc được tài khoản và gửi tin thay tài khoản.
 - **Khi không có token (và không có API key hay OAuth), máy chủ chỉ phục vụ chính máy của nó**, dù lắng nghe ở địa chỉ nào. Máy khác, request được proxy chuyển tới, request dùng tên miền công khai và trang web của site khác đều nhận `403` (`"error": "local_only"`, kèm lý do). Các link có token dùng một lần của riêng chúng (đăng nhập QR, trang bảo mật, media), `/health`, `/ready` và admin API vẫn truy cập được.
-- **Chính máy của nó gồm cả container và máy ảo chạy trên máy**: các địa chỉ trong mạng mà Docker, Podman, WSL 2, Hyper-V (Default Switch), VMware (VMnet1, VMnet8), VirtualBox (host-only), libvirt và LXC tạo cho máy khách. Máy khách nối cầu (bridge) thẳng ra mạng thật thì trông như mọi máy khác: đặt token cho nó, hoặc ghi địa chỉ của nó vào `ZALO_MCP_LOCAL_PEERS`.
-- **Khi chính máy chủ chạy trong container hoặc máy ảo**, máy chứa nó đi vào qua địa chỉ gateway: đặt `ZALO_MCP_LOCAL_PEERS=gateway` và chỉ publish port trên loopback của máy chứa (`docker run -p 127.0.0.1:3847:3847 …`), vì với port publish ra mọi địa chỉ, cả mạng có thể đi vào dưới địa chỉ gateway. Với WSL 2, `http://localhost:3847` từ Windows dùng được ngay, không cần cài đặt gì.
-- Container truy cập máy chủ bind loopback qua `host.docker.internal` trên Docker Desktop (Windows, macOS). Trên Linux, cho container `--add-host=host.docker.internal:host-gateway` và bind vào địa chỉ cầu Docker (`ZALO_MCP_HOST=172.17.0.1`) thay vì `0.0.0.0`.
+- **Chính máy của nó gồm cả container và máy ảo chạy trên máy**, tùy loại mạng chúng dùng. Loại nào không tự nhận ra thì ghi vào `ZALO_MCP_LOCAL_PEERS` (danh sách phân tách bằng dấu phẩy), hoặc dùng token; log ghi địa chỉ của mỗi nơi gọi bị từ chối.
+
+  | Máy chủ chạy trên máy chứa; nơi gọi nằm trong | Dùng được ngay | Cần `ZALO_MCP_LOCAL_PEERS` hoặc token |
+  |---|---|---|
+  | WSL 2 | NAT (mặc định), mirrored | bridged |
+  | Hyper-V | Default Switch, switch `nat` của Windows | internal switch: `interface:vEthernet (<tên switch>)`; external switch: địa chỉ của máy khách |
+  | VirtualBox | NAT, host-only (Windows, Linux) | host-only trên macOS: mạng của nó; bridged: địa chỉ của máy khách |
+  | VMware | NAT và host-only (mọi VMnet có card trên máy chứa) | trên macOS khi card tên là `bridge1xx`: mạng của nó; bridged: địa chỉ của máy khách |
+  | Docker, Podman | mạng bridge, mạng host, rootless, Docker Desktop | bridge có tên tự đặt: `interface:<tên>`; macvlan và ipvlan: token |
+  | libvirt/QEMU, LXC, LXD, Incus | mạng `virbr`, `lxcbr`, `lxdbr`, `incusbr`, mạng user-mode | bridge có tên tự đặt: `interface:<tên>`; macvtap hoặc bridge ra LAN: địa chỉ của máy khách |
+
+  | Máy chủ chạy trong | Máy chứa được phục vụ khi đặt |
+  |---|---|
+  | WSL 2 | không cần gì với `http://localhost:3847` từ Windows; `gateway` khi gọi địa chỉ của WSL ở chế độ NAT |
+  | container có publish port | `gateway`; Docker hoặc Podman rootless: địa chỉ ghi trong log |
+  | máy ảo NAT có port forwarding | `gateway` |
+  | mạng host-only hoặc internal | địa chỉ của máy chứa trong mạng đó (VirtualBox: mặc định `192.168.56.1`) |
+  | máy ảo bridged | địa chỉ LAN của máy chứa, hoặc token |
+
+- **Chỉ publish hoặc forward port trên loopback của máy chứa** (`docker run -p 127.0.0.1:3847:3847 …`, địa chỉ host của rule là `127.0.0.1`): qua port mở ra mọi địa chỉ, cả LAN có thể đi vào dưới địa chỉ gateway mà máy chủ không phân biệt được. Bộ chuyển tiếp TCP thuần trên máy này cũng vậy. Ghi một mạng có nối cầu ra LAN là cho cả LAN vào: ở đó hãy dùng token.
 - Lấy [`env/crm-backend.env`](config-samples/env/crm-backend.env) làm điểm xuất phát và bỏ các dòng webhook nếu không cần.
 
 ### 3.3 LAN · AI agent và CRM ở máy khác

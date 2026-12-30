@@ -16,7 +16,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   answers `403` (`local_only`, with the reason) to a web page of another site, a request under a public host name (DNS rebinding), a request a proxy passed on, and another machine. **If you connect from another machine or
   through a proxy without a token, set one**: `--auth <token>` or `ZALO_MCP_AUTH_TOKEN`. With a token, an API key or OAuth nothing changes.
 - Its own machine includes its containers and virtual machines: the networks Docker, Podman, WSL 2, Hyper-V, VMware, VirtualBox, libvirt and LXC make for their guests are known to it. A server that itself runs in a container or
-  a virtual machine takes its host's requests with `ZALO_MCP_LOCAL_PEERS=gateway` (or `localPeers` in the config: addresses, networks or `gateway`).
+  a virtual machine takes its host's requests with `ZALO_MCP_LOCAL_PEERS=gateway` (or `localPeers` in the config: addresses, networks, `interface:<name>` or `gateway`); the table per kind of network is in `docs/configuration.md` 3.2.
 
 ## [4.10.1] — 2026-12-30
 

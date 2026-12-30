@@ -1355,7 +1355,7 @@ export function registerMCPCommands(program) {
                         hiddenEvents,
                         mediaLinks,
                         trustedProxies,
-                        localPeers: localPeerList(resolveLocalPeers({ config, accountId: activeAcc.ownId })).list,
+                        localPeers: localPeerList(resolveLocalPeers({ config, accountId: activeAcc.ownId })).peers,
                         presence: presenceDoor,
                         leases: leaseDoor,
                     };

@@ -11,7 +11,7 @@
  *
  * Decided on each request, because API keys come, go and expire while the server runs, and networks do too.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { BlockList, isIP } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { isLoopbackIp, normalizeIp } from "../core/media-route.js";
@@ -24,7 +24,9 @@ export const LOCAL_ONLY_HELP =
 
 /**
  * Networks between a machine and its own guests, by the names their software gives them. A bridge onto the real network
- * (a Hyper-V external switch, br0, VMnet0) is not here: the LAN is on it.
+ * (a Hyper-V external switch, br0) is not here: the LAN is on it. Nor is a network whose name its owner chose (a Hyper-V
+ * internal switch, a Docker bridge with a name of its own) or macOS shares with others (bridge100): it cannot be told from
+ * one with the LAN on it, so `localPeers` names it as `interface:<name>`.
  */
 const GUEST_NETWORKS = [
     /^docker\d+$/, // Docker's default bridge
@@ -33,8 +35,8 @@ const GUEST_NETWORKS = [
     /^(podman|cni-podman)\d+$/,
     /^virbr\d+$/, // libvirt's NAT networks
     /^(lxcbr|lxdbr|incusbr)\d+$/,
-    /^vmnet[18]$/, // VMware on Linux and macOS: host-only and NAT
-    /^VMware Network Adapter VMnet[18]$/i,
+    /^vmnet\d+$/, // VMware on Linux and macOS: only its host-only and NAT networks have a host adapter
+    /^VMware Network Adapter VMnet\d+$/i,
     /^vboxnet\d+$/, // VirtualBox host-only
     /^VirtualBox Host-Only (Ethernet Adapter|Network)/i,
     /^vEthernet \((WSL\b.*|Default Switch|nat|DockerNAT)\)$/i, // Hyper-V's own NAT switches, WSL 2 among them
@@ -79,60 +81,86 @@ export function defaultGateway(table) {
 }
 
 /**
- * The callers `localPeers` names, as one list to ask: addresses, networks (`172.18.0.0/16`) and the word `gateway`.
+ * Whether this process runs in a container. There its own address proves nothing: some port publishers (rootless Docker
+ * and Podman) pass every caller on, the LAN's too, from the container's own address.
+ * @returns {boolean}
+ */
+export function inContainer() {
+    return (
+        existsSync("/.dockerenv") || existsSync("/run/.containerenv") || Boolean(process.env.KUBERNETES_SERVICE_HOST)
+    );
+}
+
+/**
+ * @typedef {{list: BlockList, interfaces: Set<string>}} LocalPeers
+ */
+
+/**
+ * The callers `localPeers` names, as one thing to ask: addresses, networks (`172.18.0.0/16`), the word `gateway`, and
+ * `interface:<name>` for the network of one of this machine's adapters, whatever its addresses are at the moment.
  * @param {string[]} entries
  * @param {{gateway?: () => string|null}} [deps]
- * @returns {{list: BlockList|null, problem: string|null}}
+ * @returns {{peers: LocalPeers|null, problem: string|null}}
  */
 export function localPeerList(entries, { gateway = defaultGateway } = {}) {
-    if (!entries?.length) return { list: null, problem: null };
+    if (!entries?.length) return { peers: null, problem: null };
     const list = new BlockList();
+    const interfaces = new Set();
     for (const entry of entries) {
+        if (entry.startsWith("interface:") && entry.length > 10) {
+            interfaces.add(entry.slice(10).trim().toLowerCase());
+            continue;
+        }
         if (entry === "gateway") {
             const ip = gateway();
-            if (!ip)
-                return { list: null, problem: "localPeers names `gateway`, and this system's gateway is not known" };
+            if (!ip) {
+                return { peers: null, problem: "localPeers names `gateway`, and this system's gateway is not known" };
+            }
             list.addAddress(ip, "ipv4");
             continue;
         }
         const [address, prefix, more] = entry.split("/");
         const ip = normalizeIp(address);
         const family = familyOf(ip);
-        const bits = Number(prefix);
-        const most = family === "ipv6" ? 128 : 32;
-        if (
-            !family ||
-            more !== undefined ||
-            (prefix !== undefined && !(/^\d+$/.test(prefix) && bits >= 8 && bits <= most))
-        )
+        const bits = prefix === undefined ? null : /^\d+$/.test(prefix) ? Number(prefix) : NaN;
+        const inRange = bits === null || (bits >= 8 && bits <= (family === "ipv6" ? 128 : 32));
+        if (!family || more !== undefined || !inRange) {
             return {
-                list: null,
-                problem: `localPeers: "${entry}" is not an address, a network (172.18.0.0/16, /8 at the widest) or \`gateway\``,
+                peers: null,
+                problem:
+                    `localPeers: "${entry}" is not an address, a network (172.18.0.0/16, /8 at the widest), ` +
+                    "`interface:<name>` or `gateway`",
             };
-        if (prefix === undefined) list.addAddress(ip, family);
+        }
+        if (bits === null) list.addAddress(ip, family);
         else list.addSubnet(ip, bits, family);
     }
-    return { list, problem: null };
+    return { peers: { list, interfaces }, problem: null };
 }
 
 /**
  * Whether an address belongs to this machine: its loopback, one of its own addresses, a guest on a network of its
  * virtualization software, or one the settings name.
  * @param {unknown} address
- * @param {{peers?: BlockList|null, interfaces?: () => ReturnType<typeof networkInterfaces>}} [deps]
+ * @param {{peers?: LocalPeers|null, interfaces?: () => ReturnType<typeof networkInterfaces>, container?: boolean}} [deps]
  * @returns {boolean}
  */
-export function isOwnMachine(address, { peers = null, interfaces = networkInterfaces } = {}) {
+export function isOwnMachine(
+    address,
+    { peers = null, interfaces = networkInterfaces, container = inContainer() } = {},
+) {
     const ip = normalizeIp(address).split("%")[0];
     if (isLoopbackIp(ip)) return true;
     const family = familyOf(ip);
     if (!family) return false;
-    if (peers?.check(ip, family)) return true;
+    if (peers?.list.check(ip, family)) return true;
     for (const [name, addresses] of Object.entries(interfaces())) {
-        const named = GUEST_NETWORKS.some((re) => re.test(name));
+        const chosen = Boolean(peers?.interfaces.has(name.toLowerCase()));
+        if (container && !chosen) continue;
+        const named = chosen || GUEST_NETWORKS.some((re) => re.test(name));
         for (const a of addresses ?? []) {
-            const guests = named || VBOX_HOST_ONLY.test(a.mac ?? "");
             if (normalizeIp(a.address) === ip) return true;
+            const guests = named || VBOX_HOST_ONLY.test(a.mac ?? "");
             if (!guests || !a.cidr || familyOf(a.address) !== family) continue;
             const net = new BlockList();
             net.addSubnet(a.address, Number(a.cidr.split("/")[1]), family);

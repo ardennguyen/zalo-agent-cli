@@ -759,7 +759,8 @@ export function resolveTrustedProxies({ config, env = process.env, accountId } =
 /**
  * The addresses that are this machine's own although they do not look it (`localPeers`, `ZALO_MCP_LOCAL_PEERS` as a comma
  * list): used only by a server with no token, which serves its own machine only (src/mcp/open-access.js). Addresses,
- * networks (`172.18.0.0/16`), and `gateway`, the host of a container or a NAT virtual machine. Empty by default.
+ * networks (`172.18.0.0/16`), `interface:<name>` (the network of one of its adapters) and `gateway`, the host of a
+ * container or a NAT virtual machine. Empty by default.
  *
  * @param {object} [sources]
  * @param {{localPeers?: unknown}|null} [sources.config]

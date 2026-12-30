@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { noteGroupPictures, noteProfiles } from "../../src/core/contact-names.js";
-import { initDb, upsertThread } from "../../src/core/db.js";
+import { initDb, insertMessage, upsertThread } from "../../src/core/db.js";
 import {
     groupSize,
     isCommunity,
@@ -19,6 +19,8 @@ import {
     pictureMembersOf,
     sendFrozen,
     sendLocked,
+    FROZEN_READ_MS,
+    takeFrozenRead,
 } from "../../src/core/group-picture.js";
 import { groupInfoFrom } from "../../src/core/group-admin.js";
 import { groupFace } from "../../src/core/mutual-groups.js";
@@ -111,6 +113,78 @@ describe("a group where nobody may write for a time", () => {
         assert.equal(event("update_status", { status: 0 }), false);
         assert.equal(sendFrozen("7"), false);
         assert.equal(event("join", { updateMembers: people("8") }), false);
+    });
+
+    it("is due to be read again an hour after the last word of it, once; any other group never", () => {
+        read(["1", OWN, "3"], { status: 1 });
+        const now = Date.now();
+        assert.equal(takeFrozenRead("7", now + FROZEN_READ_MS - 60_000), false);
+        const later = now + FROZEN_READ_MS + 60_000;
+        assert.equal(takeFrozenRead("7", later), true);
+        assert.equal(takeFrozenRead("7", later + FROZEN_READ_MS - 1), false, "also when that read failed");
+        assert.equal(takeFrozenRead("7", later + FROZEN_READ_MS), true);
+        read(["1", OWN, "3"], { status: 0 });
+        assert.equal(takeFrozenRead("7", later * 2), false);
+        assert.equal(takeFrozenRead("8", later * 2), false, "a group never read");
+    });
+
+    it("ends by a read that does not list the members", () => {
+        read(["1", OWN, "3"], { status: 1 });
+        read([], { status: 0 });
+        assert.deepEqual([sendFrozen("7"), groupSize("7")], [false, 3]);
+    });
+
+    it("opening it reads it again beside the answer; an older page, and one read lately, do not", async (t) => {
+        upsertThread({ threadId: "7", type: "group", name: "G", lastUpdate: 10 });
+        insertMessage({
+            msgId: "71",
+            threadId: "7",
+            senderId: "1",
+            senderName: "",
+            text: "hi",
+            timestamp: 1_000,
+            type: "text",
+            raw_data: {},
+        });
+        const asked = [];
+        const api = {
+            getOwnId: () => OWN,
+            getContext: () => ({}),
+            listener: {},
+            getGroupInfo: async (ids) => {
+                asked.push(ids);
+                return { gridInfoMap: { 7: { memVerList: ["1_0", "3_0"], totalMember: 2, status: 0 } } };
+            },
+        };
+        const map = new Map();
+        registerTools(
+            { registerTool: (name, meta, handler) => map.set(name, { meta, handler }) },
+            api,
+            { readSince: () => ({ messages: [], cursor: 0, hasMore: false }), getStats: () => [] },
+            { isWatched: () => true },
+            {},
+            { ready: true, get: () => null, search: () => [] },
+        );
+        const { meta, handler } = map.get("zalo_get_history");
+        const open = async (args = {}) => {
+            const res = await handler(
+                meta.inputSchema.parse({ threadId: "7", threadType: "group", limit: 1, ...args }),
+                {},
+            );
+            assert.notEqual(res.isError, true, res.content[0].text);
+            await new Promise((r) => setImmediate(r));
+        };
+        read(["1", OWN, "3"], { status: 1 });
+        await open();
+        assert.deepEqual(asked, [], "it was read just now");
+        const later = Date.now() + FROZEN_READ_MS + 1;
+        t.mock.method(Date, "now", () => later);
+        await open({ before: 5_000 });
+        assert.deepEqual(asked, []);
+        await open();
+        assert.deepEqual([asked, sendFrozen("7")], [[["7"]], false]);
+        await open();
+        assert.equal(asked.length, 1);
     });
 
     it("read again, it is known, whoever shows it is told, and a failure is only logged", async () => {

@@ -32,6 +32,9 @@ const count = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) :
 /** A group's `type` when it is a community. */
 const COMMUNITY = 2;
 
+/** A group nobody may write in is read again when it is opened, at most this often, as Zalo does. */
+export const FROZEN_READ_MS = 60 * 60_000;
+
 /** Whether a group's settings let only its owner and admins write. */
 const onlyAdminsWrite = (setting) => Number(setting?.lockSendMsg) === 1;
 
@@ -57,7 +60,12 @@ export function noteGroupMembers(infoMap) {
     const groups = current();
     for (const [groupId, g] of Object.entries(infoMap)) {
         const listed = new Set(listOf(g?.memVerList).map(idOf).filter(Boolean));
-        if (!listed.size) continue;
+        if (!listed.size) {
+            // No members told: those known stay, and what it says of writing there counts.
+            const held = groups.get(String(groupId));
+            if (held && isStatus(g?.status)) Object.assign(held, { frozen: isFrozen(g.status), checkedAt: Date.now() });
+            continue;
+        }
         const creatorId = idOf(g.creatorId);
         const first = [creatorId, ...listOf(g.adminIds).map(idOf)].filter((id) => listed.has(id));
         groups.set(String(groupId), {
@@ -67,6 +75,7 @@ export function noteGroupMembers(infoMap) {
             adminIds: listOf(g.adminIds).map(idOf).filter(Boolean),
             locked: onlyAdminsWrite(g.setting),
             frozen: isFrozen(g.status),
+            checkedAt: Date.now(),
             community: Number(g.type) === COMMUNITY,
             members: listed,
         });
@@ -85,7 +94,7 @@ export function noteMemberEvent(event) {
     const held = current().get(String(event?.threadId ?? ""));
     if (act === "update_status") {
         if (!isStatus(d?.status)) return Boolean(event?.threadId);
-        if (held) held.frozen = isFrozen(d.status);
+        if (held) Object.assign(held, { frozen: isFrozen(d.status), checkedAt: Date.now() });
         return false;
     }
     if (!held || !d) return false;
@@ -167,6 +176,21 @@ export function sendLocked(groupId, ownId) {
  * @returns {boolean} false as well when it is not known
  */
 export const sendFrozen = (groupId) => current().get(String(groupId))?.frozen === true;
+
+/**
+ * Whether a group nobody may write in is due to be read again, now that somebody opens it. True counts as the read: the
+ * next is due {@link FROZEN_READ_MS} later, also when that one fails.
+ *
+ * @param {string} groupId
+ * @param {number} [now]
+ * @returns {boolean}
+ */
+export function takeFrozenRead(groupId, now = Date.now()) {
+    const held = current().get(String(groupId));
+    if (!held?.frozen || now - held.checkedAt < FROZEN_READ_MS) return false;
+    held.checkedAt = now;
+    return true;
+}
 
 /**
  * The members in the picture, in the order of their places. Up to four members: all of them. More: three, the owner

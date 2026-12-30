@@ -126,7 +126,8 @@ import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
 import { FOCUS_LISTS, focusPage } from "../core/focus-lists.js";
-import { askGroupFaces } from "../core/member-lookup.js";
+import { takeFrozenRead } from "../core/group-picture.js";
+import { askGroupFaces, readGroupAgain } from "../core/member-lookup.js";
 import { groupFace, profileExtraOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { chatEventOf } from "../core/chat-events.js";
@@ -3199,6 +3200,11 @@ export function registerTools(
                 } catch (e) {
                     return err(e.notTheCache ? e.message : `The local cache could not be read: ${e.message}`);
                 }
+            }
+            // The newest page is the conversation being opened: a group nobody could write in is read again beside it,
+            // so that this ends here when it ended on Zalo.
+            if (before === undefined && !lastMsgId && threadType !== THREAD_USER && takeFrozenRead(threadId)) {
+                readGroupAgain(api, threadId, { ownId: ownIdOf(api) || null });
             }
             try {
                 // The cache is the better source and usually the only one that

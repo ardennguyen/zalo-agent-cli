@@ -3060,4 +3060,5 @@ All of it is written from Zalo's format and **not yet seen on a live account**.
   times may be seconds or milliseconds, so `millis` takes both.
 - **`sendFrozen`**: any bit of a group's `status`, from each read of the group and from the live group event
   `update_status` (`data.status`). An event without a usable number has the group read again (`readGroupAgain`). A missed
-  event leaves it out of date, so it never blocks a send.
+  event leaves it out of date, so it never blocks a send, and opening such a group (the newest page of `zalo_get_history`)
+  reads it again, at most once an hour (`takeFrozenRead`).

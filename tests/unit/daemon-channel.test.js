@@ -729,8 +729,16 @@ describe("daemon-channel.js stays a transport", () => {
         // log-sink.js is the daemon.log level filter and rotation: a leaf too, importing only node builtins.
         // lock.js judges daemon.lock and the descriptor by process identity (a reused PID is stale): a leaf as well.
         // log-privacy.js redacts private content in the log (the sink's and stderr's): no imports at all.
-        // busy-wait.js tells an error of a held database, which does not end a daemon, from any other: no imports at all.
-        const LEAF_UTILS = ["../utils/secrets.js", "./log-sink.js", "./lock.js", "./log-privacy.js", "./busy-wait.js"];
+        // busy-wait.js tells an error of a held database, which does not end a daemon, from any other: it counts
+        // the statements in loop-work.js, a leaf of its own.
+        const LEAF_UTILS = [
+            "../utils/secrets.js",
+            "./log-sink.js",
+            "./lock.js",
+            "./log-privacy.js",
+            "./busy-wait.js",
+            "./loop-work.js",
+        ];
         assert.deepEqual(
             imports.filter((p) => !p.startsWith("node:") && !LEAF_UTILS.includes(p)),
             [],

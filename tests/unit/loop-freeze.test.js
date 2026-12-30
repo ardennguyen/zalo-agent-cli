@@ -311,8 +311,8 @@ describe("what a stall names", () => {
         await handler({ action: "secret-action" });
         const taken = takeWork();
         assert.deepEqual(taken.work.map((w) => [w.name, w.statements]).sort(), [
-            ["zalo_conversation", 120],
             ["zalo_conversation pinned", 120],
+            ["zalo_conversation", 120],
         ]);
         const line = describeWork(taken);
         assert.match(line, /zalo_conversation pinned \(120 statements, \d+\.\d s in the database\)/);

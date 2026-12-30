@@ -13,14 +13,14 @@ import {
     initDb,
     getMessages,
     getMessageById,
-    getReadStates,
     markThreadGone,
     clearThreadUpTo,
     getOrphanThreads,
     getThreadNames,
 } from "../core/db.js";
 import { recentConversations } from "../core/recent-conversations.js";
-import { conversationDetails, listMarks } from "../core/conversation-list.js";
+import { conversationFields } from "../core/conversation-list.js";
+import { readInSlices } from "../core/read-slices.js";
 import { conversationStateReader, muteDetails } from "../core/conversation-state.js";
 import { describeReadState, readStateLabel } from "../core/read-state.js";
 import { pinnedEntries } from "../core/sync-v2/conv-state.js";
@@ -174,31 +174,25 @@ export function registerConvCommands(program, deps = {}) {
 
                     // How far the account has read each one on Zalo, on any
                     // device, as the listener last heard (src/core/read-state.js).
-                    const reads = getReadStates(
-                        localThreads.map((t) => String(t.threadId)),
-                        activeAcc.ownId,
-                    );
                     const stateOf = opts.state ? conversationStateReader() : null;
                     const blocked = storedBlockSharing();
-                    const conversations = localThreads.map((t) => ({
+                    const fieldsOf = (some) =>
+                        conversationFields(some, {
+                            ownId: activeAcc.ownId,
+                            blocked,
+                            marks: Boolean(stateOf),
+                            api: { getContext: () => getApi().getContext() },
+                        });
+                    const rows = await readInSlices(localThreads, fieldsOf);
+                    const conversations = localThreads.map((t, i) => ({
                         threadId: t.threadId,
                         name: t.name,
                         type: t.type === "group" ? "Group" : "User",
                         typeFlag: t.type === "group" ? 1 : 0,
                         lastActive: t.lastUpdate ? new Date(t.lastUpdate).toLocaleString() : "?",
-                        readState: describeReadState(reads.get(String(t.threadId))),
-                        ...conversationDetails(t, {
-                            ownId: activeAcc.ownId,
-                            read: reads.get(String(t.threadId)),
-                            blocked,
-                        }),
+                        readState: describeReadState(rows[i].read),
+                        ...rows[i].fields,
                         ...stateOf?.(t.threadId),
-                        ...(stateOf &&
-                            listMarks(t, {
-                                ownId: activeAcc.ownId,
-                                read: reads.get(String(t.threadId)),
-                                api: { getContext: () => getApi().getContext() },
-                            })),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                     }));

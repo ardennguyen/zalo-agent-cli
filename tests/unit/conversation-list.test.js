@@ -247,16 +247,16 @@ describe("unread, mentioned, pinned", () => {
         } finally {
             delete db.prepare;
         }
-        const plan = (sql) =>
+        const plan = (sql, ...bound) =>
             db
                 .prepare(`EXPLAIN QUERY PLAN ${sql}`)
-                .all("7", 1n, OWN)
+                .all(...bound)
                 .map((r) => r.detail)
                 .join(" ");
-        const count = seen.find((q) => q.includes("COUNT(*) AS n FROM messages"));
+        const count = seen.find((q) => q.includes("COUNT(*) FROM messages"));
         const mentions = seen.find((q) => q.includes('"mentions"'));
-        assert.match(plan(count), /COVERING INDEX idx_messages_unread \(threadId=\? AND <expr>>\?\)/);
-        assert.match(plan(mentions), /INDEX idx_messages_mentions \(threadId=\? AND <expr>>\?\)$/);
+        assert.match(plan(count, OWN, '["7"]'), /COVERING INDEX idx_messages_unread \(threadId=\? AND <expr>>\?\)/);
+        assert.match(plan(mentions, "7", 1n, OWN), /INDEX idx_messages_mentions \(threadId=\? AND <expr>>\?\)$/);
     });
 
     it("counts what is unread whatever its time: ids alone order it, own, removed and uncounted ones left out", () => {

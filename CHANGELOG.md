@@ -13,8 +13,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 - **An HTTP server with no token serves its own machine only** (#161, reported by @xuci-LAY). With no `--auth` token, API key or OAuth, `mcp start --http` answered every origin with
   `Access-Control-Allow-Origin: *`, so any web page open in a browser on the machine could read the account's messages and send as it; with `--host 0.0.0.0` so could every machine that reached the port. Such a server now
-  answers `403` (`local_only`, with the reason) to a web page of another site, a request under a public host name (DNS rebinding), a request a proxy passed on, and another machine. **If you connect from another machine or
-  through a proxy without a token, set one**: `--auth <token>` or `ZALO_MCP_AUTH_TOKEN`. With a token, an API key or OAuth nothing changes.
+  answers `403` (`local_only`, with the reason) to a web page of another site, a request under a public host name (DNS rebinding), a request that carries a proxy's headers, and another machine. **If you connect from another machine or
+  through a proxy or tunnel without a token, set one** (a proxy that adds no headers cannot be told from a local program): `--auth <token>` or `ZALO_MCP_AUTH_TOKEN`. With a token, an API key or OAuth nothing changes.
 - Its own machine includes its containers and virtual machines: the networks Docker, Podman, WSL 2, Hyper-V, VMware, VirtualBox, libvirt and LXC make for their guests are known to it. A server that itself runs in a container or
   a virtual machine takes its host's requests with `ZALO_MCP_LOCAL_PEERS=gateway` (or `localPeers` in the config: addresses, networks, `interface:<name>` or `gateway`); the table per kind of network is in `docs/configuration.md` 3.2.
 

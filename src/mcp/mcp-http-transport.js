@@ -154,6 +154,8 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
         return isAgentToken(token, req);
     };
 
+    /** @type {Map<string, number>} when a refused address and reason was last logged */
+    const refusals = new Map();
     // Routes that ask for a credential of their own, or say nothing private: open with or without a server token.
     const ownCredential = (path) =>
         path === "/health" ||
@@ -189,16 +191,21 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
             if (isLocalOrigin(req)) res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
             const why = ownCredential(req.path) ? null : whyNotLocal(req, { peers: deps.localPeers ?? null });
             if (why) {
-                // Where a refused caller came from is what `localPeers` would have to name.
-                console.error(
-                    `[mcp-http] refused a request from ${remoteIp || "an unknown address"} (${why}): no token is set, so ` +
-                        "only this machine is served",
-                );
+                // Where a refused caller came from is what `localPeers` would have to name; said once a minute each.
+                const now = Date.now();
+                const who = `${remoteIp || "an unknown address"} (${why})`;
+                if (refusals.size > 1000) refusals.clear();
+                if (now - (refusals.get(who) ?? -Infinity) > 60_000) {
+                    refusals.set(who, now);
+                    console.error(
+                        `[mcp-http] refused a request from ${who}: no token is set, so only this machine is served`,
+                    );
+                }
                 res.removeHeader("Access-Control-Allow-Origin");
                 return res
                     .status(403)
                     .set("Cache-Control", "no-store")
-                    .json({ error: "local_only", reason: why, error_description: LOCAL_ONLY_HELP });
+                    .json({ error: "local_only", reason: why, error_description: LOCAL_ONLY_HELP[why] });
             }
         }
         res.setHeader(

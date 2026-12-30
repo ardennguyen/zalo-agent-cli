@@ -1273,27 +1273,39 @@ zalo-agent --env-file ~/.zalo-agent-cli/loopback.env mcp start --account 1000000
 - Tệp: [`env/loopback-server.env`](config-samples/env/loopback-server.env). Token không nằm trên dòng lệnh, nơi `ps` và lịch sử shell sẽ hiện nó.
 
 - Bind mặc định là `127.0.0.1`: không gì từ ngoài máy kết nối được. **Vẫn nên đặt token**: không có token, mọi chương trình của mọi người dùng trên máy đều đọc được tài khoản và gửi tin thay tài khoản.
-- **Khi không có token (và không có API key hay OAuth), máy chủ chỉ phục vụ chính máy của nó**, dù lắng nghe ở địa chỉ nào. Máy khác, request được proxy chuyển tới, request dùng tên miền công khai và trang web của site khác đều nhận `403` (`"error": "local_only"`, kèm lý do). Các link có token dùng một lần của riêng chúng (đăng nhập QR, trang bảo mật, media), `/health`, `/ready` và admin API vẫn truy cập được.
-- **Chính máy của nó gồm cả container và máy ảo chạy trên máy**, tùy loại mạng chúng dùng. Loại nào không tự nhận ra thì ghi vào `ZALO_MCP_LOCAL_PEERS` (danh sách phân tách bằng dấu phẩy), hoặc dùng token; log ghi địa chỉ của mỗi nơi gọi bị từ chối.
+- **Khi không có token (và không có API key hay OAuth), máy chủ chỉ phục vụ chính máy của nó**, dù lắng nghe ở địa chỉ nào. Máy khác, trang web của site khác, request dùng tên miền công khai và request có header của proxy đều nhận `403` (`"error": "local_only"`, kèm lý do). **Đứng sau proxy, tunnel hay bộ chuyển tiếp port thì phải đặt token**: loại không thêm header nào trông giống hệt một chương trình trên máy này. Các link có token dùng một lần của riêng chúng (đăng nhập QR, trang bảo mật, media), `/health`, `/ready` và admin API vẫn truy cập được.
+- **Chính máy của nó gồm cả container và máy ảo chạy trên máy**, tùy loại mạng chúng dùng. Có hai cài đặt cần để ý: địa chỉ máy chủ lắng nghe (`ZALO_MCP_HOST`; chỗ bảng ghi "mạng máy khách" là địa chỉ của chính máy chứa trong mạng đó, không phải `0.0.0.0`) và, với loại không tự nhận ra, `ZALO_MCP_LOCAL_PEERS`. Log ghi địa chỉ của mỗi nơi gọi bị từ chối. Token dùng được ở mọi trường hợp nơi gọi tới được máy chủ.
 
-  | Máy chủ chạy trên máy chứa; nơi gọi nằm trong | Dùng được ngay | Cần `ZALO_MCP_LOCAL_PEERS` hoặc token |
+  | Máy chủ trên máy chứa, nơi gọi nằm trong | Lắng nghe ở | `ZALO_MCP_LOCAL_PEERS` |
   |---|---|---|
-  | WSL 2 | NAT (mặc định), mirrored | bridged |
-  | Hyper-V | Default Switch, switch `nat` của Windows | internal switch: `interface:vEthernet (<tên switch>)`; external switch: địa chỉ của máy khách |
-  | VirtualBox | NAT, host-only (Windows, Linux) | host-only trên macOS: mạng của nó; bridged: địa chỉ của máy khách |
-  | VMware | NAT và host-only (mọi VMnet có card trên máy chứa) | trên macOS khi card tên là `bridge1xx`: mạng của nó; bridged: địa chỉ của máy khách |
-  | Docker, Podman | mạng bridge, mạng host, rootless, Docker Desktop | bridge có tên tự đặt: `interface:<tên>`; macvlan và ipvlan: token |
-  | libvirt/QEMU, LXC, LXD, Incus | mạng `virbr`, `lxcbr`, `lxdbr`, `incusbr`, mạng user-mode | bridge có tên tự đặt: `interface:<tên>`; macvtap hoặc bridge ra LAN: địa chỉ của máy khách |
+  | WSL 2, mạng mirrored | `127.0.0.1` | - |
+  | WSL 2, NAT (mặc định) | mạng máy khách | - |
+  | Hyper-V, Default Switch hoặc switch `nat` | mạng máy khách | - |
+  | Hyper-V, internal switch | mạng máy khách | `interface:vEthernet (<tên switch>)` |
+  | VirtualBox, NAT | `127.0.0.1` (máy khách gọi `10.0.2.2`; nếu máy khách không được phép tới loopback của máy chứa thì dùng địa chỉ của máy chứa) | - |
+  | VirtualBox, host-only | mạng máy khách | - trên Windows và Linux; trên macOS `interface:<card mạng>` |
+  | VMware, NAT hoặc host-only | mạng máy khách | -; nếu bị từ chối (macOS), `interface:<card mạng>` |
+  | Docker Desktop (`host.docker.internal`) | `127.0.0.1` | - |
+  | Docker hoặc Podman trên Linux, mạng bridge | mạng máy khách, ví dụ `172.17.0.1` (Docker: `--add-host=host.docker.internal:host-gateway`) | -; bridge có tên tự đặt thì `interface:<tên>` |
+  | Docker hoặc Podman, mạng host | `127.0.0.1` | - |
+  | libvirt, LXC, LXD, Incus, bridge của chúng | mạng máy khách | -; bridge có tên tự đặt thì `interface:<tên>` |
+  | sản phẩm bất kỳ, nối cầu ra LAN (WSL 2 bridged, external switch của Hyper-V) | địa chỉ LAN của máy chứa | địa chỉ của máy khách, hoặc token |
+  | Docker macvlan hoặc ipvlan, macvtap | máy khách loại này không tới được chính máy chứa của nó qua mạng đó: thêm cho nó một mạng thứ hai | |
 
-  | Máy chủ chạy trong | Máy chứa được phục vụ khi đặt |
-  |---|---|
-  | WSL 2 | không cần gì với `http://localhost:3847` từ Windows; `gateway` khi gọi địa chỉ của WSL ở chế độ NAT |
-  | container có publish port | `gateway`; Docker hoặc Podman rootless: địa chỉ ghi trong log |
-  | máy ảo NAT có port forwarding | `gateway` |
-  | mạng host-only hoặc internal | địa chỉ của máy chứa trong mạng đó (VirtualBox: mặc định `192.168.56.1`) |
-  | máy ảo bridged | địa chỉ LAN của máy chứa, hoặc token |
+  | Máy chủ chạy trong | Nơi gọi | `ZALO_MCP_LOCAL_PEERS` |
+  |---|---|---|
+  | WSL 2 | Windows, `http://localhost:3847` | - |
+  | WSL 2, NAT | Windows, địa chỉ của WSL | `gateway` |
+  | container có publish port | máy chứa | `gateway`, hoặc địa chỉ ghi trong log (Docker Desktop, rootless) |
+  | container | container khác cùng mạng | token (nên dùng), hoặc `interface:eth0` |
+  | container dùng mạng host | máy chứa, `localhost` | -; không bao giờ dùng `gateway`, ở đó nó là router của LAN |
+  | máy khách NAT của VirtualBox hoặc QEMU, có port forwarding | máy chứa | `gateway`, hoặc `10.0.2.2` |
+  | máy khách NAT của VMware | máy chứa | địa chỉ của máy chứa trên VMnet8, thường kết thúc bằng `.1` (gateway là `.2`) |
+  | máy khách host-only hoặc internal switch của Hyper-V | máy chứa | địa chỉ của máy chứa trong mạng đó (VirtualBox: mặc định `192.168.56.1`) |
+  | máy khách bridged | máy chứa | địa chỉ LAN của máy chứa, hoặc token |
 
-- **Chỉ publish hoặc forward port trên loopback của máy chứa** (`docker run -p 127.0.0.1:3847:3847 …`, địa chỉ host của rule là `127.0.0.1`): qua port mở ra mọi địa chỉ, cả LAN có thể đi vào dưới địa chỉ gateway mà máy chủ không phân biệt được. Bộ chuyển tiếp TCP thuần trên máy này cũng vậy. Ghi một mạng có nối cầu ra LAN là cho cả LAN vào: ở đó hãy dùng token.
+- `gateway` chỉ đọc được trên Linux: trong máy khách Windows hoặc macOS hãy ghi địa chỉ.
+- **Chỉ publish hoặc forward port trên loopback của máy chứa** (`docker run -p 127.0.0.1:3847:3847 …`, địa chỉ host của rule là `127.0.0.1`): qua port mở ra mọi địa chỉ, cả LAN có thể đi vào dưới địa chỉ đã ghi mà máy chủ không phân biệt được. Podman rootless trước 3.0.1 chuyển những nơi gọi đó vào dưới địa chỉ `127.0.0.1`: hãy cập nhật. Ghi một mạng có nối cầu ra LAN là cho cả LAN vào: ở đó hãy dùng token.
 - Lấy [`env/crm-backend.env`](config-samples/env/crm-backend.env) làm điểm xuất phát và bỏ các dòng webhook nếu không cần.
 
 ### 3.3 LAN · AI agent và CRM ở máy khác

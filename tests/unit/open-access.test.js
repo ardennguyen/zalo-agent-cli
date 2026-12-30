@@ -13,7 +13,13 @@ import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { resolveLocalPeers } from "../../src/core/deploy-policy.js";
 import { createHTTPServer } from "../../src/mcp/mcp-http-transport.js";
 import { writeOAuthSettings } from "../../src/mcp/oauth-settings.js";
-import { defaultGateway, isOwnMachine, localPeerList, whyNotLocal } from "../../src/mcp/open-access.js";
+import {
+    defaultGateway,
+    isOwnMachine,
+    localPeerList,
+    missingAdapters,
+    whyNotLocal,
+} from "../../src/mcp/open-access.js";
 
 const TOKEN = "open-access-test-token-0001";
 
@@ -34,6 +40,7 @@ const interfaces = () => ({
     vboxnet0: [v4("192.168.56.1", 24)],
     "Ethernet 3": [{ ...v4("192.168.57.1", 24), mac: "0a:00:27:00:00:0b" }],
     "Ethernet 4": [{ ...v4("192.168.58.1", 24), mac: "02:00:00:00:00:01" }],
+    "vEthernet (WSL Bridge)": [v4("192.168.91.1", 24)],
     vmnet3: [v4("192.168.83.1", 24)],
     "vEthernet (Lab)": [v4("192.168.90.1", 24)],
 });
@@ -77,6 +84,26 @@ describe("whose address it is", () => {
             assert.equal(isOwnMachine(ip, { interfaces, container: false }), false, String(ip));
     });
 
+    it("does not take a link-local caller for a guest: that range is on every adapter", () => {
+        const linkLocal = () => ({
+            docker0: [{ address: "fe80::42:1", family: "IPv6", cidr: "fe80::42:1/64" }, v4("169.254.3.1", 16)],
+        });
+        for (const peers of [null, localPeerList(["interface:docker0"]).peers]) {
+            const own = (ip) => isOwnMachine(ip, { interfaces: linkLocal, container: false, peers });
+            assert.deepEqual(["fe80::bad%eth0", "169.254.9.9"].map(own), [false, false]);
+            assert.deepEqual(["fe80::42:1%docker0", "169.254.3.1"].map(own), [true, true]);
+        }
+    });
+
+    it("does not take a switch somebody named after WSL for WSL's own", () => {
+        assert.equal(isOwnMachine("192.168.91.5", { interfaces, container: false }), false);
+    });
+
+    it("names the adapters of localPeers that are not there", () => {
+        const { peers } = localPeerList(["interface:docker0", "interface:nosuch"]);
+        assert.deepEqual(missingAdapters(peers, interfaces), ["nosuch"]);
+    });
+
     it("takes what localPeers names, and nothing next to it", () => {
         const { peers, problem } = localPeerList(["10.0.2.0/24", "fd00::5", "gateway"], {
             gateway: () => "172.30.0.1",
@@ -105,9 +132,18 @@ describe("whose address it is", () => {
     });
 
     it("refuses a localPeers entry it cannot use", () => {
-        for (const bad of ["example.com", "0.0.0.0/0", "10.0.0.0/33", "10.0.0.0/", "10.0.0.0/8/8", "interface:"])
+        for (const bad of [
+            "example.com",
+            "0.0.0.0/0",
+            "10.0.0.0/33",
+            "10.0.0.0/",
+            "10.0.0.0/8/8",
+            "interface:",
+            "interface: ",
+            "::/8",
+        ])
             assert.match(localPeerList([bad]).problem ?? "", /is not an address/, bad);
-        assert.match(localPeerList(["gateway"], { gateway: () => null }).problem, /gateway is not known/);
+        assert.match(localPeerList(["gateway"], { gateway: () => null }).problem, /name the address instead/);
         assert.deepEqual(localPeerList([]), { peers: null, problem: null });
     });
 
@@ -134,22 +170,28 @@ describe("whyNotLocal", () => {
     const why = (ip, headers) => whyNotLocal(request(ip, headers), { interfaces, container: false });
 
     it("serves this machine by the names its guests use", () => {
+        const own = hostname().split(".")[0];
         const names = [
             "localhost:3847",
+            "localhost.:3847",
             "[::1]:3847",
             "172.17.0.1:3847",
             "host.docker.internal:3847",
-            "zalo-engine:3847",
         ];
-        for (const host of [...names, `${hostname().split(".")[0]}.local:3847`])
-            assert.equal(why("172.17.0.2", { host }), null, host);
+        for (const host of [...names, `${own}:3847`, `${own}.local:3847`])
+            for (const ip of ["127.0.0.1", "172.17.0.2"]) assert.equal(why(ip, { host }), null, `${ip} ${host}`);
+        const host = "zalo-engine:3847";
+        assert.equal(why("172.17.0.2", { host }), null, "a container's name, from a guest");
+        assert.equal(why("127.0.0.1", { host }), "host", "a one-word name the LAN can answer for");
+        assert.equal(why("127.0.0.1", { host, origin: "http://zalo-engine:3847" }), "host");
     });
 
     it("names the reason of a refusal", () => {
         assert.equal(why("192.168.1.21"), "peer");
         assert.equal(why("127.0.0.1", { "x-forwarded-for": "127.0.0.1" }), "forwarded");
-        assert.equal(why("127.0.0.1", { forwarded: "for=127.0.0.1" }), "forwarded");
-        for (const host of ["evil.example:3847", "localhost.evil.example", "evil.local", "", undefined])
+        for (const h of ["forwarded", "via", "x-forwarded-proto", "cf-connecting-ip", "true-client-ip", "x-client-ip"])
+            assert.equal(why("127.0.0.1", { [h]: "x" }), "forwarded", h);
+        for (const host of ["evil.example:3847", "localhost.evil.example", "evil.local", "0.0.0.0:3847", "", undefined])
             assert.equal(why("127.0.0.1", { host }), "host", String(host));
         for (const origin of ["https://evil.example", "null", "http://localhost.evil.example", "file://", ""])
             assert.equal(why("127.0.0.1", { origin }), "origin", origin);

@@ -16,11 +16,19 @@ import { BlockList, isIP } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { isLoopbackIp, normalizeIp } from "../core/media-route.js";
 
-/** What a refused caller is told. */
-export const LOCAL_ONLY_HELP =
-    "This server has no token, so only programs on its own machine may use it, and no web page of another site. " +
-    "Set a token (--auth <token> or ZALO_MCP_AUTH_TOKEN) and send it as Authorization: Bearer <token>. If this caller " +
-    "is on the same machine (a container, WSL, a virtual machine), name its address in ZALO_MCP_LOCAL_PEERS instead.";
+const SET_TOKEN = "Set a token (--auth <token> or ZALO_MCP_AUTH_TOKEN) and send it as Authorization: Bearer <token>.";
+
+/** What a refused caller is told, by the reason. */
+export const LOCAL_ONLY_HELP = Object.freeze({
+    peer:
+        `This server has no token, so only its own machine may use it. ${SET_TOKEN} If this caller is on the same ` +
+        "machine (a container, WSL, a virtual machine), name its address in ZALO_MCP_LOCAL_PEERS instead.",
+    forwarded: `This server has no token, so it takes no request that a proxy passed on. ${SET_TOKEN}`,
+    host:
+        "This server has no token, so it answers only under localhost, an address or this machine's own name. " +
+        `Use one of those, or: ${SET_TOKEN}`,
+    origin: `This server has no token, so it takes no request from a web page of another site. ${SET_TOKEN}`,
+});
 
 /**
  * Networks between a machine and its own guests, by the names their software gives them. A bridge onto the real network
@@ -39,7 +47,7 @@ const GUEST_NETWORKS = [
     /^VMware Network Adapter VMnet\d+$/i,
     /^vboxnet\d+$/, // VirtualBox host-only
     /^VirtualBox Host-Only (Ethernet Adapter|Network)/i,
-    /^vEthernet \((WSL\b.*|Default Switch|nat|DockerNAT)\)$/i, // Hyper-V's own NAT switches, WSL 2 among them
+    /^vEthernet \((WSL( \(Hyper-V firewall\))?|Default Switch|nat|DockerNAT)\)$/i, // Hyper-V's own NAT switches, WSL 2 among them
 ];
 
 /**
@@ -48,7 +56,20 @@ const GUEST_NETWORKS = [
  */
 const VBOX_HOST_ONLY = /^0a:00:27:/i;
 
-const FORWARDED = ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded"];
+/** What a proxy adds. One that adds nothing cannot be told from a program of this machine: the docs say to set a token. */
+const FORWARDED = [
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-forwarded-server",
+    "x-real-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "forwarded",
+    "via",
+];
 
 /** The IP family name node:net's BlockList wants, or null when it is not an address. */
 const familyOf = (ip) => ({ 4: "ipv4", 6: "ipv6" })[isIP(ip)] ?? null;
@@ -86,9 +107,8 @@ export function defaultGateway(table) {
  * @returns {boolean}
  */
 export function inContainer() {
-    return (
-        existsSync("/.dockerenv") || existsSync("/run/.containerenv") || Boolean(process.env.KUBERNETES_SERVICE_HOST)
-    );
+    const said = process.env.KUBERNETES_SERVICE_HOST || process.env.container;
+    return Boolean(said) || existsSync("/.dockerenv") || existsSync("/run/.containerenv");
 }
 
 /**
@@ -107,14 +127,19 @@ export function localPeerList(entries, { gateway = defaultGateway } = {}) {
     const list = new BlockList();
     const interfaces = new Set();
     for (const entry of entries) {
-        if (entry.startsWith("interface:") && entry.length > 10) {
-            interfaces.add(entry.slice(10).trim().toLowerCase());
+        const adapter = /^interface:\s*(\S.*)$/.exec(entry)?.[1];
+        if (adapter) {
+            interfaces.add(adapter.trim().toLowerCase());
             continue;
         }
         if (entry === "gateway") {
             const ip = gateway();
             if (!ip) {
-                return { peers: null, problem: "localPeers names `gateway`, and this system's gateway is not known" };
+                return {
+                    peers: null,
+                    problem:
+                        "localPeers names `gateway`, which is read on Linux only and is not known here: name the address instead",
+                };
             }
             list.addAddress(ip, "ipv4");
             continue;
@@ -123,12 +148,12 @@ export function localPeerList(entries, { gateway = defaultGateway } = {}) {
         const ip = normalizeIp(address);
         const family = familyOf(ip);
         const bits = prefix === undefined ? null : /^\d+$/.test(prefix) ? Number(prefix) : NaN;
-        const inRange = bits === null || (bits >= 8 && bits <= (family === "ipv6" ? 128 : 32));
+        const inRange = bits === null || (family === "ipv6" ? bits >= 32 && bits <= 128 : bits >= 8 && bits <= 32);
         if (!family || more !== undefined || !inRange) {
             return {
                 peers: null,
                 problem:
-                    `localPeers: "${entry}" is not an address, a network (172.18.0.0/16, /8 at the widest), ` +
+                    `localPeers: "${entry}" is not an address, a network (172.18.0.0/16; /8 at the widest, IPv6 /32), ` +
                     "`interface:<name>` or `gateway`",
             };
         }
@@ -137,6 +162,20 @@ export function localPeerList(entries, { gateway = defaultGateway } = {}) {
     }
     return { peers: { list, interfaces }, problem: null };
 }
+
+/**
+ * The adapters `localPeers` names that this machine does not have (a typo, or a network that is not up yet).
+ * @param {LocalPeers|null} peers
+ * @param {() => ReturnType<typeof networkInterfaces>} [interfaces]
+ * @returns {string[]}
+ */
+export function missingAdapters(peers, interfaces = networkInterfaces) {
+    const have = new Set(Object.keys(interfaces()).map((n) => n.toLowerCase()));
+    return [...(peers?.interfaces ?? [])].filter((n) => !have.has(n));
+}
+
+/** Link-local: the same range on every adapter, the LAN's too, so it never says which network a caller is on. */
+const isLinkLocal = (ip) => /^fe[89ab][0-9a-f]:/i.test(ip) || ip.startsWith("169.254.");
 
 /**
  * Whether an address belongs to this machine: its loopback, one of its own addresses, a guest on a network of its
@@ -161,7 +200,7 @@ export function isOwnMachine(
         for (const a of addresses ?? []) {
             if (normalizeIp(a.address) === ip) return true;
             const guests = named || VBOX_HOST_ONLY.test(a.mac ?? "");
-            if (!guests || !a.cidr || familyOf(a.address) !== family) continue;
+            if (!guests || !a.cidr || isLinkLocal(ip) || familyOf(a.address) !== family) continue;
             const net = new BlockList();
             net.addSubnet(a.address, Number(a.cidr.split("/")[1]), family);
             if (net.check(ip, family)) return true;
@@ -183,18 +222,25 @@ function parsed(url) {
 const isLoopbackName = (name) => name === "localhost" || name === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(name);
 
 /**
- * Whether a server may be asked for by this host name. What must not pass is a public name that somebody pointed at a
- * local address (DNS rebinding), so an address, a name without a dot (localhost, a container's name), the names Docker
- * and Podman give the host and this machine's own name as WSL and Hyper-V guests know it pass; any other does not.
+ * Whether a server may be asked for by this host name. What must not pass is a name that somebody else can point at a
+ * local address (DNS rebinding): a public one, and on this machine itself also a one-word name, which the LAN can answer
+ * for. So pass: an address, localhost, this machine's own name, the names container software gives the host, and, for a
+ * guest, a one-word name (a container's).
  * @param {string} name
+ * @param {boolean} guest - the caller is not on a loopback address
  * @returns {boolean}
  */
-function isPlainHost(name) {
-    if (name.startsWith("[") || isIP(name)) return true;
-    if (!name.includes(".") || /^(host|gateway)\.(docker|containers)\.internal$/.test(name)) return true;
+function isPlainHost(name, guest) {
+    const n = name.replace(/\.$/, "");
+    if (n === "0.0.0.0" || n === "[::]") return false;
+    if (n.startsWith("[") || isIP(n)) return true;
+    if (n === "localhost" || n.endsWith(".localhost") || /^(host|gateway)\.[a-z0-9-]+\.internal$/.test(n)) return true;
     const own = hostname().split(".")[0].toLowerCase();
-    return name === `${own}.local` || name === `${own}.mshome.net`;
+    if ([own, `${own}.local`, `${own}.mshome.net`].includes(n)) return true;
+    return guest && !n.includes(".");
 }
+
+const isGuest = (req) => !isLoopbackIp(req.socket?.remoteAddress);
 
 /**
  * Whether an `Origin` header is a page of this machine: served from loopback, or by this very server. `null` (a
@@ -207,15 +253,15 @@ export function isLocalOrigin(req) {
     if (!origin) return false;
     if (isLoopbackName(origin.hostname)) return true;
     const host = parsed(`${origin.protocol}//${req.headers.host ?? ""}`);
-    return Boolean(host) && host.host === origin.host && isPlainHost(host.hostname);
+    return Boolean(host) && host.host === origin.host && isPlainHost(host.hostname, isGuest(req));
 }
 
 /**
  * Why a server without a credential refuses a request, or null when the request is this machine's own.
  *
  * - `peer`: the connection comes from another machine;
- * - `forwarded`: a proxy passed it on, so its sender can be anyone;
- * - `host`: it was asked for by a public name (a site whose name was pointed at a local address);
+ * - `forwarded`: it carries a proxy's headers, so its sender can be anyone;
+ * - `host`: it was asked for by a name that is not this machine's (a site whose name was pointed at a local address);
  * - `origin`: a page of another site sent it.
  *
  * @param {import("node:http").IncomingMessage} req
@@ -227,7 +273,7 @@ export function whyNotLocal(req, deps) {
     if (!isOwnMachine(req.socket?.remoteAddress, deps)) return "peer";
     if (FORWARDED.some((name) => h[name] !== undefined)) return "forwarded";
     const host = h.host ? parsed(`http://${h.host}`) : null;
-    if (!host || !isPlainHost(host.hostname)) return "host";
+    if (!host || !isPlainHost(host.hostname, isGuest(req))) return "host";
     if (h.origin !== undefined) return isLocalOrigin(req) ? null : "origin";
     // A picture, a frame or a link of another site sends no Origin; the browser says it here.
     return h["sec-fetch-site"] === "cross-site" ? "origin" : null;

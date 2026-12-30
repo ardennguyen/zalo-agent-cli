@@ -209,7 +209,7 @@ import { registerMCPAgentsCommand } from "./mcp-agents.js";
 import { createMCPServer } from "../mcp/mcp-server.js";
 import { registerTools } from "../mcp/mcp-tools.js";
 import { createHTTPServer } from "../mcp/mcp-http-transport.js";
-import { localPeerList } from "../mcp/open-access.js";
+import { localPeerList, missingAdapters } from "../mcp/open-access.js";
 import { oauthStartCheck } from "../mcp/mcp-oauth.js";
 import { createAdminApi, resolveAdminCredentials } from "../core/admin-api.js";
 import { createExportApi } from "../core/data-export.js";
@@ -760,7 +760,16 @@ export function registerMCPCommands(program) {
                 });
                 if (check.problem) failStart(`Refusing to start: ${check.problem}.`);
                 const peers = localPeerList(resolveLocalPeers({ config, accountId: activeAcc.ownId }));
-                if (peers.problem) failStart(`Refusing to start: ${peers.problem}.`);
+                if (peers.problem) {
+                    // Used only by a server with no credential: with one it is a note.
+                    if (!resolved.authToken && !check.enabled) failStart(`Refusing to start: ${peers.problem}.`);
+                    console.error(`[mcp] WARNING: ${peers.problem}`);
+                }
+                for (const name of missingAdapters(peers.peers)) {
+                    console.error(
+                        `[mcp] WARNING: localPeers names the adapter "${name}", which is not on this machine`,
+                    );
+                }
             }
 
             if (!tlsOptions) {
@@ -1440,9 +1449,9 @@ export function registerMCPCommands(program) {
                     if (!authToken && !oauthCheck.enabled) {
                         console.error(
                             "[mcp] No --auth token: every program on this machine can read this account's messages and " +
-                                "send as it. Other machines, proxies and web pages of other sites are refused, unless the " +
-                                "account has API keys or OAuth. A container or a virtual machine of this machine that " +
-                                "is refused: ZALO_MCP_LOCAL_PEERS.",
+                                "send as it. Other machines and web pages of other sites are refused, unless the account " +
+                                "has API keys or OAuth. Behind a proxy or a tunnel, set a token. A container or a " +
+                                "virtual machine of this machine that is refused: ZALO_MCP_LOCAL_PEERS.",
                         );
                     }
                 } else {

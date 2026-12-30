@@ -1283,27 +1283,39 @@ zalo-agent --env-file ~/.zalo-agent-cli/loopback.env mcp start --account 1000000
 - File: [`env/loopback-server.env`](config-samples/env/loopback-server.env). The token stays out of the command line, where `ps` and the shell history would show it.
 
 - The default bind is `127.0.0.1`: nothing off the machine can connect. **Still set a token**: without one, every program of every local user can read the account and send as it.
-- **With no token (and no API key or OAuth) the server serves its own machine only**, whatever address it listens on. Another machine, a request a proxy passed on, a request under a public host name and a web page of another site get `403` (`"error": "local_only"`, with the reason). Links that carry their own one-time token (QR login, secure page, media), `/health`, `/ready` and the admin API stay reachable.
-- **Its own machine includes the containers and virtual machines it runs**, by the kind of network they use. What is not recognized is named in `ZALO_MCP_LOCAL_PEERS` (comma list), or uses a token; the log names the address of each refused caller.
+- **With no token (and no API key or OAuth) the server serves its own machine only**, whatever address it listens on. Another machine, a web page of another site, a request under a public host name and a request that carries a proxy's headers get `403` (`"error": "local_only"`, with the reason). **Behind any proxy, tunnel or port forwarder, set a token**: one that adds no headers looks like a program of this machine. Links that carry their own one-time token (QR login, secure page, media), `/health`, `/ready` and the admin API stay reachable.
+- **Its own machine includes the containers and virtual machines it runs**, by the kind of network they use. Two settings matter: the address the server listens on (`ZALO_MCP_HOST`; where the table says "guest network", the host's own address on that network, not `0.0.0.0`) and, for what is not recognized, `ZALO_MCP_LOCAL_PEERS`. The log names the address of each refused caller. A token works everywhere the caller can reach the server.
 
-  | The server runs on the host; the caller is in | Served with no setting | Needs `ZALO_MCP_LOCAL_PEERS` or a token |
+  | Server on the host, caller in | Listen on | `ZALO_MCP_LOCAL_PEERS` |
   |---|---|---|
-  | WSL 2 | NAT (the default), mirrored | bridged |
-  | Hyper-V | Default Switch, Windows' own `nat` switch | internal switch: `interface:vEthernet (<switch name>)`; external switch: the guest's address |
-  | VirtualBox | NAT, host-only (Windows, Linux) | host-only on macOS: its network; bridged: the guest's address |
-  | VMware | NAT and host-only (every VMnet with a host adapter) | on macOS where the adapter is `bridge1xx`: its network; bridged: the guest's address |
-  | Docker, Podman | bridge networks, host network, rootless, Docker Desktop | a bridge with a name of its own: `interface:<name>`; macvlan and ipvlan: a token |
-  | libvirt/QEMU, LXC, LXD, Incus | `virbr`, `lxcbr`, `lxdbr`, `incusbr` networks, user-mode network | a bridge with a name of its own: `interface:<name>`; macvtap or a bridge onto the LAN: the guest's address |
+  | WSL 2, mirrored network | `127.0.0.1` | - |
+  | WSL 2, NAT (the default) | guest network | - |
+  | Hyper-V, Default Switch or the `nat` switch | guest network | - |
+  | Hyper-V, internal switch | guest network | `interface:vEthernet (<switch name>)` |
+  | VirtualBox, NAT | `127.0.0.1` (the guest calls `10.0.2.2`; where the guest may not reach the host's loopback, the host's own address) | - |
+  | VirtualBox, host-only | guest network | - on Windows and Linux; on macOS `interface:<adapter>` |
+  | VMware, NAT or host-only | guest network | -; where it is refused (macOS), `interface:<adapter>` |
+  | Docker Desktop (`host.docker.internal`) | `127.0.0.1` | - |
+  | Docker or Podman on Linux, bridge network | guest network, e.g. `172.17.0.1` (Docker: `--add-host=host.docker.internal:host-gateway`) | -; for a bridge with a name of its own, `interface:<name>` |
+  | Docker or Podman, host network | `127.0.0.1` | - |
+  | libvirt, LXC, LXD, Incus, their own bridges | guest network | -; for a bridge with a name of its own, `interface:<name>` |
+  | any product, bridged onto the LAN (WSL 2 bridged, Hyper-V external switch) | the host's LAN address | the guest's address, or a token |
+  | Docker macvlan or ipvlan, macvtap | such a guest does not reach its own host over that network: give it a second one | |
 
-  | The server runs in | Its host is served with |
-  |---|---|
-  | WSL 2 | nothing for `http://localhost:3847` from Windows; `gateway` for the WSL address in NAT mode |
-  | a container with a published port | `gateway`; rootless Docker or Podman: the address the log names |
-  | a NAT virtual machine with port forwarding | `gateway` |
-  | a host-only or internal network | the host's address on that network (VirtualBox: `192.168.56.1` by default) |
-  | a bridged virtual machine | the host's LAN address, or a token |
+  | Server in | Caller | `ZALO_MCP_LOCAL_PEERS` |
+  |---|---|---|
+  | WSL 2 | Windows, `http://localhost:3847` | - |
+  | WSL 2, NAT | Windows, the WSL address | `gateway` |
+  | a container, port published | its host | `gateway`, or the address the log names (Docker Desktop, rootless) |
+  | a container | another container of its network | a token (recommended), or `interface:eth0` |
+  | a container on the host network | its host, `localhost` | -; never `gateway`, which is the LAN's router there |
+  | a VirtualBox or QEMU NAT guest, port forwarded | its host | `gateway`, or `10.0.2.2` |
+  | a VMware NAT guest | its host | the host's address on VMnet8, usually ending in `.1` (the gateway is `.2`) |
+  | a host-only or Hyper-V internal guest | its host | the host's address on that network (VirtualBox: `192.168.56.1` by default) |
+  | a bridged guest | its host | the host's LAN address, or a token |
 
-- **Publish or forward the port on the host's loopback only** (`docker run -p 127.0.0.1:3847:3847 …`, `127.0.0.1` as the rule's host address): through a port open to every address the whole LAN can arrive as the gateway, and the server cannot tell. The same goes for a plain TCP forwarder on this machine. Naming a network that is also bridged to the LAN lets the LAN in: use a token there.
+- `gateway` is read on Linux only: in a Windows or macOS guest name the address.
+- **Publish or forward the port on the host's loopback only** (`docker run -p 127.0.0.1:3847:3847 …`, `127.0.0.1` as the rule's host address): through a port open to every address the whole LAN can arrive under the address you named, and the server cannot tell. Rootless Podman before 3.0.1 passed such callers on as `127.0.0.1`: update it. Naming a network that is also bridged to the LAN lets the LAN in: use a token there.
 - Use [`env/crm-backend.env`](config-samples/env/crm-backend.env) as the starting point and remove the webhook lines if you do not need them.
 
 ### 3.3 LAN · AI agents and a CRM on other machines

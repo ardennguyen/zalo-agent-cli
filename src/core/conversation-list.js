@@ -20,6 +20,7 @@ import {
 } from "./db.js";
 import { isCommunity } from "./group-picture.js";
 import { mentionRanges } from "./message-extras.js";
+import { wantId } from "./opaque-ids.js";
 import { storedUserName } from "./stored-names.js";
 import { isKnownFriend } from "./typing.js";
 import { isBotId } from "./zbot/ingest.js";
@@ -32,6 +33,33 @@ const URGENT = Object.freeze({ 1: "important", 2: "urgent" });
 /** The uid of `@All`. */
 const MENTION_ALL = "-1";
 
+const DELETED_BY_ADMIN = 33;
+
+/**
+ * Who removed a message of the phone's copy, when not its sender: the phone keeps the line Zalo shows for it, which
+ * names whoever deleted it for everyone. Null for a recall.
+ *
+ * @returns {{userId: string|null}|null}
+ */
+function phoneRemoval(row, raw) {
+    if (raw.src !== "sync-v2") return null;
+    const objectOf = (v) => {
+        try {
+            const o = typeof v === "string" ? JSON.parse(v) : v;
+            return o && typeof o === "object" ? o : {};
+        } catch {
+            return {};
+        }
+    };
+    const params = objectOf(raw.attachments?.[0]?.params);
+    const by = String(objectOf(params.custom_message).highLightsV2?.[0]?.uid ?? "");
+    const named = by && by !== "0" && by !== String(row.senderId ?? "");
+    if (!named && raw.msgType !== DELETED_BY_ADMIN) return null;
+    if (!named) return { userId: null };
+    wantId(by); // the phone's own id of a person: known at a later read
+    return { userId: /^[1-9]\d*$/.test(by) ? by : null };
+}
+
 /**
  * How a removed message was removed, from its tombstone (./db.js); `recall` when the record does not say.
  *
@@ -41,10 +69,11 @@ const MENTION_ALL = "-1";
  */
 export function removalOf(row) {
     const raw = parseRawData(row.raw_data);
-    if (raw.removedAs !== "delete-for-everyone") {
+    const phone = raw.removedAs ? null : phoneRemoval(row, raw);
+    if (raw.removedAs !== "delete-for-everyone" && !phone) {
         return { removed: raw.removedAs === "delete-for-me" ? "delete-for-me" : "recall" };
     }
-    const userId = raw.removedBy ?? null;
+    const userId = phone ? phone.userId : (raw.removedBy ?? null);
     return {
         removed: "delete-for-everyone",
         removedBy: userId ? { userId, ...personNameFields(userId, null) } : null,

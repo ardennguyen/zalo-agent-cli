@@ -15,13 +15,14 @@ import {
     findMessageByClientId,
     getThreadType,
     insertMessage,
+    markLiveEnded,
     rememberOpaqueIds,
     replaceLiveGroupEventPlaceholder,
     runInTransaction,
     upsertThread,
 } from "../db.js";
 import { opaqueIdsIn } from "../opaque-ids.js";
-import { classifySyncMessage } from "../../zalo/transfer-sync/message-types.js";
+import { classifySyncMessage, isUpdateMessage, liveEndOf } from "../../zalo/transfer-sync/message-types.js";
 import { STORE_SLICE, eachInTransactions, fillInSlices, writeInSlices } from "./slices.js";
 
 /**
@@ -135,6 +136,7 @@ export async function storeChunks(
     // The messages keep the phone's ids; whose they are is kept once.
     rememberOpaqueIds(Object.entries(plan.senders).map(([opaque, { id }]) => [opaque, id]));
     const failed = new Set();
+    const ends = [];
     const now = () => performance.now();
     const { slices } = await writeInSlices(rows.length, {
         aborted,
@@ -149,6 +151,11 @@ export async function storeChunks(
                     // A slice that has held its thread long enough is committed here (at least one row).
                     if (at > from && now() >= deadline) break;
                     const { part, thread, msg } = rows[at];
+                    // No message: it ends a live location or video, which may stand after it in this batch.
+                    if (isUpdateMessage(msg)) {
+                        ends.push({ end: liveEndOf(msg), threadId: thread.threadId, at: Number(msg.timestamp) });
+                        continue;
+                    }
                     // The payload's numeric msgType + meta decide the row; `content` is always a string, so it cannot.
                     const info = classifySyncMessage(msg);
                     try {
@@ -210,6 +217,11 @@ export async function storeChunks(
             return at;
         },
     });
+    try {
+        for (const e of ends) if (e.end) markLiveEnded(e.end, e.threadId, e.at);
+    } catch {
+        // Their time ends them; the messages themselves are stored.
+    }
     out.transactions = slices;
     out.failedPartitions = [...failed];
     return out;

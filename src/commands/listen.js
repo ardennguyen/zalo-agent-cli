@@ -90,7 +90,9 @@ import {
     notePollMessage,
     storeReceipts,
     isRemovalMessage,
+    storeLiveUpdate,
 } from "../core/live-store.js";
+import { isUpdateMessage } from "../zalo/transfer-sync/message-types.js";
 import { downloadSyncedMedia } from "../core/sync-v2/media.js";
 import { SyncManager } from "../core/sync.js";
 import { keepRunningWhenBusy } from "../core/busy-wait.js";
@@ -1224,6 +1226,22 @@ export function registerListenCommand(program) {
                                 if (!r.stored) console.error(`[listen] delete-for-me not applied: ${r.reason}`);
                             };
                             remove(0);
+                            heartbeat();
+                            return;
+                        }
+
+                        // Nor is an update of an earlier message (a live location ended) a message.
+                        if (isUpdateMessage(msg.data)) {
+                            const update = (tries) => {
+                                const r = storeLiveUpdate(msg, { inOrder: true });
+                                if (againWhenBusy(r, tries, update) || !r.stored || mute) return;
+                                const { msgId, change } = r;
+                                emitEvent(
+                                    { event: "message_changed", threadId: msg.threadId, msgId, change },
+                                    `Changed: ${msgId} in ${msg.threadId} (${change.replaceAll("_", " ")})`,
+                                );
+                            };
+                            update(0);
                             heartbeat();
                             return;
                         }

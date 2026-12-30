@@ -2369,6 +2369,12 @@ export function registerMCPCommands(program) {
                         else console.error(`[mcp] delete-for-me not applied: ${r.reason}`);
                         return;
                     }
+                    // Nor is an update of an earlier message (a live location ended) a message.
+                    if (stored.update) {
+                        if (againWhenBusy(stored.update, tries, (n) => onMessage(msg, n))) return;
+                        clientEvents.changed(msg, stored.update);
+                        return;
+                    }
                     if (!stored.stored) {
                         const later = againWhenBusy(stored, tries, (n) => onMessage(msg, n));
                         console.error(`[mcp] message not stored${later ? " yet" : ""}: ${stored.reason}`);

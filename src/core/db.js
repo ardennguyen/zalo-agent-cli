@@ -6,6 +6,7 @@ import { assertLeaseCurrent } from "./fleet-lease.js";
 import { albumOf } from "./album.js";
 import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
+import { OUTDATED_TYPES, classifyStored, liveEndOf } from "../zalo/transfer-sync/message-types.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
 import { OPAQUE_ID, OPAQUE_IDS, idPairs, opaqueIdsIn, underLive } from "./opaque-ids.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
@@ -1565,6 +1566,8 @@ function besideStored(msg, raw) {
         return raw; // an old record, or none
     }
     learnIds({ senderId: row.senderId, raw: stored }, { senderId: msg.senderId, raw });
+    // That a live location or video ended came with an update of its own, which no later copy repeats.
+    if (stored?.liveEndedAt && !raw.liveEndedAt) raw = { ...raw, liveEndedAt: stored.liveEndedAt };
     return raw.src === "sync-v2" ? underLive(stored, raw) : raw;
 }
 
@@ -1734,6 +1737,94 @@ export function noteStoredOpaqueIds({ rows = 200 } = {}) {
         }
     });
     return getSyncState("opaqueIdsNoted") !== "1";
+}
+
+/**
+ * Note on a stored live location or live video that it ended before its time (`liveEndedAt` in its record).
+ *
+ * @param {{type: string, msgId: string|null, cliMsgId: string|null}} end - src/zalo/transfer-sync/message-types.js
+ *   `liveEndOf`
+ * @param {string|null} threadId
+ * @param {number} at - epoch ms
+ * @returns {{msgId: string, threadId: string}|null} the message, when this changed it
+ */
+export function markLiveEnded({ type, msgId, cliMsgId }, threadId, at) {
+    if (!db) throw new Error("Database not initialized");
+    const row = (msgId && getMessageById(msgId)) || (cliMsgId && findMessageByClientId(cliMsgId, threadId)) || null;
+    if (row?.type !== type || (threadId && String(row.threadId) !== String(threadId))) return null;
+    const { changes } = db
+        .prepare(
+            `UPDATE messages SET raw_data = json_set(raw_data, '$.liveEndedAt', CAST(? AS INTEGER))
+             WHERE msgId = ? AND json_valid(raw_data) AND json_extract(raw_data, '$.liveEndedAt') IS NULL`,
+        )
+        .run(Number(at) || Date.now(), row.msgId);
+    return changes ? { msgId: String(row.msgId), threadId: String(row.threadId) } : null;
+}
+
+const KINDS_REPAIRED = "messageKindsRepaired";
+const KINDS_CURSOR = "messageKindsCursor";
+
+/** Whether the rows of {@link OUTDATED_TYPES} were stored again under today's kinds. */
+export const messageKindsRepaired = () => Boolean(db) && getSyncState(KINDS_REPAIRED) === "1";
+
+/**
+ * Give the messages stored under a kind this version names otherwise ({@link OUTDATED_TYPES}) the right one, a step at a
+ * time, in the index builder's thread (./search-index-worker.js), and once: the type index finds them, each step is
+ * one short transaction, and what was cut short goes on after the last message done. A stored update of a live location
+ * or live video ends that one and goes, for it is no message; any other update stays as it is.
+ *
+ * @param {{rows?: number}} [o] - messages of one step
+ * @returns {boolean} whether more is to do
+ */
+export function repairMessageKinds({ rows = 100 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (messageKindsRepaired()) return false;
+    const after = getSyncState(KINDS_CURSOR) ?? "";
+    const kinds = OUTDATED_TYPES.map(() => "?").join(", ");
+    const ids = db
+        .prepare(`SELECT msgId FROM messages WHERE type IN (${kinds}) AND msgId > ? ORDER BY msgId LIMIT ?`)
+        .pluck()
+        .all(...OUTDATED_TYPES, after, rows);
+    // The page cache first: the reading is not done under the write lock.
+    const read = db.prepare("SELECT msgId, threadId, timestamp, type, text, raw_data FROM messages WHERE msgId = ?");
+    for (const id of ids) read.get(id);
+    const write = db.prepare(
+        `UPDATE messages SET type = @type, text = @text, text_norm = @norm, raw_data = @raw,
+         has_attachment = CASE WHEN @type = 'deleted' THEN 0 ELSE MAX(COALESCE(has_attachment, 0), @media) END
+         WHERE msgId = @msgId`,
+    );
+    db.transaction(() => {
+        for (const id of ids) {
+            const row = read.get(id);
+            if (!row || !OUTDATED_TYPES.includes(row.type)) continue;
+            let raw = null;
+            try {
+                raw = JSON.parse(row.raw_data);
+            } catch {
+                // an old record, or none
+            }
+            const now = classifyStored(row.type, raw && typeof raw === "object" ? raw : null, row.text);
+            if (now.type === row.type) {
+                const act = raw?.content && typeof raw.content === "object" ? raw.content : raw?.attachments?.[0];
+                const end = liveEndOf({ msgType: "chat.msg.update", content: act });
+                if (!end) continue;
+                markLiveEnded(end, row.threadId, row.timestamp);
+                db.prepare("DELETE FROM messages WHERE msgId = ?").run(id);
+                continue;
+            }
+            write.run({
+                ...{ msgId: id, type: now.type, text: now.text, norm: foldedText(now.text) },
+                raw: now.raw ? JSON.stringify(now.raw) : row.raw_data,
+                media: now.hasAttachment ? 1 : 0,
+            });
+        }
+        if (ids.length === rows) setSyncState(KINDS_CURSOR, ids.at(-1));
+        else {
+            setSyncState(KINDS_REPAIRED, "1");
+            clearSyncState(KINDS_CURSOR);
+        }
+    }).immediate();
+    return ids.length === rows;
 }
 
 /** Remember that a message was stored without its text. */

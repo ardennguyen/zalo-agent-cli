@@ -24,10 +24,13 @@ const THREAD_GROUP = THREAD_TYPE.GROUP;
 
 /** Our type vocabulary -> the live msgType Zalo names it by (first mapping wins). */
 const WEB_MSG_TYPE = Object.freeze(
-    Object.entries(LIVE_MSG_TYPES).reduce((acc, [live, ours]) => {
-        if (!(ours in acc)) acc[ours] = live;
-        return acc;
-    }, {}),
+    Object.entries(LIVE_MSG_TYPES).reduce(
+        (acc, [live, ours]) => {
+            if (!(ours in acc)) acc[ours] = live;
+            return acc;
+        },
+        /* told by its action only */ { group_call: "chat.recommended" },
+    ),
 );
 
 /** `raw_data` as an object, whatever shape its writer used. */

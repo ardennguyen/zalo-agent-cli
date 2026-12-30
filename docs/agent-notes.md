@@ -1122,8 +1122,10 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
 | the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)`, `packId`, and `gifId` inside `gif` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
-| a phone call in a chat | `phoneCall` | `{missed, reason, video, duration}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
-| what a message shows | `media`, `file`, `link`, `contact`, `location`, `liveLocation`, `bank`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
+| a phone call in a chat | `phoneCall` | `{missed, reason, video, duration, sim?}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
+| a group call's line | `groupCall` | `{video, startedAt, endedAt, duration}` on a row of type `group_call`; null for what Zalo's line does not carry |
+| who deleted a message for everyone | `removedBy` | `{userId, displayName, alias, zaloName}` beside `removed: "delete-for-everyone"`, null when Zalo does not say; not `deletedBy` |
+| what a message shows | `media`, `file`, `link`, `contact`, `location`, `liveLocation`, `liveVideo`, `bank`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
 | the people a group without a picture is drawn from (4.10) | `avatarMembers` | `[{userId, name, avatarUrl}]` in the order of their places, only when the group has no picture; chosen once in `src/core/group-picture.js`, never a request for it alone |
 | what a line of the board is about | `poll`, `note`, `reminder` | `{pollId, act}`, `{noteId, act, title}`, `{reminderId, act, ...}` on a history row and a live message; the id is read from the line's data, never from its words |
 | a message's marks | `forwarded`, `urgency`, `countUnread`, `expiresAt` | on a history row and a live message, only when set |
@@ -3079,3 +3081,20 @@ All of it is written from Zalo's format and **not yet seen on a live account**.
   `update_status` (`data.status`). An event without a usable number has the group read again (`readGroupAgain`). A missed
   event leaves it out of date, so it never blocks a send, and opening such a group (the newest page of `zalo_get_history`)
   reads it again, at most once an hour (`takeFrozenRead`).
+
+## The rarer kinds of message (2026-12-31)
+
+Written from Zalo's format, **not yet seen on a live account**; whether a phone sends 25, 28, 29, 31, 32, 33, 44 or 53 in
+a sync is not known.
+
+- **One name for one kind.** The sync's number and the socket's name of a kind are one thing in Zalo's own table, so both
+  maps in `message-types.js` must give the same word. 21 is `chat.ecard`: it was `profile_card` from a sync and `card`
+  live, and a sync of a stored live card renamed it. `card` is kept, as the action (`show.profile`, stickers to send, …)
+  says which card it is. A live broadcast's card is `live_video`, not `video`: its address is no file.
+- **`chat.msg.update` (44) edits nothing.** It says that a live location or a live video ended, and is applied to that row
+  as `liveEndedAt` in its record (`markLiveEnded`). It is never stored; an update with another action is dropped.
+- **Rows under an old name** are corrected by `repairMessageKinds` in the index builder's thread: the type index finds
+  them, 100 a step, each step one short transaction with its place kept in `sync_state`, once per database. A new kind
+  added later to `OUTDATED_TYPES` needs a new done-key, or databases already done never look again.
+- **Who deleted a message for everyone** is read when the row is read (`removalOf`), from the line the phone keeps in the
+  removed message's params, so nothing stored had to change. A line that names the sender is a recall.

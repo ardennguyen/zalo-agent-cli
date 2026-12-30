@@ -155,8 +155,8 @@ const CALL_REASON = new Map([
  * on or over, not who answered.
  *
  * @param {object|null} att - the message's first attachment, live or restored
- * @returns {{missed: boolean, reason: string|null, video: boolean, duration: number|null}|null} null when the message
- *   is not such a call
+ * @returns {{missed: boolean, reason: string|null, video: boolean, duration: number|null, sim?: true}|null} `sim`: made
+ *   over the phone's own line, not over Zalo; null when the message is not such a call
  */
 export function callOf(att) {
     const missed = CALL_MISSED.get(att?.action);
@@ -167,6 +167,22 @@ export function callOf(att) {
         reason: missed ? (CALL_REASON.get(Number(params.reason)) ?? null) : null,
         video: Number(params.calltype) === 1,
         duration: missed ? null : Number(params.duration ?? att.duration) || null,
+        ...(Number(params.isCallNative) === 1 && { sim: true }),
+    };
+}
+
+/**
+ * What the line of a group call says: whether it was a video call, and how long it lasted. Zalo's line tells neither
+ * when the call began nor when it ended, so both are null, and never that a call is still on.
+ */
+function groupCallOf(att) {
+    const params = objectOf(att?.params);
+    const kind = params.calltype ?? null;
+    return {
+        video: kind === null ? null : Number(kind) === 1,
+        startedAt: null,
+        endedAt: null,
+        duration: positive(params.duration ?? att?.duration),
     };
 }
 
@@ -424,8 +440,8 @@ const LIVE_LOCATION_IDS = ["live_location_id"];
 
 /**
  * A live location: where the person was when the message was sent, and whether they still share it. It ends when the
- * message says so or its time is over. How the place moves on is not part of the message, so `lat` and `lng` stay the
- * first ones.
+ * message says so, its time is over, or an update said that it was stopped (`liveEndedAt`, ./db.js `markLiveEnded`).
+ * How the place moves on is not part of the message, so `lat` and `lng` stay the first ones.
  */
 function liveLocationOf(raw, att) {
     const given = objectOf(raw.content).params ?? att.params;
@@ -437,7 +453,7 @@ function liveLocationOf(raw, att) {
     const flag = (v) => (v === undefined || v === null ? null : v === true || Number(v) === 1);
     const live = flag(p.isLive);
     const said = flag(p.isEnd) ?? (live === null ? null : !live);
-    const ended = said === true || (endsAt !== null && endsAt <= Date.now());
+    const ended = said === true || positive(raw.liveEndedAt) !== null || (endsAt !== null && endsAt <= Date.now());
     // An id a number could not hold is left out rather than told wrong.
     const id = p.live_location_id;
     return {
@@ -450,15 +466,25 @@ function liveLocationOf(raw, att) {
     };
 }
 
+/** The card of a live broadcast; `state` is `ended` once Zalo said so, else null: the card does not tell. */
+const liveVideoOf = (raw, att, params) => ({
+    title: textOf(att.title),
+    url: webUrl(att.url),
+    thumb: shownUrl(att.thumbUrl),
+    width: positive(params.thumbWidth),
+    height: positive(params.thumbHeight),
+    state: positive(raw.liveEndedAt) ? "ended" : null,
+});
+
 /**
  * The parts of a message a screen draws: `media` (a picture, GIF, doodle or video), `file`, `link`, `contact`,
- * `location`, `liveLocation`, `bank` or `ecard` (a card with stickers), whichever it is, and `photoSticker` beside the `media` of a
+ * `location`, `liveLocation`, `liveVideo`, `bank` or `ecard` (a card with stickers), whichever it is, and `photoSticker` beside the `media` of a
  * sticker sent as a picture; null for what Zalo left out. Addresses are Zalo's own and stop working after a while.
  * `starredAt` when the owner starred it (./stars.js).
  *
  * @param {object} row - a `messages` row
  * @returns {{media?: object, file?: object, link?: object, contact?: object, location?: object,
- *   liveLocation?: object, bank?: object,
+ *   liveLocation?: object, liveVideo?: object, bank?: object,
  *   ecard?: object, photoSticker?: object, starredAt?: number}}
  */
 export function messageDetails(row) {
@@ -475,7 +501,7 @@ export function messageDetails(row) {
  * @returns {boolean}
  */
 export function canStar(row) {
-    if (!row || ["deleted", "event", "theme"].includes(row.type)) return false;
+    if (!row || ["deleted", "event", "theme", "group_call"].includes(row.type)) return false;
     const kept = recordOf(row).attachments;
     return !(Array.isArray(kept) && kept[0] && callOf(kept[0]));
 }
@@ -496,7 +522,7 @@ function greetingOf(raw, att) {
     const stickers = (Array.isArray(offered.stickerList) ? offered.stickerList : [])
         .filter((s) => idOf(s?.id))
         .map((s) => ({ stickerId: idOf(s.id), catId: idOf(s.catId), type: positive(s.type) }));
-    const kind = GREETING_KINDS[content.type] ?? (stickers.length ? "stickers" : null);
+    const kind = GREETING_KINDS[content.type ?? att.attachType] ?? (stickers.length ? "stickers" : null);
     if (!kind) return null;
     return {
         kind,
@@ -539,11 +565,13 @@ function partOf(row) {
     const kind = row.type || att.kind;
     let name = null;
     let part = null;
-    if (raw.msgType === "chat.ecard") [name, part] = ["ecard", greetingOf(raw, att)];
+    // 21: the same card in the phone's copy.
+    if (raw.msgType === "chat.ecard" || raw.msgType === 21) [name, part] = ["ecard", greetingOf(raw, att)];
     else if (VISUAL_KINDS.has(kind)) [name, part] = ["media", mediaOf(kind, att, params)];
     else if (kind === "file") [name, part] = ["file", fileOf(att, params, row.timestamp)];
     else if (kind === "location") [name, part] = ["location", locationOf(att, params)];
     else if (kind === "live_location") [name, part] = ["liveLocation", liveLocationOf(raw, att)];
+    else if (kind === "live_video") [name, part] = ["liveVideo", liveVideoOf(raw, att, params)];
     else if (att.action === BANK_CARD_ACTION) [name, part] = ["bank", bankOf()];
     else if (CONTACT_ACTIONS.has(att.action)) [name, part] = ["contact", contactOf(raw, att)];
     else if (kind === "link" && !callOf(att)) [name, part] = ["link", linkOf(att, params)];
@@ -592,14 +620,14 @@ export function addDetails(m, row) {
 /**
  * A cached message's extra fields: `voice` (`url`, what `voice-to-text` takes, `duration` and `wave` as Zalo sent them),
  * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back, and its `motion` when known: ./sticker-motion.js), `styles`,
- * `markdown` (a styled text with its lists and styles written in), `mentions`, `album` and `phoneCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
+ * `markdown` (a styled text with its lists and styles written in), `mentions`, `album`, `phoneCall` and `groupCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
  * when Zalo does not count it as unread), `expiresAt` (epoch ms: Zalo hides the message from then on), `undecryptable`
  * (true: encrypted, stored without its text), and what a line of the board is about: `poll` ({@link pollOf}), `note`
  * ({@link noteOf}) or `reminder` ({@link reminderOf}). A removed message has only its `album`: Zalo keeps its place there.
  *
  * @param {object} row - a `messages` row
  * @returns {{voice?: object, fileSize?: number, sticker?: object, styles?: object[], markdown?: string, mentions?: object[],
- *   album?: object, phoneCall?: object, forwarded?: boolean, urgency?: string, countUnread?: boolean,
+ *   album?: object, phoneCall?: object, groupCall?: object, forwarded?: boolean, urgency?: string, countUnread?: boolean,
  *   expiresAt?: number, undecryptable?: boolean, poll?: object, note?: object, reminder?: object}}
  */
 export function messageExtras(row) {
@@ -637,6 +665,7 @@ export function messageExtras(row) {
     if (album) out.album = album;
     const phoneCall = callOf(att);
     if (phoneCall) out.phoneCall = phoneCall;
+    if (row.type === "group_call") out.groupCall = groupCallOf(att);
     if (forwardedReference(raw)) out.forwarded = true;
     const urgency = urgencyName(raw.urgency);
     if (urgency) out.urgency = urgency;

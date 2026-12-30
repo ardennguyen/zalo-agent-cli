@@ -295,7 +295,8 @@ export class SyncManager {
                 data: msg.data,
                 isSelf: msg.isSelf,
             });
-            if ((r.removal ?? r).busy) this._missedWhileBusy = true;
+            if ((r.removal ?? r.update ?? r).busy) this._missedWhileBusy = true;
+            if (r.update) return r.update.stored;
             if (!r.stored && r.reason)
                 console.error(`[Sync] backfilled message ${msg.data.msgId} not stored: ${r.reason}`);
             return Boolean(r.stored);

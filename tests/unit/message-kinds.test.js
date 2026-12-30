@@ -1,0 +1,346 @@
+/**
+ * The kinds of message a sync names by a number and the socket by a rarer name: both sides call them the same, the rows
+ * stored before get the right kind a step at a time and once, an update of an earlier message is no message, a group
+ * call and a call over the phone's own line say what they are, and a message deleted for everyone says by whom.
+ */
+import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import {
+    clearSyncState,
+    closeDb,
+    getMessageById,
+    initDb,
+    insertMessage,
+    messageKindsRepaired,
+    rememberOpaqueIds,
+    repairMessageKinds,
+    upsertThread,
+} from "../../src/core/db.js";
+import { parseRawData } from "../../src/core/cached-message.js";
+import { previewOf, removalOf } from "../../src/core/conversation-list.js";
+import { storeHistoryMessage, storeLiveMessage } from "../../src/core/live-store.js";
+import { canStar, messageDetails, messageExtras } from "../../src/core/message-extras.js";
+import { onWantedIds, takeWantedIds } from "../../src/core/opaque-ids.js";
+import { createStoreState, storeChunks } from "../../src/core/sync-v2/store-core.js";
+import {
+    classifyLiveMessage,
+    classifySyncMessage,
+    isUpdateMessage,
+    liveEndOf,
+} from "../../src/zalo/transfer-sync/message-types.js";
+import { createClientEvents } from "../../src/mcp/client-events.js";
+import { MessageBuffer } from "../../src/mcp/message-buffer.js";
+
+const GROUP = "1000000000000000500";
+const ANN = "1000000000000000102";
+const BEN = "1000000000000000103";
+const TS = 1_750_000_000_000;
+const HOUR = 3_600_000;
+/** The phone's id of a user, invented. */
+const phoneId = (n) => `OPAQUE${String(n).padStart(26, "0")}`;
+const idOf = (n) => String(7_000_000_000_000 + n);
+let seq = 0;
+let db;
+
+before(() => assertSandboxed(SANDBOX_CONFIG_DIR));
+beforeEach(() => {
+    takeWantedIds();
+    db = initDb(join(SANDBOX_CONFIG_DIR, `message-kinds-${++seq}.sqlite`));
+    upsertThread({ threadId: GROUP, type: "group", name: "G", lastUpdate: 1 });
+});
+afterEach(() => closeDb());
+after(() => onWantedIds(null));
+
+const synced = (msgType, attach = null, more = {}) => ({
+    msgType,
+    clientId: String(TS),
+    globalId: idOf(1),
+    timestamp: TS,
+    content: "",
+    meta: { attachsList: attach ? [attach] : [], mentionsList: [] },
+    ...more,
+});
+const live = (n, msgType, content, more = {}) => ({
+    type: 1,
+    threadId: GROUP,
+    data: {
+        msgId: idOf(n),
+        cliMsgId: String(TS + n),
+        uidFrom: BEN,
+        dName: "Ben",
+        ts: String(TS),
+        msgType,
+        content,
+        ...more,
+    },
+});
+/** A row as an earlier version stored it. */
+const stored = (n, type, raw, more = {}) =>
+    insertMessage({
+        msgId: idOf(n),
+        threadId: GROUP,
+        senderId: BEN,
+        senderName: "Ben",
+        text: `[${type}]`,
+        timestamp: TS + n,
+        type,
+        raw_data: raw,
+        has_attachment: 0,
+        ...more,
+    });
+const row = (n) => getMessageById(idOf(n));
+const PHOTO = "https://pictures.invalid/a.jpg";
+
+describe("one name for one kind", () => {
+    it("the numbers of a sync and the names of the socket agree", () => {
+        for (const [number, name, kind] of [
+            [15, "chat.list.action", "card"],
+            [21, "chat.ecard", "card"],
+            [25, "chat.video.live.msg", "live_video"],
+            [28, "chat.video.memo", "video"],
+            [31, "chat.photo", "photo"],
+            [53, "chat.webcontent.v2", "event"],
+        ]) {
+            assert.equal(classifySyncMessage(synced(number)).type, kind, `${number}`);
+            assert.equal(classifyLiveMessage({ msgType: name, content: { title: "x" } }).type, kind, name);
+        }
+        assert.equal(classifySyncMessage(synced(33)).type, "deleted");
+        assert.equal(classifySyncMessage(synced(99)).type, "type_99", "an unknown one stays visible as such");
+        assert.equal(classifyLiveMessage({ msgType: "chat.new", content: { title: "x" } }).type, "chat.new");
+    });
+
+    it("the third kind of photo and a round video are fetched, a live video is not", () => {
+        for (const [n, kind] of [
+            [31, "photo"],
+            [28, "video"],
+        ]) {
+            const info = classifySyncMessage(synced(n, { href: PHOTO, params: "{}" }));
+            assert.deepEqual([info.hasAttachment, info.attachments[0].kind], [true, kind]);
+        }
+        const show = { title: "Show", href: "https://video-stal-1.zdn.invalid/x", thumb: PHOTO, params: "{}" };
+        for (const info of [
+            classifySyncMessage(synced(25, show)),
+            classifyLiveMessage({ msgType: "chat.video.live.msg", content: show }),
+        ])
+            assert.deepEqual([info.hasAttachment, info.text], [false, "[live video] Show"]);
+    });
+
+    it("a card with stickers is one from the phone too", () => {
+        const attach = { type: "1", title: "Birthday", description: "Today", params: "{}" };
+        stored(1, "card", classifySyncMessage(synced(21, attach)).raw);
+        assert.deepEqual(messageDetails(row(1)).ecard.kind, "birthday");
+    });
+});
+
+describe("a group call", () => {
+    const call = (params) => ({ action: "recommened.groupcall", title: "x", params: JSON.stringify(params) });
+    it("is a kind of its own, live and from the phone, and says only what it carries", () => {
+        storeLiveMessage(live(1, "chat.recommended", call({ calltype: 1, duration: 65 })));
+        assert.deepEqual([row(1).type, row(1).text], ["group_call", "Cuộc gọi nhóm"]);
+        assert.deepEqual(messageExtras(row(1)).groupCall, {
+            video: true,
+            startedAt: null,
+            endedAt: null,
+            duration: 65,
+        });
+        assert.equal(messageExtras(row(1)).phoneCall, undefined);
+        assert.deepEqual(messageDetails(row(1)), {});
+        assert.equal(canStar(row(1)), false);
+        const copy = classifySyncMessage(synced(12, call({})));
+        assert.deepEqual([copy.type, copy.text], ["group_call", "Cuộc gọi nhóm"]);
+        stored(2, copy.type, copy.raw);
+        assert.deepEqual(messageExtras(row(2)).groupCall, {
+            video: null,
+            startedAt: null,
+            endedAt: null,
+            duration: null,
+        });
+        assert.equal(classifyLiveMessage(live(3, "chat.recommended", { action: "recommened.link" }).data).type, "link");
+    });
+});
+
+describe("a call over the phone's own line", () => {
+    it("says so, and any other says nothing of it", () => {
+        const of = (params) => {
+            stored(1, "link", { attachments: [{ kind: "link", action: "recommened.calltime", params }] });
+            return messageExtras(row(1)).phoneCall;
+        };
+        assert.equal(of({ duration: 5, isCallNative: 1 }).sim, true);
+        assert.equal("sim" in of({ duration: 5, isCallNative: 0 }), false);
+        assert.equal("sim" in of({ duration: 5 }), false);
+    });
+});
+
+describe("an update of an earlier message", () => {
+    const LONG = "4123456789012345678";
+    const place = (more = {}) => ({
+        params: JSON.stringify({ lat: 1, long: 2, expired_time: Date.now() + HOUR, ...more }),
+    });
+    const end = (n, params, action = "live.location.end") =>
+        live(n, "chat.msg.update", { action, params: typeof params === "string" ? params : JSON.stringify(params) });
+
+    it("is told from a message, with its ids whole", () => {
+        assert.equal(isUpdateMessage({ msgType: "chat.msg.update" }), true);
+        assert.equal(isUpdateMessage(synced(44)), true);
+        assert.equal(isUpdateMessage({ msgType: "webchat" }), false);
+        assert.deepEqual(liveEndOf(end(9, `{"globalMsgId":${LONG},"cliMsgId":0}`).data), {
+            type: "live_location",
+            msgId: LONG,
+            cliMsgId: null,
+        });
+        assert.equal(liveEndOf(end(9, { globalMsgId: 1 }, "something.else").data), null);
+        assert.equal(liveEndOf({ msgType: "chat.msg.update", content: "" }), null);
+    });
+
+    it("ends the live location it names, once, stores no message, and a later copy does not start it again", () => {
+        storeLiveMessage(live(1, "chat.livelocation", place()));
+        assert.equal(messageDetails(row(1)).liveLocation.state, "live");
+        const r = storeLiveMessage(end(9, { globalMsgId: idOf(1) }));
+        assert.equal(r.stored, false);
+        assert.deepEqual(r.update, { stored: true, msgId: idOf(1), change: "live_location_ended" });
+        assert.equal(messageDetails(row(1)).liveLocation.state, "ended");
+        assert.equal(db.prepare("SELECT COUNT(*) FROM messages").pluck().get(), 1);
+        assert.equal(storeLiveMessage(end(9, { globalMsgId: idOf(1) })).update.stored, false);
+        storeLiveMessage(live(1, "chat.livelocation", place()));
+        assert.equal(messageDetails(row(1)).liveLocation.state, "ended");
+    });
+
+    it("finds it by its client id, ends a live video, and leaves a message of another kind alone", () => {
+        storeLiveMessage(live(1, "chat.video.live.msg", { title: "Show", href: "https://video.invalid/x" }));
+        storeLiveMessage(live(2, "webchat", "hello"));
+        const stop = (n) => storeLiveMessage(end(9, { cliMsgId: String(TS + n) }, "live.stream.end")).update;
+        assert.equal(messageDetails(row(1)).liveVideo.state, null);
+        assert.equal(stop(1).change, "live_video_ended");
+        assert.equal(messageDetails(row(1)).liveVideo.state, "ended");
+        assert.equal(stop(2).stored, false);
+        assert.equal(storeHistoryMessage(end(9, { globalMsgId: idOf(1) })).stored, false);
+    });
+
+    it("tells a chat client which message changed", () => {
+        const buffer = new MessageBuffer();
+        const events = createClientEvents({
+            buffer,
+            enabled: () => true,
+            ownId: ANN,
+            watches: () => true,
+            hiddenMode: () => "exclude",
+            isHidden: () => false,
+        });
+        const msg = end(9, {});
+        assert.equal(events.changed(msg, { stored: false }), false);
+        assert.equal(events.changed(msg, { stored: true, msgId: idOf(1), change: "live_location_ended" }), true);
+        const [told] = buffer.read(null, 0, null, { clientEvents: true }).messages;
+        assert.deepEqual(
+            [told.type, told.threadId, told.threadType, told.msgIds, told.change],
+            ["message_changed", GROUP, "group", [idOf(1)], "live_location_ended"],
+        );
+    });
+
+    it("in a sync ends the one of the same batch, wherever it stands in it", async () => {
+        const attach = (action, params) => ({ action, params: JSON.stringify(params) });
+        const messagesList = [
+            synced(44, attach("live.location.end", { globalMsgId: idOf(1) }), { globalId: idOf(2), clientId: "2" }),
+            synced(32, { params: place().params }),
+        ];
+        const plan = {
+            threads: { "group/x": { threadId: GROUP, type: "group", authoritative: true, name: "G", cm: {} } },
+            senders: {},
+        };
+        const out = await storeChunks(
+            [{ partitionsList: [{ id: "group/x", messagesList }] }],
+            plan,
+            createStoreState(),
+        );
+        assert.deepEqual([out.saved, out.rowErrors], [1, 0]);
+        assert.equal(messageDetails(row(1)).liveLocation.state, "ended");
+        assert.equal(db.prepare("SELECT COUNT(*) FROM messages").pluck().get(), 1);
+    });
+});
+
+describe("messages stored under an old kind", () => {
+    const old = (msgType, type, attach) => ({ src: "sync-v2", msgType, attachments: [{ kind: type, ...attach }] });
+
+    it("get the right one a few at a time, go on where they were stopped, and once", () => {
+        for (let n = 1; n <= 7; n++) stored(n, "type_31", old(31, "type_31", { url: PHOTO }));
+        stored(8, "type_33", old(33, "meta", { params: { a: 1 } }));
+        stored(9, "type_53", old(53, "type_53", { title: "Card" }));
+        stored(10, "profile_card", old(21, "profile_card", { title: "Ann" }), { text: "Ann" });
+        stored(11, "type_99", old(99, "type_99", { title: "New" }));
+        const rare = classifyLiveMessage({ msgType: "x", content: { href: PHOTO, params: "{}" } });
+        stored(12, "chat.video.memo", { ...rare.raw, msgType: "chat.video.memo" });
+        stored(13, "type_28", null);
+
+        assert.equal(repairMessageKinds({ rows: 3 }), true);
+        assert.deepEqual([row(3).type, row(4).type], ["photo", "type_31"]);
+        assert.equal(messageKindsRepaired(), false);
+        closeDb();
+        db = initDb(join(SANDBOX_CONFIG_DIR, `message-kinds-${seq}.sqlite`));
+        while (repairMessageKinds({ rows: 3 }));
+
+        for (let n = 1; n <= 7; n++) {
+            assert.deepEqual([row(n).type, row(n).text, row(n).has_attachment], ["photo", "[photo]", 1]);
+            assert.equal(parseRawData(row(n).raw_data).attachments[0].kind, "photo");
+        }
+        assert.deepEqual([row(8).type, row(8).text, row(8).has_attachment], ["deleted", "[deleted]", 0]);
+        assert.deepEqual([row(9).type, row(9).text], ["event", "Card"]);
+        assert.deepEqual([row(10).type, row(10).text], ["card", "Ann"]);
+        assert.deepEqual([row(11).type, row(11).text], ["type_99", "[type_99]"], "an unknown one stays as it is");
+        assert.deepEqual([row(12).type, row(12).has_attachment], ["video", 1]);
+        assert.equal(row(13).type, "video");
+        assert.equal(messageKindsRepaired(), true);
+        assert.equal(repairMessageKinds(), false);
+    });
+
+    it("an update stored as a message ends what it names and goes; one that says nothing known stays", () => {
+        const until = { lat: 1, long: 2, expired_time: Date.now() + HOUR };
+        storeLiveMessage(live(1, "chat.livelocation", { params: JSON.stringify(until) }));
+        const content = { action: "live.location.end", params: JSON.stringify({ globalMsgId: idOf(1) }) };
+        stored(2, "chat.msg.update", { src: "listen", msgType: "chat.msg.update", content });
+        stored(3, "chat.msg.update", { src: "listen", msgType: "chat.msg.update", content: { action: "other" } });
+        while (repairMessageKinds({ rows: 1 }));
+        assert.equal(messageDetails(row(1)).liveLocation.state, "ended");
+        assert.ok(!row(2));
+        assert.equal(row(3).type, "chat.msg.update");
+    });
+
+    it("are found by the index of the kinds", () => {
+        const plan = db
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT msgId FROM messages WHERE type IN ('a','b') AND msgId > '' ORDER BY msgId LIMIT 5",
+            )
+            .all()
+            .map((p) => p.detail)
+            .join(" ");
+        assert.match(plan, /idx_messages_type/);
+        clearSyncState("messageKindsCursor");
+    });
+});
+
+describe("who deleted a message for everyone, in the phone's copy", () => {
+    const gone = (msgType, uid) => {
+        const line = uid === undefined ? undefined : JSON.stringify({ highLightsV2: [{ uid }] });
+        const params = JSON.stringify({ is_deleted: true, ...(line && { custom_message: line }) });
+        const info = classifySyncMessage(synced(msgType, { params }));
+        stored(1, info.type, info.raw, { text: info.text });
+        return removalOf(row(1));
+    };
+
+    it("is named once the phone's id of them is known", () => {
+        const admin = phoneId(`${seq}1`);
+        assert.deepEqual(gone(36, admin), { removed: "delete-for-everyone", removedBy: null });
+        assert.deepEqual(takeWantedIds(), [admin], "and is looked up");
+        rememberOpaqueIds([[admin, ANN]]);
+        const r = removalOf(row(1));
+        assert.deepEqual([r.removed, r.removedBy.userId], ["delete-for-everyone", ANN]);
+        assert.equal(previewOf([row(1)], BEN).removedBy.userId, ANN);
+    });
+
+    it("a line that names nobody, or the sender, is a recall; the kind of an admin's deletion never is", () => {
+        assert.deepEqual(gone(36), { removed: "recall" });
+        assert.deepEqual(gone(36, BEN), { removed: "recall" });
+        assert.deepEqual(gone(36, "0"), { removed: "recall" });
+        assert.deepEqual(gone(33), { removed: "delete-for-everyone", removedBy: null });
+    });
+});

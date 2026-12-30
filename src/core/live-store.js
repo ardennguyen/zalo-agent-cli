@@ -25,6 +25,7 @@ import {
     markMessageRecalled,
     markThreadBack,
     markGroupGone,
+    markLiveEnded,
     getGroupGone,
     clearGroupGone,
     clearSyncState,
@@ -42,7 +43,7 @@ import {
     hasSyncedGroupEventNear,
     LIVE_GROUP_EVENT_PREFIX,
 } from "./db.js";
-import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
+import { classifyLiveMessage, isUpdateMessage, liveEndOf } from "../zalo/transfer-sync/message-types.js";
 import { isPinEvent } from "../zalo/listener/friend-events.js";
 import { stepPause } from "./sync-v2/slices.js";
 import { isBusyError as isBusy, mayPass } from "./busy-wait.js";
@@ -120,6 +121,28 @@ const REMOVAL_MSG_TYPES = new Set(["chat.delete", "chat.undo"]);
  */
 export function isRemovalMessage(data) {
     return REMOVAL_MSG_TYPES.has(data?.msgType);
+}
+
+/**
+ * Apply an update of an earlier message, which rides the message channel and is no message: a live location or a live
+ * video ended. Anything else it may say is let go.
+ *
+ * @param {object} msg - the listener's message event (src/zalo/transfer-sync/message-types.js `isUpdateMessage`)
+ * @param {{inOrder?: boolean}} [o] - as for {@link storeLiveMessage}
+ * @returns {{stored: boolean, msgId?: string, change?: string, reason?: string, busy?: boolean}} `change`:
+ *   `live_location_ended` or `live_video_ended`
+ */
+export function storeLiveUpdate(msg, { inOrder = false } = {}) {
+    const end = liveEndOf(msg?.data);
+    if (!end) return { stored: false, reason: "an update of a message that says nothing known" };
+    if (inOrder && behindOthers()) return inLine();
+    try {
+        const row = markLiveEnded(end, String(msg.threadId ?? "") || null, Number(msg.data.ts) || Date.now());
+        if (!row) return { stored: false, reason: "the message it ends is not stored, or has ended already" };
+        return { stored: true, msgId: row.msgId, change: `${end.type}_ended` };
+    } catch (e) {
+        return failure(e);
+    }
 }
 
 /**
@@ -249,7 +272,8 @@ function applyRemoval(target, reason, at, removedBy = null) {
  *   ahead of what already waits for the database
  * @returns {{stored: boolean, info?: object, reason?: string, busy?: boolean, msg?: object, removed?: boolean}}
  *   `busy`: another writer held the database too long, or the storage took no write; the message is lost unless it is stored again
- *   ({@link againWhenBusy}). `removed`: it was recalled or deleted while it waited; nobody is to hear of it
+ *   ({@link againWhenBusy}). `removed`: it was recalled or deleted while it waited; nobody is to hear of it. `update`:
+ *   it was no message but changed an earlier one ({@link storeLiveUpdate}'s result)
  */
 export function storeLiveMessage(msg, opts = {}) {
     const data = msg?.data;
@@ -259,6 +283,10 @@ export function storeLiveMessage(msg, opts = {}) {
     if (REMOVAL_MSG_TYPES.has(data.msgType)) {
         const removal = storeLiveDelete(msg, opts);
         return { stored: removal.stored, removal, info: null };
+    }
+    if (isUpdateMessage(data)) {
+        const update = storeLiveUpdate(msg, opts);
+        return { stored: false, reason: update.reason ?? "an update, not a message", update, info: null };
     }
     if (opts.inOrder && behindOthers()) return { ...inLine(), msg };
 
@@ -488,6 +516,7 @@ export function storeHistoryMessage(msg, opts = {}) {
         return { stored: false, reason: "no msgId" };
     }
     if (REMOVAL_MSG_TYPES.has(data.msgType)) return { stored: false, reason: "a removal; history never applies one" };
+    if (isUpdateMessage(data)) return { stored: false, reason: "an update, not a message" };
     if (!data.content) return { stored: false, reason: "no content" };
     // A history row with no time would land at "now", the one place it
     // certainly does not belong.
@@ -886,7 +915,7 @@ export async function settleConversationClears() {
 export function attachLiveStore(listener, onEvent = () => {}) {
     const store = (msg, tries) => {
         const r = storeLiveMessage(msg, { inOrder: true });
-        againWhenBusy(r.removal ?? r, tries, (n) => store(msg, n));
+        againWhenBusy(r.removal ?? r.update ?? r, tries, (n) => store(msg, n));
         if (r.stored && !r.removed) onEvent("message", { threadId: msg.threadId, type: r.info?.type });
     };
     const onMessage = (msg) => store(msg, 0);

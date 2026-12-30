@@ -31,6 +31,17 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   group, and opening such a group with `zalo_get_history` reads it again, at most once an hour. A send is still tried and
   Zalo's answer counts. Not yet seen on a live account.
 - **An invitation to a community** has `community: true` in `zalo_group` `invite_boxes` with `details`.
+- **More kinds of message are known by name**, live and from the phone alike: a group call (type `group_call`, "Cuộc gọi
+  nhóm", with `groupCall`), the card of a live broadcast (`live_video`, with `details` also `liveVideo`), a short round
+  video (`video`), a third kind of photo (`photo`: downloaded like any other), a newer form of Zalo's cards (`event`), an
+  Official Account's card (`card`), and a message a group's admin deleted (`deleted`). A greeting card or profile card
+  from the phone has the type its live copy has, `card`, no longer `profile_card`. Messages stored before are corrected
+  once by the daemon, in short steps in the background. Written from Zalo's format, not yet seen on a live account.
+- **A live location or live video stopped before its time** shows `state: "ended"`. Zalo's word of it is no longer stored
+  as a message; with `clientEvents` apps get the event `message_changed` (`msgIds`, `change`), and `listen` prints it.
+- **`phoneCall.sim: true`** on a call made over the phone's own line, not over Zalo.
+- **Who deleted a message for everyone** is told for messages from the phone too: `removed: "delete-for-everyone"` with
+  `removedBy`, where Zalo's line names them.
 - **A community by its size:** a group of type 0 with more than 100 members counts as one, as on Zalo: `community: true`
   on its row in `zalo_list_conversations` (`include: ["state"]`) and now in `zalo_group` `info` too, for either kind.
 

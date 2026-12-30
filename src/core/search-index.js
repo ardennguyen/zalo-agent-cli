@@ -18,6 +18,7 @@ import {
     ensureSearchIndex,
     galleryIndexReady,
     isDbOpen,
+    messageKindsRepaired,
     queueIndexReady,
     stickerIndexReady,
     writerSecrets,
@@ -64,7 +65,8 @@ export function startSearchIndexBuilder({
     configureSearchIndex({ budgetMs: 0 });
     if (current) return current;
     const searchDone = !isDbOpen() || indexReady();
-    if (!isDbOpen() || (searchDone && queueIndexReady() && stickerIndexReady() && galleryIndexReady())) {
+    const othersDone = () => queueIndexReady() && messageKindsRepaired() && stickerIndexReady() && galleryIndexReady();
+    if (!isDbOpen() || (searchDone && othersDone())) {
         const yes = Promise.resolve(true);
         current = { ready: yes, queue: yes, gallery: yes, state: () => ({ state: "ready" }), stop: async () => {} };
         return current;
@@ -137,6 +139,8 @@ export function startSearchIndexBuilder({
         } else if (m?.waiting) {
             if (!waited) log("[search] the indexes wait: another process holds the message database");
             waited = true;
+        } else if (m?.kindsError) {
+            log(`[db] messages stored under an old kind could not be corrected (${m.kindsError})`);
         } else if (m?.idsReady) {
             wantStoredIds();
         } else if (m?.idsError) {

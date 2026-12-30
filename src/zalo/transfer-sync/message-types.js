@@ -17,6 +17,8 @@
  * keeps its full `meta`, rather than being silently flattened to text.
  */
 
+import { preParse } from "../kernel/json-ids.js";
+
 /** Numeric sync msgType -> stable CLI type name. */
 export const SYNC_MSG_TYPES = {
     0: "text",
@@ -37,16 +39,61 @@ export const SYNC_MSG_TYPES = {
     18: "location", // shared location; attach params carry latitude/longitude
     19: "video", // MSG_VIDEO
     20: "group_event", // action "msginfo.actionlist"
-    21: "profile_card", // action "show.profile"
+    21: "card", // chat.ecard: a new friend, a birthday, a profile (action "show.profile")
     22: "file", // MSG_FILE
     23: "gif",
     24: "event", // zinstant template event (reminders, todos, ...)
     26: "poll_event",
-    // Not yet seen in a restore: the numbers Zalo gives chat.sync.theme and chat.livelocation.
+    // Not yet seen in a restore: the numbers Zalo gives to messages known from the socket (25 chat.video.live.msg,
+    // 28 chat.video.memo, 29 chat.sync.theme, 32 chat.livelocation, 53 chat.webcontent.v2), a third kind of photo and
+    // the deletion by a group's admin. 44 (chat.msg.update) is no message: see liveEndOf.
+    25: "live_video", // a live broadcast's card: not a video that can be downloaded
+    28: "video", // a short round video
     29: "theme", // somebody changed the conversation's background
+    31: "photo",
     32: "live_location", // attach params: see liveLocationOf in src/core/message-extras.js
+    33: "deleted", // by an admin, for everyone
     36: "deleted", // undone/recalled; content empty, params.is_deleted
+    53: "event",
 };
+
+/** The sync number and the live name of a push that is no message but changes one: see {@link liveEndOf}. */
+const UPDATE_SYNC_TYPE = 44;
+const UPDATE_LIVE_TYPE = "chat.msg.update";
+/** What such a push says has ended, by its action. */
+const LIVE_ENDS = Object.freeze({ "live.location.end": "live_location", "live.stream.end": "live_video" });
+const LIVE_END_IDS = ["globalMsgId", "cliMsgId", "live_location_id"];
+
+/**
+ * Whether what came is an update of an earlier message, not a message: it is never stored or shown as one.
+ *
+ * @param {{msgType?: string|number}|null|undefined} data - a live message's data, or a decoded sync message
+ * @returns {boolean}
+ */
+export const isUpdateMessage = (data) => data?.msgType === UPDATE_LIVE_TYPE || data?.msgType === UPDATE_SYNC_TYPE;
+
+/**
+ * Which live location or live video such an update ends, and the message that began it. Nothing else is known to come
+ * this way.
+ *
+ * @param {object} data - a live message's data, or a decoded sync message
+ * @returns {{type: "live_location"|"live_video", msgId: string|null, cliMsgId: string|null}|null}
+ */
+export function liveEndOf(data) {
+    if (!isUpdateMessage(data)) return null;
+    const act = typeof data.content === "object" && data.content ? data.content : data.meta?.attachsList?.[0];
+    const type = Object.hasOwn(LIVE_ENDS, act?.action ?? "") ? LIVE_ENDS[act.action] : null;
+    if (!type) return null;
+    const params = typeof act.params === "string" ? parseJson(preParse(act.params, LIVE_END_IDS)) : act.params;
+    const id = (v) => (v && String(v) !== "0" ? String(v) : null);
+    const [msgId, cliMsgId] = [id(params?.globalMsgId), id(params?.cliMsgId)];
+    return msgId || cliMsgId ? { type, msgId, cliMsgId } : null;
+}
+
+/** The card of a group call: Zalo sends it as a link, told by its action. */
+const GROUP_CALL_ACTION = "recommened.groupcall";
+/** A message's kind once its first part is known. */
+const kindBy = (type, action) => (type === "link" && action === GROUP_CALL_ACTION ? "group_call" : type);
 
 /**
  * CDN host families, used to classify media when `msgType` is unknown.
@@ -113,7 +160,10 @@ export function extractSyncAttachments(msg, msgTypeName) {
     for (const a of msg?.meta?.attachsList || []) {
         const params = parseJson(a.params) || {};
         const extInfo = parseJson(a.extInfo);
-        const kind = kindFromUrl(a.href) || (MEDIA_TYPES.has(type) ? type : null) || (a.catId ? "sticker" : null);
+        const kind =
+            (type === "live_video" ? type : kindFromUrl(a.href)) ||
+            (MEDIA_TYPES.has(type) ? type : null) ||
+            (a.catId ? "sticker" : null);
 
         // Fields the normalized shape below does not otherwise name. Carried
         // verbatim so nothing the phone sent is lost: a later build must be
@@ -272,6 +322,7 @@ export function extractSyncText(msg, type, attachments = []) {
     if (type === "text") return content || a.title || "";
     // The message names the new background only by an id: who changed it is its sender.
     if (type === "theme") return "Đã đổi hình nền";
+    if (type === "group_call") return "Cuộc gọi nhóm";
     if (content && type !== "deleted") {
         // A real caption / body — keep it verbatim.
         if (type !== "event" && type !== "group_event" && type !== "poll_event") return content;
@@ -284,6 +335,8 @@ export function extractSyncText(msg, type, attachments = []) {
             return a.catId ? `[sticker ${a.catId}/${a.stickerId}]` : "[sticker]";
         case "live_location":
             return "[live location]";
+        case "live_video":
+            return a.title ? `[live video] ${a.title}` : "[live video]";
         case "file":
             return a.fileName ? `[file] ${a.fileName}` : "[file]";
         case "photo":
@@ -291,8 +344,7 @@ export function extractSyncText(msg, type, attachments = []) {
         case "gif":
             return a.title ? `[${type}] ${a.title}` : `[${type}]`;
         case "link":
-        case "card":
-        case "profile_card": {
+        case "card": {
             // A link sent with words carries them and the URL as its title, and the URL again as its description
             // and its url: each part already said is left out, so the URL is written once.
             const parts = [];
@@ -332,7 +384,7 @@ export function extractSyncText(msg, type, attachments = []) {
  * @returns {{type: string, text: string, hasAttachment: boolean, attachments: Array<object>, raw: object}}
  */
 export function classifySyncMessage(msg) {
-    const type = SYNC_MSG_TYPES[msg?.msgType] ?? `type_${msg?.msgType}`;
+    const type = kindBy(SYNC_MSG_TYPES[msg?.msgType] ?? `type_${msg?.msgType}`, msg?.meta?.attachsList?.[0]?.action);
     const attachments = extractSyncAttachments(msg, type);
     const text = extractSyncText(msg, type, attachments);
     const meta = msg?.meta || {};
@@ -398,6 +450,11 @@ export const LIVE_MSG_TYPES = {
     "chat.undo": "deleted",
     "chat.delete": "deleted",
     "chat.ecard": "card",
+    // Newer or rarer forms, after the names a receipt is written with (src/zalo/receipts.js takes the first).
+    "chat.list.action": "card",
+    "chat.webcontent.v2": "event",
+    "chat.video.memo": "video",
+    "chat.video.live.msg": "live_video",
 };
 
 /** Read `params` from a live payload, which may be an object or a JSON string. */
@@ -438,13 +495,14 @@ export function classifyLiveMessage(data) {
     if (type === "text" && content && typeof content === "object" && content.action === "msginfo.actionlist") {
         type = "group_event";
     }
+    if (content && typeof content === "object") type = kindBy(type, content.action);
     const attachments = [];
 
     if (content && typeof content === "object") {
         const params = liveParams(content);
         const url = content.href || content.oriUrl || content.normalUrl || undefined;
         const thumbUrl = content.thumb || content.thumbUrl || undefined;
-        const kind = kindFromUrl(url) || (MEDIA_TYPES.has(type) ? type : type);
+        const kind = (type === "live_video" ? null : kindFromUrl(url)) || type;
         // A sticker is identified by catalogue + id, not a URL, so the generic
         // test below never fired for one: the same sticker produced one
         // attachment from a sync and zero from the listener, and its text read
@@ -527,6 +585,44 @@ export function classifyLiveMessage(data) {
             at: frameNumber(data?.at),
             cmd: frameNumber(data?.cmd),
         },
+    };
+}
+
+/** The kinds rows were stored under before the tables above knew them, or knew a better one. */
+export const OUTDATED_TYPES = Object.freeze([
+    ...["type_25", "type_28", "type_31", "type_33", "type_44", "type_53", "profile_card"],
+    ...["chat.list.action", "chat.webcontent.v2", "chat.video.memo", "chat.video.live.msg", UPDATE_LIVE_TYPE],
+]);
+
+/**
+ * A stored row of an {@link OUTDATED_TYPES} kind as it would be stored today, from its own record.
+ *
+ * @param {string} type - the kind it is stored under
+ * @param {object|null} raw - its record; null when it cannot be read
+ * @param {string} text - its text
+ * @returns {{type: string, text: string, hasAttachment: boolean, raw: object|null}}
+ */
+export function classifyStored(type, raw, text) {
+    const number = /^type_(\d+)$/.exec(type)?.[1];
+    const now = type === "profile_card" ? "card" : ((number ? SYNC_MSG_TYPES[number] : LIVE_MSG_TYPES[type]) ?? type);
+    if (!raw) return { type: now, text: now === "deleted" ? "[deleted]" : text, hasAttachment: false, raw };
+    if (raw.src !== "sync-v2" && raw.content && typeof raw.content === "object") {
+        const live = classifyLiveMessage({ msgType: raw.msgType ?? type, content: raw.content });
+        const attachments = live.attachments.length ? live.attachments : raw.attachments;
+        return { type: now, text: live.text, hasAttachment: live.hasAttachment, raw: { ...raw, attachments } };
+    }
+    const old = Array.isArray(raw.attachments) ? raw.attachments : [];
+    const media = MEDIA_TYPES.has(now);
+    const attachments = old.map((a) =>
+        a?.kind === type || now === "live_video" || (media && a?.kind === "meta") ? { ...a, kind: now } : a,
+    );
+    const first = attachments[0]?.params;
+    const params = typeof first === "string" ? first : JSON.stringify(first ?? {});
+    return {
+        type: now,
+        text: extractSyncText({ content: raw.content, meta: { attachsList: [{ params }] } }, now, attachments),
+        hasAttachment: attachments.some((a) => (a?.url || a?.thumbUrl) && MEDIA_TYPES.has(a.kind)),
+        raw: old.length ? { ...raw, attachments } : raw,
     };
 }
 

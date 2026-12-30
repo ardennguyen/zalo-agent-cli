@@ -15,6 +15,7 @@ import { isLineStyle } from "../zalo/format/ranges.js";
 import { zaloToMarkdown } from "../zalo/format/to-markdown.js";
 import { URGENCY_LEVELS } from "../zalo/format/urgency.js";
 import { NO_BORDER_LAYOUT } from "../zalo/custom/pin.js";
+import { motionField } from "./sticker-motion.js";
 import { starredAt } from "./stars.js";
 import { jpegTwinUrl } from "../utils/jpeg-twin.js";
 import { preParse } from "../zalo/kernel/json-ids.js";
@@ -551,7 +552,7 @@ export function addDetails(m, row) {
 
 /**
  * A cached message's extra fields: `voice` (`url`, what `voice-to-text` takes, `duration` and `wave` as Zalo sent them),
- * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles`,
+ * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back, and its `motion` when known: ./sticker-motion.js), `styles`,
  * `markdown` (a styled text with its lists and styles written in), `mentions`, `album` and `phoneCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
  * when Zalo does not count it as unread), `expiresAt` (epoch ms: Zalo hides the message from then on), `undecryptable`
  * (true: encrypted, stored without its text), and what a line of the board is about: `poll` ({@link pollOf}), `note`
@@ -583,7 +584,7 @@ export function messageExtras(row) {
         Number(att?.size) || (SIZED_KINDS.has(att?.kind) && row.localPath ? Number(mediaPlainSize(row.localPath)) : 0);
     if (size > 0) out.fileSize = size;
     const sticker = stickerOfRow(row);
-    if (sticker) out.sticker = sticker;
+    if (sticker) out.sticker = { ...sticker, ...motionField(sticker.stickerId) };
     const styles = stylesOf(raw, row.text);
     if (styles.length) {
         out.styles = styles;

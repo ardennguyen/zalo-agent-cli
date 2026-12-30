@@ -9,6 +9,13 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Added
+
+- **How a sticker moves** (`motion`: `url`, `frames`, `frameMs`, `animated`, or null for one that stays still) in the
+  `sticker` of a message and in the lists of `zalo_sticker` (`search` with `details`, `suggest`, `pack`, `recent`, `detail`).
+  Left out while it is not known; `detail` always says it.
+- **`lastMessage.text` of the conversation lists names the people it tags** as the account calls them now, and `@All`.
+
 #### Fixed
 
 - **A daemon of a large account no longer stands still for seconds when its conversations are listed**, above all with its

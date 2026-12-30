@@ -3,6 +3,7 @@
  * A send names the type, and it is not the same for every sticker, so a missing one is looked up and never assumed.
  */
 import { callRead } from "../zalo/reads.js";
+import { forgetMotions, keepMotion, motionField } from "./sticker-motion.js";
 
 /**
  * A sticker's `{id, cateId, type}` from what is known of it; Zalo's record of the sticker fills in what is not.
@@ -30,13 +31,36 @@ export async function fullSticker(api, known) {
 
 const text = (v) => (v === undefined || v === null || v === "" ? null : String(v));
 
-/** A sticker of Zalo's answer, as a picker shows it and a send names it. */
-const shownSticker = (s) => ({
-    stickerId: text(s?.sticker_id ?? s?.stickerId ?? s?.id),
-    categoryId: text(s?.cate_id ?? s?.cateId),
-    type: Number(s?.type) > 0 ? Number(s.type) : null,
-    url: text(s?.stickerWebpUrl || s?.url || s?.stickerUrl),
-});
+const stickerIdOf = (s) => text(s?.sticker_id ?? s?.stickerId ?? s?.id);
+
+/** A sticker of Zalo's answer, as a picker shows it and a send names it; `motion` where it is known. */
+function shownSticker(s) {
+    const stickerId = stickerIdOf(s);
+    keepMotion(stickerId, s);
+    return {
+        stickerId,
+        categoryId: text(s?.cate_id ?? s?.cateId),
+        type: Number(s?.type) > 0 ? Number(s.type) : null,
+        url: text(s?.stickerWebpUrl || s?.url || s?.stickerUrl),
+        ...motionField(stickerId),
+    };
+}
+
+/**
+ * Zalo's records of some stickers, as it sends them, each with its `motion` (./sticker-motion.js).
+ *
+ * @param {object} api
+ * @param {string[]} stickerIds
+ * @returns {Promise<object[]|null>}
+ */
+export async function stickerDetails(api, stickerIds) {
+    const found = await api.getStickersDetail(stickerIds.map(Number));
+    if (!Array.isArray(found)) return found ?? null;
+    return found.map((record) => {
+        keepMotion(stickerIdOf(record), record);
+        return { ...record, ...motionField(stickerIdOf(record)) };
+    });
+}
 
 /** How many packs are read at once, and how long a pack's name is kept. */
 const PACKS_AT_ONCE = 5;
@@ -110,6 +134,7 @@ function keepPicture(sticker) {
 /** Forget every known picture (tests). */
 export function forgetStickerPictures() {
     pictures.clear();
+    forgetMotions();
 }
 
 /**
@@ -135,7 +160,7 @@ async function withPictures(api, stickers) {
         const found = await api.getStickersDetail(alone);
         (Array.isArray(found) ? found : []).map(shownSticker).forEach(keepPicture);
     }
-    return stickers.map((s) => ({ ...s, url: pictures.get(s.stickerId) ?? null }));
+    return stickers.map((s) => ({ ...s, url: pictures.get(s.stickerId) ?? null, ...motionField(s.stickerId) }));
 }
 
 /**

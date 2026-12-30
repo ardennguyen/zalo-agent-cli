@@ -4,6 +4,7 @@
  */
 import { readTogether, sentStickerRows } from "./db.js";
 import { isGifAddress } from "./gifs.js";
+import { motionField } from "./sticker-motion.js";
 import { messageDetails, photoStickerOf, stickerOfRow } from "./message-extras.js";
 
 /** How many Zalo keeps in that tab. */
@@ -30,7 +31,7 @@ function recentOf(row) {
         return { key: `g${url}`, kind: "gif", url, thumb, width, height };
     }
     const sticker = stickerOfRow(row);
-    return sticker && { key: `s${sticker.stickerId}`, kind: "sticker", ...sticker };
+    return sticker && { key: `s${sticker.stickerId}`, kind: "sticker", ...sticker, ...motionField(sticker.stickerId) };
 }
 
 /**

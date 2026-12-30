@@ -10,7 +10,7 @@ import { CLEANUP_WARNING, applyCloudCleanup, planCloudCleanup } from "../core/cl
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { findGifs } from "../core/gifs.js";
 import { recentStickers } from "../core/recent-stickers.js";
-import { searchStickers, stickerPack, stickerPacks, suggestedStickers } from "../core/stickers.js";
+import { searchStickers, stickerDetails, stickerPack, stickerPacks, suggestedStickers } from "../core/stickers.js";
 
 const MB = 1024 * 1024;
 
@@ -54,7 +54,7 @@ export const STICKER_ACTIONS = {
     detail: {
         needs: ["stickerIds"],
         async run(a, { api }) {
-            return { data: (await api.getStickersDetail(a.stickerIds.map(Number))) ?? null };
+            return { data: await stickerDetails(api, a.stickerIds) };
         },
     },
     gifs: {
@@ -74,7 +74,7 @@ export const STICKER_META = {
         .object({
             action: z.enum(Object.keys(STICKER_ACTIONS)).describe("Sticker operation"),
             keyword: z.string().min(1).max(100).optional().describe("search, suggest, gifs: keyword"),
-            details: z.boolean().optional().describe("search: add categoryId, type, url"),
+            details: z.boolean().optional().describe("search: add categoryId, type, url, motion"),
             stickerIds: z.array(z.string().min(1)).min(1).max(50).optional().describe("detail: ids from search"),
             packId: z.string().min(1).optional().describe("pack: from packs"),
             offset: z.number().int().min(0).optional().describe("gifs: the last `nextOffset`"),

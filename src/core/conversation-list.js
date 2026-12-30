@@ -19,6 +19,7 @@ import {
     unreadWithMentions,
 } from "./db.js";
 import { isCommunity } from "./group-picture.js";
+import { mentionRanges } from "./message-extras.js";
 import { storedUserName } from "./stored-names.js";
 import { isKnownFriend } from "./typing.js";
 import { isBotId } from "./zbot/ingest.js";
@@ -51,6 +52,23 @@ export function removalOf(row) {
 }
 
 /**
+ * A message's text with the people it tags called as this account calls them now, and `@All` for everyone. A list has
+ * no members to look the names up in. A person without a stored name keeps the one written; nobody is asked for.
+ */
+function withTagNames(raw, text) {
+    let out = String(text ?? "");
+    const tags = mentionRanges(raw, out).filter((t) => t.userId && out[t.start] === "@");
+    let end = out.length;
+    for (const { start, len, userId } of tags.sort((a, b) => b.start - a.start)) {
+        if (start + len > end) continue; // one inside another
+        end = start;
+        const { name, source } = userId === MENTION_ALL ? { name: "All" } : storedUserName(userId);
+        if (source !== "uid") out = `${out.slice(0, start)}@${name}${out.slice(start + len)}`;
+    }
+    return out;
+}
+
+/**
  * The message a conversation's row shows: its newest one, as Zalo picks it (a system line of somebody leaving or being
  * removed, and a message deleted for this account only, are passed over; a recalled one is shown as recalled).
  *
@@ -59,7 +77,7 @@ export function removalOf(row) {
  * @param {number} [now]
  * @returns {{msgId: string, senderId: string|null, senderName: string|null, fromMe: boolean, type: string,
  *   text: string, at: string|null, removed?: string, removedBy?: object|null, expired?: true, undecryptable?: true}|null}
- *   `text`: one line, at most {@link PREVIEW_CHARS} characters, the type's name for a message without words; `removed`
+ *   `text`: one line, the people it tags by their names now, at most {@link PREVIEW_CHARS} characters, the type's name for a message without words; `removed`
  *   and `removedBy` as {@link removalOf}; `expired`: its auto-delete time has passed; `undecryptable`: encrypted, its
  *   text was never known
  */
@@ -70,11 +88,9 @@ export function previewOf(rows, ownId, now = Date.now()) {
         const gone = row.type === "deleted";
         if (gone && parseRawData(row.raw_data).removedAs === "delete-for-me") continue;
         const type = row.type || "text";
-        const line = String(row.text ?? "")
-            .replace(/\s+/g, " ")
-            .trim();
-        const words = type !== "text" && (!line || /^\[[^\]]*\]$/.test(line)) ? null : line;
         const raw = parseRawData(row.raw_data);
+        const line = withTagNames(raw, row.text).replace(/\s+/g, " ").trim();
+        const words = type !== "text" && (!line || /^\[[^\]]*\]$/.test(line)) ? null : line;
         const at = Number(row.timestamp);
         // Zalo hides a message with an auto-delete time that long after it was sent.
         const expired = !gone && Number(raw.ttl) > 0 && at > 0 && at + Number(raw.ttl) <= now;

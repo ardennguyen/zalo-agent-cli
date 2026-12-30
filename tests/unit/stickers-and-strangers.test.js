@@ -7,9 +7,12 @@ import { before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { harness, sent, sessionOk } from "../helpers/web-call.js";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { messageExtras } from "../../src/core/message-extras.js";
+import { motionOf } from "../../src/core/sticker-motion.js";
 import { findGifs } from "../../src/core/gifs.js";
 import {
     forgetStickerPictures,
+    stickerDetails,
     searchStickers,
     stickerPack,
     stickerPacks,
@@ -121,6 +124,63 @@ describe("sticker search", () => {
         assert.deepEqual(
             (await searchStickers(a, "mèo")).map((s) => s.url),
             ["https://s.example/1.png", null, null],
+        );
+    });
+});
+
+describe("how a sticker moves", () => {
+    beforeEach(forgetStickerPictures);
+    const sprite = "https://s.example/sprite.png";
+    const record = (id, over = {}) => ({
+        id,
+        cateId: 50,
+        type: 7,
+        stickerSpriteUrl: sprite,
+        totalFrames: 1,
+        ext: 0,
+        ...over,
+    });
+    const moving = { url: sprite, frames: 12, frameMs: 90, animated: false };
+
+    it("two frames or more, or a picture that moves by itself; a sprite alone stays still", () => {
+        assert.deepEqual(motionOf(record(1, { totalFrames: 12, duration: 90 })), moving);
+        assert.deepEqual(motionOf(record(1, { totalFrames: 0, ext: 2, duration: 900 })), {
+            url: sprite,
+            frames: 0,
+            frameMs: 900,
+            animated: true,
+        });
+        assert.equal(motionOf(record(1, { totalFrames: 2 })).frameMs, 250);
+        assert.deepEqual(
+            [0, 1].map((totalFrames) => motionOf(record(1, { totalFrames }))),
+            [null, null],
+        );
+        assert.equal(motionOf(record(1, { totalFrames: 5, stickerSpriteUrl: "" })), null);
+        assert.equal(motionOf({ id: 1, stickerWebpUrl: "https://s.example/1" }), undefined, "it does not say");
+    });
+
+    it("is in every list once a record said it, and in a message without asking", async () => {
+        const row = (stickerId) => ({
+            type: "sticker",
+            text: `[sticker 50/${stickerId}]`,
+            raw_data: { attachments: [{ kind: "sticker", stickerId, catId: 50, stickerType: 7 }] },
+        });
+        assert.equal("motion" in messageExtras(row(1)).sticker, false, "not known yet");
+        const api = {
+            getStickersDetail: async (ids) =>
+                ids.map((id) => record(id, id === 1 ? { totalFrames: 12, duration: 90 } : {})),
+        };
+        const [one, two] = await stickerDetails(api, ["1", "2"]);
+        assert.deepEqual([one.motion, two.motion, one.totalFrames], [moving, null, 12]);
+        assert.deepEqual(messageExtras(row(1)).sticker.motion, moving);
+        assert.equal(messageExtras(row(2)).sticker.motion, null);
+        const found = await searchStickers(
+            { ...api, searchSticker: async () => [{ sticker_id: 1 }, { sticker_id: 3 }] },
+            "x",
+        );
+        assert.deepEqual(
+            found.map((s) => s.motion),
+            [moving, null],
         );
     });
 });

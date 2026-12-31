@@ -214,6 +214,15 @@ describe("the phone's copy of a message that came live", () => {
         assert.equal(row(1).text, "new words");
     });
 
+    it("a kind stored before its name was known, and its label, give way to the copy's", () => {
+        const at = { msgId: "500", threadId: GROUP, senderId: BEN, senderName: "Ben", timestamp: TS };
+        const old = { type: "chat.video.memo", text: "[chat.video.memo]", raw_data: { src: "listen" } };
+        insertMessage({ ...at, ...old, has_attachment: false });
+        insertMessage({ ...at, type: "video", text: "[video]", raw_data: { src: "sync-v2" }, has_attachment: false });
+        const { type, text } = getMessageById("500");
+        assert.deepEqual([type, text], ["video", "[video]"]);
+    });
+
     it("a message read back from the group's store counts as received live", () => {
         storeHistoryMessage({ threadId: GROUP, type: 1, data: live(1) }, { src: "group-cloud" });
         assert.equal(parseRawData(row(1).raw_data).src, "group-cloud");

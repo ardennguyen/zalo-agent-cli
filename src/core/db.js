@@ -1621,7 +1621,7 @@ function besideStored(msg, raw) {
 
 /** The columns of a stored row that a copy says nothing for: no text (or only its kind, "[photo]"), no known type. */
 function keptColumns(row, msg) {
-    const says = (text) => Boolean(text) && !/^\[\w+\]$/.test(text);
+    const says = (text) => Boolean(text) && !/^\[[\w.]+\]$/.test(text);
     const wordless = !says(msg.text) && Boolean(row.text) && (says(row.text) || !msg.text);
     const named = msg.type && !/^type_/.test(msg.type);
     // A kind stored before today's names were known gives way to the copy's.

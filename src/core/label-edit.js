@@ -155,6 +155,22 @@ export function keepUnseen(current, wanted, isUnseen) {
     });
 }
 
+/**
+ * Whether a label list to be written puts a label on a conversation `isUnseen` tells and that label does not have now.
+ *
+ * @param {object[]|null|undefined} current - `labelData` as Zalo has it
+ * @param {object[]} wanted - `labelData` as asked for
+ * @param {(conversation: string) => boolean} isUnseen
+ * @returns {boolean}
+ */
+export function labelsUnseen(current, wanted, isUnseen) {
+    const conversationsOf = (l) => (Array.isArray(l?.conversations) ? l.conversations.map(String) : []);
+    const now = new Map((Array.isArray(current) ? current : []).map((l) => [String(l?.id), conversationsOf(l)]));
+    return wanted.some((l) =>
+        conversationsOf(l).some((c) => isUnseen(c) && !(now.get(String(l.id)) ?? []).includes(c)),
+    );
+}
+
 /** True for Zalo's "the list changed since that version" error. */
 const isConflict = (e) => Number(e?.code) === LABEL_CONFLICT;
 

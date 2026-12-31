@@ -183,7 +183,14 @@ import {
 } from "../core/group-admin.js";
 import { NO_WORK_MESSAGE, NO_WORK_POWER, modeUnderPowers, powersInEffect } from "../core/agent-powers.js";
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
-import { createLabel, deleteLabel, keepUnseen, renameLabel, setLabelConversations } from "../core/label-edit.js";
+import {
+    createLabel,
+    deleteLabel,
+    keepUnseen,
+    labelsUnseen,
+    renameLabel,
+    setLabelConversations,
+} from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
@@ -248,7 +255,7 @@ import {
     toolNeed,
 } from "./routed-threads.js";
 import {
-    hiddenReadsMiddleware,
+    hiddenChatsMiddleware,
     keepHiddenSearches,
     labelsLeftOut,
     listedReminderThreads,
@@ -1241,8 +1248,10 @@ export function registerTools(
         (handler, tool = "zalo_send_message") =>
         (...args) => {
             const who = callerOf(args[0]?.consumer ?? null);
+            // As it is when the call comes in: a chat hidden while its message waits here still gets it.
+            const toHidden = isHiddenTarget(args[0]?.threadId);
             /** The refusal of this send, or null: asked only when it is to go out, not for a repeat of one that did. */
-            const refusal = () => {
+            const refusal = (attempt) => {
                 const target = args[0]?.threadId;
                 if (router && target !== undefined && target !== null && target !== "") {
                     const t = String(target);
@@ -1257,6 +1266,8 @@ export function registerTools(
                         return err(`${d.code}: ${d.message}`);
                     }
                 }
+                // One let through before its chat was hidden still goes out.
+                if (toHidden && !attempt?.accepted) return err(HIDDEN_THREAD);
                 return null;
             };
             const run = async () => {
@@ -1264,7 +1275,7 @@ export function registerTools(
                 // (`wentOut.unsure`).
                 const asked = { open: false };
                 const send = async (attempt) =>
-                    refusal() ??
+                    refusal(attempt) ??
                     watchClientIds(
                         () => (asked.open = true),
                         () => handler(...args, who, attempt, asked),
@@ -1722,6 +1733,12 @@ export function registerTools(
     const hiddenIds = () => (hiddenMode() === "include" ? [] : [...hiddenSet().ids]);
     const isHiddenThread = (id) =>
         id !== undefined && id !== null && hiddenMode() !== "include" && hiddenSet().isHidden(id);
+    /** The same for the conversation a call names: `me` and the account's own id are My Documents. */
+    const isHiddenTarget = (id) => {
+        if (isHiddenThread(id)) return true;
+        const self = String(id ?? "").toLowerCase() === "me" || (Boolean(id) && String(id) === String(ownIdOf(api)));
+        return self && send2meIds().some(isHiddenThread);
+    };
     const eventsView = (list) => {
         const set = hiddenSet();
         const mode = hiddenMode();
@@ -1789,8 +1806,8 @@ export function registerTools(
 
     // The one tool layer (./tool-layer.js), outermost first: the ids in one form, one lookup of what the call names
     // (./call-lookup.js), the Zalo Bot conversations, the fleet lease (before presence, so a tool whose lease ended
-    // wakes nothing), the daemon's presence, the caller's access and agent presence, hidden chats left out of the
-    // reads (./own-conversation.js), the per-account id check, and the conversation of what the call names closest to
+    // wakes nothing), the daemon's presence, the caller's access and agent presence, the hidden chats
+    // (./own-conversation.js), the per-account id check, and the conversation of what the call names closest to
     // the tool.
     // The hints and result shapes (./tool-meta.js) come first; a stand-in server (tests) gets no result shape, as it
     // validates nothing.
@@ -1805,10 +1822,11 @@ export function registerTools(
         leaseMiddleware(),
         presenceMiddleware(extras?.presence ?? null),
         callAccess,
-        hiddenReadsMiddleware({
+        hiddenChatsMiddleware({
             look,
             err,
             isHidden: isHiddenThread,
+            isHiddenTarget,
             anyHidden: () => hiddenIds().length > 0,
             hiddenText: HIDDEN_THREAD,
         }),
@@ -5344,6 +5362,7 @@ export function registerTools(
                     }
                     // Only a label dropped from the list is asked about; knowing which takes the current list.
                     const current = (await api.getLabels())?.labelData;
+                    if (labelsUnseen(current, labelData, isHiddenThread)) return err(HIDDEN_THREAD);
                     const removed = removedLabels(current, labelData);
                     const held = await gate(
                         "label.update",

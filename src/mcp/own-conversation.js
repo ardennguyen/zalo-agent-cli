@@ -1,12 +1,12 @@
 /**
  * A message, a reminder, a poll or a note is in one conversation, and a call that names one is about that conversation,
  * whatever conversation it names beside it. These steps of the tool layer (./tool-layer.js) hold every caller to that:
- * a call whose `threadId` or `groupId` is not the conversation of what it names is refused, and a read about one of the
- * account's hidden chats is answered as the history of it is. The lists that go across conversations leave hidden
- * chats out. What a caller may do in a conversation at all is decided before (./routed-threads.js).
+ * a call whose `threadId` or `groupId` is not the conversation of what it names is refused, and a call about one of the
+ * account's hidden chats, a read or a write, is answered as the history of it is. The lists that go across
+ * conversations leave hidden chats out. What a caller may do in a conversation at all is decided before (./routed-threads.js).
  */
 import { conversationKey, rawPeople } from "../core/same-ids.js";
-import { ROUTED_THREADS, UNCHECKED_TOOLS, toolNeed } from "./routed-threads.js";
+import { ROUTED_THREADS, UNCHECKED_TOOLS } from "./routed-threads.js";
 
 const given = (v) => v !== undefined && v !== null && String(v).trim() !== "";
 
@@ -201,24 +201,39 @@ function withoutHiddenPeople(args, isHidden) {
 }
 
 /**
- * A read about a hidden chat is refused before anything is asked, and a list leaves hidden chats out.
+ * The calls that may name a hidden chat: hiding and showing one (its PIN page decides), syncing this machine's copy, and
+ * the search history, which is written whole. A send is checked where it goes out, so that one let through before the
+ * chat was hidden is not refused (trackAgentSend, ./mcp-tools.js).
+ */
+const mayNameHidden = (tool, a) =>
+    UNCHECKED_TOOLS.has(tool) ||
+    tool === "zalo_sync" ||
+    tool === "zalo_send_message" ||
+    (tool === "zalo_conversation" && /^(hide|unhide|hidden.*)$/.test(a.action ?? "")) ||
+    (tool === "zalo_write" && a.name === "recent-search-update");
+
+/**
+ * A call about a hidden chat is refused before anything is asked, and a list leaves hidden chats out.
  *
  * @param {object} deps
  * @param {object} deps.look - the cache's lookups ({@link ownConversations})
  * @param {(message: string) => object} deps.err - the tool error reply
  * @param {(threadId: string) => boolean} deps.isHidden - by the deployment's policy
+ * @param {(threadId: string) => boolean} [deps.isHiddenTarget] - the same for a conversation a call names, `me` too
  * @param {() => boolean} deps.anyHidden - whether there is a chat it hides
- * @param {string} deps.hiddenText - what a read of a hidden chat is answered with
+ * @param {string} deps.hiddenText - what a call about a hidden chat is answered with
  * @returns {{id: string, wrap: (name: string, handler: Function) => Function}}
  */
-export function hiddenReadsMiddleware({ look, err, isHidden, anyHidden, hiddenText }) {
+export function hiddenChatsMiddleware({ look, err, isHidden, isHiddenTarget = isHidden, anyHidden, hiddenText }) {
     const isAboutHidden = (tool, a) => {
-        if (UNCHECKED_TOOLS.has(tool) || toolNeed(tool, a) !== "read") return false;
+        if (mayNameHidden(tool, a)) return false;
         const named = (ROUTED_THREADS[tool]?.(a, look) ?? []).filter((t) => typeof t === "string");
-        return [...named, ...ownConversations(tool, a, look).flatMap((o) => o.threads)].some((t) => isHidden(t));
+        // Where a forward goes; its source is what the table has.
+        if (tool === "zalo_forward_message" && given(a.threadId)) named.push(String(a.threadId));
+        return [...named, ...ownConversations(tool, a, look).flatMap((o) => o.threads)].some((t) => isHiddenTarget(t));
     };
     return {
-        id: "hidden-reads",
+        id: "hidden-chats",
         wrap:
             (name, handler) =>
             async (args, ...rest) => {

@@ -92,11 +92,14 @@ function buffer() {
     };
 }
 
-function tools({ config = {}, stateless = true, answers = {} } = {}) {
+function tools({ config = {}, stateless = true, answers = {}, mydocs = null } = {}) {
     const map = new Map();
     const calls = [];
     const api = new Proxy(
-        { getOwnId: () => OWN, getContext: () => ({ uid: OWN }) },
+        {
+            getOwnId: () => OWN,
+            getContext: () => ({ uid: OWN, ...(mydocs && { loginInfo: { send2me_id: mydocs } }) }),
+        },
         {
             get(target, prop) {
                 if (prop in target) return target[prop];
@@ -260,6 +263,88 @@ describe("every MCP path, by hiddenChats policy", () => {
             }
         });
     }
+});
+
+describe("a write in a hidden chat", () => {
+    const seen = () => hiddenChatsFor(OWN, { stateDir: ROOT });
+    const msg = { msgId: "2001", threadId: HIDDEN, cliMsgId: "9001" };
+    const reminder = { reminderId: "r1", confirm: true };
+    const WRITES = [
+        ["zalo_send_message", { threadId: HIDDEN, text: "x" }],
+        ["zalo_send_message", { threadId: HIDDEN, text: "x", clientId: "a1" }],
+        ["zalo_forward_message", { msgId: "4001", threadId: HIDDEN }],
+        ["zalo_react", { ...msg, reaction: ":>" }],
+        ["zalo_undo", { ...msg, confirm: true }],
+        ["zalo_undo", { ...msg, dryRun: true }],
+        ["zalo_delete_message", { ...msg, confirm: true }],
+        ["zalo_reminder", { action: "create", threadId: HIDDEN, title: "x" }],
+        ["zalo_reminder", { ...reminder, action: "remove", threadId: HIDDEN }],
+        ["zalo_reminder", { ...reminder, action: "answer", answer: "accept" }],
+        ["zalo_note", { action: "create", groupId: HIDDEN, title: "x" }],
+        ["zalo_poll", { action: "create", groupId: HIDDEN, question: "x", options: ["a", "b"] }],
+        ["zalo_poll", { action: "vote", pollId: "31", optionIds: [1] }],
+        ["zalo_group", { action: "rename", groupId: HIDDEN, name: "x" }],
+        ["zalo_group", { action: "leave", groupId: HIDDEN, confirm: true }],
+        ...["pin", "mute", "archive", "read", "seen", "unread", "typing"].map((action) => [
+            "zalo_conversation",
+            { action, threadId: HIDDEN },
+        ]),
+        ["zalo_conversation", { action: "delete", threadId: HIDDEN, confirm: true }],
+        ["zalo_conversation", { action: "forget", threadId: HIDDEN, confirm: true }],
+        ["zalo_label", { action: "assign", labelId: 1, threadId: HIDDEN }],
+        ["zalo_label", { action: "unassign", labelId: 1, threadIds: [VISIBLE, HIDDEN] }],
+        ["zalo_write", { name: "pin-reorder", args: { groupId: HIDDEN, topics: [], boardVersion: 1 }, dryRun: true }],
+        [
+            "zalo_write",
+            { name: "label-update", args: { id: 1, text: "x", color: "#0068FF", offset: 0, add: [HIDDEN] } },
+        ],
+    ];
+
+    for (const hiddenChats of POLICIES)
+        it(`${hiddenChats}: ${hiddenChats === "include" ? "goes on" : "is refused as reading it is, nothing is asked"}`, async () => {
+            const t = tools({ config: { hiddenChats, confirmMode: "off" } });
+            for (const [tool, args] of WRITES) {
+                t.calls.length = 0;
+                const r = await t.call(tool, args);
+                const what = `${tool} ${args.action ?? args.name ?? ""}`;
+                if (hiddenChats === "include") assert.doesNotMatch(r.text, /hidden chats/, what);
+                else {
+                    assert.match(r.text, /^Error: That conversation is one of the account's hidden chats/, what);
+                    assert.deepEqual(t.calls, [], what);
+                }
+            }
+        });
+
+    it("My Documents, when it is hidden, by either of its names", async () => {
+        const MYDOCS = "1000000000000000008";
+        seen().setFromServer({ ...RAW, threads: [{ thread_id: MYDOCS }] });
+        const t = tools({ mydocs: MYDOCS });
+        for (const threadId of ["me", OWN, MYDOCS]) {
+            const r = await t.call("zalo_send_message", { threadId, text: "x" });
+            assert.match(r.text, /hidden chats/, threadId);
+        }
+        assert.equal(t.calls.includes("sendMessage"), false);
+    });
+
+    it("a message let through before its chat was hidden goes out once, and its repeat has the first answer", async () => {
+        const answers = {
+            get sendMessage() {
+                seen().setFromServer({ ...RAW, threads: [...RAW.threads, { thread_id: VISIBLE }] });
+                return { message: { msgId: "9101" }, attachment: [] };
+            },
+        };
+        const t = tools({ answers });
+        const send = { threadId: VISIBLE, text: "x", clientId: "b1" };
+        const first = await t.call("zalo_send_message", send);
+        assert.equal(first.isError, false, first.text);
+        assert.equal(seen().isHidden(VISIBLE), true);
+        const again = await t.call("zalo_send_message", send);
+        assert.equal(again.isError, false, again.text);
+        assert.equal(JSON.parse(again.text).msgId, "9101");
+        const other = await t.call("zalo_send_message", { ...send, clientId: "b2" });
+        assert.match(other.text, /hidden chats/);
+        assert.equal(t.calls.filter((c) => c === "sendMessage").length, 1);
+    });
 });
 
 describe("zalo_conversation's hidden-chat actions over stateless HTTP", () => {

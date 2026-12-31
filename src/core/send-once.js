@@ -139,6 +139,8 @@ function wentNowhere(e, out, rec, asked = null) {
  * A caller's id for one send, and what the send says of itself while it runs.
  *
  * @typedef {object} Attempt
+ * @property {boolean} accepted - an earlier call with the id and the same message was let through here, and the server
+ *   stopped before Zalo was asked
  * @property {(n: number) => void} expects - how many messages the send makes, when that is known
  * @property {() => void} asks - a message may reach Zalo from here on, from a sender without client ids (a Zalo Bot's)
  * @property {(e: unknown, out?: number, asked?: boolean|null) => void} failed - it threw, after `out` of its messages were
@@ -163,6 +165,7 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
         refuse(
             "CLIENT_ID_USED: this `clientId` belongs to another message; give each message its own. Nothing was sent.",
         );
+    let accepted = false;
     /** The recorded answer of an earlier send with the id; null when there is none (or it never left). */
     const earlier = () => {
         const before = store.get(key);
@@ -170,7 +173,9 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
         if (!mine(before)) return { reply: other() };
         if (before.state === "done") return { reply: repeat({ ...before.reply, repeated: true }) };
         if (before.state === "failed") return { reply: refuse(before.reply.error, before.reply.data) };
-        return before.asked ? { reply: settle(key, before, { repeat, refuse }) } : null;
+        if (before.asked) return { reply: settle(key, before, { repeat, refuse }) };
+        accepted = true;
+        return null;
     };
     // Read first: a held database can still be read, and a message that went out is never answered "nothing was sent".
     for (let free = false; ; free = true) {
@@ -215,6 +220,7 @@ export async function sendOnce({ key, threadId, content }, send, { read, repeat,
         putNow(key, rec);
         let failure = null;
         const attempt = {
+            accepted,
             expects: (n) => (rec.expected = n),
             asks: () => {
                 if (rec.asked) return;

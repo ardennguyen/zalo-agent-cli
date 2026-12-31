@@ -784,7 +784,11 @@ export function registerListenCommand(program) {
             /** Output event as JSON or human-readable, save locally, then post to webhook */
             function emitEvent(data, humanMsg) {
                 // Hidden chats, as the flags say: left out (default), contentless, or shown after the PIN.
-                const view = hiddenEventView(data, listenHidden, listenHiddenMode, { name: data?.event });
+                // One without a conversation is about the person it names.
+                const view = hiddenEventView(data, listenHidden, listenHiddenMode, {
+                    name: data?.event,
+                    idOf: (e) => e?.threadId ?? e?.userId,
+                });
                 if (!view) return;
                 if (view.hidden) {
                     data = view;

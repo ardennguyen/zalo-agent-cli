@@ -3090,8 +3090,8 @@ All of it is written from Zalo's format and **not yet seen on a live account**.
 
 - **Translation** (`src/zalo/translate.js` sends, `src/core/translate.js` decides): a read by message id, never by free
   text, so only what is in the cache and may be read can be handed to Zalo, and only one message a call. The hidden-chat
-  and routing checks of `zalo_read` therefore look at the named message's conversation (`readConversations`,
-  `routed-threads.js`). It is refused unless `features.ai_translation.enabled` is true: the login's settings and the later
+  and routing checks of `zalo_read` therefore look at the named message's conversation (`readMessageId` in
+  `routed-threads.js`; `read run` asks `readConversations`). It is refused unless `features.ai_translation.enabled` is true: the login's settings and the later
   ones both carry `features`, and either may hold it, so read it from `sessionSettings`, never from one of them. Mentions,
   links and emoji go as ranges that Zalo gives back with new places; `putBack` puts the original words there, since the
   words of the reply at those places may differ. The language is guessed on this machine from letters and common words, and

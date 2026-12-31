@@ -136,6 +136,10 @@ describe("media clean-up: the check", () => {
             { all: undefined, threadIds: [] },
             { all: undefined, threadIds: [5] },
             { all: undefined, threadIds: ["t1"], exceptThreadIds: ["t2"] },
+            { all: undefined, threadIds: ["1 001"] },
+            { all: undefined, threadIds: ["me"] },
+            { exceptThreadIds: ["01001"] },
+            { exceptThreadIds: ["1001", " Me"] },
             { kinds: undefined },
             { kinds: [] },
             { kinds: ["photo", "sticker"] },
@@ -213,6 +217,18 @@ describe("media clean-up: the check", () => {
         await a.start(r);
         assert.equal(getMessageById("c").localPath, null);
         for (const id of ["a", "b", "d"]) assert.ok(getMessageById(id).localPath, id);
+    });
+
+    it("a conversation written another way is the same one, taken or left out", async () => {
+        const a = account();
+        a.add("m1", 1, { thread: "1001" });
+        a.add("m2", 1, { thread: "1002" });
+        const taken = async (p) => (await a.check(p)).byConversation.map((c) => c.threadId);
+        assert.deepEqual(await taken({ all: undefined, threadIds: [" g1001"] }), ["1001"]);
+        assert.deepEqual(await taken({ exceptThreadIds: ["g1001 "] }), ["1002"]);
+        a.hidden.add("1001");
+        const named = { action: "check", threadIds: ["g1001"], kinds: ["photo"], olderThanDays: 0 };
+        assert.throws(() => a.c.serve(named), { code: "HIDDEN_CHAT" });
     });
 
     it("hidden conversations: left out of all, refused by name, and nothing is guessed", async () => {

@@ -36,6 +36,7 @@ import { createFileRemover, extrasFinder, pathKey, sharedFiles } from "./media-p
 import { anothersFile } from "./media-usage.js";
 import { createZipPart } from "./media-zip.js";
 import { hdCopyOf, isHdCopy } from "./photo-copies.js";
+import { IdError, conversationKey, oneId } from "./same-ids.js";
 import {
     checkDiskRoom,
     dropSavedUsage,
@@ -123,6 +124,16 @@ export function hiddenViewOf(ownId) {
     return { known: set.known || shown, isHidden: (threadId) => !shown && set.isHidden(threadId) };
 }
 
+/** Conversation ids as the store has them, so one written another way is never overlooked; an {@link IdError} else. */
+const conversationSet = (list, field) =>
+    new Set(
+        list.map((x) => {
+            const id = conversationKey(oneId(x, field));
+            if (id.toLowerCase() === "me") throw new IdError(field, x); // My Documents has an id of its own here
+            return id;
+        }),
+    );
+
 /**
  * A choice of media, checked. Everything is required: a missing argument never means "all".
  *
@@ -141,14 +152,19 @@ export function checkChoice({ threadIds, all, exceptThreadIds, kinds, olderThanD
         return { error: `kinds is a list of: ${CLEANUP_KINDS.join(", ")}` };
     if (!Number.isInteger(olderThanDays) || olderThanDays < 0 || olderThanDays > 36_500)
         return { error: "olderThanDays is a whole number of days; 0 is any age" };
-    return {
-        value: {
-            threads: all ? null : new Set(threadIds),
-            except: new Set(exceptThreadIds ?? []),
-            kinds: CLEANUP_KINDS.filter((k) => kinds.includes(k)),
-            olderThanDays,
-        },
-    };
+    try {
+        return {
+            value: {
+                threads: all ? null : conversationSet(threadIds, "threadIds"),
+                except: conversationSet(exceptThreadIds ?? [], "exceptThreadIds"),
+                kinds: CLEANUP_KINDS.filter((k) => kinds.includes(k)),
+                olderThanDays,
+            },
+        };
+    } catch (e) {
+        if (e instanceof IdError) return { error: e.message };
+        throw e;
+    }
 }
 
 const attachmentsOf = (row) => {
@@ -165,20 +181,21 @@ const attachmentsOf = (row) => {
  *
  * @param {string} ownId
  * @param {{db?: object, now?: number}} [o]
- * @returns {(msgIds: string[], o?: {size?: number, extras?: string[]}) => {place: "zcloud"|"zalo"|"lost", until: number|null}}
- *   `until`: when Zalo's time for it ends; null for My Documents, which has none
+ * @returns {(msgIds: string[], o?: {size?: number, extras?: string[], held?: object}) => {place: "zcloud"|"zalo"|"lost", until: number|null}}
+ *   `held`: the row of a message the caller has already, not read again; `until`: when Zalo's time for it ends; null for My Documents, which has none
  */
 export function placer(ownId, { db = cacheDb, now = Date.now() } = {}) {
     const inCloud = cloudProof(ownId, { db, now });
     const kept = resolveMediaStore(ownId).kinds;
     const lost = { place: "lost", until: null };
-    return (msgIds, { size = 0, extras = [] } = {}) => {
+    return (msgIds, { size = 0, extras = [], held = null } = {}) => {
+        const rowOf = (id) => (held && String(held.msgId) === String(id) ? held : db.getMessageById(id));
         // The cloud keeps one file of a message; an HD copy is the same photo again.
-        if (inCloud && extras.every(isHdCopy) && msgIds.every((id) => inCloud(id)))
+        if (inCloud && extras.every(isHdCopy) && msgIds.every((id) => inCloud(id, rowOf(id))))
             return { place: "zcloud", until: null };
         let until = Infinity;
         for (const id of msgIds) {
-            const row = db.getMessageById(id);
+            const row = rowOf(id);
             if (!row || !(Number(row.timestamp) > 0) || row.mediaGoneAt || !row.has_attachment) return lost;
             const atts = attachmentsOf(row).filter((a) => DOWNLOADABLE_KINDS.has(a?.kind));
             if (!atts.length) return lost;
@@ -210,7 +227,7 @@ export function mediaCleanedOf(row, ownId) {
         // A page of history asks for each of its rows.
         if (placed.ownId !== ownId || Math.abs(now - placed.at) > 5000)
             placed = { ownId, at: now, of: placer(ownId, { now }) };
-        const { place } = placed.of([row.msgId]);
+        const { place } = placed.of([row.msgId], { held: row });
         from = place === "lost" ? null : place;
     }
     return { at: iso(row.mediaPrunedAt), by: row.mediaCleanedBy, from };

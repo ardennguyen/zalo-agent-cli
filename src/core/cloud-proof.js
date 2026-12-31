@@ -70,7 +70,7 @@ function isKept(item, ownId) {
  *
  * @param {string} ownId
  * @param {{db?: object, now?: number, hasKey?: (ownId: string) => boolean}} [o] - `db`: the db module's functions
- * @returns {((msgId: string) => boolean)|null} null: nothing can be proven for this account now
+ * @returns {((msgId: string, row?: object|null) => boolean)|null} `row`: the message's, when the caller has it; null: nothing can be proven for this account now
  */
 export function cloudProof(ownId, { db = cacheDb, now = Date.now(), hasKey = hasCloudKey } = {}) {
     try {
@@ -81,9 +81,9 @@ export function cloudProof(ownId, { db = cacheDb, now = Date.now(), hasKey = has
     } catch {
         return null;
     }
-    return (msgId) => {
+    return (msgId, held) => {
         try {
-            const row = db.getMessageById(msgId);
+            const row = held ?? db.getMessageById(msgId);
             // The whole key or nothing: the message id alone, or a sender not looked up yet, proves no item.
             const key = row ? messageZKey(row, String(ownId)) : null;
             return key !== null && isKept(db.getCloudItemByZKey(key), ownId);

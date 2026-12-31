@@ -75,6 +75,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 #### Fixed
 
 - **A photo whose address is dead is fetched from its other one** (HD, or the JPEG for the JPEG XL), before it counts as gone.
+- **`listen --events online` follows the hidden-chats setting:** it named the person of a hidden chat.
 - **A tag that comes from the phone without any id names its person too:** it is matched by its name among the group's
   members, and one that names everybody counts as `@All`. A person told only by a name is a guess: the mention says
   `byName: true` and never counts as a mention of the account, each message is compared with the group's members anew, and a

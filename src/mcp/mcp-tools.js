@@ -144,7 +144,7 @@ import { strangerWarning } from "../core/stranger-rank.js";
 import { conversationFields, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
-import { readConversations } from "../core/local-reads.js";
+import "../core/local-reads.js";
 import { TranslateError } from "../core/translate.js";
 import { REPEAT_MODES, WEEKDAYS, repeatFields, repeatOf } from "../zalo/repeat-rule.js";
 import { ENUMS, buildWrite, callWrite, describeWrites, WRITE_NAMES, WRITES } from "../zalo/writes.js";
@@ -5930,9 +5930,6 @@ export function registerTools(
         async ({ name, args }) => {
             if (!name) return ok({ reads: describeReads() });
             try {
-                // A read about one conversation names it, or a message of it; a hidden one is left out like
-                // everywhere else.
-                if (readConversations(name, args).some(isHiddenThread)) return err(HIDDEN_THREAD);
                 // A paged read with no page chosen is read to its end (READ_PAGERS in src/zalo/reads.js).
                 const { data, paging } = await callReadAll(api, name, args || {});
                 return ok({ name, data: data ?? null, ...(paging?.note && { note: paging.note }) });

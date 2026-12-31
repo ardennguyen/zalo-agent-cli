@@ -270,6 +270,10 @@ describe("a write in a hidden chat", () => {
     const seen = () => hiddenChatsFor(OWN, { stateDir: ROOT });
     const msg = { msgId: "2001", threadId: HIDDEN, cliMsgId: "9001" };
     const reminder = { reminderId: "r1", confirm: true };
+    const RECALL = [
+        { cliMsgIdUndo: "9004", globalMsgId: "4001" },
+        { cliMsgIdUndo: "9002", globalMsgId: "2001" },
+    ];
     const WRITES = [
         ["zalo_send_message", { threadId: HIDDEN, text: "x" }],
         ["zalo_send_message", { threadId: HIDDEN, text: "x", clientId: "a1" }],
@@ -299,6 +303,16 @@ describe("a write in a hidden chat", () => {
             "zalo_write",
             { name: "label-update", args: { id: 1, text: "x", color: "#0068FF", offset: 0, add: [HIDDEN] } },
         ],
+        ["zalo_friend", { action: "send", userId: HIDDEN, message: "x" }],
+        ["zalo_write", { name: "multi-undo", args: { toId: VISIBLE, msgs: RECALL }, dryRun: true }],
+        ["zalo_write", { name: "multi-undo", args: { toId: VISIBLE, msgs: JSON.stringify(RECALL) }, dryRun: true }],
+        ["zalo_write", { name: "multi-undo-group", args: { groupId: VISIBLE, msgs: RECALL }, dryRun: true }],
+        ["zalo_inbox", { action: "handoff", threadId: HIDDEN, msgId: "2001", to: "helper" }],
+        ["zalo_inbox", { action: "handoff", msgId: "2001", to: "helper" }],
+        ["zalo_inbox", { action: "assistant", threadId: HIDDEN }],
+        ["zalo_inbox", { action: "assistant", forMsgId: "2001" }],
+        ["zalo_inbox", { action: "assistant", tool: "report", args: { chats: [{ about: `g${HIDDEN}` }] } }],
+        ["zalo_inbox", { action: "brief", threadId: HIDDEN }],
     ];
 
     for (const hiddenChats of POLICIES)
@@ -315,6 +329,20 @@ describe("a write in a hidden chat", () => {
                 }
             }
         });
+
+    it("the other friend actions on that person go on, and so does the inbox where no hidden chat is named", async () => {
+        const t = tools({ config: { confirmMode: "off" } });
+        for (const [tool, args] of [
+            ["zalo_friend", { action: "alias", userId: HIDDEN, alias: "x" }],
+            ["zalo_friend", { action: "accept", userId: HIDDEN }],
+            ["zalo_friend", { action: "block", userId: HIDDEN, confirm: true }],
+            ["zalo_friend", { action: "send", userId: VISIBLE, message: "x" }],
+            ["zalo_write", { name: "multi-undo", args: { toId: VISIBLE, msgs: RECALL.slice(0, 1) }, dryRun: true }],
+            ["zalo_inbox", { action: "whoami" }],
+            ["zalo_inbox", { action: "assistant", threadId: VISIBLE, tool: "report", args: { chat: VISIBLE } }],
+        ])
+            assert.doesNotMatch((await t.call(tool, args)).text, /hidden chats/, `${tool} ${args.action ?? args.name}`);
+    });
 
     it("My Documents, when it is hidden, by either of its names", async () => {
         const MYDOCS = "1000000000000000008";

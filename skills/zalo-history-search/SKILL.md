@@ -45,5 +45,5 @@ Call `zalo_coverage`. A pending gap (the connection was down) can hide messages;
 
 ## Hidden chats and presence
 
-- The account's hidden conversations are left out of every list, search and history unless the deployment includes them, and nothing can be sent or changed in one. Never ask the user for the hidden-chat PIN in chat: a reply with `pinRequired` carries a one-time `secureUrl` where he types it; repeat the call with its `ticket`.
+- The account's hidden conversations are left out of every list, search and history unless the deployment includes them, and nothing can be sent or changed in one. A poll or reminder this machine does not know cannot be checked by its id alone, so do not use such an id to look into a hidden conversation. Never ask the user for the hidden-chat PIN in chat: a reply with `pinRequired` carries a one-time `secureUrl` where he types it; repeat the call with its `ticket`.
 - A cache read may carry `presence: {state, catchUp, coveredUntil}`: the newest messages may not be stored yet; say so or read again shortly.

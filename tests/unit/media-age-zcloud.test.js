@@ -19,12 +19,15 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import {
+    clearCleanedPointer,
     countGoneAttachments,
     countPendingAttachments,
+    getMessageById,
     getMessages,
     initDb,
     insertMessage,
     markMediaGone,
+    setMessageLocalPath,
     upsertCloudItem,
     upsertThread,
 } from "../../src/core/db.js";
@@ -619,25 +622,45 @@ describe("openCloudSource: the plan gate and the run-time key", () => {
     });
 });
 
+/** The tools of an account whose database is a new one. */
+function viewTools(ID) {
+    initDb(join(ROOT, `view${n}.sqlite`));
+    upsertThread({ threadId: "t1", type: "group", name: "Team", lastUpdate: 1 });
+    const tools = new Map();
+    registerTools(
+        { registerTool: (name, meta, handler) => tools.set(name, { meta, handler }) },
+        { getOwnId: () => ID },
+        { read: () => ({ messages: [], cursor: 0 }), getStats: () => [], getThreadType: () => "group" },
+        { isWatched: () => true },
+        {},
+        { ready: true, get: () => null, search: () => [] },
+        join(CONFIG_DIR, "accounts", ID),
+    );
+    return tools;
+}
+
+describe("zalo_view_media and a file somebody had cleaned", () => {
+    it("no run fetches it by itself; opening it does, and its mark goes", async () => {
+        const tools = viewTools("100000000000000980");
+        const id = row({ msgId: "m-cleaned", daysAgo: 2 });
+        setMessageLocalPath(id, "gone.jpg");
+        const { timestamp } = getMessageById(id);
+        assert.ok(clearCleanedPointer({ msgId: id, localPath: "gone.jpg", timestamp, at: NOW, by: "An" }));
+        await run();
+        assert.equal(getMessageById(id).localPath, null);
+        const res = await tools.get("zalo_view_media").handler({ msgId: id, open: false });
+        assert.ok(!res.isError, res.content[0].text);
+        assert.ok(getMessageById(id).localPath);
+        assert.equal(getMessageById(id).mediaCleanedBy, null);
+    });
+});
+
 describe("zalo_view_media never takes a key", () => {
     it("names the command for a file past the window that is kept in zCloud", async () => {
         const ID = "100000000000000979";
-        const accountDir = join(CONFIG_DIR, "accounts", ID);
-        initDb(join(ROOT, `view${n}.sqlite`));
-        upsertThread({ threadId: "t1", type: "group", name: "Team", lastUpdate: 1 });
+        const tools = viewTools(ID);
         const id = row({ msgId: "m-view-old", daysAgo: 40, path: "/cdn/gone.jpg" });
         inCloud(id);
-        const tools = new Map();
-        const server = { registerTool: (name, meta, handler) => tools.set(name, { meta, handler }) };
-        registerTools(
-            server,
-            { getOwnId: () => ID },
-            { read: () => ({ messages: [], cursor: 0 }), getStats: () => [], getThreadType: () => "group" },
-            { isWatched: () => true },
-            {},
-            { ready: true, get: () => null, search: () => [] },
-            accountDir,
-        );
         // The tool takes no key at all.
         const shape = tools.get("zalo_view_media").meta.inputSchema;
         const fields = Object.keys(shape.shape ?? shape);

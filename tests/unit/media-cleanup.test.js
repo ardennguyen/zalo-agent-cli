@@ -14,10 +14,22 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    readdirSync,
+    renameSync,
+    rmSync,
+    statSync,
+    utimesSync,
+    writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
+import { cloudKeyFile } from "../../src/core/cloud-key-store.js";
+import { noteCloudIndexCurrent, noteCloudPlan } from "../../src/core/cloud-proof.js";
 import * as cacheDb from "../../src/core/db.js";
 import { scopeOfDir } from "../../src/core/keystore/keyring.js";
 import { writeSealedMedia } from "../../src/core/keystore/media-seal.js";
@@ -51,7 +63,7 @@ function account() {
             timestamp: age === null ? null : NOW - age * DAY,
             type,
             has_attachment: 1,
-            raw_data: { attachments: [{ kind: type, url }] },
+            raw_data: { cliMsgId: `c-${msgId}`, attachments: [{ kind: type, url }] },
         });
         const file = path ?? join(dir, "media", thread, `${msgId}.jpg`);
         if (!existsSync(file)) a.seal(file, { msgId, att: 0, mime: "image/jpeg" });
@@ -157,6 +169,34 @@ describe("media clean-up: the check", () => {
         assert.equal(zalo.noDate, 1, "My Documents has no end");
         assert.ok(Date.parse(zalo.until) > NOW);
         assert.equal(byConversation.find((c) => c.threadId === "t1").lost.items, 3);
+    });
+
+    it("a voice message counts as kept in zCloud once its own item is proven, whatever its age", async () => {
+        const a = account();
+        for (const id of ["m1", "m2", "m3"]) a.add(id, 60, { type: "voice" });
+        const item = (msgId, over = {}) =>
+            cacheDb.upsertCloudItem({
+                noiseId: `n-${msgId}`,
+                zKey: `c-${msgId}_t1_1`,
+                threadId: "t1",
+                msgId: "0",
+                mediaSize: 1000,
+                checksum: "abc",
+                encryptKey: "wrapped",
+                timestamp: NOW,
+                raw_data: { action: 1 },
+                ...over,
+            });
+        item("m1");
+        item("m2", { checksum: null });
+        const choice = { kinds: ["voice"] };
+        assert.equal((await a.check(choice)).totals.zcloud.items, 0, "no plan, no key, no index read");
+        noteCloudPlan(0);
+        noteCloudIndexCurrent(NOW);
+        writeFileSync(cloudKeyFile(a.id), "{}");
+        const { totals } = await a.check(choice);
+        assert.deepEqual([totals.zcloud.items, totals.lost.items], [1, 2]);
+        assert.equal(totals.zcloud.comparedAt, new Date(NOW).toISOString());
     });
 
     it("an age leaves out what is younger and what has no date", async () => {

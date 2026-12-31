@@ -9,6 +9,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.11.0] — 2026-12-31
+
 #### Security
 
 - **Unless `hiddenChats` is `include`, nothing can be sent or changed in a hidden chat over MCP:** it is refused as reading
@@ -86,7 +88,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 #### Security
 
 - **Ids are read the same way everywhere, and an id written in an unusual way is refused with `BAD_ID`.** Before, such an id could get past a conversation hold or the hidden-chats setting.
-- **A message, reminder, poll or note is always checked in the conversation it is in**, and naming another one is refused with `WRONG_CONVERSATION`. Before, an agent limited to one
+- **A message, reminder, poll or note is checked in the conversation it is in**, and naming another one is refused with `WRONG_CONVERSATION`. An item the
+  server does not know yet cannot be compared; forwarding names another conversation on purpose. Before, an agent limited to one
   conversation could view media or a reminder of another by naming its own beside it.
 - **Reminders, polls, notes, group info and members, labels, auto-delete, the zCloud index, the search history and `mcp wait` follow the hidden-chats setting**, as message history does. The
   raw label calls and the search history follow it too when Zalo sends the list as text.

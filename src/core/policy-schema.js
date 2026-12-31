@@ -16,6 +16,7 @@ import {
     READ_MARK_MODES,
     MEDIA_DELIVER_MODES,
     MEDIA_KINDS,
+    MEDIA_PHOTOS,
     MEDIA_LINK_AUTHS,
     UPLOAD_INLINE_CEILING,
     durationMs,
@@ -252,6 +253,8 @@ export const POLICY_KEYS = Object.freeze({
     "media.autoOpen": { check: bool },
     // Which media kinds are kept at all (text-only storage): the one downloader (src/core/sync-v2/media.js) skips the rest.
     "media.store": { check: mediaStore },
+    // An HD photo kept once, or twice: as a JPEG for any device and as the HD JPEG XL (src/core/photo-copies.js).
+    "media.photos": { check: oneOf(MEDIA_PHOTOS) },
     // Conversations whose videos and files over `maxBytes` (default 30MB) are fetched only when the message is opened.
     // Zalo's links expire: a file first opened much later may be gone.
     "media.onOpen.threads": { check: threadIds, scopes: ["account"] },

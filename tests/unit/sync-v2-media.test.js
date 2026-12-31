@@ -46,6 +46,8 @@ import { scopeOfDir } from "../../src/core/keystore/keyring.js";
 import { mediaFileState, readMediaFile, readMediaHeader } from "../../src/core/keystore/media-seal.js";
 import { checkTable, checkTableSync } from "../helpers/table.js";
 import { applyPolicy } from "../../src/core/policy-store.js";
+import { hdCopyOf } from "../../src/core/photo-copies.js";
+import { mediaInfo } from "../../src/core/media-deliver.js";
 
 /** The plaintext of a downloaded file, which is sealed on disk (no byte of it in the clear). */
 function plainOf(file, accountDir, msgId) {
@@ -88,7 +90,11 @@ before(async () => {
         const path = req.url.split("?")[0];
         hits[path] = (hits[path] || 0) + 1;
         heads.push(req.headers);
-        if (path === "/jpg/9/abc.jpg") {
+        if (path.includes("/gone/")) {
+            res.writeHead(404);
+            return res.end();
+        }
+        if (path === "/jpg/9/abc.jpg" || path === "/jpg/9/standard.jpg") {
             res.writeHead(200, { "content-type": "image/jpeg" });
             return res.end(PHOTO_BYTES);
         }
@@ -483,6 +489,66 @@ describe("downloadSyncedMedia — media.store (text-only storage)", () => {
         });
         const after = await downloadSyncedMedia({ accountDir: dir, ownId, limit: 10, cloud: null });
         assert.equal(after.downloaded, 1);
+    });
+});
+
+describe("downloadSyncedMedia — a photo's addresses and its HD copy", () => {
+    const run = (o = {}) => downloadSyncedMedia({ accountDir: dir, limit: 10, cloud: null, ...o });
+    const saved = (id) => getMessages("t1").find((m) => m.msgId === id).localPath;
+    const HD = { hdUrl: "/jpg/9/abc.jpg", params: { convertible: "jxl" } };
+    /** A photo message with these addresses on the test server. */
+    const picture = (url, { hdUrl, ...rest } = {}) =>
+        row({}, [photo(url, { ...(hdUrl && { hdUrl: `${base}${hdUrl}` }), ...rest })]);
+
+    it("a dead address does not stop the photo's other ones, and is not asked again", async () => {
+        const old = { timestamp: T0 - 7_200_000 };
+        const id = row(old, [photo("/gone/standard.jpg", { hdUrl: `${base}/ok.jpg` })]);
+        const twin = row(old, [photo("/gone/jxl/a.jxl", { hdUrl: `${base}/jpg/9/abc.jpg` })]);
+        assert.equal((await run()).downloaded, 2);
+        assert.deepEqual(plainOf(saved(id), dir), PHOTO_BYTES);
+        assert.ok(saved(twin));
+        assert.equal(hits["/gone/standard.jpg"], 1);
+        assert.equal(existsSync(hdCopyOf(saved(id))), false, "one copy unless both are asked for");
+    });
+
+    it("both: the standard picture as a JPEG, the HD one as JPEG XL beside it", async () => {
+        const id = picture("/jpg/9/standard.jpg", HD);
+        const same = picture("/jxl/9/abc.jxl?jxlstatus=1", { ...HD, hdUrl: "/jxl/9/abc.jxl?jxlstatus=1" });
+        const stats = await run({ photosBoth: true });
+        assert.deepEqual([stats.downloaded, stats.hdSaved, stats.hdMissed], [2, 2, 0]);
+        for (const m of [id, same]) {
+            assert.deepEqual(plainOf(saved(m), dir, m), PHOTO_BYTES);
+            const hd = hdCopyOf(saved(m));
+            assert.deepEqual(plainOf(hd, dir, m), JXL_BYTES);
+            assert.equal(readMediaHeader(hd).meta.hd, true);
+            assert.match(mediaInfo(hd).name, /_photo\.jxl$/);
+        }
+        assert.equal(stats.bytes, 2 * (PHOTO_BYTES.length + JXL_BYTES.length));
+        assert.equal((await run({ photosBoth: true })).considered, 0, "a saved photo is not fetched again");
+    });
+
+    it("both: one picture without an HD address or without a second form is kept once", async () => {
+        picture("/jpg/9/standard.jpg", { params: { convertible: "jxl" } });
+        picture("/jpg/9/abc.jpg", { hdUrl: "/jpg/9/abc.jpg" });
+        const stats = await run({ photosBoth: true });
+        assert.deepEqual([stats.downloaded, stats.hdSaved, stats.hdMissed], [2, 0, 0]);
+    });
+
+    it("both: an HD picture that is gone or too large leaves the photo saved", async () => {
+        const gone = picture("/jpg/9/standard.jpg", { hdUrl: "/gone/hd.jpg" });
+        const large = picture("/jpg/9/standard.jpg", { ...HD, params: { convertible: "jxl", hdSize: 5000 } });
+        const stats = await run({ photosBoth: true, maxBytes: 1000 });
+        assert.deepEqual([stats.downloaded, stats.failed, stats.hdSaved, stats.hdMissed], [2, 0, 0, 1]);
+        for (const m of [gone, large]) assert.equal(existsSync(hdCopyOf(saved(m))), false);
+    });
+
+    it("both copies go when the media is pruned", async () => {
+        const id = picture("/jpg/9/standard.jpg", HD);
+        await run({ photosBoth: true });
+        const main = saved(id);
+        const stats = await pruneDownloadedMedia({ all: true });
+        assert.equal(stats.bytes, PHOTO_BYTES.length + JXL_BYTES.length);
+        assert.deepEqual([main, hdCopyOf(main)].map(existsSync), [false, false]);
     });
 });
 

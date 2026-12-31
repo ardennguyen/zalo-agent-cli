@@ -3135,3 +3135,16 @@ a sync is not known.
   its own status is left out until a push or the list names it. Nothing is asked before somebody wants a person's status,
   nor where `emoji_status.enable` in the login settings is not 1 (Zalo's default is off). `pictureUrl` is the `thumb` of
   `emoji-status-config`, `text` the status's own `caption`. Not yet seen with real statuses.
+
+## A photo's copies (2026-12-31)
+
+- **HD and standard are often one address.** In the messages looked at, `hdUrl` was the same as `url` wherever there was one: what
+  is saved already is the HD picture. The two forms are what differs: `…/jpg/….jpg` and `…/jxl/….jxl?jxlstatus=1`, the latter
+  where the message says `convertible: "jxl"` (`src/utils/jpeg-twin.js`).
+- **`localPath` is always the main copy**, and with `media.photos: "both"` the one any client can draw. The HD copy has no column:
+  it is `<localPath>.hd`, sealed with `hd: true`. Whatever deletes a message's file uses `removeMediaCopies`
+  (`src/core/photo-copies.js`), or takes it as an extra file (`media-purge.js`).
+- **Sizes, from real pictures** (KB for a million pixels): JPEG XL about 75, JPEG about 170. An HD picture of 3.5 million pixels is
+  about 270 KB as JPEG XL and 600 KB as JPEG; a standard one of 1.5 million 110 and 210.
+- **The HD copy never costs the photo.** It is fetched after the main copy is saved, within the same limits; a failure is counted
+  (`hdMissed`) and not tried again.

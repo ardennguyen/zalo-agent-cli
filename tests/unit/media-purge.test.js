@@ -350,6 +350,18 @@ describe("media purge: a message's extra files", () => {
         assert.deepEqual(there(files), [false, true, false]);
     });
 
+    it("the HD copy of a photo counts and goes with it", async () => {
+        const a = account(0);
+        const main = sealed(a, `${STAMP}_4567890001_photo.jpg`, { msgId: ID, att: 0 });
+        const hd = sealed(a, `${STAMP}_4567890001_photo.jpg.hd`, { msgId: ID, att: 0, hd: true });
+        const stranger = sealed(a, `${STAMP}_4567890002_photo.jpg.hd`, { msgId: "9994567890002", att: 0 }).file;
+        a.add(ID, D0, main.file);
+        const bytes = main.size + hd.size;
+        assert.deepEqual(await a.days(), [{ day: "2026-01-01", bytes, files: 2 }]);
+        assert.equal((await a.purge()).bytes, bytes);
+        assert.deepEqual(there([main, hd, stranger]), [false, false, true]);
+    });
+
     it("what a killed run left of a message goes with the next one", async () => {
         const { a, main, files, bytes } = withExtras();
         rmSync(main.file);

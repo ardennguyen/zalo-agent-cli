@@ -39,6 +39,7 @@ import { checkMediaPurge } from "./media-purge-args.js";
 import { cloudProof } from "./cloud-proof.js";
 import { beginMediaPurge, recordedMediaPurge } from "./media-purge-ledger.js";
 import { anothersFile } from "./media-usage.js";
+import { isHdCopy } from "./photo-copies.js";
 import { accountMCPConfig } from "../mcp/mcp-config.js";
 import {
     assertStorageRules,
@@ -65,9 +66,14 @@ const pathKey = (p) => createHash("md5").update(String(p)).digest().readUIntBE(0
 
 /** The name of a message's extra file (./sync-v2/media.js `destPath`): its time, the end of its id, its number. */
 const EXTRA_NAME = /^(?:\d{4}-\d\d-\d\d-\d\d-\d\d|unknown)_.{1,10}_([1-9]\d*)_/;
+/** The number of the attachment a file is an extra one of, or null: 0 for the HD copy of a message's one photo. */
+const extraNumber = (name) => {
+    const n = EXTRA_NAME.exec(name)?.[1];
+    return n ? Number(n) : isHdCopy(name) ? 0 : null;
+};
 
 /**
- * The extra files in a conversation's folder, by message: second and later attachments, and thumbnails. Only a file
+ * The extra files in a conversation's folder, by message: second and later attachments, thumbnails and HD copies. Only a file
  * whose sealed header names this account, the message and the number in its name is one; any other stays unknown, a
  * main file whose own name looks alike too.
  *
@@ -81,12 +87,12 @@ export async function extraFiles(dir, ownId, pause = yieldLoop) {
     const names = await readdir(dir).catch(() => []);
     let sliceStart = performance.now();
     for (const name of names) {
-        const n = EXTRA_NAME.exec(name)?.[1];
-        if (!n) continue;
+        const n = extraNumber(name);
+        if (n === null) continue;
         const file = join(dir, name);
         try {
             const { meta } = readMediaHeader(file);
-            if (String(meta.acct) === String(ownId) && meta.msgId && meta.att === Number(n)) {
+            if (String(meta.acct) === String(ownId) && meta.msgId && meta.att === n && (n > 0 || meta.hd)) {
                 const id = String(meta.msgId);
                 out.set(id, [...(out.get(id) ?? []), file]);
             }
@@ -378,8 +384,9 @@ export async function purgeOldestMedia({
                 const extras = [];
                 for (const r of users) extras.push(...(await extrasOf(r)));
                 if (cloudOnly) {
-                    // The cloud keeps one file of a message: with extra ones beside it, it is not all there.
-                    if (extras.length) continue;
+                    // The cloud keeps one file of a message: with extra ones beside it, it is not all there. An HD copy is
+                    // the same photo again.
+                    if (extras.some((x) => !isHdCopy(x))) continue;
                     tried.add(k);
                 }
                 remove(file, users, extras);

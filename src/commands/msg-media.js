@@ -23,6 +23,7 @@ import { hiddenChatsFor } from "../core/hidden-chats.js";
 import { scopeOfDir } from "../core/keystore/keyring.js";
 import { decryptMediaToFile, mediaFileState, openMedia } from "../core/keystore/media-seal.js";
 import { chooseDelivery, deliverCachedMedia, mediaInfo } from "../core/media-deliver.js";
+import { bestCopyOf, isHdCopy } from "../core/photo-copies.js";
 import { fetchJpegTwin, messageAttachment } from "../core/sync-v2/media.js";
 import { openFile } from "../utils/open-file.js";
 import { error, info, output, success } from "../utils/output.js";
@@ -45,6 +46,7 @@ export function registerMsgMedia(msg, program) {
         .option("--out <file>", "Write the decrypted media to this file")
         .option("--stdout", "Write the decrypted bytes to standard output")
         .option("--deliver <mode>", "tempfile (default), link (needs a running listen / mcp start) or inline (--json)")
+        .option("--hd", "The HD copy, where a photo is kept twice (`media.photos`); not for --deliver link")
         .option("--open", "Open it with this machine's viewer (a temporary copy)")
         .action(async (msgId, opts) => {
             const jsonMode = program.opts().json;
@@ -83,11 +85,17 @@ export function registerMsgMedia(msg, program) {
                 );
             }
             const scope = scopeOfDir(accountDir);
-            const base = { msgId: row.msgId, threadId: row.threadId, mediaType: row.type || null };
+            const file = bestCopyOf(row.localPath, { standard: !opts.hd });
+            const base = {
+                msgId: row.msgId,
+                threadId: row.threadId,
+                mediaType: row.type || null,
+                ...(isHdCopy(file) ? { hd: true } : {}),
+            };
 
             try {
                 if (opts.stdout) {
-                    const m = openMedia(row.localPath, scope, { msgId: row.msgId });
+                    const m = openMedia(file, scope, { msgId: row.msgId });
                     await new Promise((resolve, reject) => {
                         const s = m.stream();
                         s.on("error", reject);
@@ -100,7 +108,7 @@ export function registerMsgMedia(msg, program) {
                 if (opts.out) {
                     // Created 0600 before a byte is written: the plaintext is the user's to keep, not the world's.
                     closeSync(openSync(opts.out, "w", 0o600));
-                    const written = decryptMediaToFile(row.localPath, opts.out, scope, { msgId: row.msgId });
+                    const written = decryptMediaToFile(file, opts.out, scope, { msgId: row.msgId });
                     return output({ ...base, delivery: "file", path: opts.out, size: written }, jsonMode, () =>
                         success(`Wrote ${written} bytes to ${opts.out}`),
                     );
@@ -129,7 +137,7 @@ export function registerMsgMedia(msg, program) {
                 }
                 const policy = resolveMediaDelivery({ accountId: account.ownId });
                 // Typed by the file's own bytes, as zalo_view_media does.
-                const meta = mediaInfo(row.localPath, { scope, msgId: row.msgId });
+                const meta = mediaInfo(file, { scope, msgId: row.msgId });
                 if (mode === "inline") {
                     if (!jsonMode) fail("--deliver inline prints base64 in the --json reply; for a file use --out.");
                     const inlineAs = (mime) =>
@@ -171,7 +179,7 @@ export function registerMsgMedia(msg, program) {
                 }
                 const out = await deliverCachedMedia({
                     mode: mode || "tempfile",
-                    file: row.localPath,
+                    file,
                     scope,
                     msgId: row.msgId,
                     threadId: row.threadId,

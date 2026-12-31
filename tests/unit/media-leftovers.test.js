@@ -97,6 +97,17 @@ describe("leftover files: the count", () => {
         assert.equal((await a.job().count({ force: true })).files, 2);
     });
 
+    it("an HD copy is one only without the photo it lies beside", async () => {
+        const a = account();
+        a.message("main", a.put("t1/main.jpg", { meta: { msgId: "main", att: 0 } }));
+        a.put("t1/main.jpg.hd", { meta: { msgId: "main", att: 0, hd: true } });
+        assert.equal((await a.job().count()).files, 0);
+        a.put("t1/older.jpg.hd", { meta: { msgId: "main", att: 0, hd: true } });
+        assert.equal((await a.job().count({ force: true })).files, 1);
+        clearMessageLocalPath("main", null);
+        assert.equal((await a.job().count({ force: true })).files, 3);
+    });
+
     it("runs once a day", async () => {
         const a = account();
         let at = Date.now();

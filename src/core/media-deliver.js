@@ -21,6 +21,7 @@ import {
     readMediaFile,
     readMediaHeader,
 } from "./keystore/media-seal.js";
+import { isHdCopy } from "./photo-copies.js";
 import { sniffMedia } from "./media-type.js";
 import { onRekey } from "./keystore/index.js";
 import { isLoopbackUrl, MEDIA_DEFAULTS, resolveMediaTempCap, validatePublicUrl } from "./deploy-policy.js";
@@ -801,9 +802,11 @@ function sniffSealedFile(file, scope, msgId) {
 export function mediaInfo(file, { scope = null, msgId = null } = {}) {
     const state = mediaFileState(file);
     if (state === "absent") throw new Error("the cached media file is missing");
-    const name = safeMediaName(basename(file));
+    let name = safeMediaName(basename(file));
     if (state === "sealed") {
         const { meta } = readMediaHeader(file);
+        // An HD copy is named after its photo's main copy: said with its own extension.
+        if (meta.hd && isHdCopy(name)) name = name.replace(/(\.[^.]*)?\.hd$/, `.${meta.ext || "jpg"}`);
         const size = Number(meta.size);
         let fields;
         if (meta.mimeFrom === "bytes") {
@@ -875,6 +878,7 @@ export async function deliverCachedMedia({
     }
     const copy = decryptToTempfile(file, scope, {
         msgId,
+        name: meta.name,
         ttlMs: policy.tempfileTtlMs ?? TEMPFILE_TTL_MS,
         keepOnExit,
     });

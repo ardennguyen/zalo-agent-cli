@@ -14,6 +14,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **How a sticker moves** (`motion`: `url`, `frames`, `frameMs`, `animated`, or null for one that stays still) in the
   `sticker` of a message and in the lists of `zalo_sticker` (`search` with `details`, `suggest`, `pack`, `recent`, `detail`).
   Left out while it is not known; `detail` always says it.
+- **An HD photo can be kept twice** (policy `media.photos: "both"`; off by default): the standard picture as a JPEG that any
+  device can show, and beside it the HD one as JPEG XL. `zalo_view_media` with `deliver: "link"` then gives the HD copy
+  (`hd: true`), and `size: "standard"` the other; `msg media --hd` on the command line. It takes more storage (docs/configuration.md).
+- **`db backup` says how long it took, how long it held up a writer and how often it began again**, so the journal of a
+  nightly run shows it.
 - **`lastMessage.text` of the conversation lists names the people it tags** as the account calls them now, and `@All`.
 - **Zalo's translation of one message** (`read run translate --arg msgId=…`, MCP `zalo_read` `translate`): between
   Vietnamese and English, Chinese or Korean, with mentions, links and emoji put back in their places. The text of a message
@@ -73,6 +78,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   time limit is reported as a timeout, not as "Failed to parse response data". Nothing is sent twice.
 - **A message whose request never left this machine** (no connection to Zalo) is reported as `SEND_NOT_STARTED` and no longer
   as `unsure`, and its `clientId` may be used again.
+- **A photo whose address is dead is fetched from its other one** (HD, or the JPEG for the JPEG XL), before it counts as gone.
 - **Tags and quotes of messages from the phone name their person again.** The phone does not send user ids but ids of its
   own; only the sender's was translated, so `mentions[].userId`, `replyTo.senderId` and the user of a contact card were null
   in every synced message, and a tag of the account was missing from its unread mentions and the `mentions` list. They are

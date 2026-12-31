@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { initDb, insertMessage, upsertBoardItem, upsertReminder, upsertThread } from "../../src/core/db.js";
+import { CONVERSATION_ACTIONS } from "../../src/mcp/actions-conversation.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { hiddenChatsFor, resetHiddenChatsRegistry } from "../../src/core/hidden-chats.js";
 import { SecurePage, setSecurePage } from "../../src/core/secure-page.js";
@@ -355,6 +356,38 @@ describe("zalo_conversation's hidden-chat actions over stateless HTTP", () => {
         });
         assert.equal(done.isError, false, done.text);
         assert.equal(t.calls.includes("setHiddenConversations"), true);
+    });
+
+    it("hide and unhide: a group named with Zalo's letter is hidden, and shown, at once", async () => {
+        const set = hiddenChatsFor(OWN, { stateDir: ROOT });
+        const calls = [];
+        const ctx = {
+            api: {
+                getHiddenConversations: async () => RAW,
+                setHiddenConversations: async (...args) => calls.push(args),
+            },
+            config: { allowPinArgument: true },
+            ownId: () => OWN,
+            hidden: () => set,
+            securePage: () => page,
+            threadType: () => 1,
+            threadTypeName: () => "group",
+        };
+        const GROUP = "2000000000000000005";
+        const a = { threadIds: [`g${GROUP}`], pin: PIN };
+        await CONVERSATION_ACTIONS.hide.run(a, ctx, {});
+        assert.deepEqual([set.isHidden(GROUP), set.isHidden(`g${GROUP}`)], [true, true]);
+        // The PIN step reads Zalo's list again, which has the group by now.
+        ctx.api.getHiddenConversations = async () => ({
+            ...RAW,
+            threads: [...RAW.threads, { thread_id: GROUP, is_group: 1 }],
+        });
+        await CONVERSATION_ACTIONS.unhide.run(a, ctx, {});
+        assert.deepEqual([set.isHidden(GROUP), set.isHidden(HIDDEN)], [false, true]);
+        assert.deepEqual(
+            calls.map(([hidden]) => hidden),
+            [true, false],
+        );
     });
 
     it("hidden_pin: the page changes the PIN itself; the ticket only reports it", async () => {

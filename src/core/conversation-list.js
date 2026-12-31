@@ -214,7 +214,9 @@ export function conversationDetails(
  * and, for a person, whether they are a friend; the unread message that names the account (groups), to jump to.
  * `isFriend` is never said of My Documents, an Official Account or a bot: Zalo has them neither as friends nor as
  * strangers. Nor of a conversation of the account's own Zalo Bot (`zb:`), whose person has no id on the account.
- * `community`: the group is one. {@link unseenMarks} for both kinds. `answered`: the account wrote to this stranger, on any device; Zalo then lists them with the other conversations.
+ * `community`: the group is one. {@link unseenMarks} for both kinds. `answered`: the account wrote to this
+ * stranger or Official Account, on any device; Zalo then lists them with the other conversations (an Official Account only
+ * for a while).
  *
  * @param {object} t - a row of recentConversations
  * @param {{ownId: string, read?: object, isFriend?: (id: string) => boolean|null, api?: object|null,
@@ -247,7 +249,7 @@ export function listMarks(
             ...(verified && { accountVerified: true }),
             ...(kind === ACCOUNT_KIND.OFFICIAL && { officialAccount: officialPlace(id, ownId, rowsOf) }),
             ...(friend !== null && { isFriend: friend }),
-            ...(friend === false && hasOwnMessage(id, ownId) && { answered: true }),
+            ...((friend === false || kind === ACCOUNT_KIND.OFFICIAL) && hasOwnMessage(id, ownId) && { answered: true }),
             ...unseenMarks(id, ownId, read, state),
         };
     }

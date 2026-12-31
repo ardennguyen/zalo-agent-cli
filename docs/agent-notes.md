@@ -3124,7 +3124,7 @@ a sync is not known.
 - **Official Accounts apart from the list.** Zalo leaves one out of the list, the total of unread messages and the
   notifications unless `oaInfo.group_msg` of its profile is 0, or, where the profile has no such number, `topOut` of the
   conversation's last message from it is absent or 1, or the account wrote there lately. `officialAccount` passes the two
-  numbers on; the engine applies no rule. `group_msg` is kept in `user_profile_types.groupMsg` and a profile without
+  numbers on, and `answered` says whether the account ever wrote there, not when; the engine applies no rule. `group_msg` is kept in `user_profile_types.groupMsg` and a profile without
   `oaInfo` does not clear it; `topOut` is on the live message only (0 on ordinary ones too), never on the phone's copy.
   The meaning of `topOut` 2 is not known.
 - **Emoji status** (src/core/emoji-status.js). A status names its person in `noisedOwnerId`, in the id form of every other

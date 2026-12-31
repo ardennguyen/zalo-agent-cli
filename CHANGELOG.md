@@ -49,7 +49,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   `removedBy`, where Zalo's line names them. While it is not known whom the line names, the message is a `recall`.
 - **What Zalo says about an Official Account's place in the list:** `officialAccount: {groupMsg, topOut}` on its row in
   `zalo_list_conversations` with `include: ["state"]` (`conv recent --state`), for an app to keep promotion apart as Zalo
-  does. Nothing is left out here. `topOut` is known from messages received live from now on.
+  does. Nothing is left out here. `topOut` is known from messages received live from now on. Such a row says `answered: true`
+  when the account wrote there itself, as rows of strangers do.
 - **The emoji status a friend shows beside the picture:** `emojiStatus: {emoji, pictureUrl, text, endsAt}` (null for none)
   in `zalo_lookup_user` (the account's own with `self: true`), `zalo_friend` `list` with `details`, and a person's row in
   `zalo_list_conversations` with `include: ["state"]`. With `clientEvents` apps get the event `emoji_status` when one is

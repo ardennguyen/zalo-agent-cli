@@ -214,6 +214,28 @@ describe("neither friend nor stranger", () => {
         assert.deepEqual(said(), { groupMsg: 1, topOut: 0 }, "kept with the account");
     });
 
+    it("`answered`: an Official Account the account wrote to, not one that only wrote, nor My Documents", () => {
+        const api = session();
+        learn();
+        const wrote = (threadId, senderId, n) =>
+            insertMessage({
+                msgId: String(9100 + n),
+                threadId,
+                senderId,
+                text: "hi",
+                type: "text",
+                timestamp: 1_750_000_000_000 + n,
+            });
+        const answered = (threadId) => listMarks({ threadId, type: "dm" }, { ownId: OWN, api }).answered;
+        wrote(PAGE, PAGE, 1);
+        assert.equal(answered(PAGE), undefined);
+        wrote(PAGE, OWN, 2);
+        assert.equal(answered(PAGE), true);
+        assert.equal(answered(VERIFIED), undefined);
+        wrote(SELF_CHAT, OWN, 3);
+        assert.equal(answered(SELF_CHAT), undefined);
+    });
+
     it("typing goes to the three, to an Official Account and a bot as to a page; still not to a stranger", async () => {
         const api = session();
         learn();

@@ -8,7 +8,7 @@ import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait
 import { stripVietnamese } from "../utils/vn-text.js";
 import { OUTDATED_TYPES, classifyStored, liveEndOf } from "../zalo/transfer-sync/message-types.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
-import { OPAQUE_ID, OPAQUE_IDS, idPairs, isNameId, namedIdsIn, underLive, withTagIds } from "./opaque-ids.js";
+import { OPAQUE_ID, idPairs, isNameId, namedIdsIn, underLive, withTagIds } from "./opaque-ids.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
 import { readStorageFile } from "./keystore/config.js";
 import {
@@ -1652,8 +1652,13 @@ let knownIds = { gen: -1, map: new Map() };
  */
 export const userOfOpaqueId = (id) => knownUser(id)?.uid ?? null;
 
-/** {@link userOfOpaqueId} with whether only a name told it. */
-function knownUser(id) {
+/**
+ * {@link userOfOpaqueId} with whether only a name told it: such a person is shown, and nothing is decided by it.
+ *
+ * @param {string} id
+ * @returns {{uid: string, byName: number}|null}
+ */
+export function knownUser(id) {
     if (!db) return null;
     if (knownIds.gen !== dbGeneration || knownIds.map.size > 50_000) knownIds = { gen: dbGeneration, map: new Map() };
     let user = knownIds.map.get(id);
@@ -1666,25 +1671,6 @@ function knownUser(id) {
     // What only a name told may change, in another process too.
     if (user && !user.byName) knownIds.map.set(id, user);
     return user ?? null;
-}
-
-/** A tag's person inside a record's text. */
-const TAG_UID = /"uid":"([0-9A-V]{32})"/g;
-
-/**
- * A stored record's text with the user ids in place of the opaque ones that are known. A tag whose person only a name
- * told says so (`byName`): it is shown as that person, and nothing is decided by it.
- *
- * @param {string} raw
- * @returns {string}
- */
-export function withUserIds(raw) {
-    return raw
-        .replace(TAG_UID, (tag, id) => {
-            const user = knownUser(id);
-            return user?.byName ? `"uid":"${user.uid}","byName":true` : tag;
-        })
-        .replace(OPAQUE_IDS, (id) => userOfOpaqueId(id) ?? id);
 }
 
 /**
@@ -1721,19 +1707,21 @@ export const ASK_TIMES = 2;
  * Note ids to find out ({@link openOpaqueIds}). One made of a name (./opaque-ids.js) counts as asked for already: only
  * the members of its group tell. One that is known stays so, unless only a name told it and this is another message than
  * those it was compared for: then it is open again until today's members are compared.
+ * One noted without the conversation and the name it is tagged by gets them when they come together.
  *
  * @param {{id: string, threadId?: string|null, name?: string|null, sentAt?: number|null}[]} ids
  */
 export function wantOpaqueIds(ids) {
     if (!db) throw new Error("Database not initialized");
     const settled = db.prepare(
-        `SELECT 1 FROM opaque_ids WHERE id = @id AND (@sentAt IS NULL OR @name IS NULL OR (uid IS NOT NULL AND byName = 0)
+        `SELECT 1 FROM opaque_ids WHERE id = @id AND (@name IS NULL OR (uid IS NOT NULL AND byName = 0)
+         OR (@sentAt IS NULL AND (@threadId IS NULL OR uid IS NOT NULL OR (threadId IS NOT NULL AND name IS NOT NULL)))
          OR (sentAt <= @sentAt AND lastAt >= @sentAt))`,
     );
     const fresh = ids
         .filter(({ id }) => OPAQUE_ID.test(id))
         .map(({ id, threadId = null, name = null, sentAt = null }) => ({ id, threadId, name, sentAt }))
-        .filter(({ id, name, sentAt }) => !settled.get({ id, name, sentAt }));
+        .filter((row) => !settled.get(row));
     if (!fresh.length) return;
     const put = db.prepare(
         `INSERT INTO opaque_ids (id, asked, threadId, name, sentAt, lastAt)
@@ -1745,7 +1733,7 @@ export function wantOpaqueIds(ids) {
              name = CASE WHEN lastAt >= excluded.lastAt THEN name ELSE excluded.name END,
              sentAt = MIN(COALESCE(sentAt, excluded.sentAt), excluded.sentAt),
              lastAt = MAX(COALESCE(lastAt, excluded.lastAt), excluded.lastAt)
-         WHERE excluded.name IS NOT NULL AND excluded.sentAt IS NOT NULL AND (uid IS NULL OR byName = 1)`,
+         WHERE excluded.name IS NOT NULL AND (uid IS NULL OR (byName = 1 AND excluded.sentAt IS NOT NULL))`,
     );
     runInTransaction(() => {
         for (const row of fresh) put.run({ ...row, asked: isNameId(row.id) ? ASK_TIMES : 0 });
@@ -1814,8 +1802,8 @@ export function firstJoinOf(threadId, userId) {
 const IDS_NOTED = "tagIdsNoted";
 const IDS_CURSOR = "tagIdsCursor";
 
-/** Whether {@link noteStoredOpaqueIds} went through every message. */
-export const opaqueIdsNoted = () => getSyncState(IDS_NOTED) === "1";
+/** Whether the ids of the messages stored before were all noted ({@link noteStoredOpaqueIds}). */
+export const storedOpaqueIdsNoted = () => getSyncState(IDS_NOTED) === "1";
 
 /**
  * Note the ids of the messages stored before this table was there, a step at a time, in the index builder's thread
@@ -1828,7 +1816,7 @@ export const opaqueIdsNoted = () => getSyncState(IDS_NOTED) === "1";
  */
 export function noteStoredOpaqueIds({ rows = 200 } = {}) {
     if (!db) throw new Error("Database not initialized");
-    if (opaqueIdsNoted()) return false;
+    if (storedOpaqueIdsNoted()) return false;
     const [thread, after] = JSON.parse(getSyncState(IDS_CURSOR) ?? "[null,0]");
     const page = thread
         ? db
@@ -1872,7 +1860,7 @@ export function noteStoredOpaqueIds({ rows = 200 } = {}) {
             clearSyncState("opaqueIdsCursor");
         }
     });
-    return !opaqueIdsNoted();
+    return !storedOpaqueIdsNoted();
 }
 
 /**

@@ -72,6 +72,17 @@ export function waitResult({ messages, hasMore = false, cursorWhenEmpty, decorat
 }
 
 /**
+ * The cursor of a reply that shows nothing. Where messages were read and all left out, it is the last one's: behind it
+ * others may be waiting that nobody looked at (`limit`).
+ *
+ * @param {object[]} read - the messages as the buffer gave them, before any was left out
+ * @param {...unknown} others - the cursors to go by when it gave none: the highest counts
+ * @returns {number}
+ */
+export const cursorPast = (read, ...others) =>
+    Number(read.at(-1)?._cursor) || Math.max(0, ...others.map((n) => Number(n) || 0));
+
+/**
  * One wait asked over the daemon channel (`mcp wait`, `POST /wait`), with hidden chats by the deployment's policy.
  *
  * @param {object|undefined} params - threadId, consumer, since, timeoutSec, limit, settleMs, clientEvents
@@ -103,13 +114,7 @@ export async function channelWait(params, signal, { buffer, hiddenEvents, isHidd
     return waitResult({
         messages: hiddenEvents(messages),
         hasMore,
-        cursorWhenEmpty: Math.max(
-            // Past the ones left out.
-            Number(messages.at(-1)?._cursor) || 0,
-            since ?? 0,
-            Number(buffer._globalCursor) || 0,
-            buffer.readCursor(consumer),
-        ),
+        cursorWhenEmpty: cursorPast(messages, since, buffer._globalCursor, buffer.readCursor(consumer)),
         decorate: (msg) => {
             const name = threadName(String(msg.threadId || ""));
             return name ? { ...msg, threadName: name } : msg;

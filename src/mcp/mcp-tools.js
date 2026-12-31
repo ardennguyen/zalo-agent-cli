@@ -158,7 +158,7 @@ import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
 import { findNonMembers } from "../core/known-ids.js";
 import { hasLiteralNewline, LITERAL_NEWLINE_WARNING } from "../utils/literal-newline.js";
 import { markdownToZalo, resolveSendFormat } from "../zalo/format/markdown.js";
-import { MAX_SETTLE_MS, batchParams, waitResult } from "./wait-result.js";
+import { MAX_SETTLE_MS, batchParams, cursorPast, waitResult } from "./wait-result.js";
 import { SYNC_STAGES } from "./sync-jobs.js";
 import {
     describeFriendAddError,
@@ -4022,7 +4022,7 @@ export function registerTools(
                         lastActivityAt: ts ? new Date(ts).toISOString() : null,
                         readState: describeReadState(read),
                         ...fields,
-                        ...stateOf?.(id),
+                        ...stateOf?.(id, read),
                         ...(kinds && !isGroup && fields.accountKind === "person" && emojiStatusFields(api, id)),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
@@ -5268,10 +5268,10 @@ export function registerTools(
                     waitResult({
                         messages,
                         hasMore,
-                        cursorWhenEmpty: Math.max(
-                            Number(waited.messages.at(-1)?._cursor) || 0,
-                            typeof since === "number" && Number.isFinite(since) ? since : 0,
-                            Number(buffer._globalCursor) || 0,
+                        cursorWhenEmpty: cursorPast(
+                            waited.messages,
+                            since,
+                            buffer._globalCursor,
                             typeof buffer.readCursor === "function" ? buffer.readCursor(consumer) : 0,
                         ),
                         decorate: (msg) => {

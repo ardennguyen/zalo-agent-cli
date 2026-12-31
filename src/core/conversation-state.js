@@ -159,17 +159,18 @@ function labelsByThread(labels) {
  * The stored state of the conversations, read once for a whole list.
  *
  * @param {number} [nowMs] - a mute past its time reads as not muted
- * @returns {(threadId: string) => {archived?: boolean, mutedUntil?: number|null,
+ * @returns {(threadId: string, read?: {unreadMarked: boolean}) => {archived?: boolean, mutedUntil?: number|null,
  *   muteExcept?: Array<"me"|"all"|"reminders">, markedUnread?: boolean, autoDeleteTtl?: number,
  *   labels?: Array<{id: number, name: string, color: string|null, emoji: string|null}>}} a facet that was never
  *   read is left out; `mutedUntil`: epoch ms, -1 until unmuted, null not muted; `muteExcept`: what a muted one still
- *   tells, left out for nothing; `autoDeleteTtl`: ms, 0 off
+ *   tells, left out for nothing; `autoDeleteTtl`: ms, 0 off. `read`: the conversation's read state, read later than
+ *   this list: its mark counts
  */
 export function conversationStateReader(nowMs = Date.now()) {
     const known = Object.fromEntries(STATE_FACETS.map((f) => [f, getSyncState(readKey(f)) !== null]));
     const rows = new Map(getConvState().map((r) => [String(r.threadId), r]));
     const labels = known.labels ? labelsByThread(storedLabels()) : null;
-    return (threadId) => {
+    return (threadId, read) => {
         const id = String(threadId);
         const row = rows.get(id);
         const until = Number(row?.mutedUntil) || 0;
@@ -180,7 +181,9 @@ export function conversationStateReader(nowMs = Date.now()) {
             ...(has("muted", "mutedUntil") && { mutedUntil: muted ? until : null }),
             ...(muted && row.muteExcept > 0 && { muteExcept: letThrough(row.muteExcept) }),
             ...(labels && { labels: labels.get(id) ?? [] }),
-            ...(has("pins", "unreadMarked") && { markedUnread: Boolean(row?.unreadMarked) }),
+            ...((has("pins", "unreadMarked") || read?.unreadMarked) && {
+                markedUnread: Boolean((read ?? row)?.unreadMarked),
+            }),
             ...(has("autoDelete", "autoDeleteTtl") && { autoDeleteTtl: Number(row?.autoDeleteTtl) || 0 }),
         };
     };

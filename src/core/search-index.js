@@ -19,9 +19,9 @@ import {
     galleryIndexReady,
     isDbOpen,
     messageKindsRepaired,
-    opaqueIdsNoted,
     queueIndexReady,
     stickerIndexReady,
+    storedOpaqueIdsNoted,
     writerSecrets,
 } from "./db.js";
 import { wantStoredIds } from "./opaque-ids.js";
@@ -67,7 +67,11 @@ export function startSearchIndexBuilder({
     if (current) return current;
     const searchDone = !isDbOpen() || indexReady();
     const othersDone = () =>
-        queueIndexReady() && messageKindsRepaired() && opaqueIdsNoted() && stickerIndexReady() && galleryIndexReady();
+        queueIndexReady() &&
+        messageKindsRepaired() &&
+        storedOpaqueIdsNoted() &&
+        stickerIndexReady() &&
+        galleryIndexReady();
     if (!isDbOpen() || (searchDone && othersDone())) {
         const yes = Promise.resolve(true);
         current = { ready: yes, queue: yes, gallery: yes, state: () => ({ state: "ready" }), stop: async () => {} };

@@ -161,12 +161,15 @@ describe("a large account", () => {
         const list = (args) => handlers.get("zalo_list_conversations")(args, {});
         for (const args of [{}, { include: ["state"] }]) {
             let openAtATurn = 0;
+            const readBy = new Set();
             const { result, statements, locks } = await cost(async () => {
                 const seen = await watchTurns(
                     () => list(args),
                     () => {
                         if (db.inTransaction) openAtATurn++;
-                        return statementsSoFar().statements;
+                        const { statements } = statementsSoFar();
+                        readBy.add(statements);
+                        return statements;
                     },
                 );
                 assert.ok(seen.turns >= CONVERSATIONS / 200 - 1, `${seen.turns} turns of the loop`);
@@ -174,9 +177,35 @@ describe("a large account", () => {
             });
             assert.equal(JSON.parse(result.content[0].text).conversations.length, CONVERSATIONS);
             assert.equal(openAtATurn, 0, "no read transaction is open while the loop runs");
+            // One stretch of reading and then empty turns would be two.
+            assert.ok(readBy.size >= CONVERSATIONS / 200, `statements after ${readBy.size} of the turns`);
             // A slow host makes the slices shorter, at worst one per 25 rows.
             assert.ok(locks <= CONVERSATIONS / 25 + 20, `${locks} locks`);
             assert.ok(statements <= CONVERSATIONS * 3, `${statements} statements`);
+        }
+    });
+
+    it("a mark set while the list is read is the same in both places of its row", async () => {
+        const handlers = new Map();
+        registerTools(
+            { registerTool: (name, _meta, h) => handlers.set(name, h) },
+            { getOwnId: () => OWN },
+            {},
+            {},
+            {},
+            { get: () => null },
+        );
+        // The oldest conversations come in the last slice; this one has a read state.
+        const id = threadAt(1);
+        const mark = db.prepare("UPDATE conv_state SET unreadMarked = ? WHERE threadId = ?");
+        const set = setImmediate(() => mark.run(1, id));
+        try {
+            const r = await handlers.get("zalo_list_conversations")({ include: ["state"] }, {});
+            const row = JSON.parse(r.content[0].text).conversations.find((c) => c.threadId === id);
+            assert.deepEqual([row.readState.markedUnread, row.markedUnread], [true, true]);
+        } finally {
+            clearImmediate(set);
+            mark.run(null, id);
         }
     });
 

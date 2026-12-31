@@ -9,6 +9,7 @@ import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { harness, sent, sessionOk } from "../helpers/web-call.js";
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -466,8 +467,24 @@ describe("the other lists", () => {
             assert.equal(await through(name, args), "refused", `${name} ${args.action}`);
     });
 
+    it("a long text where the search history should be is refused at once", () => {
+        const from = performance.now();
+        const recent = `${" ".repeat(60_000)}x`;
+        assert.throws(
+            () =>
+                keepHiddenSearches(
+                    { recent },
+                    [],
+                    () => false,
+                    () => 0,
+                ),
+            /was not changed/,
+        );
+        assert.ok(performance.now() - from < 1000);
+    });
+
     it("the zCloud index: a summary, a plan and a cleanup have no item of a hidden chat", async () => {
-        for (const [i, threadId] of [HIDDEN, VISIBLE].entries())
+        const add = (threadId, i) =>
             upsertCloudItem({
                 noiseId: `NOISED${i}`,
                 threadId,
@@ -480,6 +497,12 @@ describe("the other lists", () => {
                 raw_data: "{}",
                 zKey: `z${i}`,
             });
+        const noteOf = async () => (await server().call("zalo_cloud", { action: "summary" })).body.note;
+        assert.match(await noteOf(), /index is empty: zalo_sync/);
+        add(HIDDEN, 0);
+        assert.match(await noteOf(), /^Items of hidden chats are left out/, "a sync would not bring more");
+        add(VISIBLE, 1);
+        assert.equal(await noteOf(), undefined);
         for (const args of [{ action: "summary" }, { action: "plan" }, { action: "apply", dryRun: true }]) {
             const r = await server().call("zalo_cloud", args);
             assert.equal(r.isError, false, r.text);

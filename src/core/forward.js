@@ -179,7 +179,7 @@ export function forwardMediaInfo(row) {
                 oriUrl,
                 thumbUrl: jpeg(thumb) || oriUrl,
                 rawThumbUrl: p.rawThumbUrl ?? null,
-                hdUrl: jpeg(p.hd || att.hdUrl),
+                hdUrl: jpeg(att.hdUrl || p.hd),
                 width: p.width ?? att.width ?? "",
                 height: p.height ?? att.height ?? "",
                 properties,
@@ -213,7 +213,7 @@ export function forwardMediaInfo(row) {
             const info = {
                 href: url,
                 thumbUrl: thumb,
-                hdUrl: textOf(p.hd || att.hdUrl) || url,
+                hdUrl: textOf(att.hdUrl || p.hd) || url,
                 width: p.width ?? null,
                 height: p.height ?? null,
                 msg: title,

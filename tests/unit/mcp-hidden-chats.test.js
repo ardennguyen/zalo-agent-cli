@@ -6,14 +6,22 @@
  * `include` drops it; if the PIN hash or the PIN reaches any reply; or if a ticket unlocks more than one call.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
+import { harness, sessionOk } from "../helpers/web-call.js";
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { initDb, insertMessage, upsertBoardItem, upsertReminder, upsertThread } from "../../src/core/db.js";
+import {
+    initDb,
+    insertMessage,
+    setMessageLocalPath,
+    upsertBoardItem,
+    upsertReminder,
+    upsertThread,
+} from "../../src/core/db.js";
 import { CONVERSATION_ACTIONS } from "../../src/mcp/actions-conversation.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { hiddenChatsFor, resetHiddenChatsRegistry } from "../../src/core/hidden-chats.js";
@@ -47,6 +55,12 @@ before(async () => {
             raw_data: "{}",
         });
     }
+    // A picture that is stored already.
+    const photo = { msgId: "2002", threadId: HIDDEN, senderId: HIDDEN, senderName: "Secret friend", text: "[photo]" };
+    insertMessage({ ...photo, timestamp: 1_750_000_000_000, type: "photo", has_attachment: true, raw_data: "{}" });
+    const file = join(ROOT, "2002.jpg");
+    writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("a picture")]));
+    setMessageLocalPath("2002", file);
     const [threadId, threadType] = [HIDDEN, "group"];
     upsertReminder({ id: `${HIDDEN}:r1`, reminderId: "r1", threadId, threadType });
     upsertBoardItem({ threadId, threadType, boardType: 3, itemId: "31", title: "Poll" });
@@ -93,14 +107,14 @@ function buffer() {
     };
 }
 
-function tools({ config = {}, stateless = true, answers = {}, mydocs = null } = {}) {
+function tools({ config = {}, stateless = true, answers = {}, mydocs = null, live = buffer() } = {}) {
     const map = new Map();
     const calls = [];
+    const web = harness((call) => (calls.push(call.path), sessionOk({ ok: true })));
+    web.api.getContext().uid = OWN;
+    if (mydocs) web.api.getContext().loginInfo = { send2me_id: mydocs };
     const api = new Proxy(
-        {
-            getOwnId: () => OWN,
-            getContext: () => ({ uid: OWN, ...(mydocs && { loginInfo: { send2me_id: mydocs } }) }),
-        },
+        { ...web.api, getOwnId: () => OWN },
         {
             get(target, prop) {
                 if (prop in target) return target[prop];
@@ -125,7 +139,7 @@ function tools({ config = {}, stateless = true, answers = {}, mydocs = null } = 
     registerTools(
         { registerTool: (n, meta, h) => map.set(n, { meta, h }), ...(stateless && { statelessHttp: true }) },
         api,
-        buffer(),
+        live,
         { isWatched: () => true },
         { ...config },
         nameCache,
@@ -193,6 +207,17 @@ describe("every MCP path, by hiddenChats policy", () => {
             const answers = {
                 getAutoDeleteChat: { convers },
                 getLabels: { labelData: [{ id: 1, text: "Work", conversations }], version: 1 },
+                getGroupInfo: {
+                    gridInfoMap: {
+                        [HIDDEN]: {
+                            groupId: HIDDEN,
+                            name: "G",
+                            avt: "https://photo.example/g.jpg",
+                            totalMember: 1,
+                            memVerList: [`${VISIBLE}_1`],
+                        },
+                    },
+                },
             };
             const t = tools({ config: { hiddenChats }, answers });
             for (const [tool, args] of [
@@ -205,15 +230,17 @@ describe("every MCP path, by hiddenChats policy", () => {
                 ["zalo_get_group_members", { groupId: HIDDEN }],
                 ["zalo_group", { action: "info", groupId: HIDDEN }],
                 ["zalo_group", { action: "pending", groupId: HIDDEN }],
-                ["zalo_view_media", { msgId: "2001" }],
+                ["zalo_view_media", { msgId: "2002" }],
                 ["zalo_cloud", { action: "plan", threadIds: [HIDDEN] }],
                 ["zalo_read", { name: "noise-ids", args: { ids: [HIDDEN] } }],
             ]) {
                 t.calls.length = 0;
                 const r = await t.call(tool, args);
                 const what = `${tool} ${args.action ?? args.name ?? ""}`;
-                if (shows) assert.doesNotMatch(r.text, /hidden chats/, what);
-                else {
+                if (shows) {
+                    assert.equal(r.isError, false, `${what}: ${r.text}`);
+                    assert.doesNotMatch(r.text, /hidden chats/, what);
+                } else {
                     assert.match(r.text, /^Error: That conversation is one of the account's hidden chats/, what);
                     assert.deepEqual(t.calls, [], `${what}: nothing is asked`);
                 }
@@ -263,6 +290,14 @@ describe("every MCP path, by hiddenChats policy", () => {
                 }
                 assert.ok(list.some((m) => m.threadId === VISIBLE));
             }
+        });
+
+        it(`${hiddenChats}: a wait whose limited batch is of a hidden chat goes on behind it, not further`, async () => {
+            const live = buffer();
+            const waited = { messages: live.read().messages.slice(0, 1), hasMore: true };
+            const t = tools({ config: { hiddenChats }, live: { ...live, waitForMessages: async () => waited } });
+            const r = await t.call("zalo_wait_for_message", { since: 0, limit: 1 });
+            assert.equal(JSON.parse(r.res.content[0].text).cursor, 1);
         });
     }
 });

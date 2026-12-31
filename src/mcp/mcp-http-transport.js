@@ -8,7 +8,7 @@ import { createApiKeyChecker, sweepApiKeys } from "../core/api-keys.js";
 import { recordRemovals, startAccessCleanup } from "../core/access-removals.js";
 import express from "express";
 import { renderPrometheus } from "../core/daemon-health.js";
-import { batchParams, waitRefusal, waitResult } from "./wait-result.js";
+import { batchParams, cursorPast, waitRefusal, waitResult } from "./wait-result.js";
 import { DEBUG_MARK } from "../core/log-sink.js";
 import { priv } from "../core/log-privacy.js";
 import https from "https";
@@ -558,12 +558,11 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
             if (res.writableEnded) return;
             // Hidden chats by the deployment's policy; the cursor still moves past one left out.
             const shown = deps.hiddenEvents ? deps.hiddenEvents(messages) : messages;
-            const skipped = Number(messages.at(-1)?._cursor) || 0;
             res.json(
                 waitResult({
                     messages: shown,
                     hasMore,
-                    cursorWhenEmpty: Math.max(skipped, Number(deps.buffer.readCursor()) || 0),
+                    cursorWhenEmpty: cursorPast(messages, deps.buffer.readCursor()),
                 }),
             );
         } catch (err) {

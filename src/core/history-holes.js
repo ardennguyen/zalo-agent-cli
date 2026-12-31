@@ -92,11 +92,20 @@ function covered({ from, to }) {
  * @param {number} [now]
  */
 export function forgetSynced(from, now = Date.now()) {
+    const since = Number(from);
     for (const key of syncStateKeys(holesKey(""))) {
         const threadId = key.slice(holesKey("").length);
         const places = placesOf(threadId);
-        const left = places.filter((h) => !(h.withheld && Number(from) <= h.from.ts && h.to.ts < now));
-        if (left.length < places.length) write(threadId, left);
+        const reached = (h) => h.withheld && h.to.ts < now && since < h.to.ts;
+        if (!places.some(reached)) continue;
+        const left = places.flatMap((h) => {
+            if (!reached(h)) return [h];
+            if (since <= h.from.ts) return [];
+            // Reached in part: what is missing lies before the first message it brought.
+            const first = neighbor(threadId, { id: "0", ts: since }, "newer");
+            return [first && older(first, h.to) ? { ...h, to: first } : h];
+        });
+        write(threadId, left);
     }
 }
 
@@ -111,7 +120,8 @@ export const holesOf = (threadId) => placesOf(threadId).filter((h) => !h.withhel
 /**
  * The holes of a conversation and the places Zalo withholds, oldest first. One whose older side is gone with all before it
  * (purged) is none any more: asking for older messages goes on from there as always. Where only the message at its edge
- * was removed, the next one is its edge. A message that came into a withheld place by itself splits it in two.
+ * was removed, the next one is its edge. Messages that came into a withheld place by themselves split it: between two of
+ * them others may be missing as well.
  *
  * @param {string} threadId
  * @returns {Hole[]}
@@ -132,13 +142,8 @@ function placesOf(threadId) {
             const from = getMessageById(h.from.id) ? h.from : neighbor(threadId, h.from, "older");
             const to = getMessageById(h.to.id) ? h.to : neighbor(threadId, h.to, "newer");
             if (!from || !to) return [];
-            const first = h.withheld ? neighbor(threadId, from, "newer") : null;
-            if (!first || !older(first, to)) return [{ ...h, from, to }];
-            const last = neighbor(threadId, to, "older");
-            return [
-                { ...h, from, to: first },
-                { ...h, from: last, to },
-            ];
+            const stops = [from, ...(h.withheld ? storedInside(threadId, from, to) : []), to];
+            return stops.slice(1).map((stop, i) => ({ ...h, from: stops[i], to: stop }));
         })
         .sort((a, b) => (older(a.from, b.from) ? -1 : 1));
 }
@@ -166,6 +171,18 @@ function neighbor(threadId, place, side) {
     const rows = side === "older" ? near.before.reverse() : near.after;
     const row = rows.find((r) => isZaloId(r.msgId));
     return row ? placeOf(row) : null;
+}
+
+/** Messages a withheld place is split at, the oldest first; what lies behind the last of them stays one place. */
+const SPLIT_AT = 50;
+
+/** The stored messages between two places that Zalo knows by their id, oldest first, {@link SPLIT_AT} rows read. */
+function storedInside(threadId, from, to) {
+    return getMessagesAround(threadId, { msgId: from.id, timestamp: from.ts }, 0, SPLIT_AT)
+        .after.filter((r) => isZaloId(r.msgId))
+        .map(placeOf)
+        .filter((p) => older(from, p) && older(p, to))
+        .sort((a, b) => (older(a, b) ? -1 : 1));
 }
 
 /** The oldest and the newest stored message of a page, or null when none of it is stored. */

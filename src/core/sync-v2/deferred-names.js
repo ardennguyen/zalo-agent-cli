@@ -357,17 +357,19 @@ export function startDeferredNames({
     let timer = null;
     let idTimer = null;
     let finding = null;
+    const findOnce = async () => {
+        try {
+            const api = getApi();
+            if (api && isDbOpen()) await findIds(api, { log });
+        } catch (e) {
+            log(`people named in messages from the phone: ${e?.message || e}`);
+        }
+    };
+    // Cleared once it is over, never before it is set: a run without a session ends at once.
     const ids = () =>
-        (finding ??= (async () => {
-            try {
-                const api = getApi();
-                if (api && isDbOpen()) await findIds(api, { log });
-            } catch (e) {
-                log(`people named in messages from the phone: ${e?.message || e}`);
-            } finally {
-                finding = null;
-            }
-        })());
+        (finding ??= findOnce().finally(() => {
+            finding = null;
+        }));
     onWantedIds(() => {
         if (idTimer || stopped) return;
         idTimer = setTimeout(async () => {

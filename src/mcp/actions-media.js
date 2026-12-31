@@ -188,8 +188,10 @@ function openIndex() {
 function shownIndex(ctx) {
     const index = openIndex();
     if (!ctx.hidden || ctx.hiddenMode?.() === "include") return index;
-    return { ...index, rows: index.rows.filter((r) => !ctx.hidden().isHidden(r.threadId)) };
+    const rows = index.rows.filter((r) => !ctx.hidden().isHidden(r.threadId));
+    return { ...index, rows, left: rows.length < index.rows.length };
 }
+const HIDDEN_LEFT_OUT = "Items of hidden chats are left out here, and apply leaves them alone too.";
 
 /** The action table; see src/mcp/action-tool.js for what a row holds. */
 export const CLOUD_ACTIONS = {
@@ -209,7 +211,9 @@ export const CLOUD_ACTIONS = {
                 byConversation: a.top ? r.byConversation.slice(0, a.top) : r.byConversation,
                 e2eeItems: r.excluded.e2ee,
                 ...(r.matched + r.excluded.e2ee === 0 && {
-                    note: "The local zCloud index is empty: zalo_sync stage 'cloud' fills it.",
+                    note: index.left
+                        ? HIDDEN_LEFT_OUT
+                        : "The local zCloud index is empty: zalo_sync stage 'cloud' fills it.",
                 }),
             };
         },

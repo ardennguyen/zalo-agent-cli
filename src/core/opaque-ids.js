@@ -10,8 +10,6 @@ import { createHash } from "node:crypto";
 
 /** Such an id, whole. */
 export const OPAQUE_ID = /^[0-9A-V]{32}$/;
-/** Such ids inside a text. */
-export const OPAQUE_IDS = /\b[0-9A-V]{32}\b/g;
 
 /** What the ids of tags without one begin with ({@link withTagIds}). Zalo is never asked for these: they are not its ids. */
 const BY_NAME = "NAMEDTAG";
@@ -130,12 +128,15 @@ export function onWantedIds(fn) {
 
 /** A record made by a device of this account itself: it carries user ids. */
 const OWN_SOURCES = new Set(["listen", "offline", "history", "group-cloud"]);
+/** Where a live message's own content names the addresses its attachment has: the first of each that it has counts. */
+const CONTENT_ADDRESSES = { url: ["href", "oriUrl", "normalUrl"], thumbUrl: ["thumb", "thumbUrl"], hdUrl: ["hdUrl"] };
 const given = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null));
 
 /**
  * The record of a message that was stored live, when the phone's copy of it comes. The live one says more (user ids,
  * the urgency, what a receipt echoes, whether it counts as unread) and stays; the copy adds what it alone has, and its
- * addresses of the files, which may be newer. A live message that came without its text is replaced.
+ * addresses of the files, which may be newer, in both places a live one names them. A live message that came without its
+ * text is replaced.
  *
  * @param {object|null} live - the stored record
  * @param {object} copy - the phone's
@@ -144,6 +145,13 @@ const given = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !=
 export function underLive(live, copy) {
     if (!live || !OWN_SOURCES.has(live.src) || live.undecryptable === true) return copy;
     const [mine, theirs] = [live.attachments, copy.attachments];
+    const { content } = live;
+    const renewed = {};
+    if (content && typeof content === "object" && theirs?.[0] && theirs[0].kind === mine?.[0]?.kind)
+        for (const [k, names] of Object.entries(CONTENT_ADDRESSES)) {
+            const name = names.find((n) => content[n]);
+            if (name && theirs[0][k]) renewed[name] = theirs[0][k];
+        }
     const attachments =
         Array.isArray(mine) && Array.isArray(theirs)
             ? mine.map((a, i) => {
@@ -152,7 +160,12 @@ export function underLive(live, copy) {
                   return { ...b, ...given(a ?? {}), ...Object.fromEntries(urls) };
               })
             : (mine ?? theirs);
-    return { ...given(copy), ...given(live), ...(attachments && { attachments }) };
+    return {
+        ...given(copy),
+        ...given(live),
+        ...(Object.keys(renewed).length > 0 && { content: { ...content, ...renewed } }),
+        ...(attachments && { attachments }),
+    };
 }
 
 /**

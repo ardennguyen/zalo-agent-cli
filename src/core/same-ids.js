@@ -12,8 +12,10 @@
 
 /** One printable word without spaces. */
 const WORD = /^[\x21-\x7e]+$/;
+/** Longer than any id: such a text is refused before a pattern reads it. */
+const LONGEST = 256;
 /** What a number can look like, with or without a group's letter, and the ways an id writes it. */
-const NUMBER_LIKE = /^g*[+-]?([\d.,_]*\d[\d.,_]*(e[+-]?\d+)?|0[xob][\da-f]+)$/i;
+const NUMBER_LIKE = /^g*[+-]?([.,_]*\d[\d.,_]*(e[+-]?\d+)?|0[xob][\da-f]+)$/i;
 const PLAIN_NUMBER = /^(0|-1|g?[1-9]\d*)$/;
 /** What a list or an object given as text has, and no id. */
 const NOT_IN_ID = /["{}[\]\\]/;
@@ -130,6 +132,7 @@ export function oneId(value, field) {
     if (typeof value !== "string") throw new IdError(field, value);
     const id = value.trim();
     if (id === "") return id;
+    if (id.length > LONGEST) throw new IdError(field, value);
     if (!WORD.test(id) || NOT_IN_ID.test(id) || (NUMBER_LIKE.test(id) && !PLAIN_NUMBER.test(id)))
         throw new IdError(field, value);
     return id;
@@ -184,6 +187,7 @@ function rawArg(value, field, shape, found) {
         const out = {};
         for (const [k, v] of Object.entries(value)) {
             const key = k.trim();
+            if (key.length > LONGEST) throw new ShapeError(field);
             if (!/^g?[1-9]\d*$/.test(key)) throw NUMBER_LIKE.test(key) ? new IdError(field, k) : new ShapeError(field);
             if (!isPlain(v) || jsonIn(v) !== undefined || Object.hasOwn(out, key)) throw new ShapeError(field);
             out[id(key)] = v;

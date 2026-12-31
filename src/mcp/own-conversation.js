@@ -277,7 +277,7 @@ export function keepHiddenSearches(current, wanted, isHidden, typeOf) {
                 if (/^g?\d+$/.test(k)) lists = true;
                 else if (typeof v === "string" && v.trim() && k !== "version") text = true;
                 // The list itself, as text that does not open.
-                if (typeof v === "string" && /recent|convers/i.test(k) && !/^\s*\d*\s*$/.test(v))
+                if (typeof v === "string" && /recent|convers/i.test(k) && !/^\d*$/.test(v.trim()))
                     throw new Error(UNKNOWN_HISTORY);
             }
             if (typeof v === "string" && LIST_TEXT.test(v) && /\d/.test(v)) throw new Error(UNKNOWN_HISTORY);

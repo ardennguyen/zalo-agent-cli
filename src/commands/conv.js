@@ -192,7 +192,7 @@ export function registerConvCommands(program, deps = {}) {
                         lastActive: t.lastUpdate ? new Date(t.lastUpdate).toLocaleString() : "?",
                         readState: describeReadState(rows[i].read),
                         ...rows[i].fields,
-                        ...stateOf?.(t.threadId),
+                        ...stateOf?.(t.threadId, rows[i].read),
                         // A group this account left or lost, kept by groups.onLeave "keep" (src/core/group-exit.js).
                         ...(t.gone && { gone: true, leftAt: t.leftAt, goneReason: t.goneReason }),
                     }));

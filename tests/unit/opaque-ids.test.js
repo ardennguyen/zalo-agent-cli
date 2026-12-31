@@ -8,19 +8,22 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import {
+    askedInVain,
     closeDb,
     fillOpaqueSender,
     getMessageById,
     initDb,
     insertMessage,
     noteStoredOpaqueIds,
-    opaqueIdsNoted,
     openOpaqueIds,
     rememberOpaqueIds,
     replaceLiveGroupEventPlaceholder,
+    storedOpaqueIdsNoted,
     userOfOpaqueId,
+    wantOpaqueIds,
 } from "../../src/core/db.js";
-import { cachedReplyTo, parseRawData } from "../../src/core/cached-message.js";
+import { cachedReplyTo, cachedText, parseRawData } from "../../src/core/cached-message.js";
+import { forwardMediaInfo } from "../../src/core/forward.js";
 import { messageDetails, messageExtras } from "../../src/core/message-extras.js";
 import { focusPage } from "../../src/core/focus-lists.js";
 import { onWantedIds, takeWantedIds } from "../../src/core/opaque-ids.js";
@@ -114,6 +117,18 @@ describe("a message from the phone", () => {
         assert.equal(row(1).raw_data, stored);
     });
 
+    it("what somebody wrote stays as it is, also where it looks like such an id", () => {
+        const tag = phoneId(`${seq}2`);
+        const words = `@Ann ${tag}`;
+        const message = copy(1, { content: words });
+        message.meta.quote.msg = tag;
+        put(1, classifySyncMessage(message), phoneId(`${seq}3`));
+        rememberOpaqueIds([[tag, ANN]]);
+        assert.equal(tagged(1)[0].userId, ANN);
+        assert.equal(cachedText(row(1)), words);
+        assert.equal(cachedReplyTo(row(1)).text, tag);
+    });
+
     it("a restore keeps whose the ids are that it looked up, also those looked up after the rows were stored", async () => {
         const chunk = [{ partitionsList: [{ id: "group/x", messagesList: [copy(1)] }] }];
         const { senders } = summarizeChunks(chunk);
@@ -175,12 +190,17 @@ describe("the phone's copy of a message that came live", () => {
 
     it("brings newer addresses of a file, and what only the phone says of it", () => {
         const href = (n) => `https://photo-stal-1.zdn.invalid/${n}.jpg`;
-        const photo = { href: href("old"), thumb: href("t"), params: '{"width":10,"height":20}', title: "" };
+        const params = (hd) => JSON.stringify({ width: 10, height: 20, hd: href(hd) });
+        const photo = { href: href("old"), thumb: href("t"), params: params("hd"), title: "" };
         put(1, classifyLiveMessage(live(1, { msgType: "chat.photo", content: photo, mentions: [] })), BEN);
-        const attach = { href: href("new"), thumb: href("t2"), extInfo: '{"a":1}', params: '{"width":10,"height":20}' };
+        const attach = { href: href("new"), thumb: href("t2"), extInfo: '{"a":1}', params: params("hd2") };
         putCopy(1, { msgType: 3, content: "", meta: { attachsList: [attach], mentionsList: [] } });
         const [a] = parseRawData(row(1).raw_data).attachments;
         assert.equal(a.url, href("new"));
+        const { content } = parseRawData(row(1).raw_data);
+        assert.deepEqual([content.href, content.thumb], [href("new"), href("t2")], "a pin reads them there");
+        const { info } = forwardMediaInfo(row(1));
+        assert.deepEqual([info.oriUrl, info.thumbUrl, info.hdUrl], [href("new"), href("t2"), href("hd2")]);
         assert.deepEqual(a.extInfo, { a: 1 });
         assert.equal(a.width, 10);
         assert.equal(cachedReplyTo(row(1)).senderId, BEN);
@@ -410,9 +430,9 @@ describe("whose the ids are", () => {
         state.run("opaqueIdsNoted", "1");
         state.run("opaqueIdsCursor", JSON.stringify([GROUP, String(7_000_000_000_003)]));
         assert.equal(noteStoredOpaqueIds({ rows: 2 }), true);
-        assert.equal(opaqueIdsNoted(), false, "a daemon stopped here goes on at its next start");
+        assert.equal(storedOpaqueIdsNoted(), false, "a daemon stopped here goes on at its next start");
         while (noteStoredOpaqueIds({ rows: 2 }));
-        assert.equal(opaqueIdsNoted(), true);
+        assert.equal(storedOpaqueIdsNoted(), true);
         assert.equal(noteStoredOpaqueIds(), false);
         const open = openOpaqueIds({ most: 10, limit: 10 });
         assert.deepEqual(
@@ -458,11 +478,52 @@ describe("whose the ids are", () => {
         assert.equal(read, 10);
     });
 
+    it("one matched by its name is read again each time: another thread may have put it right", () => {
+        rememberOpaqueIds([[id(A), ANN]], { byName: true });
+        assert.equal(userOfOpaqueId(id(A)), ANN);
+        db.prepare("UPDATE opaque_ids SET uid = ?, byName = 0 WHERE id = ?").run(BEN, id(A));
+        assert.equal(userOfOpaqueId(id(A)), BEN);
+    });
+
+    it("one noted by a reader gets its conversation and name when they are known", () => {
+        const noted = () => openOpaqueIds({ most: 9, limit: 10 }).map((r) => [r.id, r.asked, r.threadId, r.name]);
+        wantOpaqueIds([{ id: id(A) }]);
+        askedInVain([id(A)]);
+        wantOpaqueIds([{ id: id(A), threadId: GROUP, name: "Ann" }]);
+        assert.deepEqual(noted(), [[id(A), 1, GROUP, "Ann"]]);
+        wantOpaqueIds([{ id: id(A), threadId: "1000000000000000501", name: "Other" }]);
+        assert.deepEqual(noted(), [[id(A), 1, GROUP, "Ann"]], "what is there stays");
+    });
+
     it("a request that failed does not count", async () => {
         putCopy(1, { tag: id(A), author: null });
         while (noteStoredOpaqueIds());
         for (let i = 0; i < 3; i++) await findOpaqueIds({}, { resolveUsers: async () => new Map() });
         assert.equal(openOpaqueIds({ most: 1, limit: 10 }).length, 1);
+    });
+
+    it("a daemon goes on asking after a time without a session", { timeout: 20_000 }, async () => {
+        let done;
+        const asked = new Promise((resolve) => (done = resolve));
+        const alive = setInterval(() => {}, 50);
+        let calls = 0;
+        const fillIn = startDeferredNames({
+            getApi: () => {
+                if (++calls <= 4) throw new Error("not logged in");
+                return {};
+            },
+            accountDir: SANDBOX_CONFIG_DIR,
+            firstMs: 5,
+            everyMs: 5,
+            fill: async () => ({ filled: 0, left: 0 }),
+            findIds: async () => done(true),
+        });
+        try {
+            assert.equal(await asked, true);
+        } finally {
+            fillIn.stop();
+            clearInterval(alive);
+        }
     });
 
     it("a daemon asks soon after a reader met one", { timeout: 20_000 }, async () => {

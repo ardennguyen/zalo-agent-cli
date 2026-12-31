@@ -17,7 +17,7 @@ import {
     newestReactionToOwn,
     unreadUrgency,
     unreadWithMentions,
-    withUserIds,
+    userOfOpaqueId,
 } from "./db.js";
 import { isCommunity } from "./group-picture.js";
 import { mentionRanges } from "./message-extras.js";
@@ -53,10 +53,11 @@ function phoneRemoval(row, raw) {
         }
     };
     const params = objectOf(raw.attachments?.[0]?.params);
-    const by = String(objectOf(params.custom_message).highLightsV2?.[0]?.uid ?? "");
+    const named = String(objectOf(params.custom_message).highLightsV2?.[0]?.uid ?? "");
+    const by = userOfOpaqueId(named) ?? named;
     const known = /^[1-9]\d*$/.test(by);
     if (by && !known) wantId(by); // the phone's own id of a person: known at a later read
-    const other = known && by !== withUserIds(String(row.senderId ?? ""));
+    const other = known && by !== (userOfOpaqueId(String(row.senderId ?? "")) ?? String(row.senderId ?? ""));
     // The line of a recall and of an admin's deletion is one kind: until it is known who did it, it is a recall.
     if (!other && raw.msgType !== DELETED_BY_ADMIN) return null;
     return { userId: other ? by : null };

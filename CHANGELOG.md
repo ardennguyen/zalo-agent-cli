@@ -14,7 +14,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 #### Security
 
 - **Unless `hiddenChats` is `include`, nothing can be sent or changed in a hidden chat over MCP:** it is refused as reading
-  it is. Hiding and showing a chat, and `zalo_sync`, work as before. A zCloud cleanup leaves the items of hidden chats alone.
+  it is. Hiding and showing a chat, and `zalo_sync`, work as before, and so do
+  the actions on a person (alias, block, unfriend, answering a request), which name no chat. A poll or reminder the server does
+  not know yet cannot be compared. A zCloud cleanup leaves the items of hidden chats alone.
 - **A friend request with words, a raw recall of several messages, and the inbox's `assistant`, `handoff` and `brief`** follow
   the setting too.
 
@@ -51,7 +53,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   video (`video`), a third kind of photo (`photo`: downloaded like any other), a newer form of Zalo's cards (`event`), an
   Official Account's card (`card`), and a message a group's admin deleted (`deleted`). A greeting card or profile card
   from the phone has the type its live copy has, `card`, no longer `profile_card`. Messages stored before are corrected
-  once by the daemon, in short steps in the background. Written from Zalo's format, not yet seen on a live account.
+  once by the daemon, in short steps in the background; old group calls keep the type `link` until a sync stores them again. Written from Zalo's format, not yet seen on a live account.
 - **A live location or live video stopped before its time** shows `state: "ended"`. Zalo's word of it is no longer stored
   as a message; with `clientEvents` apps get the event `message_changed` (`msgIds`, `change`), and `listen` prints it.
 - **`phoneCall.sim: true`** on a call made over the phone's own line, not over Zalo.

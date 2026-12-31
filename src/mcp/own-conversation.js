@@ -92,6 +92,8 @@ const GONE = Symbol("left out");
 function openText(text) {
     if (!LIST_TEXT.test(text)) return undefined;
     try {
+        // Damaged text ends here: looking for its strings one by one would take seconds in a long one.
+        JSON.parse(text);
         return JSON.parse(text.replace(LONG_NUMBERS, (m) => (m.startsWith('"') ? m : `"${m}"`)));
     } catch {
         return undefined;
@@ -109,22 +111,30 @@ function inText(text, filter) {
     return kept === GONE ? GONE : JSON.stringify(kept);
 }
 
-/** One value without what is about a hidden chat, or GONE when all of it is, or when nobody can tell. */
-function shown(value, isHidden) {
+/** The words searched for, beside the conversations found: text somebody typed, whatever it looks like. */
+const WORDS = /keyword/i;
+
+/**
+ * One value without what is about a hidden chat, or GONE when all of it is, or when nobody can tell. Of `words`, only
+ * text that names a hidden chat is looked into.
+ */
+function shown(value, isHidden, words = false) {
     if (typeof value === "number") return isHidden(value) ? GONE : value;
     if (typeof value === "string") {
+        const named = () => idsIn(value).some((id) => isHidden(id));
         // A list that cannot be opened may name anyone; one without a digit names nobody.
-        if (LIST_TEXT.test(value) && /\d/.test(value)) return inText(value, (v) => shown(v, isHidden));
-        return idsIn(value).some((id) => isHidden(id)) ? GONE : value;
+        if (words ? named() : LIST_TEXT.test(value) && /\d/.test(value))
+            return inText(value, (v) => shown(v, isHidden, words));
+        return !words && named() ? GONE : value;
     }
-    if (Array.isArray(value)) return value.map((v) => shown(v, isHidden)).filter((v) => v !== GONE);
+    if (Array.isArray(value)) return value.map((v) => shown(v, isHidden, words)).filter((v) => v !== GONE);
     if (!value || typeof value !== "object") return value;
     const isId = (v) => (typeof v === "string" || typeof v === "number") && isHidden(v);
     if (ENTRY_IDS.some((k) => isId(value[k]))) return GONE;
     return Object.fromEntries(
         Object.entries(value)
             .filter(([k]) => !isHidden(k))
-            .map(([k, v]) => [k, shown(v, isHidden)])
+            .map(([k, v]) => [k, shown(v, isHidden, words || WORDS.test(k))])
             .filter(([, v]) => v !== GONE),
     );
 }
@@ -259,12 +269,13 @@ export function keepHiddenSearches(current, wanted, isHidden, typeOf) {
         if (!value || typeof value !== "object") return;
         if (Array.isArray(value)) lists = true;
         for (const [k, given] of Object.entries(value)) {
+            if (WORDS.test(k)) continue;
             const v = opened(given);
             const object = v && typeof v === "object" && !Array.isArray(v);
             const field = object ? ENTRY_IDS.find((f) => hidden(v[f])) : undefined;
             if (!Array.isArray(value)) {
                 if (/^g?\d+$/.test(k)) lists = true;
-                else if (typeof v === "string" && v.trim()) text = true;
+                else if (typeof v === "string" && v.trim() && k !== "version") text = true;
                 // The list itself, as text that does not open.
                 if (typeof v === "string" && /recent|convers/i.test(k) && !/^\s*\d*\s*$/.test(v))
                     throw new Error(UNKNOWN_HISTORY);
@@ -281,7 +292,9 @@ export function keepHiddenSearches(current, wanted, isHidden, typeOf) {
     walk(now);
     if (text && !lists) throw new Error(UNKNOWN_HISTORY);
     // One it names in a place not looked at above.
-    const named = idsIn(JSON.stringify(now) ?? "").filter((id) => isHidden(id));
+    const named = idsIn(JSON.stringify(now, (k, v) => (WORDS.test(k) ? undefined : v)) ?? "").filter((id) =>
+        isHidden(id),
+    );
     if (named.some((id) => !there.has(conversationKey(id)))) throw new Error(UNKNOWN_HISTORY);
     return out;
 }

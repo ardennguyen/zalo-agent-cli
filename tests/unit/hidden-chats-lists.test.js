@@ -256,6 +256,48 @@ describe("the search history written back", () => {
         assert.deepEqual(kept(JSON.stringify(asText)), [{ id: "19", type: 0 }]);
         assert.deepEqual(kept({ listRecent: [], version: 3 }), []);
         assert.deepEqual(kept({ version: 3 }), []);
+        assert.deepEqual(kept({ listRecent: "", version: "3" }), []);
+        assert.deepEqual(kept('[{"id":2000000000000000009,"type":1}]'), [{ id: "2000000000000000009", type: 1 }]);
+    });
+
+    it("words that look like a list, or name a chat, neither stop the update nor get lost on reading", async () => {
+        const words = ["[2026] report", "{1", "[draft"];
+        for (const listKeyword of [words, JSON.stringify(words), words.map((text) => ({ text }))]) {
+            const s = server({ reply: () => sessionOk({ ...recent, listKeyword }) });
+            const read = await s.call("zalo_read", { name: "recent-searches" });
+            assert.deepEqual(read.body.data.listKeyword, listKeyword);
+            const args = { ...read.body.data, version: 3 };
+            const done = await s.call("zalo_write", { name: "recent-search-update", args, confirm: true });
+            assert.equal(done.isError, false, done.text);
+            assert.equal(sent(s.web.find((c) => c.path === "/api/recentsearch/update")).list_recent.length, 3);
+        }
+        const named = server({ reply: () => sessionOk({ ...recent, list_keyword: [`to ${HIDDEN}`, "lunch"] }) });
+        const read = await named.call("zalo_read", { name: "recent-searches" });
+        assert.deepEqual(read.body.data.list_keyword, ["lunch"]);
+        const args = { listRecent: read.body.data.listRecent, version: 3 };
+        const done = await named.call("zalo_write", { name: "recent-search-update", args, confirm: true });
+        assert.equal(done.isError, false, done.text);
+    });
+
+    it("a long damaged list is given up at once, not looked through string by string", (t) => {
+        const long = JSON.stringify(Array.from({ length: 5000 }, (_, i) => ({ id: `${i}8`, name: "a name" })));
+        const { replace } = String.prototype;
+        let searched = 0;
+        t.mock.method(String.prototype, "replace", function (...args) {
+            if (this.length > 1000) searched++;
+            return replace.apply(this, args);
+        });
+        const read = (text) =>
+            keepHiddenSearches(
+                { listRecent: text },
+                [],
+                () => false,
+                () => 1,
+            );
+        assert.throws(() => read(long.slice(0, -8)), /a form this server does not know/);
+        assert.equal(searched, 0);
+        assert.deepEqual(read(long), []);
+        assert.equal(searched, 1);
     });
 
     it("a list given as text: read without the hidden chats, written back with them", async () => {

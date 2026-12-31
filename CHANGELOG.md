@@ -9,6 +9,17 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.10.3] — 2026-12-31
+
+#### Security
+
+- **Ids are read the same way everywhere, and an id written in an unusual way is refused with `BAD_ID`.** Before, such an id could get past a conversation hold or the hidden-chats setting.
+- **A message, reminder, poll or note is always checked in the conversation it is in**, and naming another one is refused with `WRONG_CONVERSATION`. Before, an agent limited to one
+  conversation could view media or a reminder of another by naming its own beside it.
+- **Reminders, polls, notes, group info and members, labels, auto-delete, the zCloud index, the search history and `mcp wait` follow the hidden-chats setting**, as message history does. The
+  raw label calls and the search history follow it too when Zalo sends the list as text.
+- If agents limited to some conversations, a conversation hold or the hidden-chats setting matter to you, update. Nothing has to be configured.
+
 #### Added
 
 - **How a sticker moves** (`motion`: `url`, `frames`, `frameMs`, `animated`, or null for one that stays still) in the
@@ -39,6 +50,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   stays null.
 - **A sync no longer takes from a message what its live copy said**: the user ids, the urgency, whether it counts as
   unread, and what a read receipt needs.
+- **Saving a label list or the search history keeps the hidden chats that are in it.** A search history in a form the server does not know is not overwritten.
+- **A message restored from the phone no longer loses its text, type, time or attachment mark** when the phone's copy lacks them.
 - **`zalo_coverage` over MCP** failed for a client that checks answers: its `unknown` is a list of sentences, and the
   output schema said objects.
 - **Messages Zalo withholds between two stored stretches of a group are told.** Where Zalo serves nothing older than this
@@ -2493,7 +2506,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.2...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.3...v3.0-dev
+[4.10.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.3
 [4.10.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.2
 [4.10.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.1
 [4.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.0

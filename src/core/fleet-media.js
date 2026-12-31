@@ -101,6 +101,8 @@ export function createFleetMedia({
     /** The clean-ups that were asked to stop, as `<ownId>/<id>`: only a person's start or ZIP goes on with them. */
     const halted = new Set();
     let timer = null;
+    /** Whether a daemon has the account. A child at work holds the same lock, and no daemon runs beside it. */
+    const daemonRuns = (ownId) => !working.has(ownId) && isRunning(ownId);
 
     /** Run a request in a child; its first answer. The child goes on with the work. */
     const child = (ownId, params) => {
@@ -181,7 +183,7 @@ export function createFleetMedia({
                 error: "the account's daemon is too old: restart it",
             };
         if (live) return live.unanswered ? null : live;
-        if (isRunning(ownId)) return null;
+        if (daemonRuns(ownId)) return null;
         const same = (c) => c?.id === (params.id ?? null) && c.action === params.action;
         if (READS.includes(params.action) && !params.measure) {
             // It is about to start, or being removed: nothing opens its database now.

@@ -29,6 +29,7 @@ let live; // the daemon's answer to a request; null: none runs
 let children;
 let daemonAsked;
 let leased;
+let locked; // whether the account counts as running while a child works on it: the child holds its lock
 let deaf; // whether the children go on whatever they are told, until they are killed
 
 /** A child as startSelf gives it, ended by the test. */
@@ -72,13 +73,14 @@ beforeEach(() => {
     daemonAsked = [];
     leased = true;
     deaf = false;
+    locked = false;
     media = createFleetMedia({
         relay: async (_ownId, path, params) => {
             daemonAsked.push([path, JSON.parse(JSON.stringify(params))]); // as it goes over the channel
             return live;
         },
         startCli,
-        isRunning: () => live !== null,
+        isRunning: () => live !== null || locked,
         mayWork: () => leased,
         leaseEveryMs: 5,
         endMs: 50,
@@ -170,6 +172,27 @@ describe("fleet media: a stopped account", () => {
         await got;
         await new Promise((r) => setTimeout(r, 30));
         assert.equal(children.length, 2);
+    });
+
+    it("the lock of its own child is no daemon: a look and a stop reach the work", async () => {
+        const started = call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" });
+        const c = await child(0);
+        const running = { id: ID, state: "running", run: { what: "all", by: "An" } };
+        c.onProgress({ cleanup: running });
+        await started;
+        locked = true;
+        void c.done.then(() => (locked = false));
+        const got = call(`/media-cleanups/${ID}`);
+        (await child(1)).end({ cleanup: running });
+        assert.equal((await got).body.cleanup?.state, "running");
+        const stop = call(`/media-cleanups/${ID}/stop`, "POST");
+        (await child(2)).end({ cleanup: { id: ID, state: "stopped" } });
+        assert.equal((await stop).body.cleanup.state, "stopped");
+        assert.deepEqual(c.signals, ["SIGINT"]);
+        // Somebody else's lock is one.
+        locked = true;
+        assert.equal((await call(`/media-cleanups/${ID}`)).status, 503);
+        assert.equal(children.length, 3);
     });
 
     it("a stop ends the child at work first, also one that had not begun", async () => {

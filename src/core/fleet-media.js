@@ -28,9 +28,12 @@ const ANSWER_MS = 60_000;
 /** How long a request waits for the child before it to end. */
 const ENDING_MS = 3000;
 const SWEEP_EVERY_MS = 10 * 60_000;
-/** How often the lease of a child's account is looked at, and how long the child then has to end. */
+/** How often the lease of a child's account is looked at. */
 const LEASE_EVERY_MS = 1000;
-const LEASE_END_MS = 3000;
+/** How long a child that has to go may take to end by itself; a killed one repeats at most the file it was at. */
+const END_MS = 3000;
+/** How long a person's stop waits for the child; one that takes longer still ends, and the stop is asked again. */
+const STOP_MS = 10_000;
 /** How much of a child's answer is kept: several times that of an account with ten thousand conversations. */
 const KEEP_CHARS = 64 * 1024 * 1024;
 /** How long an answer read by a child serves the same question again: a page that polls, and the parts of a ZIP. */
@@ -75,6 +78,8 @@ const refusal = (status, code, error, details = {}) => ({ status, body: { error,
  * @param {(ownId: string) => boolean} args.isRunning
  * @param {(ownId: string) => boolean} [args.mayWork] - whether this engine holds the account's lease (leased mode)
  * @param {number} [args.leaseEveryMs] - (tests)
+ * @param {number} [args.endMs] - (tests)
+ * @param {number} [args.stopMs] - (tests)
  * @param {(line: string) => void} [args.log]
  */
 export function createFleetMedia({
@@ -83,6 +88,8 @@ export function createFleetMedia({
     isRunning,
     mayWork = () => true,
     leaseEveryMs = LEASE_EVERY_MS,
+    endMs = END_MS,
+    stopMs = STOP_MS,
     log = () => {},
 }) {
     /** account -> the child at work for it: `{id, action, first, done, cancel}` */
@@ -90,6 +97,7 @@ export function createFleetMedia({
     const releasing = new Map(); // account -> how many wait for it or work on it
     /** account -> what children read of it lately: request -> `{at, answer}`; dropped whenever something is changed */
     const read = new Map();
+    const readers = new Map(); // account -> its children that read
     /** The clean-ups that were asked to stop, as `<ownId>/<id>`: only a person's start or ZIP goes on with them. */
     const halted = new Set();
     let timer = null;
@@ -108,7 +116,9 @@ export function createFleetMedia({
             if (r.code === 0 && reply) return said({ ok: true, ...reply });
             said({ ok: false, error: reason, ...(reply ?? {}) });
         });
-        return { ...run, first, done };
+        const c = { ...run, first, done, over: false };
+        void done.finally(() => (c.over = true));
+        return c;
     };
 
     /** What a child reads; the same question asked meanwhile, or again within `freshMs`, gets the same answer. */
@@ -118,8 +128,15 @@ export function createFleetMedia({
         const key = JSON.stringify(params);
         const had = mine.get(key);
         if (had && (had.at === null || Date.now() - had.at < freshMs)) return had.answer;
-        const entry = { at: null, answer: child(ownId, params).first };
+        const c = child(ownId, params);
+        const entry = { at: null, answer: c.first };
         mine.set(key, entry);
+        const reading = readers.get(ownId) ?? new Set();
+        readers.set(ownId, reading.add(c));
+        void c.done.finally(() => {
+            reading.delete(c);
+            if (!reading.size && readers.get(ownId) === reading) readers.delete(ownId);
+        });
         const forget = () => {
             if (mine.get(key) === entry) mine.delete(key);
             if (!mine.size && read.get(ownId) === mine) read.delete(ownId);
@@ -132,15 +149,22 @@ export function createFleetMedia({
         return entry.answer;
     };
 
+    /** End a child after the file it is at, the next process going on with its work; one that takes too long is killed. */
+    const end = async (c, signal = "SIGTERM") => {
+        c.cancel(signal);
+        await Promise.race([c.done, wait(endMs)]);
+        if (c.over) return;
+        c.cancel("SIGKILL");
+        await Promise.race([c.done, wait(endMs)]);
+    };
+
     /** End a child as soon as this engine may no longer work on its account; another engine goes on. */
     const watchLease = (ownId, c) => {
         const looks = setInterval(() => {
             if (mayWork(ownId)) return;
             clearInterval(looks);
             log(`[fleet] media ${c.action} of ${ownId} ends: this engine holds no lease of the account`);
-            c.cancel("SIGTERM");
-            const kill = setTimeout(() => c.cancel("SIGKILL"), LEASE_END_MS);
-            void c.done.finally(() => clearTimeout(kill));
+            void end(c);
         }, leaseEveryMs);
         looks.unref?.();
         void c.done.finally(() => clearInterval(looks));
@@ -159,11 +183,19 @@ export function createFleetMedia({
         if (live) return live.unanswered ? null : live;
         if (isRunning(ownId)) return null;
         const same = (c) => c?.id === (params.id ?? null) && c.action === params.action;
-        if (READS.includes(params.action) && !params.measure) return readOnce(ownId, params, freshMs);
+        if (READS.includes(params.action) && !params.measure) {
+            // It is about to start, or being removed: nothing opens its database now.
+            if (releasing.has(ownId)) return null;
+            const r = await readOnce(ownId, params, freshMs);
+            return !r.ok && releasing.has(ownId) ? null : r;
+        }
         let at = working.get(ownId);
         if (params.action === "stop" && at?.id === params.id && at.action !== "stop") {
-            at.cancel("SIGINT");
-            await at.done;
+            // Once: a second one would end it in the middle of a file.
+            if (!at.stopping) at.cancel("SIGINT");
+            at.stopping = true;
+            await Promise.race([at.done, wait(stopMs)]);
+            if (!at.over) return null;
             // One that had not begun yet wrote nothing down: the next child does.
             if (working.get(ownId) === at) working.delete(ownId);
             at = working.get(ownId);
@@ -263,10 +295,12 @@ export function createFleetMedia({
             });
         },
         /**
-         * End a child's work after the file it is at, so the account can start; its daemon goes on with it.
+         * End a child's work after the file it is at, so the account can start; its daemon goes on with it. It waits
+         * for a bounded time ({@link END_MS}), whatever the child is doing.
          *
          * @param {string} ownId
-         * @param {{hold?: boolean}} [o] - `hold`: nothing begins here until the function it resolves to is called
+         * @param {{hold?: boolean}} [o] - `hold`: nothing begins here until the function it resolves to is called, and
+         *   children that only read end too (the account's folder goes)
          * @returns {Promise<() => void>}
          */
         async release(ownId, { hold = false } = {}) {
@@ -282,8 +316,8 @@ export function createFleetMedia({
             releasing.set(id, (releasing.get(id) ?? 0) + 1);
             try {
                 const at = working.get(id);
-                at?.cancel("SIGTERM");
-                await at?.done;
+                const reading = hold ? [...(readers.get(id) ?? [])] : [];
+                await Promise.all([at && end(at), ...reading.map((c) => end(c, "SIGKILL"))]);
             } finally {
                 if (!hold) free();
             }

@@ -29,6 +29,7 @@ let live; // the daemon's answer to a request; null: none runs
 let children;
 let daemonAsked;
 let leased;
+let deaf; // whether the children go on whatever they are told, until they are killed
 
 /** A child as startSelf gives it, ended by the test. */
 function startCli(args, { input, onProgress }) {
@@ -37,7 +38,7 @@ function startCli(args, { input, onProgress }) {
         (resolve) => (c.end = (reply, code = 0) => resolve({ code, stdout: JSON.stringify(reply), stderr: "" })),
     );
     children.push(c);
-    return { done: c.done, cancel: (s) => (c.signals.push(s), c.end({})) };
+    return { done: c.done, cancel: (s) => (c.signals.push(s), (deaf && s !== "SIGKILL") || c.end({})) };
 }
 const call = async (path, method = "GET", body = undefined, headers = {}) => {
     const r = await fetch(`${base}${path}`, {
@@ -67,6 +68,7 @@ beforeEach(() => {
     children = [];
     daemonAsked = [];
     leased = true;
+    deaf = false;
     media = createFleetMedia({
         relay: async (_ownId, path, params) => {
             daemonAsked.push([path, JSON.parse(JSON.stringify(params))]); // as it goes over the channel
@@ -76,6 +78,8 @@ beforeEach(() => {
         isRunning: () => live !== null,
         mayWork: () => leased,
         leaseEveryMs: 5,
+        endMs: 50,
+        stopMs: 50,
     });
 });
 
@@ -204,14 +208,44 @@ describe("fleet media: a stopped account", () => {
         assert.equal(children.length, 1);
     });
 
+    it("a child that does not end is killed, so a start never waits for good", { timeout: 10_000 }, async () => {
+        deaf = true;
+        const started = call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" });
+        const c = await child(0);
+        c.onProgress({ cleanup: { id: ID, state: "done", run: { what: "all", by: "An" } } });
+        await started;
+        await media.release(A);
+        assert.deepEqual(c.signals, ["SIGTERM", "SIGKILL"]);
+    });
+
+    it("a stop answers although the child takes long, and is asked again", { timeout: 10_000 }, async () => {
+        deaf = true;
+        const started = call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" });
+        const c = await child(0);
+        const stop = () => call(`/media-cleanups/${ID}/stop`, "POST");
+        const [first, second] = [await stop(), await stop()];
+        assert.deepEqual([first.status, first.body.code, second.status], [503, "ACCOUNT_BUSY", 503]);
+        assert.deepEqual(c.signals, ["SIGINT"], "a second one would end it in the middle of a file");
+        c.end({});
+        await started;
+        const third = stop();
+        (await child(1)).end({ cleanup: { id: ID, state: "stopped" } });
+        assert.equal((await third).body.cleanup.state, "stopped");
+    });
+
     it("while an account is being removed nothing begins, however long that takes", async () => {
+        const reading = call(`/media-cleanups/${ID}`);
+        const reader = await child(0);
         const free = await media.release(A, { hold: true });
+        assert.deepEqual([reader.signals, (await reading).status], [["SIGKILL"], 503]);
+        // A page that goes on asking does not open the database either.
+        assert.equal((await call(`/media-cleanups/${ID}`)).status, 503);
         const start = () => call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" });
         assert.equal((await start()).status, 503);
         (await media.release(A, { hold: true }))();
         free();
         assert.equal((await start()).status, 503, "a moment longer");
-        assert.equal(children.length, 0);
+        assert.equal(children.length, 1);
     });
 
     it("the answer of an account with 5,000 conversations arrives whole, from a real child", async () => {

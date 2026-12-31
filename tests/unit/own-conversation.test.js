@@ -21,6 +21,7 @@ import {
     upsertReminder,
     upsertThread,
 } from "../../src/core/db.js";
+import { aliasFor } from "../../src/core/contact-names.js";
 import { hiddenChatsFor, resetHiddenChatsRegistry } from "../../src/core/hidden-chats.js";
 import { statementsSoFar } from "../../src/core/loop-work.js";
 import { callLookupMiddleware, callLookups } from "../../src/mcp/call-lookup.js";
@@ -116,6 +117,8 @@ function server(answers = {}) {
 
 describe("what a call names is looked for once", () => {
     it("a message to view, fifty to react to or recall, a poll and a reminder take a lock or a few", async () => {
+        // The books of names are read from the database once per process, by the first call that looks at one.
+        aliasFor(PEER);
         const { call, calls } = server();
         const view = await call("zalo_view_media", { msgId: MANY[0] });
         assert.match(view.text, /has no media attachment/);

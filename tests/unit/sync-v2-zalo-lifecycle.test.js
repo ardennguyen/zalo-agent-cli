@@ -212,24 +212,36 @@ describe("a restore in waves, as Zalo runs it", () => {
             conversations: convs(33),
             serveDelayMs: (r) => (r.type === "message" && r.ussidx <= 30 ? 8_000 : 0),
         };
-        const peakAhead = (phone, events) => {
-            const stored = events.filter((e) => e.phase === "progress").map((e) => e.at);
+        // Counted as things happen, not by the clock: a session stored and a request made can share a millisecond.
+        const peakAhead = async (restoreOpts) => {
+            let stored = 0;
+            let asked = 0;
             let peak = 0;
-            for (const [i, r] of phone.asked("message").entries())
-                peak = Math.max(peak, i + 1 - stored.filter((t) => t < r.receivedAt).length);
-            return peak;
+            const { result, error } = await run(opts, {
+                shardSize: 1,
+                recentConversations: 0,
+                ...restoreOpts,
+                onStatus: (e) => {
+                    if (e.phase === "progress") stored++;
+                },
+                withPhone: (phone) => {
+                    const push = phone.requests.push.bind(phone.requests);
+                    phone.requests.push = (r) => {
+                        if (r.type === "message") peak = Math.max(peak, ++asked - stored);
+                        return push(r);
+                    };
+                },
+            });
+            assert.equal(error, null);
+            assert.equal(result.reason, "complete");
+            assert.deepEqual([asked, stored], [33, 33]);
+            return { peak, saved: result.messagesSaved };
         };
-        const timedEvents = [];
-        const onStatus = (e) => timedEvents.push({ ...e, at: Date.now() });
-        const byDefault = await run(opts, { shardSize: 1, recentConversations: 0, onStatus });
-        assert.equal(byDefault.error, null);
-        assert.equal(byDefault.result.messagesSaved, 33);
-        assert.equal(peakAhead(byDefault.phone, timedEvents), 30, "thirty requests ahead of the sessions stored");
+        const byDefault = await peakAhead({});
+        assert.equal(byDefault.saved, 33);
+        assert.equal(byDefault.peak, 30, "thirty requests ahead of the sessions stored");
         await zalo.stop();
-        timedEvents.length = 0;
-        const asked = await run(opts, { shardSize: 1, waveSize: 99, recentConversations: 0, onStatus });
-        assert.equal(asked.error, null);
-        assert.equal(peakAhead(asked.phone, timedEvents), 30, "99 asked, 30 given");
+        assert.equal((await peakAhead({ waveSize: 99 })).peak, 30, "99 asked, 30 given");
     });
 
     it("releases the run's sessions in one burst, without waiting for each ack (as Zalo does at the end)", async () => {

@@ -803,9 +803,16 @@ describe("the `power` events", () => {
         ]);
         const { events } = await runtime.serve({ action: "events" });
         assert.equal(events.filter((e) => e.kind === "refusedSend").length, 0);
-        // What a caller typed in place of an id is never kept.
-        await call("zalo_get_history", { threadId: "call me on this" });
-        assert.equal("threadId" in (await powerEvents()).at(-1), false);
+        // What a caller typed in place of an id is never kept: no id at all is refused before any event, and one word,
+        // which could be an id, leaves an event without it.
+        const kept = async () => JSON.stringify((await runtime.serve({ action: "events" })).events);
+        const before = await kept();
+        assert.equal((await call("zalo_get_history", { threadId: "call me on this" })).code, "BAD_ID");
+        assert.equal(await kept(), before);
+        assert.equal((await call("zalo_get_history", { threadId: "callme" })).code, "NO_WORK_POWER");
+        const last = (await powerEvents()).at(-1);
+        assert.deepEqual([last.action, "threadId" in last], ["zalo_get_history", false]);
+        assert.doesNotMatch(await kept(), /call ?me/);
     });
 
     it("every risky action, used or asked, and none for a dry run", async () => {

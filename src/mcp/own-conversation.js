@@ -344,13 +344,14 @@ const mayNameHidden = (tool, a) =>
  * @param {object} deps
  * @param {object} deps.look - the cache's lookups ({@link ownConversations})
  * @param {(message: string) => object} deps.err - the tool error reply
- * @param {(threadId: string) => boolean} deps.isHidden - by the deployment's policy
- * @param {(threadId: string) => boolean} [deps.isHiddenTarget] - the same for a conversation a call names, `me` too
+ * @param {() => (threadId: string) => boolean} deps.hiddenNow - which chats are hidden, by the deployment's policy as
+ *   it is at that moment: asked once for a call and once for its reply, not once per id
+ * @param {(threadId: string) => boolean} deps.isHiddenTarget - the same for one conversation a call names, `me` too
  * @param {() => boolean} deps.anyHidden - whether there is a chat it hides
  * @param {string} deps.hiddenText - what a call about a hidden chat is answered with
  * @returns {{id: string, wrap: (name: string, handler: Function) => Function}}
  */
-export function hiddenChatsMiddleware({ look, err, isHidden, isHiddenTarget = isHidden, anyHidden, hiddenText }) {
+export function hiddenChatsMiddleware({ look, err, hiddenNow, isHiddenTarget, anyHidden, hiddenText }) {
     const isAboutHidden = (tool, a) => {
         if (mayNameHidden(tool, a)) return false;
         const named = (ROUTED_THREADS[tool]?.(a, look) ?? []).filter((t) => typeof t === "string");
@@ -365,7 +366,7 @@ export function hiddenChatsMiddleware({ look, err, isHidden, isHiddenTarget = is
                 if (!anyHidden()) return handler(args, ...rest);
                 let a = args ?? {};
                 if (name === "zalo_read" && a.name === "mini-profiles" && given(a.args?.ids)) {
-                    const asked = withoutHiddenPeople(a.args, isHidden);
+                    const asked = withoutHiddenPeople(a.args, hiddenNow());
                     if (Array.isArray(asked.ids) && !asked.ids.length && asked !== a.args)
                         return { content: [{ type: "text", text: JSON.stringify({ name: a.name, data: {} }) }] };
                     a = { ...a, args: asked };
@@ -380,6 +381,7 @@ export function hiddenChatsMiddleware({ look, err, isHidden, isHiddenTarget = is
                 } catch {
                     return err("Zalo answered in a form this server cannot read; the answer is left out.");
                 }
+                const isHidden = hiddenNow();
                 for (const [field, without] of Object.entries(filter))
                     if (body?.[field] !== undefined && body[field] !== null)
                         body[field] = without(body[field], isHidden);

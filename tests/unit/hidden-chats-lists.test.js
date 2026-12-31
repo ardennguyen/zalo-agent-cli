@@ -353,11 +353,13 @@ describe("the other lists", () => {
 
     it("the raw reads that list conversations, and the uploads", async () => {
         const isHidden = (id) => String(id).replace(/^g/, "") === HIDDEN;
+        let settingRead = 0;
         const through = async (name, args, body, anyHidden = true) => {
             const layer = hiddenChatsMiddleware({
                 look: { messageThread: () => null, pollThreads: () => [], reminderThreads: () => [] },
                 err: (text) => ({ isError: true, content: [{ type: "text", text }] }),
-                isHidden,
+                hiddenNow: () => (settingRead++, isHidden),
+                isHiddenTarget: isHidden,
                 anyHidden: () => anyHidden,
                 hiddenText: "hidden",
             });
@@ -370,6 +372,10 @@ describe("the other lists", () => {
             assert.deepEqual((await through("zalo_read", { name }, { name, data })).data.convers, [entry(VISIBLE)]);
             assert.deepEqual((await through("zalo_read", { name }, { name, data }, false)).data, data);
         }
+        settingRead = 0;
+        const many = Array.from({ length: 200 }, () => entry(VISIBLE));
+        await through("zalo_read", { name: "blocksharing-list" }, { data: many });
+        assert.equal(settingRead, 1, "the setting is read once for a reply, not once per id");
         const byId = { data: { [HIDDEN]: 5, [VISIBLE]: 6 } };
         assert.deepEqual((await through("zalo_read", { name: "offline-check" }, byId)).data, { [VISIBLE]: 6 });
         const files = [HIDDEN, VISIBLE].map((threadId, i) => ({ fileId: `f${i}`, sent: { at: 1, threadId } }));
@@ -435,7 +441,8 @@ describe("the other lists", () => {
         const layer = hiddenChatsMiddleware({
             look: { messageThread: () => HIDDEN, pollThreads: () => [], reminderThreads: () => [] },
             err: () => "refused",
-            isHidden: (id) => id === HIDDEN,
+            hiddenNow: () => (id) => id === HIDDEN,
+            isHiddenTarget: (id) => id === HIDDEN,
             anyHidden: () => true,
             hiddenText: "hidden",
         });

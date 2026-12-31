@@ -1731,8 +1731,13 @@ export function registerTools(
     const hiddenSet = () => hiddenChatsFor(ownIdOf(api) ?? "", { stateDir: accountDir ?? null });
     const hiddenMode = () => resolveHiddenChats({ config, accountId: ownIdOf(api) ?? undefined }).mode;
     const hiddenIds = () => (hiddenMode() === "include" ? [] : [...hiddenSet().ids]);
-    const isHiddenThread = (id) =>
-        id !== undefined && id !== null && hiddenMode() !== "include" && hiddenSet().isHidden(id);
+    /** Which chats are hidden, by the setting as it is now: read once here, for a reply that asks about many ids. */
+    const hiddenNow = () => {
+        if (hiddenMode() === "include") return () => false;
+        const set = hiddenSet();
+        return (id) => id !== undefined && id !== null && set.isHidden(id);
+    };
+    const isHiddenThread = (id) => hiddenNow()(id);
     /** The same for the conversation a call names: `me` and the account's own id are My Documents. */
     const isHiddenTarget = (id) => {
         if (isHiddenThread(id)) return true;
@@ -1825,7 +1830,7 @@ export function registerTools(
         hiddenChatsMiddleware({
             look,
             err,
-            isHidden: isHiddenThread,
+            hiddenNow,
             isHiddenTarget,
             anyHidden: () => hiddenIds().length > 0,
             hiddenText: HIDDEN_THREAD,
@@ -5253,7 +5258,10 @@ export function registerTools(
     );
 
     /** A conversation the label list does not show, or did not when it was read. */
-    const unseenOnLabels = (c) => isHiddenThread(c) || labelsLeftOut(ownIdOf(api) ?? null, c);
+    const unseenOnLabels = () => {
+        const [isHidden, account] = [hiddenNow(), ownIdOf(api) ?? null];
+        return (c) => isHidden(c) || labelsLeftOut(account, c);
+    };
 
     // --- zalo_label ---
     tools.registerTool(
@@ -5313,7 +5321,7 @@ export function registerTools(
             try {
                 if (action === "list") {
                     const res = await api.getLabels();
-                    noteLabelsLeftOut(ownIdOf(api) ?? null, res?.labelData, isHiddenThread);
+                    noteLabelsLeftOut(ownIdOf(api) ?? null, res?.labelData, hiddenNow());
                     return ok({
                         action: "list",
                         labelData: Array.isArray(res?.labelData) ? res.labelData : [],
@@ -5343,7 +5351,7 @@ export function registerTools(
                         return ok({ action: "rename", success: true, ...renamed });
                     }
                     const done = await deleteLabel(api, ref, {
-                        isUnseen: isHiddenThread,
+                        isUnseen: hiddenNow(),
                         guard: (found, conversations) =>
                             gate(
                                 "label.delete",
@@ -5362,7 +5370,7 @@ export function registerTools(
                     }
                     // Only a label dropped from the list is asked about; knowing which takes the current list.
                     const current = (await api.getLabels())?.labelData;
-                    if (labelsUnseen(current, labelData, isHiddenThread)) return err(HIDDEN_THREAD);
+                    if (labelsUnseen(current, labelData, hiddenNow())) return err(HIDDEN_THREAD);
                     const removed = removedLabels(current, labelData);
                     const held = await gate(
                         "label.update",
@@ -5374,10 +5382,10 @@ export function registerTools(
                     if (held) return held;
                     // The list left out the account's hidden chats: a label that stays keeps them.
                     const updated = await api.updateLabels({
-                        labelData: keepUnseen(current, labelData, unseenOnLabels),
+                        labelData: keepUnseen(current, labelData, unseenOnLabels()),
                         version: Number(version),
                     });
-                    noteLabelsLeftOut(ownIdOf(api) ?? null, updated?.labelData, isHiddenThread);
+                    noteLabelsLeftOut(ownIdOf(api) ?? null, updated?.labelData, hiddenNow());
                     return ok({
                         action: "update",
                         success: true,
@@ -5942,7 +5950,7 @@ export function registerTools(
                 if (name === "recent-search-update" && !dryRun && hiddenIds().length > 0) {
                     const { data: now } = await callReadAll(api, "recent-searches", {});
                     const typeOf = (id) => resolveThreadType(id);
-                    sent = { ...sent, listRecent: keepHiddenSearches(now, sent.listRecent, isHiddenThread, typeOf) };
+                    sent = { ...sent, listRecent: keepHiddenSearches(now, sent.listRecent, hiddenNow(), typeOf) };
                 }
                 const data = await callWrite(api, name, sent, { dryRun: dryRun === true });
                 return ok(dryRun ? data : { name, data: data ?? null });

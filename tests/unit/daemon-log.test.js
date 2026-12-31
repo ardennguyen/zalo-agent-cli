@@ -195,8 +195,46 @@ describe("startEventLoopMonitor", () => {
         });
         time.advance(1000 + 4_000);
         mon.tick();
-        assert.match(lines[0], /not served in that time \(heap 1900 of 2048 MB\)$/);
+        assert.match(
+            lines[0],
+            /not served in that time \(processor \d+\.\ds( in all threads)?, heap 1900 of 2048 MB\)$/,
+        );
         mon.stop();
+    });
+});
+
+describe("a stall's line", () => {
+    it("names what ran since the last look and how much of the time was computing", () => {
+        const time = fakeTime();
+        const lines = [];
+        let cpu = 0;
+        const ran = (name, statements) => ({
+            work: statements ? [{ name, statements, locks: statements, ms: 11_800, heldMs: 12_000 }] : [],
+            most: statements ? { kind: "SELECT messages", times: statements } : null,
+        });
+        const taken = [ran(), ran("an earlier tool", 5), ran("zalo_list_conversations", 12_000)];
+        const mon = startEventLoopMonitor({
+            log: (m) => lines.push(m),
+            work: () => taken.shift(),
+            cpu: () => cpu,
+            context: () => "the boards stage was running",
+            now: time.now,
+            timers: time.timers,
+            heap: () => null,
+        });
+        time.advance(1000);
+        cpu += 900;
+        mon.tick();
+        time.advance(13_000);
+        cpu += 1500;
+        mon.tick();
+        mon.stop();
+        assert.equal(lines.length, 1);
+        assert.match(
+            lines[0],
+            /blocked for 12\.0s while the boards stage was running, running zalo_list_conversations \(12000 statements, 11\.8 s in the database, 12\.0 s at a stretch\), most often SELECT messages \(12000 times\): .*\(processor 1\.5s( in all threads)?\)$/,
+        );
+        assert.doesNotMatch(lines[0], /earlier/);
     });
 });
 

@@ -73,14 +73,15 @@ function makeGidDecrypt(api) {
  * @param {(m: string) => void} [log]
  * @param {{signal?: AbortSignal, names?: boolean, pace?: object}} [o] - `pace`: more options for the paced batches
  *   (./user-info.js `runPacedBatches`); `signal` stops between requests; `names: false` resolves the
- *   ids only (the names are then empty), for a caller that looks the names up later with {@link lookupUserNames}
+ *   ids only (the names are then empty), for a caller that looks the names up later with {@link lookupUserNames};
+ *   `onAnswer` is called when Zalo answered a request, whatever it knew
  * @returns {Promise<Map<string, {id: string, name: string, zaloName: string}>>} globalId -> {id, name, zaloName}
  */
 export async function resolveNonFriendDms(
     api,
     globalIds,
     log = () => {},
-    { signal, names: withNames = true, pace = {} } = {},
+    { signal, names: withNames = true, pace = {}, onAnswer = () => {} } = {},
 ) {
     const out = new Map();
     if (!globalIds || !globalIds.length) return out;
@@ -102,6 +103,7 @@ export async function resolveNonFriendDms(
         ...pace,
         call: (batch) => retrying(() => gidDecrypt(batch)),
     });
+    if (decrypted.results.length) onAnswer();
     for (const map of decrypted.results) {
         for (const [gid, uid] of Object.entries(map || {})) if (uid) idToUser.set(gid, String(uid));
     }

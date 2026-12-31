@@ -10,6 +10,7 @@ import { mkdirSync } from "node:fs";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
 import {
     buildQueueIndex,
+    clearSyncState,
     closeDb,
     ensureSearchIndex,
     getAttachmentMessages,
@@ -18,6 +19,7 @@ import {
     queueIndexReady,
     runInTransaction,
     setMessageLocalPath,
+    storedOpaqueIdsNoted,
 } from "../../src/core/db.js";
 import { resetSearchIndexBuilder, startSearchIndexBuilder } from "../../src/core/search-index.js";
 
@@ -128,5 +130,19 @@ describe("the download queue's index", () => {
         assert.equal(await again.queue, true);
         assert.equal(queueIndexReady(), true);
         db = reopened;
+    });
+
+    it("the daemon's builder also starts when only the pass over the phone's ids is not done", async () => {
+        const alive = setInterval(() => {}, 50); // the builder's thread keeps nothing alive
+        try {
+            assert.equal(await startSearchIndexBuilder({ log: () => {} }).gallery, true);
+            await resetSearchIndexBuilder();
+            assert.equal(storedOpaqueIdsNoted(), true);
+            clearSyncState("opaqueIdsNoted");
+            assert.equal(await startSearchIndexBuilder({ log: () => {} }).gallery, true);
+            assert.equal(storedOpaqueIdsNoted(), true);
+        } finally {
+            clearInterval(alive);
+        }
     });
 });

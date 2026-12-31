@@ -6,14 +6,23 @@
  * `include` drops it; if the PIN hash or the PIN reaches any reply; or if a ticket unlocks more than one call.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
+import { harness, sessionOk } from "../helpers/web-call.js";
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { initDb, insertMessage, upsertThread } from "../../src/core/db.js";
+import {
+    initDb,
+    insertMessage,
+    setMessageLocalPath,
+    upsertBoardItem,
+    upsertReminder,
+    upsertThread,
+} from "../../src/core/db.js";
+import { CONVERSATION_ACTIONS } from "../../src/mcp/actions-conversation.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { hiddenChatsFor, resetHiddenChatsRegistry } from "../../src/core/hidden-chats.js";
 import { SecurePage, setSecurePage } from "../../src/core/secure-page.js";
@@ -46,6 +55,15 @@ before(async () => {
             raw_data: "{}",
         });
     }
+    // A picture that is stored already.
+    const photo = { msgId: "2002", threadId: HIDDEN, senderId: HIDDEN, senderName: "Secret friend", text: "[photo]" };
+    insertMessage({ ...photo, timestamp: 1_750_000_000_000, type: "photo", has_attachment: true, raw_data: "{}" });
+    const file = join(ROOT, "2002.jpg");
+    writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("a picture")]));
+    setMessageLocalPath("2002", file);
+    const [threadId, threadType] = [HIDDEN, "group"];
+    upsertReminder({ id: `${HIDDEN}:r1`, reminderId: "r1", threadId, threadType });
+    upsertBoardItem({ threadId, threadType, boardType: 3, itemId: "31", title: "Poll" });
     page = new SecurePage({ accountId: OWN });
     await page.ensureServed();
     setSecurePage(page);
@@ -89,11 +107,13 @@ function buffer() {
     };
 }
 
-function tools({ config = {}, stateless = true, answers = {} } = {}) {
+function tools({ config = {}, stateless = true, answers = {}, live = buffer() } = {}) {
     const map = new Map();
     const calls = [];
+    const web = harness((call) => (calls.push(call.path), sessionOk({ ok: true })));
+    web.api.getContext().uid = OWN;
     const api = new Proxy(
-        { getOwnId: () => OWN, getContext: () => ({ uid: OWN }) },
+        { ...web.api, getOwnId: () => OWN },
         {
             get(target, prop) {
                 if (prop in target) return target[prop];
@@ -118,7 +138,7 @@ function tools({ config = {}, stateless = true, answers = {} } = {}) {
     registerTools(
         { registerTool: (n, meta, h) => map.set(n, { meta, h }), ...(stateless && { statelessHttp: true }) },
         api,
-        buffer(),
+        live,
         { isWatched: () => true },
         { ...config },
         nameCache,
@@ -166,6 +186,7 @@ describe("every MCP path, by hiddenChats policy", () => {
                 ["zalo_get_history", { threadId: HIDDEN }],
                 ["zalo_get_messages", { threadId: HIDDEN }],
                 ["zalo_read", { name: "last-seen", args: { oneone: [HIDDEN] } }],
+                ["zalo_read", { name: "last-messages", args: { items: { [HIDDEN]: "0" } } }],
             ]) {
                 const r = await t.call(tool, args);
                 // Under include the call goes on to Zalo (which this stand-in session may not answer); otherwise
@@ -175,6 +196,61 @@ describe("every MCP path, by hiddenChats policy", () => {
                     assert.equal(r.isError, true, `${tool} on a hidden thread under ${hiddenChats}: ${r.text}`);
                     assert.match(r.text, /hidden chats/);
                 }
+            }
+        });
+
+        it(`${hiddenChats}: a conversation's board, members, settings and media`, async () => {
+            const convers = [HIDDEN, VISIBLE].map((destId) => ({ destId, isGroup: 0, ttl: 1, isActor: 1 }));
+            const conversations = [HIDDEN, `g${HIDDEN}`, VISIBLE];
+            const answers = {
+                getAutoDeleteChat: { convers },
+                getLabels: { labelData: [{ id: 1, text: "Work", conversations }], version: 1 },
+                getGroupInfo: {
+                    gridInfoMap: {
+                        [HIDDEN]: {
+                            groupId: HIDDEN,
+                            name: "G",
+                            avt: "https://photo.example/g.jpg",
+                            totalMember: 1,
+                            memVerList: [`${VISIBLE}_1`],
+                        },
+                    },
+                },
+            };
+            const t = tools({ config: { hiddenChats }, answers });
+            for (const [tool, args] of [
+                ["zalo_reminder", { action: "list", threadId: HIDDEN, threadType: "group" }],
+                ["zalo_reminder", { action: "info", reminderId: "r1" }],
+                ["zalo_reminder", { action: "responses", reminderId: "r1" }],
+                ["zalo_poll", { action: "info", pollId: "31" }],
+                ["zalo_note", { action: "list", groupId: HIDDEN }],
+                ["zalo_note", { action: "list", threadId: HIDDEN }],
+                ["zalo_get_group_members", { groupId: HIDDEN }],
+                ["zalo_group", { action: "info", groupId: HIDDEN }],
+                ["zalo_group", { action: "pending", groupId: HIDDEN }],
+                ["zalo_view_media", { msgId: "2002" }],
+                ["zalo_cloud", { action: "plan", threadIds: [HIDDEN] }],
+                ["zalo_read", { name: "noise-ids", args: { ids: [HIDDEN] } }],
+            ]) {
+                t.calls.length = 0;
+                const r = await t.call(tool, args);
+                const what = `${tool} ${args.action ?? args.name ?? ""}`;
+                if (shows) {
+                    assert.equal(r.isError, false, `${what}: ${r.text}`);
+                    assert.doesNotMatch(r.text, /hidden chats/, what);
+                } else {
+                    assert.match(r.text, /^Error: That conversation is one of the account's hidden chats/, what);
+                    assert.deepEqual(t.calls, [], `${what}: nothing is asked`);
+                }
+            }
+            for (const [tool, args] of [
+                ["zalo_conversation", { action: "auto_delete_status" }],
+                ["zalo_label", { action: "list" }],
+            ]) {
+                const r = await t.call(tool, args);
+                assert.equal(r.isError, false, r.text);
+                assert.equal(r.text.includes(HIDDEN), shows, tool);
+                assert.equal(r.text.includes(VISIBLE), true, tool);
             }
         });
 
@@ -212,6 +288,14 @@ describe("every MCP path, by hiddenChats policy", () => {
                 }
                 assert.ok(list.some((m) => m.threadId === VISIBLE));
             }
+        });
+
+        it(`${hiddenChats}: a wait whose limited batch is of a hidden chat goes on behind it, not further`, async () => {
+            const live = buffer();
+            const waited = { messages: live.read().messages.slice(0, 1), hasMore: true };
+            const t = tools({ config: { hiddenChats }, live: { ...live, waitForMessages: async () => waited } });
+            const r = await t.call("zalo_wait_for_message", { since: 0, limit: 1 });
+            assert.equal(JSON.parse(r.res.content[0].text).cursor, 1);
         });
     }
 });
@@ -309,6 +393,38 @@ describe("zalo_conversation's hidden-chat actions over stateless HTTP", () => {
         });
         assert.equal(done.isError, false, done.text);
         assert.equal(t.calls.includes("setHiddenConversations"), true);
+    });
+
+    it("hide and unhide: a group named with Zalo's letter is hidden, and shown, at once", async () => {
+        const set = hiddenChatsFor(OWN, { stateDir: ROOT });
+        const calls = [];
+        const ctx = {
+            api: {
+                getHiddenConversations: async () => RAW,
+                setHiddenConversations: async (...args) => calls.push(args),
+            },
+            config: { allowPinArgument: true },
+            ownId: () => OWN,
+            hidden: () => set,
+            securePage: () => page,
+            threadType: () => 1,
+            threadTypeName: () => "group",
+        };
+        const GROUP = "2000000000000000005";
+        const a = { threadIds: [`g${GROUP}`], pin: PIN };
+        await CONVERSATION_ACTIONS.hide.run(a, ctx, {});
+        assert.deepEqual([set.isHidden(GROUP), set.isHidden(`g${GROUP}`)], [true, true]);
+        // The PIN step reads Zalo's list again, which has the group by now.
+        ctx.api.getHiddenConversations = async () => ({
+            ...RAW,
+            threads: [...RAW.threads, { thread_id: GROUP, is_group: 1 }],
+        });
+        await CONVERSATION_ACTIONS.unhide.run(a, ctx, {});
+        assert.deepEqual([set.isHidden(GROUP), set.isHidden(HIDDEN)], [false, true]);
+        assert.deepEqual(
+            calls.map(([hidden]) => hidden),
+            [true, false],
+        );
     });
 
     it("hidden_pin: the page changes the PIN itself; the ticket only reports it", async () => {

@@ -20,7 +20,14 @@ import { errorCodeOf } from "../zalo/errors.js";
 import { RATE_LIMITED_CODE } from "../zalo/paging.js";
 import { callRead } from "../zalo/reads.js";
 import { CallUsageError } from "../zalo/web-call.js";
-import { galleryRows, getMessageById, getOldestCachedTimestamp, getThreadDeleteMarker, removedForMe } from "./db.js";
+import {
+    galleryRows,
+    getMessageById,
+    getOldestCachedTimestamp,
+    getThreadDeleteMarker,
+    readTogether,
+    removedForMe,
+} from "./db.js";
 import { fetchOlder, hasStore, mayHaveOlder, olderEnd } from "./history-fetch.js";
 import { holeBelow, passedHoles } from "./history-holes.js";
 import { messageDetails } from "./message-extras.js";
@@ -144,7 +151,10 @@ function namedLike({ kind, query, ext }) {
  * @param {object} q - as {@link galleryPage}, `after` a place
  * @returns {{items: Array<{row: object, details: object}>, last: object|null, more: boolean}}
  */
-function storedPage(q, now) {
+const storedPage = (q, now) => readTogether(() => readStoredPage(q, now));
+
+/** {@link storedPage}, inside its read transaction. */
+function readStoredPage(q, now) {
     const like = namedLike(q);
     const items = [];
     const until = Date.now() + SCAN_MS;

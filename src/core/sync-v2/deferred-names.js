@@ -20,14 +20,20 @@ import { resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import { LOOKUP_COOL_DOWN_MS, lookupsCoolingDown, runPacedBatches } from "../../zalo/custom/user-info.js";
 import {
     anyStoredName,
+    askedInVain,
     fillBlankSenderName,
     fillOpaqueSender,
     isDbOpen,
     listOpaqueDms,
     listUntitledDms,
+    openOpaqueIds,
     rekeyOpaqueDm,
+    rememberOpaqueIds,
     upsertThread,
+    wantOpaqueIds,
 } from "../db.js";
+import { fetchMemberNames, groupMemberUids, MEMBER_BATCH } from "../group-members.js";
+import { onWantedIds, takeWantedIds } from "../opaque-ids.js";
 import { fillInSlices, stepPause } from "./slices.js";
 import { callRead } from "../../zalo/reads.js";
 
@@ -216,6 +222,97 @@ export async function fillDeferredNames(
     return { skipped: false, filled, left: still, chats: chatsMoved };
 }
 
+/** Ids one request asks for; how often an id is asked for before a name decides; groups looked at for names per run. */
+const ID_STEP = 50;
+const ASK_TIMES = 2;
+const NAME_GROUPS = 5;
+/** Counted for an id that neither Zalo nor a name told: it is left alone. */
+const GIVEN_UP = 1000;
+/** A group whose members could not be read is read again after this pause, so many times. */
+const NAME_PAUSE_MS = 30 * 60_000;
+const NAME_TRIES = 10;
+/** groupId -> when its members may be read again. */
+const groupRest = new Map();
+
+/**
+ * Find out whose the noted opaque ids are (../opaque-ids.js): Zalo is asked; for one it does not tell, twice, the
+ * members of the group it is tagged in decide, when exactly one of them has the tag's very name. Then it is kept as
+ * matched by name, and Zalo's word replaces it. Otherwise it stays unknown.
+ *
+ * @param {object} api
+ * @param {object} [o]
+ * @param {(m: string) => void} [o.log]
+ * @param {Function} [o.resolveUsers] - opaque ids -> users (a test seam)
+ * @param {(groupId: string) => Promise<{uid: string, name: string}[]>} [o.membersOf] - every member of a group with
+ *   their Zalo name; throws when they are not all known (a test seam)
+ * @param {() => number} [o.now] - a test seam
+ * @returns {Promise<{found: number, byName: number}>}
+ */
+export async function findOpaqueIds(
+    api,
+    {
+        log = () => {},
+        resolveUsers = resolveNonFriendDms,
+        membersOf = (id) => namedMembers(api, id),
+        now = Date.now,
+    } = {},
+) {
+    wantOpaqueIds(takeWantedIds().map((id) => ({ id })));
+    let found = 0;
+    const open = openOpaqueIds({ most: ASK_TIMES, limit: 5000 }).map((r) => r.id);
+    for (let at = 0; at < open.length && !OWN_PACE.resting(); at += ID_STEP) {
+        if (at) await stepPause();
+        const ids = open.slice(at, at + ID_STEP);
+        let answered = false;
+        const users = await resolveUsers(api, ids, log, {
+            names: false,
+            pace: OWN_PACE,
+            onAnswer: () => {
+                answered = true;
+            },
+        });
+        found += rememberOpaqueIds(ids.filter((id) => users.has(id)).map((id) => [id, users.get(id).id]));
+        // A request that failed says nothing of them.
+        if (answered || users.size) askedInVain(ids);
+    }
+    let byName = 0;
+    const groups = new Map();
+    for (const r of openOpaqueIds({ most: ASK_TIMES + NAME_TRIES, limit: 5000 }))
+        if (r.asked >= ASK_TIMES && r.threadId && r.name && !(groupRest.get(r.threadId) > now()))
+            groups.set(r.threadId, [...(groups.get(r.threadId) ?? []), r]);
+    for (const [groupId, tags] of [...groups].slice(0, NAME_GROUPS)) {
+        if (OWN_PACE.resting()) break;
+        const ids = tags.map((t) => t.id);
+        try {
+            const members = await membersOf(groupId);
+            for (const { id, name } of tags) {
+                const same = members.filter((m) => m.name === name);
+                if (same.length === 1) byName += rememberOpaqueIds([[id, same[0].uid]], { byName: true });
+            }
+            groupRest.delete(groupId);
+            askedInVain(ids, GIVEN_UP);
+        } catch (e) {
+            groupRest.set(groupId, now() + NAME_PAUSE_MS);
+            askedInVain(ids);
+            log(`the members of a group could not be read for the names of its tags: ${e?.message || e}`);
+        }
+    }
+    if (found || byName) log(`people named in messages from the phone: ${found} found, ${byName} by their name`);
+    return { found, byName };
+}
+
+/** A group's members with their Zalo names; throws unless every one is known, for a name must be the only one. */
+async function namedMembers(api, groupId) {
+    const { uids, totalMember } = await groupMemberUids(api, groupId);
+    if (!uids.length || uids.length < totalMember) throw new Error("not all members are listed");
+    const { zaloNames } = await fetchMemberNames(api, uids, { batchSize: MEMBER_BATCH });
+    if (zaloNames.size < uids.length) throw new Error("not all members have a known name");
+    return uids.map((uid) => ({ uid, name: zaloNames.get(uid) }));
+}
+
+/** The pause between a reader meeting an unknown id and the request for it: others of the same page join. */
+const ID_SOON_MS = 1000;
+
 /** How long a daemon waits before the first fill-in after it starts, and between two. */
 export const FILL_FIRST_MS = 60_000;
 export const FILL_EVERY_MS = 30 * 60_000;
@@ -235,6 +332,7 @@ export const FILL_AGAIN_MS = LOOKUP_COOL_DOWN_MS + 60_000;
  * @param {number} [o.everyMs]
  * @param {number} [o.againMs]
  * @param {Function} [o.fill] - a test seam
+ * @param {Function} [o.findIds] - a test seam
  * @returns {{stop: () => void}}
  */
 export function startDeferredNames({
@@ -246,8 +344,33 @@ export function startDeferredNames({
     everyMs = FILL_EVERY_MS,
     againMs = FILL_AGAIN_MS,
     fill = fillDeferredNames,
+    findIds = findOpaqueIds,
 }) {
     let timer = null;
+    let idTimer = null;
+    let finding = null;
+    const findOnce = async () => {
+        try {
+            const api = getApi();
+            if (api && isDbOpen()) await findIds(api, { log });
+        } catch (e) {
+            log(`people named in messages from the phone: ${e?.message || e}`);
+        }
+    };
+    // Cleared once it is over, never before it is set: a run without a session ends at once.
+    const ids = () =>
+        (finding ??= findOnce().finally(() => {
+            finding = null;
+        }));
+    onWantedIds(() => {
+        if (idTimer || stopped) return;
+        idTimer = setTimeout(async () => {
+            if (finding) await finding;
+            idTimer = null;
+            await ids();
+        }, ID_SOON_MS);
+        idTimer.unref?.();
+    });
     let stopped = false;
     const run = async () => {
         let wait = everyMs;
@@ -260,6 +383,7 @@ export function startDeferredNames({
         } catch (e) {
             log(`names fill-in failed: ${e?.message || e}`);
         }
+        await ids();
         if (!stopped) plan(wait);
     };
     const plan = (ms) => {
@@ -271,6 +395,8 @@ export function startDeferredNames({
         stop() {
             stopped = true;
             clearTimeout(timer);
+            clearTimeout(idTimer);
+            onWantedIds(null);
         },
     };
 }

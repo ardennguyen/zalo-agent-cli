@@ -292,17 +292,30 @@ export class ZaloApiError extends Error {
 }
 
 /**
- * Whether an error is Zalo's own no, so that what was asked for did not happen. Anything else (a connection that broke,
+ * Whether an error is Zalo's own no, or that of a request that never left (`notSent`, ./kernel/http.js), so that what was
+ * asked for did not happen. Anything else (a connection that broke,
  * no answer in time, a server error, a reply that does not open) leaves open whether Zalo did it.
  *
  * @param {any} err - also one that wraps Zalo's in its `cause`
  * @returns {boolean}
  */
 export function isRefusal(err) {
+    if (neverSent(err)) return true;
     let e = err;
     for (let i = 0; i < 5 && e && !(e instanceof ZaloApiError); i++) e = e.cause;
     if (!(e instanceof ZaloApiError)) return false;
     return e.code !== null || (Number(e.status) >= 400 && Number(e.status) < 500);
+}
+
+/**
+ * Whether the request that failed certainly never left this machine.
+ *
+ * @param {any} err - also one that wraps it in its `cause`
+ * @returns {boolean}
+ */
+export function neverSent(err) {
+    for (let e = err, i = 0; i < 5 && e; i++, e = e.cause) if (e.notSent === true) return true;
+    return false;
 }
 
 /** The QR login was abandoned on purpose (the caller's `abort()`). */

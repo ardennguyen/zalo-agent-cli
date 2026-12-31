@@ -37,7 +37,7 @@
  * zalo.db already holds is left exactly as it is.
  */
 import { untilFree } from "./busy-writes.js";
-import { getMessageById, getMessageForAction, getMessagesAround, getOldestCachedMsgId } from "./db.js";
+import { getMessageById, getMessageForAction, getMessagesAround, getOldestCachedMsgId, readTogether } from "./db.js";
 import { closeHole, holeAbove, holeBelow, holesOf, noteFill, noteRefusal, noteStretch } from "./history-holes.js";
 import { storeHistoryMessage } from "./live-store.js";
 import { classifyServerError, errorCodeOf, errorReason } from "../zalo/errors.js";
@@ -128,7 +128,7 @@ export const AROUND_LIMIT = 50;
 
 /**
  * The cached messages around one of a conversation's, itself included, oldest first. They end at a hole
- * (./history-holes.js), with `hasOlder` or `hasNewer`: what is stored behind it is no neighbor.
+ * (./history-holes.js), one Zalo withholds too, with `hasOlder` or `hasNewer`: what is stored behind it is no neighbor.
  *
  * @param {string} threadId
  * @param {string} msgId
@@ -138,6 +138,10 @@ export const AROUND_LIMIT = 50;
 export function cachedAround(threadId, msgId, limit = AROUND_LIMIT) {
     const row = getMessageForAction(String(msgId));
     if (!row || String(row.threadId) !== String(threadId)) return null;
+    return readTogether(() => aroundOf(threadId, row, limit));
+}
+
+function aroundOf(threadId, row, limit) {
     const older = Math.floor((limit - 1) / 2);
     const newer = limit - 1 - older;
     // One more on each side says whether the conversation goes on there.
@@ -218,7 +222,7 @@ async function fetchAround(api, thread, type, msgId, { limit, cache, onProgress 
         // Still held: nothing of the page is kept, so nothing is noted of it either.
         if (await untilFree({ maxMs: FREE_WAIT_MS })) {
             for (const f of frames) if (storeHistoryMessage(f).stored) added++;
-            noteStretch(thread, ids, held);
+            noteStretch(thread, ids, held, { filtered: got.filtered });
         }
     }
     return {
@@ -366,7 +370,7 @@ export async function fetchOlder(api, threadId, threadType, { now = Date.now(), 
         const goesOn = !ids.length && page.more && BigInt(page.cursor) > BigInt(hole.from.id);
         // Nothing came, or nothing of it may be kept here: Zalo has no more for this place.
         const done = page.filtered || deletedHere || (!smaller && !goesOn);
-        if (done) closeHole(thread, hole);
+        if (done) closeHole(thread, hole, { withheld: page.filtered });
         const left = holesOf(thread).find((h) => h.from.id === hole.from.id);
         olderState.delete(key);
         // The next request starts from the oldest message that came, or where an empty page said to go on.

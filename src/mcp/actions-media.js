@@ -5,12 +5,12 @@
  */
 
 import { z } from "zod";
-import { findMessageByClientId, getCloudItems, getThreadNames } from "../core/db.js";
+import { findMessageByClientId, getCloudItems, getThreadNames, stickerIndexReady } from "../core/db.js";
 import { CLEANUP_WARNING, applyCloudCleanup, planCloudCleanup } from "../core/cloud-plan.js";
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { findGifs } from "../core/gifs.js";
 import { recentStickers } from "../core/recent-stickers.js";
-import { searchStickers, stickerPack, stickerPacks, suggestedStickers } from "../core/stickers.js";
+import { searchStickers, stickerDetails, stickerPack, stickerPacks, suggestedStickers } from "../core/stickers.js";
 
 const MB = 1024 * 1024;
 
@@ -43,7 +43,8 @@ export const STICKER_ACTIONS = {
         run(_a, ctx) {
             const hidden = ctx.hiddenMode?.() === "include" ? [] : (ctx.hidden?.().ids ?? []);
             const recent = recentStickers(ctx.ownId() ?? null, hidden);
-            return { count: recent.length, recent };
+            // Until the index of the stickers sent is built, once per account, some of them may be missing.
+            return { count: recent.length, recent, ...(!stickerIndexReady() && { preparing: true }) };
         },
     },
     pack: {
@@ -53,7 +54,7 @@ export const STICKER_ACTIONS = {
     detail: {
         needs: ["stickerIds"],
         async run(a, { api }) {
-            return { data: (await api.getStickersDetail(a.stickerIds.map(Number))) ?? null };
+            return { data: await stickerDetails(api, a.stickerIds) };
         },
     },
     gifs: {
@@ -73,7 +74,7 @@ export const STICKER_META = {
         .object({
             action: z.enum(Object.keys(STICKER_ACTIONS)).describe("Sticker operation"),
             keyword: z.string().min(1).max(100).optional().describe("search, suggest, gifs: keyword"),
-            details: z.boolean().optional().describe("search: add categoryId, type, url"),
+            details: z.boolean().optional().describe("search: add categoryId, type, url, motion"),
             stickerIds: z.array(z.string().min(1)).min(1).max(50).optional().describe("detail: ids from search"),
             packId: z.string().min(1).optional().describe("pack: from packs"),
             offset: z.number().int().min(0).optional().describe("gifs: the last `nextOffset`"),
@@ -138,8 +139,7 @@ function bytesText(n) {
 }
 
 /** A cleanup plan from the local index, with the filters 'plan' and 'apply' share (as `cloud plan` / `apply`). */
-function planOf(a, ctx) {
-    const index = openIndex();
+function planOf(a, ctx, index = openIndex()) {
     return planCloudCleanup({
         rows: index.rows,
         ownId: ctx.ownId(),
@@ -183,11 +183,20 @@ function openIndex() {
     return { rows, nameOf: (id) => names.get(String(id))?.name ?? null, savedLocally };
 }
 
+/** The index as a read shows it: without the account's hidden chats, unless the deployment shows them. */
+function shownIndex(ctx) {
+    const index = openIndex();
+    if (!ctx.hidden || ctx.hiddenMode?.() === "include") return { ...index, left: false };
+    const rows = index.rows.filter((r) => !ctx.hidden().isHidden(r.threadId));
+    return { ...index, rows, left: rows.length < index.rows.length };
+}
+const HIDDEN_LEFT_OUT = "Items of hidden chats are left out here; apply covers them too (its dryRun shows them).";
+
 /** The action table; see src/mcp/action-tool.js for what a row holds. */
 export const CLOUD_ACTIONS = {
     summary: {
         async run(a, ctx) {
-            const index = openIndex();
+            const index = shownIndex(ctx);
             const r = planCloudCleanup({
                 rows: index.rows,
                 ownId: ctx.ownId(),
@@ -201,14 +210,22 @@ export const CLOUD_ACTIONS = {
                 byConversation: a.top ? r.byConversation.slice(0, a.top) : r.byConversation,
                 e2eeItems: r.excluded.e2ee,
                 ...(r.matched + r.excluded.e2ee === 0 && {
-                    note: "The local zCloud index is empty: zalo_sync stage 'cloud' fills it.",
+                    note: index.left
+                        ? HIDDEN_LEFT_OUT
+                        : "The local zCloud index is empty: zalo_sync stage 'cloud' fills it.",
                 }),
             };
         },
     },
     plan: {
         async run(a, ctx) {
-            return { warning: CLEANUP_WARNING, generatedAt: new Date().toISOString(), ...planOf(a, ctx) };
+            const index = shownIndex(ctx);
+            return {
+                warning: CLEANUP_WARNING,
+                generatedAt: new Date().toISOString(),
+                ...planOf(a, ctx, index),
+                ...(index.left && { note: HIDDEN_LEFT_OUT }),
+            };
         },
     },
     apply: {

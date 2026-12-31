@@ -1564,14 +1564,14 @@ describe("wire: waiting for the upload's URL (bounded, never forever)", () => {
     });
 
     it("a chunk that never answers fails the send instead of holding it forever", { timeout: 15000 }, async () => {
-        // The kernel's request timeout is AbortSignal.timeout(def.timeoutMs): record what each request asks for,
+        // The kernel's request timeout is a timer of def.timeoutMs: record what each request asks for,
         // and make a chunk's 60 s a few real milliseconds. Red (the test times out, or the assertion on `asked`
         // fails) when the chunk endpoint has no timeout, as a multipart call otherwise has none.
-        const realTimeout = AbortSignal.timeout;
+        const realTimeout = globalThis.setTimeout;
         const asked = [];
-        AbortSignal.timeout = (ms) => {
+        globalThis.setTimeout = (fn, ms, ...rest) => {
             asked.push(ms);
-            return realTimeout.call(AbortSignal, ms === CHUNK_TIMEOUT_MS ? 30 : ms);
+            return realTimeout(fn, ms === CHUNK_TIMEOUT_MS ? 30 : ms, ...rest);
         };
         let rec;
         try {
@@ -1584,7 +1584,7 @@ describe("wire: waiting for the upload's URL (bounded, never forever)", () => {
                 replies: replies(),
             });
         } finally {
-            AbortSignal.timeout = realTimeout;
+            globalThis.setTimeout = realTimeout;
         }
         assert.ok(asked.includes(CHUNK_TIMEOUT_MS), `the chunk asked for ${CHUNK_TIMEOUT_MS} ms (asked: ${asked})`);
         assert.notEqual(rec.error, null, "the send failed");

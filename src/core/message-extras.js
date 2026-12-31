@@ -9,11 +9,13 @@
 import { albumOf } from "./album.js";
 import { forwardedReference, parseRawData } from "./cached-message.js";
 import { getMessageForAction, getReactionTotals, getReminderById } from "./db.js";
+import { wantId } from "./opaque-ids.js";
 import { mediaPlainSize } from "./keystore/media-seal.js";
 import { isLineStyle } from "../zalo/format/ranges.js";
 import { zaloToMarkdown } from "../zalo/format/to-markdown.js";
 import { URGENCY_LEVELS } from "../zalo/format/urgency.js";
 import { NO_BORDER_LAYOUT } from "../zalo/custom/pin.js";
+import { motionField } from "./sticker-motion.js";
 import { starredAt } from "./stars.js";
 import { jpegTwinUrl } from "../utils/jpeg-twin.js";
 import { preParse } from "../zalo/kernel/json-ids.js";
@@ -104,7 +106,8 @@ function stylesOf(raw, text) {
 
 /**
  * The mentions of a cached text (`userId` "-1": @All), as ranges on the text the row holds, moved as the styles are. A
- * range outside the text is left out. `userId` is null where the record names the person by no readable id.
+ * range outside the text is left out. `userId` is null while it is not known whom the record names (the phone's own id
+ * of a person, ./opaque-ids.js): the tag is there, the person is not.
  *
  * @param {object} raw - the row's record
  * @param {string} text - the text the reader gets
@@ -116,12 +119,13 @@ export function mentionRanges(raw, text) {
     const sent = typeof raw.content === "string" ? raw.content : (raw.content?.title ?? att?.title);
     const from = typeof sent === "string" && sent ? textStart(sent, text) : 0;
     if (from === null) return [];
+    const userOf = (uid) => {
+        if (/^(-1|\d+)$/.test(String(uid ?? ""))) return String(uid);
+        wantId(uid);
+        return null;
+    };
     return raw.mentions
-        .map((m) => ({
-            start: Number(m?.pos) - from,
-            len: Number(m?.len),
-            userId: /^(-1|\d+)$/.test(String(m?.uid ?? "")) ? String(m.uid) : null,
-        }))
+        .map((m) => ({ start: Number(m?.pos) - from, len: Number(m?.len), userId: userOf(m?.uid) }))
         .filter((m) => Number.isInteger(m.start) && Number.isInteger(m.len))
         .filter((m) => m.start >= 0 && m.len > 0 && m.start + m.len <= text.length);
 }
@@ -357,6 +361,7 @@ function fileOf(att, params, sentAt) {
 function contactOf(raw, att) {
     const about = objectOf(att.description);
     const given = raw.content && typeof raw.content === "object" ? raw.content.params : att.params;
+    wantId(given);
     return {
         userId: typeof given === "string" ? idOf(given) : null,
         name: textOf(att.title),
@@ -547,7 +552,7 @@ export function addDetails(m, row) {
 
 /**
  * A cached message's extra fields: `voice` (`url`, what `voice-to-text` takes, `duration` and `wave` as Zalo sent them),
- * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back), `styles`,
+ * `fileSize` in bytes (Zalo's, else the downloaded file's), `sticker` (what sends it back, and its `motion` when known: ./sticker-motion.js), `styles`,
  * `markdown` (a styled text with its lists and styles written in), `mentions`, `album` and `phoneCall`; `forwarded` (true), `urgency` (`important` or `urgent`), `countUnread` (false
  * when Zalo does not count it as unread), `expiresAt` (epoch ms: Zalo hides the message from then on), `undecryptable`
  * (true: encrypted, stored without its text), and what a line of the board is about: `poll` ({@link pollOf}), `note`
@@ -579,7 +584,7 @@ export function messageExtras(row) {
         Number(att?.size) || (SIZED_KINDS.has(att?.kind) && row.localPath ? Number(mediaPlainSize(row.localPath)) : 0);
     if (size > 0) out.fileSize = size;
     const sticker = stickerOfRow(row);
-    if (sticker) out.sticker = sticker;
+    if (sticker) out.sticker = { ...sticker, ...motionField(sticker.stickerId) };
     const styles = stylesOf(raw, row.text);
     if (styles.length) {
         out.styles = styles;

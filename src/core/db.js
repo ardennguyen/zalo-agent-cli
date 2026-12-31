@@ -7,6 +7,7 @@ import { albumOf } from "./album.js";
 import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
+import { OPAQUE_ID, idPairs, opaqueIdsIn, underLive } from "./opaque-ids.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
 import { readStorageFile } from "./keystore/config.js";
 import {
@@ -70,6 +71,9 @@ const HAS_MENTIONS_EXPR = `instr(COALESCE(raw_data, ''), '"mentions":[{') > 0`;
 const HAS_URGENCY_EXPR = `instr(COALESCE(raw_data, ''), '"urgency":') > 0`;
 const ASKS_EXPR = `(${HAS_MENTIONS_EXPR} OR ${HAS_URGENCY_EXPR})`;
 const SQL_INTEGER_MAX = 2n ** 63n - 1n;
+/** Ids as one parameter, which `json_each` reads as rows. */
+const idList = (ids) => JSON.stringify([...new Set([...ids].map(String))]);
+
 /** A message id as an SQLite integer (a longer one: the largest there is, as CAST gives). */
 const sqlInteger = (id) => {
     const n = BigInt(id);
@@ -388,6 +392,19 @@ function openAndUpgrade(dbPath, freeFirst) {
       unreadMarkedAt INTEGER,
       updatedAt INTEGER
     );
+
+    -- Whose the ids of the phone's copies are (./opaque-ids.js). uid NULL: to be found out; asked: how often Zalo was
+    -- asked in vain; byName: Zalo did not tell, a group had one member of the tag's name. threadId, name: where a
+    -- message tags them, and as whom.
+    CREATE TABLE IF NOT EXISTS opaque_ids (
+      id TEXT PRIMARY KEY,
+      uid TEXT,
+      asked INTEGER NOT NULL DEFAULT 0,
+      byName INTEGER NOT NULL DEFAULT 0,
+      threadId TEXT,
+      name TEXT
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_opaque_ids_open ON opaque_ids(asked) WHERE uid IS NULL;
 
     CREATE INDEX IF NOT EXISTS idx_reactions_msg ON reactions(msgId);
     CREATE INDEX IF NOT EXISTS idx_reactions_msg_user ON reactions(msgId, userId);
@@ -980,6 +997,17 @@ export function clearSyncState(key) {
     return db.prepare("DELETE FROM sync_state WHERE key = ?").run(key);
 }
 
+/**
+ * The keys of `sync_state` that begin so.
+ *
+ * @param {string} prefix - a fixed one of ours
+ * @returns {string[]}
+ */
+export function syncStateKeys(prefix) {
+    if (!db) throw new Error("Database not initialized");
+    return db.prepare("SELECT key FROM sync_state WHERE key GLOB ? || '*'").pluck().all(prefix);
+}
+
 /** Record a window of time we may have missed messages in (reason: e.g.
  * "startup-gap", "reconnect-gap", "manual"). Returns the new gap's id. */
 export function recordSyncGap(fromTs, toTs, reason) {
@@ -1160,6 +1188,22 @@ export function runExclusive(fn) {
     else db.transaction(fn).exclusive();
 }
 
+/**
+ * Run a synchronous piece of reading in one read transaction. A statement outside one locks the file, looks whether
+ * somebody changed it, and unlocks it: on a network file system that is several requests to the server, so a thousand
+ * statements hold the event loop for seconds. Together they do it once, and see one state of the database.
+ *
+ * Keep it short: in a rollback journal a writer (another process, a worker) waits as long as it lasts. Work over many
+ * rows goes through ./read-slices.js. Inside a transaction already begun, or without a database, `fn` just runs.
+ *
+ * @template T
+ * @param {() => T} fn - synchronous; it only reads (a write in it ends the transaction first, and goes in by itself)
+ * @returns {T}
+ */
+export function readTogether(fn) {
+    return db?.open ? busyWaits.read(fn) : fn();
+}
+
 /** The short waits of this connection's writes (./busy-wait.js). @type {ReturnType<typeof installBusyWaits>|null} */
 let busyWaits = null;
 /** What {@link limitBusyWaits} was last asked for (ms); null: no limit. */
@@ -1217,6 +1261,7 @@ export function fillOpaqueSender(opaqueId, uid, name, { limit } = {}) {
     if (!db) throw new Error("Database not initialized");
     if (!/^[1-9][0-9]*$/.test(String(uid)) || !/[^0-9]/.test(String(opaqueId))) return 0;
     assertLeaseCurrent();
+    rememberOpaqueIds([[opaqueId, uid]]);
     const params = { uid: String(uid), name: String(name || ""), opaque: String(opaqueId) };
     const set = `UPDATE messages SET senderId = @uid,
                senderName = CASE WHEN COALESCE(senderName, '') = '' THEN @name ELSE senderName END`;
@@ -1479,8 +1524,10 @@ export function insertMessage(msg) {
         }
     }
 
-    const raw_data =
-        typeof msg.raw_data === "object" && msg.raw_data !== null ? JSON.stringify(msg.raw_data) : msg.raw_data;
+    const beside = msg.type === "deleted" ? { record: rawObj } : besideStored(msg, rawObj);
+    const record = beside.record;
+    msg = { ...msg, ...beside.columns };
+    const raw_data = record ? JSON.stringify(record) : msg.raw_data;
     if (rawObj?.undecryptable === true) noteUnreadable(msg.msgId, msg.timestamp);
 
     return stmt.run({
@@ -1497,6 +1544,215 @@ export function insertMessage(msg) {
         has_attachment: msg.has_attachment ? 1 : 0,
         msgStatus: inheritedStatus,
     });
+}
+
+/**
+ * The record a message is stored with when it is stored already: the phone's copy does not take away what the live one
+ * says, in the record or in the columns beside it. The two together also tell whose the copy's ids are.
+ *
+ * @returns {{record: object|null, columns?: object}} `columns`: what the stored row keeps
+ */
+function besideStored(msg, raw) {
+    if (!raw || !(raw.src === "sync-v2" || raw.src === "listen")) return { record: raw };
+    const row = db
+        .prepare("SELECT senderId, text, type, timestamp, has_attachment, raw_data FROM messages WHERE msgId = ?")
+        .get(String(msg.msgId));
+    if (!row || row.type === "deleted") return { record: raw };
+    let stored;
+    try {
+        stored = JSON.parse(row.raw_data);
+    } catch {
+        return { record: raw }; // an old record, or none
+    }
+    learnIds({ senderId: row.senderId, raw: stored }, { senderId: msg.senderId, raw });
+    if (raw.src !== "sync-v2") return { record: raw };
+    const record = underLive(stored, raw);
+    return record === raw ? { record } : { record, columns: keptColumns(row, msg) };
+}
+
+/** The columns of a stored row that a copy says nothing for: no text (or only its kind, "[photo]"), no known type. */
+function keptColumns(row, msg) {
+    const says = (text) => Boolean(text) && !/^\[\w+\]$/.test(text);
+    const wordless = !says(msg.text) && Boolean(row.text);
+    const typeless = !msg.type || /^type_/.test(msg.type) || (!says(msg.text) && !msg.has_attachment);
+    return {
+        ...(wordless && { text: row.text }),
+        ...(typeless && row.type && { type: row.type }),
+        ...(!(Number(msg.timestamp) > 0) && row.timestamp && { timestamp: row.timestamp }),
+        ...(row.has_attachment && { has_attachment: 1 }),
+    };
+}
+
+/** Keep whose the opaque ids of a message are, when two records of it say so ({@link rememberOpaqueIds}). */
+function learnIds(a, b) {
+    const sender = idPairs({ quote: { ownerId: a.senderId } }, { quote: { ownerId: b.senderId } });
+    const pairs = [...sender, ...idPairs(a.raw, b.raw)];
+    if (pairs.length) rememberOpaqueIds(pairs);
+}
+
+/** User ids by opaque id, of the open database: what was looked up before. */
+let knownIds = { gen: -1, map: new Map() };
+
+/**
+ * The user id an opaque id stands for, or null while it is not known.
+ *
+ * @param {string} id
+ * @returns {string|null}
+ */
+export function userOfOpaqueId(id) {
+    if (!db) return null;
+    if (knownIds.gen !== dbGeneration || knownIds.map.size > 50_000) knownIds = { gen: dbGeneration, map: new Map() };
+    const known = knownIds.map.get(id);
+    if (known) return known;
+    let row;
+    try {
+        row = db.prepare("SELECT uid, byName FROM opaque_ids WHERE id = ?").get(id);
+    } catch {
+        return null; // a database opened to be read only, before this table was made
+    }
+    // One told by a name alone may be put right later, by another thread too: it is read each time.
+    if (row?.uid && !row.byName) knownIds.map.set(id, row.uid);
+    return row?.uid || null;
+}
+
+/**
+ * Remember whose opaque ids are. What Zalo said is never changed; what only a name told is, by what Zalo says.
+ *
+ * @param {Iterable<[string, string]>} pairs - opaque id, user id; others are left out
+ * @param {{byName?: boolean}} [o] - told by a name alone
+ * @returns {number} how many were not known
+ */
+export function rememberOpaqueIds(pairs, { byName = false } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    const has = db.prepare("SELECT 1 FROM opaque_ids WHERE id = ? AND uid IS NOT NULL AND byName <= ?");
+    const fresh = [...pairs].filter(
+        ([id, uid]) => OPAQUE_ID.test(String(id)) && /^[1-9]\d*$/.test(String(uid)) && !has.get(id, byName ? 1 : 0),
+    );
+    if (!fresh.length) return 0;
+    const put = db.prepare(
+        `INSERT INTO opaque_ids (id, uid, byName) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET uid = excluded.uid, byName = excluded.byName`,
+    );
+    runInTransaction(() => {
+        for (const [id, uid] of fresh) {
+            put.run(id, String(uid), byName ? 1 : 0);
+            knownIds.map.delete(id);
+        }
+    });
+    return fresh.length;
+}
+
+/**
+ * Note ids to find out ({@link openOpaqueIds}); one that is known stays as it is. One noted without the conversation and
+ * the name it is tagged by gets them when they come together, and is otherwise left as it is.
+ *
+ * @param {{id: string, threadId?: string|null, name?: string|null}[]} ids
+ */
+export function wantOpaqueIds(ids) {
+    if (!db) throw new Error("Database not initialized");
+    const noted = db.prepare("SELECT uid, threadId, name FROM opaque_ids WHERE id = ?");
+    const fresh = ids.filter(({ id, threadId, name }) => {
+        if (!OPAQUE_ID.test(id)) return false;
+        const row = noted.get(id);
+        return !row || Boolean(!row.uid && threadId && name && !(row.threadId && row.name));
+    });
+    if (!fresh.length) return;
+    const put = db.prepare(
+        `INSERT INTO opaque_ids (id, threadId, name) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET threadId = excluded.threadId, name = excluded.name
+         WHERE uid IS NULL AND (threadId IS NULL OR name IS NULL) AND excluded.name IS NOT NULL`,
+    );
+    runInTransaction(() => {
+        for (const { id, threadId, name } of fresh) put.run(id, threadId ?? null, name ?? null);
+    });
+}
+
+/**
+ * The ids to find out, those asked for least first.
+ *
+ * @param {{most: number, limit: number}} o - `most`: asked for fewer times than this
+ * @returns {{id: string, asked: number, threadId: string|null, name: string|null}[]}
+ */
+export function openOpaqueIds({ most, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "SELECT id, asked, threadId, name FROM opaque_ids WHERE uid IS NULL AND asked < ? ORDER BY asked LIMIT ?",
+        )
+        .all(most, limit);
+}
+
+/**
+ * Zalo was asked for these and did not tell.
+ *
+ * @param {string[]} ids
+ * @param {number} [times] - counted as so many
+ */
+export function askedInVain(ids, times = 1) {
+    if (!db) throw new Error("Database not initialized");
+    const put = db.prepare("UPDATE opaque_ids SET asked = asked + ? WHERE id = ? AND uid IS NULL");
+    runInTransaction(() => {
+        for (const id of ids) put.run(times, id);
+    });
+}
+
+/** Whether the ids of the messages stored before were all noted ({@link noteStoredOpaqueIds}). */
+export const storedOpaqueIdsNoted = () => getSyncState("opaqueIdsNoted") === "1";
+
+/**
+ * Note the ids of the messages stored before this table was there, a step at a time, in the index builder's thread
+ * (./search-index-worker.js): of those that tag somebody, which their index names without reading the others. The
+ * author of a quote elsewhere is noted when it is read.
+ *
+ * @param {{rows?: number}} [o] - messages read in one step
+ * @returns {boolean} whether more is to do
+ */
+export function noteStoredOpaqueIds({ rows = 200 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (storedOpaqueIdsNoted()) return false;
+    const [thread, after] = JSON.parse(getSyncState("opaqueIdsCursor") ?? "[null,0]");
+    const page = thread
+        ? db
+              .prepare(
+                  `SELECT ${COUNTED_ID_EXPR} AS n, raw_data FROM messages
+                   WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND ${HAS_MENTIONS_EXPR} ORDER BY n LIMIT ?`,
+              )
+              .safeIntegers()
+              .all(thread, BigInt(after), rows)
+        : [];
+    const found = [];
+    for (const { raw_data } of page) {
+        let raw;
+        try {
+            raw = JSON.parse(raw_data);
+        } catch {
+            continue;
+        }
+        const words = typeof raw.content === "string" ? raw.content : raw.attachments?.[0]?.title;
+        const names = new Map();
+        for (const m of raw.mentions ?? []) {
+            const tag = typeof words === "string" ? words.slice(Number(m?.pos), Number(m?.pos) + Number(m?.len)) : "";
+            if (tag.startsWith("@") && tag.length > 1) names.set(m.uid, tag.slice(1));
+        }
+        for (const id of opaqueIdsIn(raw)) found.push({ id, threadId: thread, name: names.get(id) });
+    }
+    runInTransaction(() => {
+        wantOpaqueIds(found);
+        if (page.length === rows) {
+            setSyncState("opaqueIdsCursor", JSON.stringify([thread, String(page.at(-1).n)]));
+            return;
+        }
+        const next = db
+            .prepare(`SELECT MIN(threadId) FROM messages WHERE threadId > ? AND ${HAS_MENTIONS_EXPR}`)
+            .pluck()
+            .get(thread ?? "");
+        if (next) setSyncState("opaqueIdsCursor", JSON.stringify([next, "0"]));
+        else {
+            setSyncState("opaqueIdsNoted", "1");
+            clearSyncState("opaqueIdsCursor");
+        }
+    });
+    return !storedOpaqueIdsNoted();
 }
 
 /** Remember that a message was stored without its text. */
@@ -1548,6 +1804,8 @@ export function insertMessageIfAbsent(msg) {
     if (belowFloor(msg)) return { changes: 0, belowRetentionFloor: true };
     if (belowDeleteMarker(msg?.threadId, msg?.timestamp)) return { changes: 0, belowDeleteMarker: true };
     if (removedForMe(msg?.msgId)) return { changes: 0, removedForMe: true };
+    // The stored row stays, but the two may tell whose its ids are.
+    if (msg?.raw_data && typeof msg.raw_data === "object") besideStored(msg, { ...msg.raw_data, src: "listen" });
 
     const stmt = db.prepare(`
     INSERT INTO messages (msgId, threadId, senderId, senderName, text, text_norm, timestamp, type, raw_data, localPath, has_attachment, msgStatus)
@@ -1694,6 +1952,23 @@ export function* newestMessages(threadId, first = 1, page = 20) {
 }
 
 /**
+ * The newest cached message of each of some conversations, in one statement.
+ *
+ * @param {Iterable<string>} threadIds
+ * @returns {Map<string, object>} those that have one
+ */
+export function newestMessagesOf(threadIds) {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db
+        .prepare(
+            `SELECT m.* FROM json_each(?) AS j CROSS JOIN messages AS m ON m.rowid =
+               (SELECT rowid FROM messages WHERE threadId = j.value ORDER BY timestamp DESC, msgId DESC LIMIT 1)`,
+        )
+        .all(idList(threadIds));
+    return new Map(rows.map((r) => [String(r.threadId), r]));
+}
+
+/**
  * A thread's cached messages in a time window, oldest first, one page at a time (bug-reports #5: a date range instead
  * of paging back 200 at a time to reach one day).
  *
@@ -1769,6 +2044,20 @@ export function getAllMessagesInRange(threadId, { since = null, until = null, ca
 export function getMessageById(msgId) {
     if (!db) throw new Error("Database not initialized");
     return db.prepare("SELECT * FROM messages WHERE msgId = ?").get(String(msgId)) || null;
+}
+
+/**
+ * The conversations of some messages, in one statement and without reading the rows' content.
+ *
+ * @param {Array<string|number>} msgIds
+ * @returns {Map<string, string>} msgId -> threadId, for the messages known here
+ */
+export function getThreadsOfMessages(msgIds) {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db
+        .prepare("SELECT msgId, threadId FROM messages WHERE msgId IN (SELECT value FROM json_each(?))")
+        .all(idList(msgIds));
+    return new Map(rows.filter((r) => r.threadId).map((r) => [String(r.msgId), String(r.threadId)]));
 }
 
 /**
@@ -2105,6 +2394,128 @@ export function galleryRows({ threadId, kind, senderId, since = null, until = nu
         if (rows.length >= limit) break;
     }
     return { rows, last: placeOf(last), more: rows.length >= limit || walked.length >= GALLERY_WALK_ROWS };
+}
+
+/** What may be a sticker or a GIF, by the message's own fields; `p`: the row. A picture sent as a sticker names a webp. */
+const STICKER_TYPES = Object.freeze(["sticker", "gif", "photo"]);
+const mayBeSticker = (p) =>
+    `(${p}.type IN ('sticker', 'gif') OR (${p}.type = 'photo' AND instr(${p}.raw_data, 'webp') > 0))`;
+const stickerEntries = (p, from) =>
+    `SELECT COALESCE(${p}.senderId, ''), ${p}.type = 'photo', COALESCE(${p}.timestamp, 0), ${p}.msgId ${from} ` +
+    `${p}.msgId IS NOT NULL ` +
+    `AND ${mayBeSticker(p)}`;
+let stickerIndexGen = -1;
+
+/**
+ * Whether the index of the stickers and GIFs each person sent is there: as {@link galleryIndexReady}, built beside a
+ * daemon.
+ *
+ * @returns {boolean}
+ */
+export function stickerIndexReady() {
+    if (!db) return false;
+    if (stickerIndexGen === dbGeneration) return true;
+    if (String(getSyncState("stickerIndexReady")) !== "1") return false;
+    stickerIndexGen = dbGeneration;
+    return true;
+}
+
+/**
+ * Build the index of the stickers and GIFs by who sent them and when, a step at a time, as {@link buildGalleryIndex}: a
+ * table with triggers, then the messages that were there. Only the stickers, GIFs and pictures are read, by the index
+ * of the types. Without it the last stickers an account sent took a read of every message it ever sent.
+ *
+ * @param {{sliceRows?: number}} [o] - messages read in one step
+ * @returns {boolean} whether more is to do
+ */
+export function buildStickerIndex({ sliceRows = 200 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (stickerIndexReady()) return false;
+    const at = /^(\d+):(\d+)$/.exec(getSyncState("stickerIndexCursor") ?? "");
+    if (!at) {
+        const remove =
+            "DELETE FROM message_stickers WHERE senderId = COALESCE(old.senderId, '') AND picture = (old.type = 'photo') " +
+            "AND timestamp = COALESCE(old.timestamp, 0) AND msgId = old.msgId;";
+        const add =
+            remove.replaceAll("old.", "new.") + ` INSERT INTO message_stickers ${stickerEntries("new", "WHERE")};`;
+        const changed = ["senderId", "timestamp", "msgId", "type", "raw_data"];
+        db.transaction(() => {
+            db.exec(`
+                CREATE TABLE IF NOT EXISTS message_stickers (
+                    senderId TEXT NOT NULL, picture INTEGER NOT NULL, timestamp INTEGER NOT NULL, msgId TEXT NOT NULL,
+                    PRIMARY KEY (senderId, picture, timestamp, msgId)
+                ) WITHOUT ROWID;
+                CREATE TRIGGER IF NOT EXISTS message_stickers_ai AFTER INSERT ON messages
+                WHEN ${mayBeSticker("new")} BEGIN ${add} END;
+                CREATE TRIGGER IF NOT EXISTS message_stickers_ad AFTER DELETE ON messages
+                WHEN ${mayBeSticker("old")} BEGIN ${remove} END;
+                CREATE TRIGGER IF NOT EXISTS message_stickers_au AFTER UPDATE OF ${changed.join(", ")} ON messages
+                WHEN (${mayBeSticker("old")} OR ${mayBeSticker("new")})
+                    AND (${changed.map((c) => `old.${c} IS NOT new.${c}`).join(" OR ")})
+                BEGIN ${remove} ${add} END;
+            `);
+            setSyncState("stickerIndexCursor", "0:0");
+        }).immediate();
+        return true;
+    }
+    const [type, after] = [Number(at[1]), Number(at[2])];
+    if (type >= STICKER_TYPES.length) {
+        setSyncState("stickerIndexReady", "1");
+        return false;
+    }
+    const ids = db
+        .prepare("SELECT rowid AS id FROM messages WHERE type = ? AND rowid > ? ORDER BY rowid LIMIT ?")
+        .all(STICKER_TYPES[type], after, sliceRows)
+        .map((r) => r.id);
+    const some = JSON.stringify(ids);
+    const from = "FROM json_each(?) AS j CROSS JOIN messages AS m ON m.rowid = j.value WHERE";
+    // Read before the lock is taken, as the gallery's.
+    if (ids.length) db.prepare(`SELECT COUNT(*) FROM (${stickerEntries("m", from)})`).get(some);
+    db.transaction(() => {
+        if (ids.length) db.prepare(`INSERT OR REPLACE INTO message_stickers ${stickerEntries("m", from)}`).run(some);
+        setSyncState("stickerIndexCursor", ids.length < sliceRows ? `${type + 1}:0` : `${type}:${ids.at(-1)}`);
+    }).immediate();
+    return true;
+}
+
+/** Rows read at a time by {@link sentStickerRows}. */
+const STICKER_PAGE = 12;
+
+/**
+ * The cached messages of one sender that may be a sticker or a GIF, newest first, read a few at a time: the stickers and
+ * GIFs, or the pictures, of which few are one, so that they take no place from the others. Until their index is built
+ * ({@link buildStickerIndex}, {@link stickerIndexReady}) only those among the last stored ones of all senders are found.
+ *
+ * @param {string} senderId
+ * @param {{pictures: boolean, most: number}} o - `most`: how many at most
+ * @returns {Generator<object>}
+ */
+export function* sentStickerRows(senderId, { pictures, most }) {
+    if (!db) throw new Error("Database not initialized");
+    const sender = String(senderId);
+    if (!stickerIndexReady()) {
+        const last = db.prepare("SELECT * FROM messages WHERE type = ? ORDER BY rowid DESC LIMIT ?");
+        const rows = STICKER_TYPES.filter((t) => (t === "photo") === pictures)
+            .flatMap((t) => last.all(t, most))
+            .filter((m) => String(m.senderId) === sender);
+        yield* rows.sort((a, b) => b.timestamp - a.timestamp || (a.msgId < b.msgId ? 1 : -1)).slice(0, most);
+        return;
+    }
+    // The message has the last word, as in galleryRows.
+    const page = db.prepare(
+        `SELECT m.*, s.timestamp AS at FROM message_stickers AS s CROSS JOIN messages AS m ON m.msgId = s.msgId
+         WHERE s.senderId = ? AND s.picture = ? AND s.timestamp <= ? AND (s.timestamp < ? OR s.msgId < ?)
+         AND m.senderId = s.senderId AND ${mayBeSticker("m")} ORDER BY s.timestamp DESC, s.msgId DESC LIMIT ?`,
+    );
+    let from = [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, ""];
+    for (let left = most; left > 0; left -= STICKER_PAGE) {
+        const rows = page.all(sender, pictures ? 1 : 0, ...from, STICKER_PAGE);
+        for (const { at, ...row } of rows.slice(0, left)) {
+            yield row;
+            from = [at, at, String(row.msgId)];
+        }
+        if (rows.length < STICKER_PAGE) return;
+    }
 }
 
 /** How many rows still have a text and no fold. */
@@ -3672,18 +4083,18 @@ export function removeReminder(reminderId, threadIds) {
 }
 
 /**
- * The conversations the cache knows a poll or a reminder in (none when it does not know it). MCP per-agent privacy
+ * The conversations the cache knows a poll, a note or a reminder in (none when it does not know it). MCP per-agent privacy
  * checks them for a call that gives only the poll's or the reminder's id.
  *
- * @param {"poll"|"reminder"} kind
+ * @param {"poll"|"note"|"reminder"} kind
  * @param {string|number} itemId
  * @returns {string[]}
  */
 export function getBoardThreadsOf(kind, itemId) {
     if (!db) throw new Error("Database not initialized");
     const sql =
-        kind === "poll"
-            ? "SELECT DISTINCT threadId FROM board_items WHERE boardType = 3 AND itemId = ?"
+        kind !== "reminder"
+            ? `SELECT DISTINCT threadId FROM board_items WHERE boardType = ${kind === "poll" ? 3 : 1} AND itemId = ?`
             : "SELECT DISTINCT threadId FROM reminders WHERE reminderId = ?";
     return db
         .prepare(sql)
@@ -4702,6 +5113,20 @@ export function getDbGeneration() {
     return dbGeneration;
 }
 
+/**
+ * {@link getConvState} for some conversations, in one statement.
+ *
+ * @param {Iterable<string>} threadIds
+ * @returns {Map<string, object>} those that have any
+ */
+export function getConvStatesOf(threadIds) {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db
+        .prepare("SELECT c.* FROM json_each(?) AS j CROSS JOIN conv_state AS c ON c.threadId = j.value")
+        .all(idList(threadIds));
+    return new Map(rows.map((r) => [String(r.threadId), r]));
+}
+
 /** Conversation state for one thread, or every thread that has any. */
 export function getConvState(threadId = null) {
     if (!db) throw new Error("Database not initialized");
@@ -4763,29 +5188,29 @@ export function recordReadWatermark({ threadId, msgId, ts }) {
  */
 export function getReadStates(threadIds, ownId) {
     if (!db) throw new Error("Database not initialized");
-    const state = db.prepare(
-        "SELECT threadId, lastReadMsgId, lastReadTs, unreadMarked FROM conv_state WHERE threadId = ?",
+    // One statement for all of them. The index idx_messages_unread alone answers the count: no message is read (nor
+    // decrypted) for it. A CAST of a larger id than SQLite's integers hold gives the largest of them; the `+` takes its type away,
+    // without which SQLite would read every entry of the conversation and not only those after the mark.
+    const known = "c.lastReadMsgId GLOB '[0-9]*' AND c.lastReadMsgId NOT GLOB '*[^0-9]*'";
+    const rows = db
+        .prepare(
+            `SELECT c.threadId, c.unreadMarked, ${known} AS known, c.lastReadMsgId, c.lastReadTs,
+               CASE WHEN ${known} THEN (SELECT COUNT(*) FROM messages WHERE threadId = c.threadId
+                 AND ${COUNTED_ID_EXPR} > +CAST(c.lastReadMsgId AS INTEGER) AND COALESCE(senderId, '') != ?) END AS n
+             FROM json_each(?) AS j CROSS JOIN conv_state AS c ON c.threadId = j.value`,
+        )
+        .all(String(ownId ?? ""), idList(threadIds));
+    return new Map(
+        rows.map((r) => [
+            String(r.threadId),
+            {
+                lastReadMsgId: r.known ? r.lastReadMsgId : null,
+                lastReadTs: r.known ? r.lastReadTs : null,
+                unreadMarked: Boolean(r.unreadMarked),
+                unreadAfter: r.known ? r.n : null,
+            },
+        ]),
     );
-    // The index idx_messages_unread alone answers this: no message is read (nor decrypted) to be counted.
-    const after = db.prepare(
-        `SELECT COUNT(*) AS n FROM messages
-     WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND COALESCE(senderId, '') != ?`,
-    );
-    const out = new Map();
-    for (const threadId of threadIds) {
-        const row = state.get(String(threadId));
-        if (!row) continue;
-        const known = /^\d+$/.test(row.lastReadMsgId ?? "");
-        out.set(String(threadId), {
-            lastReadMsgId: known ? row.lastReadMsgId : null,
-            lastReadTs: known ? row.lastReadTs : null,
-            unreadMarked: Boolean(row.unreadMarked),
-            unreadAfter: known
-                ? after.get(String(threadId), sqlInteger(row.lastReadMsgId), String(ownId ?? "")).n
-                : null,
-        });
-    }
-    return out;
 }
 
 /**
@@ -4963,9 +5388,16 @@ export function getDisplayName(userId) {
     return preferredNameFor(id) ?? getStoredName(id);
 }
 
+/** How many of a sender's messages {@link getStoredName} reads for a name; conversations and messages in each of them. */
+const NAME_ROWS = 200;
+const NAME_THREADS = 2000;
+const NAME_ROWS_EACH = 20;
+
 /**
  * The name this cache holds for a user without the owner's alias: `contacts`, else the newest `senderName` (the name
- * a message carried). Null when the uid has never been seen.
+ * a message carried). Null when the uid has never been seen. Of who wrote more than {@link NAME_ROWS} messages, those are
+ * looked at that were stored last, over all their conversations, and the newest of their 1-1: reading them all took
+ * seconds. Which ones is told by the index alone.
  *
  * @param {string|number} userId
  * @returns {string|null}
@@ -4977,14 +5409,38 @@ export function getStoredName(userId) {
     const contact = db.prepare("SELECT name FROM contacts WHERE userId = ?").get(id);
     if (contact?.name) return contact.name;
 
-    const seen = db
-        .prepare(
-            `SELECT senderName FROM messages
-              WHERE senderId = ? AND senderName IS NOT NULL AND senderName <> ''
-              ORDER BY timestamp DESC LIMIT 1`,
-        )
-        .get(id);
-    return seen?.senderName || null;
+    let rowids = db
+        .prepare("SELECT rowid AS r FROM messages WHERE senderId = ? LIMIT ?")
+        .all(id, NAME_ROWS + 1)
+        .map((x) => x.r);
+    if (rowids.length > NAME_ROWS) {
+        // The index holds the sender, the conversation and the rowid: from one conversation to the next by a seek each.
+        rowids = db
+            .prepare(
+                `WITH RECURSIVE t(id) AS (
+                   SELECT MIN(threadId) FROM messages WHERE senderId = @id
+                   UNION ALL
+                   SELECT (SELECT MIN(threadId) FROM messages WHERE senderId = @id AND threadId > t.id)
+                   FROM t WHERE t.id IS NOT NULL LIMIT ${NAME_THREADS})
+                 SELECT m.rowid AS r FROM t CROSS JOIN messages AS m INDEXED BY idx_messages_sender_thread
+                 ON m.senderId = @id AND m.threadId = t.id AND m.rowid IN (
+                   SELECT rowid FROM messages WHERE senderId = @id AND threadId = t.id
+                   ORDER BY rowid DESC LIMIT ${NAME_ROWS_EACH})
+                 ORDER BY m.rowid DESC LIMIT ${NAME_ROWS}`,
+            )
+            .all({ id })
+            .map((x) => x.r);
+        const own = db.prepare("SELECT rowid AS r FROM messages WHERE threadId = ? ORDER BY timestamp DESC LIMIT 50");
+        rowids.push(...own.all(id).map((x) => x.r));
+    }
+    return (
+        db
+            .prepare(
+                `SELECT m.senderName FROM json_each(?) AS j CROSS JOIN messages AS m ON m.rowid = j.value
+                 WHERE m.senderId = ? AND m.senderName <> '' ORDER BY m.timestamp DESC LIMIT 1`,
+            )
+            .get(JSON.stringify(rowids), id)?.senderName ?? null
+    );
 }
 
 /**

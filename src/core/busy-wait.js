@@ -14,6 +14,8 @@
  * With a write-ahead log (a local disk) none of this is on: no reader keeps a writer out there, and another writer lets
  * go within the usual wait, so a write waits as long as it always did.
  */
+import { performance } from "node:perf_hooks";
+import { noteStatement, noteTime, noteTransaction } from "./loop-work.js";
 
 /** The first wait of a daemon's write, and the longest its loop stands still for a held database at a stretch. */
 export const DAEMON_WRITE_WAIT_MS = 2000;
@@ -57,11 +59,14 @@ function heldError() {
  *
  * @param {import("better-sqlite3-multiple-ciphers").Database} db - before its first statement is prepared
  * @param {{now?: () => number}} [o]
- * @returns {{limit: (waitMs?: number) => void, held: () => boolean, free: () => boolean,
+ * @returns {{limit: (waitMs?: number) => void, held: () => boolean, free: () => boolean, read: <T>(fn: () => T) => T,
  *   faults: () => {count: number, damaged: boolean}}} `held`: the last write was
  *   refused, and none went in since; `free`: whether a write goes in now. Found held, it is a short try, and none at all
  *   right after the last one, limited or not; `faults`: how many writes the storage refused, also those whose error a
- *   caller caught, and whether the last said that the file is damaged
+ *   caller caught, and whether the last said that the file is damaged; `read`: run a synchronous piece of reading in one
+ *   transaction, so it takes the file's lock once and not once per statement (db.js `readTogether`)
+ *
+ * Every statement is counted for a stall's log line (./loop-work.js).
  */
 export function installBusyWaits(db, { now = Date.now } = {}) {
     let waitMs = 0; // 0: not limited
@@ -96,8 +101,55 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
         }
     };
 
+    let reading = false;
+    /** The walks over rows (`iterate`) begun inside a {@link read} and not at their end. */
+    const walks = new Set();
+    /**
+     * End a {@link read}'s transaction before a write in it; a storage error may have ended it already. It throws while a
+     * walk is open, where no write is possible either: the transaction then stays the read's, which ends it.
+     */
+    const endRead = () => {
+        if (db.inTransaction) exec.call(db, "COMMIT");
+        reading = false;
+    };
+    /** Leave no transaction behind, whatever `fn` did: the next write would be part of it, and never be stored. */
+    const closeRead = () => {
+        for (const walk of [...walks]) {
+            try {
+                walk.return?.();
+            } catch {
+                /* the transaction's end says whether it still stands in the way */
+            }
+        }
+        walks.clear();
+        try {
+            endRead();
+        } catch {
+            // Nothing was written in it, so nothing is lost with it.
+            if (db.inTransaction) exec.call(db, "ROLLBACK");
+            reading = false;
+        }
+    };
+    const read = (fn) => {
+        if (db.inTransaction) return fn();
+        try {
+            exec.call(db, "BEGIN");
+        } catch {
+            return fn(); // inside a walk over rows still open: nothing can begin there, and each read stands alone
+        }
+        reading = true;
+        noteTransaction();
+        try {
+            return fn();
+        } finally {
+            if (reading) closeRead();
+        }
+    };
+
     /** Run one write: a statement of its own, or a whole transaction (`exclusive`: it had to have the file). */
     const write = (plain, exclusive = false) => {
+        // A write among reads is one of its own: turning their lock into a write's may be refused without a wait.
+        if (reading) endRead();
         const fn = () => counted(plain);
         // Inside a transaction the lock is this connection's already.
         if (db.inTransaction) return fn();
@@ -148,13 +200,41 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
 
     db.prepare = function (sql) {
         const stmt = prepare.call(db, sql);
-        if (stmt.readonly) return stmt;
         for (const method of ["run", "get", "all"]) {
             const plain = stmt[method];
             stmt[method] = function (...args) {
-                return write(() => plain.apply(stmt, args));
+                const alone = !db.inTransaction || (reading && !stmt.readonly);
+                const from = performance.now();
+                try {
+                    return stmt.readonly ? plain.apply(stmt, args) : write(() => plain.apply(stmt, args));
+                } finally {
+                    noteStatement(sql, { alone, ms: performance.now() - from });
+                }
             };
         }
+        const iterate = stmt.iterate;
+        stmt.iterate = function (...args) {
+            noteStatement(sql, { alone: !db.inTransaction });
+            const rows = iterate.apply(stmt, args);
+            const step = (fn) => {
+                const from = performance.now();
+                try {
+                    const r = fn();
+                    if (r.done) walks.delete(rows);
+                    return r;
+                } finally {
+                    noteTime(performance.now() - from);
+                }
+            };
+            if (reading) walks.add(rows);
+            return {
+                next: () => step(() => rows.next()),
+                return: (value) => step(() => ({ ...rows.return(), done: true, value })),
+                [Symbol.iterator]() {
+                    return this;
+                },
+            };
+        };
         return stmt;
     };
     db.exec = function (sql) {
@@ -167,6 +247,7 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
         for (const kind of ["default", "deferred", "immediate", "exclusive"]) {
             const plain = t[kind];
             kinds[kind] = function (...args) {
+                if (reading || !db.inTransaction) noteTransaction();
                 return write(() => plain.apply(this, args), kind === "exclusive");
             };
         }
@@ -181,6 +262,7 @@ export function installBusyWaits(db, { now = Date.now } = {}) {
         },
         held: () => held,
         free,
+        read,
         faults: () => ({ ...faults }),
     };
 }

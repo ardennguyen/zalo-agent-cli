@@ -21,6 +21,7 @@ import {
     upsertThread,
 } from "../../src/core/db.js";
 import { PREVIEW_CHARS, conversationDetails, listMarks, previewOf } from "../../src/core/conversation-list.js";
+import { noteProfiles } from "../../src/core/contact-names.js";
 import { noteConversationState } from "../../src/core/conversation-state.js";
 import { recentConversations } from "../../src/core/recent-conversations.js";
 import { syncConvState } from "../../src/core/sync-v2/conv-state.js";
@@ -96,6 +97,16 @@ describe("the message a row previews", () => {
         assert.deepEqual([previewOf([ttl], OWN, 1499).text, previewOf([ttl], OWN, 1499).expired], ["hi", undefined]);
         const sealed = row({ text: "", raw_data: JSON.stringify({ undecryptable: true }) });
         assert.equal(previewOf([sealed], OWN).undecryptable, true);
+    });
+
+    it("names the people it tags as the account calls them now", () => {
+        noteProfiles(new Map([["301", { userId: "301", zaloName: "Mai Anh", displayName: "Mai Anh" }]]));
+        const tag = (uid, pos, len) => ({ uid, pos, len, type: 0 });
+        const text = "@Mai and @Someone ask @all: ok @Nobody";
+        const mentions = [tag("301", 0, 4), tag("302", 9, 8), tag("-1", 22, 4), tag("OPAQUE".padEnd(32, "0"), 31, 7)];
+        const of = (raw) => previewOf([row({ text, raw_data: JSON.stringify(raw) })], OWN).text;
+        assert.equal(of({ content: text, mentions }), "@Mai Anh and @Someone ask @All: ok @Nobody");
+        assert.equal(of({ content: text }), text);
     });
 
     it("the newest one: who, whether it is ours, one line, when", () => {
@@ -247,16 +258,16 @@ describe("unread, mentioned, pinned", () => {
         } finally {
             delete db.prepare;
         }
-        const plan = (sql) =>
+        const plan = (sql, ...bound) =>
             db
                 .prepare(`EXPLAIN QUERY PLAN ${sql}`)
-                .all("7", 1n, OWN)
+                .all(...bound)
                 .map((r) => r.detail)
                 .join(" ");
-        const count = seen.find((q) => q.includes("COUNT(*) AS n FROM messages"));
+        const count = seen.find((q) => q.includes("COUNT(*) FROM messages"));
         const mentions = seen.find((q) => q.includes('"mentions"'));
-        assert.match(plan(count), /COVERING INDEX idx_messages_unread \(threadId=\? AND <expr>>\?\)/);
-        assert.match(plan(mentions), /INDEX idx_messages_mentions \(threadId=\? AND <expr>>\?\)$/);
+        assert.match(plan(count, OWN, '["7"]'), /COVERING INDEX idx_messages_unread \(threadId=\? AND <expr>>\?\)/);
+        assert.match(plan(mentions, "7", 1n, OWN), /INDEX idx_messages_mentions \(threadId=\? AND <expr>>\?\)$/);
     });
 
     it("counts what is unread whatever its time: ids alone order it, own, removed and uncounted ones left out", () => {

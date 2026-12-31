@@ -7,8 +7,8 @@
  * then refused with how far the build is.
  *
  * The same thread then builds the index the attachment download queue reads (src/core/db.js `buildQueueIndex`); until it
- * is there the queue is read the old way. Last comes the index of a conversation's pictures, files and links
- * (`buildGalleryIndex`), in short steps like the search's.
+ * is there the queue is read the old way. Last come the index of the stickers each person sent (`buildStickerIndex`) and
+ * that of a conversation's pictures, files and links (`buildGalleryIndex`), in short steps like the search's.
  *
  * One builder per process (a daemon serves one account).
  */
@@ -19,8 +19,11 @@ import {
     galleryIndexReady,
     isDbOpen,
     queueIndexReady,
+    stickerIndexReady,
+    storedOpaqueIdsNoted,
     writerSecrets,
 } from "./db.js";
+import { wantStoredIds } from "./opaque-ids.js";
 import { startHeartbeat } from "./worker-heartbeat.js";
 
 /** How long a search waits for the index being built before it is refused, by default. */
@@ -49,6 +52,7 @@ function indexReady() {
  * @param {(line: string) => void} [o.log]
  * @param {URL|string} [o.workerUrl] - the builder's entry (tests may bring their own)
  * @param {number} [o.stepMs] - how long one step of the builder may run
+ * @param {number} [o.busyMs] - its first pause when another process holds the database
  * @returns {{ready: Promise<boolean>, queue: Promise<boolean>, gallery: Promise<boolean>, state: () => {state: string, phase?: string, done?: number, total?: number|null,
  *   error?: string}, stop: () => Promise<void>}}
  */
@@ -56,11 +60,13 @@ export function startSearchIndexBuilder({
     log = () => {},
     workerUrl = new URL("./search-index-worker.js", import.meta.url),
     stepMs,
+    busyMs,
 } = {}) {
     configureSearchIndex({ budgetMs: 0 });
     if (current) return current;
     const searchDone = !isDbOpen() || indexReady();
-    if (!isDbOpen() || (searchDone && queueIndexReady() && galleryIndexReady())) {
+    const allDone = () => queueIndexReady() && stickerIndexReady() && galleryIndexReady() && storedOpaqueIdsNoted();
+    if (!isDbOpen() || (searchDone && allDone())) {
         const yes = Promise.resolve(true);
         current = { ready: yes, queue: yes, gallery: yes, state: () => ({ state: "ready" }), stop: async () => {} };
         return current;
@@ -81,11 +87,17 @@ export function startSearchIndexBuilder({
     }
     const beat = startHeartbeat();
     const worker = new Worker(workerUrl, {
-        workerData: { db, heartbeat: beat.buffer, ...(Number.isFinite(stepMs) && { stepMs }) },
+        workerData: {
+            db,
+            heartbeat: beat.buffer,
+            ...(Number.isFinite(stepMs) && { stepMs }),
+            ...(Number.isFinite(busyMs) && { busyMs }),
+        },
     });
     worker.unref();
     // An index complete before this start: searches do not wait, only the other indexes are built.
     let status = searchDone ? { state: "ready" } : { state: "building", phase: "fold", done: 0, total: null };
+    let waited = false;
     let settle;
     const ready = new Promise((r) => {
         settle = r;
@@ -124,6 +136,17 @@ export function startSearchIndexBuilder({
                 `[media] the download queue's index could not be built (${m.queueError}); the queue is read without it`,
             );
             settleQueue(false);
+        } else if (m?.waiting) {
+            if (!waited) log("[search] the indexes wait: another process holds the message database");
+            waited = true;
+        } else if (m?.idsReady) {
+            wantStoredIds();
+        } else if (m?.idsError) {
+            log(`[ids] the people tagged in older messages could not be noted (${m.idsError})`);
+        } else if (m?.stickersReady) {
+            log("[media] the index of the stickers sent is built");
+        } else if (m?.stickersError) {
+            log(`[media] the index of the stickers sent could not be built (${m.stickersError})`);
         } else if (m?.galleryReady) {
             log("[media] the index of pictures, files and links is built");
             settleGallery(true);

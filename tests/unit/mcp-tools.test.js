@@ -1158,7 +1158,8 @@ describe("zalo_send_message composes mentions and quotes", () => {
         const r = await send({ threadId: "g1", text: "ok", quoteMsgId: "m1" }, api);
 
         assert.equal(r.isError, true);
-        assert.match(r.content[0].text, /belongs to thread g2/);
+        assert.match(r.content[0].text, /WRONG_CONVERSATION: quoteMsgId m1 is not in the conversation threadId names/);
+        assert.doesNotMatch(r.content[0].text, /g2/, "where it is is not said");
         assert.equal(api.calls.length, 0);
     });
 
@@ -1754,7 +1755,7 @@ describe("Tier 1 & Tier 2 MCP tools", () => {
     it("zalo_reminder answer is a group's only and needs an answer", async () => {
         const { server } = register({ api: {} });
         const ask = async (args) =>
-            (await server.call("zalo_reminder", { action: "answer", reminderId: "r1", ...args })).content[0].text;
+            (await server.call("zalo_reminder", { action: "answer", reminderId: "r2", ...args })).content[0].text;
         assert.match(await ask({ threadId: "u1", threadType: "dm", answer: "accept" }), /Only a group/);
         assert.match(await ask({ threadId: "g1", threadType: "group" }), /answer is required/);
     });

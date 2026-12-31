@@ -131,6 +131,30 @@ export function nextLabelColor(list) {
     return best;
 }
 
+/**
+ * A label list to be written, without losing what its writer was not shown: each label that stays keeps the
+ * conversations it has now and `isUnseen` tells. A label left out goes with all it has.
+ *
+ * @param {object[]|null|undefined} current - `labelData` as Zalo has it
+ * @param {object[]} wanted - `labelData` as asked for
+ * @param {(conversation: string) => boolean} isUnseen
+ * @returns {object[]}
+ */
+export function keepUnseen(current, wanted, isUnseen) {
+    const now = new Map((Array.isArray(current) ? current : []).map((l) => [String(l?.id), l?.conversations]));
+    return wanted.map((label) => {
+        const has = now.get(String(label?.id));
+        if (!label || typeof label !== "object" || !Array.isArray(has)) return label;
+        const unseen = has.filter((c) => isUnseen(String(c)));
+        if (!unseen.length) return label;
+        // A label given without its conversations keeps them all.
+        const given = label.conversations ?? has;
+        const asked = Array.isArray(given) ? given : [];
+        const there = new Set(asked.map(String));
+        return { ...label, conversations: [...asked, ...unseen.filter((c) => !there.has(String(c)))] };
+    });
+}
+
 /** True for Zalo's "the list changed since that version" error. */
 const isConflict = (e) => Number(e?.code) === LABEL_CONFLICT;
 
@@ -296,17 +320,19 @@ export function labelOrder(list, refs) {
  * @param {object} api - a logged-in session
  * @param {number|string} ref - the label's id or name
  * @param {{guard?: (label: {labelId: number, text: string, color: string, emoji: string}, conversations: number)
- *   => Promise<unknown>|unknown}} [opts]
+ *   => Promise<unknown>|unknown, isUnseen?: (conversation: string) => boolean}} [opts] - `isUnseen`: the conversations
+ *   the count leaves out
  * @returns {Promise<{held: unknown}|{label: {labelId: number, text: string, color: string, emoji: string},
  *   version: unknown}>}
  */
-export async function deleteLabel(api, ref, { guard } = {}) {
+export async function deleteLabel(api, ref, { guard, isUnseen = () => false } = {}) {
     let id = null;
     const res = await editLabels(api, async (list) => {
         const label = id !== null ? findLabel(list, id) : findLabel(list, ref);
         if (!label) throw notFound(list, ref);
         if (id === null && guard) {
-            const conversations = Array.isArray(label.conversations) ? label.conversations.length : 0;
+            const has = Array.isArray(label.conversations) ? label.conversations : [];
+            const conversations = has.filter((c) => !isUnseen(String(c))).length;
             const held = await guard(labelSummary(label), conversations);
             if (held !== undefined && held !== null) return { held };
         }

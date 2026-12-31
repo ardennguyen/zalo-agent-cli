@@ -9,6 +9,61 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.10.3] — 2026-12-31
+
+#### Security
+
+- **Ids are read the same way everywhere, and an id written in an unusual way is refused with `BAD_ID`.** Before, such an id could get past a conversation hold or the hidden-chats setting.
+- **A message, reminder, poll or note is always checked in the conversation it is in**, and naming another one is refused with `WRONG_CONVERSATION`. Before, an agent limited to one
+  conversation could view media or a reminder of another by naming its own beside it.
+- **Reminders, polls, notes, group info and members, labels, auto-delete, the zCloud index, the search history and `mcp wait` follow the hidden-chats setting**, as message history does. The
+  raw label calls and the search history follow it too when Zalo sends the list as text.
+- If agents limited to some conversations, a conversation hold or the hidden-chats setting matter to you, update. Nothing has to be configured.
+
+#### Added
+
+- **How a sticker moves** (`motion`: `url`, `frames`, `frameMs`, `animated`, or null for one that stays still) in the
+  `sticker` of a message and in the lists of `zalo_sticker` (`search` with `details`, `suggest`, `pack`, `recent`, `detail`).
+  Left out while it is not known; `detail` asks Zalo and has it where Zalo's record of the sticker says how it moves.
+- **`lastMessage.text` of the conversation lists names the people it tags** as the account calls them now, and `@All`.
+
+#### Fixed
+
+- **A daemon of a large account no longer stands still for seconds when its conversations are listed**, above all with its
+  data on a network file system, where every statement outside a transaction locks the file over the network.
+  `zalo_list_conversations` over all of 5,000 conversations made 23,750 of them in one go; it now takes the lock about 30
+  times, in slices with the loop free in between. The last stickers an account sent were found by reading every message it
+  ever sent: they have an index of their own now, built once in the background, in short steps (`preparing: true` in the
+  answer of `zalo_sticker` `recent` until then: some may be missing). The name of a person known only from messages no longer
+  takes a read of all they wrote. The read state asked again after Zalo dropped part of a queue is
+  read in slices too. All while the loop stood still, answers from Zalo were thrown away.
+- **A request to Zalo no longer fails because this process itself stood still past its 10 seconds**: an answer that came
+  meanwhile is read, and a request that could leave only then has its whole time from that moment. A body cut off by the
+  time limit is reported as a timeout, not as "Failed to parse response data". Nothing is sent twice.
+- **A message whose request never left this machine** (no connection to Zalo) is reported as `SEND_NOT_STARTED` and no longer
+  as `unsure`, and its `clientId` may be used again.
+- **Tags and quotes of messages from the phone name their person again.** The phone does not send user ids but ids of its
+  own; only the sender's was translated, so `mentions[].userId`, `replyTo.senderId` and the user of a contact card were null
+  in every synced message, and a tag of the account was missing from its unread mentions and the `mentions` list. They are
+  translated now, also in messages already stored, without a new sync: the daemon asks Zalo whose they are in the
+  background. Where Zalo does not tell, a tag takes the group's member of exactly its name when there is only one, else it
+  stays null.
+- **A sync no longer takes from a message what its live copy said**: the user ids, the urgency, whether it counts as
+  unread, and what a read receipt needs.
+- **Saving a label list or the search history keeps the hidden chats that are in it.** A search history in a form the server does not know is not overwritten.
+- **A message restored from the phone no longer loses its text, type, time or attachment mark** when the phone's copy lacks them.
+- **`zalo_coverage` over MCP** failed for a client that checks answers: its `unknown` is a list of sentences, and the
+  output schema said objects.
+- **Messages Zalo withholds between two stored stretches of a group are told.** Where Zalo serves nothing older than this
+  login, a page around a message put the last message of an earlier login directly before the first one of this, with no
+  word. Such a page ends there now, and a page that goes on over it says between which times messages may be missing, until
+  a sync from the phone brings them.
+
+#### Changed
+
+- The log line of a blocked event loop names the tools and jobs that ran, their statements, the time in the database and
+  the processor time of the main thread (of all threads where Node cannot tell it apart). Never an argument, an id or content.
+
 ## [4.10.2] — 2026-12-30
 
 #### Security
@@ -2451,7 +2506,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.2...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.3...v3.0-dev
+[4.10.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.3
 [4.10.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.2
 [4.10.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.1
 [4.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.0

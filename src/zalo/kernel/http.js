@@ -16,14 +16,20 @@
  *   hop's cookies stored, each hop sent with navigation headers. The `Referer` stays the page that started the
  *   navigation (cut to its origin on a cross-origin hop) and `sec-fetch-site` is the initiator's relation to each
  *   hop, never better than an earlier hop's, as the Fetch standard has it.
- * - Timeout: 10 s unless the caller says otherwise; `timeoutMs: 0` waits as long as it takes.
+ * - Timeout: 10 s unless the caller says otherwise, for the headers and the body together, from the moment the request
+ *   leaves (and as long again, at most, until it does); `timeoutMs: 0` waits as long as it takes. When this process itself
+ *   stood still past that time, an answer that came meanwhile is read first. An error of a request that certainly never
+ *   left carries `notSent: true`.
  * - The reply: HTTP 2xx, outer `error_code` 0, then (for a session reply) the `data` opened with the session key and
  *   its inner `error_code` 0; the answer is the inner `data`. Errors are thrown as `ZaloApiError(message, code)`.
  *
  * The fetch called is always `ctx.options.polyfill` (the proxy fetch, the browser-header wrapper, upkeep's activity
  * tracker and every test fake sit behind it). Nothing here writes to stdout or logs a cookie, key or id.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Blob } from "node:buffer";
+import { subscribe } from "node:diagnostics_channel";
+import { performance } from "node:perf_hooks";
 import { ZaloApiError, errorFromEnvelope } from "../errors.js";
 import { openSession, sealSession } from "./cipher.js";
 import { cookieHeader, newJar, storeSetCookies } from "./cookies.js";
@@ -189,6 +195,87 @@ function headersFor(ctx, url, method, body, caller, kind) {
     return { ...out, ...caller };
 }
 
+/** A timer this late was held up by our own event loop: whatever arrived meanwhile is still unread. */
+const LATE_MS = 500;
+/** How long such an answer is then given to be read, and how often at most. */
+const GRACE_MS = 2_000;
+const GRACES = 5;
+
+/** The timeout of a reply whose body is still to be read: what {@link decodeReply} says when it cut the body off. */
+const deadlines = new WeakMap();
+
+/**
+ * Whether a request has left: fetch says so on two diagnostics channels, when it made a request and when it begins to
+ * write it to the connection. A fetch that says nothing there (another implementation) leaves it unknown.
+ *
+ * @typedef {{left: boolean|null, onLeft: (() => void)|null}} Trip `left`: null not known, false it still waits here
+ */
+const trips = new AsyncLocalStorage();
+/** The request fetch made -> its trip. */
+const made = new WeakMap();
+subscribe("undici:request:create", ({ request }) => {
+    const trip = trips.getStore();
+    // Through a proxy the connection to it is a request too, and not ours.
+    if (!trip || !request || request.method === "CONNECT") return;
+    made.set(request, trip);
+    trip.left ??= false;
+});
+subscribe("undici:client:sendHeaders", ({ request }) => {
+    const trip = made.get(request);
+    if (!trip || trip.left) return;
+    trip.left = true;
+    trip.onLeft?.();
+});
+
+/**
+ * The error of a request that never left, marked `notSent`. A caller's own abort gives one reason to every request it
+ * ends, also to those that left: this one gets an error of its own, with that reason as its cause.
+ */
+function unsent(why, callerSignal) {
+    let own = why;
+    if (callerSignal?.aborted) {
+        own = new Error(why.message || "The request was aborted", { cause: why });
+        own.name = why.name || "AbortError";
+    }
+    own.notSent = true;
+    return own;
+}
+
+/**
+ * The time limit of a request, as an abort signal. A timer that fires late means that the event loop stood still: timers
+ * run before sockets are read, so an answer that lies ready would be thrown away as "no answer". Then the request goes
+ * on for {@link GRACE_MS}, or for the whole time again when it has not left yet; it is never sent again. One that leaves
+ * late has the whole time from then on.
+ *
+ * @param {number} ms
+ * @param {Trip} trip
+ * @param {() => Error} errorOf - the reason of the abort
+ * @returns {{signal: AbortSignal, error: Error|null}} `error`: set once the time was over
+ */
+function deadlineOf(ms, trip, errorOf) {
+    const controller = new AbortController();
+    const deadline = { signal: controller.signal, error: null };
+    const start = performance.now();
+    let graces = 0;
+    let timer;
+    const arm = (wait) => {
+        clearTimeout(timer);
+        const due = performance.now() + wait;
+        timer = setTimeout(() => {
+            const late = performance.now() - due >= LATE_MS;
+            if (late && graces++ < GRACES) return arm(trip.left === false ? ms : GRACE_MS);
+            deadline.error = errorOf();
+            controller.abort(deadline.error);
+        }, wait);
+        timer.unref?.();
+    };
+    arm(ms);
+    trip.onLeft = () => {
+        if (!deadline.error && performance.now() - start >= LATE_MS) arm(ms);
+    };
+    return deadline;
+}
+
 /**
  * One HTTP request on a session: default headers, the jar in and out, a timeout, and (on request) redirects
  * followed as a browser follows a navigation.
@@ -205,7 +292,8 @@ function headersFor(ctx, url, method, body, caller, kind) {
  *   it is; "jar" follows here, hop by hop, keeping every hop's cookies
  * @param {"xhr"|"navigate"} [init.kind] - which default header set (an API call by default)
  * @returns {Promise<Response>}
- * @throws {ZaloApiError} on a timeout ("Zalo did not answer within N s: <path>", `.timeout` true), a redirect loop,
+ * @throws {ZaloApiError} on a timeout ("Zalo did not answer within N s: <path>", or that it could not be reached;
+ *   `.timeout` true; any error of a request that certainly never left: `.notSent` true), a redirect loop,
  *   or a session with no User-Agent
  */
 export async function httpRequest(ctx, url, init = {}) {
@@ -222,20 +310,36 @@ export async function httpRequest(ctx, url, init = {}) {
     if (!ctx.cookie) ctx.cookie = newJar();
     const fetchFn = ctx.options?.polyfill ?? globalThis.fetch;
 
-    const timeoutSignal = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : null;
-    const signal =
-        timeoutSignal && callerSignal
-            ? AbortSignal.any([callerSignal, timeoutSignal])
-            : (timeoutSignal ?? callerSignal);
-
     const callerHeaders = lowerHeaders(givenHeaders);
     let method = String(givenMethod).toUpperCase();
     let body = givenBody;
     let current = String(url);
+    new URL(current); // throws for what is no address
     let headers = headersFor(ctx, current, method, body, callerHeaders, kind);
     const initiator = headers.referer ?? null;
     const initiatorOrigin = initiator ? new URL(initiator).origin : null;
     let site = relation(initiatorOrigin, current);
+
+    // The time runs from here: nothing above can fail and leave a timer behind.
+    /** @type {Trip} */
+    const trip = { left: null, onLeft: null };
+    const deadline =
+        timeoutMs > 0
+            ? deadlineOf(timeoutMs, trip, () => {
+                  const [within, path] = [`within ${Math.round(timeoutMs / 1000)} s`, new URL(current).pathname];
+                  const err = new ZaloApiError(
+                      trip.left === false
+                          ? `Zalo could not be reached ${within}, so the request was not sent: ${path}`
+                          : `Zalo did not answer ${within}: ${path}`,
+                  );
+                  err.timeout = true;
+                  return err;
+              })
+            : null;
+    const signal =
+        deadline && callerSignal
+            ? AbortSignal.any([callerSignal, deadline.signal])
+            : (deadline?.signal ?? callerSignal);
 
     for (let hop = 0; ; hop++) {
         const req = { method, headers };
@@ -245,18 +349,13 @@ export async function httpRequest(ctx, url, init = {}) {
         else if (init.redirect) req.redirect = init.redirect;
         let res;
         try {
-            res = await fetchFn(current, req);
+            res = await trips.run(trip, () => fetchFn(current, req));
         } catch (e) {
-            if (timeoutSignal?.aborted && !callerSignal?.aborted) {
-                const err = new ZaloApiError(
-                    `Zalo did not answer within ${Math.round(timeoutMs / 1000)} s: ${new URL(current).pathname}`,
-                );
-                err.timeout = true;
-                throw err;
-            }
-            throw e;
+            const why = deadline?.error && !callerSignal?.aborted ? deadline.error : e;
+            throw trip.left === false && why && typeof why === "object" ? unsent(why, callerSignal) : why;
         }
         storeSetCookies(ctx.cookie, current, res);
+        if (deadline && res && typeof res === "object") deadlines.set(res, deadline);
         const location = res?.headers?.get?.("location");
         if (follow !== "jar" || !REDIRECT_STATUS.has(res.status) || !location) return res;
         if (hop + 1 > MAX_REDIRECTS) throw new ZaloApiError(`Too many redirects (more than ${MAX_REDIRECTS})`);
@@ -335,7 +434,11 @@ export async function decodeReply(ctx, response, opts = {}) {
     let outer;
     try {
         outer = JSON.parse(await textOf(response));
-    } catch {
+    } catch (e) {
+        // A body cut off is no unreadable answer: nobody knows what it said.
+        const late = deadlines.get(response)?.error;
+        if (late) throw late;
+        if (e?.name === "AbortError") throw e;
         throw new ZaloApiError("Failed to parse response data");
     }
     const first = settle(outer);

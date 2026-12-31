@@ -27,6 +27,7 @@ import {
     getMessagesInRange,
     getAllMessagesInRange,
     getMessageById,
+    getThreadsOfMessages,
     getBoardThreadsOf,
     getMessageForAction,
     getDisplayName,
@@ -38,7 +39,10 @@ import {
     getBotThreads,
     getConvState,
     getReadStates,
+    readTogether,
 } from "../core/db.js";
+import { loopWorkMiddleware } from "../core/loop-work.js";
+import { readInSlices } from "../core/read-slices.js";
 import { isGifAddress } from "../core/gifs.js";
 import { searchPage } from "../core/search.js";
 import { awaitSearchIndex } from "../core/search-index.js";
@@ -133,7 +137,7 @@ import { pictureOf } from "../core/pictures.js";
 import { profileFields } from "../core/people-details.js";
 import { star, starredPage, unstar } from "../core/stars.js";
 import { strangerWarning } from "../core/stranger-rank.js";
-import { conversationDetails, listMarks, removalOf } from "../core/conversation-list.js";
+import { conversationFields, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
 import "../core/local-reads.js";
@@ -149,7 +153,7 @@ import { checkRanges, numberingRestarts } from "../zalo/format/ranges.js";
 import { findNonMembers } from "../core/known-ids.js";
 import { hasLiteralNewline, LITERAL_NEWLINE_WARNING } from "../utils/literal-newline.js";
 import { markdownToZalo, resolveSendFormat } from "../zalo/format/markdown.js";
-import { MAX_SETTLE_MS, batchParams, waitResult } from "./wait-result.js";
+import { MAX_SETTLE_MS, batchParams, cursorPast, waitResult } from "./wait-result.js";
 import { SYNC_STAGES } from "./sync-jobs.js";
 import {
     describeFriendAddError,
@@ -164,7 +168,8 @@ import {
     sentRequestsFrom,
     suggestionsFrom,
 } from "../core/friend-requests.js";
-import { ZaloApiError, errorCodeOf, isRefusal } from "../zalo/errors.js";
+import { sameIdsMiddleware } from "../core/same-ids.js";
+import { ZaloApiError, errorCodeOf, isRefusal, neverSent } from "../zalo/errors.js";
 import { PHONE_SEARCH_LIMIT_CODES } from "../zalo/api/people.js";
 import { photoLimit } from "../zalo/photo-limit.js";
 import { watchClientIds } from "../zalo/send-watch.js";
@@ -178,9 +183,9 @@ import {
 } from "../core/group-admin.js";
 import { NO_WORK_MESSAGE, NO_WORK_POWER, modeUnderPowers, powersInEffect } from "../core/agent-powers.js";
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
-import { createLabel, deleteLabel, renameLabel, setLabelConversations } from "../core/label-edit.js";
+import { createLabel, deleteLabel, keepUnseen, renameLabel, setLabelConversations } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
-import { hiddenChatsFor, hiddenEventView, readThreadIds, withoutHidden } from "../core/hidden-chats.js";
+import { hiddenChatsFor, hiddenEventView, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
 import { ownMessageOrigin } from "./self-messages.js";
 import { botSendRefusal, botThreadsMiddleware } from "./bot-threads.js";
@@ -228,6 +233,7 @@ import {
 import { actionTool, confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { leaseMiddleware, presenceMiddleware } from "./tool-presence.js";
 import { createToolLayer } from "./tool-layer.js";
+import { callLookupMiddleware, callLookups } from "./call-lookup.js";
 import { structuredResultMiddleware, toolMetaMiddleware } from "./tool-meta.js";
 import { wantsTask } from "./server-extensions.js";
 import { allowUnknownInput, knownIdsMiddleware } from "./known-id-guard.js";
@@ -241,6 +247,15 @@ import {
     routedLabels,
     toolNeed,
 } from "./routed-threads.js";
+import {
+    hiddenReadsMiddleware,
+    keepHiddenSearches,
+    labelsLeftOut,
+    listedReminderThreads,
+    noteLabelsLeftOut,
+    noteReminders,
+    ownConversationMiddleware,
+} from "./own-conversation.js";
 import { fileItemSchema, fileResolver, fileSourceSchema } from "./file-input.js";
 import { FILE_META, fileTool } from "./file-tool.js";
 import { generateQrTransferImage, qrTransferCaption } from "../utils/bank-helpers.js";
@@ -718,7 +733,7 @@ function mapResultLists(result, fn) {
             return c;
         }
         for (const k of ["messages", "results", "conversations", "threads"])
-            if (Array.isArray(body[k])) body[k] = fn(body[k]);
+            if (Array.isArray(body[k])) body[k] = readTogether(() => fn(body[k]));
         if ("message" in body && Array.isArray(body.messages)) {
             body.message = body.messages[0] ?? null;
             if (typeof body.count === "number") body.count = body.messages.length;
@@ -922,7 +937,10 @@ export async function stickerPicture(api, row, buffered, fetchImpl = (...a) => f
  * @param {{ownId: string|null, selfIds?: string[]}} [account] - {@link accountIds}
  * @returns {object} tool payload
  */
-function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache, account = { ownId: null }) {
+const cacheHistoryRange = (...args) => readTogether(() => readHistoryRange(...args));
+
+/** {@link cacheHistoryRange}, inside its read transaction. */
+function readHistoryRange(threadId, { since, until, limit, details }, nameCache, account = { ownId: null }) {
     const { ownId } = account;
     let rows;
     let nextSince = null;
@@ -969,7 +987,10 @@ function cacheHistoryRange(threadId, { since, until, limit, details }, nameCache
  * @param {number|null} [floor] - epoch ms: nothing older, for others may be missing there (src/core/history-holes.js)
  * @returns {object|null} tool payload, or null when the cache is empty/unopened
  */
-function cacheHistory(threadId, limit, before, nameCache, account = { ownId: null }, details = false, floor = null) {
+const cacheHistory = (...args) => readTogether(() => readHistory(...args));
+
+/** {@link cacheHistory}, inside its read transaction. */
+function readHistory(threadId, limit, before, nameCache, account = { ownId: null }, details = false, floor = null) {
     const { ownId } = account;
     let rows;
     try {
@@ -1003,15 +1024,21 @@ function cacheHistory(threadId, limit, before, nameCache, account = { ownId: nul
     };
 }
 
-/** What a page says of the messages it lacks between two times, since Zalo refused to give them; null when none. */
+/** What a page says of the messages it lacks between two times, since Zalo does not give them; null when none. */
 const gapNote = (threadId, lo, hi) => holesNote(passedHoles(String(threadId), lo, hi));
 
 function holesNote(holes) {
     const at = (ts) => new Date(ts).toISOString();
-    const gaps = holes.map((h) => `${at(h.from.ts)} and ${at(h.to.ts)} (${h.message})`);
-    return gaps.length
-        ? `Messages may be missing here: Zalo refused those between ${gaps.join(", and between ")}.`
-        : null;
+    const between = (some) =>
+        some.map((h) => `${at(h.from.ts)} and ${at(h.to.ts)} (${h.message})`).join(", and between ");
+    const refused = holes.filter((h) => !h.withheld);
+    const withheld = holes.filter((h) => h.withheld);
+    const said = [
+        refused.length && `Zalo refused those between ${between(refused)}.`,
+        withheld.length &&
+            `Zalo withholds those between ${between(withheld)}; \`zalo-agent sync\` restores them from the owner's phone.`,
+    ].filter(Boolean);
+    return said.length ? `Messages may be missing here: ${said.join(" ")}` : null;
 }
 
 /** The `details` input of the tools that return messages. */
@@ -1284,11 +1311,14 @@ export function registerTools(
         const m = cached(() => getThreadNamesOf(ids)) ?? new Map();
         return new Map([...m].filter(([id, v]) => v.name && v.name !== id).map(([id, v]) => [id, v.name]));
     };
-    const look = {
-        messageThread: (msgId) => cached(() => getMessageById(String(msgId))?.threadId ?? null),
-        pollThreads: (pollId) => cached(() => getBoardThreadsOf("poll", pollId)) ?? [],
-        reminderThreads: (reminderId) => cached(() => getBoardThreadsOf("reminder", reminderId)) ?? [],
-    };
+    const look = callLookups({
+        messageThreads: (msgIds) => cached(() => getThreadsOfMessages(msgIds)) ?? new Map(),
+        boardThreads: (kind, itemId) => {
+            const stored = cached(() => getBoardThreadsOf(kind, itemId)) ?? [];
+            if (stored.length || kind !== "reminder") return stored;
+            return listedReminderThreads(ownIdOf(api) ?? null, itemId);
+        },
+    });
     /**
      * The refusal of one tool call by the Behaviour rules, or null (src/mcp/routed-threads.js accessRefusal). The send
      * tools are checked by trackAgentSend, for the conversation they send to.
@@ -1735,19 +1765,21 @@ export function registerTools(
     const friendExtra = actionTool("zalo_friend", FRIEND_EXTRA_ACTIONS, toolCtx);
     const groupExtra = actionTool("zalo_group", GROUP_EXTRA_ACTIONS, toolCtx);
 
+    /** The id of My Documents, when the session names it. */
+    const send2meIds = () => {
+        try {
+            const id = api.getContext?.()?.loginInfo?.send2me_id;
+            return id ? [String(id)] : [];
+        } catch {
+            return [];
+        }
+    };
     // Ids per account (src/core/known-ids.js): the tools that take a person or a conversation refuse an id this
     // account has never seen (UNKNOWN_TO_ACCOUNT), and the lookups that hand out its ids record them.
     const knownIds = knownIdsMiddleware({
         api,
         ownId: () => ownIdOf(api) || null,
-        selfIds: () => {
-            try {
-                const id = api.getContext?.()?.loginInfo?.send2me_id;
-                return id ? [String(id)] : [];
-            } catch {
-                return [];
-            }
-        },
+        selfIds: send2meIds,
         accountDir: () => accountDir ?? (ownIdOf(api) ? getAccountDir(ownIdOf(api)) : null),
         extraKnown: (id, as) => {
             const t = nameCache?.get?.(String(id))?.type;
@@ -1755,20 +1787,33 @@ export function registerTools(
         },
     });
 
-    // The one tool layer (./tool-layer.js), outermost first: the Zalo Bot conversations, the fleet lease (before
-    // presence, so a tool whose lease ended wakes nothing), the daemon's presence, the caller's access and agent
-    // presence, and the per-account id check closest to the tool.
+    // The one tool layer (./tool-layer.js), outermost first: the ids in one form, one lookup of what the call names
+    // (./call-lookup.js), the Zalo Bot conversations, the fleet lease (before presence, so a tool whose lease ended
+    // wakes nothing), the daemon's presence, the caller's access and agent presence, hidden chats left out of the
+    // reads (./own-conversation.js), the per-account id check, and the conversation of what the call names closest to
+    // the tool.
     // The hints and result shapes (./tool-meta.js) come first; a stand-in server (tests) gets no result shape, as it
     // validates nothing.
     const realServer = typeof server?.server?.setRequestHandler === "function";
     const tools = createToolLayer(server, [
+        sameIdsMiddleware(err),
+        loopWorkMiddleware(),
         realServer ? structuredResultMiddleware() : null,
         toolMetaMiddleware({ outputSchemas: realServer }),
+        callLookupMiddleware(),
         botThreads,
         leaseMiddleware(),
         presenceMiddleware(extras?.presence ?? null),
         callAccess,
+        hiddenReadsMiddleware({
+            look,
+            err,
+            isHidden: isHiddenThread,
+            anyHidden: () => hiddenIds().length > 0,
+            hiddenText: HIDDEN_THREAD,
+        }),
         knownIds,
+        ownConversationMiddleware({ look, err, selfIds: () => [ownIdOf(api), ...send2meIds()] }),
         uploadWatchMiddleware(),
     ]);
 
@@ -2681,7 +2726,11 @@ export function registerTools(
                     });
                 } catch (e) {
                     console.error("[mcp-tools] zalo_send_message error:", e.message);
-                    const why = withUserIdHint(e, threadId, threadType);
+                    const said = withUserIdHint(e, threadId, threadType);
+                    const before = wordsOut || filesOut.length || e?.sent?.length || e?.partial?.message;
+                    // Certain only when nothing of the message went before the request that never left.
+                    const nothing = neverSent(e) && !before && !e?.partial?.attachment?.length;
+                    const why = nothing ? `SEND_NOT_STARTED: ${said}` : said;
                     // What went out before the failure is the agent's own all the same: its echo is not news to it.
                     const out = wordsOut ?? (e?.sent ?? []).map((r) => idsOfAnswer(r?.message ?? r));
                     attempt?.failed(e, out.length + filesOut.length);
@@ -2957,10 +3006,12 @@ export function registerTools(
     async function galleryAnswer(threadId, threadType, q, { store = true, stored = false, details: who = false } = {}) {
         const page = await galleryPage(store ? api : null, { ...q, threadId, threadType }, { stageLock, stored });
         const cloudOwnId = cloudOwner(ownIdOf(api));
-        const messages = page.items.map((item) => {
-            const { row, details, ...onlyThere } = item;
-            return { ...(row ? cachedHistoryRow(row, cloudOwnId, true, accountIds(api)) : onlyThere), ...details };
-        });
+        const messages = readTogether(() =>
+            page.items.map((item) => {
+                const { row, details, ...onlyThere } = item;
+                return { ...(row ? cachedHistoryRow(row, cloudOwnId, true, accountIds(api)) : onlyThere), ...details };
+            }),
+        );
         const { failed } = page;
         const note = [
             holesNote(page.passed),
@@ -3132,6 +3183,9 @@ export function registerTools(
                     withReceipts(messages, { threadId, ownId: ownIdOf(api), details });
                     const info = nameCache?.get(String(threadId));
                     if (info) for (const m of messages) m.threadName = info.name;
+                    // Also where the page ends at such a place.
+                    const [first, last] = [page.rows[0], page.rows.at(-1)].map((r) => Number(r.timestamp));
+                    const gap = gapNote(threadId, first - 1, last + 1);
                     // Zalo may have older ones than the oldest held: `before` asks for them.
                     const askable =
                         !page.hasOlder &&
@@ -3147,6 +3201,7 @@ export function registerTools(
                         hasMore: page.hasOlder,
                         hasNewer: page.hasNewer,
                         ...(askable && { olderOnZalo: true }),
+                        ...(gap && { note: gap }),
                     });
                 } catch (e) {
                     return err(`The local cache could not be read: ${e.message}`);
@@ -3344,7 +3399,7 @@ export function registerTools(
                 // fallback for a thread id.
                 let row = null;
                 try {
-                    row = getMessageForAction(msgId);
+                    row = readTogether(() => getMessageForAction(msgId));
                 } catch (e) {
                     if (e?.code === "ROW_MAC") return err(e.message);
                     console.error("[mcp-tools] cache unavailable:", e.message);
@@ -3631,8 +3686,8 @@ export function registerTools(
                 // and like it, settled before the api is touched: a message
                 // with no known cliMsgId is refused without a request.
                 const ids = msgIds ? [...new Set(msgIds)] : [msgId];
-                const targets = ids.map((id) =>
-                    reactionCliMsgId({ msgId: id, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT }),
+                const targets = readTogether(() =>
+                    ids.map((id) => reactionCliMsgId({ msgId: id, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT })),
                 );
                 const unknown = targets.find((t) => t.error);
                 if (unknown) {
@@ -3714,19 +3769,17 @@ export function registerTools(
             };
             try {
                 // `msg undo`'s own resolution: the caller's id, else the cache's.
-                const targets = ids.map((id) =>
-                    recallCliMsgId({ msgId: id, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT }),
-                );
+                const [targets, sentAt] = readTogether(() => [
+                    ids.map((id) => recallCliMsgId({ msgId: id, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT })),
+                    ids.map((id) => cachedSentAt(threadId, id)),
+                ]);
                 const unknown = targets.findIndex((t) => t.error);
                 if (unknown >= 0) {
                     const why = `${msgIds ? `Message ${ids[unknown]}: ` : ""}${targets[unknown].error}`;
                     console.error("[mcp-tools] zalo_undo refused:", why);
                     return err(why);
                 }
-                assertRecall(
-                    api,
-                    ids.map((id) => cachedSentAt(threadId, id)),
-                );
+                assertRecall(api, sentAt);
                 const held = await gate(
                     "msg.undo",
                     msgIds ? { msgIds: ids, threadId } : { msgId, threadId, cliMsgId: targets[0].cliMsgId },
@@ -3861,7 +3914,7 @@ export function registerTools(
         },
         async ({ type, limit, include }) => {
             try {
-                const threads = recentConversations(limit, type, { excludeThreadIds: hiddenIds() });
+                const threads = readTogether(() => recentConversations(limit, type, { excludeThreadIds: hiddenIds() }));
                 // A Zalo Bot conversation (`zb:`) keeps its stored name: its person's id is the bot's, never looked up.
                 const dmIds = threads
                     .filter((t) => t.type !== "group" && !isBotId(t.threadId))
@@ -3887,14 +3940,12 @@ export function registerTools(
                     readGroups: nameCache?.groupsRead === true,
                 });
                 const namesPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() }) || facesPending;
-                const reads = readStatesOf(
-                    api,
-                    threads.map((t) => String(t.threadId)),
-                );
-                const stateOf = include?.includes("state") ? conversationStateReader() : null;
-                const blocked = storedBlockSharing();
+                const [stateOf, blocked] = readTogether(() => [
+                    kinds ? conversationStateReader() : null,
+                    storedBlockSharing(),
+                ]);
                 const hidden = hiddenSet();
-                const conversations = threads.map((t) => {
+                const rowOf = (t, { read, fields }) => {
                     const isGroup = t.type === "group";
                     const ts = Number(t.lastUpdate) || null;
                     const id = String(t.threadId);
@@ -3915,10 +3966,9 @@ export function registerTools(
                             null,
                         lastActivity: ts,
                         lastActivityAt: ts ? new Date(ts).toISOString() : null,
-                        readState: describeReadState(reads.get(id)),
-                        ...conversationDetails(t, { ownId: ownIdOf(api), read: reads.get(id), blocked }),
-                        ...stateOf?.(id),
-                        ...(stateOf && listMarks(t, { ownId: ownIdOf(api), read: reads.get(id), api })),
+                        readState: describeReadState(read),
+                        ...fields,
+                        ...stateOf?.(id, read),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         ...(face?.sendLocked && { sendLocked: true }),
@@ -3933,6 +3983,11 @@ export function registerTools(
                             !t.gone &&
                             nameCache?.notMember?.(id, ts) && { gone: true, leftAt: null, goneReason: "notMember" }),
                     };
+                };
+                // Thousands of rows on a large account: read in slices, the loop free in between.
+                const conversations = await readInSlices(threads, (some) => {
+                    const read = conversationFields(some, { ownId, blocked, marks: kinds, api });
+                    return some.map((t, i) => rowOf(t, read[i]));
                 });
                 return ok({
                     conversations,
@@ -4621,6 +4676,7 @@ export function registerTools(
                         threadId,
                         Number(threadType),
                     );
+                    if (result) noteReminders(ownIdOf(api) ?? null, threadId, [result]);
                     return ok({
                         action,
                         success: true,
@@ -4654,6 +4710,7 @@ export function registerTools(
                                   );
                     }
                     const reminders = Array.isArray(result) ? result : [];
+                    noteReminders(ownIdOf(api) ?? null, threadId, reminders);
                     return ok({
                         action,
                         threadId,
@@ -5147,10 +5204,10 @@ export function registerTools(
                     waitResult({
                         messages,
                         hasMore,
-                        cursorWhenEmpty: Math.max(
-                            Number(waited.messages.at(-1)?._cursor) || 0,
-                            typeof since === "number" && Number.isFinite(since) ? since : 0,
-                            Number(buffer._globalCursor) || 0,
+                        cursorWhenEmpty: cursorPast(
+                            waited.messages,
+                            since,
+                            buffer._globalCursor,
                             typeof buffer.readCursor === "function" ? buffer.readCursor(consumer) : 0,
                         ),
                         decorate: (msg) => {
@@ -5176,6 +5233,9 @@ export function registerTools(
             }
         },
     );
+
+    /** A conversation the label list does not show, or did not when it was read. */
+    const unseenOnLabels = (c) => isHiddenThread(c) || labelsLeftOut(ownIdOf(api) ?? null, c);
 
     // --- zalo_label ---
     tools.registerTool(
@@ -5235,6 +5295,7 @@ export function registerTools(
             try {
                 if (action === "list") {
                     const res = await api.getLabels();
+                    noteLabelsLeftOut(ownIdOf(api) ?? null, res?.labelData, isHiddenThread);
                     return ok({
                         action: "list",
                         labelData: Array.isArray(res?.labelData) ? res.labelData : [],
@@ -5264,6 +5325,7 @@ export function registerTools(
                         return ok({ action: "rename", success: true, ...renamed });
                     }
                     const done = await deleteLabel(api, ref, {
+                        isUnseen: isHiddenThread,
                         guard: (found, conversations) =>
                             gate(
                                 "label.delete",
@@ -5281,7 +5343,8 @@ export function registerTools(
                         return err("labelData (array) and version (number) are required for action='update'.");
                     }
                     // Only a label dropped from the list is asked about; knowing which takes the current list.
-                    const removed = removedLabels((await api.getLabels())?.labelData, labelData);
+                    const current = (await api.getLabels())?.labelData;
+                    const removed = removedLabels(current, labelData);
                     const held = await gate(
                         "label.update",
                         { removedLabels: removed, version: Number(version) },
@@ -5290,10 +5353,12 @@ export function registerTools(
                         { applies: removed.length > 0 },
                     );
                     if (held) return held;
+                    // The list left out the account's hidden chats: a label that stays keeps them.
                     const updated = await api.updateLabels({
-                        labelData,
+                        labelData: keepUnseen(current, labelData, unseenOnLabels),
                         version: Number(version),
                     });
+                    noteLabelsLeftOut(ownIdOf(api) ?? null, updated?.labelData, isHiddenThread);
                     return ok({
                         action: "update",
                         success: true,
@@ -5792,8 +5857,6 @@ export function registerTools(
         },
         async ({ name, args }) => {
             if (!name) return ok({ reads: describeReads() });
-            // A read about one conversation names it in its args; a hidden one is left out like everywhere else.
-            if (readThreadIds(args).some(isHiddenThread)) return err(HIDDEN_THREAD);
             try {
                 // A paged read with no page chosen is read to its end (READ_PAGERS in src/zalo/reads.js).
                 const { data, paging } = await callReadAll(api, name, args || {});
@@ -5855,7 +5918,14 @@ export function registerTools(
                 if (held) return held;
             }
             try {
-                const data = await callWrite(api, name, args || {}, { dryRun: dryRun === true });
+                let sent = args || {};
+                // The search history is written whole, and its list left out the account's hidden chats.
+                if (name === "recent-search-update" && !dryRun && hiddenIds().length > 0) {
+                    const { data: now } = await callReadAll(api, "recent-searches", {});
+                    const typeOf = (id) => resolveThreadType(id);
+                    sent = { ...sent, listRecent: keepHiddenSearches(now, sent.listRecent, isHiddenThread, typeOf) };
+                }
+                const data = await callWrite(api, name, sent, { dryRun: dryRun === true });
                 return ok(dryRun ? data : { name, data: data ?? null });
             } catch (e) {
                 if (e instanceof ReadUsageError) return err(e.message);

@@ -12,8 +12,10 @@
  * without one it lasts until the policy no longer names the conversation. `since` says when it began (told, never
  * decided by).
  *
- * This module imports nothing: the policy schema (./policy-schema.js) checks the same shape with it.
+ * This module imports only ./same-ids.js, which imports nothing: the policy schema (./policy-schema.js) checks the same
+ * shape with it.
  */
+import { conversationKey } from "./same-ids.js";
 
 /** The code of the refusal: one, whatever the tool. */
 export const CONVERSATION_HELD = "CONVERSATION_HELD";
@@ -81,8 +83,8 @@ export function readableHeld(value) {
  */
 export function holdOf(held, threadId, now) {
     if (!held?.length || threadId === null || threadId === undefined) return null;
-    const t = String(threadId);
-    return held.find((h) => h.threadId === t && (h.until === null || h.until > now)) ?? null;
+    const t = conversationKey(threadId);
+    return held.find((h) => conversationKey(h.threadId) === t && (h.until === null || h.until > now)) ?? null;
 }
 
 /** What a refused call is told. */

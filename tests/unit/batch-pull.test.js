@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { MessageBuffer } from "../../src/mcp/message-buffer.js";
-import { MAX_SETTLE_MS, batchParams, waitResult } from "../../src/mcp/wait-result.js";
+import { MAX_SETTLE_MS, batchParams, channelWait, waitResult } from "../../src/mcp/wait-result.js";
 import { createHTTPServer } from "../../src/mcp/mcp-http-transport.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { startDaemonChannel, waitViaDaemon } from "../../src/core/daemon-channel.js";
@@ -260,12 +260,57 @@ describe("MessageBuffer.waitForMessages", () => {
     });
 });
 
+describe("a wait and the account's hidden chats", () => {
+    const deps = (buffer) => ({
+        buffer,
+        isHidden: (id) => id === "77",
+        hiddenEvents: (list) => list.filter((m) => m.threadId !== "77"),
+        threadName: () => null,
+    });
+
+    it("over the daemon channel: left out, and refused by name", async () => {
+        const buffer = {
+            readCursor: () => 0,
+            waitForMessages: async () => ({
+                messages: [
+                    { msgId: "1", threadId: "5", text: "a", _cursor: 1 },
+                    { msgId: "2", threadId: "77", text: "b", _cursor: 2 },
+                ],
+                hasMore: false,
+            }),
+        };
+        const r = await channelWait({ timeoutSec: 1 }, undefined, deps(buffer));
+        assert.deepEqual(
+            r.messages.map((m) => m.msgId),
+            ["1"],
+        );
+        await assert.rejects(channelWait({ threadId: "77" }, undefined, deps(buffer)), /hidden chats/);
+        await assert.rejects(channelWait({ threadId: "g077" }, undefined, deps(buffer)), /BAD_ID: threadId/);
+        buffer.waitForMessages = async () => ({ messages: [{ threadId: "77", _cursor: 9 }], hasMore: false });
+        const none = await channelWait({ since: 3 }, undefined, deps(buffer));
+        assert.deepEqual([none.status, none.cursor], ["timeout", 9], "the cursor moves past one left out");
+    });
+
+    it("a limited batch that is all left out moves the cursor past itself only", async () => {
+        const buffer = new MessageBuffer();
+        fill(buffer, 1, "77");
+        fill(buffer, 1, "5");
+        const first = await channelWait({ since: 0, limit: 1, timeoutSec: 1 }, undefined, deps(buffer));
+        assert.equal(first.status, "timeout");
+        const next = await channelWait({ since: first.cursor, limit: 1, timeoutSec: 1 }, undefined, deps(buffer));
+        assert.deepEqual(
+            next.messages.map((m) => m.threadId),
+            ["5"],
+        );
+    });
+});
+
 describe("GET /events/wait", () => {
     const servers = [];
     after(() => servers.forEach((s) => s.close()));
 
-    async function start(buffer) {
-        const deps = { api: {}, buffer, filter: {}, config: {}, nameCache: null, accountDir: "." };
+    async function start(buffer, more = {}) {
+        const deps = { api: {}, buffer, filter: {}, config: {}, nameCache: null, accountDir: ".", ...more };
         const server = createHTTPServer(() => {}, deps, 0, "T0KEN", "127.0.0.1");
         servers.push(server);
         if (!server.listening) await once(server, "listening");
@@ -273,6 +318,15 @@ describe("GET /events/wait", () => {
     }
     const get = async (base, qs) =>
         (await fetch(`${base}/events/wait?${qs}`, { headers: { Authorization: "Bearer T0KEN" } })).json();
+
+    it("a hidden chat, or what is no id, named as the conversation is refused", async () => {
+        const buf = new MessageBuffer();
+        fill(buf, 1, "77");
+        const base = await start(buf, { isHidden: (id) => id === "77" });
+        assert.equal((await get(base, "since=0&timeout=1&threadId=77")).code, "HIDDEN_CHAT");
+        assert.equal((await get(base, "since=0&timeout=1&threadId=7%207")).code, "BAD_ID");
+        assert.equal((await get(base, "timeout=1&threadId=5")).status, "timeout");
+    });
 
     it("without `limit` the reply holds every message already waiting; `message` is the first", async () => {
         const buf = new MessageBuffer();

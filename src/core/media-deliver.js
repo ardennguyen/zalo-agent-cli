@@ -24,6 +24,7 @@ import {
 import { sniffMedia } from "./media-type.js";
 import { onRekey } from "./keystore/index.js";
 import { isLoopbackUrl, MEDIA_DEFAULTS, resolveMediaTempCap, validatePublicUrl } from "./deploy-policy.js";
+import { working } from "./loop-work.js";
 
 // ── Modes ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -354,7 +355,9 @@ export function sweepMediaTemp(ttlMs = TEMPFILE_TTL_MS, now = Date.now(), { capB
  */
 export function startTempfileSweeper({ ttlMs = TEMPFILE_TTL_MS, intervalMs = 60_000, accountId = null } = {}) {
     const sweep = () =>
-        sweepMediaTemp(ttlMs, Date.now(), { capBytes: accountId ? resolveMediaTempCap(accountId) : null });
+        working("sweeping temporary media", () =>
+            sweepMediaTemp(ttlMs, Date.now(), { capBytes: accountId ? resolveMediaTempCap(accountId) : null }),
+        );
     sweep();
     if (sweeper) clearInterval(sweeper);
     sweeper = setInterval(sweep, intervalMs);

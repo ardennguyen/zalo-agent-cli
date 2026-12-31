@@ -816,7 +816,9 @@ The levels are the account's Behaviour groups, in order, the first that matches 
   not known here), `FOR_MSG_REQUIRED` (a connection that is not the owner's, an agent on a server that asks for
   no token, named no message and asked for a conversation's content, a send or a change), `CONVERSATION_HELD` (a person
   has the conversation, below). Each is a `refusedSend` routing event with its `code`. `NO_WORK_POWER` (an agent whose `powers.work` is off, above) is a `power` event instead. `CALL_CLOSED` and `OUTSIDE_CALL` are never
-  sent any more.
+  sent any more. Two answers have nothing to do with these rules and are the same for every caller: `BAD_ID` (an argument
+  is not written as one id, or not in the shape its call documents; it is named) and `WRONG_CONVERSATION` (the `threadId` or `groupId` given is not the
+  conversation of the message, reminder, poll or note named beside it).
 - **A conversation a person has: `routing.held`** (4.10.0; the account's own policy; at most 2000) lists
   `{"threadId": "<id>", "since": "<ISO time>", "until": "<ISO time>"}`. While one is held, every call of an AI connection
   that needs `reply` or `full` there is refused with `CONVERSATION_HELD`, naming a message or not, in Zalo Bot

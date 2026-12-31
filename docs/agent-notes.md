@@ -3016,3 +3016,47 @@ sender that hands its file to a running daemon hears no progress: that channel a
 `custom/renewlink.js` was removed the same day: nothing called it, its request differed from the one Zalo expects, and
 a media address that ran out is never renewed for the reader anyway. A video forward has its own renewal in
 `api/upload.js`.
+
+## The phone's ids of people (2026-12-31)
+
+A message from the phone names nobody by user id: its sender, each tag, the author of a quote, the user of a contact card
+and those inside a poll or a system line are 32 characters (`0-9A-V`) that stand for a user. Only the sender's was
+translated. And the phone's copy replaced the whole record of a message that had come live, with its ids, urgency,
+`countUnread` and `st`/`at`/`cmd`.
+
+- **The record keeps the ids as they came; the table `opaque_ids` holds whose they are** (`src/core/opaque-ids.js`), and
+  `parseRawData` puts the user ids in at each read. So nothing stored has to be rewritten, and an old row is right as soon as
+  its ids are known. A reader of `raw_data` that needs ids must go through `parseRawData`.
+- **Where the pairs come from**: every lookup of a restore, the same message live and from the phone (or read again from
+  Zalo), and the daemon's `findOpaqueIds`, which asks for what readers and the one pass over old tags
+  (`noteStoredOpaqueIds`, in the index builder) noted. An id Zalo does not tell after two answers is matched by name
+  (`byName`), only with the group's whole member list and one single member of that very name.
+- **`underLive`** joins the two records: the live one stays, the copy adds what is missing and its file addresses. A
+  removal and a live message without its text (encrypted) are replaced as before.
+
+## A loop that stands still (2026-12-31)
+
+The daemon of a large account stood still for 3 to 19 seconds when its conversations were listed. Not one slow query: ten
+thousand quick ones.
+
+- **What a statement costs.** With a rollback journal on a network file system each statement outside a transaction locks
+  the file, looks whether it changed and unlocks it: two or three requests to the server, 1 to 2 ms. better-sqlite3 is
+  synchronous, so 10,000 statements in one go are 10 seconds in which nothing else runs. On a local disk the same code
+  takes a tenth, so count statements and locks (`statementsSoFar()` in `src/core/loop-work.js`), never time.
+- **`readTogether(fn)`** (`src/core/db.js`) runs a synchronous piece of reading in one transaction: one lock for all of
+  it. Whatever happens in `fn`, no transaction stays open after it: later writes would be part of it and never be stored. A
+  write inside ends the read transaction first, since turning a read lock into a write lock may be refused without a
+  wait. No writer can commit while it is open, so it never spans an `await`.
+- **`readInSlices(items, read)`** (`src/core/read-slices.js`): for a list of any length. At most 200 items or 40 ms in
+  one transaction, then the loop is handed back.
+- **`+CAST(...)`.** SQLite compares an expression index with another expression only by its first column when their types
+  differ; a unary `+` takes the type away, and the count of unread messages reads the entries after the mark and no others.
+- **`message_stickers`**: sender and time of each sticker, GIF and picture that may be one, kept by triggers and built by
+  the index worker like the gallery's. Until it is there, only the last 300 rows of each type are looked at, everybody's, and the answer says `preparing`.
+- **A timer that fires late** means the loop stood still. Node runs timers before it reads sockets, so an answer lying
+  ready was dropped as "no answer within 10 s". `src/zalo/kernel/http.js` gives such a request 2 more seconds, at most five
+  times, and never sends it again. Whether a request has left is told by fetch's diagnostics channels
+  (`undici:request:create`, `undici:client:sendHeaders`): one that has not gets its whole time from the moment it does, and
+  one that never does fails with `notSent`, which a send may report as "nothing was sent". Not known means it may have left.
+- **The stall's line** says "running <tool or job> (n statements, s in the database, s at a stretch)" and the processor
+  time: little of it in a long stall is waiting, for the disk or a lock. Give a new periodic job a name with `working()`.

@@ -12,14 +12,31 @@
  * the active account's first, and `mcp start` opened it at start-up.
  */
 
-import { findMessageByClientId, getMessageForAction } from "./db.js";
+import { findMessageByClientId, getMessageForAction, userOfOpaqueId } from "./db.js";
+import { OPAQUE_ID, wantId } from "./opaque-ids.js";
 import { senderNameFields } from "./contact-names.js";
+
+/**
+ * Put the user id in place of the phone's own where a record names a person: its tags, the author of its quote, the
+ * person of a contact card. What somebody wrote stays as it is.
+ */
+function nameUsers(record) {
+    const swap = (o, field) => {
+        const id = o?.[field];
+        if (typeof id === "string" && OPAQUE_ID.test(id)) o[field] = userOfOpaqueId(id) ?? id;
+    };
+    if (Array.isArray(record.mentions)) for (const m of record.mentions) swap(m, "uid");
+    swap(record.quote, "ownerId");
+    if (Array.isArray(record.attachments)) for (const a of record.attachments) swap(a, "params");
+    return record;
+}
 
 /**
  * `raw_data` as an object, whatever shape its writer used.
  *
  * The live path stores the payload directly, some rows nest it under `data`,
- * and an old writer stored a bare string -- which is "no metadata", not an error.
+ * and an old writer stored a bare string -- which is "no metadata", not an error. The phone's ids of people are
+ * replaced by user ids where they are known (./opaque-ids.js).
  *
  * @param {string|null|undefined} rawData
  * @returns {object}
@@ -28,7 +45,7 @@ export function parseRawData(rawData) {
     try {
         const parsed = JSON.parse(rawData || "{}");
         if (!parsed || typeof parsed !== "object") return {};
-        return parsed.data && typeof parsed.data === "object" ? parsed.data : parsed;
+        return nameUsers(parsed.data && typeof parsed.data === "object" ? parsed.data : parsed);
     } catch {
         return {};
     }
@@ -137,7 +154,7 @@ function quotedPart(quote) {
     return Number.isInteger(start) && start >= 0 && Number.isInteger(len) && len > 0 ? { start, len } : null;
 }
 
-/** A Zalo user id is all digits; a synced row's author can be an opaque noised id, which no tool takes. */
+/** A Zalo user id is all digits; a synced row's author can be an opaque id nobody looked up yet, which no tool takes. */
 const USER_ID = /^\d+$/;
 
 /**
@@ -159,6 +176,7 @@ export function quotedReply(quote) {
     if (!msgId && !cliMsgId) return null;
     const owner = id(quote.ownerId);
     const senderId = owner && USER_ID.test(owner) ? owner : null;
+    if (!senderId) wantId(owner);
     const attach = typeof quote.attach === "string" ? quote.attach.trim() : quote.attach;
     const type = QUOTED_TYPE[Number(quote.cliMsgType)];
     const part = quotedPart(quote);

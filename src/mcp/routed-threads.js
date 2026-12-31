@@ -7,9 +7,9 @@
  * conversation, and outside it what his rule allows there (rule 5); one answering none has the owner's rights on an
  * owner connection (every signed-in one), and the rule for the people in the conversation on any other.
  *
- * A call that names a message, a poll or a reminder without its conversation is checked against the conversation the
- * local cache knows for it; one the cache does not know is refused unless the caller has the owner's rights (it can
- * name the conversation).
+ * A call that names a message, a poll or a reminder is checked against the conversation the local cache knows for it,
+ * also when it names a conversation itself; one the cache does not know, with no conversation named, is refused unless
+ * the caller has the owner's rights.
  */
 import { NO_WORK_MESSAGE, NO_WORK_POWER } from "../core/agent-powers.js";
 import { CONVERSATION_HELD } from "../core/conversation-holds.js";
@@ -17,17 +17,15 @@ import { readThreadIds } from "../core/hidden-chats.js";
 import { CONVERSATION_UNCHECKED, GROUP_NOT_OURS } from "./known-id-guard.js";
 
 /** A value as a conversation id, or null. */
-const id = (v) => (v === undefined || v === null || String(v).trim() === "" ? null : String(v));
+const id = (v) => (v === undefined || v === null || String(v).trim() === "" ? null : String(v).trim());
 const list = (v) => (Array.isArray(v) ? v.map(id).filter(Boolean) : []);
 
 /**
- * The conversations a message names: the `threadId` given, else the cached message's. `{unknown}` when neither is
- * known.
+ * The conversations of a call that names a message: the `threadId` given and the cached message's own, which a tool
+ * may act in by the message's id alone. `{unknown}` when neither is known.
  */
-const ofMessage = (a, look, field = "threadId") => {
-    const t = id(a[field]);
-    return t ? [t] : sourcesOf(a, look);
-};
+const ofMessage = (a, look, t = id(a.threadId)) => (t ? [t, ...sourcesOf(a, look).filter(known)] : sourcesOf(a, look));
+const known = (t) => typeof t === "string";
 
 /** The conversations the cached messages of `msgId` and `msgIds` are in, `{unknown}` for one the cache does not know. */
 const sourcesOf = (a, look) => {
@@ -53,15 +51,17 @@ export const ROUTED_THREADS = {
     zalo_forward_message: (a, look) => sourcesOf(a, look),
     zalo_reminder: (a, look) => {
         const t = id(a.threadId);
-        if (t) return [t];
-        if (!id(a.reminderId)) return [];
-        const found = list(look.reminderThreads(a.reminderId));
-        return found.length ? found : [{ unknown: `reminder ${a.reminderId}` }];
+        const found = id(a.reminderId) ? list(look.reminderThreads(a.reminderId)) : [];
+        // These two ask Zalo by the reminder's id alone: a conversation named beside it proves nothing.
+        const byId = a.action === "info" || a.action === "responses";
+        const how = "list the reminders of its conversation first";
+        if (id(a.reminderId) && !found.length && (byId || !t))
+            found.push({ unknown: `reminder ${a.reminderId}`, ...(byId && { how }) });
+        return [...(t ? [t] : []), ...found];
     },
     zalo_note: (a, look) => {
-        const t = id(a.groupId) ?? id(a.threadId);
-        if (t) return [t];
-        return ofMessage(a, look);
+        const [t, other] = [id(a.groupId), id(a.threadId)].filter(Boolean);
+        return [...ofMessage(a, look, t), ...(other ? [other] : [])];
     },
     zalo_poll: (a, look) => {
         const out = [];
@@ -85,12 +85,8 @@ export const ROUTED_THREADS = {
     zalo_label: (a) => (a.action === "assign" || a.action === "unassign" ? [id(a.threadId), ...list(a.threadIds)] : []),
     zalo_cloud: (a) => list(a.threadIds),
     zalo_sync: (a) => [id(a.threadId), ...list(a.threadIds)],
-    zalo_read: (a) => readThreadIds(a.args ?? {}),
-    zalo_write: (a) => [
-        ...readThreadIds(a.args ?? {}),
-        // The one write that names its conversation by the person in it.
-        ...(a.name === "pin-reorder-1on1" ? [id(a.args?.userId)] : []),
-    ],
+    zalo_read: (a) => readThreadIds(a.args ?? {}, a.name),
+    zalo_write: (a) => readThreadIds(a.args ?? {}, a.name),
 };
 
 /**
@@ -376,7 +372,7 @@ export function accessRefusal(tool, args, { check, look, limitedCode = null, wor
                 );
             return (
                 `${limitedCode}: the conversation of ${t.unknown} is not known here, so its rule cannot be checked; ` +
-                "name the conversation (threadId or groupId)."
+                `${t.how ?? "name the conversation (threadId or groupId)"}.`
             );
         }
         // Without the `work` power a group's members and info are that group's own, message or not.

@@ -10,11 +10,19 @@ import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { getMessages, initDb, purgeMessagesThrough } from "../../src/core/db.js";
+import {
+    getMessages,
+    initDb,
+    insertMessage,
+    markMessageRecalled,
+    purgeMessagesThrough,
+    recordSyncGap,
+} from "../../src/core/db.js";
 import { galleryPage, resetGalleries } from "../../src/core/gallery.js";
 import { cachedAround } from "../../src/core/history-fetch.js";
-import { REFUSED_MS, holeAbove, holeBelow, holesOf } from "../../src/core/history-holes.js";
+import { REFUSED_MS, holeAbove, holeBelow, holesOf, passedHoles } from "../../src/core/history-holes.js";
 import { storeHistoryMessage } from "../../src/core/live-store.js";
+import { recordRestoreSuccess } from "../../src/core/sync-v2/index.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { installFakeZalo, loginFake } from "./fake-zalo-session.js";
 
@@ -341,8 +349,139 @@ describe("reading on from an old message", () => {
             const r = await read({ before: tsAt(90), limit: 10 });
             assert.deepEqual([numbers(r), r.hasMore], [range(55, 64), true]);
             assert.deepEqual(holesOf(GID), []);
+            const between = `${new Date(tsAt(64)).toISOString()} and ${new Date(tsAt(90)).toISOString()}`;
+            const around = await read({ around: idAt(90), limit: 11, scan: 0 });
+            if (!said.isFiltered) {
+                assert.equal(r.note, undefined, "nothing lies between: they are neighbors");
+                assert.deepEqual([numbers(around), around.note], [[...range(60, 64), ...range(90, 95)], undefined]);
+                return;
+            }
+            // Zalo is not asked again, and every reader who comes there is told.
+            assert.match(r.note, new RegExp(`may be missing here: Zalo withholds those between ${between}.*sync`));
+            assert.deepEqual([numbers(around), around.hasMore], [range(90, 95), true], "no neighbors");
+            assert.match(around.note, /Zalo withholds those between/);
+            fake.requests.length = 0;
+            const again = await read({ before: tsAt(90), limit: 10, scan: 0 });
+            assert.match(again.note, /Zalo withholds those between/);
+            assert.equal(calls().length, 0);
+            assert.equal((await read({ before: tsAt(64), limit: 5 })).note, undefined, "only at that place");
+            // One message that comes by itself fills nothing: both sides of it are told.
+            cache(70, 70);
+            const both = await read({ before: tsAt(90), limit: 10, scan: 0 });
+            assert.equal(both.note.match(/ and between /g).length, 1);
+            // Nor does the removal of the message at the edge.
+            markMessageRecalled(idAt(64), Date.now(), { reason: "delete-for-me" });
+            assert.match((await read({ before: tsAt(90), limit: 10, scan: 0 })).note, /Zalo withholds those between/);
+            // A sync that did not reach back so far says nothing of it.
+            recordRestoreSuccess({ from: tsAt(80) }, { now: tsAt(200) });
+            assert.match((await read({ before: tsAt(90), limit: 10, scan: 0 })).note, /Zalo withholds those between/);
+            // One that did brought them: a stretch like any other, also after a later short one.
+            cache(65, 89);
+            recordRestoreSuccess({ from: tsAt(10) }, { now: tsAt(300) });
+            recordRestoreSuccess({ from: tsAt(290) }, { now: tsAt(400) });
+            const whole = await read({ around: idAt(90), limit: 11, scan: 0 });
+            assert.deepEqual([numbers(whole), whole.note], [range(85, 95), undefined]);
         });
     }
+
+    /** Messages 55 to 64 and 90 to 100 are stored; Zalo withholds what is between. */
+    const withheld = async () => {
+        cache(90, 100);
+        zalo(100);
+        await read({ around: idAt(60) });
+        fake.route("/api/cm/getrecentv2", () => page([], { hasMore: 1, isFiltered: 1 }));
+        await read({ before: tsAt(90), limit: 10 });
+    };
+    const missing = (from, to) =>
+        passedHoles(GID, tsAt(from), tsAt(to)).map((h) => [h.from.id, h.to.id].map((id) => Number(id) - 8300000000000));
+
+    it("between messages that came into a withheld place one by one others may be missing too", async () => {
+        await withheld();
+        cache(70, 70);
+        cache(80, 80);
+        assert.deepEqual(missing(64, 90), [
+            [64, 70],
+            [70, 80],
+            [80, 90],
+        ]);
+        // A sync that reached into it brought all from there on.
+        cache(76, 89);
+        recordRestoreSuccess({ from: tsAt(75) }, { now: tsAt(200) });
+        assert.deepEqual(missing(64, 90), [
+            [64, 70],
+            [70, 76],
+        ]);
+    });
+
+    it("a withheld place is split at a bounded number of messages; a sync still settles what it brought", async () => {
+        cache(300, 310);
+        zalo(310);
+        await read({ around: idAt(60) });
+        fake.route("/api/cm/getrecentv2", () => page([], { hasMore: 1, isFiltered: 1 }));
+        await read({ before: tsAt(300), limit: 10 });
+        cache(100, 299);
+        const places = missing(64, 300);
+        assert.ok(places.length <= 51, `${places.length} places`);
+        assert.deepEqual([places[0], places.at(-1)[1]], [[64, 100], 300]);
+        recordRestoreSuccess({ from: tsAt(200) }, { now: tsAt(400) });
+        assert.deepEqual(missing(200, 300), []);
+        assert.equal(missing(64, 200).at(-1)[1], 200);
+    });
+
+    it("a withheld place next to many rows made here is read like any other", async () => {
+        await withheld();
+        cache(70, 70);
+        for (let i = 0; i < 25; i++)
+            insertMessage({
+                msgId: `ge:${GID}:${i}`,
+                threadId: GID,
+                senderId: "0",
+                text: "event",
+                type: "group_event",
+                timestamp: tsAt(71) + i,
+                raw_data: {},
+            });
+        const r = await read({ around: idAt(90), limit: 11, scan: 0 });
+        assert.equal(r.error, undefined);
+        assert.deepEqual(missing(64, 90), [
+            [64, 70],
+            [70, 90],
+        ]);
+    });
+
+    it("a page Zalo cut at this login ends a stretch, also when all of it was held", async () => {
+        cache(10, 20); // from an earlier login
+        cache(90, 100);
+        fake.route("/api/cm/rgetv2", () => page(range(90, 95), { isFiltered: 1 }));
+        fake.route("/api/cm/getrecentv2", () => page([], { hasMore: 1, isFiltered: 1 }));
+        const r = await read({ around: idAt(92), limit: 11 });
+        assert.deepEqual([numbers(r), r.hasMore], [range(90, 97), true]);
+        assert.deepEqual(
+            holesOf(GID).map((h) => [h.from.id, h.to.id]),
+            [[idAt(20), idAt(90)]],
+        );
+        const older = await read({ before: tsAt(90), limit: 5 });
+        assert.deepEqual(numbers(older), range(16, 20));
+        assert.match(older.note, /Zalo withholds those between/);
+    });
+
+    it("where this device was connected, a page cut at this login leaves no hole, but where it was not", async () => {
+        const live = (from, to) => {
+            for (const n of range(from, to))
+                storeHistoryMessage({ threadId: GID, type: 1, data: row(n, GID) }, { src: "listen" });
+        };
+        fake.route("/api/cm/rgetv2", () => page(range(90, 95), { isFiltered: 1 }));
+        live(10, 20);
+        live(90, 100);
+        assert.deepEqual(numbers(await read({ around: idAt(92), limit: 11 })), [18, 19, 20, ...range(90, 97)]);
+        assert.deepEqual(holesOf(GID), []);
+        recordSyncGap(tsAt(30), tsAt(40), "startup-gap");
+        await read({ around: idAt(92), limit: 11 });
+        assert.deepEqual(
+            holesOf(GID).map((h) => [h.from.id, h.to.id]),
+            [[idAt(20), idAt(90)]],
+        );
+    });
 
     it("a hole ends with the messages it began at", async () => {
         cache(90, 100);

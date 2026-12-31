@@ -10,9 +10,21 @@
  * Kept per conversation in `sync_state`, so a hole outlives a restart. `from` and `to` are the stored messages on its
  * older and its newer side; only what lies strictly between them may be missing.
  *
+ * Where Zalo withholds what is in between (it serves only messages since this login), asking again brings nothing: such a
+ * place is kept as `withheld`. A reader goes on over it and is told, until a sync from the phone reached over it.
+ *
  * Only a group's and My Documents' messages can be asked of Zalo, so only they ever have a hole.
  */
-import { clearSyncState, getMessageById, getMessagesAround, getSyncState, setSyncState } from "./db.js";
+import {
+    clearSyncState,
+    getMessageById,
+    getMessagesAround,
+    getPendingSyncGaps,
+    getSyncState,
+    setSyncState,
+    syncStateKeys,
+} from "./db.js";
+import { isAlarmingGap } from "./listener-lifecycle.js";
 
 /** The sync_state key of a conversation's holes, as JSON. */
 export const holesKey = (threadId) => `historyHoles:${threadId}`;
@@ -37,7 +49,7 @@ const refusalOf = (threadId, hole, side) => {
 const isZaloId = (id) => /^\d+$/.test(String(id ?? ""));
 
 /** @typedef {{id: string, ts: number}} Place */
-/** @typedef {{from: Place, to: Place}} Hole */
+/** @typedef {{from: Place, to: Place, withheld?: true}} Hole */
 
 const placeOf = (row) => ({ id: String(row.msgId), ts: Number(row.timestamp) || 0 });
 
@@ -46,14 +58,75 @@ const older = (a, b) => (a.ts !== b.ts ? a.ts < b.ts : BigInt(a.id) < BigInt(b.i
 
 const isPlace = (p) => Boolean(p) && isZaloId(p.id) && Number(p.ts) > 0;
 
+/** What a reader is told of a place Zalo withholds. */
+const WITHHELD = "older than this login";
+
+/** Whether a finished sync from the phone reached over a place: then the phone has nothing more for it either. */
+function synced(hole) {
+    const num = (key) => Number(getSyncState(key) || Number.NaN);
+    if (num("fullSyncOkAt") > hole.to.ts) return true;
+    return num("lastSyncOkAt") > hole.to.ts && num("lastSyncOkFrom") <= hole.from.ts;
+}
+
 /**
- * A conversation's holes, oldest first. One whose older side is gone (its messages were purged) is none any more:
- * asking for older messages goes on from there as always.
+ * Whether two neighboring stored messages are known to be neighbors in the conversation too: a sync reached over them,
+ * or the older one came over this account's own connection, which since then has no window recorded as missed there.
+ */
+function covered({ from, to }) {
+    if (synced({ from, to })) return true;
+    let src = null;
+    try {
+        src = JSON.parse(getMessageById(from.id)?.raw_data ?? "{}")?.src;
+    } catch {
+        /* not known where it came from */
+    }
+    if (src !== "listen" && src !== "offline") return false;
+    return !getPendingSyncGaps().some((g) => isAlarmingGap(g) && g.fromTs < to.ts && g.toTs > from.ts);
+}
+
+/**
+ * A sync from the phone finished: the withheld places it reached over are filled, in every conversation. Forgotten at
+ * once, for a later, shorter sync says nothing of them.
+ *
+ * @param {number} from - epoch ms, how far back it reached
+ * @param {number} [now]
+ */
+export function forgetSynced(from, now = Date.now()) {
+    const since = Number(from);
+    for (const key of syncStateKeys(holesKey(""))) {
+        const threadId = key.slice(holesKey("").length);
+        const places = placesOf(threadId);
+        const reached = (h) => h.withheld && h.to.ts < now && since < h.to.ts;
+        if (!places.some(reached)) continue;
+        const left = places.flatMap((h) => {
+            if (!reached(h)) return [h];
+            if (since <= h.from.ts) return [];
+            // Reached in part: what is missing lies before the first message it brought.
+            const first = neighbor(threadId, { id: "0", ts: since }, "newer");
+            return [first && older(first, h.to) ? { ...h, to: first } : h];
+        });
+        write(threadId, left);
+    }
+}
+
+/**
+ * A conversation's holes, oldest first: the places Zalo can be asked for.
  *
  * @param {string} threadId
  * @returns {Hole[]}
  */
-export function holesOf(threadId) {
+export const holesOf = (threadId) => placesOf(threadId).filter((h) => !h.withheld);
+
+/**
+ * The holes of a conversation and the places Zalo withholds, oldest first. One whose older side is gone with all before it
+ * (purged) is none any more: asking for older messages goes on from there as always. Where only the message at its edge
+ * was removed, the next one is its edge. Messages that came into a withheld place by themselves split it: between two of
+ * them others may be missing as well.
+ *
+ * @param {string} threadId
+ * @returns {Hole[]}
+ */
+function placesOf(threadId) {
     let holes;
     try {
         const raw = getSyncState(holesKey(threadId));
@@ -65,7 +138,13 @@ export function holesOf(threadId) {
     if (!Array.isArray(holes)) return [];
     return holes
         .filter((h) => isPlace(h?.from) && isPlace(h?.to) && older(h.from, h.to))
-        .filter((h) => getMessageById(h.from.id) && getMessageById(h.to.id))
+        .flatMap((h) => {
+            const from = getMessageById(h.from.id) ? h.from : neighbor(threadId, h.from, "older");
+            const to = getMessageById(h.to.id) ? h.to : neighbor(threadId, h.to, "newer");
+            if (!from || !to) return [];
+            const stops = [from, ...(h.withheld ? storedInside(threadId, from, to) : []), to];
+            return stops.slice(1).map((stop, i) => ({ ...h, from: stops[i], to: stop }));
+        })
         .sort((a, b) => (older(a.from, b.from) ? -1 : 1));
 }
 
@@ -94,6 +173,18 @@ function neighbor(threadId, place, side) {
     return row ? placeOf(row) : null;
 }
 
+/** Messages a withheld place is split at, the oldest first; what lies behind the last of them stays one place. */
+const SPLIT_AT = 50;
+
+/** The stored messages between two places that Zalo knows by their id, oldest first, {@link SPLIT_AT} rows read. */
+function storedInside(threadId, from, to) {
+    return getMessagesAround(threadId, { msgId: from.id, timestamp: from.ts }, 0, SPLIT_AT)
+        .after.filter((r) => isZaloId(r.msgId))
+        .map(placeOf)
+        .filter((p) => older(from, p) && older(p, to))
+        .sort((a, b) => (older(a, b) ? -1 : 1));
+}
+
 /** The oldest and the newest stored message of a page, or null when none of it is stored. */
 function edgesOf(threadId, msgIds) {
     const places = msgIds
@@ -111,17 +202,19 @@ function edgesOf(threadId, msgIds) {
  * @param {string} threadId
  * @param {string[]} msgIds - the page, in any order: nothing is missing between its oldest and its newest
  * @param {Set<string>} held - those of them that were stored before it came
+ * @param {{filtered?: boolean}} [o] - `filtered`: Zalo withheld some, so the page may end where this login began, and
+ *   what is stored before its oldest message, held or not, is its neighbor only where that is known ({@link covered})
  */
-export function noteStretch(threadId, msgIds, held) {
+export function noteStretch(threadId, msgIds, held, { filtered = false } = {}) {
     const edges = edgesOf(threadId, msgIds);
     if (!edges) return;
     const { lo, hi } = edges;
-    const before = holesOf(threadId);
+    const before = placesOf(threadId);
     const holes = without(before, lo, hi);
     // A page that ends at a message already held is joined to what that one is part of.
-    if (!held.has(lo.id) && !holes.some((h) => h.to.id === lo.id)) {
+    if ((filtered || !held.has(lo.id)) && !holes.some((h) => h.to.id === lo.id)) {
         const from = neighbor(threadId, lo, "older");
-        if (from) holes.push({ from, to: lo });
+        if (from && !(held.has(lo.id) && covered({ from, to: lo }))) holes.push({ from, to: lo });
     }
     if (!held.has(hi.id) && !holes.some((h) => h.from.id === hi.id)) {
         const to = neighbor(threadId, hi, "newer");
@@ -145,15 +238,24 @@ export function noteFill(threadId, hole, side, msgIds) {
     const lo = side === "older" ? edges.lo : hole.from;
     const hi = side === "older" ? hole.to : edges.hi;
     if (side === "older" ? !older(lo, hole.to) : !older(hole.from, hi)) return false;
-    write(threadId, without(holesOf(threadId), lo, hi));
+    write(threadId, without(placesOf(threadId), lo, hi));
     return true;
 }
 
-/** Nothing more can be had for a hole: its two sides are read as neighbors. */
-export function closeHole(threadId, hole) {
+/**
+ * Nothing more can be had of Zalo for a hole: its two sides are read as neighbors.
+ *
+ * @param {string} threadId
+ * @param {Hole} hole
+ * @param {{withheld?: boolean}} [o] - `withheld`: because Zalo does not serve what is there, so readers are told
+ */
+export function closeHole(threadId, hole, { withheld = false } = {}) {
     write(
         threadId,
-        holesOf(threadId).filter((h) => h.from.id !== hole.from.id),
+        placesOf(threadId).flatMap((h) => {
+            if (h.from.id !== hole.from.id) return [h];
+            return withheld && !synced(h) ? [{ ...h, withheld: true }] : [];
+        }),
     );
 }
 
@@ -175,7 +277,7 @@ export function noteRefusal(threadId, hole, side, message) {
 
 /**
  * The holes that lie between two times, whole or in part, and that a reader was led over because Zalo refused to fill
- * them, oldest first. One that only begins or ends at such a time is not between them.
+ * them or withholds what is there, oldest first. One that only begins or ends at such a time is not between them.
  *
  * @param {string} threadId
  * @param {number} lo - epoch ms
@@ -183,8 +285,9 @@ export function noteRefusal(threadId, hole, side, message) {
  * @returns {Array<Hole & {message: string}>}
  */
 export function passedHoles(threadId, lo, hi) {
-    return holesOf(threadId).flatMap((h) => {
+    return placesOf(threadId).flatMap((h) => {
         if (h.from.ts >= hi || h.to.ts <= lo) return [];
+        if (h.withheld) return [{ ...h, message: WITHHELD }];
         const r = refusalOf(threadId, h, "older") ?? refusalOf(threadId, h, "newer");
         return r ? [{ ...h, message: r.message }] : [];
     });
@@ -195,12 +298,12 @@ export function passedHoles(threadId, lo, hi) {
  *
  * @param {string} threadId
  * @param {number|null} [before] - epoch ms: they hold everything from there on; null: from the newest message
- * @param {{refused?: boolean}} [opts] - `refused`: also one Zalo refused to fill
+ * @param {{refused?: boolean}} [opts] - `refused`: also one Zalo refused to fill or withholds
  * @returns {Hole|null}
  */
 export function holeBelow(threadId, before = null, { refused = false } = {}) {
     return (
-        holesOf(threadId).findLast(
+        (refused ? placesOf : holesOf)(threadId).findLast(
             (h) => (before === null || h.to.ts <= before) && (refused || !refusalOf(threadId, h, "older")),
         ) ?? null
     );
@@ -212,12 +315,12 @@ export function holeBelow(threadId, before = null, { refused = false } = {}) {
  *
  * @param {string} threadId
  * @param {number|null} since - epoch ms
- * @param {{refused?: boolean}} [opts] - `refused`: also one Zalo refused to fill
+ * @param {{refused?: boolean}} [opts] - `refused`: also one Zalo refused to fill or withholds
  * @returns {Hole|null}
  */
 export function holeAbove(threadId, since, { refused = false } = {}) {
     return (
-        holesOf(threadId).find(
+        (refused ? placesOf : holesOf)(threadId).find(
             (h) => (since === null || h.from.ts + 1 >= since) && (refused || !refusalOf(threadId, h, "newer")),
         ) ?? null
     );

@@ -413,6 +413,8 @@ export function createMediaCleanup({
 }) {
     const me = String(ownId);
     let live = null; // {id, what: "check"|"run"|"zip", cancelled, sums?, promise}
+    /** The deletion that is over and only measures what is stored now: it holds up nothing new, but {@link idle} waits. */
+    let tidying = null;
     let measuring = null;
     /** What the walks that only measure look at; {@link endWalks} ends those that run and those that wait. */
     let walks = { ended: false };
@@ -553,6 +555,8 @@ export function createMediaCleanup({
                 // The process is ending: the record stays as it is, and the next one goes on.
                 if (!cacheDb.isDbOpen()) return;
                 log(`[storage] ${name} failed: ${e.code ?? e.message}`);
+                // Its record is written, and may be at work again.
+                if (mine.over) return;
                 try {
                     fail(e);
                     save(rec);
@@ -563,6 +567,7 @@ export function createMediaCleanup({
         };
         mine.promise = (what === "run" ? exclusive(run) : run()).finally(() => {
             if (live === mine) live = null;
+            if (tidying === mine.promise) tidying = null;
         });
     };
     const free = () => {
@@ -863,6 +868,10 @@ export function createMediaCleanup({
         Object.assign(rec.run, { endedAt: now(), sums });
         rec.state = mine.cancelled && sums.left.items ? "stopped" : sums.left.items ? "partial" : "done";
         save(rec);
+        // From here on it only measures, which takes a while in a large store: a start that comes now is not lost in it.
+        mine.over = true;
+        tidying = mine.promise;
+        if (live === mine) live = null;
         log(
             `[storage] media clean-up ${rec.id} ${rec.state}: ${sums.freed.items} item(s), ` +
                 `${Math.round(sums.freed.bytes / 1024)} KiB; ${sums.left.items} left`,
@@ -1196,7 +1205,7 @@ export function createMediaCleanup({
             if (live) live.cancelled = LEAVE;
         },
         async idle() {
-            while (live || measuring || sweeping) await (live?.promise ?? measuring ?? sweeping);
+            while (live || tidying || measuring || sweeping) await (live?.promise ?? tidying ?? measuring ?? sweeping);
         },
     };
 }

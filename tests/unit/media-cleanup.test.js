@@ -487,6 +487,40 @@ describe("media clean-up: the deletion", () => {
         assert.deepEqual([done.state, done.run.freed.items, done.run.goal.items], ["done", 6, 6]);
     });
 
+    it("a start while the stopped run still measures the store is not lost", async () => {
+        const a = account();
+        for (let i = 0; i < 6; i++) a.add(`m${i}`, 60);
+        const r = await a.check();
+        const db = { ...cacheDb };
+        let left = 2;
+        db.settleCleanupItem = (...args) => {
+            if (--left === 0) a.c.serve({ action: "stop", id: r.id });
+            return cacheDb.settleCleanupItem(...args);
+        };
+        // As the daemon does it: the deletions take turns, and the use of a large store takes a while to measure.
+        let turn = Promise.resolve();
+        const exclusive = (fn) => (turn = turn.then(fn));
+        let measures;
+        const begun = new Promise((f) => (measures = f));
+        let end;
+        const held = new Promise((f) => (end = f));
+        const usageCache = {
+            settled: () => (measures(), held),
+            refresh: async () => {},
+            adjust() {},
+        };
+        a.open({ db, exclusive, usageCache });
+        const go = () => a.c.serve({ action: "start", id: r.id, what: "all", by: "An" }).cleanup;
+        go();
+        await begun;
+        assert.deepEqual([a.get(r.id).state, a.get(r.id).run.freed.items], ["stopped", 2]);
+        assert.equal(go().state, "running");
+        end();
+        await a.c.idle();
+        const done = a.get(r.id);
+        assert.deepEqual([done.state, done.run.freed.items], ["done", 6]);
+    });
+
     it("a stop also ends what a process that is gone left at work, and nothing goes on with it", async () => {
         const a = account();
         const file = a.add("m1", 60);
